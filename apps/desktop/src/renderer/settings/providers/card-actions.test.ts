@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ClientVersionStatus } from '@crewkite/contracts';
-import { actionCommand, clientCopyLine } from './card-actions.ts';
+import type { ClientVersionStatus, CommandResult, WorkspaceState } from '@crewkite/contracts';
+import type { DesktopCommand } from '../../source.ts';
+import { actionCommand, actionResult, clientCopyLine, sendCardAction } from './card-actions.ts';
 
 const families = ['openai', 'anthropic', 'google'] as const;
 const google = { revision: 4, proofId: 'proof-1' };
@@ -27,6 +28,68 @@ test('each family sends its own command for every card action', () => {
     sent('sign-out').map((command) => command.command),
     ['SignOutOpenAi', 'SignOutProvider', 'SignOutProvider'],
   );
+});
+
+test('a Refresh models press sent on a Google setup a background read has moved past goes out again on the current setup, a second refusal is shown and Connect goes out once', async () => {
+  const moved = { revision: 7, proofId: 'proof-2' };
+  const stale: CommandResult = {
+    outcome: 'stale-revision',
+    revision: moved.revision,
+    data: {
+      kind: 'google-acp-setup',
+      setup: {
+        profileId: 'google-acp-v1',
+        ...moved,
+        state: 'ready',
+        operationId: null,
+        client: null,
+        auth: { method: 'oauth-personal', status: 'authenticated' },
+        reason: null,
+        googleTerms: null,
+        modelRefresh: null,
+      } satisfies NonNullable<WorkspaceState['googleAcpSetup']>,
+    },
+  };
+  const next = 'Press Recover on the Google card, then Refresh models.';
+  const unread = 'The model list could not be read. Refresh models to try again.';
+  // Connect on a moved setup could start a sign-in for a copy the person did not pick.
+  const unsigned = 'The sign-in did not finish. Press Connect to try again.';
+  const rows: [string, 'models' | 'connect', CommandResult[], number, string][] = [
+    ['stale, then applied', 'models', [stale, { outcome: 'applied' }], 2, 'Models read at 9:41.'],
+    [
+      'stale, then blocked with a next step',
+      'models',
+      [stale, { outcome: 'blocked', next }],
+      2,
+      next,
+    ],
+    ['stale twice', 'models', [stale, stale], 2, unread],
+    [
+      'blocked first',
+      'models',
+      [{ outcome: 'blocked', reason: 'google-operation-active' }],
+      1,
+      unread,
+    ],
+    ['Connect, stale', 'connect', [stale, { outcome: 'applied' }], 1, unsigned],
+  ];
+  for (const [name, id, answers, sends, line] of rows) {
+    const sent: DesktopCommand[] = [];
+    const result = await sendCardAction(
+      async (command) => {
+        sent.push(command);
+        return answers[sent.length - 1];
+      },
+      id,
+      'google',
+      google,
+    );
+    assert.equal(sent.length, sends, name);
+    assert.deepEqual(sent[0], actionCommand(id, 'google', google), name);
+    if (sends === 2) assert.deepEqual(sent[1], actionCommand(id, 'google', moved), name);
+    const ok = result.outcome === 'applied';
+    assert.equal(actionResult(id, 'google', { ok, next: result.next }, '9:41'), line, name);
+  }
 });
 
 const status = (patch: Partial<ClientVersionStatus>): ClientVersionStatus => ({

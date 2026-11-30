@@ -597,11 +597,22 @@ export class PlanRunner {
     const builder = thread.crew?.members.find((member) => member.role === 'builder')?.selection;
     if (!builder) return;
     const reply = this.host.reply(turn) ?? '';
-    // A reply with no plan block answered the person directly, as the brief asks for a question
-    // or a request that changes no file. Nothing more runs, so that reply ends the work.
     // A thread that reports always plans, so a reply with no plan block goes back like a refused
     // plan.
     const report = this.host.reportThread?.(task.id) ?? null;
+    // A turn can end done with nothing written, as when the person denied a read it asked for.
+    // That answers nothing, and Regenerate refuses a turn with no reply, so the line names the
+    // step that works.
+    if (!report && !reply.trim()) {
+      const text =
+        'The orchestrator ended its turn without a plan or a reply. Send the request again.';
+      this.host.line(task, text);
+      this.ended(task, 'failed', text);
+      this.host.notice('failed', task, text);
+      return;
+    }
+    // A reply with no plan block answered the person directly, as the brief asks for a question
+    // or a request that changes no file. Nothing more runs, so that reply ends the work.
     if (!report && !hasPlanBlock(reply)) {
       this.ended(task, 'finished', '');
       return this.host.notice('finished', task, '');

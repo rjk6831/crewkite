@@ -28,7 +28,8 @@ import { createTestClock, createTestIds } from '../../../../../../packages/testk
 import type { AcpPeerCase } from '../../../../../../packages/testkit/src/providers/acp-peer.ts';
 import { Controller } from '../../../commands/controller.ts';
 import { spawnCheckChild } from '../../../host/check-ownership.ts';
-import { groupAbsent } from '../../../host/worker.ts';
+import { defaultSchedule, groupAbsent, type Schedule } from '../../../host/worker.ts';
+import { ANSWERED_CLOSE, FAILED_CLOSE } from '../exit.ts';
 import {
   AcpConnection,
   AcpDiagnosticSchema,
@@ -78,6 +79,15 @@ const selection = {
 const original = 'export const total = 0;\n';
 const harness = '#!/bin/sh\nexit 99\n';
 const target = { path: 'net.mjs', baseHash: hash(original), mode: '100644' as const };
+// Rows about who ends a process, and not about how long an agent that answered may take to
+// leave, close on the failed close's times. The signals and their order stay real.
+const failedTimes = new Map<number, number>([
+  [ANSWERED_CLOSE.termMs, FAILED_CLOSE.termMs],
+  [ANSWERED_CLOSE.killMs, FAILED_CLOSE.killMs],
+  [ANSWERED_CLOSE.cutoffMs, FAILED_CLOSE.cutoffMs],
+]);
+const failedCloseTimes: Schedule = (work, milliseconds) =>
+  defaultSchedule(work, failedTimes.get(milliseconds) ?? milliseconds);
 const environment = {
   HOME: userInfo().homedir,
   PATH: process.env.PATH,
@@ -1857,6 +1867,7 @@ test('acp stop settles the original prompt and retains process ownership through
       };
       handle = writer(f, {
         spawn,
+        schedule: failedCloseTimes,
         onActivity: (_activity, text) => {
           if (text === 'fixture-ready-to-cancel') handle.stop();
         },
@@ -1876,6 +1887,8 @@ test('acp stop settles the original prompt and retains process ownership through
         assert.equal(outcome.metadata, null);
       } else {
         assert.equal(outcome.reason, null, scenario);
+        // Any exit code after the reply is clean, so the peer's own failure shows only here.
+        assert.equal(outcome.exitCode, 0, scenario);
         assert.equal(outcome.metadata?.stopReason, 'end_turn');
       }
       assert.deepEqual(f.phases, ['intent', 'owned', 'quiescent']);
@@ -1964,11 +1977,12 @@ setInterval(() => {}, 1000);
         priorProof: null,
         lifecycle: f.lifecycle,
         spawn: spawnCheckChild as AcpSpawn,
+        schedule: failedCloseTimes,
       }).result;
       assert(outcome.metadata, cleanup);
       assert(outcome.quiescent, cleanup);
-      assert.equal(outcome.reason, cleanup === 'owned-term' ? null : 'protocol', cleanup);
-      assert.deepEqual(outcome.diagnostic, cleanup === 'owned-term' ? null : { site: 'exit' });
+      assert.equal(outcome.reason, cleanup === 'unexpected-term' ? 'protocol' : null, cleanup);
+      assert.deepEqual(outcome.diagnostic, cleanup === 'unexpected-term' ? { site: 'exit' } : null);
       assert(outcome.stdoutBytes > 0);
       assert.equal(outcome.stderrBytes, 0);
       assert.equal(
@@ -2009,6 +2023,7 @@ setInterval(() => {}, 1000);
         priorProof: null,
         lifecycle: f.lifecycle,
         spawn: spawnCheckChild as AcpSpawn,
+        schedule: failedCloseTimes,
       }).result;
       assert(outcome.quiescent, name);
       const prefixBytes =
@@ -2339,6 +2354,94 @@ setInterval(() => {}, 1000);
   output.destroy();
 });
 
+test('a Google agent that answered and then left late, exited 143 or asked for permission on its way out ended cleanly, and one gone before its answer did not', async () => {
+  // Agent 1.5.5 leaves about half a second after its input closes and outlives a SIGTERM. These
+  // rows run on the real clock, because the claim is which of a real exit and a real signal lands
+  // first. 400 ms is past the SIGKILL a failed close sends at 250 ms and well before the SIGTERM an
+  // agent that answered gets at one second. A request sent after the reply gets no answer and
+  // fails nothing.
+  const rows = [
+    [
+      'leaves late ignoring SIGTERM',
+      { reason: null, diagnostic: null, exitCode: 0, signal: null, answered: true },
+    ],
+    [
+      'exits 143 on SIGTERM',
+      { reason: null, diagnostic: null, exitCode: 143, signal: null, answered: true },
+    ],
+    [
+      'asks for permission on its way out',
+      { reason: null, diagnostic: null, exitCode: 0, signal: null, answered: true },
+    ],
+    [
+      'gone before its answer',
+      {
+        reason: 'protocol',
+        diagnostic: { site: 'eof-pending' },
+        exitCode: 0,
+        signal: null,
+        answered: false,
+      },
+    ],
+  ] as const;
+  const outcomes = await Promise.all(
+    rows.map(async ([row]) => {
+      const f = fixture('complete');
+      try {
+        chmodSync(f.client.executable, 0o700);
+        writeFileSync(
+          f.client.executable,
+          `#!${process.execPath}
+const row = ${JSON.stringify(row)};
+if (row === 'leaves late ignoring SIGTERM') process.on('SIGTERM', () => {});
+if (row === 'exits 143 on SIGTERM') process.on('SIGTERM', () => process.exit(143));
+process.stdin.on('data', bytes => {
+  if (row === 'gone before its answer') process.exit(0);
+  const request = JSON.parse(bytes.toString());
+  process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result:{protocolVersion:1,agentInfo:{version:'1.4.0'},authMethods:[{id:'oauth-personal',name:'Personal'}]}})+'\\n');
+});
+process.stdin.on('end', () => {
+  if (row === 'leaves late ignoring SIGTERM') setTimeout(() => process.exit(0), 400);
+  if (row === 'asks for permission on its way out')
+    process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:'late-1',method:'session/request_permission',params:{sessionId:'fixture-session',toolCall:{toolCallId:'late'},options:[]}})+'\\n', () => process.exit(0));
+});
+setInterval(() => {}, 1000);
+`,
+        );
+        chmodSync(f.client.executable, 0o500);
+        f.client.sha256 = hash(readFileSync(f.client.executable));
+        const outcome = await startGoogleAcpSetup({
+          client: f.client,
+          directory: f.directory(),
+          environment,
+          operation: 'initialize',
+          priorProof: null,
+          lifecycle: f.lifecycle,
+          spawn: spawnCheckChild as AcpSpawn,
+        }).result;
+        assert(outcome.quiescent, row);
+        return outcome;
+      } finally {
+        f.dispose();
+      }
+    }),
+  );
+  for (const [index, [row, expected]] of rows.entries()) {
+    const outcome = outcomes[index];
+    assert.deepEqual(
+      {
+        reason: outcome.reason,
+        diagnostic: outcome.diagnostic,
+        exitCode: outcome.exitCode,
+        signal: outcome.signal,
+        answered: outcome.metadata !== null,
+      },
+      expected,
+      row,
+    );
+  }
+});
+
 test('a registered Google client starts only after the person connects it, then sets up at each launch and leaves the sign-in to the person', async () => {
   const f = fixture('complete');
   const started: string[] = [];
@@ -2542,11 +2645,14 @@ test('an acp setup whose stop timers run in one held pass still proves its group
       lifecycle: f.lifecycle,
       spawn: spawnCheckChild as AcpSpawn,
       schedule: (work, milliseconds) => {
-        if (holding && (milliseconds === 100 || milliseconds === 250)) {
+        if (
+          holding &&
+          (milliseconds === ANSWERED_CLOSE.termMs || milliseconds === ANSWERED_CLOSE.killMs)
+        ) {
           held.push(work);
           return () => {};
         }
-        if (holding && milliseconds === 500) {
+        if (holding && milliseconds === ANSWERED_CLOSE.cutoffMs) {
           holding = false;
           for (const timer of held) timer();
           work();

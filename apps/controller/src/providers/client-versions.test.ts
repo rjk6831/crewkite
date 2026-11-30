@@ -221,7 +221,7 @@ test('Settings and the CLI name the found version and the state in plain words',
   }
 });
 
-test('the chat path still refuses a client file its group or other users can write, in a shared folder or owned by another account', () => {
+test('the chat path still refuses a client file its group or other users can write, in a shared folder or owned by another account, and passes an OpenAI client the size of the desktop app build', () => {
   const uid = process.getuid?.() ?? 0;
   const other = uid + 1;
   const file = (mode: number, owner = uid, size = 10, regular = true) => ({
@@ -231,7 +231,7 @@ test('the chat path still refuses a client file its group or other users can wri
     mode: 0o100000 | mode,
   });
   const folder = (mode: number) => ({ mode: 0o040000 | mode });
-  for (const [stat, parent, verdict] of [
+  for (const [stat, parent, verdict, maximum = 1024] of [
     [file(0o755), folder(0o755), 'trusted'],
     [file(0o700), folder(0o700), 'trusted'],
     [file(0o555), folder(0o775), 'trusted'],
@@ -245,11 +245,13 @@ test('the chat path still refuses a client file its group or other users can wri
     [file(0o777, other), folder(0o777), 'foreign-owner'],
     [file(0o755, uid, 2048), folder(0o755), 'not-a-client'],
     [file(0o755, uid, 10, false), folder(0o755), 'not-a-client'],
+    // The OpenAI client inside the desktop app is a 298,723,264 byte build of 0.169.0-alpha.11.1.
+    [file(0o755, uid, 298_723_264), folder(0o755), 'trusted', CLIENT_VERSIONS.openai.maximumBytes],
   ] as const)
     assert.equal(
-      clientFileTrust(stat, 1024, uid, parent),
+      clientFileTrust(stat, maximum, uid, parent),
       verdict,
-      `${stat.mode.toString(8)} in ${parent.mode.toString(8)}`,
+      `${stat.mode.toString(8)} in ${parent.mode.toString(8)}, ${stat.size} bytes`,
     );
 });
 

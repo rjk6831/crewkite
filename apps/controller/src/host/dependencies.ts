@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { dirname, join, posix, resolve } from 'node:path';
 import {
   type CommandResult,
+  canonicalJson,
   DEPENDENCIES_NEED_PREPARATION,
   type DependencyLayout,
   type DependencyPreparation,
@@ -320,11 +321,16 @@ const CHANGED: Record<string, DependencyPreparationReason> = {
   workspaceDigest: 'stale-workspace',
   manifestDigests: 'stale-manifest',
 };
-/** Every reason the inputs differ, one per kind, in the order of CHANGED. Empty when none does. */
+/**
+ * Every reason the inputs differ, one per kind, in the order of CHANGED. Empty when none does.
+ * The store writes a record with its keys sorted, so a saved record lists the manifests in another
+ * order than a fresh read when a workspace folder sorts before package.json. Both sides are
+ * compared in canonical form, so only content counts.
+ */
 export function staleReasons(saved: Inputs, current: Inputs): DependencyPreparationReason[] {
   const reasons = new Set<DependencyPreparationReason>();
   for (const [key, reason] of Object.entries(CHANGED))
-    if (JSON.stringify(saved[key as keyof Inputs]) !== JSON.stringify(current[key as keyof Inputs]))
+    if (canonicalJson(saved[key as keyof Inputs]) !== canonicalJson(current[key as keyof Inputs]))
       reasons.add(reason);
   return [...reasons];
 }

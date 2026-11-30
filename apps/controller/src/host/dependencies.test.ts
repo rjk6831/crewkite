@@ -243,16 +243,18 @@ test('a module in an ancestor node_modules is not found from the prepared direct
   assert.equal(existsSync(join(leaky.scratch, 'node_modules')), false);
 });
 
-test('a pnpm workspace prepares with its workspace links, and a link that leaves the project is refused', async (t) => {
+test('a pnpm workspace prepares with its workspace links and stays ready when read back, and a link that leaves the project is refused', async (t) => {
   // pnpm 9 writes link: in the lockfile for every workspace:* dependency. CrewKite's own
   // repository is such a workspace, so refusing them left every gate without dependencies.
-  const workspace = (link: string) => ({
+  // Its folders are apps/ and packages/. A folder that sorts before package.json changes the
+  // order of the manifest digests once the record is stored, so both kinds are prepared here.
+  const workspace = (link: string, folder: string) => ({
     'package.json': JSON.stringify({
       name: 'shop',
       dependencies: { tiny: '^1.0.0', lib: 'workspace:*' },
     }),
-    'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n",
-    'packages/lib/package.json': JSON.stringify({ name: 'lib', version: '0.0.0' }),
+    'pnpm-workspace.yaml': `packages:\n  - '${folder}/*'\n`,
+    [`${folder}/lib/package.json`]: JSON.stringify({ name: 'lib', version: '0.0.0' }),
     'pnpm-lock.yaml': [
       "lockfileVersion: '9.0'",
       '',
@@ -267,22 +269,23 @@ test('a pnpm workspace prepares with its workspace links, and a link that leaves
       '        specifier: ^1.0.0',
       '        version: 1.2.3',
       '',
-      '  packages/lib: {}',
+      `  ${folder}/lib: {}`,
       '',
     ].join('\n'),
   });
-  const installed = (project: string) => {
-    mkdirSync(join(project, 'packages/lib/node_modules'), { recursive: true });
-    symlinkSync('../packages/lib', join(project, 'node_modules/lib'));
+  const installed = (folder: string) => (project: string) => {
+    mkdirSync(join(project, `${folder}/lib/node_modules`), { recursive: true });
+    symlinkSync(`../${folder}/lib`, join(project, 'node_modules/lib'));
   };
-  for (const [link, state, reason] of [
-    ['link:packages/lib', 'prepared', null],
-    ['link:../outside', 'unsupported', 'external-link'],
+  for (const [folder, link, state, reason] of [
+    ['packages', 'link:packages/lib', 'prepared', null],
+    ['apps', 'link:apps/lib', 'prepared', null],
+    ['packages', 'link:../outside', 'unsupported', 'external-link'],
   ] as const) {
     const { scratch, taskId, preparer } = harness(t, {
       lock: 'pnpm',
-      files: workspace(link),
-      extra: installed,
+      files: workspace(link, folder),
+      extra: installed(folder),
     });
     const record = await preparer().prepare(taskId, 'thread', 'main');
     assert(record && record !== 'busy');
@@ -292,8 +295,10 @@ test('a pnpm workspace prepares with its workspace links, and a link that leaves
     // The workspace link is carried as a link that stays inside the copy.
     const copied = join(scratch, 'node_modules/lib');
     assert(lstatSync(copied).isSymbolicLink());
-    assert.equal(realpathSync(copied), realpathSync(join(scratch, 'packages/lib')));
-    assert.equal(preparer().environment(taskId, 'thread', 'main').ok, true);
+    assert.equal(realpathSync(copied), realpathSync(join(scratch, `${folder}/lib`)));
+    // The record is read back from the store here, as the gate and Accept read it.
+    const ready = preparer().environment(taskId, 'thread', 'main');
+    assert.equal(ready.ok ? 'ready' : ready.reason, 'ready', folder);
   }
 });
 

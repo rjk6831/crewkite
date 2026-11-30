@@ -345,6 +345,49 @@ test('a cloud family whose client is ready stays unconnected until the person pr
   assert.equal(after?.defaultModel, 'model-live');
 });
 
+test('an OpenAI list counts as kept only when the newest model read failed after it was read', () => {
+  const listedAt = '2026-11-18T09:00:00.000Z';
+  const listed = [{ model: 'gpt-fixture', efforts: ['medium'], defaultEffort: 'medium' }];
+  for (const [claim, models, read, kept] of [
+    [
+      'a failed read after the list keeps it',
+      listed,
+      { attemptedAt: '2026-11-18T11:00:00.000Z', reason: 'It did not answer.' },
+      listedAt,
+    ],
+    [
+      'a read that stored the list is fresh',
+      listed,
+      { attemptedAt: '2026-11-18T08:59:00.000Z', reason: null },
+      undefined,
+    ],
+    [
+      'a failure older than the list is not about it',
+      listed,
+      { attemptedAt: '2026-11-18T08:00:00.000Z', reason: 'It did not answer.' },
+      undefined,
+    ],
+    [
+      'a failure with no list keeps nothing',
+      [],
+      { attemptedAt: '2026-11-18T11:00:00.000Z', reason: 'It did not answer.' },
+      undefined,
+    ],
+  ] as const) {
+    const [openai] = buildChatCatalog({
+      profiles: [],
+      openAiModels: models,
+      openAiListedAt: models.length ? listedAt : null,
+      openAiModelRead: read,
+      local: localSetup(false),
+      connectedOnce: [...everyFamily],
+      windows: [],
+      nowMs: Date.parse('2026-11-18T12:00:00.000Z'),
+    }).families;
+    assert.equal(openai.keptListAt, kept, claim);
+  }
+});
+
 test('credits reach the catalog per family, and a reached limit counts until its reset', () => {
   const nowMs = Date.parse('2026-11-03T12:00:00.000Z');
   const observedAt = '2026-11-03T11:00:00.000Z';

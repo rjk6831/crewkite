@@ -1,4 +1,6 @@
 import { performance } from 'node:perf_hooks';
+import { parseClientVersion } from '../providers/client-versions.ts';
+import type { ManagedFamily } from '../providers/managed-client.ts';
 import { logEvent } from './timing.ts';
 
 export type ConnectFamily = 'openai' | 'anthropic' | 'google' | 'local';
@@ -17,6 +19,32 @@ export function connectLine(
     return `connect ${family} ${mode} ok ms=${Math.max(0, Math.round(result.ms))}`;
   const reason = result.reason && CODE.test(result.reason) ? result.reason : 'unknown';
   return `connect ${family} ${mode} failed reason=${reason}`;
+}
+
+// A bare host name. A URL, a path or a query fails it.
+const HOST = /^[a-z0-9][a-z0-9.-]{0,252}$/;
+
+/**
+ * One line per newer client fetch: the hosts it asked, the outcome and how long it took. A refused
+ * build's sentence stays on the card, and only its code goes in. A current line names a version
+ * and a reason only when it skipped a newer build refused before.
+ */
+export function fetchLine(
+  family: ManagedFamily,
+  ended: { outcome: string; version?: string; code?: string; hosts?: readonly string[] },
+  ms: number,
+): string {
+  const word = ['current', 'fetched', 'refused'].includes(ended.outcome) ? ended.outcome : 'failed';
+  const hosts = ended.hosts?.map((host) => (HOST.test(host) ? host : 'unknown')).join(',');
+  const version =
+    word !== 'failed' && (word !== 'current' || ended.version !== undefined)
+      ? ` version=${parseClientVersion(ended.version ?? '')?.text ?? 'unknown'}`
+      : '';
+  const reason =
+    word !== 'fetched' && (word !== 'current' || ended.code !== undefined)
+      ? ` reason=${ended.code && CODE.test(ended.code) ? ended.code : 'unknown'}`
+      : '';
+  return `fetch ${family} ${word} host=${hosts || 'none'}${version}${reason} ms=${Math.max(0, Math.round(ms))}`;
 }
 
 /**

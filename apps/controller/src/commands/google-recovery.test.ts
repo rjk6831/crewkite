@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn as spawnProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { type TestContext, test } from 'node:test';
@@ -306,6 +306,54 @@ test('a late completion after recovery settled its row publishes nothing and lea
       assert.equal(setup.state, 'blocked');
       assert.equal(setup.proofId, before.proofId);
     }
+  }
+});
+
+test('a quota read whose process is gone leaves no folder in the home', async (t) => {
+  const home = googleHome(t);
+  let start: 'spawn' | 'fail' = 'spawn';
+  const controller = home.open({
+    googleUsageSpawn: (_, __, spawnOptions) => {
+      if (start === 'fail') throw new Error('spawn failed');
+      const child = spawnCheckChild(
+        process.execPath,
+        ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(usageReport))})`],
+        spawnOptions,
+      );
+      home.spawned();
+      return child;
+    },
+  });
+  t.after(() => controller.close());
+  await home.ready(controller);
+  const folders = () => readdirSync(controller.home).filter((n) => n.startsWith('google-usage-'));
+  // Recovery settling the row from elsewhere is the read losing its own proof. Its folders wait
+  // for the sweep.
+  const settleElsewhere = () => {
+    const row = controller.store.googleMetadataOperations().at(-1);
+    assert(row?.state === 'owned');
+    controller.store.transaction(() =>
+      controller.store.finishGoogleMetadata(
+        row.command_id,
+        row.process_group,
+        home.clock.now(),
+        'owner-absent',
+      ),
+    );
+  };
+  const rows = [
+    { case: 'the client closed', start: 'spawn', outcome: 'applied', left: 0 },
+    { case: 'the client never started', start: 'fail', outcome: 'blocked', left: 0 },
+    { case: 'recovery settled the row', start: 'spawn', outcome: 'outcome-unknown', left: 2 },
+  ] as const;
+  for (const row of rows) {
+    for (const name of folders()) rmSync(join(controller.home, name), { recursive: true });
+    home.clock.advance(60_000);
+    start = row.start;
+    if (row.left) home.afterSpawn = settleElsewhere;
+    const result = await home.send(controller, 'ObserveUsage', { family: 'google' });
+    assert.equal(result.outcome, row.outcome, `${row.case}: ${result.reason}`);
+    assert.equal(folders().length, row.left, row.case);
   }
 });
 

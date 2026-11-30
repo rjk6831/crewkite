@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import {
   type Artifact,
@@ -67,8 +68,9 @@ import { TaskConversation } from '../conversation/conversation.ts';
 import { DesignChecks, findingMutations, findingsCommand } from '../design/check.ts';
 import type { PreviewHost } from '../design/screenshots.ts';
 import { DesignSystems, designCommand, designMutations } from '../design/service.ts';
-import { ConnectLog } from '../diagnostics/connect-log.ts';
+import { ConnectLog, fetchLine } from '../diagnostics/connect-log.ts';
 import { readDiagnostics } from '../diagnostics/read.ts';
+import { logEvent } from '../diagnostics/timing.ts';
 import { CandidateEvidence } from '../evidence/index.ts';
 import type { prepareToolchain } from '../evidence/toolchain-definition.ts';
 import { ToolchainVerification } from '../evidence/toolchain-verify.ts';
@@ -144,6 +146,7 @@ import type { startLocalDiscovery, startLocalReplacement } from '../providers/lo
 import type { LocalInputHelper, startLocalSecretInput } from '../providers/local/secure-input.ts';
 import {
   connectReadEnded,
+  type FetchOptions,
   fetchNewerClient,
   type ManagedFamily,
   refuseManagedClient,
@@ -303,9 +306,9 @@ export type ControllerOptions = {
   chatClients?: ChatClientResolvers;
   /**
    * CrewKite's own client copies: their folder and the one network access that fetches them.
-   * Without it nothing is fetched.
+   * Without it nothing is fetched. A test passes `host` so a fetch runs the same on any platform.
    */
-  managedClients?: { root: string; fetch: typeof fetch };
+  managedClients?: Pick<FetchOptions, 'root' | 'fetch' | 'host'>;
   /** Fixed Anthropic picker rows for a scripted setup, in place of reading the client. */
   anthropicModels?: readonly AnthropicLiveModel[];
   /** Digests of this boot and machine for a home. Tests pass their own. */
@@ -1271,9 +1274,18 @@ export class Controller {
   private chatCatalog(): ChatCatalogRead {
     const profiles = this.resolveProfiles();
     this.refreshAnthropicModels(profiles);
+    const openAiList = this.latestOpenAiModels(profiles);
+    let openAiModelRead = null;
+    try {
+      openAiModelRead = this.chatModelReadRecord();
+    } catch {
+      // A damaged read record says nothing about the list. The catalog still reads.
+    }
     return buildChatCatalog({
       profiles: profiles.map((profile) => profile.facts),
-      openAiModels: this.latestOpenAiModels(profiles)?.models ?? null,
+      openAiModels: openAiList?.models ?? null,
+      openAiListedAt: openAiList?.observedAt ?? null,
+      openAiModelRead,
       // A controller built with fixed profiles and no chat resolver lets those profiles decide.
       clients: Object.fromEntries(
         (['openai', 'anthropic'] as const)
@@ -1409,11 +1421,15 @@ export class Controller {
    * Check again looks for a newer published client, in the background. It runs only on that
    * press, one at a time per family, and only when a copy is already on the device: the person
    * asked CrewKite to look, and a download of some hundred megabytes should not start unasked.
-   * The next read of the client status names the fetched copy or says why it is not used.
+   * The next read of the client status names the fetched copy or says why it is not used. Each
+   * attempt writes one line to the controller log, so a fetch that got nothing says why there.
    */
   fetchNewerClient(family: ManagedFamily, installed: string | null, inUse?: string) {
     const managed = this.options.managedClients;
     if (!managed || !installed || this.closed || this.clientFetches.has(family)) return;
+    const started = performance.now();
+    const ended = (outcome: Parameters<typeof fetchLine>[1]) =>
+      logEvent(fetchLine(family, outcome, performance.now() - started));
     this.clientFetches.set(
       family,
       fetchNewerClient(family, {
@@ -1423,10 +1439,8 @@ export class Controller {
         now: this.now,
         signal: this.outputAbort.signal,
       })
-        .then(
-          () => {},
-          () => {},
-        )
+        // A throw names no host or code. Its line still shows the attempt and how long it ran.
+        .then(ended, () => ended({ outcome: 'unavailable' }))
         .finally(() => this.clientFetches.delete(family)),
     );
   }
@@ -1680,20 +1694,21 @@ export class Controller {
         reason: 'provider-unavailable',
         next: 'Install the OpenAI client and sign in, then refresh models.',
       };
-    const leftover = (this.chatModelReadRecord()?.groups ?? []).filter(
-      (group) => !groupAbsent(group),
-    );
+    const previous = this.chatModelReadRecord();
+    const leftover = (previous?.groups ?? []).filter((group) => !groupAbsent(group));
     if (leftover.length)
       return {
         outcome: 'blocked',
         reason: 'ownership-unknown',
         next: `CrewKite cannot confirm that process ${leftover.join(', ')} from the last model read ended. Refresh models checks again. If it stays, export diagnostics before taking further action.`,
       };
+    // The last failure stays on the record while this read runs, and after a crash ends it, so the
+    // card keeps saying the shown list is an old one. The end of the read writes its own reason.
     const record = ChatModelReadSchema.parse({
       version: 1,
       attemptedAt: this.now(),
       groups: [],
-      reason: null,
+      reason: previous?.reason ?? null,
     });
     const save = () =>
       this.store.transaction(() => this.retainNativeRecord(CHAT_MODEL_READ, record));

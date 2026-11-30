@@ -72,8 +72,8 @@ import type { ReviewPlan, startReview } from '../providers/openai/review.ts';
 
 // A repository writer leaves this long for the verify check and review that follow it.
 export const evaluationFloorMinutes = 11;
-// Owned cleanup escalates to SIGKILL within a second. A minute covers a slow host and matches the
-// whole-minute granularity of the minute ledger.
+// Owned cleanup escalates to SIGKILL within two seconds. A minute covers a slow host and matches
+// the whole-minute granularity of the minute ledger.
 export const cleanupReserveMs = 60_000;
 export const localHardwareStatus = (
   sampledAt: string,

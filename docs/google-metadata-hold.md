@@ -42,7 +42,7 @@ The Google card lists every operation that holds the gate, with its reason, also
 
 Refresh models in the card's action row runs discovery from Ready under the same gate. Setup stays Ready while it runs. A failure keeps the earlier list and stores why it failed. A lost sign-in is the one failure that leaves Ready, because the proof no longer holds. The CLI has the same two actions as `native setup recover` and `native setup refresh`.
 
-Each quota read made two folders in the home, and nothing removed them. By 13 November my home held 3,326 of each. Once every metadata row has settled and no Google operation runs, recovery removes folders whose names match what a quota read creates. It works in batches of 32 and checks the gate again before each batch. A folder that is a link, is not mine or is open to other users stays.
+Each quota read made two folders in the home, and nothing removed them. By 13 November my home held 3,326 of each. A read now removes its own two folders when it ends, if it settled its row as closed with the group gone or never started a process. A read that cannot prove its group gone leaves them. Once every metadata row has settled and no Google operation runs, recovery removes folders whose names match what a quota read creates. It works in batches of 32 and checks the gate again before each batch. A folder that is a link, is not mine or is open to other users stays.
 
 ## Tests
 
@@ -53,6 +53,7 @@ The tests run on real SQLite in temporary homes with scripted clients. None of t
 - A table in `google-recovery.test.ts` checks the rule. `ESRCH` releases a row. A refused probe, a group that answers with no younger process behind its number, a row with no group, a running read and an interrupted sign-in at startup each hold with their own reason. The only calls are signal 0.
 - A held row whose process number now belongs to a younger process settles as owner-absent. The test in `google-recovery.test.ts` starts a real process and records rows against its PID. A row recorded after the process started, or less than an hour before, holds. A row recorded two hours before settles at startup with its receipt, and the process is never signalled.
 - The same file checks that a late completion after recovery publishes nothing and leaves newer setup alone, and that only a person releases an interrupted sign-in.
+- The same file checks that a quota read whose client closed, or never started, leaves no folder in the home, and that a read whose row recovery settled from elsewhere leaves both for the sweep.
 - `apps/controller/src/commands/google-model-refresh.test.ts` checks that a refresh from Ready replaces the list, that a failed refresh keeps Ready, the proof and the list with its evidence, and that a refresh is refused while another operation holds the gate.
 - `apps/controller/src/commands/google-usage-sweep.test.ts` checks that the sweep removes only folders shaped like the ones a quota read makes, removes nothing while a Google operation could own a folder, and stops between batches once one could.
 

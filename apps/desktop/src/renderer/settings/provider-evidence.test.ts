@@ -79,6 +79,25 @@ test('each card states sign-in, models, quota age and a blocker as separate fact
       },
     ],
     [
+      'a failed model read keeps the earlier list and the card says so',
+      [
+        'openai',
+        entry({
+          family: 'openai',
+          models: Array.from({ length: 10 }, (_, index) => ({
+            model: `m${index}`,
+            label: `M${index}`,
+            efforts: [],
+            defaultEffort: 'medium' as const,
+          })),
+          keptListAt: '2026-11-18T09:00:00.000Z',
+        }),
+        { googleAcpSetup: null },
+        now,
+      ],
+      { models: '10 listed, read 3 h ago. Last refresh failed, earlier list kept' },
+    ],
+    [
       'a running quota read is normal work and is not a blocker',
       [
         'google',

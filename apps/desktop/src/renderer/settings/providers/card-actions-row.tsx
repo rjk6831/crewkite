@@ -3,12 +3,12 @@ import { useRef, useState } from 'react';
 import type { Workspace } from '../../source.ts';
 import { stuckHolds } from '../provider-evidence.ts';
 import {
-  actionCommand,
   actionResult,
   CARD_ACTIONS,
   type CardActionId,
   type CardFamily,
   clientCopyLine,
+  sendCardAction,
 } from './card-actions.ts';
 import { connectedOnce } from './connect-copy.ts';
 
@@ -64,12 +64,10 @@ export function CardActions({
     let line: string;
     try {
       // The row shows its own refusal. The workspace's command path would raise a page error too.
-      const outcome = await source.command(
-        actionCommand(id, family, {
-          revision: setup?.revision ?? 0,
-          proofId: setup?.proofId ?? '',
-        }),
-      );
+      const outcome = await sendCardAction((command) => source.command(command), id, family, {
+        revision: setup?.revision ?? 0,
+        proofId: setup?.proofId ?? '',
+      });
       await workspace.refresh().catch(() => {});
       line = actionResult(
         id,

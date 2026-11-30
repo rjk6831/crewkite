@@ -70,13 +70,17 @@ export function providerEvidence(
       usage: 'None. Runs on this computer',
       blocker: null,
     };
+  // The catalog marks a list the newest read failed to replace, so the card names its age.
+  const kept = readAgo(entry.keptListAt, now)?.toLowerCase();
   return {
     signIn: entry.connected
       ? 'Connected on this device'
       : entry.reason === 'signed-out'
         ? 'Sign-in needed'
         : 'Not connected',
-    models: `${count} listed`,
+    models: kept
+      ? `${count} listed, ${kept}. Last refresh failed, earlier list kept`
+      : `${count} listed`,
     usage,
     blocker: null,
   };

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ConnectLog, connectLine } from './connect-log.ts';
+import type { FetchOutcome } from '../providers/managed-client.ts';
+import { ConnectLog, connectLine, fetchLine } from './connect-log.ts';
 
 test('a connect line names the family, the mode and either the time or a reason code only', () => {
   const rows = [
@@ -17,6 +18,65 @@ test('a connect line names the family, the mode and either the time or a reason 
     {
       line: connectLine('local', 'auto', { reason: null }),
       want: 'connect local auto failed reason=unknown',
+    },
+  ];
+  for (const row of rows) assert.equal(row.line, row.want);
+});
+
+test('a fetch line names the family, the host and the outcome, and never a URL, a query or a reply', () => {
+  const both = ['cdn.agentclientprotocol.com', 'dl.google.com'];
+  const refused: FetchOutcome = {
+    outcome: 'refused',
+    version: '0.170.0',
+    reason: 'Its signature does not name the OpenAI Developer ID team 2DC432GLL2.',
+    code: 'signature',
+    hosts: ['registry.npmjs.org'],
+  };
+  const rows = [
+    {
+      line: fetchLine('google', { outcome: 'current', hosts: both.slice(0, 1) }, 411.6),
+      want: 'fetch google current host=cdn.agentclientprotocol.com ms=412',
+    },
+    // A newer build refused before is skipped, and the line says which and why.
+    {
+      line: fetchLine(
+        'anthropic',
+        {
+          outcome: 'current',
+          version: '2.1.400',
+          code: 'refused-before',
+          hosts: ['downloads.example'],
+        },
+        96,
+      ),
+      want: 'fetch anthropic current host=downloads.example version=2.1.400 reason=refused-before ms=96',
+    },
+    {
+      line: fetchLine('google', { outcome: 'fetched', version: '1.5.6', hosts: both }, 48210),
+      want: 'fetch google fetched host=cdn.agentclientprotocol.com,dl.google.com version=1.5.6 ms=48210',
+    },
+    // The card's sentence stays on the card. The line carries its code.
+    {
+      line: fetchLine('openai', refused, 61022),
+      want: 'fetch openai refused host=registry.npmjs.org version=0.170.0 reason=signature ms=61022',
+    },
+    {
+      line: fetchLine('anthropic', { outcome: 'unavailable', code: 'platform', hosts: [] }, 0.2),
+      want: 'fetch anthropic failed host=none reason=platform ms=0',
+    },
+    // A reply's words, a URL with a query or a version that does not parse never reach the log.
+    {
+      line: fetchLine(
+        'openai',
+        {
+          outcome: 'refused',
+          version: 'Not Found',
+          code: 'Not Found: https://registry.npmjs.org/x?token=abc',
+          hosts: ['registry.npmjs.org/x?token=abc'],
+        },
+        5,
+      ),
+      want: 'fetch openai refused host=unknown version=unknown reason=unknown ms=5',
     },
   ];
   for (const row of rows) assert.equal(row.line, row.want);

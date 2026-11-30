@@ -504,7 +504,9 @@ export class ControllerClient {
                             ? 35000
                             : // A setup step can first wait up to 20 s for a quota read, then
                               // runs to its own deadline: 300 s for the browser sign-in, 30 s
-                              // to initialize and 20 s to discover.
+                              // to initialize and 20 s to discover. Refresh models can wait up
+                              // to 25 s for a model read CrewKite started itself. That read
+                              // moves the setup, so the press is then answered at once.
                               command.command === 'AuthenticateGoogleAcp'
                               ? 330000
                               : command.command === 'InitializeGoogleAcp'

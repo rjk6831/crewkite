@@ -4,8 +4,10 @@ import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { Writable } from 'node:stream';
 import { z } from 'zod';
+import { logTiming } from '../../../diagnostics/timing.ts';
 import { groupAbsent, type Schedule } from '../../../host/worker.ts';
 import { CLIENT_VERSIONS } from '../../client-versions.ts';
+import { ANSWERED_CLOSE, type CloseTiming, endedCleanly, FAILED_CLOSE } from '../exit.ts';
 import {
   type AcpClient,
   isAcpBundle,
@@ -472,6 +474,7 @@ export class AcpConnection {
   private sent = 0;
   private received = 0;
   private frames = 0;
+  private ignoring = false;
   private failure: AcpError | null = null;
   private firstDiagnostic: AcpDiagnostic | null = null;
   get diagnostic() {
@@ -541,6 +544,17 @@ export class AcpConnection {
     if (!this.incoming.delete(id)) throw new AcpError('protocol', { site: 'correlation' });
     this.write({ jsonrpc: '2.0', id, result });
   }
+  /**
+   * The work has every reply it asked for. Output after this is counted and dropped, and so is a
+   * partial line already held. A frame read in the same chunk as the last reply still reaches the
+   * handlers, since the work returns after that chunk. No handler sees it and nothing answers it, so an agent that keeps
+   * talking while it shuts down can neither act nor fail a finished step. A request the agent
+   * sent earlier and never got an answer to still fails at end of output.
+   */
+  ignoreFurtherFrames() {
+    this.ignoring = true;
+    this.pending = Buffer.alloc(0);
+  }
   fail(error: AcpError) {
     if (this.failure) return;
     this.failure = error;
@@ -555,6 +569,10 @@ export class AcpConnection {
   }
   push(chunk: Uint8Array) {
     if (this.failure) return;
+    if (this.ignoring) {
+      this.received += chunk.byteLength;
+      return;
+    }
     let diagnostic: AcpDiagnostic = { site: 'json-bound' };
     try {
       this.received += chunk.byteLength;
@@ -719,12 +737,15 @@ export function startAcpProcess<T>(
     stopping = false,
     finished = false,
     completed = false,
-    cleanupTerminated = false,
     stderrBytes = 0;
   let stopper: (() => void) | undefined;
   let code: number | null = null,
     signal: NodeJS.Signals | null = null;
   let killedAt: number | undefined;
+  // Every signal CrewKite sent to the group, for the close line. The exit verdict reads it only
+  // when no reason is set, and every path that signals before a complete reply sets one first,
+  // so then each of these came after the reply.
+  const sent: NodeJS.Signals[] = [];
   let streamsClosed = false;
   const closed = Promise.withResolvers<void>();
   const failed = Promise.withResolvers<never>();
@@ -735,14 +756,14 @@ export function startAcpProcess<T>(
       try {
         process.kill(-group, value);
         if (value === 'SIGKILL') killedAt ??= now();
-        if (completed && reason === null && value === 'SIGTERM') cleanupTerminated = true;
+        sent.push(value);
       } catch {}
     }
   }
-  function shutdown() {
+  function shutdown(close: CloseTiming = FAILED_CLOSE) {
     if (!child.stdin.destroyed) child.stdin.end();
-    timers.push(schedule(() => kill('SIGTERM'), 100));
-    timers.push(schedule(() => kill('SIGKILL'), 250));
+    timers.push(schedule(() => kill('SIGTERM'), close.termMs));
+    timers.push(schedule(() => kill('SIGKILL'), close.killMs));
   }
   const connection = new AcpConnection(
     child.stdin,
@@ -793,14 +814,14 @@ export function startAcpProcess<T>(
   // client that exited in time would read as unowned. The cutoff decides after one poll phase. A
   // group already gone gets one more turn for its queued close, and a group still present gets
   // the usual gap after a late kill.
-  function cutoff(settle: () => void) {
+  function cutoff(close: CloseTiming, settle: () => void) {
     setImmediate(() => {
       if (finished || streamsClosed) return;
       if (group > 0 && groupAbsent(group)) {
         timers.push(schedule(settle, 0));
         return;
       }
-      const late = killedAt === undefined ? 0 : killedAt + 250 - now();
+      const late = killedAt === undefined ? 0 : killedAt + close.cutoffMs - close.killMs - now();
       if (late > 0) timers.push(schedule(settle, late));
       else settle();
     });
@@ -851,17 +872,26 @@ export function startAcpProcess<T>(
         failed.promise,
       ]);
       completed = true;
+      connection.ignoreFurtherFrames();
     } catch (error) {
       connection.noteDiagnostic(acpErrorAt(error, { site: 'work' }).diagnostic);
       reason ??= error instanceof AcpError ? error.reason : 'protocol';
     }
     working = false;
     {
-      shutdown();
+      // The long close has to end before the deadline timer fires. A reply that came in time must
+      // not read as late because CrewKite waited on the exit.
+      const room = options.timeoutMs - 1000 - (now() - started);
+      const close =
+        completed && reason === null && room >= ANSWERED_CLOSE.cutoffMs
+          ? ANSWERED_CLOSE
+          : FAILED_CLOSE;
+      const closing = now();
+      shutdown(close);
       const closedInTime = await Promise.race([
         closed.promise.then(() => true),
         new Promise<false>((resolve) =>
-          timers.push(schedule(() => cutoff(() => resolve(false)), 500)),
+          timers.push(schedule(() => cutoff(close, () => resolve(false)), close.cutoffMs)),
         ),
       ]);
       const quiescent = closedInTime && group > 0 && groupAbsent(group);
@@ -879,11 +909,13 @@ export function startAcpProcess<T>(
       finished = true;
       for (const cancel of timers) cancel();
       if (!closedInTime) kill('SIGKILL');
-      // A completed response survives the SIGTERM sent for owned cleanup.
-      const expectedExit =
-        (code === 0 && signal === null) ||
-        (completed && cleanupTerminated && code === null && signal === 'SIGTERM');
-      if (quiescent && reason === null && !expectedExit) {
+      // The reply is in, so the exit is cleanup. Any exit code is clean, and so is a signal
+      // CrewKite sent. A signal from anywhere else is still reported.
+      if (
+        quiescent &&
+        reason === null &&
+        !endedCleanly({ answered: completed, signal, cleanup: sent })
+      ) {
         connection.noteDiagnostic({ site: 'exit' });
         reason = 'protocol';
       }
@@ -891,6 +923,9 @@ export function startAcpProcess<T>(
         connection.noteDiagnostic({ site: 'deadline' });
         reason = 'deadline';
       }
+      logTiming(
+        `google agent close ms=${Math.round(now() - closing)} code=${code ?? 'none'} signal=${signal ?? 'none'} sent=${sent.map((value) => value.slice(3)).join('+') || 'none'} reason=${reason ?? 'none'}`,
+      );
       return {
         metadata,
         reason,

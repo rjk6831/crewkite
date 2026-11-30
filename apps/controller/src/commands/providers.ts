@@ -120,9 +120,19 @@ export class ProviderCommands {
       command.command === 'StopGoogleAcpSetup' || this.acpSetupRuntime?.key === command.key
         ? undefined
         : this.usageRead?.promise;
-    if (reading) {
+    // A model read CrewKite started on its own holds the setup while it runs. A Refresh models
+    // press waits for it, as it waits for a quota read, and is answered on the setup that read
+    // left. The read's own 25 second deadline bounds the wait.
+    const qualifying =
+      command.command === 'RefreshGoogleAcpModels' &&
+      this.acpQualifyTarget &&
+      this.acpSetupRuntime?.key === this.acpQualifyTarget.key
+        ? this.acpSetupRuntime.promise
+        : undefined;
+    const waiting = reading ?? qualifying;
+    if (waiting) {
       const run = () => this.startAcpSetup(command, principal);
-      return reading.then(run, run);
+      return waiting.then(run, run);
     }
     return this.startAcpSetup(command, principal);
   }
