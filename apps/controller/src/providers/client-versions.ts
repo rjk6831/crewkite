@@ -36,7 +36,11 @@ export const CLIENT_VERSIONS = {
     information: true,
     minimum: '0.133.0',
     update: 'npm install -g @openai/codex@latest',
-    maximumBytes: 256 * 1024 * 1024,
+    // The client inside the desktop app is 299 MB in 0.169.0-alpha.11.1, and the npm build of
+    // 0.163.0 is 250 MB. A file over the bound is skipped without a word, and the card then names
+    // an older copy. host/worker.ts refuses a command executable over 512 MiB, so a higher bound
+    // here would find a client that cannot run.
+    maximumBytes: 512 * 1024 * 1024,
     environment: {},
     // Codex finds its home from CODEX_HOME, else ~/.codex, and may create or touch it on any run.
     // The version read gets an empty private folder of its own, so it never reaches the person's

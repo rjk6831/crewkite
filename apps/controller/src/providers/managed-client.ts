@@ -73,7 +73,14 @@ type Source = {
   published: (read: Read, version: string) => Promise<Published>;
 };
 
-const json = (bytes: Buffer) => JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;
+// A reply that is not JSON is a listing CrewKite cannot read, the same as one missing a field.
+const json = (bytes: Buffer) => {
+  try {
+    return JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;
+  } catch {
+    throw new Error('registry');
+  }
+};
 const NPM = 'https://registry.npmjs.org/@openai%2fcodex';
 const RELEASES = 'https://downloads.claude.ai/claude-code-releases';
 // The native build inside the OpenAI platform package, the same path openAiNativeSibling reads.
@@ -193,14 +200,43 @@ const SOURCES: Record<ManagedFamily, Source> = {
   },
 };
 
-export type FetchOutcome =
+/** Why a build was dropped, as one code for the controller log. */
+type RefusedCode = 'checksum' | 'layout' | 'link' | 'signature' | 'held-unrunnable';
+/**
+ * Why a fetch got no build this time, as one code for the controller log. registry: the vendor's
+ * listing did not read as a build CrewKite may fetch. unpublished: it names no macOS arm64 build
+ * with the checksum CrewKite needs. host: a URL that does not parse or names another host. http: a
+ * reply other than 200. network: the request or its reply failed on the way. stalled: a stall,
+ * the 30 minute bound or a controller close. signature-unchecked: the signature check ended with
+ * no verdict. local: a step on this computer failed, such as a folder, a file write or the unpack.
+ */
+type UnavailableCode =
+  | 'platform'
+  | 'prerelease'
+  | 'registry'
+  | 'unpublished'
+  | 'host'
+  | 'http'
+  | 'too-large'
+  | 'network'
+  | 'stalled'
+  | 'signature-unchecked'
+  | 'local';
+// The errors this file throws on purpose. Anything else came from a step on this computer.
+const THROWN = new Set<string>(['registry', 'unpublished', 'host', 'http', 'too-large', 'network']);
+
+type Ended =
   | { outcome: 'fetched'; version: string }
-  /** Nothing newer is published, or the newer build already failed a check that would fail again. */
+  /** Nothing newer is published. */
   | { outcome: 'current' }
+  /** The newer build already failed a check that would fail again, so it is not fetched. */
+  | { outcome: 'current'; version: string; code: 'refused-before' }
   /** The download was dropped. The reason is one sentence for the card. */
-  | { outcome: 'refused'; version: string; reason: string }
+  | { outcome: 'refused'; version: string; reason: string; code: RefusedCode }
   /** No answer this time: another platform, the network, a stalled download. Nothing is recorded. */
-  | { outcome: 'unavailable' };
+  | { outcome: 'unavailable'; code: UnavailableCode };
+/** `hosts` names each host a request went to, from the family's fixed list and never a reply. */
+export type FetchOutcome = Ended & { hosts: string[] };
 
 export type FetchOptions = {
   /** CrewKite's own client folder, from `managedClientRoot`. */
@@ -328,11 +364,22 @@ export async function fetchNewerClient(
   family: ManagedFamily,
   options: FetchOptions,
 ): Promise<FetchOutcome> {
+  const asked = new Set<string>();
+  const ended = await fetchFrom(family, options, asked);
+  return { ...ended, hosts: [...asked] };
+}
+
+async function fetchFrom(
+  family: ManagedFamily,
+  options: FetchOptions,
+  asked: Set<string>,
+): Promise<Ended> {
   const source = SOURCES[family];
   const command = CLIENT_VERSIONS[family].command;
   const host = options.host ?? process;
   // A Developer ID signature exists only on macOS, and arm64 is the build CrewKite runs there.
-  if (host.platform !== 'darwin' || host.arch !== 'arm64') return { outcome: 'unavailable' };
+  if (host.platform !== 'darwin' || host.arch !== 'arm64')
+    return { outcome: 'unavailable', code: 'platform' };
   const stall = new AbortController();
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const watch = () => {
@@ -351,18 +398,23 @@ export async function fetchNewerClient(
     hash?: Hash,
     path?: string,
   ) => {
-    const target = new URL(url);
-    if (target.protocol !== 'https:' || target.host !== host) throw new Error('host');
+    const target = URL.parse(url);
+    if (target?.protocol !== 'https:' || target.host !== host) throw new Error('host');
+    asked.add(host);
     watch();
-    const response = await options.fetch(url, {
-      signal,
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-    });
+    // The reply failing, before or during its body, is the network. A local file write carries
+    // its syscall and stays a local failure, and an abort stays an abort.
+    const network = (error: unknown): never => {
+      if (signal.aborted || !(error instanceof Error) || THROWN.has(error.message)) throw error;
+      if ('syscall' in error) throw error;
+      throw new Error('network');
+    };
+    const response = await options
+      .fetch(url, { signal, redirect: 'error', credentials: 'omit', cache: 'no-store' })
+      .catch(network);
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel();
-      throw new Error('unavailable');
+      throw new Error('http');
     }
     const kept: Buffer[] = [];
     let size = 0;
@@ -382,7 +434,7 @@ export async function fetchNewerClient(
         ? createWriteStream(path, { flags: 'wx', mode: 0o600 })
         : new Writable({ write: (_chunk, _encoding, done) => done() }),
       { signal },
-    );
+    ).catch(network);
     return Buffer.concat(kept);
   };
   // Each URL is read once per fetch. Google's version and its archive come from one registry GET.
@@ -397,32 +449,34 @@ export async function fetchNewerClient(
   let archive: string | undefined;
   try {
     const latest = parseClientVersion(await source.latest(read));
+    if (!latest) return { outcome: 'unavailable', code: 'registry' };
     // A prerelease is never what the vendor calls its latest build.
-    if (!latest || latest.prerelease) return { outcome: 'unavailable' };
+    if (latest.prerelease) return { outcome: 'unavailable', code: 'prerelease' };
     const version = latest.text;
+    if (!newerClientVersion(version, options.installed)) return { outcome: 'current' };
     const before = readManagedRecord(options.root, family);
     if (
-      !newerClientVersion(version, options.installed) ||
       (before.notUsed?.sticky && before.notUsed.version === version) ||
       // A build the Google route refused would fail the same checks again. Its download would
       // have a new digest, so the version decides here.
       before.refused?.some((build) => build.version === version)
     )
-      return { outcome: 'current' };
+      return { outcome: 'current', version, code: 'refused-before' };
     // A download takes minutes. The route may record a refusal or a sign-in meanwhile, so each
     // write reads the record again and changes only what the fetch owns.
-    const refuse = (reason: string, sticky: boolean): FetchOutcome => {
+    const refuse = (code: RefusedCode, reason: string, sticky: boolean): Ended => {
       writeRecord(options.root, family, {
         ...readManagedRecord(options.root, family),
         notUsed: { version, at: options.now(), reason, sticky },
       });
-      return { outcome: 'refused', version, reason };
+      return { outcome: 'refused', version, reason, code };
     };
     if (managedVersions(options.root, family).includes(version)) {
       // CrewKite holds this build and discovery, which just ran, did not pick it: its version
       // could not be read or it sits below the minimum. It goes like any refused build, so it
       // does not stand in the way of the next one.
       const outcome = refuse(
+        'held-unrunnable',
         'CrewKite holds this build and could not run it: its version could not be read or it is older than the minimum.',
         true,
       );
@@ -452,6 +506,7 @@ export async function fetchNewerClient(
     if (published.hash && hash?.digest(published.hash.encoding) !== published.hash.value)
       // A cut download reads the same as a changed one, so the same version may be tried again.
       return refuse(
+        'checksum',
         `The download did not match the checksum ${source.vendor} publishes for it.`,
         false,
       );
@@ -483,12 +538,12 @@ export async function fetchNewerClient(
       join(staging, published.form === 'archive' ? published.cmd : command),
     );
     if (!executable.startsWith(`${realpathSync(staging)}/`) || !lstatSync(executable).isFile())
-      return refuse('The download holds no client where the package keeps it.', true);
+      return refuse('layout', 'The download holds no client where the package keeps it.', true);
     let programs: string[];
     try {
       programs = [...new Set([executable, ...machOFiles(staging)])];
     } catch {
-      return refuse('The download holds a link that leaves its own folder.', true);
+      return refuse('link', 'The download holds a link that leaves its own folder.', true);
     }
     try {
       // The client and every helper program and library beside it must name the vendor.
@@ -498,9 +553,11 @@ export async function fetchNewerClient(
       }
     } catch (error) {
       // A check that ran out of time proves nothing about the signature.
-      if (signal.aborted || (error instanceof Error && error.message !== 'signature-refused'))
-        return { outcome: 'unavailable' };
+      if (signal.aborted) return { outcome: 'unavailable', code: 'stalled' };
+      if (error instanceof Error && error.message !== 'signature-refused')
+        return { outcome: 'unavailable', code: 'signature-unchecked' };
       return refuse(
+        'signature',
         `Its signature does not name the ${source.vendor} Developer ID team ${source.team}.`,
         true,
       );
@@ -531,8 +588,11 @@ export async function fetchNewerClient(
       notUsed: current.notUsed?.sha256 ? current.notUsed : null,
     });
     return { outcome: 'fetched', version };
-  } catch {
-    return { outcome: 'unavailable' };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (THROWN.has(message)) return { outcome: 'unavailable', code: message as UnavailableCode };
+    if (signal.aborted) return { outcome: 'unavailable', code: 'stalled' };
+    return { outcome: 'unavailable', code: 'local' };
   } finally {
     clearTimeout(watchdog);
     if (staging) rmSync(staging, { recursive: true, force: true });

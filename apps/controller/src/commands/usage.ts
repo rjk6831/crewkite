@@ -1,5 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
   type Artifact,
@@ -43,6 +43,7 @@ import {
 import { deriveWindow } from '../usage/index.ts';
 import type { Controller } from './controller.ts';
 import { googleTermsAcknowledged } from './google-terms.ts';
+import { removeUsageDirectory } from './google-usage-sweep.ts';
 import {
   OpenAiUsageReadSchema,
   ProviderUsageBatchSchema,
@@ -1019,6 +1020,7 @@ export class UsageCommands {
     this.googleUsageReport = undefined;
     let result: CommandResult = { outcome: 'blocked', reason: 'usage-read-failed' };
     let beforeSpawn = true;
+    let directory: string | undefined, temporaryDirectory: string | undefined;
     const current = () => {
       const reader = this.store.googleUsageReader();
       if (
@@ -1035,8 +1037,8 @@ export class UsageCommands {
     };
     try {
       current();
-      const directory = mkdtempSync(join(this.home, 'google-usage-'));
-      const temporaryDirectory = mkdtempSync(join(this.home, 'google-usage-tmp-'));
+      directory = mkdtempSync(join(this.home, 'google-usage-'));
+      temporaryDirectory = mkdtempSync(join(this.home, 'google-usage-tmp-'));
       const handle = startGoogleUsage({
         client: resolution.client,
         repositoryRoot: this.home,
@@ -1186,6 +1188,17 @@ export class UsageCommands {
         result = { outcome: 'outcome-unknown', reason: 'google-ownership-unknown' };
       }
     } finally {
+      // Only a row this read settled as closed or never-spawned proves no process of its group can
+      // still write to these folders. Any other end leaves them for recovery's sweep. Timed reads
+      // run about every 90 s, so a pair left by each would pile up until the next start.
+      try {
+        const row = this.store.googleMetadataOperation(commandId);
+        if (row?.settlement === 'closed' || row?.settlement === 'never-spawned') {
+          const root = realpathSync(this.home);
+          for (const path of [directory, temporaryDirectory])
+            if (path) removeUsageDirectory(root, basename(path));
+        }
+      } catch {}
       runtime.resolve(CommandResultSchema.parse(result));
     }
   }

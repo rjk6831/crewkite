@@ -1381,6 +1381,12 @@ export const ChatCatalogEntrySchema = z.strictObject({
   credits: ChatCreditsSchema.nullable().optional(),
   /** The person's Allow credit spending switch. Present for OpenAI and Anthropic only. */
   creditSpending: z.boolean().optional(),
+  /**
+   * The newest model read failed and `models` is the list read at this time, before it. A read
+   * still running keeps the last failure. Missing when the newest read stored the list, no list
+   * is held or the read record cannot be read. OpenAI only.
+   */
+  keptListAt: timestamp.optional(),
 });
 export const ChatCatalogReadSchema = z.strictObject({
   families: z.array(ChatCatalogEntrySchema).max(4),

@@ -18,7 +18,7 @@ I separate an interrupted metadata result from the ownership that blocks the nex
 - Earlier observations keep their timestamps. The setup proof and Ready stay.
 - Startup never releases an interrupted sign-in. Recover can, after the same probe. The setup then reads its sign-in as unknown and waits for the person to sign in again, and nothing discovers on the older proof first. The card says that a sign-in still open in the browser may complete.
 - A group that answers, a refused probe, a row with no recorded group, a live runtime and a known machine, namespace or provenance conflict keep the hold. Missing legacy identity alone does not. Each hold has one fixed line of copy, and the snapshot lists every row that holds the gate with its reason, so Ready never hides one.
-- With every row settled and no Google owner registered, the controller may remove the reserved temporary usage directories under the same home contract. That clears disposable storage and proves nothing about an escaped process.
+- With every row settled and no Google owner registered, the controller may remove the reserved temporary usage directories under the same home contract. That clears disposable storage and proves nothing about an escaped process. A quota read also removes its own two directories when it settles its row as closed or never spawned.
 
 The zero probe is the only call. Recovery never sends a signal to a historical process number, and no acknowledgment or clock comparison counts as proof of absence.
 

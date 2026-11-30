@@ -210,7 +210,12 @@ test('a fetched client is kept and run only when its bytes match the published c
     host: mac,
     now,
   });
-  assert.deepEqual(second, { outcome: 'current' });
+  assert.deepEqual(second, {
+    outcome: 'current',
+    version: '2.1.400',
+    code: 'refused-before',
+    hosts: ['downloads.claude.ai'],
+  });
   assert.deepEqual(again.asked, [`${releases}/latest`]);
 
   // The registry names a tarball on another host. It is never asked and nothing is kept.
@@ -224,7 +229,7 @@ test('a fetched client is kept and run only when its bytes match the published c
     host: mac,
     now,
   });
-  assert.deepEqual(stray, { outcome: 'unavailable' });
+  assert.deepEqual(stray, { outcome: 'unavailable', code: 'host', hosts: ['registry.npmjs.org'] });
   assert.equal(
     moved.asked.some((url) => url.includes('downloads.example')),
     false,
@@ -243,7 +248,7 @@ test('a fetched client is kept and run only when its bytes match the published c
     host: mac,
     now,
   });
-  assert.deepEqual(kept, { outcome: 'fetched', version: '0.200.0' });
+  assert.deepEqual(kept, { outcome: 'fetched', version: '0.200.0', hosts: ['registry.npmjs.org'] });
   // The client and the helper beside it are each checked against the vendor's team.
   assert.deepEqual(checked.sort(), ['codex 2DC432GLL2', 'rg 2DC432GLL2']);
   // Only the npm registry was asked.
@@ -256,6 +261,62 @@ test('a fetched client is kept and run only when its bytes match the published c
   assert.equal(found.client?.executable.startsWith(`${signed.root}/openai/0.200.0/`), true);
   assert.deepEqual(found.status.copy?.fetched, { version: '0.200.0', at: now() });
   assert.equal(found.status.copy?.place, 'crewkite');
+});
+
+test('a client fetch that gets nothing says why in a code', async (t) => {
+  const rows: {
+    name: string;
+    family: 'anthropic' | 'google';
+    files: Record<string, string>;
+    signal?: AbortSignal;
+    /** A file where the family's clients folder goes, so the first local write fails. */
+    blocked?: boolean;
+    expect: FetchOutcome;
+  }[] = [
+    {
+      name: 'a 404 for the latest pointer',
+      family: 'anthropic',
+      files: {},
+      expect: { outcome: 'unavailable', code: 'http', hosts: ['downloads.claude.ai'] },
+    },
+    {
+      name: 'a registry body that is not JSON',
+      family: 'google',
+      files: { [registry]: '<html>Service Unavailable</html>' },
+      expect: { outcome: 'unavailable', code: 'registry', hosts: ['cdn.agentclientprotocol.com'] },
+    },
+    // A controller close aborts the fetch. The reply arrives and its body is never read.
+    {
+      name: 'a fetch the controller aborted',
+      family: 'anthropic',
+      files: anthropicRelease('2.1.400', script('2.1.400 (Claude Code)')),
+      signal: AbortSignal.abort(),
+      expect: { outcome: 'unavailable', code: 'stalled', hosts: ['downloads.claude.ai'] },
+    },
+    {
+      name: 'a clients folder that is a file',
+      family: 'anthropic',
+      files: anthropicRelease('2.1.400', script('2.1.400 (Claude Code)')),
+      blocked: true,
+      expect: { outcome: 'unavailable', code: 'local', hosts: ['downloads.claude.ai'] },
+    },
+  ];
+  for (const row of rows) {
+    const at = setup(t);
+    if (row.blocked) {
+      mkdirSync(at.root, { recursive: true });
+      writeFileSync(join(at.root, row.family), '');
+    }
+    const outcome = await fetchNewerClient(row.family, {
+      root: at.root,
+      installed: '1.0.0',
+      fetch: vendor(row.files).fetcher,
+      ...(row.signal ? { signal: row.signal } : {}),
+      host: mac,
+      now: () => '2026-11-24T00:00:00.000Z',
+    });
+    assert.deepEqual(outcome, row.expect, row.name);
+  }
 });
 
 test("the Google agent is fetched only from the registry's one entry on Google's download host, with one registry read, and kept only when every program in it is signed by Google", {
@@ -287,6 +348,8 @@ test("the Google agent is fetched only from the registry's one entry on Google's
   ];
   const google = (binary: Record<string, unknown> = {}) =>
     listed('1.6.0', { archive: zip, args: ['acp'], env: { AGENT_FLAG: '1' }, ...binary });
+  const cdn = ['cdn.agentclientprotocol.com'];
+  const both = [...cdn, 'dl.google.com'];
   const server = 'agy_acp_server.par EQHXZ8M8AV';
   const helper = 'localharness_external EQHXZ8M8AV';
   const rows: {
@@ -309,7 +372,7 @@ test("the Google agent is fetched only from the registry's one entry on Google's
     {
       name: 'a zip archive',
       agents: [...others, google()],
-      expect: { outcome: 'fetched', version: '1.6.0' },
+      expect: { outcome: 'fetched', version: '1.6.0', hosts: both },
       kept: { cmd: './agy_acp_server.par', args: ['acp'] },
       downloaded: [zip],
       checked: [server, helper],
@@ -317,7 +380,7 @@ test("the Google agent is fetched only from the registry's one entry on Google's
     {
       name: 'a gzip tar archive with no arguments',
       agents: [google({ archive: tgz, args: undefined }), ...others],
-      expect: { outcome: 'fetched', version: '1.6.0' },
+      expect: { outcome: 'fetched', version: '1.6.0', hosts: both },
       kept: { cmd: './agy_acp_server.par', args: [] },
       downloaded: [tgz],
       checked: [server, helper],
@@ -325,14 +388,14 @@ test("the Google agent is fetched only from the registry's one entry on Google's
     {
       name: 'a second entry on the same host',
       agents: [google(), { ...google({ archive: tgz }), id: 'copy' }],
-      expect: { outcome: 'unavailable' },
+      expect: { outcome: 'unavailable', code: 'registry', hosts: cdn },
       downloaded: [],
       checked: [],
     },
     {
       name: 'an archive on another host',
       agents: [others[1], google({ archive: elsewhere })],
-      expect: { outcome: 'unavailable' },
+      expect: { outcome: 'unavailable', code: 'registry', hosts: cdn },
       downloaded: [],
       checked: [],
     },
@@ -340,21 +403,21 @@ test("the Google agent is fetched only from the registry's one entry on Google's
       name: 'a download that redirects',
       agents: [google()],
       moved: { [zip]: elsewhere },
-      expect: { outcome: 'unavailable' },
+      expect: { outcome: 'unavailable', code: 'network', hosts: both },
       downloaded: [zip],
       checked: [],
     },
     {
       name: 'arguments outside the list',
       agents: [google({ args: ['acp', '--yolo'] })],
-      expect: { outcome: 'unavailable' },
+      expect: { outcome: 'unavailable', code: 'registry', hosts: cdn },
       downloaded: [],
       checked: [],
     },
     {
       name: 'a launch file outside the folder',
       agents: [google({ cmd: '../agy_acp_server.par' })],
-      expect: { outcome: 'unavailable' },
+      expect: { outcome: 'unavailable', code: 'registry', hosts: cdn },
       downloaded: [],
       checked: [],
     },
@@ -369,7 +432,7 @@ test("the Google agent is fetched only from the registry's one entry on Google's
           },
         },
       ],
-      expect: { outcome: 'unavailable' },
+      expect: { outcome: 'unavailable', code: 'registry', hosts: cdn },
       downloaded: [],
       checked: [],
     },
@@ -377,7 +440,7 @@ test("the Google agent is fetched only from the registry's one entry on Google's
       name: 'a version the route already refused',
       agents: [google()],
       refused: '1.6.0',
-      expect: { outcome: 'current' },
+      expect: { outcome: 'current', version: '1.6.0', code: 'refused-before', hosts: cdn },
       downloaded: [],
       checked: [],
     },
@@ -389,7 +452,7 @@ test("the Google agent is fetched only from the registry's one entry on Google's
       held: ['1.4.5', '1.5.0'],
       inUse: '1.4.5',
       routeNote: true,
-      expect: { outcome: 'fetched', version: '1.6.0' },
+      expect: { outcome: 'fetched', version: '1.6.0', hosts: both },
       kept: { cmd: './agy_acp_server.par', args: ['acp'] },
       folders: ['1.4.5', '1.5.0', '1.6.0'],
       downloaded: [zip],
@@ -403,6 +466,8 @@ test("the Google agent is fetched only from the registry's one entry on Google's
         outcome: 'refused',
         version: '1.6.0',
         reason: 'Its signature does not name the Google Developer ID team EQHXZ8M8AV.',
+        code: 'signature',
+        hosts: both,
       },
       downloaded: [zip],
       checked: [server, helper],
@@ -541,7 +606,11 @@ test('fetching touches only the folder CrewKite owns: a client the person instal
     host: mac,
     now: () => '2026-11-21T00:00:00.000Z',
   });
-  assert.deepEqual(result, { outcome: 'fetched', version: '2.1.400' });
+  assert.deepEqual(result, {
+    outcome: 'fetched',
+    version: '2.1.400',
+    hosts: ['downloads.claude.ai'],
+  });
   // The new copy and the one before it stay. The older one goes.
   assert.deepEqual(
     readdirSync(join(at.root, 'anthropic'))

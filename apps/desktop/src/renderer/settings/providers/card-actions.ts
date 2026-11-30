@@ -1,4 +1,4 @@
-import type { ClientVersionStatus } from '@crewkite/contracts';
+import type { ClientVersionStatus, CommandResult } from '@crewkite/contracts';
 import type { DesktopCommand } from '../../source.ts';
 
 export type CardFamily = 'openai' | 'anthropic' | 'google';
@@ -64,6 +64,27 @@ export function actionCommand(
   return family === 'openai'
     ? { command: 'SignOutOpenAi', expectedRevision: 0, payload: {} }
     : { command: 'SignOutProvider', expectedRevision: 0, payload: { family } };
+}
+
+/**
+ * Refresh models on Google carries the setup revision and proof the card last read. A background
+ * model read moves both, and the controller answers a press sent with the old pair with the
+ * current setup. The press goes out once more on that setup. The card shows whatever the second
+ * answer is. Connect goes out once: on a moved setup it could start a sign-in for another copy.
+ */
+export async function sendCardAction(
+  send: (command: DesktopCommand) => Promise<CommandResult>,
+  id: CardActionId,
+  family: CardFamily,
+  google: { revision: number; proofId: string },
+): Promise<CommandResult> {
+  const first = await send(actionCommand(id, family, google));
+  const setup =
+    id === 'models' && first.outcome === 'stale-revision' && first.data?.kind === 'google-acp-setup'
+      ? first.data.setup
+      : null;
+  if (!setup?.proofId) return first;
+  return send(actionCommand(id, family, { revision: setup.revision, proofId: setup.proofId }));
 }
 
 const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');

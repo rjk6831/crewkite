@@ -73,6 +73,7 @@ import { DependencyPreparer, detectDependencies } from '../host/dependencies.ts'
 import { git } from '../host/source.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { fakeModel } from '../providers/local/chat-fake.ts';
+import type { PlanEvent } from '../recipes/events.ts';
 import { installedTools, setup } from '../store/controller-fixture.ts';
 import { type LaunchIdentity, Store } from '../store/index.ts';
 import {
@@ -3014,6 +3015,51 @@ test('the first message to an orchestrator leaves the crew builder as the thread
     'anthropic',
   ]);
   assert.deepEqual(read.thread.selection, builder);
+  await service.close();
+});
+
+// A turn can end done with no text, as when the person denies a read. Regenerate refuses a turn
+// with no reply, so the line has to name the next step, and the work ends as failed.
+test('an orchestrator turn that ends with no reply says no plan came back and what to do next', {
+  timeout: 30000,
+}, async (t) => {
+  const builder: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'high' };
+  const orchestrator: ChatModelSelection = {
+    family: 'anthropic',
+    model: 'anthropic-model',
+    effort: 'medium',
+  };
+  const ended: PlanEvent[] = [];
+  const thread = standalone(t, {
+    adapters: new Map([
+      ['anthropic', createScriptedChatAdapter({ family: 'anthropic', turns: [[]] })],
+    ]),
+    observe: (event) => {
+      if (event.kind === 'plan-ended') ended.push(event);
+    },
+  });
+  const { store, service, taskId } = thread;
+  const crew: ChatCrew = {
+    name: 'Plan crew',
+    members: [
+      { role: 'builder', selection: builder },
+      { role: 'orchestrator', selection: orchestrator },
+    ],
+  };
+  store.transaction(() => service.configure({ taskId, crew, flightMode: 'glide' }));
+  const idle = settles(thread);
+  thread.send('Read the notes outside the project.', builder);
+  await idle;
+  const read = thread.read();
+  const turn = read.turns.at(-1);
+  assert.deepEqual([turn?.state, turn?.failure], ['done', null]);
+  assert.deepEqual(read.messages.at(-1)?.author, { kind: 'system', turnId: null });
+  const line = 'The orchestrator ended its turn without a plan or a reply. Send the request again.';
+  assert.equal(read.messages.at(-1)?.text, line);
+  assert.deepEqual(
+    ended.map((event) => event.kind === 'plan-ended' && [event.outcome, event.line]),
+    [['failed', line]],
+  );
   await service.close();
 });
 

@@ -43,6 +43,10 @@ export type ChatCatalogInput = {
   clients?: Partial<Record<'openai' | 'anthropic', ChatClientResolution>>;
   /** The newest OpenAI model list observed with the client resolved now, or null. */
   openAiModels: readonly ObservedModel[] | null;
+  /** When that list was read. */
+  openAiListedAt?: string | null;
+  /** The newest OpenAI model read, which a failure leaves without a list of its own. */
+  openAiModelRead?: { attemptedAt: string; reason: string | null } | null;
   /** The model the Anthropic client named in its last usage read, or null. */
   anthropicModel?: string | null;
   /** The client's picker rows from the last successful read, or null when none has been read. */
@@ -140,9 +144,19 @@ function openai(input: ChatCatalogInput): Entry {
   // The default model's own report decides, since a thread starts on it. An observation from
   // before the read kept modalities reports nothing.
   const modalities = input.openAiModels?.find((value) => value.model === fallback)?.inputModalities;
+  // A failed read keeps the last good list. The card says so, or the count would pass an old list
+  // off as the answer to the read that just failed.
+  const read = input.openAiModelRead;
+  const listedAt = input.openAiListedAt;
+  const kept =
+    models.length > 0 &&
+    !!listedAt &&
+    !!read?.reason &&
+    Date.parse(read.attemptedAt) > Date.parse(listedAt);
   return {
     ...entry(input, 'openai', !!ready, reason, models, fallback),
     ...(client ? { client } : {}),
+    ...(kept ? { keptListAt: listedAt } : {}),
     ...credits(input, 'openai'),
     accepts: modalities
       ? [

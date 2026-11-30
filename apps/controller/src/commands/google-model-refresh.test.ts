@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { type ChatCatalogRead, CommandSchema, GOOGLE_TERMS_VERSION } from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
+import { startTimingLog } from '../diagnostics/timing.ts';
 import { spawnCheckChild } from '../host/check-ownership.ts';
 import { defaultSchedule } from '../host/worker.ts';
 import type { GoogleAgent } from '../providers/google/acp/agents.ts';
@@ -309,6 +310,8 @@ async function agentHome(t: TestContext) {
   const launches: { executable: string; args: string[] }[] = [];
   const records = join(directory, 'state/clients');
   let agents = 0;
+  // The next agent started is stopped at launch while this is set, so its step stays running.
+  let holding: PromiseWithResolvers<number> | undefined;
   const open = () =>
     new Controller({
       home: join(directory, 'controller'),
@@ -325,12 +328,19 @@ async function agentHome(t: TestContext) {
         fetch: (async () => {
           throw new Error('No network in tests.');
         }) as typeof fetch,
+        host: { platform: 'darwin', arch: 'arm64' },
       },
       googleAcp: {
         reviewMappings: [mapping],
         spawn: ((...args: Parameters<AcpSpawn>) => {
           launches.push({ executable: args[0], args: [...args[1]] });
-          return spawnCheckChild(...args);
+          const child = spawnCheckChild(...args);
+          if (holding && child.pid) {
+            process.kill(child.pid, 'SIGSTOP');
+            holding.resolve(child.pid);
+            holding = undefined;
+          }
+          return child;
         }) as AcpSpawn,
         scan: async () => ({ agents: [...pool], unverified: [...unverified] }),
         resolve: (proof, found) =>
@@ -342,7 +352,7 @@ async function agentHome(t: TestContext) {
     });
   let controller = open();
   t.after(() => controller.close());
-  const send = (command: string, payload: object) =>
+  const send = (command: string, payload: object, revision?: number) =>
     controller.execute(
       CommandSchema.parse({
         protocol: 1,
@@ -356,7 +366,7 @@ async function agentHome(t: TestContext) {
               expectedRevision:
                 command === 'AcknowledgeGoogleTerms'
                   ? 0
-                  : controller.store.googleAcpSetup().revision,
+                  : (revision ?? controller.store.googleAcpSetup().revision),
             }),
         payload,
       }),
@@ -368,6 +378,11 @@ async function agentHome(t: TestContext) {
     },
     launches,
     send,
+    /** Stops the next agent the controller starts and resolves with its process ID. */
+    hold() {
+      holding = Promise.withResolvers<number>();
+      return holding.promise;
+    },
     /** Closes the controller and opens another on the same home, with what a scan finds then. */
     async restart(found: GoogleAgent[], missed: string[] = []) {
       await controller.close();
@@ -513,11 +528,50 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
   }
 });
 
+test('a Refresh models press during a background model read waits for that read and is answered on the setup it left', async (t) => {
+  const home = await agentHome(t);
+  await home.ready();
+  // The press carries the revision and proof from before the read, as the card sends them.
+  const before = home.controller.store.googleAcpSetup();
+  const held = home.hold();
+  const checked = home.check([home.agent('earned')]);
+  const pid = await Promise.race([
+    held,
+    checked.then(() => assert.fail('Check again started no agent.')),
+  ]);
+  const pressed = home.send(
+    'RefreshGoogleAcpModels',
+    { profileId: 'google-acp-v1', proofId: before.proofId, consent: 'explicit' },
+    before.revision,
+  );
+  process.kill(pid, 'SIGCONT');
+  const answer = await pressed;
+  await checked;
+  const setup = home.controller.store.googleAcpSetup();
+  assert.notEqual(setup.proofId, before.proofId);
+  assert.equal(answer.outcome, 'stale-revision');
+  assert.deepEqual(
+    answer.data?.kind === 'google-acp-setup'
+      ? [answer.data.setup.modelRefresh?.outcome, answer.data.setup.proofId]
+      : null,
+    ['refreshed', setup.proofId],
+  );
+});
+
 test('the model list shown is the one the agent in use returned, with nothing added', async (t) => {
   const home = await agentHome(t);
   await home.ready();
   const agent = home.agent('earned');
+  t.after(startTimingLog(home.controller.home));
   await home.check([agent]);
+  // Check again's fetch writes one line, here for a registry read that failed.
+  assert.deepEqual(
+    readFileSync(join(home.controller.home, 'controller.log'), 'utf8')
+      .split('\n')
+      .flatMap((line) => (/ fetch /.test(line) ? [line.slice(line.indexOf(' ') + 1)] : []))
+      .map((line) => line.replace(/ms=\d+$/, 'ms=n')),
+    ['fetch google failed host=cdn.agentclientprotocol.com reason=network ms=n'],
+  );
   const setup = home.controller.store.googleAcpSetup();
   assert.equal(setup.state, 'ready');
   assert.equal(setup.client?.version, '1.5.5');

@@ -1,18 +1,24 @@
 import { lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-// Google usage reads create two folders directly under the controller home and never remove them
-// (see launchGoogleUsage). Once no Google operation can own one, recovery clears what is left.
-// Only the exact shapes mkdtemp makes qualify. Setup folders, native client homes and credentials
-// never match. Age is not evidence of anything here, so it is never read.
+// Google usage reads create two folders directly under the controller home (see
+// launchGoogleUsage). A read removes its own pair once it settles its row: the client closed with
+// its group gone, or it never started. A read that cannot prove that leaves them, and once no
+// Google operation can own one, recovery clears what is left. Only the exact shapes mkdtemp makes
+// qualify. Setup folders, native client homes and credentials never match. Age is not evidence of
+// anything here, so it is never read.
 
 const SHAPE = /^google-usage-(?:tmp-)?[A-Za-z0-9]{6}$/;
 export const SWEEP_BATCH = 32;
 
 export type UsageSweep = { removed: number; failed: number };
 
-/** True for a folder this process created: a real directory, ours, with no group or other access. */
+/**
+ * True for a folder shaped like a quota read's and made by this process: a real directory, ours,
+ * with no group or other access.
+ */
 function removable(home: string, name: string): boolean {
+  if (!SHAPE.test(name)) return false;
   const path = join(home, name);
   const info = lstatSync(path);
   return (
@@ -22,6 +28,20 @@ function removable(home: string, name: string): boolean {
     (info.mode & 0o077) === 0 &&
     realpathSync(path) === path
   );
+}
+
+/**
+ * Removes one usage folder under `root`, which must already be a real path. A link, a folder
+ * someone else made or opened up, or a folder whose removal fails stays, and the answer is false.
+ */
+export function removeUsageDirectory(root: string, name: string): boolean {
+  try {
+    if (!removable(root, name)) return false;
+    rmSync(join(root, name), { recursive: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -44,15 +64,9 @@ export function sweepGoogleUsageDirectories(
     .sort();
   for (let start = 0; start < names.length; start += batch) {
     if (!quiet()) break;
-    for (const name of names.slice(start, start + batch)) {
-      try {
-        if (!removable(root, name)) throw new Error();
-        rmSync(join(root, name), { recursive: true });
-        result.removed++;
-      } catch {
-        result.failed++;
-      }
-    }
+    for (const name of names.slice(start, start + batch))
+      if (removeUsageDirectory(root, name)) result.removed++;
+      else result.failed++;
   }
   return result;
 }

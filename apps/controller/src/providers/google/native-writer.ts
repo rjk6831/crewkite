@@ -22,6 +22,7 @@ import {
 import { verifyHandoff } from '@crewkite/contracts/hash';
 import { z } from 'zod';
 import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { endedCleanly } from './exit.ts';
 
 const MAX_BYTES = 1_048_576;
 const MAX_LINE_BYTES = 131_072;
@@ -667,7 +668,9 @@ function ownedNativeCommand(
         reason = 'ownership';
       }
     if (clock.remaining() <= 0) reason ??= 'deadline';
-    if (exitCode !== 0) reason ??= 'not-complete';
+    // A print command has no reply frame. Exit status 0 is its reply, so any other status is an
+    // unanswered request.
+    if (!endedCleanly({ answered: exitCode === 0, signal, cleanup: [] })) reason ??= 'not-complete';
     complete.resolve({ reason, quiescent, exitCode, signal });
   };
   const later = (work: () => void, delay: number) =>
