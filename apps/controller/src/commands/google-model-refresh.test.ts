@@ -455,22 +455,25 @@ async function agentHome(t: TestContext) {
       ((await send('ReadChatCatalog', {})).data as ChatCatalogRead).families.find(
         (entry) => entry.family === 'google',
       ),
-    /** A newer scripted agent on the search path, playing one peer scenario. */
-    agent(scenario: string, version = '1.5.5'): GoogleAgent {
-      const folder = join(directory, `agent-${++agents}`);
-      mkdirSync(folder, { mode: 0o700 });
+    /** A newer scripted agent on the search path or in the folder for a fetched copy. */
+    agent(scenario: string, version = '1.5.5', kind: GoogleAgent['kind'] = 'cli'): GoogleAgent {
+      const folder =
+        kind === 'fetched'
+          ? join(records, 'google', version)
+          : join(directory, `agent-${++agents}`);
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
       writeFileSync(join(folder, 'scenario'), scenario);
       const executable = join(folder, 'agy');
       writeFileSync(executable, script(join(folder, 'scenario')), { mode: 0o500 });
       return {
-        kind: 'cli',
+        kind,
         executable,
         args: ['acp'],
         version,
         sha256: sha(readFileSync(executable)),
         signerTeamId: 'EQHXZ8M8AV',
         helpers: [],
-        place: 'search-path',
+        place: kind === 'fetched' ? 'crewkite' : 'search-path',
       };
     },
     /** The same file rewritten in place, as an update of Google's desktop app does it. */
@@ -542,26 +545,28 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
   const where = 'The copy on your search path';
   // How many Check agains in a row refuse the build: a wrong protocol or version at once, the
   // reads that can fail for a passing reason on the second, a sign-in never.
-  const rows: [string, string, number][] = [
-    ['earned-protocol-2', `${where} speaks a protocol version CrewKite does not.`, 1],
+  const rows: [scenario: string, reason: string, refusedAfter: number, durable: boolean][] = [
+    ['earned-protocol-2', `${where} speaks a protocol version CrewKite does not.`, 1, false],
     [
       'earned-version-mismatch',
       `${where} reported another version than the one it was found under.`,
       1,
+      true,
     ],
-    ['earned-no-default', `${where} did not offer the mode that asks before edits.`, 2],
-    ['earned-two-modes', `${where} did not offer the mode that asks before edits.`, 2],
-    ['earned-mode-ack', `${where} did not offer the mode that asks before edits.`, 2],
-    ['earned-no-models', `${where} did not list its models in a form CrewKite reads.`, 2],
+    ['earned-no-default', `${where} did not offer the mode that asks before edits.`, 2, true],
+    ['earned-two-modes', `${where} did not offer the mode that asks before edits.`, 2, true],
+    ['earned-mode-ack', `${where} did not offer the mode that asks before edits.`, 2, true],
+    ['earned-no-models', `${where} did not list its models in a form CrewKite reads.`, 2, false],
     // A sign-in is the person's to give, so the build waits for it and is not refused.
     [
       'earned-sign-in',
       `${where} needs its own Google sign-in. Press Connect to sign in with it. Until then 1.4.0 runs.`,
       0,
+      false,
     ],
   ];
   let waiting: GoogleAgent | undefined;
-  for (const [scenario, reason, refusedAfter] of rows) {
+  for (const [scenario, reason, refusedAfter, durable] of rows) {
     const agent = home.agent(scenario);
     waiting = agent;
     for (let check = 1; check <= Math.max(refusedAfter, 1); check++) {
@@ -572,10 +577,11 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
       assert.equal(setup.proofId, before.proofId, name);
       assert.equal(catalogOf(home.controller), catalog, name);
       assert.equal(home.controller.acpResolution().client?.executable, home.bundle, name);
+      assert.equal(home.controller.googleRefused.has(agent.sha256), check === refusedAfter, name);
       const record = home.record();
       assert.equal(
         record.refused?.some((entry: { sha256: string }) => entry.sha256 === agent.sha256) ?? false,
-        check === refusedAfter,
+        check === refusedAfter && durable,
         name,
       );
       const notUsed = (await home.google())?.client?.copy?.notUsed;
@@ -609,6 +615,38 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
     assert.deepEqual(
       home.launches.slice(launched).map((launch) => launch.executable),
       [waiting.executable],
+      scenario,
+    );
+  }
+});
+
+test('two failed Google reads hold the same build until the next launch qualifies it again', async (t) => {
+  for (const [scenario, kind] of [
+    ['earned-session-error', 'cli'],
+    ['earned-no-models', 'fetched'],
+  ] as const) {
+    const home = await agentHome(t);
+    await home.ready();
+    const agent = home.agent(scenario, '1.5.5', kind);
+    await home.restart([agent]);
+    assert.equal(home.controller.googleRefused.has(agent.sha256), false, scenario);
+    await home.check([agent]);
+    assert.equal(home.controller.googleRefused.has(agent.sha256), true, scenario);
+    assert.notEqual(home.record().notUsed?.sticky, true, scenario);
+
+    const launched = home.launches.length;
+    await home.check([agent]);
+    assert.deepEqual(home.launches.slice(launched), [], scenario);
+    writeFileSync(join(dirname(agent.executable), 'scenario'), 'earned-models-changed');
+    await home.restart([agent]);
+    assert.deepEqual(
+      home.launches.slice(launched),
+      [{ executable: agent.executable, args: ['acp'] }],
+      scenario,
+    );
+    assert.deepEqual(
+      (await home.google())?.models.map((model) => model.model),
+      ['m-three'],
       scenario,
     );
   }

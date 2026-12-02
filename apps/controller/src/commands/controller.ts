@@ -438,7 +438,7 @@ export class Controller {
   googleAgents: readonly GoogleAgent[] | null = null;
   /** Digests of copies the last scan saw on the device and could not verify this time. */
   googleUnverified = new Set<string>();
-  /** Agent builds refused by digest in this controller's life, as the record lists them. */
+  /** Digests refused this session, including refusals carried over from disk. */
   readonly googleRefused = new Set<string>();
   /** The running scan, fetch and qualify work, one after another. */
   googleAgentWork: Promise<void> | null = null;
@@ -1655,37 +1655,47 @@ export class Controller {
       if (root) recordGoogleAgent(root, agent, 'passed', this.now());
       return;
     }
-    // The version the person keeps using meanwhile, when one runs at all.
-    const running = this.acpResolution();
-    const line = (verdict: GoogleAgentVerdict) =>
-      googleAgentLine(
-        agent,
-        verdict,
-        running.facts.available ? (running.client?.version ?? null) : null,
-      );
     if (ended.reason === 'authentication') {
-      if (qualify && root) recordGoogleAgent(root, agent, { signIn: line('sign-in') }, this.now());
+      if (qualify && root) {
+        const running = this.acpResolution();
+        const version = running.facts.available ? (running.client?.version ?? null) : null;
+        recordGoogleAgent(
+          root,
+          agent,
+          { signIn: googleAgentLine(agent, 'sign-in', version) },
+          this.now(),
+        );
+      }
       return;
     }
     if (ended.refusal === 'protocol' || ended.refusal === 'version')
-      return this.refuseGoogleAgent(agent, line(ended.refusal));
+      return this.refuseGoogleAgent(agent, ended.refusal);
     const verdict =
       ended.refusal ??
       (['protocol', 'output-limit', 'permission', 'configuration'].includes(ended.reason ?? '')
         ? 'unsteady'
         : null);
     if (!verdict) return;
-    if (googleAgentStrike(agent.sha256, true)) this.refuseGoogleAgent(agent, line(verdict));
-    else if (root) recordGoogleAgent(root, agent, { notUsed: line(verdict) }, this.now());
+    if (googleAgentStrike(agent.sha256, true)) this.refuseGoogleAgent(agent, verdict);
+    else if (root)
+      recordGoogleAgent(
+        root,
+        agent,
+        { notUsed: googleAgentLine(agent, verdict, null) },
+        this.now(),
+      );
   }
 
-  /** The build is not run again. A copy CrewKite fetched is removed; one on the device stays. */
-  refuseGoogleAgent(agent: GoogleAgent, line: string) {
+  private refuseGoogleAgent(agent: GoogleAgent, verdict: Exclude<GoogleAgentVerdict, 'sign-in'>) {
     this.googleRefused.add(agent.sha256);
     googleAgentStrike(agent.sha256, false);
     const root = this.options.managedClients?.root;
     if (!root) return;
+    const line = googleAgentLine(agent, verdict, null);
     try {
+      // The card keeps the reason. The next launch needs the file on disk to check it again.
+      if (verdict === 'unsteady' || verdict === 'protocol' || verdict === 'models')
+        return recordGoogleAgent(root, agent, { notUsed: line }, this.now());
       // The fetched folder goes first, with its own note. The route's note, with the digest and
       // the refused list, then takes its place.
       if (agent.kind === 'fetched')
@@ -1701,7 +1711,7 @@ export class Controller {
   googleGate(executable: string, reason: GoogleGate) {
     const agent = this.googleAgents?.find((value) => value.executable === executable);
     if (!agent) return;
-    this.refuseGoogleAgent(agent, googleAgentLine(agent, reason, null));
+    this.refuseGoogleAgent(agent, reason);
     void this.refreshGoogleAgents(false);
   }
 

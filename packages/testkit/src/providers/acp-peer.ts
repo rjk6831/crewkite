@@ -70,6 +70,7 @@ export const acpPeerCases = [
   'earned-two-modes',
   'earned-mode-ack',
   'earned-no-models',
+  'earned-session-error',
   'earned-sign-in',
   'earned-sign-in-cancelled',
 ] as const;
@@ -332,6 +333,8 @@ export function runAcpPeer(scenario: AcpPeerCase, fresh = false) {
         }
         if (scenario === 'earned-sign-in')
           emit({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Sign in' } });
+        else if (scenario === 'earned-session-error')
+          emit({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Offline' } });
         else if (scenario === 'session-update') {
           process.stdout.write(
             `${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: 'fixture-session', configOptions: config } })}\n${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fixture-session', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } })}\n`,
