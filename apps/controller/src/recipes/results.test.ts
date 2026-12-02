@@ -1568,17 +1568,19 @@ test('the tallies count what the contract says and an export pages through every
         family: 'openai',
         model: 'openai-model',
         effort: 'default',
-        steps: 4,
-        slices: 4,
-        reviewed: 3,
-        passedFirstReview: 2,
-        fixRounds: 0.75,
-        settled: 3,
-        accepted: 2,
-        // weekly is the row's most common window. The daily step counts as unknown.
+        // The plan thread outside any recipe is not counted here, so the row agrees with the
+        // recipe's three runs and slices above.
+        steps: 3,
+        slices: 3,
+        reviewed: 2,
+        passedFirstReview: 1,
+        fixRounds: 1,
+        settled: 2,
+        accepted: 1,
+        // weekly is the row's most common window. The third build has no reading.
         allowanceUsed: 7,
         allowanceWindow: 'weekly',
-        allowanceUnknown: 2,
+        allowanceUnknown: 1,
       },
       // The reviewer read three slices, and the first review found one of them clean.
       {

@@ -267,7 +267,9 @@ export function ProviderCard({
               ? 'Not on Linux'
               : entry.connected
                 ? 'Connected'
-                : 'Not connected'}
+                : entry.reason === 'client-checking'
+                  ? 'Checking'
+                  : 'Not connected'}
         </span>
         <span className="st-detail">
           {entry && !entry.connected && entry.reason

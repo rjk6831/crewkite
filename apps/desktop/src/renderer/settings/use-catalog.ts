@@ -4,21 +4,26 @@ import { readCatalog, readConnections, type ThreadSource } from '../thread/comma
 
 /**
  * The model catalog the composer offers. It reads again whenever `changed` does, so a new usage
- * observation or a sign-in shows up without a reload, and when a model read ends. The last good
- * read stays on screen while the next one is in flight.
+ * observation or a sign-in shows up without a reload, and on every `chat.catalog` event: the end
+ * of a model read or of a Google agent check. The last good read stays on screen while the next
+ * one is in flight. `modelRead` is the last OpenAI model read, whose failure the OpenAI card
+ * shows. Another family's event must not clear that line.
  */
 export function useCatalog(source: ThreadSource | undefined, changed: unknown) {
   const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [modelRead, setModelRead] = useState<ChatCatalogChange | null>(null);
+  const [catalogEvents, setCatalogEvents] = useState(0);
   useEffect(
     () =>
       source?.subscribe((event) => {
-        if (event.type === 'chat.catalog') setModelRead(event.payload);
+        if (event.type !== 'chat.catalog') return;
+        setCatalogEvents((count) => count + 1);
+        if (event.payload.family === 'openai') setModelRead(event.payload);
       }),
     [source],
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `changed` and `modelRead` trigger the read
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `changed` and `catalogEvents` trigger the read
   useEffect(() => {
     if (!source) return;
     let active = true;
@@ -38,7 +43,7 @@ export function useCatalog(source: ThreadSource | undefined, changed: unknown) {
     return () => {
       active = false;
     };
-  }, [source, changed, modelRead]);
+  }, [source, changed, catalogEvents]);
   return { catalog, error, modelRead };
 }
 

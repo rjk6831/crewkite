@@ -315,6 +315,10 @@ export const PlanScheduleNoteSchema = z.discriminatedUnion('code', [
   z.strictObject({ code: z.literal('not-connected'), at: timestamp, family: ChatFamilySchema }),
   z.strictObject({ code: z.literal('model-unknown'), at: timestamp, family: ChatFamilySchema }),
   z.strictObject({ code: z.literal('terms-pending'), at: timestamp, family: ChatFamilySchema }),
+  /**
+   * Starts missed while CrewKite was closed, as a stored note can hold them. The controller writes
+   * the count to `missed`.
+   */
   z.strictObject({ code: z.literal('missed'), at: timestamp, runs: z.number().int().min(1) }),
 ]);
 export type PlanScheduleNote = z.infer<typeof PlanScheduleNoteSchema>;
@@ -322,6 +326,10 @@ export type PlanScheduleNote = z.infer<typeof PlanScheduleNoteSchema>;
 const FAMILY_NAME = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', local: 'Local' };
 const plural = (value: number, one: string, many: string) =>
   value === 1 ? `1 ${one}` : `${value} ${many}`;
+
+/** The line for starts that came due while CrewKite was closed and never ran. */
+export const planScheduleMissedLine = (runs: number) =>
+  `Skipped ${plural(runs, 'run', 'runs')} while CrewKite was closed.`;
 
 /** The one line a person reads for a schedule note. */
 export function planScheduleLine(note: PlanScheduleNote): string {
@@ -364,7 +372,7 @@ export function planScheduleLine(note: PlanScheduleNote): string {
     case 'terms-pending':
       return `Did not start. Accept the ${FAMILY_NAME[note.family]} terms in Settings first.`;
     case 'missed':
-      return `Skipped ${plural(note.runs, 'run', 'runs')} while CrewKite was closed.`;
+      return planScheduleMissedLine(note.runs);
   }
 }
 
@@ -463,6 +471,12 @@ export const PlanScheduleSchema = z.strictObject({
   state: PlanScheduleStateSchema,
   /** Why it is paused or stopped, or the last start it passed over. */
   note: PlanScheduleNoteSchema.nullable(),
+  /**
+   * The starts that came due while CrewKite was closed, past the one catch-up start. The catch-up
+   * sets it whatever it decided, so it stands beside the note that says why that start did not
+   * run, and the next start takes it away.
+   */
+  missed: z.number().int().min(1).optional(),
   /** When the person armed this version. An interval's grid starts here. */
   armedAt: timestamp,
   nextAt: timestamp.nullable(),

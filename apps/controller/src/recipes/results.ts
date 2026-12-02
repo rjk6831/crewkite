@@ -448,7 +448,10 @@ export class ResultRecorder {
     );
     const crew = [
       ...group(
-        records.filter((record) => record.role && record.family && record.model),
+        // A plan thread that is no recipe run has no row here, so the roles agree with the runs.
+        records.filter(
+          (record) => record.recipeId !== null && record.role && record.family && record.model,
+        ),
         (record) => JSON.stringify([record.role, record.family, record.model, record.effort]),
       ).values(),
     ]

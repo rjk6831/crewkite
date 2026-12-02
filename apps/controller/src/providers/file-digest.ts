@@ -94,6 +94,22 @@ export function fileDigestSync(path: string, options: DigestOptions = {}): strin
 }
 
 /**
+ * True when the file at `path` is known to hold other bytes than `sha256`: it was hashed here
+ * with another digest, or written, replaced or removed since its last hash. A file never hashed
+ * here counts as unchanged. Reads no bytes, so a catalog read can ask it each time.
+ */
+export function fileChangedSinceDigest(path: string, sha256: string): boolean {
+  const known = digests.get(path);
+  if (!known) return false;
+  if (known.sha256 !== sha256) return true;
+  try {
+    return pathIdentity(path) !== known.identity;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * The same digest for callers that can wait. A large file is hashed in a worker thread, so the
  * controller keeps answering its socket on a cold cache. Callers asking for the same identity at
  * once share one read.

@@ -92,6 +92,19 @@ export const moreRowsLine = (more: number) =>
 export const exportedLine = (records: number, file: string) =>
   `Wrote ${records} ${records === 1 ? 'record' : 'records'} to ${file}.`;
 
+/**
+ * The line for records that draw no table: every record came from a plan thread that is no recipe
+ * run, and the tables count recipe runs only. Null when there is a table or nothing recorded.
+ */
+export const noRecipeRunsLine = (read: ResultsRead): string | null =>
+  read.records > 0 &&
+  read.recipes.length === 0 &&
+  read.crew.length === 0 &&
+  read.moreRecipes === 0 &&
+  read.moreCrew === 0
+    ? 'No recipe runs yet. The export holds the records of plan threads.'
+    : null;
+
 /** True when nothing was recorded and no row would draw. */
 export const isEmpty = (read: ResultsRead) =>
   read.records === 0 &&

@@ -8,6 +8,7 @@ import {
   isEmpty,
   moreRecipesLine,
   moreRowsLine,
+  noRecipeRunsLine,
   recipeRows,
   scopeLine,
 } from './results-model.ts';
@@ -155,6 +156,7 @@ export function ResultsView({
   const scope = read ? scopeLine(read, day) : null;
   const recipes = read ? recipeRows(read.recipes) : [];
   const crew = read ? crewRows(read.crew) : [];
+  const outside = read ? noRecipeRunsLine(read) : null;
 
   return (
     <section ref={root} className="rc-results" aria-labelledby={`${ids}-title`}>
@@ -201,6 +203,7 @@ export function ResultsView({
               </button>
             </div>
           )}
+          {outside && <p className="rc-note">{outside}</p>}
           {recipes.length > 0 && (
             <div className="rc-results-part">
               <h3 id={`${ids}-recipes`}>By recipe</h3>

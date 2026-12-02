@@ -84,11 +84,12 @@ test('a model that lists levels offers no Default, and a saved Default shows the
   assert.equal(shownEffort('default', undefined), 'default');
 });
 
-test('a cloud family that is not connected reads Not connected whatever its reason, and Local keeps its own words', () => {
+test('a cloud family that is not connected reads Not connected whatever its reason, Checking while its client is checked, and Local keeps its own words', () => {
   const rows: [Parameters<typeof offLine>[0], string | null, string][] = [
     [{ family: 'openai', needsConnect: false }, null, 'Not connected'],
     [{ family: 'anthropic', needsConnect: true }, null, 'Not connected'],
     [{ family: 'google', needsConnect: false }, null, 'Not connected'],
+    [{ family: 'google', needsConnect: false, reason: 'client-checking' }, null, 'Checking'],
     [
       { family: 'google', needsConnect: undefined },
       'Last seen 2 min ago. Not connected.',

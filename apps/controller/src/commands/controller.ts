@@ -23,6 +23,7 @@ import {
   type ChatCatalogRead,
   type ChatFamily,
   type ChatModelSelection,
+  type ClientVersionStatus,
   type Command,
   type CommandResult,
   CommandResultSchema,
@@ -99,6 +100,7 @@ import {
   newestByVersion,
   readManagedRecord,
 } from '../providers/client-versions.ts';
+import { fileChangedSinceDigest } from '../providers/file-digest.ts';
 import {
   type GoogleAgent,
   type GoogleAgentVerdict,
@@ -186,7 +188,11 @@ import { CombinedAssemblyCommands } from './combined-assembly.ts';
 import { CombinedEvaluationCommands } from './combined-evaluation.ts';
 import { EvaluationCommands } from './evaluation.ts';
 import { recoverGoogleMetadata, recoverGoogleMetadataCommand } from './google-recovery.ts';
-import { acknowledgeGoogleTerms, googleTermsGate } from './google-terms.ts';
+import {
+  acknowledgeGoogleTerms,
+  googleTermsAcknowledged,
+  googleTermsGate,
+} from './google-terms.ts';
 import { NativeEvidenceCommands } from './native-evidence.ts';
 import { NativeLaunchCommands } from './native-launch.ts';
 import { NativePlanCommands } from './native-plans.ts';
@@ -377,6 +383,10 @@ export class Controller {
     stop?: () => void;
     promise: Promise<CommandResult>;
   };
+  /** Each family's first usage read since launch, or Local's reconnect, until it ends. */
+  readonly launchReads = new Map<ChatFamily, Promise<unknown>>();
+  /** Ends when the launch reconnect of Local connects, fails or is disconnected. */
+  readonly localLaunch = Promise.withResolvers<void>();
   openAiUsageRead?: {
     id: string;
     stopped: boolean;
@@ -432,6 +442,13 @@ export class Controller {
   readonly googleRefused = new Set<string>();
   /** The running scan, fetch and qualify work, one after another. */
   googleAgentWork: Promise<void> | null = null;
+  /** Scan runs queued or running. While one is, a ready setup off its copy reads as checking. */
+  googleAgentRuns = 0;
+  /**
+   * A catalog read started a scan because the copy in use changed on disk, and no scan has stored
+   * a result since. A scan that throws would otherwise start again on every read.
+   */
+  googleChangeScan = false;
   /** The newer copy a setup command targets, by command key. */
   acpQualifyTarget?: { key: string; client: AcpClient; signIn: boolean };
   /** One controller.log line per provider connect, at launch and on the card's Connect. */
@@ -614,6 +631,7 @@ export class Controller {
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
         else await this.refreshGoogleUsage('interval');
       },
+      launchRead: (family) => this.launchReads.get(family),
       attached: () => this.clients > 0,
       schedule: this.options.scheduleStarts,
       notify: (notice) => this.webhook?.notify(notice),
@@ -1295,7 +1313,7 @@ export class Controller {
       anthropicModel: this.anthropicUsage().clientModel(),
       anthropicModels: this.anthropicModelRows,
       googlePrompt: this.googlePrompt,
-      googleAgent: this.googleAgentStatus(),
+      ...this.googleAgentView(),
       local: this.localSetup(),
       connectedOnce: (['openai', 'anthropic', 'google', 'local'] as const).filter((family) =>
         this.store.hasConnectedOnce(family),
@@ -1318,14 +1336,61 @@ export class Controller {
     });
   }
 
-  /** The card's status for the Google agent in use, or null before there is one. */
-  private googleAgentStatus() {
+  /**
+   * The card's status for the Google agent in use, or null before there is one, and whether the
+   * card says checking. A copy in use whose file changed since it was hashed is a new file, so
+   * the scan and the preparation step run as at launch.
+   */
+  private googleAgentView(): { googleAgent: ClientVersionStatus | null; googleChecking: boolean } {
     try {
-      const client = this.acpResolution().client;
-      return client ? googleAgentStatus(client, this.options.managedClients?.root ?? null) : null;
+      const resolution = this.acpResolution();
+      const client = resolution.client;
+      if (
+        client &&
+        !isAcpBundle(client) &&
+        this.googleAgentRuns === 0 &&
+        !this.googleChangeScan &&
+        fileChangedSinceDigest(client.executable, client.sha256)
+      ) {
+        this.googleChangeScan = true;
+        void this.refreshGoogleAgents(false);
+      }
+      // Until the first scan ends the pool is empty, so a setup on another copy resolves to the
+      // bundle. A copy the proof names that the last scan could not verify is on the Mac and may
+      // be newer than anything else. The card names no copy until the scan says which one runs.
+      let stored: string | undefined;
+      try {
+        stored = this.acpProof()?.client.sha256;
+      } catch {}
+      const unknown =
+        (this.googleAgents === null && !!this.googleScan()) ||
+        (!!stored && this.googleUnverified.has(stored));
+      return {
+        googleAgent:
+          client && !(unknown && !resolution.facts.available)
+            ? googleAgentStatus(client, this.options.managedClients?.root ?? null)
+            : null,
+        googleChecking: this.googleChecking(),
+      };
     } catch {
-      return null;
+      return { googleAgent: null, googleChecking: false };
     }
+  }
+
+  /**
+   * A scan runs, or waits to, for a setup that was ready and connected. Its copy may have changed
+   * or gone, and the preparation step sets up the newest signed copy on the saved sign-in, so
+   * the card says checking until the run ends. It never asks for Connect meanwhile.
+   */
+  private googleChecking(): boolean {
+    if (this.googleAgentRuns === 0) return false;
+    const setup = this.store.googleAcpSetup();
+    return (
+      setup.state === 'ready' &&
+      !!setup.proofId &&
+      this.store.hasConnectedOnce('google') &&
+      googleTermsAcknowledged(this.store)
+    );
   }
 
   private openAiCredits(): OpenAiCreditReading | null {
@@ -1495,7 +1560,12 @@ export class Controller {
         const result = await scan();
         this.googleAgents = result.agents;
         this.googleUnverified = new Set(result.unverified);
-      } catch {}
+        this.googleChangeScan = false;
+      } catch {
+        return;
+      }
+      // An unchanged copy in use reads Connected now, without waiting for the steps after it.
+      this.googleCatalogChanged();
     };
     const run = async () => {
       if (this.closed) return;
@@ -1527,9 +1597,34 @@ export class Controller {
       }
       await this.prepareGoogleAcp();
     };
-    const work = (this.googleAgentWork ?? Promise.resolve()).then(run).catch(() => {});
+    this.googleAgentRuns++;
+    const work = (this.googleAgentWork ?? Promise.resolve())
+      .then(run)
+      .catch(() => {})
+      .finally(() => {
+        this.googleAgentRuns--;
+        this.googleCatalogChanged();
+      });
     this.googleAgentWork = work;
     return work;
+  }
+
+  /**
+   * The card, the rail and the picker read the catalog again on this event, so a card that said
+   * checking, or named the copy before, shows what the scan or the run left without a press.
+   */
+  private googleCatalogChanged() {
+    if (this.closed) return;
+    try {
+      const models = this.acpResolution().facts.configOptions?.model.supported.length ?? 0;
+      this.store.transaction(() =>
+        this.event('chat.catalog', null, 0, {
+          family: 'google',
+          models: Math.min(models, 64),
+          reason: null,
+        }),
+      );
+    } catch {}
   }
 
   /**

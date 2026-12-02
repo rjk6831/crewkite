@@ -873,6 +873,8 @@ function CiStatus({ status, colors }: { status: ChatBranchStatus; colors: Palett
 
 /** A catalog reason code as words, such as not-configured as Not configured. */
 const reasonText = (reason: string | null) => {
+  // The desktop card says the same while CrewKite checks the Google agent of a ready setup.
+  if (reason === 'client-checking') return 'Checking';
   const text = safeText(reason ?? 'not connected').replaceAll('-', ' ');
   return text.charAt(0).toUpperCase() + text.slice(1);
 };

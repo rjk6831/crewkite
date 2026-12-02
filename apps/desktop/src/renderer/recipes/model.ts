@@ -13,6 +13,7 @@ import {
   type PlanSchedule,
   type PlanScheduleState,
   planScheduleLine,
+  planScheduleMissedLine,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
 import {
@@ -162,15 +163,27 @@ export function askWords(run: PlanRecipe['run']): string {
 }
 
 /**
+ * What a schedule says: its note's line, then the starts it missed while CrewKite was closed. A
+ * catch-up start that did not run has both.
+ */
+export const scheduleSaid = (schedule: Pick<PlanSchedule, 'note' | 'missed'>): string =>
+  [
+    schedule.note && planScheduleLine(schedule.note),
+    schedule.missed && planScheduleMissedLine(schedule.missed),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+/**
  * A schedule's state word and what follows it. A pause or stop line opens with that word, so the
  * strip shows the word once and the rest of the line after it.
  */
-export function stripLine(schedule: Pick<PlanSchedule, 'state' | 'note'>): {
+export function stripLine(schedule: Pick<PlanSchedule, 'state' | 'note' | 'missed'>): {
   word: string;
   rest: string;
 } {
   const word = scheduleWords[schedule.state];
-  const line = schedule.note ? planScheduleLine(schedule.note) : '';
+  const line = scheduleSaid(schedule);
   if (line.startsWith(word)) return { word, rest: line.slice(word.length) };
   return { word, rest: line ? `. ${line}` : '.' };
 }

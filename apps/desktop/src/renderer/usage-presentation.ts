@@ -673,6 +673,8 @@ export function railFamilies(
     // A family this computer cannot run keeps its row, greyed, so every computer shows the same
     // four rows in the same order. Today that is Google on Linux.
     const unavailable = entry.reason === 'unsupported-platform';
+    // A connected Google setup whose agent is being checked keeps its gauge and asks for nothing.
+    const checking = entry.reason === 'client-checking';
     const setUp =
       entry.family === 'local' &&
       !entry.connected &&
@@ -740,6 +742,7 @@ export function railFamilies(
     const unread =
       entry.family !== 'local' &&
       !entry.connected &&
+      !checking &&
       (entry.family === 'google' || !entry.remaining.some((window) => window.percent !== null));
     const bars: RailBar[] =
       unlimited || setUp || unread || unavailable
@@ -774,7 +777,7 @@ export function railFamilies(
       unlimited,
       resetsIn: until !== null && until > 0 ? until : null,
       resetPassed: until !== null && until <= 0,
-      needsConnect: !entry.connected && !setUp && !unavailable,
+      needsConnect: !entry.connected && !setUp && !unavailable && !checking,
       unavailable,
       setUp,
       read: readAgo(entry.readAt, nowMs, true),

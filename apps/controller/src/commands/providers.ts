@@ -493,6 +493,11 @@ export class ProviderCommands {
     // Steps by name, copies being qualified by digest, so a run walks down the pool.
     const attempted = new Set<string>();
     for (;;) {
+      // The server starts a quota read with the controller, and it holds the Google journal for up
+      // to 20 seconds. A step decided meanwhile finds the journal held and gives up, and nothing
+      // runs it later, so a copy that changed on disk would wait for Check again. The step waits
+      // for the read, as a pressed step does.
+      await this.usageRead?.promise.catch(() => {});
       const step = this.googleAcpPreparationStep(attempted);
       const name = typeof step === 'string' || !step ? step : step.qualify.sha256;
       if (!step || !name || attempted.has(name)) return;
@@ -1281,6 +1286,7 @@ export class ProviderCommands {
         'connection-failed',
         this.connectLog.mode('local') === 'auto',
       );
+    if (this.localConnected(next) || next.connectionFailed) this.localLaunch.resolve();
     return next;
   }
 
@@ -1525,6 +1531,7 @@ export class ProviderCommands {
     };
     if (command.command === 'DisconnectLocal') {
       this.connectLog.drop('local');
+      this.localLaunch.resolve();
       this.store.forgetConnectedOnce('local');
       this.revokeLocalSecret();
       control = this.saveLocal({

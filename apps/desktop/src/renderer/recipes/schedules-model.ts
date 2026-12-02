@@ -5,7 +5,7 @@ import {
   type PlanSchedulesRead,
   planScheduleLine,
 } from '@crewkite/contracts';
-import { runWords, scheduleWords, triggerWords, type When } from './model.ts';
+import { runWords, scheduleSaid, scheduleWords, triggerWords, type When } from './model.ts';
 
 // What the Schedules view shows for each schedule, worked out before anything is drawn. Every
 // sentence about a pause, a stop or a skipped start comes from `planScheduleLine`, so the view says
@@ -46,14 +46,13 @@ export function nextRunCell(schedule: PlanSchedule, when: When): string {
 
 /**
  * The full line under a row: why a schedule paused or stopped, or why an active one has no next
- * start, such as a reset trigger whose reset time no reading reported yet. A paused schedule with
- * no note has no line; the controller always writes one.
+ * start, such as a reset trigger whose reset time no reading reported yet, then the starts it
+ * missed while CrewKite was closed. An active row's skip shows in Last result. A paused
+ * schedule with no note has no line; the controller always writes one.
  */
 export function scheduleLine(schedule: PlanSchedule): string | null {
-  if (!schedule.note) return null;
-  if (schedule.state !== 'active' || schedule.nextAt === null)
-    return planScheduleLine(schedule.note);
-  return null;
+  const own = schedule.state !== 'active' || schedule.nextAt === null;
+  return scheduleSaid({ note: own ? schedule.note : null, missed: schedule.missed }) || null;
 }
 
 /**

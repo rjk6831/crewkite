@@ -541,6 +541,15 @@ test('the rail shows five-hour and weekly bars, one bar for a single window, and
       expect: { bars: [], needsConnect: true },
     },
     {
+      claim: 'Google while CrewKite checks its agent keeps its bars and offers no Connect',
+      entry: entry(
+        'google',
+        [window('gemini-5h', 'five-hour', 100, 100), window('gemini-weekly', 'weekly', 99, 4000)],
+        { connected: false, reason: 'client-checking', needsConnect: false, defaultModel: null },
+      ),
+      expect: { bars: ['5 h 100%', 'week 99%'], needsConnect: false },
+    },
+    {
       claim: 'Google on Linux keeps its row, greyed, with no bars and no Connect',
       entry: entry('google', [window('pool-daily', 'pool-daily', 99, 600)], {
         connected: false,

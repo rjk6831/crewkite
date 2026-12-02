@@ -9,14 +9,9 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, extname, relative, sep } from 'node:path';
-import { analyticsToCsv, exportResults, promptsToJson } from '@crewkite/client';
-import {
-  type ControllerClient,
-  createCommandKey,
-  replaceFile,
-  transferArtifact,
-} from '@crewkite/client/node';
+import { dirname, extname, relative, sep } from 'node:path';
+import { analyticsToCsv, promptsToJson } from '@crewkite/client';
+import { type ControllerClient, createCommandKey, transferArtifact } from '@crewkite/client/node';
 import {
   ArtifactSchema,
   ArtifactVerificationSchema,
@@ -37,7 +32,6 @@ import {
   projectNotesMarkdown,
   ReadChatAnalyticsPayloadSchema,
   ReadProjectNotesPayloadSchema,
-  ReadResultsPayloadSchema,
   SnapshotSchema,
   SnapshotScopeSchema,
 } from '@crewkite/contracts';
@@ -58,6 +52,7 @@ import {
 } from './local-token.ts';
 import { McpVault, supplyMcp } from './mcp-vault.ts';
 import { CommandReceipts, sendRetained, syncDirectory } from './receipts.ts';
+import { saveResultsFile } from './results-save.ts';
 import { type DesktopController, desktopActor, offlineNotice } from './runtime.ts';
 import { saveTextFile } from './save-file.ts';
 import { assertSender, openExternalLink } from './security.ts';
@@ -668,36 +663,27 @@ export async function installBridge(
   ipcMain.handle('crewkite:save-results', async (event, projectId: unknown) => {
     assertSender(event, window);
     if (!client) throw new Error('The controller is offline.');
-    const payload = ReadResultsPayloadSchema.safeParse({ projectId });
-    if (!payload.success) throw new Error('Choose a project to export.');
-    const results = await exportResults(
-      (request) =>
-        send(
-          CommandSchema.parse({
-            protocol: 1,
-            key: createCommandKey(),
-            actor: desktopActor,
-            command: 'ExportResults',
-            payload: request,
-          }),
-        ),
-      payload.data,
-      () => new Date(),
+    return saveResultsFile(
+      {
+        send: (request) =>
+          send(
+            CommandSchema.parse({
+              protocol: 1,
+              key: createCommandKey(),
+              actor: desktopActor,
+              command: 'ExportResults',
+              payload: request,
+            }),
+          ),
+        choose: async (options) => {
+          const choice = await dialog.showSaveDialog(window, options);
+          assertSender(event, window);
+          return choice;
+        },
+        now: () => new Date(),
+      },
+      projectId,
     );
-    const choice = await dialog.showSaveDialog(window, {
-      title: 'Export results',
-      defaultPath: 'crewkite-results.json',
-      filters: [{ name: 'JSON', extensions: ['json'] }],
-    });
-    assertSender(event, window);
-    if (choice.canceled || !choice.filePath) return 'cancelled';
-    try {
-      // Whole or not at all, and never through a link: the same write the CLI's export makes.
-      replaceFile(choice.filePath, `${JSON.stringify(results, null, 2)}\n`);
-    } catch {
-      throw new Error('The file could not be written there. Choose another place.');
-    }
-    return { records: results.records.length, file: basename(choice.filePath) };
   });
   // The usage numbers are the controller's. Main reads them for the thread or project the page
   // names, so the page never supplies the bytes, and the person picks where the file goes.
