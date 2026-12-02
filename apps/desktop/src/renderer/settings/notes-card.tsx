@@ -5,8 +5,10 @@ import {
   type ProjectNotesRead,
 } from '@crewkite/contracts';
 import { useEffect, useRef, useState } from 'react';
-import { Select } from '../select.tsx';
 import { addNote, editNote, readNotes, removeNote, type ThreadSource } from '../thread/commands.ts';
+
+type Draft = { text: string; editing: string | null };
+const EMPTY: Draft = { text: '', editing: null };
 
 /**
  * Notes for one project. The controller sends them with every message to every provider, and it
@@ -15,81 +17,78 @@ import { addNote, editNote, readNotes, removeNote, type ThreadSource } from '../
  */
 export function NotesCard({
   source,
-  projects,
-  show,
+  projectId,
   onChanged,
 }: {
   source: ThreadSource & Pick<DesktopSource, 'saveNotes'>;
-  projects: { id: string; name: string }[];
-  /**
-   * A project another card sent the person here for. Each new request picks it, unless a note is
-   * being written or edited for the project on screen.
-   */
-  show?: { projectId: string } | null;
+  /** The project picked at the top of the Project scope, or empty when there is none. */
+  projectId: string;
   /** Called after a note is added, edited or deleted. */
   onChanged?: () => void;
 }) {
-  const [chosen, setChosen] = useState('');
-  const projectId = projects.some(({ id }) => id === chosen) ? chosen : (projects[0]?.id ?? '');
   const [read, setRead] = useState<ProjectNotesRead | null>(null);
-  const [text, setText] = useState('');
-  const [editing, setEditing] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  // The sentence under the card belongs to a project too. A change that ends after the person
+  // picked another project leaves its sentence, failure included, for when they come back.
+  const [notes, setNotes] = useState<Record<string, string | null>>({});
+  // A failed read speaks until the next read of the project on screen, or until a change on that
+  // project says how it went.
+  const [unread, setUnread] = useState<string | null>(null);
+  const note = unread ?? notes[projectId] ?? null;
+  const say = (target: string, text: string | null) => {
+    if (target === shown.current) setUnread(null);
+    setNotes((all) => ({ ...all, [target]: text }));
+  };
+  // A draft belongs to the project it was typed for. Another project picked at the top shows its
+  // own draft, and coming back shows this one again, so typed text is never lost and never saved
+  // into a project it was not written for.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const { text, editing } = drafts[projectId] ?? EMPTY;
+  const setDraft = (draft: Draft) => setDrafts((all) => ({ ...all, [projectId]: draft }));
+  const setText = (value: string) => setDraft({ text: value, editing });
   useEffect(() => {
     setRead(null);
+    setUnread(null);
     if (!projectId) return;
     let live = true;
     readNotes(source, projectId).then(
       (next) => live && setRead(next),
       (failure: unknown) =>
-        live && setNote(failure instanceof Error ? failure.message : 'Notes could not be read.'),
+        live && setUnread(failure instanceof Error ? failure.message : 'Notes could not be read.'),
     );
     return () => {
       live = false;
     };
   }, [source, projectId]);
 
-  // The project on screen now. An answer that arrives for another project is dropped, so the list
-  // and the sentence below it always belong to the project the person is looking at.
+  // The project on screen now. A list that arrives for another project is dropped, so the list
+  // always belongs to the project the person is looking at.
   const shown = useRef(projectId);
   shown.current = projectId;
-  // Text the person typed is never dropped for another card's request. With a note being written
-  // or edited, the card keeps its project and its text, and only focus comes here.
-  const drafting = useRef(false);
-  drafting.current = text.trim() !== '' || editing !== null;
-  useEffect(() => {
-    if (!show || show.projectId === shown.current || drafting.current) return;
-    setNote(null);
-    setChosen(show.projectId);
-  }, [show]);
+  // Resolves true once the change is saved, whichever project is on screen by then.
   async function change(run: () => Promise<ProjectNotesRead>, done: string) {
     const target = projectId;
     try {
       const next = await run();
       onChanged?.();
-      if (shown.current !== target) return false;
-      setRead(next);
-      setNote(done);
+      if (shown.current === target) setRead(next);
+      say(target, done);
       return true;
     } catch (failure) {
-      if (shown.current === target)
-        setNote(failure instanceof Error ? failure.message : 'The change was not saved.');
+      say(target, failure instanceof Error ? failure.message : 'The change was not saved.');
       return false;
     }
   }
   // Main reads the notes from the controller and writes the Markdown through its save dialog.
   async function exportFile() {
+    const target = projectId;
     if (!source.saveNotes) {
-      setNote('Export needs the desktop app.');
+      say(target, 'Export needs the desktop app.');
       return;
     }
-    const target = projectId;
     try {
-      const saved = (await source.saveNotes(target)) === 'saved' ? 'Saved.' : null;
-      if (shown.current === target) setNote(saved);
+      say(target, (await source.saveNotes(target)) === 'saved' ? 'Saved.' : null);
     } catch (failure) {
-      if (shown.current === target)
-        setNote(failure instanceof Error ? failure.message : 'The file was not saved.');
+      say(target, failure instanceof Error ? failure.message : 'The file was not saved.');
     }
   }
   const clean = normalizeNoteText(text);
@@ -104,36 +103,10 @@ export function NotesCard({
             : 'Sent with every message'}
         </span>
       </header>
-      {projects.length === 0 ? (
+      {!projectId ? (
         <p className="st-note">Add a project to keep notes for it.</p>
       ) : (
         <div className="st-rows">
-          <div className="st-row">
-            <div className="st-field">
-              <label className="st-name" htmlFor="notes-project">
-                Project
-              </label>
-              <small className="st-hint">Every thread in the project sends these notes.</small>
-            </div>
-            <div className="st-controls">
-              <Select
-                id="notes-project"
-                value={projectId}
-                onChange={(event) => {
-                  setChosen(event.target.value);
-                  setEditing(null);
-                  setText('');
-                  setNote(null);
-                }}
-              >
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
           {read?.notes.map((entry) => (
             <div className="st-row" key={entry.id}>
               <div className="st-field">
@@ -144,10 +117,7 @@ export function NotesCard({
                 <button
                   className="button secondary"
                   type="button"
-                  onClick={() => {
-                    setEditing(entry.id);
-                    setText(entry.text);
-                  }}
+                  onClick={() => setDraft({ text: entry.text, editing: entry.id })}
                 >
                   Edit
                 </button>
@@ -157,10 +127,7 @@ export function NotesCard({
                   onClick={() =>
                     void change(() => removeNote(source, projectId, entry.id), 'Deleted.').then(
                       (done) => {
-                        if (done && editing === entry.id) {
-                          setEditing(null);
-                          setText('');
-                        }
+                        if (done && editing === entry.id) setDraft(EMPTY);
                       },
                     )
                   }
@@ -182,10 +149,7 @@ export function NotesCard({
                     : addNote(source, projectId, clean),
                 'Saved.',
               ).then((done) => {
-                if (done) {
-                  setEditing(null);
-                  setText('');
-                }
+                if (done) setDraft(EMPTY);
               });
             }}
           >
@@ -209,14 +173,7 @@ export function NotesCard({
                 {editing ? 'Save changes' : 'Add note'}
               </button>
               {editing && (
-                <button
-                  className="button secondary"
-                  type="button"
-                  onClick={() => {
-                    setEditing(null);
-                    setText('');
-                  }}
-                >
+                <button className="button secondary" type="button" onClick={() => setDraft(EMPTY)}>
                   Cancel
                 </button>
               )}

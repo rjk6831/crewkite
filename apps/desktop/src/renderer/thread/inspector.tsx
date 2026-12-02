@@ -719,7 +719,7 @@ function CrewTab({
         />
       </label>
       <p className="th-muted">
-        {current?.hint ?? 'Pick a preset or a crew you saved in Settings > Providers > Crews.'}
+        {current?.hint ?? 'Pick a preset or a crew you saved in Settings > App > Crews.'}
       </p>
       {billingTask && (
         <ApiBilling

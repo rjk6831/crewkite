@@ -20,7 +20,7 @@ import {
   type SetupLine,
 } from './setup-model.ts';
 
-// Claim: every row of the Project setup card says in words what is set up and what is missing,
+// Claim: every row of the Harness card says in words what is set up and what is missing,
 // and its set-up flag agrees with the words. A stopped loop, an unsaved file or a design system no
 // turn receives does not count as set up, the newest thread is named only once every page of a
 // project's threads is in, and a failed read says so with the controller's sentence.

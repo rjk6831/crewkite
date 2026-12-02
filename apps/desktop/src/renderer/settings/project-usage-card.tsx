@@ -1,8 +1,5 @@
 import type { DesktopSource } from '@crewkite/client';
-import type { ProjectPage } from '@crewkite/contracts';
-import { useState } from 'react';
 import { AnalyticsView } from '../analytics-view.tsx';
-import { Select } from '../select.tsx';
 import type { ThreadSource } from '../thread/commands.ts';
 
 /**
@@ -12,13 +9,18 @@ import type { ThreadSource } from '../thread/commands.ts';
  */
 export function ProjectUsageCard({
   source,
-  projects,
+  projectId,
+  open,
 }: {
   source: ThreadSource & Pick<DesktopSource, 'saveAnalytics'>;
-  projects: ProjectPage['projects'];
+  /** The project picked at the top of the Project scope, or empty when there is none. */
+  projectId: string;
+  /**
+   * Whether the Usage section shows. The numbers are read each time it opens, so they are fresh
+   * there and nothing is read for a section nobody opened.
+   */
+  open: boolean;
 }) {
-  const [chosen, setChosen] = useState<string | null>(null);
-  const projectId = chosen && projects.some((project) => project.id === chosen) ? chosen : null;
   return (
     <section className="st-card" aria-labelledby="settings-project-usage">
       <header className="st-card-head">
@@ -26,33 +28,18 @@ export function ProjectUsageCard({
         <span className="st-detail">Read from this computer. Nothing is sent anywhere.</span>
       </header>
       <div className="st-rows">
-        {projects.length === 0 ? (
+        {!projectId ? (
           <p className="st-hint">No project is registered yet.</p>
         ) : (
-          <div className="st-row">
-            <div className="st-field">
-              <label className="st-name" htmlFor="project-usage-pick">
-                Project
-              </label>
-              <Select
-                id="project-usage-pick"
-                value={projectId ?? ''}
-                onChange={(event) => setChosen(event.target.value || null)}
-              >
-                <option value="">Choose a project</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </Select>
+          open && (
+            <div className="st-row">
+              <AnalyticsView
+                key={projectId}
+                source={source}
+                input={{ scope: 'project', projectId }}
+              />
             </div>
-          </div>
-        )}
-        {projectId && (
-          <div className="st-row">
-            <AnalyticsView source={source} input={{ scope: 'project', projectId }} />
-          </div>
+          )
         )}
       </div>
     </section>

@@ -5,6 +5,7 @@ import { moveTabFocus } from '../components.tsx';
 import { useDesignSystems } from '../design/context.ts';
 import { DesignSystemCard } from '../design/system-card.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
+import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
 import { projectUsagePresentation } from '../usage-presentation.ts';
 import { AnthropicCard } from './anthropic-card.tsx';
@@ -18,16 +19,24 @@ import { LocalCard } from './local-card.tsx';
 import { McpCard } from './mcp-card.tsx';
 import { NotesCard } from './notes-card.tsx';
 import { OpenAiCard } from './openai-card.tsx';
-import { readSettingsTab, writeSettingsTab } from './preferences.ts';
+import {
+  readSettingsProject,
+  readSettingsSection,
+  writeSettingsProject,
+  writeSettingsSection,
+} from './preferences.ts';
 import { ProjectUsageCard } from './project-usage-card.tsx';
 import { PromptsCard } from './prompts-card.tsx';
 import { useProviderActions } from './provider-actions.ts';
 import {
-  isSettingsTab,
+  firstSection,
   onSettingsSection,
-  SETTINGS_TABS,
-  type SettingsTab,
-  settingsTabOnOpen,
+  SETTINGS_SCOPES,
+  type SettingsScope,
+  type SettingsSection,
+  settingsPlace,
+  settingsPlaceOnOpen,
+  settingsProject,
   takeSettingsSection,
 } from './settings-tabs.ts';
 import { SetupCard } from './setup-card.tsx';
@@ -36,21 +45,29 @@ import { WebhookCard } from './webhook-card.tsx';
 import { WritingRulesCard } from './writing-rules-card.tsx';
 import './settings.css';
 
-// The tab whose panel holds the element with this id, read from the page.
+// The section whose panel holds the element with this id, read from the page.
 const panelOf = (id: string) =>
-  document.getElementById(id)?.closest('[role="tabpanel"]')?.getAttribute('data-tab') ?? null;
+  document.getElementById(id)?.closest('[data-section]')?.getAttribute('data-section') ?? null;
 
 // Every panel stays drawn and only the open one shows, so a draft typed in a card survives a
-// switch of tab, including one a link makes.
-function Panel({ id, tab, children }: { id: SettingsTab; tab: SettingsTab; children: ReactNode }) {
+// switch of section or scope, including one a link makes.
+function Panel({
+  id,
+  open,
+  children,
+}: {
+  id: SettingsSection;
+  open: SettingsSection;
+  children: ReactNode;
+}) {
   return (
     <div
       className="st-panel"
       id={`settings-panel-${id}`}
-      data-tab={id}
+      data-section={id}
       role="tabpanel"
       aria-labelledby={`settings-tab-${id}`}
-      hidden={tab !== id}
+      hidden={open !== id}
     >
       {children}
     </div>
@@ -58,8 +75,9 @@ function Panel({ id, tab, children }: { id: SettingsTab; tab: SettingsTab; child
 }
 
 /**
- * Providers, project context and defaults, one tab each. The cards read the same catalog the
- * composer offers, so the models and the connection state here match what a thread can use.
+ * Settings in two scopes: App for what every project shares, and Project for the one project
+ * picked at the top. The cards read the same catalog the composer offers, so the models and the
+ * connection state here match what a thread can use.
  */
 export function SettingsPage({
   workspace,
@@ -119,38 +137,51 @@ export function SettingsPage({
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   }, [onClose]);
-  // The Project setup card sends the person to the notes of the project it shows.
-  const [notesFor, setNotesFor] = useState<{ projectId: string } | null>(null);
-  // A rule, the design system or a note saved on this page reads the card's Context row again. A
-  // version saved in the design system editor counts as well.
+  // A rule, the design system or a note saved on this page reads the Harness card's Context row
+  // again. A version saved in the design system editor counts as well.
   const [contextSaves, setContextSaves] = useState(0);
   const contextSaved = () => setContextSaves((count) => count + 1);
   const { saved: designSaves } = useDesignSystems();
   const entry = (family: string) => catalog?.families.find((value) => value.family === family);
-  // The tab survives a reload. A link from elsewhere names its card, and the tab holding that card
-  // wins. Every panel stays drawn, so the card is found on the page before its tab shows, and the
-  // link is read before the first paint.
-  const [tab, setTab] = useState<SettingsTab>(() => settingsTabOnOpen(null, readSettingsTab()));
+  // The section survives a reload, and its scope comes with it. A link from elsewhere names its
+  // card, and the section holding that card wins. Every panel stays drawn, so the card is found on
+  // the page before its section shows, and the link is read before the first paint.
+  const [section, setSection] = useState<SettingsSection>(
+    () => settingsPlaceOnOpen(null, readSettingsSection()).section,
+  );
+  const scope = settingsPlace(section)?.scope ?? 'app';
   useLayoutEffect(() => {
     const linked = takeSettingsSection();
-    if (linked) setTab(settingsTabOnOpen(panelOf(linked), readSettingsTab()));
+    if (linked) setSection(settingsPlaceOnOpen(panelOf(linked), readSettingsSection()).section);
   }, []);
-  useEffect(() => writeSettingsTab(tab), [tab]);
-  // Every tab shares the page's scroll, so a new tab starts at its top. A link scrolls to its card
-  // on a later frame.
+  // A switch of scope comes back to the section that scope showed last.
+  const lastIn = useRef<Partial<Record<SettingsScope, SettingsSection>>>({});
+  useEffect(() => {
+    lastIn.current[scope] = section;
+    writeSettingsSection(section);
+  }, [scope, section]);
+  const openScope = (next: SettingsScope) => setSection(lastIn.current[next] ?? firstSection(next));
+  // Every section shares the page's scroll, so a new section starts at its top. A link scrolls to
+  // its card on a later frame.
   const page = useRef<HTMLElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of tab is what scrolls
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of section is what scrolls
   useLayoutEffect(() => {
     page.current?.scrollTo?.(0, 0);
-  }, [tab]);
+  }, [section]);
   useEffect(
     () =>
       onSettingsSection((id) => {
-        const linked = panelOf(id);
-        if (isSettingsTab(linked)) setTab(linked);
+        const linked = settingsPlace(panelOf(id));
+        if (linked) setSection(linked.section);
       }),
     [],
   );
+  // Every per-project card in the Project scope shows the project picked once at its top. The pick
+  // is kept, so leaving Settings and coming back shows the same project.
+  const { projects } = workspace;
+  const [chosen, setChosen] = useState(() => readSettingsProject());
+  const projectId = settingsProject(projects, chosen);
+  const picked = projects.filter(({ id }) => id === projectId);
   return (
     <main ref={page} className="settings-page" aria-labelledby="settings-title">
       <div className="st-column">
@@ -168,88 +199,167 @@ export function SettingsPage({
             {error} Model lists and connection state are unavailable until it reads again.
           </p>
         )}
-        <div
-          className="tab-strip st-tabs"
-          role="tablist"
-          aria-label="Settings sections"
-          onKeyDown={moveTabFocus}
-        >
-          {SETTINGS_TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              id={`settings-tab-${item.id}`}
-              aria-selected={tab === item.id}
-              aria-controls={`settings-panel-${item.id}`}
-              tabIndex={tab === item.id ? 0 : -1}
-              className={tab === item.id ? 'active' : ''}
-              onClick={() => setTab(item.id)}
+        <div className="st-nav">
+          <div className="st-nav-row">
+            <div
+              className="st-scopes"
+              role="tablist"
+              aria-label="Settings scope"
+              onKeyDown={moveTabFocus}
             >
-              {item.label}
-            </button>
+              {SETTINGS_SCOPES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  id={`settings-scope-${item.id}`}
+                  aria-selected={scope === item.id}
+                  aria-controls={`settings-scope-panel-${item.id}`}
+                  tabIndex={scope === item.id ? 0 : -1}
+                  onClick={() => openScope(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {scope === 'project' && projects.length > 0 && (
+              <div className="st-nav-project">
+                <label htmlFor="settings-project-pick">Project</label>
+                <Select
+                  id="settings-project-pick"
+                  value={projectId}
+                  onChange={(event) => {
+                    setChosen(event.target.value);
+                    writeSettingsProject(event.target.value);
+                  }}
+                >
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+          </div>
+          {SETTINGS_SCOPES.map((item) => (
+            <div
+              key={item.id}
+              className="tab-strip st-tabs"
+              role="tablist"
+              aria-label={`${item.label} settings`}
+              hidden={scope !== item.id}
+              onKeyDown={moveTabFocus}
+            >
+              {item.sections.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  id={`settings-tab-${tab.id}`}
+                  aria-selected={section === tab.id}
+                  aria-controls={`settings-panel-${tab.id}`}
+                  tabIndex={section === tab.id ? 0 : -1}
+                  className={section === tab.id ? 'active' : ''}
+                  onClick={() => setSection(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           ))}
         </div>
-        <Panel id="providers" tab={tab}>
-          <GoogleCard {...card} entry={entry('google')} />
-          <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
-          <AnthropicCard {...card} entry={entry('anthropic')} />
-          <LocalCard {...card} entry={entry('local')} />
-          {workspace.source && <ConnectionsCard source={workspace.source} changed={header} />}
-          <CrewsCard catalog={catalog} projects={workspace.projects} />
-        </Panel>
-        <Panel id="project" tab={tab}>
-          {workspace.source && (
-            <>
+        <div
+          id="settings-scope-panel-app"
+          role="tabpanel"
+          aria-labelledby="settings-scope-app"
+          hidden={scope !== 'app'}
+        >
+          <Panel id="providers" open={section}>
+            <GoogleCard {...card} entry={entry('google')} />
+            <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
+            <AnthropicCard {...card} entry={entry('anthropic')} />
+            <LocalCard {...card} entry={entry('local')} />
+            {workspace.source && <ConnectionsCard source={workspace.source} changed={header} />}
+          </Panel>
+          <Panel id="crews" open={section}>
+            <CrewsCard catalog={catalog} projects={projects} />
+          </Panel>
+          <Panel id="rules" open={section}>
+            {workspace.source && (
+              <WritingRulesCard
+                source={workspace.source}
+                projects={projects}
+                onChanged={contextSaved}
+              />
+            )}
+          </Panel>
+          <Panel id="tools" open={section}>
+            <McpCard />
+            <ExtensionsCard source={workspace.source} />
+          </Panel>
+          <Panel id="general" open={section}>
+            <GeneralCard
+              catalog={catalog}
+              theme={theme}
+              onTheme={onTheme}
+              onShowWelcome={onShowWelcome}
+              source={workspace.source}
+              threadId={threadId}
+            />
+            <FeedbackCard source={workspace.source} catalog={catalog} />
+            <WebhookCard source={workspace.source} />
+          </Panel>
+        </div>
+        <div
+          id="settings-scope-panel-project"
+          role="tabpanel"
+          aria-labelledby="settings-scope-project"
+          hidden={scope !== 'project'}
+        >
+          <Panel id="harness" open={section}>
+            {workspace.source && (
               <SetupCard
                 source={workspace.source}
                 workspace={workspace}
+                projectId={projectId}
                 contextChanged={contextSaves + designSaves}
-                onShowNotes={(projectId) => setNotesFor({ projectId })}
                 onOpenThread={onOpenThread}
                 onOpenRecipes={onOpenRecipes}
               />
-              <WritingRulesCard
+            )}
+          </Panel>
+          <Panel id="context" open={section}>
+            {workspace.source && (
+              <>
+                <NotesCard
+                  source={workspace.source}
+                  projectId={projectId}
+                  onChanged={contextSaved}
+                />
+                {/* The design system card keeps its own project list, so it gets only the picked
+                    project and shows the one the scope shows. It holds no typed text, so a new
+                    project starts it afresh and drops the status line of the last one. */}
+                <DesignSystemCard
+                  key={projectId}
+                  source={workspace.source}
+                  projects={picked}
+                  onChanged={contextSaved}
+                />
+                <PromptsCard source={workspace.source} />
+              </>
+            )}
+          </Panel>
+          <Panel id="usage" open={section}>
+            {workspace.source && (
+              <ProjectUsageCard
                 source={workspace.source}
-                projects={workspace.projects}
-                onChanged={contextSaved}
+                projectId={projectId}
+                open={section === 'usage'}
               />
-              <NotesCard
-                source={workspace.source}
-                projects={workspace.projects}
-                show={notesFor}
-                onChanged={contextSaved}
-              />
-              <ProjectUsageCard source={workspace.source} projects={workspace.projects} />
-            </>
-          )}
-        </Panel>
-        <Panel id="design" tab={tab}>
-          {workspace.source && (
-            <DesignSystemCard
-              source={workspace.source}
-              projects={workspace.projects}
-              onChanged={contextSaved}
-            />
-          )}
-        </Panel>
-        <Panel id="tools" tab={tab}>
-          <McpCard />
-          <ExtensionsCard source={workspace.source} />
-          {workspace.source && <PromptsCard source={workspace.source} />}
-        </Panel>
-        <Panel id="general" tab={tab}>
-          <GeneralCard
-            catalog={catalog}
-            theme={theme}
-            onTheme={onTheme}
-            onShowWelcome={onShowWelcome}
-            source={workspace.source}
-            threadId={threadId}
-          />
-          <FeedbackCard source={workspace.source} catalog={catalog} />
-          <WebhookCard source={workspace.source} />
-        </Panel>
+            )}
+          </Panel>
+        </div>
       </div>
     </main>
   );

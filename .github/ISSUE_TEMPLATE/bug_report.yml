@@ -65,7 +65,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics bundle
-      description: Settings > General > Diagnostics, or `crewkite diagnostics export <folder>`, writes a bundle with secrets, home paths and email addresses removed. Read it before you share it.
+      description: Settings > App > General > Diagnostics, or `crewkite diagnostics export <folder>`, writes a bundle with secrets, home paths and email addresses removed. Read it before you share it.
       options:
         - I can share a diagnostics bundle if you ask
         - I will attach a diagnostics bundle to this issue

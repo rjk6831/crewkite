@@ -38,17 +38,19 @@ import {
   readDefaultCrew,
   readLegacyCrews,
   readSavedCrews,
-  readSettingsTab,
+  readSettingsProject,
+  readSettingsSection,
   readThreadDefaults,
   setSavedCrews,
   startCrew,
   writeCrewPresets,
   writeFamilyDefault,
   writeProjectCrew,
-  writeSettingsTab,
+  writeSettingsProject,
+  writeSettingsSection,
   writeThreadDefaults,
 } from './preferences.ts';
-import { settingsTabOnOpen } from './settings-tabs.ts';
+import { settingsPlaceOnOpen, settingsProject } from './settings-tabs.ts';
 
 const NOW = Date.parse('2026-10-23T12:00:00.000Z');
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
@@ -581,24 +583,44 @@ test('every flight mode and permission policy has a title and a tooltip text', (
     }
 });
 
-test("Settings opens on a link's tab first, then the stored tab, then Providers", () => {
-  // A link names the tab whose panel holds its card, or nothing when the card is not on the page.
+test("Settings opens on a link's section first, then the stored section, then Providers, on the kept project while it exists", () => {
+  // A link names the section whose panel holds its card, or nothing when the card is not on the
+  // page. A stored value from the build with five tabs opens the section that took its cards.
   const cases: { linked: string | null; stored: string | null; opens: string }[] = [
-    { linked: 'design', stored: 'general', opens: 'design' },
-    { linked: 'providers', stored: 'project', opens: 'providers' },
-    { linked: 'project', stored: null, opens: 'project' },
-    { linked: 'gone', stored: 'tools', opens: 'tools' },
-    { linked: null, stored: 'general', opens: 'general' },
-    { linked: null, stored: 'recipes', opens: 'providers' },
-    { linked: null, stored: null, opens: 'providers' },
+    { linked: 'context', stored: 'general', opens: 'project/context' },
+    { linked: 'crews', stored: 'usage', opens: 'app/crews' },
+    { linked: 'harness', stored: null, opens: 'project/harness' },
+    { linked: 'gone', stored: 'rules', opens: 'app/rules' },
+    { linked: null, stored: 'usage', opens: 'project/usage' },
+    { linked: null, stored: 'project', opens: 'project/harness' },
+    { linked: null, stored: 'design', opens: 'project/context' },
+    { linked: null, stored: 'tools', opens: 'app/tools' },
+    { linked: null, stored: 'app', opens: 'app/providers' },
+    { linked: null, stored: null, opens: 'app/providers' },
   ];
+  const opened = (linked: string | null, stored: string | null) => {
+    const { scope, section } = settingsPlaceOnOpen(linked, stored);
+    return `${scope}/${section}`;
+  };
   for (const { linked, stored, opens } of cases)
-    assert.equal(settingsTabOnOpen(linked, stored), opens, `${linked} over ${stored}`);
+    assert.equal(opened(linked, stored), opens, `${linked} over ${stored}`);
   const values = new Map<string, string>();
   const store = {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => void values.set(key, value),
   };
-  writeSettingsTab('design', store);
-  assert.equal(settingsTabOnOpen(null, readSettingsTab(store)), 'design', 'a reload keeps the tab');
+  writeSettingsSection('rules', store);
+  assert.equal(opened(null, readSettingsSection(store)), 'app/rules', 'a reload keeps the place');
+  // The Project scope shows the project picked last, and the first one once that is gone.
+  const projects = [{ id: 'prj_a' }, { id: 'prj_b' }];
+  const picks: { list: { id: string }[]; stored: string | null; shows: string }[] = [
+    { list: projects, stored: 'prj_b', shows: 'prj_b' },
+    { list: projects, stored: 'prj_gone', shows: 'prj_a' },
+    { list: projects, stored: null, shows: 'prj_a' },
+    { list: [], stored: 'prj_b', shows: '' },
+  ];
+  for (const { list, stored, shows } of picks)
+    assert.equal(settingsProject(list, stored), shows, `${stored} among ${list.length}`);
+  writeSettingsProject('prj_b', store);
+  assert.equal(settingsProject(projects, readSettingsProject(store)), 'prj_b', 'a visit keeps it');
 });

@@ -104,10 +104,10 @@ export const ExtensionRefusalSchema = z.enum([
 export type ExtensionRefusal = z.infer<typeof ExtensionRefusalSchema>;
 
 /**
- * One folder under the controller home's `extensions` directory, as Settings > Tools > Extensions
- * shows it. `off` is the default. `changed` means the manifest differs from the one the person
- * turned on, so it is off until they turn it on again. `refused` covers every manifest the controller
- * cannot accept, with the reason and a plain line.
+ * One folder under the controller home's `extensions` directory, as
+ * Settings > App > Tools > Extensions shows it. `off` is the default. `changed` means the
+ * manifest differs from the one the person turned on, so it is off until they turn it on again.
+ * `refused` covers every manifest the controller cannot accept, with the reason and a plain line.
  */
 export const ExtensionListingSchema = z.strictObject({
   folder: z.string().min(1).max(255),

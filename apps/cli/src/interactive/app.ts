@@ -508,7 +508,7 @@ export function App(props: AppProps) {
           const names = prompts.map((prompt) => prompt.name).join(', ');
           setNotice(
             prompts.length === 0
-              ? 'No prompts are saved yet. Add one in the desktop, in Settings > Tools > Prompts.'
+              ? 'No prompts are saved yet. Add one in the desktop, in Settings > Project > Context > Prompts.'
               : `${wanted ? `No saved prompt is named ${wanted}. ` : ''}Saved prompts: ${names}.`,
           );
           break;
@@ -684,7 +684,7 @@ export function App(props: AppProps) {
   })();
 
   const googleTermsRefusal =
-    'Google stays off until you acknowledge its terms. Answer y when asked, or use Settings > Google in the desktop app.';
+    'Google stays off until you acknowledge its terms. Answer y when asked, or use Settings > App > Providers > Google in the desktop app.';
   const googleGate = () =>
     beforeGoogleConnection({
       read: () => client.transport.workspaceState(),

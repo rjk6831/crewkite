@@ -398,7 +398,7 @@ export function Onboarding({
           <div>
             <h1 id="onb-title">Welcome to CrewKite</h1>
             <p className="onb-sub">
-              {'Four short steps to your first thread. Settings > General brings this back.'}
+              {'Four short steps to your first thread. Settings > App > General brings this back.'}
             </p>
           </div>
           <button type="button" className="button secondary" onClick={onSkip}>

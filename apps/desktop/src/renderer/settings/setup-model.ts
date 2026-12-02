@@ -6,7 +6,7 @@ import type {
   WritingRulesRead,
 } from '@crewkite/contracts';
 
-// What the Project setup card says for each row, worked out from the reads alone. A row is set up
+// What the Harness card says for each row, worked out from the reads alone. A row is set up
 // when the person has something in place there. The sentence always says which, so nothing on the
 // card depends on its colour.
 

@@ -28,18 +28,77 @@
   font-size: 22px;
   letter-spacing: -0.5px;
 }
-.st-tabs {
-  /* The tabs stay in view while a long tab such as Providers scrolls under them. They stick at
-     the page's top edge, above its top padding, so no card shows over them. */
+/* The scopes, the project picked for the Project scope and the sections of the open scope stay
+   in view while a long section such as Providers scrolls under them. They stick at the page's top
+   edge, above its top padding, so no card shows over them. */
+.st-nav {
   position: sticky;
   top: calc(-1 * var(--space-14));
   z-index: 1;
-  flex-wrap: wrap;
+  display: grid;
+  gap: var(--space-4);
   padding: var(--space-4) 0;
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
-/* The open tab reads apart from a tab under the pointer. */
+.st-nav-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  /* As tall as the project picker, so the strip does not move when a scope switch adds it. */
+  min-height: 40px;
+}
+/* The scopes take the Recipes page's view switch, so the two levels read apart. */
+.st-scopes {
+  display: inline-flex;
+  margin-right: auto;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-3);
+}
+.st-scopes [role="tab"] {
+  min-height: 32px;
+  padding: var(--space-3) var(--space-8);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.st-scopes [role="tab"] + [role="tab"] {
+  border-left: 1px solid var(--border-strong);
+}
+.st-scopes [role="tab"]:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.st-scopes [role="tab"][aria-selected="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+  font-weight: 600;
+}
+/* The group clips its corners, so the ring sits inside the tab. */
+.st-scopes [role="tab"]:focus-visible {
+  outline-offset: -2px;
+}
+.st-nav-project {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.st-nav-project label {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.st-nav-project .ck-select {
+  width: var(--st-select-width);
+}
+.st-tabs {
+  flex-wrap: wrap;
+}
+.st-tabs[hidden] {
+  display: none;
+}
+/* The open section reads apart from a section under the pointer. */
 .st-tabs [role="tab"][aria-selected="true"] {
   background: var(--surface-raised);
   box-shadow: var(--shadow-ring-strong);
@@ -52,9 +111,9 @@
 .st-panel[hidden] {
   display: none;
 }
-/* A card a link scrolls to stops below the tabs that stay in view. */
+/* A card a link scrolls to stops below the scopes and sections that stay in view. */
 .st-panel [id] {
-  scroll-margin-top: var(--space-30);
+  scroll-margin-top: calc(var(--space-30) + var(--space-28));
 }
 .st-error {
   padding: var(--space-5) var(--space-6);
@@ -255,6 +314,10 @@
 .st-rows {
   display: grid;
 }
+/* A card's lead note keeps a line's space from the first row, which has no rule above it. */
+.st-note + .st-rows {
+  margin-top: var(--space-4);
+}
 .st-card.is-unavailable {
   opacity: 0.55;
 }
@@ -336,7 +399,7 @@
   outline-offset: -2px;
 }
 
-/* Project setup: a row's name, what the part is with its state under it, and its button. The state
+/* Harness: a row's name, what the part is with its state under it, and its button. The state
    reads in body text once something is set up and muted before, and its words say which. */
 .st-setup {
   display: grid;
@@ -349,6 +412,10 @@
   align-items: center;
   padding: var(--space-7) 0;
   border-top: 1px solid var(--border);
+}
+.st-setup-row:first-child {
+  padding-top: 0;
+  border-top: 0;
 }
 .st-setup-row:last-child {
   padding-bottom: 0;

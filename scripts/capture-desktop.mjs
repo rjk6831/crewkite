@@ -19,11 +19,12 @@
 // open, and a narrow window. The states mode writes each
 // named state of the provider cards, Accept's required checks, the Work tab, the writing rules,
 // feedback and API connections, in dark and light, some at the smallest window and some with
-// keyboard focus. The setup mode writes the Project setup card in Settings with every part set up,
+// keyboard focus. The setup mode writes the Harness card in Settings with every part set up,
 // with some set up and one read failing, and with nothing set up, in dark and light, at the three
-// sizes the recipes mode uses. The settings mode writes each Settings tab in dark and light,
-// Providers scrolled under its tabs, a tab reached with the arrow keys, the inspector's tabs, and
-// the first tab at the smallest window.
+// sizes the recipes mode uses. The settings mode writes each section of both Settings scopes in
+// dark and light, named scope-section, at 1440 by 900 and at the smallest window, plus Providers
+// scrolled under the strip, a scope and a section reached with the arrow keys, and the inspector's
+// tabs.
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -63,13 +64,20 @@ mkdirSync(output, { recursive: true });
 
 // Each step drives the preview the way a person would, so a shot proves the path works.
 const sheet = (page) => page.locator('dialog.ds-sheet');
-// Settings opens on the tab used last, and a fresh window has none, so each step picks its tab.
+// Settings opens on the section used last, and a fresh window has none, so each step picks its
+// scope and then its section.
+const projectSections = ['Harness', 'Context', 'Usage'];
 const settingsTab = async (page, name) => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const scope = projectSections.includes(name) ? 'Project' : 'App';
+  await page
+    .getByRole('tablist', { name: 'Settings scope' })
+    .getByRole('tab', { name: scope })
+    .click();
   await page.getByRole('tab', { name, exact: true }).click();
 };
 const settings = async (page) => {
-  await settingsTab(page, 'Design system');
+  await settingsTab(page, 'Context');
   await page.locator('#settings-design-system').scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
 };
@@ -796,7 +804,7 @@ const rulesCard = (page) =>
     .locator('section.st-card')
     .filter({ has: page.getByRole('heading', { name: 'Writing rules' }) });
 const rules = async (page) => {
-  await settingsTab(page, 'Project');
+  await settingsTab(page, 'Rules');
   await atTop(rulesCard(page));
 };
 const rulesPreviewed = async (page) => {
@@ -1246,10 +1254,10 @@ const recipeStates = [
     },
   ],
 ];
-// The Project setup card's named states. Each opens Settings and waits until every row has read.
+// The Harness card's named states. Each opens Settings and waits until every row has read.
 const setupCard = (line) => async (page) => {
-  await settingsTab(page, 'Project');
-  const card = page.locator('section[aria-labelledby="settings-project-setup"]');
+  await settingsTab(page, 'Harness');
+  const card = page.locator('section[aria-labelledby="settings-harness"]');
   await card.getByText(line).waitFor();
   await page.waitForFunction(
     () => !document.querySelector('.st-setup')?.textContent?.includes('Reading.'),
@@ -1267,25 +1275,44 @@ const setupStates = [
   ['setup-partial', 'setup-partial', setupCard(/Could not be read/)],
   ['setup-empty', 'setup-empty', setupCard('No loops.')],
 ];
-// Each Settings tab, a tab reached with the arrow keys, and the first tab at the smallest window.
+// Each Settings section of both scopes, named scope-section, Providers scrolled under the strip,
+// a scope and a section reached with the arrow keys, and every section at the smallest window.
 const tabShot = (name) => async (page) => {
   await settingsTab(page, name);
   await page.waitForTimeout(300);
 };
-const settingsStates = [
-  ['tab-providers', 'provider-fresh', tabShot('Providers')],
+const settled = async (page) =>
+  page.waitForFunction(
+    () => !document.querySelector('.st-setup')?.textContent?.includes('Reading.'),
+  );
+const settingsSections = [
+  ['app-providers', 'provider-fresh', tabShot('Providers')],
+  ['app-crews', 'settings', tabShot('Crews')],
+  ['app-rules', 'settings', tabShot('Rules')],
+  ['app-tools', 'settings', tabShot('Tools')],
+  ['app-general', 'settings', tabShot('General')],
   [
-    'tab-project',
+    'project-harness',
     'setup-full',
     async (page) => {
-      await tabShot('Project')(page);
-      await page.waitForFunction(
-        () => !document.querySelector('.st-setup')?.textContent?.includes('Reading.'),
-      );
+      await tabShot('Harness')(page);
+      await settled(page);
     },
   ],
+  ['project-context', 'setup-full', tabShot('Context')],
   [
-    'tab-providers-scrolled',
+    'project-usage',
+    'settings',
+    async (page) => {
+      await tabShot('Usage')(page);
+      await page.getByRole('region', { name: 'Usage analytics' }).waitFor();
+    },
+  ],
+];
+const settingsStates = [
+  ...settingsSections,
+  [
+    'app-providers-scrolled',
     'provider-fresh',
     async (page) => {
       await tabShot('Providers')(page);
@@ -1293,17 +1320,26 @@ const settingsStates = [
       await page.waitForTimeout(200);
     },
   ],
-  ['tab-design', 'design-record', tabShot('Design system')],
-  ['tab-tools', 'settings', tabShot('Tools')],
-  ['tab-general', 'settings', tabShot('General')],
   [
-    'tab-keyboard',
+    'keyboard-scope',
+    'setup-full',
+    async (page) => {
+      await tabShot('Providers')(page);
+      await page.getByRole('tab', { name: 'App', exact: true }).focus();
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('tab', { name: 'Project', selected: true }).waitFor();
+      await settled(page);
+    },
+  ],
+  [
+    'keyboard-section',
     'settings',
     async (page) => {
       await tabShot('Providers')(page);
+      await page.getByRole('tab', { name: 'Providers', exact: true }).focus();
       await page.keyboard.press('ArrowRight');
       await page.keyboard.press('ArrowRight');
-      await page.getByRole('tab', { name: 'Design system', selected: true }).waitFor();
+      await page.getByRole('tab', { name: 'Rules', selected: true }).waitFor();
     },
   ],
   // The thread inspector shares the tab style, so one shot shows its tabs unchanged.
@@ -1417,11 +1453,12 @@ try {
         : mode === 'setup'
           ? [setupStates, setupStates.map(([name]) => name), { width: 900, height: 900 }]
           : mode === 'settings'
-            ? [settingsStates, ['tab-providers'], { width: 1080, height: 700 }]
+            ? [settingsStates, settingsSections.map(([name]) => name), { width: 1080, height: 700 }]
             : [touched, touchedNarrow, { width: 1080, height: 700 }];
     const sizes = [
       ['', { width: 1440, height: 900 }],
-      ['narrow-', small],
+      // The settings mode's small size is the smallest window the app allows, and its names say so.
+      [mode === 'settings' ? 'smallest-' : 'narrow-', small],
       // The smallest window the app allows keeps the list beside a one-column recipe.
       ...(mode === 'recipes' || mode === 'setup'
         ? [['smallest-', { width: 1080, height: 700 }]]

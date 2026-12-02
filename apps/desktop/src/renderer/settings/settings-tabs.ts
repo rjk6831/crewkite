@@ -1,27 +1,77 @@
-export const SETTINGS_TABS = [
-  { id: 'providers', label: 'Providers' },
-  { id: 'project', label: 'Project' },
-  { id: 'design', label: 'Design system' },
-  { id: 'tools', label: 'Tools' },
-  { id: 'general', label: 'General' },
+// Settings has two scopes. App holds what every project shares, and Project holds what belongs to
+// the one project picked at the top of that scope.
+export const SETTINGS_SCOPES = [
+  {
+    id: 'app',
+    label: 'App',
+    sections: [
+      { id: 'providers', label: 'Providers' },
+      { id: 'crews', label: 'Crews' },
+      { id: 'rules', label: 'Rules' },
+      { id: 'tools', label: 'Tools' },
+      { id: 'general', label: 'General' },
+    ],
+  },
+  {
+    id: 'project',
+    label: 'Project',
+    sections: [
+      { id: 'harness', label: 'Harness' },
+      { id: 'context', label: 'Context' },
+      { id: 'usage', label: 'Usage' },
+    ],
+  },
 ] as const;
 
-export type SettingsTab = (typeof SETTINGS_TABS)[number]['id'];
+export type SettingsScope = (typeof SETTINGS_SCOPES)[number]['id'];
+export type SettingsSection = (typeof SETTINGS_SCOPES)[number]['sections'][number]['id'];
+export type SettingsPlace = { scope: SettingsScope; section: SettingsSection };
 
-export const isSettingsTab = (id: string | null | undefined): id is SettingsTab =>
-  SETTINGS_TABS.some((tab) => tab.id === id);
+/** The scope and section a section id names, or null for any other value. */
+export function settingsPlace(id: string | null | undefined): SettingsPlace | null {
+  for (const scope of SETTINGS_SCOPES)
+    for (const section of scope.sections)
+      if (section.id === id) return { scope: scope.id, section: section.id };
+  return null;
+}
+
+export const firstSection = (scope: SettingsScope): SettingsSection =>
+  SETTINGS_SCOPES.find(({ id }) => id === scope)?.sections[0].id ?? 'providers';
+
+// The build with five tabs stored its tab under the same key. Its Providers, Tools and General
+// keep their names. Its Project tab led with the card that is now Harness, and its Design system
+// card now sits in Context.
+const FIVE_TABS = new Map<string, SettingsSection>([
+  ['project', 'harness'],
+  ['design', 'context'],
+]);
 
 /**
- * The tab Settings opens on. A link names the card it wants, and the tab holding that card wins.
- * Otherwise the tab open last time, unless a release since removed it, and then Providers.
+ * The place Settings opens on. A link names the card it wants, and the section holding that card
+ * wins. Otherwise the section open last time, then Providers.
  */
-export function settingsTabOnOpen(linked: string | null, stored: string | null): SettingsTab {
-  if (isSettingsTab(linked)) return linked;
-  return isSettingsTab(stored) ? stored : SETTINGS_TABS[0].id;
+export function settingsPlaceOnOpen(linked: string | null, stored: string | null): SettingsPlace {
+  return (
+    settingsPlace(linked) ??
+    settingsPlace(stored) ??
+    settingsPlace(FIVE_TABS.get(stored ?? '')) ?? { scope: 'app', section: 'providers' }
+  );
+}
+
+/**
+ * The project the Project scope shows: the one picked last while it is still registered, and
+ * otherwise the first project, or none.
+ */
+export function settingsProject(
+  projects: readonly { id: string }[],
+  stored: string | null,
+): string {
+  const kept = projects.find(({ id }) => id === stored);
+  return kept?.id ?? projects[0]?.id ?? '';
 }
 
 // A link names its card, by element id, before Settings may be on screen. An open page listens
-// and opens the card's tab at once. Otherwise the id waits for the page to mount, and the link
+// and opens the card's section at once. Otherwise the id waits for the page to mount, and the link
 // drops it if Settings never opens, so a later open does not jump to an old card.
 let pending: string | null = null;
 const listeners = new Set<(id: string) => void>();

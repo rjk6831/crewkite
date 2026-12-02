@@ -532,7 +532,7 @@ export function crewFromPreset(
   return { name: preset.name, members };
 }
 
-// Crews the person builds in Settings > Providers > Crews, and the crew new threads start with.
+// Crews the person builds in Settings > App > Crews, and the crew new threads start with.
 // The controller keeps them, so the command line lists the same crews. This window holds the last
 // list the controller sent, and crew-store.ts sends every change. Before the controller held them
 // they lived under these two keys, which the first launch reads once and moves to the controller.
@@ -770,20 +770,38 @@ export function crewChoicePatch(
   };
 }
 
-// The Settings tab last open. Only the id is kept, and settings-tabs.ts decides what a stale one
-// opens.
-const settingsTabKey = 'crewkite-settings-tab-v1';
+// The Settings section last open. Only its id is kept, and settings-tabs.ts decides what a stale
+// one opens. The key is the one the build with five tabs used, so its stored tab maps to a section.
+const settingsSectionKey = 'crewkite-settings-tab-v1';
 
-export function readSettingsTab(store: Store | null = browserStore()): string | null {
+export function readSettingsSection(store: Store | null = browserStore()): string | null {
   try {
-    return store?.getItem(settingsTabKey) ?? null;
+    return store?.getItem(settingsSectionKey) ?? null;
   } catch {
     return null;
   }
 }
 
-export function writeSettingsTab(tab: string, store: Store | null = browserStore()) {
+export function writeSettingsSection(section: string, store: Store | null = browserStore()) {
   try {
-    store?.setItem(settingsTabKey, tab);
+    store?.setItem(settingsSectionKey, section);
+  } catch {}
+}
+
+// The project picked at the top of the Project scope in Settings, so a visit to another page and
+// back, or a reload, shows the same project. settings-tabs.ts falls back when it is gone.
+const settingsProjectKey = 'crewkite-settings-project-v1';
+
+export function readSettingsProject(store: Store | null = browserStore()): string | null {
+  try {
+    return store?.getItem(settingsProjectKey) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSettingsProject(projectId: string, store: Store | null = browserStore()) {
+  try {
+    store?.setItem(settingsProjectKey, projectId);
   } catch {}
 }

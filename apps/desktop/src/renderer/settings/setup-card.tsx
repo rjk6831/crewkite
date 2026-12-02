@@ -5,7 +5,6 @@ import { termLines } from '../recipes/model.ts';
 import { when } from '../recipes/recipe-editor.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
 import { readResults } from '../recipes/results-view.tsx';
-import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
 import {
   readDesignSystem,
@@ -45,7 +44,7 @@ function focusOpened(opener: HTMLElement, heading: string, opening: string) {
     frame += 1;
     const active = document.activeElement;
     if (active && active !== document.body && active !== opener) return;
-    if (opener.isConnected || document.getElementById('settings-project-setup')) return;
+    if (opener.isConnected || document.getElementById('settings-harness')) return;
     const target = document.querySelector<HTMLElement>(heading);
     if (target) {
       // A heading takes focus only with a tab index that no key reaches.
@@ -137,8 +136,8 @@ function useRowRead<T>(
 export function SetupCard({
   source,
   workspace,
+  projectId,
   contextChanged,
-  onShowNotes,
   onOpenThread,
   onOpenRecipes,
 }: {
@@ -153,10 +152,10 @@ export function SetupCard({
     | 'navigationStale'
     | 'navigationFailed'
   >;
+  /** The project picked at the top of the Project scope. */
+  projectId: string;
   /** Moves when a writing rule, the design system or a note is saved on the Settings page. */
   contextChanged: number;
-  /** Picks the project in the Project notes card. */
-  onShowNotes: (projectId: string) => void;
   onOpenThread?: (taskId: string) => void;
   onOpenRecipes?: (projectId: string, view: RecipesView) => void;
 }) {
@@ -169,8 +168,6 @@ export function SetupCard({
     navigationStale,
     navigationFailed,
   } = workspace;
-  const [chosen, setChosen] = useState('');
-  const projectId = projects.some(({ id }) => id === chosen) ? chosen : (projects[0]?.id ?? '');
   const [changed, setChanged] = useState(0);
   const [checksChanged, setChecksChanged] = useState(0);
   // A page the walk could not read. Once the rail's Refresh clears the flag, the walk runs again.
@@ -300,10 +297,13 @@ export function SetupCard({
 
   const target = context.state === 'read' ? contextTarget(context.value) : 'design';
   const openContext = () => {
-    if (target === 'notes') {
-      onShowNotes(projectId);
-      focusSection('settings-notes');
-    } else focusSection(target === 'rules' ? 'settings-writing-rules' : 'settings-design-system');
+    focusSection(
+      target === 'notes'
+        ? 'settings-notes'
+        : target === 'rules'
+          ? 'settings-writing-rules'
+          : 'settings-design-system',
+    );
   };
   const hooksFailure: RowRead<HooksParts> | null =
     waiting && navigationStale ? { state: 'failed', reason: NAVIGATION_FAILED } : null;
@@ -362,68 +362,47 @@ export function SetupCard({
   ];
 
   return (
-    <section className="st-card" aria-labelledby="settings-project-setup">
+    <section className="st-card" aria-labelledby="settings-harness">
       <header className="st-card-head">
-        <h2 id="settings-project-setup" ref={heading} tabIndex={-1}>
-          Project setup
+        <h2 id="settings-harness" ref={heading} tabIndex={-1}>
+          Harness
         </h2>
       </header>
+      <p className="st-note">
+        The harness is what this project sets up around each turn.
+        {projects.length > 0 && ' Each row opens the place that changes it.'}
+      </p>
       {projects.length === 0 ? (
         <p className="st-note">No project yet.</p>
       ) : (
-        <>
-          <p className="st-note">
-            What this project has set up. Each row opens the place that changes it.
-          </p>
-          <div className="st-rows">
-            <div className="st-row">
-              <div className="st-field">
-                <label className="st-name" htmlFor="setup-project">
-                  Project
-                </label>
-              </div>
-              <div className="st-controls">
-                <Select
-                  id="setup-project"
-                  value={projectId}
-                  onChange={(event) => setChosen(event.target.value)}
-                >
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            </div>
-            <dl className="st-setup">
-              {rows.map((row) => (
-                <div className="st-setup-row" key={row.name}>
-                  <dt className="st-name">{row.name}</dt>
-                  <dd className="st-setup-state">
-                    <span className="st-hint">{row.what}</span>
-                    <span className={row.state.set ? 'st-setup-line is-set' : 'st-setup-line'}>
-                      {row.state.line}
-                    </span>
+        <div className="st-rows">
+          <dl className="st-setup">
+            {rows.map((row) => (
+              <div className="st-setup-row" key={row.name}>
+                <dt className="st-name">{row.name}</dt>
+                <dd className="st-setup-state">
+                  <span className="st-hint">{row.what}</span>
+                  <span className={row.state.set ? 'st-setup-line is-set' : 'st-setup-line'}>
+                    {row.state.line}
+                  </span>
+                </dd>
+                {row.open && (
+                  <dd className="st-setup-action">
+                    <button
+                      ref={row.ref}
+                      type="button"
+                      className="button secondary"
+                      aria-label={`Open ${row.name}`}
+                      onClick={(event) => row.open?.(event.currentTarget)}
+                    >
+                      Open
+                    </button>
                   </dd>
-                  {row.open && (
-                    <dd className="st-setup-action">
-                      <button
-                        ref={row.ref}
-                        type="button"
-                        className="button secondary"
-                        aria-label={`Open ${row.name}`}
-                        onClick={(event) => row.open?.(event.currentTarget)}
-                      >
-                        Open
-                      </button>
-                    </dd>
-                  )}
-                </div>
-              ))}
-            </dl>
-          </div>
-        </>
+                )}
+              </div>
+            ))}
+          </dl>
+        </div>
       )}
     </section>
   );
