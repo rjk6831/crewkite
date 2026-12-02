@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { focusSection } from '../palette/focus-section.ts';
 import { readRecipes, readSchedules } from '../recipes/commands.ts';
+import { termLines } from '../recipes/model.ts';
 import { when } from '../recipes/recipe-editor.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
 import { readResults } from '../recipes/results-view.tsx';
@@ -329,7 +330,7 @@ export function SetupCard({
     },
     {
       name: 'Hooks',
-      what: 'Checks that run on their own after a write, after a merge and at Accept.',
+      what: termLines.hooks,
       state: rowLine(hooksFailure ?? hooks, hooksLine),
       open:
         newest && onOpenThread
@@ -342,13 +343,13 @@ export function SetupCard({
     },
     {
       name: 'Loops',
-      what: 'Recipes that start on a trigger, inside a budget.',
+      what: termLines.loops,
       state: rowLine(loops, (read) => loopsLine(read, when)),
       open: recipes('schedules'),
     },
     {
       name: 'Graphs',
-      what: 'Recipes: a crew and the fixed order its steps run in.',
+      what: termLines.graphs,
       state: rowLine(graphs, graphsLine),
       open: recipes('recipes'),
     },

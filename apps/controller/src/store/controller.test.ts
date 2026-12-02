@@ -87,8 +87,10 @@ import {
   checkRootQuiescent,
   closedBefore,
   closedWithin,
+  defaultSchedule,
   groupAbsent,
   OwnedCommand,
+  type Schedule,
 } from '../host/worker.ts';
 import { replacementFixture as nativeSubscriptionFixture } from '../providers/anthropic/replacement-fixture.ts';
 import { type AcpSetupProof, acpClientPin } from '../providers/google/acp/profile.ts';
@@ -1528,7 +1530,14 @@ test('candidate manifests expose sealed metadata without materializing file cont
   assert.throws(() => evidence.read(captured.candidate));
 });
 
-test('candidate evidence requires unchanged bytes and completed checks', async (t) => {
+// A loaded machine can take longer than the one second closedWithin allows a worker to close. This
+// test checks what the close records, so each wait gets a minute. A worker that never closes still
+// fails the assertion, and the finally block kills its group.
+const patient: Schedule = (work) => defaultSchedule(work, 60000);
+
+test('candidate evidence requires unchanged bytes and completed checks', {
+  timeout: 120000,
+}, async (t) => {
   const { controller, command, draft, fixtures, directory, id, source } = await setup(t);
   const ownership = join(directory, 'ownership');
   mkdirSync(ownership);
@@ -1584,10 +1593,10 @@ test('candidate evidence requires unchanged bytes and completed checks', async (
   witnessTicket.acknowledge(witnessed);
   witnessed.stdin.end();
   try {
-    assert.equal(await closedWithin(witnessClosed), true);
+    assert.equal(await closedWithin(witnessClosed, patient), true);
   } finally {
     if (!groupAbsent(witnessed.pid ?? 0)) process.kill(-(witnessed.pid as number), 'SIGKILL');
-    assert.equal(await closedWithin(witnessClosed), true);
+    assert.equal(await closedWithin(witnessClosed, patient), true);
   }
   const witnessedRoot = readCheckRoots(witnessOwner)[0];
   assert.equal(witnessedRoot.terminal?.code, 2);
@@ -1648,10 +1657,10 @@ test('candidate evidence requires unchanged bytes and completed checks', async (
       child.kill('SIGKILL');
     } else child.stdin.end();
     try {
-      assert.equal(await closedWithin(closed), true);
+      assert.equal(await closedWithin(closed, patient), true);
     } finally {
       if (!groupAbsent(child.pid ?? 0)) process.kill(-(child.pid as number), 'SIGKILL');
-      assert.equal(await closedWithin(closed), true);
+      assert.equal(await closedWithin(closed, patient), true);
     }
     const root = readCheckRoots(pendingOwner)[0];
     assert.equal(root.exitEvent, undefined);
@@ -1723,10 +1732,10 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   const stageClosed = new Promise<void>((done) => stageChild.once('close', () => done()));
   stageTicket.acknowledge(stageChild);
   try {
-    assert.equal(await closedWithin(stageClosed), true);
+    assert.equal(await closedWithin(stageClosed, patient), true);
   } finally {
     if (!groupAbsent(stageChild.pid ?? 0)) process.kill(-(stageChild.pid as number), 'SIGKILL');
-    assert.equal(await closedWithin(stageClosed), true);
+    assert.equal(await closedWithin(stageClosed, patient), true);
   }
   assert.equal(stageChild.exitCode, 0);
   const stageRoots = readCheckRoots(stageOwner);
@@ -1748,10 +1757,10 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   });
   const noAckClosed = new Promise<void>((done) => noAck.once('close', () => done()));
   try {
-    assert.equal(await closedWithin(noAckClosed), true);
+    assert.equal(await closedWithin(noAckClosed, patient), true);
   } finally {
     if (!groupAbsent(noAck.pid ?? 0)) process.kill(-(noAck.pid as number), 'SIGKILL');
-    assert.equal(await closedWithin(noAckClosed), true);
+    assert.equal(await closedWithin(noAckClosed, patient), true);
   }
   assert.notEqual(noAck.exitCode, 0);
   const unacknowledgedRoot = readCheckRoots(stageOwner).find((root) => !root.acknowledgment);
@@ -1802,7 +1811,7 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   });
   const missingClosed = new Promise<void>((done) => missing.once('close', () => done()));
   missingTicket.acknowledge(missing);
-  assert.equal(await closedWithin(missingClosed), true);
+  assert.equal(await closedWithin(missingClosed, patient), true);
   const missingRecord = readCheckRoots(owner).find((row) => row.spawnFailed);
   assert(missingRecord);
   assert.equal(missing.pid, undefined);

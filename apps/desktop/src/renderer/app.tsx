@@ -48,6 +48,7 @@ import { ResultsView } from './recipes/results-view.tsx';
 import { SchedulesView } from './recipes/schedules-view.tsx';
 import { loadCrews } from './settings/crew-store.ts';
 import { onFamilyDefaults, readFamilyDefaults } from './settings/preferences.ts';
+import { focusSettingsCard } from './settings/provider-card.tsx';
 import { SettingsPage } from './settings/settings-page.tsx';
 import { useWorkspace, type Workspace } from './source.ts';
 import { setFamilyModel } from './thread/commands.ts';
@@ -541,7 +542,7 @@ export function App() {
   }, [selected, workspace.selectTask]);
   // Saved crews live in the controller. They are read once it answers, and the first read after
   // the move brings over the crews this window kept before. A failed read shows in Settings >
-  // Crews with a way to try again.
+  // Providers > Crews with a way to try again.
   useEffect(() => {
     if (connection === 'connected' && workspace.source)
       void loadCrews(workspace.source).catch(() => {});
@@ -1000,7 +1001,12 @@ export function App() {
           <RailUsage
             source={threadSource}
             header={header}
-            onOpenSettings={() => away(() => setPage('settings'))}
+            onOpenSettings={(family) =>
+              away(() => {
+                setPage('settings');
+                focusSettingsCard(family);
+              })
+            }
             refresh={workspace.refresh}
           />
         )}

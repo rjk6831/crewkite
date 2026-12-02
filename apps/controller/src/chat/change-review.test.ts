@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import type {
@@ -375,4 +375,28 @@ test('hunk commands go through the same ownership and turn checks as discard', {
     'local-owner',
   );
   assert.deepEqual([missing.outcome, missing.reason], ['blocked', 'task-not-found']);
+});
+
+// Claim: when the project folder is gone, Changes says so and names the path. Any other failed
+// read keeps the generic line, since the folder is not the known cause there. A missing .git
+// stands for those.
+test('a changes read for a deleted project folder refuses with the folder and its path', {
+  timeout: 30000,
+}, async (t) => {
+  const at = await thread(t, { 'a.txt': numbered });
+  assert.equal((await at.read('ReadChatChanges')).outcome, 'applied');
+  const dotGit = join(at.source.directory, '.git');
+  renameSync(dotGit, `${dotGit}-away`);
+  assert.equal((await at.read('ReadChatChanges')).reason, 'read-unavailable');
+  renameSync(`${dotGit}-away`, dotGit);
+  rmSync(at.source.directory, { recursive: true, force: true });
+  const result = await at.read('ReadChatChanges');
+  assert.deepEqual(
+    [result.outcome, result.reason, result.next],
+    [
+      'blocked',
+      'project-folder-unavailable',
+      `The project folder cannot be read. Restore the folder at ${at.source.directory}, then read Changes again.`,
+    ],
+  );
 });

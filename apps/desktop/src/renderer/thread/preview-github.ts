@@ -9,8 +9,10 @@ import {
 
 // The GitHub part of the Changes tab in the browser preview. A `state` query parameter that starts
 // with gh- picks one: gh-push, gh-push-unknown, gh-pr, gh-pr-sending, gh-pr-refused, gh-pr-unknown,
-// gh-open, gh-draft, gh-moved, gh-green, gh-blocked, gh-conflict and gh-merge-unknown. The thread
-// starts accepted, and pushed in every state past the two push states. Writes answer from memory the way the
+// gh-open, gh-draft, gh-moved, gh-green, gh-blocked, gh-conflict, gh-merge-unknown and gh-plain.
+// The thread starts accepted, and pushed in every state past the two push states. In gh-plain,
+// origin is not a GitHub repository: no pull request opens there, and the merge check passes onto
+// main and refuses any other base with git's fetch error. Writes answer from memory the way the
 // controller answers them, with the same states and sentences. Nothing leaves the window.
 
 const HEAD = 'c41f9a2e7b0d58361fa2c9e04b7d3a1586e2f09c';
@@ -20,6 +22,8 @@ const BRANCH = 'feat/net-minor';
 const REPO = { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' };
 const SITE = `https://github.com/${REPO.owner}/${REPO.name}`;
 const PR = 12;
+const NOT_GITHUB =
+  'origin is not a GitHub repository, so pull requests, CI and deploys are not read for it.';
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 let sequence = 0;
 const effectId = () => `rfx_0${String(++sequence).padStart(25, '0')}`;
@@ -187,7 +191,9 @@ export function githubPreview(
 ): GitHubPreview {
   if (!state?.startsWith('gh-')) return { thread: null, command: () => null };
   const pushed = state !== 'gh-push' && state !== 'gh-push-unknown';
+  const plain = state === 'gh-plain';
   const opened = ![
+    'gh-plain',
     'gh-push',
     'gh-push-unknown',
     'gh-pr',
@@ -320,6 +326,16 @@ export function githubPreview(
           updatedAt: null,
         });
       case 'ReadChatBranchStatus':
+        if (plain)
+          return read({
+            kind: 'chat-branch-status',
+            branch: BRANCH,
+            runs: null,
+            commit: null,
+            headMoved: false,
+            reason: NOT_GITHUB,
+            readAt: ago(0),
+          });
         return read({
           kind: 'chat-branch-status',
           branch: BRANCH,
@@ -347,6 +363,7 @@ export function githubPreview(
               truncated: false,
             });
       case 'OpenChatPullRequest': {
+        if (plain) return { outcome: 'blocked', reason: 'remote-not-github', next: NOT_GITHUB };
         const effect = propose({
           target: { ...target, pr: null },
           request: {
@@ -511,6 +528,19 @@ export function githubPreview(
         return read({ kind: 'remote-effect', effect: settled, preview: previewOf(settled) });
       }
       case 'CheckChatMerge':
+        if (plain && payload.base !== 'main')
+          return {
+            outcome: 'blocked',
+            reason: 'fetch-failed',
+            next: `Could not fetch ${payload.base} from origin. fatal: couldn't find remote ref ${payload.base}`,
+          };
+        if (plain)
+          return {
+            outcome: 'applied',
+            reason: 'merge-clean',
+            next: `${BRANCH} merges cleanly onto origin/main at ${BASE_TIP.slice(0, 7)}.`,
+            data: { kind: 'chat-merge-check', state: 'clean', base: BASE_TIP, paths: [] },
+          };
         host.patch({
           pendingMerge: { remote: 'origin', branch: 'main', target: BRANCH, paths: ['net.mjs'] },
         });

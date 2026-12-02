@@ -332,7 +332,7 @@ export class ExtensionHost {
     }
     const found = this.one(payload.extensionId);
     if (!found?.manifest || !found.manifestHash)
-      return blocked('extension-not-found', 'Read Settings > Extensions again.');
+      return blocked('extension-not-found', 'Read Settings > Tools > Extensions again.');
     if (found.manifestHash !== payload.manifestHash)
       return blocked(
         'extension-manifest-changed',
@@ -405,9 +405,12 @@ export class ExtensionHost {
     const found = this.one(payload.extensionId);
     const manifest = found?.manifest;
     if (!found || !manifest)
-      return blocked('extension-not-found', 'Read Settings > Extensions again.');
+      return blocked('extension-not-found', 'Read Settings > Tools > Extensions again.');
     if (found.state !== 'on')
-      return blocked('extension-off', 'Turn the extension on in Settings > Extensions first.');
+      return blocked(
+        'extension-off',
+        'Turn the extension on in Settings > Tools > Extensions first.',
+      );
     if (!manifest.commands.some((command) => command.id === payload.commandId))
       return blocked('extension-command-unknown', 'The extension does not declare this command.');
     const task = payload.taskId ? this.deps.task(payload.taskId) : undefined;

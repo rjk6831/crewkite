@@ -3018,9 +3018,9 @@ test('the first message to an orchestrator leaves the crew builder as the thread
   await service.close();
 });
 
-// A turn can end done with no text, as when the person denies a read. Regenerate refuses a turn
-// with no reply, so the line has to name the next step, and the work ends as failed.
-test('an orchestrator turn that ends with no reply says no plan came back and what to do next', {
+// A turn can end done with no text, as when the person denies a read. The line names Regenerate,
+// the work ends as failed, and Regenerate runs the orchestrator again on its own model.
+test('an orchestrator turn that ends with no reply says to regenerate, and regenerate runs it again', {
   timeout: 30000,
 }, async (t) => {
   const builder: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'high' };
@@ -3032,7 +3032,13 @@ test('an orchestrator turn that ends with no reply says no plan came back and wh
   const ended: PlanEvent[] = [];
   const thread = standalone(t, {
     adapters: new Map([
-      ['anthropic', createScriptedChatAdapter({ family: 'anthropic', turns: [[]] })],
+      [
+        'anthropic',
+        createScriptedChatAdapter({
+          family: 'anthropic',
+          turns: [[], [{ kind: 'text', itemId: 'reply', chunks: ['No plan is needed.'] }]],
+        }),
+      ],
     ]),
     observe: (event) => {
       if (event.kind === 'plan-ended') ended.push(event);
@@ -3054,11 +3060,23 @@ test('an orchestrator turn that ends with no reply says no plan came back and wh
   const turn = read.turns.at(-1);
   assert.deepEqual([turn?.state, turn?.failure], ['done', null]);
   assert.deepEqual(read.messages.at(-1)?.author, { kind: 'system', turnId: null });
-  const line = 'The orchestrator ended its turn without a plan or a reply. Send the request again.';
+  const line =
+    'The orchestrator ended its turn without a plan or a reply. Regenerate runs it again.';
   assert.equal(read.messages.at(-1)?.text, line);
   assert.deepEqual(
     ended.map((event) => event.kind === 'plan-ended' && [event.outcome, event.line]),
     [['failed', line]],
+  );
+  const again = settles(thread);
+  const result = act(store, (effects) =>
+    service.retryTurn({ taskId, turnId: turn?.id as string, mode: 'regenerate' }, effects),
+  );
+  assert.equal(result.outcome, 'applied');
+  await again;
+  const rerun = thread.read().turns.at(-1);
+  assert.deepEqual(
+    [rerun?.id !== turn?.id, rerun?.role, rerun?.selection.family, rerun?.state],
+    [true, 'orchestrator', 'anthropic', 'done'],
   );
   await service.close();
 });

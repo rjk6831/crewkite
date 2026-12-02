@@ -38,13 +38,17 @@ import {
   readDefaultCrew,
   readLegacyCrews,
   readSavedCrews,
+  readSettingsTab,
   readThreadDefaults,
   setSavedCrews,
+  startCrew,
   writeCrewPresets,
   writeFamilyDefault,
   writeProjectCrew,
+  writeSettingsTab,
   writeThreadDefaults,
 } from './preferences.ts';
+import { settingsTabOnOpen } from './settings-tabs.ts';
 
 const NOW = Date.parse('2026-10-23T12:00:00.000Z');
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
@@ -275,9 +279,12 @@ test('new thread settings follow the controller rules and configure only what ch
   const glide = applyDraft(fresh, { crew, flightMode: 'glide', selection });
   assert.equal(glide.autoHandoff, true);
   assert.deepEqual(glide.selection, selection);
-  assert.deepEqual(draftConfigure(glide), [{ crew, flightMode: 'glide' }]);
+  assert.deepEqual(draftConfigure(glide), [{ selection, crew, flightMode: 'glide' }]);
   const off = applyDraft(glide, { autoHandoff: false });
-  assert.deepEqual(draftConfigure(off), [{ crew, flightMode: 'glide' }, { autoHandoff: false }]);
+  assert.deepEqual(draftConfigure(off), [
+    { selection, crew, flightMode: 'glide' },
+    { autoHandoff: false },
+  ]);
   // Clearing the crew goes back to manual.
   assert.equal(applyDraft(glide, { crew: null }).flightMode, 'manual');
   assert.deepEqual(draftConfigure(applyDraft(fresh, { autoHandoff: true })), [
@@ -306,6 +313,19 @@ test('new thread settings follow the controller rules and configure only what ch
     role: 'assistant',
   });
   assert.equal(firstAnswer({ crew: null, flightMode: 'manual' }, null), null);
+});
+
+// Claim: on a new thread a model and effort the person picked in the composer survive the
+// automatic crew pick that arrives after it, such as a saved crew whose builder is pinned to high.
+// Before a pick, the automatic crew moves the composer to its builder.
+test('an automatic crew pick on a new thread keeps the model the person picked in the composer', () => {
+  const high = { family: 'google', model: 'flash', effort: 'high' } as const;
+  const medium = { ...high, effort: 'medium' } as const;
+  const crew = { name: 'Pinned', members: [{ role: 'builder' as const, selection: high }] };
+  const picked = applyDraft(draftSettings(null), { selection: medium });
+  assert.deepEqual(startCrew(picked, crew, 'balanced', true).selection, medium);
+  assert.deepEqual(startCrew(picked, crew, 'balanced', true).crew, crew);
+  assert.deepEqual(startCrew(draftSettings(null), crew, null, false).selection, high);
 });
 
 // Claim: saved crews from the controller list with the presets in one set of choices, one of them
@@ -559,4 +579,26 @@ test('every flight mode and permission policy has a title and a tooltip text', (
       assert.ok(info[value]?.name.trim(), `${value} has a tooltip name`);
       assert.ok(info[value]?.text.trim(), `${value} has a tooltip text`);
     }
+});
+
+test("Settings opens on a link's tab first, then the stored tab, then Providers", () => {
+  // A link names the tab whose panel holds its card, or nothing when the card is not on the page.
+  const cases: { linked: string | null; stored: string | null; opens: string }[] = [
+    { linked: 'design', stored: 'general', opens: 'design' },
+    { linked: 'providers', stored: 'project', opens: 'providers' },
+    { linked: 'project', stored: null, opens: 'project' },
+    { linked: 'gone', stored: 'tools', opens: 'tools' },
+    { linked: null, stored: 'general', opens: 'general' },
+    { linked: null, stored: 'recipes', opens: 'providers' },
+    { linked: null, stored: null, opens: 'providers' },
+  ];
+  for (const { linked, stored, opens } of cases)
+    assert.equal(settingsTabOnOpen(linked, stored), opens, `${linked} over ${stored}`);
+  const values = new Map<string, string>();
+  const store = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+  };
+  writeSettingsTab('design', store);
+  assert.equal(settingsTabOnOpen(null, readSettingsTab(store)), 'design', 'a reload keeps the tab');
 });

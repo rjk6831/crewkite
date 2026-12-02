@@ -8,7 +8,7 @@ An extension is code. When you turn one on, the controller loads its entry modul
 
 What the seam controls is what CrewKite hands the extension:
 
-- Every extension is off by default. A new folder, or a changed manifest or module, stays off until you turn it on in Settings > Extensions.
+- Every extension is off by default. A new folder, or a changed manifest or module, stays off until you turn it on in Settings > Tools > Extensions.
 - Turning one on names the hash of the folder you were shown: the manifest and every regular file in the folder, by sorted relative path, size and bytes. A later change to any file, a new file or a removed one turns it off again with the line "Changed since it was turned on. Off."
 - After loading the module the controller hashes the folder again from disk. A file that changed during the load keeps the extension off until a restart.
 - An extension command runs only through `RunExtensionCommand`. That command passes the same checks as every built-in command: the authenticated local owner, the shared command schema, the idempotency receipt and the task check.
@@ -30,7 +30,7 @@ Each extension is a folder under the controller home:
     index.mjs
 ```
 
-The folder name must equal the manifest `id`. The controller lists at most 32 folders and reads a manifest of at most 64 KiB. A folder may hold subfolders and at most 256 regular files with at most 16 MiB in all. A folder with a link, a special file or more than those bounds is refused with `folder-unsupported`. There is no network install. You copy a folder in, then turn it on in Settings > Extensions, which shows the manifest and the authority it asks for.
+The folder name must equal the manifest `id`. The controller lists at most 32 folders and reads a manifest of at most 64 KiB. A folder may hold subfolders and at most 256 regular files with at most 16 MiB in all. A folder with a link, a special file or more than those bounds is refused with `folder-unsupported`. There is no network install. You copy a folder in, then turn it on in Settings > Tools > Extensions, which shows the manifest and the authority it asks for.
 
 ## The manifest
 
@@ -95,7 +95,7 @@ The desktop reads the slots with `ReadExtensions`. The CLI reads the same slots 
 
 | Slot | Where it shows | What it runs |
 |------|----------------|--------------|
-| `settings-card` | A row in Settings > Extensions with a Run button | Its command with no thread |
+| `settings-card` | A row in Settings > Tools > Extensions with a Run button | Its command with no thread |
 | `thread-action` | A button in the thread's top bar | Its command on that thread |
 | `inspector-tab` | A tab in the thread inspector | Its command on that thread when the tab opens and on Refresh |
 

@@ -22,6 +22,7 @@ import {
   type WritingRulesExport,
 } from '@crewkite/contracts';
 import { hashCanonical, writingRuleDigest } from '@crewkite/contracts/hash';
+import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import type { Store } from '../store/index.ts';
 
 // Export of the selected writing rules to a file in the project, for tools that read one. The
@@ -79,7 +80,7 @@ function projectFile(root: string, path: string) {
   try {
     base = realpathSync.native(root);
   } catch {
-    throw new Refused('project-folder-unavailable', 'The project folder cannot be read.');
+    throw new Refused('project-folder-unavailable', PROJECT_FOLDER_UNREADABLE);
   }
   const parts = path.split('/');
   for (let end = 1; end <= parts.length; end++) {

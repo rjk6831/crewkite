@@ -343,8 +343,9 @@ const runFailure = (failure: unknown) =>
   failure instanceof Error ? failure.message : 'The message was not run again.';
 
 /**
- * Retry on a failed or stopped turn, Regenerate on the last reply. The menu starts on the thread's
- * current model, and the run uses whatever it shows.
+ * Retry on a failed or stopped turn, Regenerate on the last turn. The menu starts on the thread's
+ * current model, or on the orchestrator's own on an orchestrator turn, and the run uses whatever
+ * it shows.
  */
 export function RerunControl({
   label,

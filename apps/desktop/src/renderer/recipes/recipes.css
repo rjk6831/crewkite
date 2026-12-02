@@ -61,6 +61,29 @@
 .rc-project .ck-select {
   width: 220px;
 }
+.rc-lede {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+/* Graph, Hooks and Loop with one line each, beside the list and in the empty state. */
+.rc-terms {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.rc-terms dt {
+  color: var(--text);
+  font-weight: 600;
+}
+.rc-terms dd {
+  margin: 0;
+  color: var(--text-dim);
+}
 
 .rc-columns {
   display: grid;
@@ -108,7 +131,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rc-list-meta {
+.rc-list-meta,
+.rc-list-parts {
   color: var(--text-dim);
   font-size: 11px;
 }

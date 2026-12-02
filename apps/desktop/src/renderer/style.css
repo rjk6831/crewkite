@@ -208,6 +208,26 @@ th:not(:first-child) {
   color: var(--text);
   background: var(--surface-hover);
 }
+/* A row of tabs: the thread inspector's sections and the Settings tabs. */
+.tab-strip {
+  display: flex;
+  gap: var(--space-1);
+}
+.tab-strip [role="tab"] {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: var(--space-3) var(--space-5);
+  border: 0;
+  border-radius: var(--radius-4);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.tab-strip [role="tab"]:hover,
+.tab-strip [role="tab"].active {
+  background: var(--surface-hover);
+  color: var(--text);
+}
 .button {
   display: inline-flex;
   justify-content: center;

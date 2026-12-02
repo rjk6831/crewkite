@@ -14,6 +14,9 @@ import { basename, dirname, join } from 'node:path';
 // design system or a recipe. Each feature words its own refusals, so the caller turns a problem
 // into the error it throws.
 
+/** The refusal line when a project's folder is gone or cannot be read. */
+export const PROJECT_FOLDER_UNREADABLE = 'The project folder cannot be read.';
+
 /** The most bytes read from one project file. */
 export const PROJECT_FILE_BYTES = 1024 * 1024;
 

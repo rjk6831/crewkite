@@ -1019,7 +1019,7 @@ export function HelpView({ settings, colors }: { settings: CliSettings; colors: 
       h(Text, null, `${'Up, Down'.padEnd(24)} History, or move between lines`),
       h(Text, null, `${'Tab'.padEnd(24)} Take the highlighted completion`),
       h(Text, null, `${'Ctrl+C'.padEnd(24)} Leave, after asking while a reply runs`),
-      h(Text, null, `${'Alt+R, Alt+G'.padEnd(24)} Retry a failed turn, regenerate the last reply`),
+      h(Text, null, `${'Alt+R, Alt+G'.padEnd(24)} Retry a failed turn, regenerate the last turn`),
     ),
     h(
       Box,

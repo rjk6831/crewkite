@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { ChatBranchStatus, RemoteEffect } from '@crewkite/contracts';
 import {
   checksSummary,
+  mergeCheckRequest,
   mergeWait,
   pushShown,
   UNKNOWN_LINE,
@@ -143,4 +144,59 @@ test('merge waits with the reason while a check on the head is red or running, t
     const why = mergeWait({ headMoved: false, draft: false, ...pr, head, checks });
     assert.deepEqual([checks.line, why], [line, wait], name);
   }
+});
+
+const repo = { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' };
+const opened = (branch: string, state: RemoteEffect['state'], baseRef = 'main') =>
+  ({
+    id: `rfx_${branch}`,
+    kind: 'pr-open',
+    state,
+    target: { repo, branch, pr: null, headSha: '7'.repeat(40), baseRef },
+    request: { kind: 'pr-open', title: 'feat: net', body: '', draft: false },
+    observed: state === 'applied' ? { created: { pr: 12 } } : null,
+  }) as unknown as RemoteEffect;
+
+// Claim: Check merge sends the base the person names, or else the base of the pull request the
+// thread opened from the pushed branch, to the remote the thread pushed to, or origin. With no
+// base, or one the payload refuses, it sends nothing.
+test('the merge check takes the named or pull request base and the pushed remote, and needs a base', () => {
+  const pushed = { branch: 'feat/net', remote: 'origin' };
+  const rows: [
+    string,
+    { branch: string; remote: string } | null,
+    RemoteEffect[],
+    string,
+    { remote: string; base: string } | null,
+  ][] = [
+    [
+      'GitHub remote, pull request open',
+      pushed,
+      [opened('feat/net', 'applied')],
+      '',
+      { remote: 'origin', base: 'main' },
+    ],
+    ['plain remote, base named', pushed, [], 'main', { remote: 'origin', base: 'main' }],
+    [
+      'GitHub remote, base named',
+      pushed,
+      [opened('feat/net', 'applied')],
+      'release/next',
+      { remote: 'origin', base: 'release/next' },
+    ],
+    ['plain remote, no base', pushed, [], '', null],
+    ['no remote pushed to, base named', null, [], ' main ', { remote: 'origin', base: 'main' }],
+    ['pull request still a proposal', pushed, [opened('feat/net', 'proposed')], '', null],
+    ['pull request from an earlier branch', pushed, [opened('feat/old', 'applied')], '', null],
+    ['base the payload refuses', pushed, [], 'Main', null],
+    [
+      'the CLI pushed to another remote, base named',
+      { branch: 'feat/net', remote: 'backup' },
+      [],
+      'main',
+      { remote: 'backup', base: 'main' },
+    ],
+  ];
+  for (const [name, push, effects, named, request] of rows)
+    assert.deepEqual(mergeCheckRequest(push, effects, named), request, name);
 });

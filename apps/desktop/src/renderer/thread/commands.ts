@@ -753,7 +753,7 @@ export const settleWrite = (
     'SettleRemoteEffect',
     SettleRemoteEffectPayloadSchema.parse({ effectId, outcome, confirm: 'explicit', note }),
   );
-/** Merges the accepted commit onto the pull request's base. Conflicts start the fixer's turn. */
+/** Merges the accepted commit onto a base fetched from a remote. Conflicts start the fixer's turn. */
 export const checkChatMerge = (
   source: ThreadSource,
   input: Input<typeof CheckChatMergePayloadSchema>,

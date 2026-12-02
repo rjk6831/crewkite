@@ -5,7 +5,7 @@ import type {
   RepositoryPolicy,
   ReviewCommentsRead,
 } from '@crewkite/contracts';
-import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from 'react';
 import {
   cancelWrite,
   checkChatMerge,
@@ -27,8 +27,10 @@ import {
   type WriteStep,
 } from './commands.ts';
 import {
+  BRANCH_NAME_LINE,
   checksSummary,
   MERGE_LABELS,
+  mergeCheckRequest,
   mergeWait,
   type PullRequestView,
   pullRequestOf,
@@ -1364,6 +1366,16 @@ export function GitSteps({
   const pushed = commit !== null && (journal?.commit === commit || pushedCommit === commit);
   const pushWrite = pushShown(effects, branch, touched);
   const holding = writeOpen(pushWrite);
+  const check = (
+    <MergeCheck
+      source={source}
+      taskId={taskId}
+      commit={commit}
+      pushed={thread?.lastPush ?? null}
+      effects={effects}
+      reread={reread}
+    />
+  );
 
   async function push() {
     if (!asked) return;
@@ -1431,14 +1443,86 @@ export function GitSteps({
           method={method}
           effects={effects}
           reread={reread}
-        />
+        >
+          {check}
+        </GitHubAfterPush>
       )}
       {refusal && !holding && (
         <p className="th-error" role="alert">
           {refusal}
         </p>
       )}
+      {!(journal || pushed) && check}
     </div>
+  );
+}
+
+/**
+ * Check merge in the Changes tab. `mergeCheckRequest` decides what it sends, and the controller's
+ * own sentence says what it found or why it refused. A result belongs to the accepted commit it
+ * was checked on, so a new Accept, such as the resolved merge, clears it.
+ */
+function MergeCheck({
+  source,
+  taskId,
+  commit,
+  pushed,
+  effects,
+  reread,
+}: {
+  source: ThreadSource;
+  taskId: string;
+  commit: string | null;
+  pushed: { branch: string; remote: string } | null;
+  effects: readonly RemoteEffect[];
+  reread: () => void;
+}) {
+  const step = useWriteStep(reread);
+  const [named, setNamed] = useState('');
+  const [found, setFound] = useState<{ commit: string | null; text: string | null } | null>(null);
+  const request = mergeCheckRequest(pushed, effects, named);
+  const suggested = mergeCheckRequest(pushed, effects, '');
+  const check = (event: FormEvent) => {
+    event.preventDefault();
+    if (!request) return;
+    setFound(null);
+    void step
+      .run('merge-check', () => checkChatMerge(source, { taskId, ...request }))
+      .then((answer) => answer?.ok && setFound({ commit, text: answer.message }));
+  };
+  const remote = (request ?? suggested)?.remote ?? pushed?.remote ?? 'origin';
+  return (
+    <form className="th-gh-block" aria-label="Merge check" onSubmit={check}>
+      <p className="th-gh-title">Merge check</p>
+      <p className="th-muted">Fetches the base from {remote}. Nothing is pushed.</p>
+      <label>
+        Base branch
+        <input
+          value={named}
+          placeholder={suggested?.base}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => setNamed(event.target.value)}
+        />
+      </label>
+      {named.trim() && !request && <p className="th-muted">{BRANCH_NAME_LINE}</p>}
+      <div className="th-gh-actions">
+        <button
+          type="submit"
+          className="th-button"
+          disabled={step.busy !== null || !request}
+          title={request ? undefined : 'Name the branch to merge onto.'}
+        >
+          {request ? `Check merge onto ${request.base}` : 'Check merge'}
+        </button>
+      </div>
+      {found?.text && found.commit === commit && (
+        <p className="th-muted" role="status">
+          {found.text}
+        </p>
+      )}
+      <StepMessage text={step.message} />
+    </form>
   );
 }
 
@@ -1453,6 +1537,7 @@ function GitHubAfterPush({
   method,
   effects,
   reread,
+  children,
 }: {
   source: ThreadSource;
   taskId: string;
@@ -1464,6 +1549,7 @@ function GitHubAfterPush({
   method: RepositoryPolicy['mergeMethod'];
   effects: readonly RemoteEffect[];
   reread: () => void;
+  children: ReactNode;
 }) {
   const status = useBranchStatus(source, taskId, branch);
   const pr = pullRequestOf(effects, branch);
@@ -1527,6 +1613,7 @@ function GitHubAfterPush({
           reread={reread}
         />
       )}
+      {children}
     </div>
   );
 }

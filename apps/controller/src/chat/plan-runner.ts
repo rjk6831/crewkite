@@ -601,11 +601,10 @@ export class PlanRunner {
     // plan.
     const report = this.host.reportThread?.(task.id) ?? null;
     // A turn can end done with nothing written, as when the person denied a read it asked for.
-    // That answers nothing, and Regenerate refuses a turn with no reply, so the line names the
-    // step that works.
+    // That answers nothing. Regenerate runs a done turn with no reply again, so the line names it.
     if (!report && !reply.trim()) {
       const text =
-        'The orchestrator ended its turn without a plan or a reply. Send the request again.';
+        'The orchestrator ended its turn without a plan or a reply. Regenerate runs it again.';
       this.host.line(task, text);
       this.ended(task, 'failed', text);
       this.host.notice('failed', task, text);

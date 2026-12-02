@@ -7,20 +7,23 @@
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> work [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> states [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> setup [name-prefix]
+//   pnpm build && node scripts/capture-desktop.mjs <output-dir> settings [name-prefix]
 //
 // Needs the Playwright Chromium build: `pnpm exec playwright install chromium` once per machine,
 // or CREWKITE_CHROMIUM set to an installed Chrome. Writes thread.png (dark) and settings.png (dark)
 // to docs/images by default. The design mode writes every named state of the design system editor
 // and the Design tab, in dark and light, plus the editor at 640 px wide. The github mode writes
-// every state of the GitHub part of the Changes tab, in dark and light, plus a narrow window. The
-// work mode writes the Work tab on a queued, running, dependency blocked and finished plan, in dark
+// every state of the GitHub part of the Changes tab, and the merge check on a remote that is not
+// GitHub, in dark and light, plus a narrow window. The work mode writes the Work tab on a queued, running, dependency blocked and finished plan, in dark
 // and light, with a row reached by the arrow keys, a thread held by a check with its release panel
 // open, and a narrow window. The states mode writes each
 // named state of the provider cards, Accept's required checks, the Work tab, the writing rules,
 // feedback and API connections, in dark and light, some at the smallest window and some with
 // keyboard focus. The setup mode writes the Project setup card in Settings with every part set up,
 // with some set up and one read failing, and with nothing set up, in dark and light, at the three
-// sizes the recipes mode uses.
+// sizes the recipes mode uses. The settings mode writes each Settings tab in dark and light,
+// Providers scrolled under its tabs, a tab reached with the arrow keys, the inspector's tabs, and
+// the first tab at the smallest window.
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -60,8 +63,13 @@ mkdirSync(output, { recursive: true });
 
 // Each step drives the preview the way a person would, so a shot proves the path works.
 const sheet = (page) => page.locator('dialog.ds-sheet');
-const settings = async (page) => {
+// Settings opens on the tab used last, and a fresh window has none, so each step picks its tab.
+const settingsTab = async (page, name) => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('tab', { name, exact: true }).click();
+};
+const settings = async (page) => {
+  await settingsTab(page, 'Design system');
   await page.locator('#settings-design-system').scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
 };
@@ -433,6 +441,21 @@ const merging = async (page) => {
   await into(region(page, 'Merge'));
   await button(page, 'Squash and merge').click();
 };
+// On a remote that is not GitHub the merge check takes a base the person names.
+const plainCheck = async (page, base, send = true) => {
+  await changesTab(page);
+  const form = page.getByRole('form', { name: 'Merge check' });
+  await into(form);
+  if (base === null) return;
+  await form.getByLabel('Base branch').fill(base);
+  if (!send) return into(form);
+  await form.getByRole('button', { name: /^Check merge/ }).click();
+  await form
+    .getByRole(base === 'main' ? 'status' : 'alert')
+    .last()
+    .waitFor();
+  await into(form);
+};
 const githubStates = [
   [
     'push-confirm',
@@ -696,9 +719,29 @@ const githubStates = [
       await page.getByText('Merged as 5a0e2d9, into main').waitFor();
     },
   ],
+  ['plain-check', 'gh-plain', (page) => plainCheck(page, null)],
+  ['plain-check-bad-base', 'gh-plain', (page) => plainCheck(page, 'Release/1.2', false)],
+  ['plain-check-passed', 'gh-plain', (page) => plainCheck(page, 'main')],
+  ['plain-check-refused', 'gh-plain', (page) => plainCheck(page, 'release/next')],
+  // A GitHub thread with an open pull request offers Merge and Check merge together.
+  [
+    'pr-check-merge',
+    'gh-green',
+    async (page) => {
+      await changesTab(page);
+      await into(page.getByRole('form', { name: 'Merge check' }));
+    },
+  ],
 ];
 // The narrow window keeps the inspector beside a thread a third as wide.
-const githubNarrow = ['push-confirm', 'pr-proposed', 'pr-open', 'comments', 'merge-preview'];
+const githubNarrow = [
+  'push-confirm',
+  'pr-proposed',
+  'pr-open',
+  'comments',
+  'merge-preview',
+  'plain-check-passed',
+];
 
 // The Work tab. Each step opens it on a work- preview state.
 const slices = (page) => page.getByRole('list', { name: 'Slices' });
@@ -735,7 +778,6 @@ const workNarrow = ['running', 'dependency-blocked'];
 
 // The named states of the screens the checks, dependency, writing rule and feedback work touched.
 // A state whose control is missing fails its step, and the run names it at the end.
-const openSettings = (page) => page.getByRole('button', { name: 'Settings', exact: true }).click();
 // Only the page's own scroll area moves. The preview banner makes the window one line taller than
 // the app, so the window itself stays where it is.
 const atTop = async (locator) => {
@@ -746,7 +788,7 @@ const atTop = async (locator) => {
   await locator.page().waitForTimeout(200);
 };
 const providerCard = (family) => async (page) => {
-  await openSettings(page);
+  await settingsTab(page, 'Providers');
   await atTop(page.locator(`#st-card-${family}`));
 };
 const rulesCard = (page) =>
@@ -754,7 +796,7 @@ const rulesCard = (page) =>
     .locator('section.st-card')
     .filter({ has: page.getByRole('heading', { name: 'Writing rules' }) });
 const rules = async (page) => {
-  await openSettings(page);
+  await settingsTab(page, 'Project');
   await atTop(rulesCard(page));
 };
 const rulesPreviewed = async (page) => {
@@ -764,7 +806,7 @@ const rulesPreviewed = async (page) => {
   await atTop(page.getByRole('heading', { name: 'Export' }));
 };
 const feedback = async (page) => {
-  await openSettings(page);
+  await settingsTab(page, 'General');
   await page.getByRole('button', { name: 'Send feedback' }).click();
   await page
     .getByLabel('What happened')
@@ -804,7 +846,7 @@ const prepared = async (page) => {
 // The way from a connected provider to the first accepted change: the welcome's last step, and
 // the reply that edited a file once its permission is answered.
 const welcome = async (page) => {
-  await openSettings(page);
+  await settingsTab(page, 'General');
   await page.getByRole('button', { name: 'Show the welcome again' }).click();
   for (let step = 0; step < 3; step++) await button(page, 'Continue').click();
   await page.getByRole('heading', { name: 'Start with a message' }).waitFor();
@@ -823,7 +865,7 @@ const connectionsCard = (page) =>
     .locator('section.st-card')
     .filter({ has: page.getByRole('heading', { name: 'API connections' }) });
 const connectionsSettings = async (page) => {
-  await openSettings(page);
+  await settingsTab(page, 'Providers');
   await atTop(connectionsCard(page));
 };
 const connectionAdded = (family, label) => async (page) => {
@@ -858,6 +900,7 @@ const touched = [
   ['provider-stale-google', 'provider-stale', providerCard('google')],
   ['provider-blocked', 'provider-blocked', providerCard('google')],
   ['provider-sign-in', 'provider-sign-in', providerCard('anthropic')],
+  ['changes-folder-gone', 'changes-folder-gone', inspector('Changes')],
   ['check-preparing', 'accept-preparing', accepting],
   ['check-running', 'accept-running', accepting],
   ['check-passed', 'accept-passed', accepting],
@@ -1205,7 +1248,7 @@ const recipeStates = [
 ];
 // The Project setup card's named states. Each opens Settings and waits until every row has read.
 const setupCard = (line) => async (page) => {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await settingsTab(page, 'Project');
   const card = page.locator('section[aria-labelledby="settings-project-setup"]');
   await card.getByText(line).waitFor();
   await page.waitForFunction(
@@ -1224,7 +1267,50 @@ const setupStates = [
   ['setup-partial', 'setup-partial', setupCard(/Could not be read/)],
   ['setup-empty', 'setup-empty', setupCard('No loops.')],
 ];
+// Each Settings tab, a tab reached with the arrow keys, and the first tab at the smallest window.
+const tabShot = (name) => async (page) => {
+  await settingsTab(page, name);
+  await page.waitForTimeout(300);
+};
+const settingsStates = [
+  ['tab-providers', 'provider-fresh', tabShot('Providers')],
+  [
+    'tab-project',
+    'setup-full',
+    async (page) => {
+      await tabShot('Project')(page);
+      await page.waitForFunction(
+        () => !document.querySelector('.st-setup')?.textContent?.includes('Reading.'),
+      );
+    },
+  ],
+  [
+    'tab-providers-scrolled',
+    'provider-fresh',
+    async (page) => {
+      await tabShot('Providers')(page);
+      await page.locator('.settings-page').evaluate((node) => node.scrollBy(0, 1400));
+      await page.waitForTimeout(200);
+    },
+  ],
+  ['tab-design', 'design-record', tabShot('Design system')],
+  ['tab-tools', 'settings', tabShot('Tools')],
+  ['tab-general', 'settings', tabShot('General')],
+  [
+    'tab-keyboard',
+    'settings',
+    async (page) => {
+      await tabShot('Providers')(page);
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowRight');
+      await page.getByRole('tab', { name: 'Design system', selected: true }).waitFor();
+    },
+  ],
+  // The thread inspector shares the tab style, so one shot shows its tabs unchanged.
+  ['inspector-tabs', 'work-queued', inspector('Work')],
+];
 const recipeNarrow = [
+  'empty',
   'clean',
   'schedule',
   'paused',
@@ -1323,19 +1409,23 @@ try {
       await context.close();
     }
     console.log(`Wrote ${runs.length} ${label} states to ${output}`);
-  } else if (mode === 'states' || mode === 'recipes' || mode === 'setup') {
+  } else if (mode === 'states' || mode === 'recipes' || mode === 'setup' || mode === 'settings') {
     // The Recipes page turns to one column under 960, so its narrow shots sit below that.
     const [states, narrow, small] =
       mode === 'recipes'
         ? [recipeStates, recipeNarrow, { width: 900, height: 900 }]
         : mode === 'setup'
           ? [setupStates, setupStates.map(([name]) => name), { width: 900, height: 900 }]
-          : [touched, touchedNarrow, { width: 1080, height: 700 }];
+          : mode === 'settings'
+            ? [settingsStates, ['tab-providers'], { width: 1080, height: 700 }]
+            : [touched, touchedNarrow, { width: 1080, height: 700 }];
     const sizes = [
       ['', { width: 1440, height: 900 }],
       ['narrow-', small],
       // The smallest window the app allows keeps the list beside a one-column recipe.
-      ...(mode !== 'states' ? [['smallest-', { width: 1080, height: 700 }]] : []),
+      ...(mode === 'recipes' || mode === 'setup'
+        ? [['smallest-', { width: 1080, height: 700 }]]
+        : []),
     ];
     const runs = sizes
       .flatMap(([prefix, viewport]) =>

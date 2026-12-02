@@ -18,7 +18,14 @@ import { useCatalog } from '../settings/use-catalog.ts';
 import type { ThreadSource } from '../thread/commands.ts';
 import { readRecipes, setRecipeFolder } from './commands.ts';
 import type { ThreadDraft } from './draft-bus.ts';
-import { fileWords, NONE_AVAILABLE, scheduleWords, triggerWords } from './model.ts';
+import {
+  fileWords,
+  NONE_AVAILABLE,
+  recipeParts,
+  scheduleWords,
+  termLines,
+  triggerWords,
+} from './model.ts';
 import { RecipeEditor, type RecipeTarget, when } from './recipe-editor.tsx';
 import './recipes.css';
 
@@ -35,6 +42,21 @@ const VIEWS: { id: RecipesView; label: string }[] = [
 ];
 
 const keyOf = (entry: PlanRecipeEntry) => entry.record?.id ?? entry.path;
+
+// One line per word, for a person who meets the words here first. The setup card's rows count
+// recipes, so its Graphs and Loops lines are plural and only the Hooks line is shared.
+function Terms() {
+  return (
+    <dl className="rc-terms">
+      <dt>Graph</dt>
+      <dd>A crew and the fixed order its steps run in.</dd>
+      <dt>Hooks</dt>
+      <dd>{termLines.hooks}</dd>
+      <dt>Loop</dt>
+      <dd>A trigger that starts the recipe, inside a budget.</dd>
+    </dl>
+  );
+}
 
 function RecipeList({
   entries,
@@ -70,6 +92,7 @@ function RecipeList({
     <ul className="rc-list">
       {entries.map((entry, index) => {
         const word = fileWords[entry.file];
+        const parts = recipeParts(entry);
         return (
           <li key={keyOf(entry)}>
             <button
@@ -88,6 +111,7 @@ function RecipeList({
                 {entry.trigger ? triggerWords(entry.trigger, when) : 'Unknown'}
                 {entry.schedule ? `, ${scheduleWords[entry.schedule.state]}` : ''}
               </span>
+              {parts.length > 0 && <span className="rc-list-parts">{parts.join(', ')}</span>}
               {word && <span className={`rc-list-file is-${entry.file}`}>{word}</span>}
             </button>
           </li>
@@ -380,6 +404,11 @@ export function RecipesPage({
             Back to threads
           </button>
         </div>
+        {view === 'recipes' && entries.length > 0 && (
+          <p className="rc-lede">
+            A recipe is a Graph saved as one file in the project. It can hold Hooks and a Loop.
+          </p>
+        )}
 
         {ask && (
           <div
@@ -458,9 +487,10 @@ export function RecipesPage({
               <section className="rc-empty">
                 <h2>No recipes in this project yet.</h2>
                 <p>
-                  A recipe keeps a crew, its checks and its limits so a plan that worked can run
-                  again.
+                  A recipe keeps a Graph so a plan that worked can run again. It can also hold Hooks
+                  and a Loop.
                 </p>
+                <Terms />
                 <button
                   ref={newButton}
                   type="button"
@@ -502,6 +532,7 @@ export function RecipesPage({
                       }
                     />
                   )}
+                  {list && entries.length > 0 && <Terms />}
                   {list && list.more > 0 && (
                     <p className="rc-note">{list.more} more files in this folder are not shown.</p>
                   )}

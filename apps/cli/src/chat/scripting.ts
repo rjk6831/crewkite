@@ -857,9 +857,17 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         // A plan's slices, a crew chain and checks can all run with no turn named as running.
         const since = sinceUnderWay(read);
         if (since === null && !values.follow) {
-          if (json) await io.out(jsonLine({ v: CLI_JSON_LINE_VERSION, kind: 'thread', read }));
-          else io.err('Nothing is running in this thread.\n');
-          return 0;
+          // Stop leaves its queue paused on a free thread. Those messages wait for the person, so
+          // the watch ends as send --watch does when its message joins a paused queue.
+          const paused = read.thread.queuePaused === true && read.thread.queued.length > 0;
+          if (json) {
+            await io.out(jsonLine({ v: CLI_JSON_LINE_VERSION, kind: 'thread', read }));
+            return paused ? CLI_EXIT.notDone : 0;
+          }
+          if (!paused) {
+            io.err('Nothing is running in this thread.\n');
+            return 0;
+          }
         }
         if (values.follow === true) {
           const follow = followThread(client, read, io, { text: null, json, forever: true });

@@ -301,9 +301,10 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
   }, [text]);
 
+  // A new thread has no record yet, so its draft keeps the pick until the first send applies it.
   function select(next: ChatModelSelection) {
     setSelection(next);
-    if (!taskId) return;
+    if (!taskId) return onConfigured(next);
     configureThread(source, { taskId, selection: next }).then(
       () => onConfigured(next),
       (failure: unknown) =>
@@ -419,7 +420,7 @@ export function Composer({
           const names = prompts.map((prompt) => prompt.name).join(', ');
           setNote(
             prompts.length === 0
-              ? 'No prompts are saved yet. Add one in Settings, Prompts.'
+              ? 'No prompts are saved yet. Add one in Settings > Tools > Prompts.'
               : `${wanted ? `No saved prompt is named ${wanted}. ` : ''}Saved prompts: ${names}.`,
           );
           return;

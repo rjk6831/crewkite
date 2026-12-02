@@ -90,6 +90,7 @@ test('print mode streams the reply, uses only a registered checkout and exits wi
       policy: 'allow-edits',
     },
   ];
+  const finishedThreads: string[] = [];
   for (const row of cases) {
     const run = capture();
     const code = await runPrint(
@@ -103,6 +104,7 @@ test('print mode streams the reply, uses only a registered checkout and exits wi
     assert.equal(run.io.out, row.stdout, row.name);
     assert.match(run.io.err, row.stderr, row.name);
     const taskId = /Thread (tsk_\w+)/.exec(run.io.err)?.[1] ?? '';
+    if (row.code === 0) finishedThreads.push(taskId);
     const client = await connectChat(home);
     assert.equal((await client.readThread(taskId)).thread.permissionPolicy, row.policy);
     client.transport.close();
@@ -139,6 +141,34 @@ test('print mode streams the reply, uses only a registered checkout and exits wi
   assert.equal(await runCli(['thread', 'stop', taskId, '--home', home], stopped.output), 0);
   assert.equal(stopped.io.out, 'Stopped. 1 queued message is waiting.\n');
   assert.equal(await printing, 3);
+
+  // A free thread says why it is free. An empty queue has nothing to wait on, so watch exits 0. A
+  // queue that Stop paused keeps its messages, so watch exits 2 with the line send --watch ends on.
+  for (const row of [
+    {
+      name: 'empty queue',
+      taskId: finishedThreads[0] ?? '',
+      code: 0,
+      line: /^Nothing is running in this thread\.\n$/,
+    },
+    {
+      name: 'paused queue',
+      taskId,
+      code: 2,
+      line: /Blocked \(queue-paused\): Queued messages wait for Send now or Remove\./,
+    },
+  ]) {
+    const watched = capture();
+    const code = await runCli(['thread', 'watch', row.taskId, '--home', home], watched.output);
+    assert.equal(code, row.code, `${row.name}: ${watched.io.err}`);
+    assert.match(watched.io.err, row.line, row.name);
+  }
+  const watchedJson = capture();
+  assert.equal(
+    await runCli(['thread', 'watch', taskId, '--json', '--home', home], watchedJson.output),
+    2,
+  );
+  assert.equal(JSON.parse(watchedJson.io.out.trim()).kind, 'thread');
 
   // A checkout the controller does not hold is refused without registering it, and the refusal
   // names the flag that registers it. Arguments that do not parse are a usage error too.

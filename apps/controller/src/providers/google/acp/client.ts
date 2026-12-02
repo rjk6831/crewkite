@@ -757,7 +757,14 @@ export function startAcpProcess<T>(
         process.kill(-group, value);
         if (value === 'SIGKILL') killedAt ??= now();
         sent.push(value);
-      } catch {}
+      } catch (error) {
+        // macOS answers EPERM for a group whose only member has exited and is not yet reaped. EPERM
+        // can also mean a group this user cannot signal. Either way the time only shortens the wait
+        // before the cutoff reads the group. The verdict still needs the close event and ESRCH.
+        if (value === 'SIGKILL' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+          killedAt ??= now();
+        }
+      }
     }
   }
   function shutdown(close: CloseTiming = FAILED_CLOSE) {
