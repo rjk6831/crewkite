@@ -93,8 +93,8 @@ function SettingsSlot({ source, slot }: { source: ExtensionSource; slot: Extensi
 }
 
 /**
- * Settings > Tools > Extensions. Every folder in the extensions directory of the CrewKite home,
- * off until the person turns it on for the manifest shown here.
+ * Settings > App > Tools > Extensions. Every folder in the extensions directory of the CrewKite
+ * home, off until the person turns it on for the manifest shown here.
  */
 export function ExtensionsCard({ source }: { source: ExtensionSource | undefined }) {
   const { read, reload } = useExtensions(source);

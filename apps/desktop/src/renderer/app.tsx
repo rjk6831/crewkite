@@ -526,7 +526,7 @@ export function App() {
   // A recipe drafted from a finished plan thread opens the Recipes page on that draft. Each draft
   // counts, so a second one opens a fresh page even from the same thread.
   const [recipeDraft, setRecipeDraft] = useState<(ThreadDraft & { seq: number }) | null>(null);
-  // The Project setup card in Settings opens the Recipes page on its project and one view.
+  // The Harness card in Settings opens the Recipes page on its project and one view.
   const [recipesAt, setRecipesAt] = useState<{ projectId: string; view: RecipesView } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const onboarding = useOnboarding(workspace);
@@ -541,8 +541,8 @@ export function App() {
     void workspace.selectTask(selected);
   }, [selected, workspace.selectTask]);
   // Saved crews live in the controller. They are read once it answers, and the first read after
-  // the move brings over the crews this window kept before. A failed read shows in Settings >
-  // Providers > Crews with a way to try again.
+  // the move brings over the crews this window kept before. A failed read shows in
+  // Settings > App > Crews with a way to try again.
   useEffect(() => {
     if (connection === 'connected' && workspace.source)
       void loadCrews(workspace.source).catch(() => {});

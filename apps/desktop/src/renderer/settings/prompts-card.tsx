@@ -57,7 +57,9 @@ export function PromptsCard({
     <section className="st-card" aria-labelledby="settings-prompts">
       <header className="st-card-head">
         <h2 id="settings-prompts">Prompts</h2>
-        <span className="st-detail">Type /prompt name in a thread</span>
+        <span className="st-detail">
+          Every project shares these. Type /prompt name in a thread.
+        </span>
       </header>
       <div className="st-rows">
         {prompts.map((prompt) => {

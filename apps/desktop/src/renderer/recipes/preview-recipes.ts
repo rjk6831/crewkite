@@ -28,7 +28,7 @@ import { slug } from './model.ts';
 // recipes-results-cancelled and recipes-results-failed answer as recipes-results with an export
 // that is cancelled or fails. A recipe read for any other project is refused the way the
 // controller refuses one for a project it does not hold. A schedules read for one project lists
-// only that project's. For the Project setup card, setup-full answers as recipes-schedules with a
+// only that project's. For the Harness card, setup-full answers as recipes-schedules with a
 // file not saved yet, setup-partial as recipes-paused with a third recipe and a results read that
 // fails, and setup-empty with no recipe, loop or result.
 

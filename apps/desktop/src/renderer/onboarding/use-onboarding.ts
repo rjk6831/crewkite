@@ -82,7 +82,7 @@ export function useOnboarding(workspace: Workspace) {
     back: () => setReached((step) => stepBefore(view.visible ? view.step : step)),
     /** Skip and finish both end it for good. */
     finish: () => persist(true),
-    /** Settings > General, Show the welcome again. */
+    /** Settings > App > General, Show the welcome again. */
     restart: () => {
       setReached('provider');
       setEngaged(true);

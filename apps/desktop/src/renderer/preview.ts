@@ -20,6 +20,7 @@ import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
 import { settingsPreview } from './settings/preview-data.ts';
 import {
+  projectAnalytics,
   providerCatalog,
   providerFacts,
   rulesPreview,
@@ -312,6 +313,16 @@ export function createPreviewSource(): DesktopSource {
     );
     if (workAnswer) return workAnswer;
     const name = (input as { command: string }).command;
+    const payload = input.payload as Record<string, unknown>;
+    if (name === 'ReadChatAnalytics' && payload.scope === 'project') {
+      const project = state.projects.find(({ id }) => id === payload.projectId);
+      const thread = state.tasks.find(({ projectId }) => projectId === project?.id);
+      if (project && thread)
+        return {
+          outcome: 'applied',
+          data: projectAnalytics(project, thread, DEMO_TIME),
+        } as CommandResult;
+    }
     const answered =
       accept.command(name, input.payload as Record<string, unknown>) ??
       rules(name, input.payload as Record<string, unknown>);

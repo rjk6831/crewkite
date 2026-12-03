@@ -863,7 +863,7 @@ export class UsageCommands {
       return Promise.resolve({
         outcome: 'blocked',
         reason: 'google-terms-not-acknowledged',
-        next: 'Acknowledge the Google terms in Settings > Google before reading Google usage.',
+        next: 'Acknowledge the Google terms in Settings > App > Providers > Google before reading Google usage.',
       });
     // The Google quota read starts the Google client. It waits for Connect, so nothing Google runs
     // before the person connected it, and no gauge shows for a provider that is not connected.
@@ -871,7 +871,7 @@ export class UsageCommands {
       return Promise.resolve({
         outcome: 'blocked',
         reason: 'google-not-connected',
-        next: 'Connect Google in Settings > Google before reading Google usage.',
+        next: 'Connect Google in Settings > App > Providers > Google before reading Google usage.',
       });
     // Resolve the client now. observeUsage runs inside the command's transaction.
     if (command.payload.family === 'openai')
@@ -966,7 +966,7 @@ export class UsageCommands {
         return {
           outcome: 'blocked',
           reason: 'openai-not-connected',
-          next: 'Connect OpenAI in Settings > OpenAI before reading OpenAI usage.',
+          next: 'Connect OpenAI in Settings > App > Providers > OpenAI before reading OpenAI usage.',
         };
       effects.push(() => void this.launchOpenAiUsage(command.key));
       return { outcome: 'outcome-unknown', reason: 'openai-usage-read-pending' };

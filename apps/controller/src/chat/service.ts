@@ -1261,7 +1261,7 @@ export class ChatService {
     if (selection.family === 'google' && !this.deps.googleTermsAcknowledged())
       return blocked(
         'google-terms-not-acknowledged',
-        'Acknowledge the Google terms in Settings > Google before using Google.',
+        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
       );
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
@@ -3249,7 +3249,9 @@ export class ChatService {
     if (!project) return failed('The project is no longer registered.');
     if (!adapter) return failed('No adapter is registered for this provider.');
     if (selection.family === 'google' && !this.deps.googleTermsAcknowledged())
-      return failed('Acknowledge the Google terms in Settings > Google before using Google.');
+      return failed(
+        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
+      );
     if (this.closed) return stoppedResult;
     const turnId = this.deps.id('trn');
     const folder = join(this.deps.home, 'chat', 'one-turns', turnId);
@@ -3417,7 +3419,9 @@ export class ChatService {
     const adapter = this.deps.adapters.get(turn.selection.family);
     if (!adapter) throw Error('No adapter is registered for this provider.');
     if (turn.selection.family === 'google' && !this.deps.googleTermsAcknowledged())
-      throw Error('Acknowledge the Google terms in Settings > Google before using Google.');
+      throw Error(
+        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
+      );
     if (this.deps.signedOut?.(turn.selection.family))
       throw Error(
         `${familyName[turn.selection.family]} is signed out of CrewKite. Press Connect on its card in Settings.`,
@@ -5759,7 +5763,7 @@ export class ChatService {
     if (selection.family === 'google' && !this.deps.googleTermsAcknowledged())
       return blocked(
         'google-terms-not-acknowledged',
-        'Acknowledge the Google terms in Settings > Google before using Google.',
+        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
       );
     if (this.deps.signedOut?.(selection.family))
       return blocked(

@@ -420,7 +420,7 @@ export function Composer({
           const names = prompts.map((prompt) => prompt.name).join(', ');
           setNote(
             prompts.length === 0
-              ? 'No prompts are saved yet. Add one in Settings > Tools > Prompts.'
+              ? 'No prompts are saved yet. Add one in Settings > Project > Context > Prompts.'
               : `${wanted ? `No saved prompt is named ${wanted}. ` : ''}Saved prompts: ${names}.`,
           );
           return;

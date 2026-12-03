@@ -1,4 +1,5 @@
 import {
+  type ChatAnalyticsRead,
   type ChatCatalogRead,
   type ChatThread,
   type CommandResult,
@@ -9,7 +10,7 @@ import {
 // Named Settings states for the browser preview. A `state` query parameter picks one.
 // provider-stale, provider-blocked and provider-sign-in change the provider facts the cards read.
 // rules-stale makes Write file refuse its preview the way the controller does once a rule or the
-// file changed. setup-full, setup-partial and setup-empty set up the Project setup card: rules,
+// file changed. setup-full, setup-partial and setup-empty set up the Harness card: rules,
 // notes and checks here, the design system in design/preview-design.ts and the recipes, loops and
 // results in recipes/preview-recipes.ts. setup-empty turns every rule off. Every other state answers
 // the writing rules as a fresh install would.
@@ -186,5 +187,64 @@ export function rulesPreview(state: string | null) {
       default:
         return null;
     }
+  };
+}
+
+/**
+ * A project's usage for the Usage section in Settings: one thread that ran on two providers and
+ * ran its checks. A thread's own numbers in the inspector still need the controller.
+ */
+export function projectAnalytics(
+  project: { id: string; name: string },
+  thread: { id: string; title: string },
+  now: string,
+): ChatAnalyticsRead {
+  const row = {
+    turns: 6,
+    openTurns: 0,
+    handoffs: 1,
+    wallMs: 412_000,
+    tokensIn: 182_400,
+    tokensOut: 21_900,
+    tokensInTurns: 6,
+    tokensOutTurns: 6,
+    checksRun: 4,
+    checksPassed: 3,
+    checksFailed: 1,
+    acceptances: 1,
+    slices: null,
+  };
+  const family = (name: 'anthropic' | 'openai', turns: number, share: number) => ({
+    family: name,
+    turns,
+    wallMs: Math.round(row.wallMs * share),
+    tokensIn: Math.round(row.tokensIn * share),
+    tokensOut: Math.round(row.tokensOut * share),
+    tokensInTurns: turns,
+    tokensOutTurns: turns,
+    allowance: [
+      {
+        windowId: 'five-hour',
+        periodSeconds: 18_000,
+        unit: 'percent' as const,
+        consumed: Math.round(30 * share),
+        measuredTurns: turns,
+        unmeasuredTurns: 0,
+      },
+    ],
+    windowsOmitted: 0,
+  });
+  return {
+    scope: 'project',
+    id: project.id,
+    name: project.name,
+    readAt: now,
+    ...row,
+    families: [family('anthropic', 4, 0.7), family('openai', 2, 0.3)],
+    threads: [{ taskId: thread.id, title: thread.title, ...row }],
+    threadCount: 1,
+    turnRows: [],
+    turnRowsOmitted: 0,
+    gaugeTruncated: false,
   };
 }

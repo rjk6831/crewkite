@@ -141,7 +141,7 @@
   margin-top: 0;
 }
 
-/* The Crew Constructor dialog in Settings > Providers > Crews. */
+/* The Crew Constructor dialog in Settings > App > Crews. */
 .crew-dialog-body {
   display: grid;
   gap: var(--space-9);
@@ -187,7 +187,7 @@
   padding-top: var(--space-4);
 }
 
-/* Saved crews in Settings > Providers > Crews. */
+/* Saved crews in Settings > App > Crews. */
 .st-saved-crews {
   flex-direction: column;
   align-items: flex-start;
