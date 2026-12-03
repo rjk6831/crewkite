@@ -81,6 +81,7 @@ This release adds recipes, loops and results, a design system per project, check
 - A draft can select API billing for the thread or a single role from either Crew entry point. CrewKite saves the assignment before sending the first message.
 - Settings and the rail read the same API connection status after a sign-in check. A late read cannot restore an older status.
 - An open selection list keeps its scroll position when Settings refreshes. The arrow keys still bring the active option into view.
+- The report tracker tests wait for the controller event each step needs. An early plan stop reports the reason.
 - I moved the database to schema 27. Schema 22 records how each Google metadata operation settled, and a boot and machine digest taken before each launch. Nothing compares the digests yet. Schema 23 adds the tables for writing rules, dependency preparation, Accept attempts, API connections, the design system, repository policies and GitHub writes. Schema 24 adds the design preview and schema 25 the process group of a GitHub write. Schema 26 adds recipes, their loops, their runs and the result of each plan step. Schema 27 adds one index on chat turns by provider and end time, for the check that a step's allowance reading is its own. Version 0.1.0 refuses an upgraded home and changes nothing. It opens no window and writes "The database needs a newer controller." to stderr.
 
 ### 0.1.0
