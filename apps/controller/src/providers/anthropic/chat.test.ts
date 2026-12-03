@@ -574,6 +574,7 @@ test('a turn stops before its first request on an API key source and runs on a s
     ['ANTHROPIC_API_KEY', true],
     ['apiKeyHelper', true],
     ['user', true],
+    ['/login managed key', true],
     ['none', false],
     ['somethingNew', false],
   ] as const) {
@@ -665,6 +666,13 @@ test('a client whose sign-in mode is not the chosen one stops the turn before an
       false,
       String(source),
     );
+    // A source the client names and CrewKite does not know is the one fact that explains this
+    // refusal, so it reaches the trace before the turn stops.
+    if (source === 'somethingNew')
+      assert.match(
+        readFileSync(join(turn.work, 'trace.jsonl'), 'utf8'),
+        /apiKeySource somethingNew/,
+      );
   }
 });
 

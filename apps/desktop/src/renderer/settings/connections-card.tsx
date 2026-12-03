@@ -1,4 +1,9 @@
-import { CONNECTION_COPY, type Connection, type ConnectionsRead } from '@crewkite/contracts';
+import {
+  type ChatFamily,
+  CONNECTION_COPY,
+  type Connection,
+  type ConnectionsRead,
+} from '@crewkite/contracts';
 import { Check, Copy } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
@@ -20,6 +25,8 @@ import {
 import { connectionsChanged, useConnections } from './use-catalog.ts';
 
 const SIGN_IN_STEP = 'Run this in your terminal, then choose Check sign-in.';
+// The OpenAI client reads the key only from stdin, so the line pipes it from this variable.
+const OPENAI_KEY_STEP = 'Set OPENAI_API_KEY in your terminal.';
 type Note = { text: string; failed: boolean };
 const failed = (failure: unknown, fallback: string): Note => ({
   text: failure instanceof Error && failure.message ? failure.message : fallback,
@@ -335,7 +342,7 @@ function ConnectionRow({
         )}
       </div>
       {mismatch && <p className="st-error">{CONNECTION_COPY.signInChanged}</p>}
-      {signIn && <SignInLine line={signIn} focus={focusLine} />}
+      {signIn && <SignInLine line={signIn} family={connection.family} focus={focusLine} />}
       <div className="st-field">
         <label className="sa-switch" htmlFor={`${ids}-keep`}>
           <input
@@ -374,7 +381,7 @@ function ConnectionRow({
 }
 
 /** The sign-in line for the connection's own profile, with Copy. */
-function SignInLine({ line, focus }: { line: string; focus: boolean }) {
+function SignInLine({ line, family, focus }: { line: string; family: ChatFamily; focus: boolean }) {
   const [copied, setCopied] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -391,7 +398,9 @@ function SignInLine({ line, focus }: { line: string; focus: boolean }) {
   }
   return (
     <div className="st-sign-in">
-      <p className="st-hint">{SIGN_IN_STEP}</p>
+      <p className="st-hint">
+        {family === 'openai' ? `${OPENAI_KEY_STEP} ${SIGN_IN_STEP}` : SIGN_IN_STEP}
+      </p>
       <div className="st-sign-in-line">
         <code>{line}</code>
         <button

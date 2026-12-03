@@ -42,7 +42,8 @@ export const connectionsHelp = `Usage: crewkite connections [--json] [--home pat
 An API connection bills the provider's API rates to your own key. Each provider runs on your
 subscription unless you assign a connection to a thread or a role with crewkite thread use-api.
 add prints the sign-in line for the connection's own client profile. Run it in your terminal,
-where the client takes the key, then run check. check asks the client which mode it is signed in
+then run check. The OpenAI line pipes the key from OPENAI_API_KEY, so set it in that terminal
+first. The Anthropic line opens the Console login. check asks the client which mode it is signed in
 with, which takes up to 30 seconds, and makes the connection ready when it reports API billing.
 disconnect keeps the connection and its assignments, and turns on it are refused until check
 connects it again. forget removes it and its assignments and signs out its own profile. Exit
@@ -153,8 +154,11 @@ export async function runConnectionsCommand(
         if (json || !applied(result)) return await report('AddConnection', result, '');
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
+        // The OpenAI client reads the key only from stdin, so its line pipes it from this variable.
+        const first =
+          connection.family === 'openai' ? ' Set OPENAI_API_KEY in that terminal first.' : '';
         io.err(
-          `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this line in your terminal, then run crewkite connections check ${connection.connectionId}.\n`,
+          `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this line in your terminal, then run crewkite connections check ${connection.connectionId}.${first}\n`,
         );
         await io.out(`${terminalText(loginLine)}\n`);
         return 0;

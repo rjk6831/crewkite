@@ -3,6 +3,7 @@ import { relative, resolve, sep } from 'node:path';
 import { type BrowserWindow, dialog, type IpcMainInvokeEvent, type Session, shell } from 'electron';
 import { externalLink, type OpenLinkResult } from '../shared/external-link.ts';
 import { allowsFrameNavigation } from '../shared/frame-navigation.ts';
+import { windowMayUse } from './permissions.ts';
 
 export const rendererURL = 'app://crewkite/index.html';
 const contentTypes: Record<string, string> = {
@@ -45,8 +46,10 @@ export function secureSession(session: Session, rendererRoot: string) {
   session.webRequest.onBeforeRequest((details, callback) =>
     callback({ cancel: !assets.has(details.url) }),
   );
-  session.setPermissionCheckHandler(() => false);
-  session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  session.setPermissionCheckHandler((_contents, permission) => windowMayUse(permission));
+  session.setPermissionRequestHandler((_contents, permission, callback) =>
+    callback(windowMayUse(permission)),
+  );
   session.on('will-download', (event) => event.preventDefault());
 }
 
