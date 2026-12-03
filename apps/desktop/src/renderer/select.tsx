@@ -96,7 +96,6 @@ export function Select({
 
   useLayoutEffect(() => {
     if (!open) return;
-    measure();
     const update = () => measure();
     window.addEventListener('resize', update);
     window.addEventListener('scroll', update, true);
@@ -113,13 +112,14 @@ export function Select({
     };
   }, [open, measure]);
 
-  // The active option stays in view as the keys move it.
+  // Reveal the active option when it changes. A refresh with the same active option leaves
+  // the scroll position alone.
   useEffect(() => {
     if (!open || active < 0) return;
-    list.current?.querySelector(`#${CSS.escape(optionId(active))}`)?.scrollIntoView({
+    list.current?.querySelector(`#${CSS.escape(`${listId}-${active}`)}`)?.scrollIntoView({
       block: 'nearest',
     });
-  });
+  }, [open, active, listId]);
 
   useEffect(() => {
     if (disabled) setOpen(false);
@@ -127,6 +127,7 @@ export function Select({
 
   const show = () => {
     if (disabled) return;
+    measure();
     setActive(
       selected >= 0 && !options[selected]?.disabled ? selected : nextEnabled(options, -1, 1),
     );
