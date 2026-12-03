@@ -949,7 +949,14 @@ test('the Google card words every reason and shows the step while Connect runs',
     googleAcpInstall: null,
     googleAcpSetup: value,
   });
-  const rows: [string, string, GoogleState, GoogleSetupStage | null, string | undefined][] = [
+  const rows: [
+    string,
+    string,
+    GoogleState,
+    GoogleSetupStage | null,
+    string | undefined,
+    connectedOnce?: boolean,
+  ][] = [
     [
       'between install and initialize',
       'acp-capability-missing',
@@ -985,8 +992,23 @@ test('the Google card words every reason and shows the step while Connect runs',
       null,
       'Google setup has not finished.',
     ],
+    [
+      'a connected ready setup whose agent copies all failed their check',
+      'acp-capability-missing',
+      installed(setup(6, 'ready', { client, proofId })),
+      null,
+      'No Google agent on this Mac passed its check. Press Check again.',
+      true,
+    ],
+    [
+      'a ready setup whose agent is being checked',
+      'client-checking',
+      installed(setup(6, 'ready', { client, proofId })),
+      null,
+      'Checking the Google agents on this Mac.',
+    ],
     ['connected', '', installed(setup(6, 'ready', { client, proofId })), null, undefined],
   ];
-  for (const [name, reason, state, requested, want] of rows)
-    assert.equal(googleReasonLine(reason, state, requested), want, name);
+  for (const [name, reason, state, requested, want, connectedOnce] of rows)
+    assert.equal(googleReasonLine(reason, state, requested, connectedOnce), want, name);
 });

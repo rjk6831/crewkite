@@ -583,9 +583,11 @@ export const acpAgentIdentity = (agent: AcpAgentIdentity): AcpAgentIdentity => (
 
 /**
  * The agent the route uses. The stored proof names the copy that last passed every connect-time
- * read, by digest, so that copy stays in use while it is there. Without one, or when that copy
- * is gone, setup runs on the bundle, the build I tested, and a newer copy is checked from Ready.
- * Only a home with no bundle sets up on the newest copy it has.
+ * read, by digest, so that copy stays in use while it is there. Without a proof, setup runs on
+ * the bundle, the build I tested, and a newer copy is checked from Ready. Only a home with no
+ * bundle sets up on the newest copy it has. When the proof's copy is gone, or its file changed
+ * and so has another digest, the newest signed copy is the one the setup moves to, so the card
+ * names that one and never an older build.
  */
 function chooseAcpClient(
   bundle: AcpClientIdentity | undefined,
@@ -594,7 +596,8 @@ function chooseAcpClient(
 ): AcpClient | undefined {
   const pool: AcpClient[] = [...(bundle ? [bundle] : []), ...agents.map(acpAgentIdentity)];
   const named = proof && pool.find((client) => client.sha256 === proof.client.sha256);
-  return named ?? bundle ?? newestByVersion(pool, (client) => client.version);
+  const newest = newestByVersion(pool, (client) => client.version);
+  return named ?? (proof ? newest : (bundle ?? newest));
 }
 
 export function resolveGoogleAcpProfile(

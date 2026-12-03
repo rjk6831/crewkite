@@ -12,8 +12,8 @@ import {
   type PlanRecipesRead,
   PlanRecipesReadSchema,
   type PlanRecipeTrigger,
-  planScheduleLine,
 } from '@crewkite/contracts';
+import { scheduleSaid } from '../../../desktop/src/renderer/recipes/model.ts';
 import { flightModes, handoffModes } from '../../../desktop/src/renderer/settings/preferences.ts';
 import { crewkiteHome } from '../settings.ts';
 import { applied, type ChatClient } from './client.ts';
@@ -83,10 +83,7 @@ export function triggerWords(trigger: PlanRecipeTrigger): string {
 
 const scheduleText = (entry: PlanRecipeEntry) =>
   entry.schedule
-    ? [
-        stateWords[entry.schedule.state],
-        entry.schedule.note && planScheduleLine(entry.schedule.note),
-      ]
+    ? [stateWords[entry.schedule.state], scheduleSaid(entry.schedule)]
         .filter(Boolean)
         .join('. ')
         .replace(/\.\.$/, '.')

@@ -16,6 +16,7 @@ import {
   revertChange,
   saveBody,
   stripCounts,
+  stripLine,
   tidy,
 } from './model.ts';
 
@@ -63,7 +64,8 @@ const scheduled: PlanRecipe = {
 
 test('the steps and the schedule strip say what a run of the recipe does', () => {
   // Claim: the list shows only the steps a run of this recipe reaches, in the runner's order,
-  // and the strip counts the runs waiting unless its own line already does.
+  // and the strip counts the runs waiting unless its own line already does. A catch-up start that
+  // did not run says why and how many starts it missed.
   for (const [name, recipe, keys] of [
     ['a builder alone', base, ['split', 'build', 'merge', 'resolve', 'end']],
     [
@@ -102,6 +104,18 @@ test('the steps and the schedule strip say what a run of the recipe does', () =>
       note: { code: 'waiting-limit', at: '2026-10-15T17:00:00.000Z', waiting: 3 },
     }),
     '5 of 12 runs started.',
+  );
+  // A catch-up start that did not run says why, then what it missed while CrewKite was closed.
+  assert.deepEqual(
+    stripLine({
+      state: 'active',
+      note: { code: 'allowance-unknown', at: '2026-10-15T17:00:00.000Z', family: 'anthropic' },
+      missed: 3,
+    }),
+    {
+      word: 'Active',
+      rest: '. Did not start. CrewKite has no current allowance reading for Anthropic. Skipped 3 runs while CrewKite was closed.',
+    },
   );
 });
 

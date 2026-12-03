@@ -163,6 +163,27 @@ test('each schedule row says when it runs next, what its last run came to and wh
       ['Accepted', `at ${at(-90)}`],
       planScheduleLine(unknown),
     ],
+    [
+      'a catch-up that ran shows the starts it missed under the row',
+      schedule({ missed: 4 }),
+      `at ${at(60)}`,
+      ['Accepted', `at ${at(-90)}`],
+      'Skipped 4 runs while CrewKite was closed.',
+    ],
+    [
+      'a catch-up passed over shows why in Last result and the starts it missed under the row',
+      schedule({ note: unknown, missed: 3 }),
+      `at ${at(60)}`,
+      [planScheduleLine(unknown), null],
+      'Skipped 3 runs while CrewKite was closed.',
+    ],
+    [
+      'a catch-up that paused shows the pause, then the starts it missed',
+      schedule({ state: 'paused', note: paused, missed: 1 }),
+      '',
+      ['Accepted', `at ${at(-90)}`],
+      `${planScheduleLine(paused)} Skipped 1 run while CrewKite was closed.`,
+    ],
   ] as const) {
     assert.equal(nextRunCell(input, when), next, name);
     const result = lastResultCell(input, when);

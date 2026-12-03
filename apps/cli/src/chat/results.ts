@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
-import { exportResults } from '@crewkite/client';
+import { exportResults, resultsFileText } from '@crewkite/client';
 import { replaceFile } from '@crewkite/client/node';
 import {
   CLI_EXIT,
@@ -14,6 +14,7 @@ import {
   isEmpty,
   moreRecipesLine,
   moreRowsLine,
+  noRecipeRunsLine,
   recipeRows,
 } from '../../../desktop/src/renderer/recipes/results-model.ts';
 import { crewkiteHome } from '../settings.ts';
@@ -49,6 +50,8 @@ const unwritable = 'The file could not be written there. Choose another place.';
 export function resultsText(read: ResultsRead): string {
   if (isEmpty(read)) return `No results yet.\n${closing}`;
   const sections: string[] = [];
+  const outside = noRecipeRunsLine(read);
+  if (outside) sections.push(outside);
   if (read.recipes.length || read.moreRecipes) {
     // Each allowance line has its own row under the recipe, so windows never read as one sum.
     const rows: string[][] = [];
@@ -200,7 +203,7 @@ export async function runResultsCommand(args: string[], io: Io, connect: Connect
         return CLI_EXIT.notDone;
       }
       try {
-        writeExport(values.export, `${JSON.stringify(file, null, 2)}\n`);
+        writeExport(values.export, resultsFileText(file));
       } catch (error) {
         io.err(`${(error as Error).message}\n`);
         return CLI_EXIT.notDone;

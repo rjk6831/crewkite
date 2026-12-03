@@ -446,27 +446,35 @@ const reasonLines: Record<string, string> = {
   'auth-method-mismatch': 'The client does not offer personal Google sign-in.',
   'authentication-required': 'Google sign-in has not finished.',
   'qualification-pending': 'Setup is complete. The route still needs qualification.',
+  // A ready setup whose agent copy changed or went is set up again on the saved sign-in.
+  'client-checking': 'Checking the Google agents on this Mac.',
 };
 
 /**
  * The line beside the Google card's name while Google is not connected. A running connect shows
  * the step it is on, because the profile reports a missing capability until initialize and
  * discovery have run, and that is no problem while they run. `requested` is the step this card's
- * Connect asked for, null when no Connect runs. Undefined when there is no reason to word.
+ * Connect asked for, null when no Connect runs. `connectedOnce` is true when Google was connected
+ * on this device and not signed out since. Undefined when there is no reason to word.
  */
 export function googleReasonLine(
   reason: string | null | undefined,
   state: GoogleState,
   requested: GoogleSetupStage | null,
+  connectedOnce = false,
 ): string | undefined {
   if (!reason) return undefined;
   const progress = googleSetupProgress(state, requested);
   if (progress) return googleStepHeading(progress.step);
   if (reason === 'acp-capability-missing') {
-    const stuck = ['blocked', 'unknown'].includes(state.googleAcpSetup?.state ?? '');
-    return stuck
-      ? 'Google setup did not finish. Press Try again.'
-      : 'The official client is installed. Press Connect Google to finish setup.';
+    const setup = state.googleAcpSetup?.state ?? '';
+    if (['blocked', 'unknown'].includes(setup))
+      return 'Google setup did not finish. Press Try again.';
+    // A ready setup that stays connected offers no Connect. Its agent copies failed their check,
+    // as one does offline, and Check again runs the check again.
+    if (setup === 'ready' && connectedOnce)
+      return 'No Google agent on this Mac passed its check. Press Check again.';
+    return 'The official client is installed. Press Connect Google to finish setup.';
   }
   return reasonLines[reason] ?? 'Google setup has not finished.';
 }

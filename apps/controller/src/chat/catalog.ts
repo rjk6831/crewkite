@@ -55,6 +55,11 @@ export type ChatCatalogInput = {
   googlePrompt?: GooglePromptCapabilities | null;
   /** The Google agent in use against the build I tested, or null before there is one. */
   googleAgent?: ClientVersionStatus | null;
+  /**
+   * The controller is still finding and checking the copy a ready Google setup moves to, as at
+   * launch or after the copy in use changed on disk.
+   */
+  googleChecking?: boolean;
   local: LocalSetup;
   /**
    * The families the person connected on this device, from the connected-once receipts. A client
@@ -224,15 +229,20 @@ function google(input: ChatCatalogInput): Entry {
   // The agent declares its prompt blocks at each initialize. An embedded resource can carry any
   // file, so that flag covers every type.
   const declared = input.googlePrompt;
+  const shown = entry(
+    input,
+    'google',
+    profile?.available === true,
+    profile?.reason,
+    models,
+    configuration?.model.currentValue,
+  );
+  // A setup that was ready is being checked, so it neither reads as not set up nor asks for
+  // Connect while the check runs.
+  const checking = !shown.connected && input.googleChecking === true;
   return {
-    ...entry(
-      input,
-      'google',
-      profile?.available === true,
-      profile?.reason,
-      models,
-      configuration?.model.currentValue,
-    ),
+    ...shown,
+    ...(checking ? { reason: 'client-checking', needsConnect: false } : {}),
     // The card names the agent copy in use, as the other cards name their client.
     ...(input.googleAgent ? { client: input.googleAgent } : {}),
     accepts: declared

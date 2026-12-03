@@ -167,7 +167,8 @@ export const ResultsReadSchema = z.strictObject({
     )
     .max(200),
   /**
-   * One row per role, family, model and effort. `allowanceUsed` sums the steps whose reading was
+   * One row per role, family, model and effort, over recipe runs only: a plan thread that is no
+   * recipe run adds nothing here. `allowanceUsed` sums the steps whose reading was
    * of the family's most common window in the row, `allowanceWindow` is that window's ID, and
    * `allowanceUnknown` counts the rest.
    */

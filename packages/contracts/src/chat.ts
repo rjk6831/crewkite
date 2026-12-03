@@ -1121,7 +1121,8 @@ export const CancelChatPlanPayloadSchema = z.strictObject({
 
 /** Sent when a model read ends, so open pickers read the catalog again. */
 export const ChatCatalogChangeSchema = z.strictObject({
-  family: z.enum(['openai', 'anthropic']),
+  /** Google sends it when a check of its agent copies ends, with the models of the copy in use. */
+  family: z.enum(['openai', 'anthropic', 'google']),
   models: z.number().int().min(0).max(64),
   /** What went wrong, in words for the person. Null when the read stored a list. */
   reason: z.string().min(1).max(400).nullable(),

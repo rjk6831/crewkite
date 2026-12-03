@@ -127,6 +127,8 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
     observedAt: clock.now(),
     resetsAt: null as string | null,
     lost: false,
+    /** The catalog's word on OpenAI, which a crew member reads before any usage. */
+    connected: true,
     /** OpenAI reports its credits used up with spending off, so a turn there is refused. */
     creditsOut: false,
   };
@@ -137,7 +139,7 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
         families: [
           {
             family: 'openai',
-            connected: true,
+            connected: window.connected,
             reason: null,
             models: [
               {
@@ -775,10 +777,10 @@ test('a schedule stops after two dry runs, and a failed run does not count', {
 
 // Claim: a start that comes due with no client attached starts nothing and arms nothing. After a
 // restart, nothing starts until a client attaches, and then exactly one catch-up run starts and
-// the other missed starts are logged as one note. A single missed start logs nothing and leaves
-// no note. A schedule row that does not read is left out of every pass, each of its failures is
-// logged once, a client still attaches, a schedule action on it refuses with a sentence, and a
-// save arms a fresh schedule over it.
+// the other missed starts are kept as one count beside it. A single missed start keeps no count
+// and leaves no note. A schedule row that does not read is left out of every pass, each of its
+// failures is logged once, a client still attaches, a schedule action on it refuses with a
+// sentence, and a save arms a fresh schedule over it.
 test('a restart makes one catch-up start and logs the rest, and no client means no start', {
   timeout: 60000,
 }, async (t) => {
@@ -802,8 +804,8 @@ test('a restart makes one catch-up start and logs the rest, and no client means 
   await h.when(() => h.runs(record.id)[0]?.state === 'failed');
   const caught = h.schedule(record.id);
   assert.deepEqual(
-    [h.runs(record.id).length, caught?.note, caught?.nextAt],
-    [1, { code: 'missed', at: h.at(armed, 150), runs: 4 }, h.at(armed, 180)],
+    [h.runs(record.id).length, caught?.note, caught?.missed, caught?.nextAt],
+    [1, null, 4, h.at(armed, 180)],
   );
 
   // One start missed while the client was away is the catch-up itself, with nothing logged.
@@ -815,9 +817,10 @@ test('a restart makes one catch-up start and logs the rest, and no client means 
   controller.clientsChanged(1);
   await h.quiet();
   await h.when(() => h.runs(record.id)[1]?.state === 'failed');
+  const again = h.schedule(record.id);
   assert.deepEqual(
-    [h.runs(record.id).length, h.schedule(record.id)?.note, h.schedule(record.id)?.nextAt],
-    [2, null, h.at(armed, 210)],
+    [h.runs(record.id).length, again?.note, again?.missed, again?.nextAt],
+    [2, null, undefined, h.at(armed, 210)],
   );
 
   const broken = await h.save(
@@ -875,6 +878,189 @@ test('a restart makes one catch-up start and logs the rest, and no client means 
     ['active', 0, 0],
   );
   await controller.close();
+});
+
+// Claim: after a reopen, the catch-up start waits for the provider's first usage read since
+// launch, for two minutes at most, and decides nothing before it. A reading that lands late
+// starts one run and keeps the grid. A read that never lands passes the start over at the bound,
+// and one that ends with no reading passes it over at once, each with its own line and the count
+// of starts missed while CrewKite was closed. A single missed start is the catch-up itself and
+// shows no count. A controller that closes during the wait starts nothing and leaves the start due.
+// A reset loop that only looks for its reset waits for the launch read too, and so does a start
+// whose crew reads as not connected until its provider's launch connect ends. A launch read that
+// outlasts the bound is not waited for again. The Anthropic launch read is the sign-in check and
+// then the read, and Local's is its reconnect.
+test('a catch-up start waits for the first reading after launch and keeps the count it skipped', {
+  timeout: 60000,
+}, async (t) => {
+  const bound = 2 * MINUTE;
+  // Each row is a subtest with its own controller, closed when the row ends.
+  for (const [name, closed, read, expected] of [
+    ['a reading 100 ms late starts one run', 66, 'late', [1, null, 3, 75]],
+    ['a reading that never lands passes the start over at the bound', 66, 'never', [0, 2, 3, 75]],
+    ['a read that ends with no reading passes the start over at once', 66, 'none', [0, 0, 3, 75]],
+    ['one missed start is the catch-up and shows no count', 20, 'late', [1, null, undefined, 30]],
+    ['closing during the wait starts nothing', 66, 'close', [0, null, undefined, 15]],
+    [
+      'a provider that connects with the launch read starts one run',
+      66,
+      'connects',
+      [1, null, 3, 75],
+    ],
+  ] as const)
+    await t.test(name, { timeout: 30000 }, async (t) => {
+      const h = await open(t, [fails]);
+      const armed = h.clock.now();
+      const record = await h.save(h.recipeOf({ kind: 'interval', everyMinutes: 15 }));
+      h.clock.advance(closed * MINUTE);
+      const controller = await h.restart();
+      const reopened = h.clock.now();
+      // Only the launch read can bring a reading, and only when the row lets it land. Any other
+      // read returns with nothing, as one asked for during the launch sign-in check does. In the
+      // last row the provider also reads as not connected until then, as Google does while its
+      // launch scan runs.
+      h.window.connected = read !== 'connects';
+      const land = Promise.withResolvers<boolean>();
+      Object.assign(controller, {
+        refreshOpenAiUsage: async (trigger: string) => {
+          if (trigger !== 'start' || !(await land.promise)) return;
+          h.window.observedAt = h.clock.now();
+          h.window.connected = true;
+        },
+      });
+      void controller.refreshUsage('start');
+      controller.clientsChanged(1);
+      await h.quiet();
+      assert.deepEqual(
+        [h.runs(record.id).length, h.schedule(record.id)?.nextAt],
+        [0, h.at(armed, 15)],
+        'nothing is decided before the first reading',
+      );
+      const lands = read === 'late' || read === 'connects';
+      if (lands) h.clock.advance(100);
+      if (lands || read === 'none') land.resolve(lands);
+      if (read === 'never') {
+        h.clock.advance(bound);
+        for (const timer of h.pending().filter((timer) => timer.ms === bound)) await h.fire(timer);
+      }
+      // The row reads the schedule through a controller with no client, which starts nothing.
+      if (read === 'close') await h.restart();
+      await h.quiet();
+      if (expected[0]) await h.when(() => h.runs(record.id)[0]?.state === 'failed');
+      const caught = h.schedule(record.id);
+      const [started, decidedAfter, missed, next] = expected;
+      assert.deepEqual(
+        [h.runs(record.id).length, caught?.note, caught?.missed, caught?.nextAt],
+        [
+          started,
+          decidedAfter === null
+            ? null
+            : { code: 'allowance-unknown', at: h.at(reopened, decidedAfter), family: 'openai' },
+          missed,
+          h.at(armed, next),
+        ],
+      );
+      assert.equal(h.pending().filter((timer) => timer.ms === bound).length, 0, 'no wait is left');
+      if (read === 'never') {
+        // A launch read that outlasted the bound once is not waited for again.
+        h.clock.advance(7 * MINUTE);
+        await h.fire(h.pending().find((timer) => timer.ms === 7 * MINUTE));
+        assert.deepEqual(
+          [
+            h.pending().filter((timer) => timer.ms === bound).length,
+            h.schedule(record.id)?.note?.at,
+          ],
+          [0, h.at(armed, 75)],
+          'the next start decides at once',
+        );
+      }
+      await h.controller().close();
+    });
+  // A reset loop with no reset known only looks. Its look waits for the launch read the same way.
+  await t.test('a reset loop looks for its reset once the launch read lands', async (t) => {
+    const h = await open(t, []);
+    h.window.resetsAt = null;
+    const record = await h.save(h.recipeOf({ kind: 'reset', family: 'openai' }));
+    h.clock.advance(66 * MINUTE);
+    const controller = await h.restart();
+    const land = Promise.withResolvers<void>();
+    Object.assign(controller, {
+      refreshOpenAiUsage: async (trigger: string) => {
+        if (trigger !== 'start') return;
+        await land.promise;
+        h.window.observedAt = h.clock.now();
+        h.window.resetsAt = h.at(h.clock.now(), 30);
+      },
+    });
+    void controller.refreshUsage('start');
+    controller.clientsChanged(1);
+    await h.quiet();
+    assert.equal(h.schedule(record.id)?.nextAt, null);
+    h.clock.advance(100);
+    land.resolve();
+    await h.quiet();
+    const found = h.schedule(record.id);
+    assert.deepEqual([found?.nextAt, found?.note], [h.window.resetsAt, null]);
+    await controller.close();
+  });
+  // The launch read a start waits for is the whole launch chain: for Anthropic the sign-in check
+  // and then the read, which is what came too late on the reopen this test protects.
+  await t.test('the Anthropic launch read ends after the sign-in check and the read', async (t) => {
+    const h = await open(t, []);
+    const controller = h.controller();
+    controller.store.transaction(() => controller.store.markConnectedOnce('anthropic'));
+    const check = Promise.withResolvers<void>();
+    const usage = Promise.withResolvers<void>();
+    let asked = 0;
+    Object.assign(controller, { checkAnthropicAtLaunch: () => check.promise });
+    Object.assign(controller.anthropicUsage(), {
+      refreshWhenDue: () => {
+        asked += 1;
+        return usage.promise;
+      },
+    });
+    void controller.refreshUsage('start');
+    const launch = controller.launchReads.get('anthropic');
+    assert.ok(launch, 'the launch read is registered');
+    let ended = false;
+    void launch.then(() => {
+      ended = true;
+    });
+    await h.quiet();
+    assert.deepEqual([asked, ended], [0, false], 'the sign-in check runs');
+    check.resolve();
+    await h.quiet();
+    assert.deepEqual([asked, ended], [1, false], 'the read runs');
+    usage.resolve();
+    await h.quiet();
+    assert.deepEqual([ended, controller.launchReads.has('anthropic')], [true, false]);
+  });
+  // Local reads as not connected at launch while its token lives in memory only. Its launch read
+  // is the reconnect the desktop sends after it attaches.
+  await t.test("Local's launch read ends when its launch reconnect connects", async (t) => {
+    const h = await open(t, []);
+    const before = h.controller();
+    before.store.transaction(() => {
+      before.store.markConnectedOnce('local');
+      before.store.putLocalControl({ ...before.localControl(), endpoint: 'ws://127.0.0.1:12345' });
+    });
+    const controller = await h.restart();
+    void controller.refreshUsage('start');
+    const launch = controller.launchReads.get('local');
+    assert.ok(launch, 'the launch reconnect is registered');
+    let ended = false;
+    void launch.then(() => {
+      ended = true;
+    });
+    await h.quiet();
+    assert.equal(ended, false);
+    controller.store.transaction(() =>
+      controller.saveLocal({ ...controller.localControl(), connectedWithoutToken: true }, false),
+    );
+    await h.quiet();
+    assert.deepEqual([ended, controller.launchReads.has('local')], [true, false]);
+    await controller.close();
+  });
 });
 
 // Claim: saving a recipe with a trigger arms one timer and shows the schedule where the Recipes

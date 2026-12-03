@@ -220,6 +220,10 @@ export function chooseSelection(
     const parsed = parseModelFlag(flag);
     if (!parsed) throw new UsageError('Use --model family, family/model or family/model:effort.');
     const entry = catalog.families.find((value) => value.family === parsed.family);
+    if (entry?.reason === 'client-checking')
+      throw new UsageError(
+        `${parsed.family} is not ready yet. CrewKite is checking its client. Try again in a moment.`,
+      );
     if (!entry?.connected)
       throw new UsageError(`${parsed.family} is not connected. ${entry?.reason ?? ''}`.trim());
     const model =

@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { resultsFileText } from '@crewkite/client';
 import type { PlanRecipe, ResultsRead, SliceResult } from '@crewkite/contracts';
 import { createTestIds } from '../../../../packages/testkit/src/index.ts';
 import type { ControllerOptions } from '../../../controller/src/commands/controller.ts';
@@ -221,6 +222,8 @@ test('results prints both tables and the export writes one file', {
   );
   assert.equal(statSync(target).mode & 0o777, 0o600);
   const file = JSON.parse(readFileSync(target, 'utf8'));
+  // The desktop's Export JSON writes through the same function, so the two files match byte for byte.
+  assert.equal(readFileSync(target, 'utf8'), resultsFileText(file));
   assert.deepEqual(
     [file.schema, file.projectId, file.runs, typeof file.exportedAt],
     [1, project, [], 'string'],
@@ -366,6 +369,19 @@ test('results prints both tables and the export writes one file', {
   assert.ok(long.includes('2 more recipes are not shown.'));
   assert.ok(long.includes('1 more row is not shown.'));
   assert.equal(long.includes('\u001b'), false);
+  // Records from plan threads outside any recipe draw no table, and the command says why.
+  assert.ok(
+    resultsText({
+      projectId: project,
+      records: 3,
+      first: null,
+      last: null,
+      recipes: [],
+      crew: [],
+      moreRecipes: 0,
+      moreCrew: 0,
+    } as unknown as ResultsRead).startsWith('No recipe runs yet.'),
+  );
 
   const asJson = await run('results', '--project', project, '--json');
   const line = JSON.parse(asJson.out);

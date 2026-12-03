@@ -1,5 +1,6 @@
 import {
   type ChatCatalogEntry,
+  type ChatFamily,
   type CommandResult,
   canonicalJson,
   MAX_PLAN_SCHEDULES,
@@ -45,6 +46,16 @@ import {
 
 /** The wait start at reset uses before it tries a reading again. */
 const RETRY_MS = 15 * 60_000;
+/**
+ * The longest a start waits for a family's launch connect and first usage read. Anthropic's is a
+ * sign-in check and a /usage read with a 30 s deadline each. OpenAI's is a read with a 40 s
+ * deadline that tries again 5 s after a read that brought nothing. Two minutes covers both of
+ * Anthropic's at their deadlines, and two OpenAI reads at theirs. OpenAI's third read, 30 s after
+ * the second, and a Google setup slower than its usual minute can run past it, and the start then
+ * decides on what the catalog holds. It still decides long before the next start of the shortest
+ * interval, 15 minutes.
+ */
+const LAUNCH_READ_MS = 2 * 60_000;
 /** The longest wait a timer takes. A later start wakes early and arms again. */
 const MAX_WAIT = 2 ** 31 - 1;
 /** Pauses the recipe file caused. Only a save lifts them. */
@@ -124,10 +135,9 @@ export function dueStarts(trigger: PlanRecipeTrigger, nextAt: string, now: strin
 }
 
 /**
- * A run started. Its start counts at once, and the schedule keeps `note`, which is null unless the
- * start itself had something to say, such as the starts it made up for. A once schedule is then
- * done, and a schedule at its run limit stops while its last run keeps going. A reset trigger's
- * next start comes no sooner than the retry interval after this one.
+ * A run started. Its start counts at once, and the note of an earlier start passed over goes. A
+ * once schedule is then done, and a schedule at its run limit stops while its last run keeps
+ * going. A reset trigger's next start comes no sooner than the retry interval after this one.
  */
 export function afterStart(
   schedule: PlanScheduleRecord,
@@ -135,13 +145,12 @@ export function afterStart(
   trigger: PlanRecipeTrigger,
   now: string,
   reset: string | null,
-  note: PlanScheduleNote | null = null,
 ): PlanScheduleRecord {
   const next = {
     ...schedule,
     runsStarted: schedule.runsStarted + 1,
     lastRun: lastRun(run),
-    note,
+    note: null,
   };
   if (trigger.kind === 'once')
     return { ...next, state: 'stopped', note: { code: 'once-done', at: now }, nextAt: null };
@@ -152,7 +161,7 @@ export function afterStart(
       note: { code: 'run-limit', at: now, runs: next.maxRuns },
       nextAt: null,
     };
-  return { ...next, ...nextStart(trigger, schedule.armedAt, now, reset, note, next) };
+  return { ...next, ...nextStart(trigger, schedule.armedAt, now, reset, null, next) };
 }
 
 /**
@@ -252,6 +261,12 @@ export type SchedulerDeps = {
   families: () => ChatCatalogEntry[];
   /** One usage read of a family through the controller's own path, which limits how often. */
   refreshUsage: (family: MeteredFamily) => Promise<void>;
+  /**
+   * The family's launch connect and first usage read, or Local's launch reconnect, while it has
+   * not ended. Undefined once it has, with a reading or without one, and for a family with
+   * nothing at launch.
+   */
+  launchRead: (family: ChatFamily) => Promise<unknown> | undefined;
   /** True while at least one client, the desktop or a CLI session, is attached. */
   attached: () => boolean;
   schedule?: Schedule;
@@ -282,6 +297,10 @@ export class Scheduler {
   private readonly timers = new Map<string, () => void>();
   /** What was logged once, so a row that never reads does not fill the log. */
   private readonly logged = new Set<string>();
+  /** Ends each wait for a launch read, so close never leaves a start waiting. */
+  private readonly waits = new Set<() => void>();
+  /** Families whose launch read outlasted LAUNCH_READ_MS once. No later start waits for them. */
+  private readonly late = new Set<ChatFamily>();
   private closed = false;
 
   constructor(deps: SchedulerDeps) {
@@ -292,9 +311,9 @@ export class Scheduler {
    * At startup, once recovery and the run tracker are done, and again when the first client
    * attaches after a time with none. A schedule whose start is still ahead gets its timer. One
    * whose start came due meanwhile makes one catch-up start now, while a client is attached,
-   * through the same rule as any start, and the starts it missed past that one are logged as one
-   * note. With no client attached it waits for the first one. A reset schedule with no reset time
-   * known looks for one now. A row that does not read is logged once and left.
+   * through the same rule as any start, and the starts it missed past that one are kept as one
+   * count beside its note. With no client attached it waits for the first one. A reset schedule
+   * with no reset time known looks for one now. A row that does not read is logged once and left.
    */
   wake() {
     if (this.closed) return;
@@ -315,6 +334,7 @@ export class Scheduler {
     this.closed = true;
     for (const cancel of this.timers.values()) cancel();
     this.timers.clear();
+    for (const end of this.waits) end();
   }
 
   /**
@@ -513,9 +533,9 @@ export class Scheduler {
    * A timer came due. Nothing happens unless the schedule is still active with this exact next
    * start and a client is attached. A timer that woke early arms again before anything else is
    * read. The checklist and one fresh usage read per metered family are read outside any
-   * transaction, and only when the checks before them let the start go on. The decision and the
-   * start, or the move of the next start, then commit together on the rows as they stand, for the
-   * version those reads were for.
+   * transaction, and only when the checks before them let the start go on. The usage read waits
+   * for each family's first read since launch. The decision and the start, or the move of the next
+   * start, then commit together on the rows as they stand, for the version those reads were for.
    */
   private async fire(recipeId: string, due: string) {
     if (this.closed) return;
@@ -529,19 +549,21 @@ export class Scheduler {
       return;
     }
     try {
-      const facts = this.facts(recipeId, due);
+      let facts = this.facts(recipeId, due);
       if (!facts || !this.deps.attached()) return;
-      const work = facts.recipe.work;
-      const item =
-        work?.kind === 'checklist' && facts.root
-          ? nextChecklistItem(facts.root, work.path, new Set(facts.tally.items))
-          : work?.kind === 'checklist'
-            ? ({ kind: 'unreadable' } as const)
-            : null;
-      if (!this.checks(facts, item))
-        await Promise.all(
-          metered(facts.recipe).map((family) => this.deps.refreshUsage(family).catch(() => {})),
-        );
+      let item = this.item(facts);
+      // A crew member can read as not connected only because its provider's launch connect has
+      // not ended. The start waits for the crew's launch reads and reads its facts again.
+      const held = this.checks(facts, item);
+      const unready = facts.input.unready?.reason;
+      if (unready && held?.action === 'skip' && held.note?.code === unready) {
+        await this.launched(families(facts.recipe));
+        if (this.closed) return;
+        facts = this.facts(recipeId, due);
+        if (!facts || !this.deps.attached()) return;
+        item = this.item(facts);
+      }
+      if (!this.checks(facts, item)) await this.readUsage(metered(facts.recipe));
       if (this.closed) return;
       const read = { versionHash: facts.schedule.versionHash, item };
       const effects: Effects = [];
@@ -552,6 +574,56 @@ export class Scheduler {
       this.logOnce(recipeId, String(error));
       this.moveOn(recipeId, due);
     }
+  }
+
+  /** The checklist item a start would take, for a checklist recipe. */
+  private item(facts: Facts): ChecklistItem | null {
+    const work = facts.recipe.work;
+    if (work?.kind !== 'checklist') return null;
+    return facts.root
+      ? nextChecklistItem(facts.root, work.path, new Set(facts.tally.items))
+      : { kind: 'unreadable' };
+  }
+
+  /**
+   * Waits until each family's launch read has ended, for LAUNCH_READ_MS at most, or until close.
+   * A family whose read outlasts the bound is not waited for again, so a read that never ends
+   * costs the bound once. Each start waits on its own, so no other schedule and no command waits
+   * with it.
+   */
+  private async launched(families: ChatFamily[]) {
+    const pending = families.flatMap((family) => {
+      const read = this.late.has(family) ? undefined : this.deps.launchRead(family);
+      if (!read) return [];
+      const entry = { family, ended: false };
+      const end = () => {
+        entry.ended = true;
+      };
+      return [{ entry, read: read.then(end, end) }];
+    });
+    if (!pending.length) return;
+    const bound = Promise.withResolvers<void>();
+    const cancel = (this.deps.schedule ?? defaultSchedule)(() => {
+      for (const { entry } of pending) if (!entry.ended) this.late.add(entry.family);
+      bound.resolve();
+    }, LAUNCH_READ_MS);
+    this.waits.add(bound.resolve);
+    try {
+      await Promise.race([Promise.allSettled(pending.map(({ read }) => read)), bound.promise]);
+    } finally {
+      cancel();
+      this.waits.delete(bound.resolve);
+    }
+  }
+
+  /**
+   * One fresh usage read per family, once each family's launch read has ended. A read asked for
+   * while that one runs can return with nothing.
+   */
+  private async readUsage(families: MeteredFamily[]) {
+    await this.launched(families);
+    if (this.closed) return;
+    await Promise.all(families.map((family) => this.deps.refreshUsage(family).catch(() => {})));
   }
 
   /** The checks before the usage reads, or null when the start goes on to them. */
@@ -578,13 +650,14 @@ export class Scheduler {
     if (!facts || Date.parse(due) > Date.parse(facts.now) || !this.deps.attached()) return null;
     const { schedule, recipe, now, tally } = facts;
     const missed = dueStarts(recipe.trigger, due, now) - PLAN_SCHEDULE_CATCH_UP;
-    const missedNote: PlanScheduleNote | null =
-      missed > 0 ? { code: 'missed', at: now, runs: missed } : null;
+    // The count sits beside the note, so a catch-up passed over still says what it missed. Any
+    // later start takes it away.
+    const { missed: _before, ...rest } = schedule;
     const counted: PlanScheduleRecord = {
-      ...schedule,
+      ...rest,
       waiting: tally.waiting,
       lastRun: lastRun(tally.newest),
-      ...(missedNote ? { note: missedNote } : {}),
+      ...(missed > 0 ? { missed } : {}),
     };
     const reset = this.resetAt(recipe);
     const skip = (note: PlanScheduleNote | null) =>
@@ -635,7 +708,7 @@ export class Scheduler {
             },
             effects,
           );
-          after = afterStart(counted, run, recipe.trigger, now, reset, missedNote);
+          after = afterStart(counted, run, recipe.trigger, now, reset);
         } catch (failure) {
           if (!(failure instanceof RecipeRefused)) throw failure;
           // The run wrote nothing. Its refusal says why, in a note of its own when no other
@@ -803,7 +876,7 @@ export class Scheduler {
     try {
       const first = this.looking(recipeId);
       if (!first) return;
-      await this.deps.refreshUsage(first.trigger.family).catch(() => {});
+      await this.readUsage([first.trigger.family]);
       if (this.closed) return;
       this.deps.store.transaction(() => {
         const schedule = this.deps.store.recipeSchedule(recipeId);
@@ -959,6 +1032,11 @@ export class Scheduler {
 function shown(schedule: PlanScheduleRecord): PlanSchedule {
   const { approved: _approved, ...rest } = schedule;
   return rest;
+}
+
+/** The families a crew names, in crew order. */
+function families(recipe: Pick<PlanRecipe, 'crew'>): ChatFamily[] {
+  return [...new Set(recipe.crew.members.map(({ selection }) => selection.family))];
 }
 
 /** The metered families a crew names, in crew order. Local has no allowance to read. */

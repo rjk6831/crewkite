@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { type TestContext, test } from 'node:test';
-import { type ChatCatalogRead, CommandSchema, GOOGLE_TERMS_VERSION } from '@crewkite/contracts';
+import {
+  type ChatCatalogRead,
+  type CommandResult,
+  CommandSchema,
+  GOOGLE_TERMS_VERSION,
+} from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
 import { startTimingLog } from '../diagnostics/timing.ts';
 import { spawnCheckChild } from '../host/check-ownership.ts';
 import { defaultSchedule } from '../host/worker.ts';
-import type { GoogleAgent } from '../providers/google/acp/agents.ts';
+import { GOOGLE_AGENT_ROW, type GoogleAgent } from '../providers/google/acp/agents.ts';
 import type { AcpSpawn } from '../providers/google/acp/client.ts';
 import { importGoogleAcp } from '../providers/google/acp/import.ts';
 import {
@@ -312,6 +325,10 @@ async function agentHome(t: TestContext) {
   let agents = 0;
   // The next agent started is stopped at launch while this is set, so its step stays running.
   let holding: PromiseWithResolvers<number> | undefined;
+  // Scans wait for this while it is set, and throw while `scanFails` is set.
+  let scanGate: Promise<void> | undefined;
+  let scanFails = false;
+  let scans = 0;
   const open = () =>
     new Controller({
       home: join(directory, 'controller'),
@@ -342,7 +359,12 @@ async function agentHome(t: TestContext) {
           }
           return child;
         }) as AcpSpawn,
-        scan: async () => ({ agents: [...pool], unverified: [...unverified] }),
+        scan: async () => {
+          scans++;
+          await scanGate;
+          if (scanFails) throw new Error('The scan failed.');
+          return { agents: [...pool], unverified: [...unverified] };
+        },
         resolve: (proof, found) =>
           resolveGoogleAcpProfile(
             { home, proof, environment, agents: found },
@@ -383,14 +405,49 @@ async function agentHome(t: TestContext) {
       holding = Promise.withResolvers<number>();
       return holding.promise;
     },
-    /** Closes the controller and opens another on the same home, with what a scan finds then. */
-    async restart(found: GoogleAgent[], missed: string[] = []) {
+    /**
+     * Closes the controller and opens another on the same home, with what a scan finds then.
+     * `during` runs beside the launch steps, from the moment the new controller exists.
+     */
+    async restart(
+      found: GoogleAgent[],
+      missed: string[] = [],
+      during?: (opened: Controller) => Promise<void>,
+    ) {
       await controller.close();
       pool.splice(0, pool.length, ...found);
       unverified.splice(0, unverified.length, ...missed);
       controller = open();
+      const beside = during?.(controller);
       await controller.googleAcpPreparation;
       await controller.googleAgentWork;
+      await beside;
+    },
+    /**
+     * The launch quota read as the server starts it with the controller: it holds the Google
+     * journal until the returned release runs.
+     */
+    holdQuotaRead(opened: Controller) {
+      const key = id('cmd');
+      opened.store.transaction(() =>
+        opened.store.beginGoogleMetadata(key, 'usage', 0, clock.now()),
+      );
+      const read = Promise.withResolvers<CommandResult>();
+      opened.usageRead = {
+        key,
+        hash: '',
+        principal: 'local-owner',
+        abort: new AbortController(),
+        promise: read.promise,
+        resolve: read.resolve,
+      };
+      return () => {
+        opened.store.transaction(() =>
+          opened.store.finishGoogleMetadata(key, null, clock.now(), 'closed'),
+        );
+        opened.usageRead = undefined;
+        read.resolve({ outcome: 'applied' });
+      };
     },
     bundle: join(home, 'providers/google-acp-v1', pin.sha256, 'agy_acp_server.par'),
     record: () => JSON.parse(readFileSync(join(records, 'google.json'), 'utf8')),
@@ -398,23 +455,55 @@ async function agentHome(t: TestContext) {
       ((await send('ReadChatCatalog', {})).data as ChatCatalogRead).families.find(
         (entry) => entry.family === 'google',
       ),
-    /** A newer scripted agent on the search path, playing one peer scenario. */
-    agent(scenario: string): GoogleAgent {
-      const folder = join(directory, `agent-${++agents}`);
-      mkdirSync(folder, { mode: 0o700 });
+    /** A newer scripted agent on the search path or in the folder for a fetched copy. */
+    agent(scenario: string, version = '1.5.5', kind: GoogleAgent['kind'] = 'cli'): GoogleAgent {
+      const folder =
+        kind === 'fetched'
+          ? join(records, 'google', version)
+          : join(directory, `agent-${++agents}`);
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
       writeFileSync(join(folder, 'scenario'), scenario);
       const executable = join(folder, 'agy');
       writeFileSync(executable, script(join(folder, 'scenario')), { mode: 0o500 });
       return {
-        kind: 'cli',
+        kind,
         executable,
         args: ['acp'],
-        version: '1.5.5',
+        version,
         sha256: sha(readFileSync(executable)),
         signerTeamId: 'EQHXZ8M8AV',
         helpers: [],
-        place: 'search-path',
+        place: kind === 'fetched' ? 'crewkite' : 'search-path',
       };
+    },
+    /** The same file rewritten in place, as an update of Google's desktop app does it. */
+    rebuild(agent: GoogleAgent, scenario: string, version: string): GoogleAgent {
+      const folder = dirname(agent.executable);
+      writeFileSync(join(folder, 'scenario'), scenario);
+      chmodSync(agent.executable, 0o700);
+      writeFileSync(agent.executable, `${script(join(folder, 'scenario'))}// rebuilt\n`);
+      chmodSync(agent.executable, 0o500);
+      return { ...agent, version, sha256: sha(readFileSync(agent.executable)) };
+    },
+    /** Holds every scan until the returned release runs. */
+    holdScan() {
+      const gate = Promise.withResolvers<void>();
+      scanGate = gate.promise;
+      return () => {
+        scanGate = undefined;
+        gate.resolve();
+      };
+    },
+    /** Every scan from now on throws, or none does. */
+    failScans(fail: boolean) {
+      scanFails = fail;
+    },
+    get scans() {
+      return scans;
+    },
+    /** What the next scan finds, with no Check again. */
+    scanFinds(found: GoogleAgent[]) {
+      pool.splice(0, pool.length, ...found);
     },
     /** Check again: the scan, then the step that qualifies a newer agent, run to the end. */
     async check(found: GoogleAgent[]) {
@@ -456,26 +545,28 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
   const where = 'The copy on your search path';
   // How many Check agains in a row refuse the build: a wrong protocol or version at once, the
   // reads that can fail for a passing reason on the second, a sign-in never.
-  const rows: [string, string, number][] = [
-    ['earned-protocol-2', `${where} speaks a protocol version CrewKite does not.`, 1],
+  const rows: [scenario: string, reason: string, refusedAfter: number, durable: boolean][] = [
+    ['earned-protocol-2', `${where} speaks a protocol version CrewKite does not.`, 1, false],
     [
       'earned-version-mismatch',
       `${where} reported another version than the one it was found under.`,
       1,
+      true,
     ],
-    ['earned-no-default', `${where} did not offer the mode that asks before edits.`, 2],
-    ['earned-two-modes', `${where} did not offer the mode that asks before edits.`, 2],
-    ['earned-mode-ack', `${where} did not offer the mode that asks before edits.`, 2],
-    ['earned-no-models', `${where} did not list its models in a form CrewKite reads.`, 2],
+    ['earned-no-default', `${where} did not offer the mode that asks before edits.`, 2, true],
+    ['earned-two-modes', `${where} did not offer the mode that asks before edits.`, 2, true],
+    ['earned-mode-ack', `${where} did not offer the mode that asks before edits.`, 2, true],
+    ['earned-no-models', `${where} did not list its models in a form CrewKite reads.`, 2, false],
     // A sign-in is the person's to give, so the build waits for it and is not refused.
     [
       'earned-sign-in',
       `${where} needs its own Google sign-in. Press Connect to sign in with it. Until then 1.4.0 runs.`,
       0,
+      false,
     ],
   ];
   let waiting: GoogleAgent | undefined;
-  for (const [scenario, reason, refusedAfter] of rows) {
+  for (const [scenario, reason, refusedAfter, durable] of rows) {
     const agent = home.agent(scenario);
     waiting = agent;
     for (let check = 1; check <= Math.max(refusedAfter, 1); check++) {
@@ -486,10 +577,11 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
       assert.equal(setup.proofId, before.proofId, name);
       assert.equal(catalogOf(home.controller), catalog, name);
       assert.equal(home.controller.acpResolution().client?.executable, home.bundle, name);
+      assert.equal(home.controller.googleRefused.has(agent.sha256), check === refusedAfter, name);
       const record = home.record();
       assert.equal(
         record.refused?.some((entry: { sha256: string }) => entry.sha256 === agent.sha256) ?? false,
-        check === refusedAfter,
+        check === refusedAfter && durable,
         name,
       );
       const notUsed = (await home.google())?.client?.copy?.notUsed;
@@ -523,6 +615,38 @@ test("a newer agent whose replies fail the route's checks is not used, the copy 
     assert.deepEqual(
       home.launches.slice(launched).map((launch) => launch.executable),
       [waiting.executable],
+      scenario,
+    );
+  }
+});
+
+test('two failed Google reads hold the same build until the next launch qualifies it again', async (t) => {
+  for (const [scenario, kind] of [
+    ['earned-session-error', 'cli'],
+    ['earned-no-models', 'fetched'],
+  ] as const) {
+    const home = await agentHome(t);
+    await home.ready();
+    const agent = home.agent(scenario, '1.5.5', kind);
+    await home.restart([agent]);
+    assert.equal(home.controller.googleRefused.has(agent.sha256), false, scenario);
+    await home.check([agent]);
+    assert.equal(home.controller.googleRefused.has(agent.sha256), true, scenario);
+    assert.notEqual(home.record().notUsed?.sticky, true, scenario);
+
+    const launched = home.launches.length;
+    await home.check([agent]);
+    assert.deepEqual(home.launches.slice(launched), [], scenario);
+    writeFileSync(join(dirname(agent.executable), 'scenario'), 'earned-models-changed');
+    await home.restart([agent]);
+    assert.deepEqual(
+      home.launches.slice(launched),
+      [{ executable: agent.executable, args: ['acp'] }],
+      scenario,
+    );
+    assert.deepEqual(
+      (await home.google())?.models.map((model) => model.model),
+      ['m-three'],
       scenario,
     );
   }
@@ -633,6 +757,13 @@ test('the model list shown is the one the agent in use returned, with nothing ad
     [[agent], []],
   ] as const) {
     await home.restart([...found], [...missed]);
+    // A copy on the Mac that the scan could not verify this time is not swapped for 1.4.0 on the
+    // card. The card names it again once a scan verifies it.
+    assert.match(
+      (await home.google())?.client?.message ?? 'none',
+      missed.length ? /^none$/ : new RegExp(`^${GOOGLE_AGENT_ROW.name} 1\\.5\\.5 found`),
+      `restart with ${missed.length} missed`,
+    );
     const kept = home.controller.store.googleAcpSetup();
     assert.deepEqual([kept.state, kept.proofId, kept.client?.version], ['ready', proofId, '1.5.5']);
     assert.deepEqual(home.launches.slice(launched), [], `restart with ${missed.length} missed`);
@@ -648,4 +779,148 @@ test('the model list shown is the one the agent in use returned, with nothing ad
     version: '1.5.5',
     reason: 'The copy on your search path edited a file without asking.',
   });
+});
+
+test('a launch after the agent in use changed on disk sets up the newest signed copy and says checking until then, never Connect', async (t) => {
+  // The stored setup names the copy in use by digest. An update of Google's desktop app rewrites
+  // that file in place, at the same version or a newer one, and the scan may refuse the new
+  // file's signature. The launch quota read holds the Google journal while the scan finishes.
+  const rows = [
+    { claim: 'same version', from: ['earned', '1.5.5'], to: ['earned', '1.5.5'], signed: true },
+    {
+      claim: 'newer version',
+      from: ['earned-version-mismatch', '1.5.4'],
+      to: ['earned', '1.5.5'],
+      signed: true,
+    },
+    {
+      claim: 'signature refused',
+      from: ['earned', '1.5.5'],
+      to: ['earned', '1.5.5'],
+      signed: false,
+    },
+  ] as const;
+  for (const row of rows) {
+    const home = await agentHome(t);
+    await home.ready();
+    const before = home.agent(row.from[0], row.from[1]);
+    await home.check([before]);
+    const stored = home.controller.store.googleAcpSetup();
+    assert.equal(stored.client?.sha256, before.sha256, row.claim);
+    const after = home.rebuild(before, row.to[0], row.to[1]);
+    // The copy CrewKite sets up and the card names: the changed file when its signature checks
+    // out, else the 1.4.0 bundle.
+    const expected = row.signed
+      ? { version: after.version, executable: after.executable, sha256: after.sha256 }
+      : { version: '1.4.0', executable: home.bundle, sha256: null };
+    const launched = home.launches.length;
+    let checking: ChatCatalogRead['families'][number] | undefined;
+    const events: unknown[] = [];
+    let unscanned: ChatCatalogRead['families'][number] | undefined;
+    let scanned = 0;
+    let waiting: Promise<unknown> | undefined;
+    let waitingAtCheck: unknown;
+    const releaseScan = home.holdScan();
+    await home.restart(row.signed ? [after] : [], [], async (opened) => {
+      opened.subscribe((event) => {
+        if (event.type === 'chat.catalog') events.push(event.payload);
+      });
+      const release = home.holdQuotaRead(opened);
+      // A loop's catch-up waits on this entry, so it must last until the check ends.
+      void opened.refreshUsage('start');
+      waiting = opened.launchReads.get('google');
+      void waiting?.then(() => {
+        waitingAtCheck = 'ended';
+      });
+      unscanned = await home.google();
+      releaseScan();
+      await new Promise((done) => setImmediate(done));
+      checking = await home.google();
+      scanned = events.length;
+      waitingAtCheck ??= 'pending';
+      release();
+    });
+    // Before the first scan ends nothing says which copies are here, so the card names none.
+    assert.deepEqual(
+      [unscanned?.reason, unscanned?.client],
+      ['client-checking', undefined],
+      `${row.claim}: before the scan ends`,
+    );
+    assert.equal(scanned, 1, `${row.claim}: the scan's end reaches the card at once`);
+    assert.deepEqual(
+      [checking?.connected, checking?.reason, checking?.needsConnect ?? false],
+      [false, 'client-checking', false],
+      `${row.claim}: while the copies are checked`,
+    );
+    assert.match(
+      checking?.client?.message ?? '',
+      new RegExp(`^${GOOGLE_AGENT_ROW.name} ${expected.version.replaceAll('.', '\\.')} found`),
+      `${row.claim}: the line while checking`,
+    );
+    assert.ok(waiting, `${row.claim}: a launch registers Google's wait`);
+    assert.equal(
+      waitingAtCheck,
+      'pending',
+      `${row.claim}: a Google loop's launch wait lasts until the check ends`,
+    );
+    const setup = home.controller.store.googleAcpSetup();
+    assert.equal(setup.state, 'ready', row.claim);
+    assert.notEqual(setup.proofId, stored.proofId, `${row.claim}: the old proof is not reused`);
+    assert.equal(setup.client?.version, expected.version, row.claim);
+    if (expected.sha256) assert.equal(setup.client?.sha256, expected.sha256, row.claim);
+    assert.deepEqual(
+      home.launches.slice(launched).map((launch) => launch.executable),
+      [expected.executable],
+      `${row.claim}: one check of the copy that is used`,
+    );
+    const google = await home.google();
+    assert.equal(google?.connected, true, row.claim);
+    await waiting;
+    assert.equal(
+      home.controller.launchReads.has('google'),
+      false,
+      `${row.claim}: the wait is dropped`,
+    );
+    assert.match(
+      google?.client?.message ?? '',
+      new RegExp(`^${GOOGLE_AGENT_ROW.name} ${expected.version.replaceAll('.', '\\.')} found`),
+      row.claim,
+    );
+    // The card learns that the check ended without a press.
+    assert.deepEqual(events.at(-1), { family: 'google', models: 2, reason: null }, row.claim);
+  }
+});
+
+test('a copy in use that changes on disk while CrewKite runs is checked again at the next catalog read', async (t) => {
+  const home = await agentHome(t);
+  await home.ready();
+  const before = home.agent('earned');
+  await home.check([before]);
+  assert.equal((await home.google())?.connected, true);
+  const after = home.rebuild(before, 'earned', '1.5.5');
+  home.scanFinds([after]);
+  const held = home.hold();
+  await home.google();
+  const pid = await Promise.race([
+    held,
+    (home.controller.googleAgentWork ?? Promise.resolve()).then(() =>
+      assert.fail('The catalog read started no check.'),
+    ),
+  ]);
+  const checking = await home.google();
+  assert.deepEqual([checking?.connected, checking?.reason], [false, 'client-checking']);
+  process.kill(pid, 'SIGCONT');
+  await home.controller.googleAgentWork;
+  assert.equal(home.controller.store.googleAcpSetup().client?.sha256, after.sha256);
+  assert.equal((await home.google())?.connected, true);
+
+  // A scan that throws starts one check for that change.
+  home.rebuild(after, 'earned', '1.5.5');
+  home.failScans(true);
+  const scansBefore = home.scans;
+  for (let read = 0; read < 3; read++) {
+    await home.google();
+    await home.controller.googleAgentWork;
+  }
+  assert.equal(home.scans - scansBefore, 1);
 });

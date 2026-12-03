@@ -282,6 +282,28 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
     chmodSync(older, 0o700);
     writeFileSync(older, "#!/bin/sh\necho 'agy 1.5.6'\n");
     assert.throws(() => validateAcpClientIdentity(identity, true), /Managed executable changed/);
+
+    // A copy rewritten in place, as an app update does it, is a new file. The signature checked
+    // on its old bytes does not carry over, so a new signature that fails leaves it out.
+    const cache = new Map();
+    const scanned = async (refused: boolean) =>
+      (
+        await scanGoogleAgents({
+          environment,
+          managed: null,
+          directories: [],
+          copies: [newest],
+          cache,
+          host,
+          verify: async () => {
+            if (refused) throw new Error('signature-refused');
+          },
+          help: async () => '\nUsage: agy acp [flags]\n',
+        })
+      ).agents.map((found) => found.executable);
+    assert.deepEqual(await scanned(false), [newest]);
+    writeFileSync(newest, "#!/bin/sh\necho 'agy 1.6.0'\n# rebuilt\n");
+    assert.deepEqual(await scanned(true), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

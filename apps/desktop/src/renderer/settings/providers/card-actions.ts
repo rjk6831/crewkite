@@ -89,10 +89,18 @@ export async function sendCardAction(
 
 const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 
-// A fixed format keeps the line the same on every machine and in every test.
+// The day is the person's own, as in the other times on the card. The English month names are fixed
+// so the line reads the same on every machine.
 const day = (iso: string) => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
-  return match ? `${Number(match[3])} ${months[Number(match[2]) - 1]} ${match[1]}` : null;
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return null;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    day: 'numeric',
+    month: 'numeric',
+    year: 'numeric',
+  }).formatToParts(at);
+  const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? '';
+  return `${part('day')} ${months[Number(part('month')) - 1]} ${part('year')}`;
 };
 
 /**

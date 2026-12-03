@@ -70,3 +70,9 @@ export async function exportResults(
   }
   return file;
 }
+
+/**
+ * The text of an export file, which the desktop and the command line both write: two-space JSON
+ * and one newline. One function keeps the two files byte for byte the same.
+ */
+export const resultsFileText = (file: ResultsFile): string => `${JSON.stringify(file, null, 2)}\n`;

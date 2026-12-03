@@ -10,6 +10,7 @@ import {
   isEmpty,
   moreRecipesLine,
   moreRowsLine,
+  noRecipeRunsLine,
   passedCell,
   percent,
   recipeAllowanceLines,
@@ -215,6 +216,20 @@ test('each results cell says what was counted and says Unknown where nothing was
   // Role rows alone are not empty either, and a row that ran slices with no review reads None for
   // the review cell and still shows its mean and its accepted count.
   assert.equal(isEmpty({ ...none, crew: read.crew }), false);
+  // Records from plan threads outside any recipe draw no table, so the page says why.
+  const outside = {
+    ...none,
+    records: 3,
+    first: '2026-11-18T10:00:00.000Z',
+    last: '2026-11-18T10:09:00.000Z',
+  };
+  assert.equal(noRecipeRunsLine(none), null);
+  assert.equal(
+    noRecipeRunsLine(outside),
+    'No recipe runs yet. The export holds the records of plan threads.',
+  );
+  assert.equal(noRecipeRunsLine({ ...outside, recipes: read.recipes }), null);
+  assert.equal(noRecipeRunsLine({ ...outside, moreCrew: 2 }), null);
   const unreviewed = crewRows([
     {
       role: 'builder',

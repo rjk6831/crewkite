@@ -192,8 +192,11 @@ export function NewThread({
     composer.current?.fill(prefill);
     onPrefilled?.();
   }, [prefill, ready, onPrefilled]);
-  // Until the catalog is read, nothing says no family is connected, so Send stays open.
-  const firstRun = catalog !== null && !catalog.families.some((family) => family.connected);
+  // Until the catalog is read, nothing says no family is connected, so Send stays open. A Google
+  // setup whose agent is being checked was connected, so this is no first run either.
+  const firstRun =
+    catalog !== null &&
+    !catalog.families.some((family) => family.connected || family.reason === 'client-checking');
 
   // The first send creates the task. The files wait as paths until then, and the controller stores
   // them under the new task before the message goes.

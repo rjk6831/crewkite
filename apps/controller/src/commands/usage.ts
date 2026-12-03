@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import {
   type Artifact,
   type Attempt,
+  ChatFamilySchema,
   type Command,
   type CommandResult,
   CommandResultSchema,
@@ -199,19 +200,58 @@ export class UsageCommands {
   }
 
   refreshUsage(this: Controller, trigger: 'start' | 'connect' | 'interval'): Promise<void> {
-    return Promise.allSettled([
-      this.refreshGoogleUsage(trigger),
-      trigger === 'start' && this.store.hasConnectedOnce('openai')
-        ? this.reconnectOpenAiAtLaunch()
-        : this.refreshOpenAiUsageWithRetry(trigger),
+    const reads = {
+      google: this.refreshGoogleUsage(trigger),
+      openai:
+        trigger === 'start' && this.store.hasConnectedOnce('openai')
+          ? this.reconnectOpenAiAtLaunch()
+          : this.refreshOpenAiUsageWithRetry(trigger),
       // The Anthropic gauge reads once at start, from the client's own sign-in, once the person
       // connected Anthropic on this device. Turns and the card's Refresh read it after that.
-      trigger === 'start' && this.store.hasConnectedOnce('anthropic')
-        ? this.checkAnthropicAtLaunch().then(() =>
-            this.anthropicUsage().refreshWhenDue(this.id('cmd')),
-          )
-        : undefined,
-    ]).then(() => {});
+      anthropic:
+        trigger === 'start' && this.store.hasConnectedOnce('anthropic')
+          ? this.checkAnthropicAtLaunch().then(() =>
+              this.anthropicUsage().refreshWhenDue(this.id('cmd')),
+            )
+          : undefined,
+    };
+    if (trigger === 'start') {
+      // A schedule start waits for these, since a read asked for while one of them runs can
+      // return with nothing, and a family can read as not connected until its launch connect
+      // ends. Local has no read: its launch is the reconnect the desktop sends once it attaches.
+      const launch = {
+        ...reads,
+        google: this.googleLaunch(reads.google),
+        local: this.connectLog.mode('local') === 'auto' ? this.localLaunch.promise : undefined,
+      };
+      for (const family of ChatFamilySchema.options) {
+        const read = Promise.resolve(launch[family])
+          .catch(() => {})
+          .finally(() => {
+            if (this.launchReads.get(family) === read) this.launchReads.delete(family);
+          });
+        this.launchReads.set(family, read);
+      }
+    }
+    return Promise.allSettled(Object.values(reads)).then(() => {});
+  }
+
+  /**
+   * Google's launch: its start read and the launch scan and setup, then any agent work, setup
+   * step or usage read running once those end, including one they started. Google reads nothing
+   * while its setup or a scan runs, so its first reading after launch follows all of them.
+   */
+  async googleLaunch(this: Controller, read: unknown): Promise<void> {
+    await Promise.allSettled([read, this.googleAcpPreparation]);
+    // The agent work stays set once it ends, so each piece of work is waited for once.
+    const seen = new Set<unknown>();
+    for (;;) {
+      const busy = [this.googleAgentWork, this.acpSetupRuntime?.promise, this.usageRead?.promise];
+      const left = busy.filter((work) => work && !seen.has(work));
+      if (this.closed || !left.length) return;
+      for (const work of left) seen.add(work);
+      await Promise.allSettled(left);
+    }
   }
 
   /**

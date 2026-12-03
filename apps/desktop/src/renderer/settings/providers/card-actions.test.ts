@@ -4,6 +4,10 @@ import type { ClientVersionStatus, CommandResult, WorkspaceState } from '@crewki
 import type { DesktopCommand } from '../../source.ts';
 import { actionCommand, actionResult, clientCopyLine, sendCardAction } from './card-actions.ts';
 
+// The card prints the fetch date in the machine's zone. The file runs in Bangkok, seven hours
+// ahead of UTC, so a date that comes from the UTC text and one that is local differ in one row.
+process.env.TZ = 'Asia/Bangkok';
+
 const families = ['openai', 'anthropic', 'google'] as const;
 const google = { revision: 4, proofId: 'proof-1' };
 
@@ -178,6 +182,17 @@ test('the client line adds only what the status message lacks', () => {
         }),
       }),
       'Fetched by CrewKite on 21 Nov 2026.',
+    ],
+    // 17:30 UTC on 1 December is 00:30 on 2 December in Bangkok, so the date is the local one.
+    [
+      'fetch late in the UTC day reads as the next local date',
+      'anthropic',
+      status({
+        copy: copy('crewkite', '/s/clients/anthropic/2.1.330/claude', {
+          fetched: { version: '2.1.330', at: '2026-12-01T17:30:00.000Z' },
+        }),
+      }),
+      'Fetched by CrewKite on 2 Dec 2026.',
     ],
     [
       'kept copy that is not the recorded fetch',

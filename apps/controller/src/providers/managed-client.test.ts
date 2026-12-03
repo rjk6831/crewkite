@@ -533,6 +533,21 @@ test("the Google agent is fetched only from the registry's one entry on Google's
       row.name,
     );
     assert.deepEqual(checked.sort(), row.checked, row.name);
+    if (row.unsigned) {
+      const next = vendor({ [registry]: JSON.stringify({ version: '1.0.0', agents: row.agents }) });
+      assert.deepEqual(
+        await fetchNewerClient('google', {
+          root: at.root,
+          installed: '1.5.5',
+          fetch: next.fetcher,
+          host: mac,
+          now,
+        }),
+        { outcome: 'current', version: '1.6.0', code: 'refused-before', hosts: cdn },
+        row.name,
+      );
+      assert.deepEqual(next.asked, [registry], row.name);
+    }
     const folder = join(at.root, 'google');
     if (!row.kept) {
       assert.equal(existsSync(join(folder, '1.6.0')), false, row.name);

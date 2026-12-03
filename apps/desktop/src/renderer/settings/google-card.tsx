@@ -11,8 +11,8 @@ import { connectedOnce } from './providers/connect-copy.ts';
 
 export function GoogleCard({ header, workspace, entry, now, actions, scopes }: CardProps) {
   // The quota read waits for Connect. Until then the card shows no gauge and no refresh, even when
-  // an older read left windows behind.
-  const connected = entry?.connected === true;
+  // an older read left windows behind. A connected setup whose agent is being checked keeps them.
+  const connected = entry?.connected === true || entry?.reason === 'client-checking';
   const [connecting, setConnecting] = useState<GoogleSetupStage | null>(null);
   // The card's status is the chat agent in use. Before there is one, the quota client stands in.
   const quota = header.usageReaders.find((reader) => reader.family === 'google')?.client;
@@ -27,7 +27,12 @@ export function GoogleCard({ header, workspace, entry, now, actions, scopes }: C
       family="google"
       entry={entry}
       evidence={providerEvidence('google', entry, header, now)}
-      reasonLine={googleReasonLine(entry?.reason, header, connecting)}
+      reasonLine={googleReasonLine(
+        entry?.reason,
+        header,
+        connecting,
+        connectedOnce(header, 'google'),
+      )}
       client={agent ?? quota}
       cloud={{ header, workspace }}
       main={
