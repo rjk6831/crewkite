@@ -1,9 +1,10 @@
-import type {
-  ChatBranchStatus,
-  GitHubRepository,
-  RemoteEffect,
-  RepositoryPolicy,
-  ReviewComment,
+import {
+  type ChatBranchStatus,
+  CheckChatMergePayloadSchema,
+  type GitHubRepository,
+  type RemoteEffect,
+  type RepositoryPolicy,
+  type ReviewComment,
 } from '@crewkite/contracts';
 
 // How the Changes tab shows the thread's GitHub writes and the pull request they act on. Every
@@ -220,4 +221,33 @@ export function reviewBrief(input: {
           .join('\n')}`,
     ),
   ].join('\n\n');
+}
+
+/** What a branch name must look like, for Accept and for the merge check's base. */
+export const BRANCH_NAME_LINE = 'Use lower case letters, digits, hyphens and slashes.';
+
+/**
+ * The merge check this thread sends, or null where it sends none, by the rule
+ * `crewkite thread merge-check` follows. The remote is the one the thread pushed to, or origin.
+ * The base is the branch the person named, or else the base of the pull request the thread opened
+ * from the pushed branch, so a remote that is not GitHub needs the base named. A base the payload
+ * would refuse sends nothing. Every other refusal, such as a busy thread or a remote that is
+ * missing, is the controller's own.
+ */
+export function mergeCheckRequest(
+  pushed: { branch: string; remote: string } | null | undefined,
+  effects: readonly RemoteEffect[],
+  named: string,
+): { remote: string; base: string } | null {
+  const opened = pushed
+    ? effects.findLast(
+        (effect) =>
+          effect.kind === 'pr-open' &&
+          effect.state === 'applied' &&
+          effect.target.branch === pushed.branch,
+      )
+    : undefined;
+  const base = named.trim() || opened?.target.baseRef;
+  if (!base || !CheckChatMergePayloadSchema.shape.base.safeParse(base).success) return null;
+  return { remote: pushed?.remote ?? 'origin', base };
 }

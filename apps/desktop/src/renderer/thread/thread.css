@@ -33,6 +33,7 @@
 .th-error {
   color: var(--red);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .is-add {
   color: var(--green);
@@ -1163,8 +1164,6 @@
   flex-shrink: 0;
 }
 .th-inspector-head [role="tablist"] {
-  display: flex;
-  gap: var(--space-1);
   /* Extension and Design tabs can outgrow a narrow panel, so the row scrolls sideways and fades
      at an edge that hides a tab. */
   min-width: 0;
@@ -1185,21 +1184,6 @@
     var(--text) calc(100% - var(--space-12)),
     transparent
   );
-}
-.th-inspector-head [role="tab"] {
-  flex-shrink: 0;
-  white-space: nowrap;
-  padding: var(--space-3) var(--space-5);
-  border: 0;
-  border-radius: var(--radius-4);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.th-inspector-head [role="tab"]:hover,
-.th-inspector-head [role="tab"].active {
-  background: var(--surface-hover);
-  color: var(--text);
 }
 /* The open design findings beside the Design tab's name. */
 .th-tab-count {

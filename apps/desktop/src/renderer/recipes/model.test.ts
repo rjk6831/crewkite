@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { type PlanRecipe, PlanRecipeSchema } from '@crewkite/contracts';
+import { type PlanRecipe, PlanRecipeSchema, type PlanSchedule } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import {
   type AnswerPlan,
@@ -10,6 +10,7 @@ import {
   planAnswer,
   prepare,
   recipeChanges,
+  recipeParts,
   recipeProblems,
   recipeSteps,
   revertChange,
@@ -529,4 +530,28 @@ test('the refresh rule decides an answer by what the editor holds when it lands'
                 walked += 1;
               }
   assert.equal(walked, 256);
+});
+
+test('a recipe row names its Graph, its Hooks only with a check, and its Loop only with a trigger or an armed loop', () => {
+  const once = { kind: 'once', at: '2026-11-30T09:00:00.000Z' } as const;
+  const reset = { kind: 'reset', family: 'openai' } as const;
+  const manual = { kind: 'manual' } as const;
+  // Only whether a loop is armed matters to the row, so the rest of the schedule is left out.
+  const armed = { state: 'paused' } as PlanSchedule;
+  const cases = [
+    { trigger: null, checks: null, schedule: null, parts: [] },
+    { trigger: manual, checks: 0, schedule: null, parts: ['Graph'] },
+    { trigger: manual, checks: 2, schedule: null, parts: ['Graph', 'Hooks'] },
+    { trigger: interval, checks: 0, schedule: null, parts: ['Graph', 'Loop'] },
+    { trigger: once, checks: 1, schedule: null, parts: ['Graph', 'Hooks', 'Loop'] },
+    { trigger: reset, checks: 3, schedule: armed, parts: ['Graph', 'Hooks', 'Loop'] },
+    // A file edited to manual while its saved version's loop is still armed.
+    { trigger: manual, checks: 0, schedule: armed, parts: ['Graph', 'Loop'] },
+  ];
+  for (const { trigger, checks, schedule, parts } of cases)
+    assert.deepEqual(
+      recipeParts({ trigger, checks, schedule }),
+      parts,
+      JSON.stringify({ trigger, checks, schedule }),
+    );
 });

@@ -283,6 +283,14 @@ export function createPreviewSource(): DesktopSource {
   }
   let webhookAddress: string | null = null;
   async function command(input: DesktopCommand): Promise<CommandResult> {
+    // ?preview=1&state=changes-folder-gone answers the Changes read as the controller does when
+    // the project folder was deleted.
+    if (named === 'changes-folder-gone' && input.command === 'ReadChatChanges')
+      return {
+        outcome: 'blocked',
+        reason: 'project-folder-unavailable',
+        next: 'The project folder cannot be read. Restore the folder at /Users/demo/projects/demo-shop, then read Changes again.',
+      };
     const designed = design.command(
       (input as { command: string }).command,
       input.payload as Record<string, unknown>,

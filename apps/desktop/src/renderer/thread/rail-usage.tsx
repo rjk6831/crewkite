@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
-import { focusSettingsCard } from '../settings/provider-card.tsx';
 import { useCatalog, useConnections } from '../settings/use-catalog.ts';
 import { formatSpan } from '../usage-gauges.tsx';
 import { railConnections, railFamilies } from '../usage-presentation.ts';
@@ -23,8 +22,8 @@ export function RailUsage({
 }: {
   source: ThreadSource | undefined;
   header: WorkspaceState;
-  /** Opens the Settings page. The rail marks the card to scroll to first. */
-  onOpenSettings?: () => void;
+  /** Opens the Settings page on the family's card. */
+  onOpenSettings?: (family: ChatFamily) => void;
   /** Reads the workspace again and returns it, so Connect can follow the Local setup. */
   refresh?: () => Promise<WorkspaceState>;
 }) {
@@ -58,10 +57,7 @@ export function RailUsage({
     localSetup: header.localSetup,
   });
   if (rows.length === 0) return null;
-  const settings = (family: ChatFamily) => {
-    focusSettingsCard(family);
-    onOpenSettings?.();
-  };
+  const settings = (family: ChatFamily) => onOpenSettings?.(family);
   // Local connects here with the saved endpoint and auth mode. Settings opens only when no endpoint
   // is saved, or when the input operation is owned, which is the token window being up. While the
   // loopback probe holds the operation in intent, the rail stays where it is and says Connecting.

@@ -506,6 +506,8 @@ export const PlanRecipeEntrySchema = z.strictObject({
   name: line(80).nullable(),
   description: prose(0, 1000).nullable(),
   trigger: PlanRecipeTriggerSchema.nullable(),
+  /** How many checks the same version names. Null when neither reads. */
+  checks: count.nullable(),
   /** The first problem of a file that does not read, with its line. */
   problem: line(500).nullable(),
   schedule: PlanScheduleSchema.nullable(),

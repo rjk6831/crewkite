@@ -475,6 +475,10 @@ function ThreadBody({
       sliceId === undefined &&
       !thread?.lastAcceptance &&
       item.turn.blocks.some((block) => block.kind === 'tool' && block.diff);
+    // An orchestrator turn reruns on its own model. The thread's pick is the crew builder by then,
+    // and a plan written on the builder's model is not the plan the crew asked for.
+    const stored = state.turnMeta[turnId];
+    const own = stored?.role === 'orchestrator' ? stored.selection : null;
     if (!note && !retryable && !regenerate && !limit && !side && !review) return null;
     const choices =
       rejected && catalog
@@ -524,7 +528,7 @@ function ThreadBody({
           <RerunControl
             label={regenerate ? 'Regenerate' : 'Retry'}
             catalog={catalog}
-            current={sliceRetry ? (crewBuilder ?? current) : current}
+            current={sliceRetry ? (crewBuilder ?? current) : (own ?? current)}
             onRun={(selection) => rerun(turnId, regenerate ? 'regenerate' : 'retry', selection)}
           />
         )}

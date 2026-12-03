@@ -846,7 +846,7 @@ test('the thread moves away from the family of its newest assistant turn, even o
     return lastFamily(state, threadItems(state));
   };
   // The controller reruns only the newest turn. Retry and Try with show on it alone, and
-  // Regenerate shows only when it finished with a reply.
+  // Regenerate shows when that turn finished, with a reply or with nothing written.
   const rerun = (events: ThreadEvent[]) => {
     const state = fold(events);
     return { newest: newestTurnId(state), regenerate: lastReply(state, threadItems(state)) };
@@ -891,6 +891,15 @@ test('the thread moves away from the family of its newest assistant turn, even o
     rerun(opinion.slice(0, 5)),
     { newest: second, regenerate: null },
     'a newest turn still running offers no Regenerate',
+  );
+
+  // A turn can end done with no text, as when the person denied a read. It has no block to draw,
+  // and Regenerate still goes to it.
+  const silent = [opened(turn, 11, 'anthropic', 'orchestrator'), done(turn, 12)];
+  assert.deepEqual(
+    rerun(silent),
+    { newest: turn, regenerate: turn },
+    'a done turn with no reply offers Regenerate',
   );
 });
 
@@ -980,6 +989,12 @@ test('a reply restored from a thread read keeps the role, effort and stats of it
     // The live events are gone after a reload; the turn row still carries the stats line.
     assert.deepEqual(turnOf(threadItems(state)).stats, stats, role);
   }
+  // A done turn whose reply lies outside the loaded page of messages draws no empty row.
+  const paged = reduceThread(initialThreadState(task), {
+    type: 'loaded',
+    read: { ...read('reviewer'), messages: [] },
+  });
+  assert.deepEqual(threadItems(paged), []);
   // A plan slice's turn keeps its slice, so its chip names the slice and its builder role.
   const plain = read('reviewer');
   const sliced: ChatThreadRead = {

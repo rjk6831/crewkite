@@ -296,12 +296,35 @@ export function applyDraft(draft: DraftSettings, patch: ThreadSettings): DraftSe
 }
 
 /**
- * The configure calls that give a just created thread its draft settings, in order. The first
- * message carries the model, so the selection is left out. Entering Glide turns automatic handoff
- * on, so a second call turns it off when the person did. Empty when nothing differs.
+ * The crew a new thread starts with when the person has not picked one, with the mode it brings.
+ * It moves the composer to its builder only while the person has not picked in the composer, so an
+ * automatic choice never replaces theirs. A builder edit in the panel is a choice and still moves it.
+ */
+export function startCrew(
+  draft: DraftSettings,
+  crew: ChatCrew | null,
+  flightMode: ChatFlightMode | null | undefined,
+  composerPicked: boolean,
+): DraftSettings {
+  const base = applyDraft(draft, { crew: null });
+  if (!crew) return base;
+  const builder = crew.members.find((member) => member.role === 'builder')?.selection;
+  return applyDraft(base, {
+    crew,
+    ...(builder && !composerPicked ? { selection: builder } : {}),
+    ...(flightMode ? { flightMode } : {}),
+  });
+}
+
+/**
+ * The configure calls that give a just created thread its draft settings, in order. The selection
+ * goes too: with an orchestrator in Balanced or Glide the first message does not set it, and the
+ * controller would fall back to the crew builder. Entering Glide turns automatic handoff on, so a
+ * second call turns it off when the person did. Empty when nothing differs.
  */
 export function draftConfigure(draft: DraftSettings): ThreadSettings[] {
   const first: ThreadSettings = {
+    ...(draft.selection ? { selection: draft.selection } : {}),
     ...(draft.permissionPolicy !== created.permissionPolicy
       ? { permissionPolicy: draft.permissionPolicy }
       : {}),
@@ -509,10 +532,10 @@ export function crewFromPreset(
   return { name: preset.name, members };
 }
 
-// Crews the person builds in Settings > Crews, and the crew new threads start with. The controller
-// keeps them, so the command line lists the same crews. This window holds the last list the
-// controller sent, and crew-store.ts sends every change. Before the controller held them they
-// lived under these two keys, which the first launch reads once and moves to the controller.
+// Crews the person builds in Settings > Providers > Crews, and the crew new threads start with.
+// The controller keeps them, so the command line lists the same crews. This window holds the last
+// list the controller sent, and crew-store.ts sends every change. Before the controller held them
+// they lived under these two keys, which the first launch reads once and moves to the controller.
 const legacySavedCrewsKey = 'crewkite-saved-crews-v1';
 const legacyDefaultCrewKey = 'crewkite-default-crew-v1';
 // The projects that start with another crew stay in this window. Only the desktop uses them.
@@ -745,4 +768,22 @@ export function crewChoicePatch(
     ...(moved ? { selection: builder } : {}),
     ...(choice.flightMode ? { flightMode: choice.flightMode } : {}),
   };
+}
+
+// The Settings tab last open. Only the id is kept, and settings-tabs.ts decides what a stale one
+// opens.
+const settingsTabKey = 'crewkite-settings-tab-v1';
+
+export function readSettingsTab(store: Store | null = browserStore()): string | null {
+  try {
+    return store?.getItem(settingsTabKey) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSettingsTab(tab: string, store: Store | null = browserStore()) {
+  try {
+    store?.setItem(settingsTabKey, tab);
+  } catch {}
 }

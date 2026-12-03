@@ -4,13 +4,13 @@ Five words name the parts of a project's setup in CrewKite: context, hooks, loop
 
 | Term | What it is here | Where I set it | Where it is kept |
 |------|-----------------|----------------|------------------|
-| Context | What a turn is given before it starts. The project notes go to every turn. The writing rules and the project's design system go to every turn that writes. | Settings: Writing rules, Design system, Project notes. | Writing rules and notes in the controller's database. The design system as one file in the project ([Proposed ADR 0055](adr/0055-a-project-design-system-is-one-file-in-the-w3c-tokens-format.md)). |
+| Context | What a turn is given before it starts. The project notes go to every turn. The writing rules and the project's design system go to every turn that writes. | Settings: Writing rules and Project notes on the Project tab, and the Design system tab. | Writing rules and notes in the controller's database. The design system as one file in the project ([Proposed ADR 0055](adr/0055-a-project-design-system-is-one-file-in-the-w3c-tokens-format.md)). |
 | Hooks | Checks that run on their own: after each turn that writes and after each merge of a slice, in Balanced and Glide, and at Accept. | A thread's Crew tab. The Hooks section of a recipe. | Per thread in the database. In the recipe file, for runs of that recipe. |
 | Loops | A recipe's trigger, budget and work source. A recipe that has them starts on its own, inside the budget. | The Loop section of a recipe. The Loops view lists them and pauses, resumes or restarts one. | The trigger, the budget and the work source in the recipe file. The state and the counts in the database ([Proposed ADR 0058](adr/0058-a-schedule-cannot-be-saved-without-a-budget.md)). |
 | Graphs | A crew and the order its steps run in. | The Graph section of a recipe. | In the recipe file. |
 | Results | One record per step of a plan: who ran it, what the first check and the first review said, and what became of the change. | Nothing to set. The Results view shows counts, and `crewkite results` prints and exports them. | In the controller's database, on this device ([Proposed ADR 0059](adr/0059-results-stay-on-the-device.md)). |
 
-The Project setup card in Settings shows all five for one project, with one line each on whether it is set up and a button that opens the place that changes it.
+The Recipes page gives Graph, Hooks and Loop one line each in its empty state and beside its list. Each row in the list names only the parts that recipe has. The Project setup card on the Project tab in Settings shows all five for one project, with one line each on whether it is set up and a button that opens the place that changes it.
 
 ## One graph shape
 

@@ -719,7 +719,7 @@ function CrewTab({
         />
       </label>
       <p className="th-muted">
-        {current?.hint ?? 'Pick a preset or a crew you saved in Settings > Crews.'}
+        {current?.hint ?? 'Pick a preset or a crew you saved in Settings > Providers > Crews.'}
       </p>
       {billingTask && (
         <ApiBilling
@@ -1000,7 +1000,13 @@ export function Inspector({
         onSave={size.save}
       />
       <div className="th-inspector-head">
-        <div ref={strip} role="tablist" aria-label="Inspector sections" data-fade={fade}>
+        <div
+          ref={strip}
+          className="tab-strip"
+          role="tablist"
+          aria-label="Inspector sections"
+          data-fade={fade}
+        >
           {shownTabs.map((item) => (
             <button
               key={item.id}

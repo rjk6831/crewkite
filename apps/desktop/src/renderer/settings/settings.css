@@ -28,6 +28,34 @@
   font-size: 22px;
   letter-spacing: -0.5px;
 }
+.st-tabs {
+  /* The tabs stay in view while a long tab such as Providers scrolls under them. They stick at
+     the page's top edge, above its top padding, so no card shows over them. */
+  position: sticky;
+  top: calc(-1 * var(--space-14));
+  z-index: 1;
+  flex-wrap: wrap;
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+/* The open tab reads apart from a tab under the pointer. */
+.st-tabs [role="tab"][aria-selected="true"] {
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-ring-strong);
+  color: var(--text);
+}
+.st-panel {
+  display: grid;
+  gap: var(--space-8);
+}
+.st-panel[hidden] {
+  display: none;
+}
+/* A card a link scrolls to stops below the tabs that stay in view. */
+.st-panel [id] {
+  scroll-margin-top: var(--space-30);
+}
 .st-error {
   padding: var(--space-5) var(--space-6);
   border: 1px solid var(--border-strong);

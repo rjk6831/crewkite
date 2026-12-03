@@ -20,6 +20,7 @@ import {
   firstAnswer,
   onCrewChoices,
   preferredSelection,
+  startCrew,
 } from '../settings/preferences.ts';
 import { focusSettingsCard } from '../settings/provider-card.tsx';
 import type { DesktopCommand } from '../source.ts';
@@ -152,6 +153,7 @@ export function NewThread({
   // connected. A crew or mode the person picks in the panel stays, and so does the model picked
   // in the composer, so this runs once per project.
   const crewPicked = useRef(false);
+  const composerPicked = useRef(false);
   const crewFor = useRef<string | null>(null);
   // Saved crews arrive from the controller after the window opens. When they do, the project's
   // crew is picked again, unless the person already picked one.
@@ -167,14 +169,7 @@ export function NewThread({
       const choice = crewForProject(projectId);
       const model = current.selection ?? preferredSelection(catalog) ?? defaultSelection(catalog);
       const crew = choice && crewFromPreset(choice.template, catalog, model, current.handoffMode);
-      const base = applyDraft(current, { crew: null });
-      if (!crew) return base;
-      const builder = crew.members.find((member) => member.role === 'builder')?.selection;
-      return applyDraft(base, {
-        crew,
-        ...(builder ? { selection: builder } : {}),
-        ...(choice.flightMode ? { flightMode: choice.flightMode } : {}),
-      });
+      return startCrew(current, crew, choice?.flightMode, composerPicked.current);
     });
   }, [catalog, projectId, crewsRead]);
   const [panel, setPanel] = useState<{ open: boolean; tab: InspectorTab }>({
@@ -309,7 +304,10 @@ export function NewThread({
           notice={null}
           onSend={send}
           onStop={async () => {}}
-          onConfigured={() => {}}
+          onConfigured={(selection) => {
+            composerPicked.current = true;
+            setDraft((current) => applyDraft(current, { selection }));
+          }}
           onHandoff={async () => {}}
           onOpenCrew={() => setPanel({ open: true, tab: 'crew' })}
           onCatalog={setCatalog}

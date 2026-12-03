@@ -464,6 +464,7 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
         name: body.name,
         description: body.description,
         trigger: body.trigger,
+        checks: body.checks.length,
         problem:
           file === 'invalid' ? 'Line 14: run.maxSlices: expected a number, received text.' : null,
         schedule: schedule(),
@@ -482,6 +483,7 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
         name: REPORT.name,
         description: REPORT.description,
         trigger: REPORT.trigger,
+        checks: REPORT.checks.length,
         problem: null,
         schedule: null,
       },
@@ -501,6 +503,7 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
         name: 'Docs sweep',
         description: BUILD.description,
         trigger: BUILD.trigger,
+        checks: BUILD.checks.length,
         problem: null,
         schedule: null,
       });
@@ -512,6 +515,7 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
         name: 'Nightly fixes',
         description: 'A teammate committed this one.',
         trigger: SCHEDULED.trigger,
+        checks: SCHEDULED.checks.length,
         problem: null,
         schedule: null,
       });

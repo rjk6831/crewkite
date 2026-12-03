@@ -5,6 +5,7 @@ import {
   MAX_PLAN_SLICES,
   MeteredFamilySchema,
   type PlanRecipe,
+  type PlanRecipeEntry,
   type PlanRecipeFile,
   type PlanRecipeRunState,
   type PlanRecipesRead,
@@ -90,6 +91,28 @@ export const fileWords: Record<PlanRecipeFile, string | null> = {
   invalid: 'Does not read',
   unrecorded: 'Not saved here',
 };
+type RecipePart = 'Graph' | 'Hooks' | 'Loop';
+/** One line each for the parts of a project's setup, shared by the Recipes page and Settings. */
+export const termLines = {
+  hooks: 'Checks that run on their own after a write, after a merge and at Accept.',
+  loops: 'Recipes that start on a trigger, inside a budget.',
+  graphs: 'Recipes: a crew and the fixed order its steps run in.',
+} as const;
+/**
+ * The parts a recipe in the list has, in the words docs/terms.md uses. Every recipe that reads has
+ * a Graph, since a recipe needs a crew with an orchestrator. Its checks are its Hooks. A trigger
+ * other than manual is its Loop, and so is an armed loop whose file was edited to manual, since
+ * that loop keeps running the saved version. A file that reads in no version shows none.
+ */
+export function recipeParts(
+  entry: Pick<PlanRecipeEntry, 'trigger' | 'checks' | 'schedule'>,
+): RecipePart[] {
+  if (entry.checks === null || entry.trigger === null) return [];
+  const parts: RecipePart[] = ['Graph'];
+  if (entry.checks > 0) parts.push('Hooks');
+  if (entry.trigger.kind !== 'manual' || entry.schedule !== null) parts.push('Loop');
+  return parts;
+}
 export const scheduleWords: Record<PlanScheduleState, string> = {
   active: 'Active',
   paused: 'Paused',

@@ -14,6 +14,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { ADDED_RULE, addedProblem, commandWords } from '../chat/checks.ts';
 import {
+  PROJECT_FOLDER_UNREADABLE,
   type ProjectFileRefusal,
   projectFile,
   readText,
@@ -333,10 +334,7 @@ const refusal =
   (problem) => {
     switch (problem.kind) {
       case 'folder-unavailable':
-        return new DesignRefused(
-          'project-folder-unavailable',
-          'The project folder cannot be read.',
-        );
+        return new DesignRefused('project-folder-unavailable', PROJECT_FOLDER_UNREADABLE);
       case 'path-unsafe':
         return new DesignRefused(
           'design-path-unsafe',

@@ -508,7 +508,7 @@ export function App(props: AppProps) {
           const names = prompts.map((prompt) => prompt.name).join(', ');
           setNotice(
             prompts.length === 0
-              ? 'No prompts are saved yet. Add one in the desktop, Settings, Prompts.'
+              ? 'No prompts are saved yet. Add one in the desktop, in Settings > Tools > Prompts.'
               : `${wanted ? `No saved prompt is named ${wanted}. ` : ''}Saved prompts: ${names}.`,
           );
           break;
@@ -729,7 +729,7 @@ export function App(props: AppProps) {
       if (input === 'g') {
         const reply = lastReply(state, items);
         return run(() => {
-          if (!reply) throw new Error('Regenerate needs a finished reply.');
+          if (!reply) throw new Error('Regenerate needs a finished turn.');
           return client.retry({ taskId, turnId: reply, mode: 'regenerate' });
         });
       }

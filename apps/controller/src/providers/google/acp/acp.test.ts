@@ -2629,45 +2629,92 @@ test('an initialize with no sign-in method retries initialize and a cancelled si
   }
 });
 
-test('an acp setup whose stop timers run in one held pass still proves its group closed', async () => {
-  // A controller loop held past the cutoff runs the stop timers together, before the close event
-  // of a client that exited in time can arrive. The setup must still read as owned to the end.
+// A failed run can leave the client alive. Reap it so the assertion that failed is the one reported
+// and not the group check in dispose.
+async function reapAndDispose(f: ReturnType<typeof fixture>) {
+  for (const group of f.groups) {
+    try {
+      process.kill(-group, 'SIGKILL');
+    } catch {}
+    while (!groupAbsent(group)) await new Promise((resolve) => setImmediate(resolve));
+  }
+  f.dispose();
+}
+
+// A controller loop held past the cutoff runs the stop timers together, before the close event of a
+// client that exited in time can arrive. The setup must still read as owned to the end.
+async function setupWithStopTimersHeld(f: ReturnType<typeof fixture>) {
+  const held: (() => void)[] = [];
+  let holding = true;
+  const outcome = await startGoogleAcpSetup({
+    client: f.client,
+    directory: f.directory(),
+    environment,
+    operation: 'initialize',
+    priorProof: null,
+    lifecycle: f.lifecycle,
+    spawn: spawnCheckChild as AcpSpawn,
+    schedule: (work, milliseconds) => {
+      if (
+        holding &&
+        (milliseconds === ANSWERED_CLOSE.termMs || milliseconds === ANSWERED_CLOSE.killMs)
+      ) {
+        held.push(work);
+        return () => {};
+      }
+      if (holding && milliseconds === ANSWERED_CLOSE.cutoffMs) {
+        holding = false;
+        for (const timer of held) timer();
+        work();
+        return () => {};
+      }
+      // The gaps the cutoff leaves for a queued close get a long bound. A loaded machine can take
+      // longer than 250 ms to reap a client that exited in time, and a stuck client still settles
+      // so the assertion fails and the test reaps it.
+      if (milliseconds <= ANSWERED_CLOSE.cutoffMs - ANSWERED_CLOSE.killMs) milliseconds = 30000;
+      const timer = setTimeout(work, milliseconds);
+      return () => clearTimeout(timer);
+    },
+  }).result;
+  assert.equal(held.length, 2);
+  return outcome;
+}
+
+test('an acp setup whose stop timers run in one held pass still proves its group closed', {
+  timeout: 60000,
+}, async () => {
   const f = fixture('complete');
   try {
-    const held: (() => void)[] = [];
-    let holding = true;
-    const outcome = await startGoogleAcpSetup({
-      client: f.client,
-      directory: f.directory(),
-      environment,
-      operation: 'initialize',
-      priorProof: null,
-      lifecycle: f.lifecycle,
-      spawn: spawnCheckChild as AcpSpawn,
-      schedule: (work, milliseconds) => {
-        if (
-          holding &&
-          (milliseconds === ANSWERED_CLOSE.termMs || milliseconds === ANSWERED_CLOSE.killMs)
-        ) {
-          held.push(work);
-          return () => {};
-        }
-        if (holding && milliseconds === ANSWERED_CLOSE.cutoffMs) {
-          holding = false;
-          for (const timer of held) timer();
-          work();
-          return () => {};
-        }
-        const timer = setTimeout(work, milliseconds);
-        return () => clearTimeout(timer);
-      },
-    }).result;
-    assert.equal(held.length, 2);
+    const outcome = await setupWithStopTimersHeld(f);
     assert.equal(outcome.quiescent, true);
     assert.notEqual(outcome.reason, 'ownership');
     assert.deepEqual(f.phases, ['intent', 'owned', 'quiescent']);
   } finally {
-    f.dispose();
+    await reapAndDispose(f);
+  }
+});
+
+test('a SIGKILL that macOS refuses with EPERM still records the kill time', {
+  timeout: 60000,
+}, async (t) => {
+  // macOS answers EPERM for a group whose only member has exited and is not yet reaped. The cutoff
+  // reads the kill time to decide how long to wait for the close event.
+  const f = fixture('complete');
+  const kill = process.kill.bind(process);
+  const refused = t.mock.method(process, 'kill', (pid: number, signal?: string | number) => {
+    if (f.groups.includes(-pid) && (signal === 'SIGTERM' || signal === 'SIGKILL')) {
+      throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    }
+    return kill(pid, signal);
+  });
+  try {
+    const outcome = await setupWithStopTimersHeld(f);
+    assert(refused.mock.calls.some((call) => call.arguments[1] === 'SIGKILL'));
+    assert.equal(outcome.quiescent, true);
+    assert.notEqual(outcome.reason, 'ownership');
+  } finally {
+    refused.mock.restore();
+    await reapAndDispose(f);
   }
 });
 

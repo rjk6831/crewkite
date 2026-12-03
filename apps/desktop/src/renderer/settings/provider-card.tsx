@@ -4,8 +4,9 @@ import type {
   ClientVersionStatus,
   WorkspaceState,
 } from '@crewkite/contracts';
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useState } from 'react';
 import { familyName } from '../components.tsx';
+import { focusSection } from '../palette/focus-section.ts';
 import type { Workspace } from '../source.ts';
 import { setCreditSpending } from '../thread/commands.ts';
 import { FamilyMark } from '../thread/family-mark.tsx';
@@ -41,12 +42,9 @@ const reasonText = (reason: string) => {
 
 const modelLimit = 12;
 
-// The rail's Connect link names the card before it opens Settings, and the card scrolls itself
-// into view when it mounts. A plain value is enough: one page opens at a time.
-let pendingCard: ChatFamily | null = null;
+// The rail's Connect link and the New thread list open a provider's card in Settings.
 export function focusSettingsCard(family: ChatFamily) {
-  pendingCard = family;
-  document.getElementById(`st-card-${family}`)?.scrollIntoView({ block: 'start' });
+  focusSection(`st-card-${family}`);
 }
 
 // The family's models and the default the person picks among them. A choice the provider no
@@ -251,17 +249,10 @@ export function ProviderCard({
 }) {
   const found = client ?? entry?.client;
   const titleId = useId();
-  const card = useRef<HTMLElement>(null);
   // A family this computer cannot run keeps its card, greyed, with the one line that says why.
   const unavailable = entry?.reason === 'unsupported-platform';
-  useEffect(() => {
-    if (pendingCard !== family) return;
-    pendingCard = null;
-    card.current?.scrollIntoView({ block: 'start' });
-  }, [family]);
   return (
     <section
-      ref={card}
       id={`st-card-${family}`}
       className={unavailable ? 'st-card is-unavailable' : 'st-card'}
       aria-labelledby={titleId}

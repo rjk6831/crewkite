@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -111,6 +112,7 @@ import {
   type PreparedEnvironment,
   staleReason,
 } from '../host/dependencies.ts';
+import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
   commitIdentity,
@@ -572,6 +574,13 @@ const fileKey = (taskId: string, file: Pick<ChatAttachment, 'id' | 'name'>) =>
   `chat-file:${taskId}:${file.id}:${file.name}`;
 const NOT_STORED =
   'CrewKite could not copy the file. Check the free disk space, then attach it again.';
+const folderReadable = (folder: string) => {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+};
 const blocked = (reason: string, next?: string): CommandResult => ({
   outcome: 'blocked',
   reason,
@@ -2294,9 +2303,9 @@ export class ChatService {
 
   /**
    * Run the message behind the newest turn again. Retry takes a failed or stopped turn. Regenerate
-   * takes a turn with a reply, writes a "Regenerated" line and keeps that reply. A selection on
-   * another family moves the thread through the handoff path, so the packet and the handoff line
-   * appear and the request carries the conversation's files.
+   * takes a done turn, with a reply or without one, writes a "Regenerated" line and keeps any
+   * reply. A selection on another family moves the thread through the handoff path, so the packet
+   * and the handoff line appear and the request carries the conversation's files.
    */
   retryTurn(payload: Payload<'RetryChatTurn'>, effects: Effects): CommandResult {
     const task = this.task(payload.taskId);
@@ -2342,7 +2351,9 @@ export class ChatService {
     }
     if (payload.mode === 'retry' && turn.state !== 'failed' && turn.state !== 'stopped')
       return blocked('turn-not-retryable', 'This turn finished. Regenerate runs it again.');
-    if (payload.mode === 'regenerate' && !turn.assistantMessageId)
+    // A done turn can end with no text, as when the person denies a read. The message is still
+    // there to run again, so only a failed or stopped turn with nothing written is refused.
+    if (payload.mode === 'regenerate' && !turn.assistantMessageId && turn.state !== 'done')
       return blocked('no-reply', 'This turn has no reply to regenerate. Retry runs it again.');
     if (this.findEntry(task.id, turn.userMessageId)?.kind !== 'user-message')
       return blocked('message-missing', 'Send the message again.');
@@ -2922,6 +2933,13 @@ export class ChatService {
         ? blocked('listing-changed', 'The changes moved since the first page. Read them again.')
         : page;
     } catch (error) {
+      // A project folder deleted after the thread began makes the base unreadable. Only that cause
+      // gets this line, so any other failed read keeps the generic one.
+      if (!folderReadable(root))
+        return blocked(
+          'project-folder-unavailable',
+          `${PROJECT_FOLDER_UNREADABLE} Restore the folder at ${root}, then read Changes again.`,
+        );
       if (!(error instanceof ScratchTooLarge)) throw error;
       // The read has no field for a cause, so one entry says why the list is empty.
       return {

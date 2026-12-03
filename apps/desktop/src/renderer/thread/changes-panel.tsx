@@ -22,6 +22,7 @@ import {
   type ThreadSource,
 } from './commands.ts';
 import { GitSteps } from './github-section.tsx';
+import { BRANCH_NAME_LINE } from './github-writes.ts';
 import { HunkView } from './hunk-view.tsx';
 import { CodeBlock } from './markdown.tsx';
 import { PrepareButton, PrepareStatus, type Preparing } from './prepare-dependencies.tsx';
@@ -30,7 +31,7 @@ const refusals: Record<string, string> = {
   'turn-running': 'A reply is still running. Accept when it ends.',
   'no-changes': 'The scratch copy has no changes to accept.',
   'branch-exists': 'That branch already exists. Choose another name.',
-  'branch-name-unsupported': 'Use lower case letters, digits, hyphens and slashes.',
+  'branch-name-unsupported': BRANCH_NAME_LINE,
   'git-identity-missing': 'Set a Git name and email on this machine, then accept again.',
   'scratch-unreadable':
     'The scratch copy holds new links or special files, or a link from the base commit changed. Restore them, then accept again.',

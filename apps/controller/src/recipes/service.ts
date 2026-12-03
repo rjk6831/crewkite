@@ -28,6 +28,7 @@ import { ZodError, type z } from 'zod';
 import { commandWords } from '../chat/checks.ts';
 import { jsonIndex, lineAt } from '../design/import.ts';
 import {
+  PROJECT_FOLDER_UNREADABLE,
   type ProjectFileRefusal,
   projectFile,
   readText,
@@ -416,6 +417,7 @@ export class Recipes {
         name: shown?.name ?? null,
         description: shown?.description ?? null,
         trigger: shown?.trigger ?? null,
+        checks: shown ? shown.checks.length : null,
         problem: 'problem' in read ? read.problem : null,
         schedule,
       },
@@ -632,10 +634,7 @@ const fileRefusal =
   (problem) => {
     switch (problem.kind) {
       case 'folder-unavailable':
-        return new RecipeRefused(
-          'project-folder-unavailable',
-          'The project folder cannot be read.',
-        );
+        return new RecipeRefused('project-folder-unavailable', PROJECT_FOLDER_UNREADABLE);
       case 'path-unsafe':
         return unsafe();
       case 'too-large':

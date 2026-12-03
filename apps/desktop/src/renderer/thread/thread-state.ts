@@ -493,7 +493,15 @@ export function threadItems(state: ThreadState): ThreadItem[] {
             : reply
               ? BigInt(reply.cursor) * STEP
               : LAST;
-    if (blocks.length > 0 || !ended || status === 'stopped' || brief)
+    // A done turn with no reply keeps a row so Regenerate has a place. One whose reply sits outside
+    // the loaded page of messages draws nothing until that page loads.
+    if (
+      blocks.length > 0 ||
+      !ended ||
+      status === 'stopped' ||
+      (status === 'done' && !meta?.assistantMessageId) ||
+      brief
+    )
       rows.push({ order, item: { kind: 'turn', key: `turn:${id}`, turn } });
     if (failure)
       rows.push({
@@ -642,8 +650,9 @@ export function newestTurnId(state: ThreadState): string | null {
 }
 
 /**
- * The turn Regenerate offers to write again: the newest turn, when it finished with a reply. A
- * review or a second opinion after a reply is that newest turn, so the older reply gets no offer.
+ * The turn Regenerate offers to write again: the newest turn, when it finished, with a reply or
+ * with nothing written. A review or a second opinion after a reply is that newest turn, so the
+ * older reply gets no offer.
  */
 export function lastReply(state: ThreadState, items: readonly ThreadItem[]): string | null {
   const id = newestTurnId(state);
