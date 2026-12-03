@@ -78,6 +78,7 @@ This release adds recipes, loops and results, a design system per project, check
 - The Anthropic API route accepts the key source reported by a Console login. It records unknown sources in the controller trace when it refuses them.
 - The OpenAI API sign-in command reads the key from `OPENAI_API_KEY` and pipes it to the login command. Settings and the CLI say to set the variable first.
 - The recipe tracker test waits for the plan pause event. Polling for it failed on the x64 Linux packages run.
+- A draft can select API billing for the thread or a single role from either Crew entry point. CrewKite saves the assignment before sending the first message.
 - I moved the database to schema 27. Schema 22 records how each Google metadata operation settled, and a boot and machine digest taken before each launch. Nothing compares the digests yet. Schema 23 adds the tables for writing rules, dependency preparation, Accept attempts, API connections, the design system, repository policies and GitHub writes. Schema 24 adds the design preview and schema 25 the process group of a GitHub write. Schema 26 adds recipes, their loops, their runs and the result of each plan step. Schema 27 adds one index on chat turns by provider and end time, for the check that a step's allowance reading is its own. Version 0.1.0 refuses an upgraded home and changes nothing. It opens no window and writes "The database needs a newer controller." to stderr.
 
 ### 0.1.0

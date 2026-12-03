@@ -10,6 +10,7 @@ import {
   type ChatRole,
   type ChatThread,
   type ChatTurn,
+  type ConnectionRole,
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { ArrowRightLeft, RefreshCw, X } from 'lucide-react';
@@ -51,13 +52,20 @@ import {
   permissionPolicies,
 } from '../settings/preferences.ts';
 import { useProviderActions } from '../settings/provider-actions.ts';
-import { useCatalog, useConnections } from '../settings/use-catalog.ts';
+import { connectionsChanged, useCatalog, useConnections } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
 import { projectUsagePresentation, usageCardFamily } from '../usage-presentation.ts';
 import { ApiBilling } from './api-billing.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
-import { configureThread, runTests, type ThreadSource } from './commands.ts';
+import {
+  assignConnection,
+  configureThread,
+  runTests,
+  type ThreadSource,
+  unassignConnection,
+} from './commands.ts';
+import type { DraftBilling } from './draft-billing.ts';
 import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
@@ -602,10 +610,17 @@ function chainLine(chain: ChatCrewChain | null): string {
   }
 }
 
+type DraftBillingControls = {
+  choices: DraftBilling | null;
+  disabled: boolean;
+  onChange: (role: ConnectionRole, connectionId: string | null) => void;
+};
+
 function CrewTab({
   source,
   thread,
   draft,
+  draftBilling,
   onConfigure,
   onDone,
 }: {
@@ -613,6 +628,7 @@ function CrewTab({
   thread: ChatThread | null;
   /** A new thread before its first send. Its checks are read once the thread exists. */
   draft: boolean;
+  draftBilling?: DraftBillingControls;
   onConfigure: (patch: ThreadSettings) => void;
   /** Closes the panel. */
   onDone: () => void;
@@ -628,9 +644,23 @@ function CrewTab({
   const { choices } = useCrewChoices();
   const current = choiceNamed(choices, crew?.name);
   const idBase = useId();
-  // A draft has no thread record yet, so it has nothing to assign a connection to.
   const billingTask = !draft && thread ? thread.taskId : null;
   const connections = useConnections(source, null, billingTask);
+  function assignedId(role: ConnectionRole) {
+    return draftBilling
+      ? (draftBilling.choices?.get(role) ?? null)
+      : (connections?.assignments.find((value) => value.role === role)?.connectionId ?? null);
+  }
+  async function changeBilling(role: ConnectionRole, connectionId: string | null) {
+    if (draftBilling) return draftBilling.onChange(role, connectionId);
+    if (!billingTask) return;
+    try {
+      if (connectionId) await assignConnection(source, { taskId: billingTask, role, connectionId });
+      else await unassignConnection(source, billingTask, role);
+    } finally {
+      connectionsChanged();
+    }
+  }
   // Builder turns run on the thread's selection, which the composer follows. Moving it in the same
   // configure call keeps the builder row and the composer on one model.
   function assign(role: string, selection: ChatModelSelection | null) {
@@ -721,12 +751,12 @@ function CrewTab({
       <p className="th-muted">
         {current?.hint ?? 'Pick a preset or a crew you saved in Settings > App > Crews.'}
       </p>
-      {billingTask && (
+      {(billingTask || draftBilling) && (
         <ApiBilling
-          source={source}
-          taskId={billingTask}
           read={connections}
-          slot="thread"
+          assignedId={assignedId('thread')}
+          disabled={draftBilling?.disabled}
+          onChange={(id) => changeBilling('thread', id)}
           family={null}
           label="Whole thread"
           heading="Billing for the whole thread"
@@ -777,12 +807,12 @@ function CrewTab({
               ) : (
                 <span className="th-muted">{fallback ?? 'Not in this crew'}</span>
               )}
-              {billingTask && member && (
+              {(billingTask || draftBilling) && member && (
                 <ApiBilling
-                  source={source}
-                  taskId={billingTask}
                   read={connections}
-                  slot={role}
+                  assignedId={assignedId(role)}
+                  disabled={draftBilling?.disabled}
+                  onChange={(id) => changeBilling(role, id)}
                   family={member.selection.family}
                   label={crewRoleNames[role]}
                   onNote={setNote}
@@ -914,6 +944,7 @@ export function Inspector({
   onConfigure,
   copy,
   draft = false,
+  draftBilling,
 }: {
   source: ThreadSource;
   taskId: string;
@@ -944,6 +975,7 @@ export function Inspector({
    * new thread until the send creates it.
    */
   draft?: boolean;
+  draftBilling?: DraftBillingControls;
 }) {
   const panel = useRef<HTMLElement>(null);
   const size = useInspectorWidth(panel);
@@ -1100,6 +1132,7 @@ export function Inspector({
             source={source}
             thread={thread}
             draft={draft}
+            draftBilling={draftBilling}
             onConfigure={onConfigure}
             onDone={onClose}
           />

@@ -12,6 +12,7 @@ import {
   spawnCheckChild as spawn,
 } from '../apps/controller/src/host/check-ownership.ts';
 import { git } from '../apps/controller/src/host/source.ts';
+import { CHAT_MESSAGE_TEXT_MAX } from '../packages/contracts/src/chat.ts';
 import type { ChatScriptStep } from '../packages/testkit/src/chat-adapter.ts';
 
 // The controller runs the demo fixtures with a scripted chat provider, so no provider client
@@ -102,22 +103,45 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     const child = application.process();
     assert(child);
     electronRoot.acknowledge(child);
+    // Settings checks encryption support. The scripted journey needs no host keychain.
+    await application.evaluate(({ safeStorage }) => {
+      const unavailable = () => {
+        throw new Error('The desktop fixture has no secret storage.');
+      };
+      safeStorage.isEncryptionAvailable = () => false;
+      safeStorage.encryptString = unavailable;
+      safeStorage.decryptString = unavailable;
+    });
     const page = await application.firstWindow();
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
     // The rail button carries the label. The empty workspace shows a second button with the same
     // text once the project list arrives, so the role query would match two.
     await page.getByLabel('New thread', { exact: true }).click();
-    await page
-      .getByPlaceholder('Ask about this project or describe a change')
-      .fill('Implement netMinor in net.mjs');
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    const title = 'Implement netMinor in net.mjs';
+    const message = page.getByPlaceholder('Ask about this project or describe a change');
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    const threadRow = page.getByRole('button', { name: `Actions for ${title}`, exact: true });
+    await test.step('retry the same draft after a first-send refusal and a visit to Settings', async () => {
+      const refused = `${title}\n${'a'.repeat(CHAT_MESSAGE_TEXT_MAX)}`;
+      await message.fill(refused);
+      await send.click();
+      await expect(threadRow).toHaveCount(1);
+      await expect(message).toHaveValue(refused);
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(message).toBeHidden();
+      await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
+      await expect(message).toHaveValue(refused);
+      await message.fill(title);
+      await send.click();
+    });
 
     const thread = page.getByRole('region', { name: 'Thread', exact: true });
     const seen = (text: string) => expect(thread.getByText(text)).toBeVisible();
     await expect(
       thread.getByRole('heading', { name: 'Implement netMinor in net.mjs' }),
     ).toBeVisible();
+    await expect(threadRow).toHaveCount(1);
     await seen('I will read net.mjs and then edit it.');
     await expect(thread.getByRole('button', { name: /Read net\.mjs/ })).toBeVisible();
     const permission = thread.getByRole('region', { name: 'Permission request' });

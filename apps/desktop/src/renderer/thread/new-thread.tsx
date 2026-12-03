@@ -2,6 +2,7 @@ import {
   type ChatAttachment,
   type ChatCatalogRead,
   type ChatThread,
+  type ConnectionRole,
   type LocalSetup,
   type Task,
   TaskSchema,
@@ -25,8 +26,9 @@ import {
 import { focusSettingsCard } from '../settings/provider-card.tsx';
 import type { DesktopCommand } from '../source.ts';
 import { FAMILY_DISPLAY_ORDER } from '../usage-presentation.ts';
-import { configureThread, importAttachment, sendMessage, type ThreadSource } from './commands.ts';
+import { configureThread, importAttachment, type ThreadSource } from './commands.ts';
 import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
+import { type DraftBilling, draftSendGate, sendDraftMessage } from './draft-billing.ts';
 import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { Inspector, type InspectorTab } from './inspector.tsx';
@@ -149,6 +151,21 @@ export function NewThread({
   const [draft, setDraft] = useState<DraftSettings>(() => draftSettings());
   const pending = useMemo(() => draftThread(draft), [draft]);
   const configured = useRef(false);
+  const [sendGate] = useState(draftSendGate);
+  const [sending, setSending] = useState(false);
+  const [finished, setFinished] = useState<FirstSend | null>(null);
+  useEffect(() => {
+    if (finished) onCreated(finished.task.id, finished);
+  }, [finished, onCreated]);
+  const [billing, setBilling] = useState<DraftBilling | null>(null);
+  function changeBilling(role: ConnectionRole, connectionId: string | null) {
+    if (sendGate.pending()) return;
+    setBilling((current) => {
+      const next = new Map(current);
+      next.set(role, connectionId);
+      return next;
+    });
+  }
   // The project's crew, else the default crew, once the catalog says which families are
   // connected. A crew or mode the person picks in the panel stays, and so does the model picked
   // in the composer, so this runs once per project.
@@ -200,7 +217,18 @@ export function NewThread({
 
   // The first send creates the task. The files wait as paths until then, and the controller stores
   // them under the new task before the message goes.
-  async function send({ text, files, selection }: SendInput) {
+  function send(input: SendInput) {
+    return sendGate.run(async () => {
+      setSending(true);
+      try {
+        await firstSend(input);
+      } finally {
+        setSending(false);
+      }
+    });
+  }
+
+  async function firstSend({ text, files, selection }: SendInput) {
     if (!project) throw new Error('Choose a project first.');
     if (!created.current) {
       const result = await createTask({
@@ -228,13 +256,12 @@ export function NewThread({
     const stored: ChatAttachment[] = [];
     for (const item of files)
       stored.push(item.file ?? (await importAttachment(source, taskId, item.path ?? '')));
-    await sendMessage(source, {
-      taskId,
-      text,
-      files: stored,
-      ...(selection ? { selection } : {}),
-    });
-    onCreated(taskId, {
+    await sendDraftMessage(
+      source,
+      { taskId, text, files: stored, ...(selection ? { selection } : {}) },
+      billing,
+    );
+    setFinished({
       task: { id: taskId, title, projectId: project.id },
       text,
       files: stored,
@@ -253,7 +280,18 @@ export function NewThread({
             <label className="th-project-select">
               <span className="th-sr">Project</span>
               <Folder size={13} aria-hidden="true" />
-              <Select value={projectId} onChange={(event) => onProject(event.target.value)}>
+              <Select
+                value={projectId}
+                disabled={sending}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (sendGate.pending() || next === projectId) return;
+                  created.current = null;
+                  configured.current = false;
+                  setBilling(null);
+                  onProject(next);
+                }}
+              >
                 {projects.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}
@@ -302,6 +340,7 @@ export function NewThread({
           currentFamily={null}
           blocked={
             blocked ??
+            (sending ? 'Sending the first message.' : null) ??
             (!project ? 'Add a project to send a message.' : firstRun ? NO_PROVIDER : null)
           }
           notice={null}
@@ -320,6 +359,7 @@ export function NewThread({
       {panel.open && (
         <Inspector
           draft
+          draftBilling={{ choices: billing, onChange: changeBilling, disabled: sending }}
           source={source}
           taskId=""
           title="New thread"

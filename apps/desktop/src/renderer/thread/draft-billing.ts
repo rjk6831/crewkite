@@ -1,0 +1,46 @@
+import type { ConnectionRole } from '@crewkite/contracts';
+import {
+  assignConnection,
+  readConnections,
+  sendMessage,
+  type ThreadSource,
+  unassignConnection,
+} from './commands.ts';
+
+export type DraftBilling = ReadonlyMap<ConnectionRole, string | null>;
+
+export async function sendDraftMessage(
+  source: ThreadSource,
+  input: Parameters<typeof sendMessage>[1],
+  billing: DraftBilling | null,
+) {
+  if (billing) {
+    const { taskId } = input;
+    // A previous send may have saved some choices before it failed. Apply edits on the same task.
+    const { assignments } = await readConnections(source, taskId);
+    const saved = new Map(assignments.map(({ role, connectionId }) => [role, connectionId]));
+    for (const [role, connectionId] of billing) {
+      const previous = saved.get(role) ?? null;
+      if (previous === connectionId) continue;
+      if (connectionId) await assignConnection(source, { taskId, role, connectionId });
+      else await unassignConnection(source, taskId, role);
+    }
+  }
+  return sendMessage(source, input);
+}
+
+export function draftSendGate() {
+  let pending = false;
+  return {
+    pending: () => pending,
+    async run(send: () => Promise<void>) {
+      if (pending) throw new Error('Sending the first message.');
+      pending = true;
+      try {
+        await send();
+      } finally {
+        pending = false;
+      }
+    },
+  };
+}
