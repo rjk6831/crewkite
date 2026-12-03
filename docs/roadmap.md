@@ -77,7 +77,7 @@ These stay out of the first build. Each one gets its own gates when I enable it:
 The README lists these in rough order. Each gets its own ADR or amendment before it ships.
 
 - Named builders: a crew roster with a provider, model and effort per builder, a live view of slice ownership, and each builder's subagents
-- A Google API route inside Google's terms, and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.2.0
+- A Google API route inside Google's terms, and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
 - A choice of provider for the G row: Google, or Grok (xAI) through its own coding client over the same Agent Client Protocol the Google route uses. It signs in with the person's xAI subscription, and the controller removes any xAI API key from the client's environment, so turns draw on the plan and never on per-token billing. It ships after a dated review of xAI's terms, a qualification run on macOS and Linux, and its own ADR. The GOAL display order stays as ADR 0053 sets it
 - The Windows port
 - Google, task writers, formatting and verification on Linux, with packaged installers
@@ -85,9 +85,9 @@ The README lists these in rough order. Each gets its own ADR or amendment before
 - Project notes fetched on demand; routing that weighs context size beside allowance
 - Published bench results per family
 
-## 0.2.0
+## 0.3.0
 
-Version 0.2.0 holds the two parts I planned for it and a third, recipes. The [changelog](../CHANGELOG.md) lists every change and [releases](releases.md#version-020) what is still unqualified.
+Version 0.3.0 holds the two parts I planned for it and a third, recipes. The [changelog](../CHANGELOG.md) lists every change and [releases](releases.md#version-030) what is still unqualified.
 
 - Design systems. A project keeps its design system in one file in the W3C tokens format, which CrewKite can import from a token file or draft from a description. Every writing role gets the same brief whichever provider runs it. The controller checks each changed file against the tokens in the gate after a writing turn and at Accept, and a finding goes to the fixer with its lines. A project can declare a preview, and the reviewer gets screenshots of the views it names. CrewKite holds itself to the same rule: a test fails when the interface takes a color, size or spacing value from anywhere but its one token file. Shared components for every repeated part of the app, and a screenshot check of CrewKite's own screens before a build is signed, are not built.
 - GitHub in the thread, through the person's own GitHub sign-in. The thread follows a pull request's CI with every job, its status and its log, sends a failed job to the fixer as a new turn and re-runs failed jobs. Review comments show beside the lines they refer to. A merge checks the branch against its base first, shows what lands and needs a click, and the thread then follows the merge commit's workflows and deployments. The controller runs each GitHub step in its own code (ADR 0002), and every write goes through one journal that reconciles it by reading GitHub. Issues, labels, branch protection settings and releases stay out.
