@@ -145,6 +145,8 @@ const API_KEY_SOURCES = new Set([
   'temporary',
   'apiKeyHelper',
   'ANTHROPIC_API_KEY',
+  // An API key the client created and stored when it signed in with a Console account.
+  '/login managed key',
 ]);
 // effort is the level the client sends after its own default, caps and model downgrades, and
 // null when it sends none. Builds that do not publish it leave it out.
@@ -1057,6 +1059,8 @@ function startTurn(
         mode: observed,
         proofGeneration: request.connection.proofGeneration,
       });
+    if (key !== undefined && key !== 'none' && observed === null)
+      unknown(`system/init apiKeySource ${clip(key, 40)}`);
     // A subscription turn with no named source stays as before. A connection turn needs the proof.
     const mismatch = observed === null ? request.connection !== undefined : observed !== chosen;
     if (mismatch) {
@@ -1081,8 +1085,6 @@ function startTurn(
       signal('SIGTERM');
       return;
     }
-    if (key !== undefined && key !== 'none' && observed === null)
-      unknown(`system/init apiKeySource ${clip(key, 40)}`);
     session = parsed.data.session_id;
     if (parsed.data.model) model = parsed.data.model;
     if (parsed.data.capabilities?.length && build)

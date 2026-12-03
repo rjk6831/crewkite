@@ -74,6 +74,7 @@ This release adds recipes, loops and results, a design system per project, check
 - The provider card prints the day CrewKite fetched a client in the Mac's own time zone, as it prints its other times.
 - I removed the 500 ms wait between the Local connect command and its first read on launch. The controller logs a timing line for the connect command, each probe and the discovery read, so one reopen shows where the time goes.
 - [Providers](docs/providers.md) now lists the tested, minimum and pinned build of each client and the platforms it supports. A test keeps the table equal to the versions the code checks.
+- I made the Copy buttons work. The window refused every permission, and the browser clipboard asks for one before it writes. It may now write text there. Reading the clipboard stays refused.
 - I moved the database to schema 27. Schema 22 records how each Google metadata operation settled, and a boot and machine digest taken before each launch. Nothing compares the digests yet. Schema 23 adds the tables for writing rules, dependency preparation, Accept attempts, API connections, the design system, repository policies and GitHub writes. Schema 24 adds the design preview and schema 25 the process group of a GitHub write. Schema 26 adds recipes, their loops, their runs and the result of each plan step. Schema 27 adds one index on chat turns by provider and end time, for the check that a step's allowance reading is its own. Version 0.1.0 refuses an upgraded home with "The database needs a newer controller." and changes nothing.
 
 ### 0.1.0

@@ -8,5 +8,5 @@ export function previewLoginLine(family: ChatFamily, profileId: string): string 
   const root = '/Users/you/.crewkite/providers';
   return family === 'anthropic'
     ? `CLAUDE_CONFIG_DIR='${root}/anthropic/claude-profiles/${profileId}' claude auth login --console`
-    : `CODEX_HOME='${root}/openai/codex-profiles/${profileId}' codex login --with-api-key`;
+    : `printenv OPENAI_API_KEY | CODEX_HOME='${root}/openai/codex-profiles/${profileId}' codex login --with-api-key`;
 }

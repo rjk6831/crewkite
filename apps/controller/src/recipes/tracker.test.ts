@@ -411,16 +411,22 @@ function answerChecks(h: ReturnType<typeof harness>, choice: 'allow' | 'deny'): 
 async function pause(h: ReturnType<typeof harness>) {
   await h.until(turnIn('done', 'orchestrator'));
   await h.quiet();
-  let paused = false;
-  void h.until(lineIs(/^Plan paused/)).then(() => {
-    paused = true;
+  const paused = h.until(lineIs(/^Plan paused/)).then(() => true);
+  const ended = h.until(lineIs(/^Plan stopped|^Crew finished/)).then(() => false);
+  // Each checks question is answered once the event that asked it has been written. Waiting on
+  // events keeps a slow machine from running out of turns before the slice ends.
+  const stop = h.store.subscribe(() => {
+    setImmediate(() => answerChecks(h, 'allow'));
   });
-  h.act((effects) => h.chat.runPlan({ taskId: h.taskId, planId: 'p1', sliceId: 1 }, effects));
-  for (let n = 0; n < 400 && !paused; n++) {
-    await h.quiet();
-    answerChecks(h, 'allow');
-  }
-  assert.ok(paused, 'the plan paused');
+  const started = h.act((effects) =>
+    h.chat.runPlan({ taskId: h.taskId, planId: 'p1', sliceId: 1 }, effects),
+  );
+  assert.equal(started.outcome, 'applied', 'the slice started');
+  answerChecks(h, 'allow');
+  const didPause = await Promise.race([paused, ended]);
+  stop();
+  assert.ok(didPause, 'the plan paused');
+  await h.quiet();
 }
 
 // Claim: a run whose plan finishes with changes reads ready, with the files its copy changed and
