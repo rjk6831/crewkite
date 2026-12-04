@@ -98,6 +98,65 @@ export const ChatCrewRoleSchema = z.enum([
   'orchestrator',
 ]);
 export type ChatCrewRole = z.infer<typeof ChatCrewRoleSchema>;
+
+/** The most builders one crew holds: its builder member and up to two named builders beside it. */
+export const MAX_CREW_BUILDERS = 3;
+/**
+ * A builder's name, which assignment rules, slice assignments and records use. It starts with a
+ * letter and holds letters, digits, spaces and hyphens, with no space at the end. `fixer` is
+ * taken: an assignment rule sends slices to the fixer by that word.
+ */
+export const ChatBuilderNameSchema = z
+  .string()
+  .max(24)
+  .regex(
+    /^\p{L}(?:[\p{L}\p{Nd} -]*[\p{L}\p{Nd}-])?$/u,
+    'A builder name starts with a letter and holds letters, digits, spaces and hyphens.',
+  )
+  .refine((name) => name.toLowerCase() !== 'fixer', 'A builder cannot be named fixer.');
+
+type CrewShape<S> = {
+  members: readonly { role: ChatCrewRole; name?: string; selection: S }[];
+  builders?: readonly { name: string; selection: S }[];
+};
+
+/** A crew's builders in order: the builder member first, then the named builders beside it. */
+export function crewBuilders<S>(crew: CrewShape<S>): { name: string | null; selection: S }[] {
+  return [
+    ...crew.members
+      .filter((member) => member.role === 'builder')
+      .map((member) => ({ name: member.name ?? null, selection: member.selection })),
+    ...(crew.builders ?? []).map(({ name, selection }) => ({ name, selection })),
+  ];
+}
+
+/**
+ * Why a crew's builders do not hold together, or null. A thread's crew and a saved crew share the
+ * rule. Only the builder member takes a name, and it needs one once named builders stand beside
+ * it, so every builder a rule or a record can name has a name. Names compare without case.
+ */
+export function crewBuildersProblem(crew: CrewShape<unknown>): string | null {
+  if (crew.members.some((member) => member.name !== undefined && member.role !== 'builder'))
+    return 'Only a builder takes a name.';
+  const builders = crewBuilders(crew);
+  if (crew.builders && builders.some((builder) => builder.name === null))
+    return 'Name the builder when the crew has more than one.';
+  const names = builders.flatMap((builder) => (builder.name ? [builder.name.toLowerCase()] : []));
+  return new Set(names).size === names.length ? null : 'Each builder needs its own name.';
+}
+
+/** A named builder beside the crew's builder member, with the selection shape its crew uses. */
+export const crewBuilderSchema = <S extends z.ZodType>(selection: S) =>
+  z.strictObject({
+    name: ChatBuilderNameSchema,
+    selection,
+    allowSubagents: AllowSubagentsSchema,
+  });
+
+/**
+ * A crew names each role at most once, and up to five roles. A crew with more than one builder
+ * names them all and lists the extra ones in `builders`, each on any family, Local included.
+ */
 export const ChatCrewSchema = z
   .strictObject({
     name: z.string().min(1).max(60),
@@ -105,12 +164,19 @@ export const ChatCrewSchema = z
       .array(
         z.strictObject({
           role: ChatCrewRoleSchema,
+          /** Only on the builder, and required once `builders` is present. */
+          name: ChatBuilderNameSchema.optional(),
           selection: ChatModelSelectionSchema,
           allowSubagents: AllowSubagentsSchema,
         }),
       )
       .min(1)
       .max(5),
+    builders: z
+      .array(crewBuilderSchema(ChatModelSelectionSchema))
+      .min(1)
+      .max(MAX_CREW_BUILDERS - 1)
+      .optional(),
   })
   .refine(
     (crew) => new Set(crew.members.map((member) => member.role)).size === crew.members.length,
@@ -119,7 +185,11 @@ export const ChatCrewSchema = z
   .refine(
     (crew) => crew.members.some((member) => member.role === 'builder'),
     'A crew needs a builder.',
-  );
+  )
+  .superRefine((crew, context) => {
+    const problem = crewBuildersProblem(crew);
+    if (problem) context.addIssue({ code: 'custom', message: problem });
+  });
 export type ChatCrew = z.infer<typeof ChatCrewSchema>;
 
 /**
@@ -251,6 +321,11 @@ export const ChatPlanAssignmentSchema = z.strictObject({
   family: ChatFamilySchema,
   model: short,
   reason: z.string().min(1).max(400),
+  /**
+   * The named builder that takes the slice. Absent when the crew names no builders, when the
+   * fixer takes it, and when the handoff rule moved it out of the crew.
+   */
+  builder: ChatBuilderNameSchema.optional(),
 });
 export type ChatPlanAssignment = z.infer<typeof ChatPlanAssignmentSchema>;
 /**
@@ -597,6 +672,8 @@ export const ChatTurnSchema = z.strictObject({
   outputLimit: ChatOutputLimitSchema.optional(),
   /** The plan slice whose lane opened the turn. It runs in that slice's own scratch copy. */
   slice: ChatPlanSliceIdSchema.optional(),
+  /** The named builder whose turn this is. Absent when the crew names no builders. */
+  builder: ChatBuilderNameSchema.optional(),
   /** The writing rules the turn received. Null for a turn that received none or ran before them. */
   rules: WritingRuleSetSchema.nullable().default(null),
   /** The design system version the turn received. */

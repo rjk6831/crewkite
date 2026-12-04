@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { ChatCrewRoleSchema, ChatFlightModeSchema, ChatModelSelectionSchema } from './chat.ts';
+import {
+  ChatBuilderNameSchema,
+  ChatCrewRoleSchema,
+  ChatFlightModeSchema,
+  ChatModelSelectionSchema,
+  crewBuilderSchema,
+  crewBuildersProblem,
+  MAX_CREW_BUILDERS,
+} from './chat.ts';
 import { AllowSubagentsSchema } from './subagents.ts';
 
 // Saved crews: the crews the person builds in the desktop's Settings, and the crew new threads
@@ -44,16 +52,24 @@ export const SavedCrewNameSchema = z
 /** One role of a saved crew. A null selection picks the role's model when a thread starts. */
 export const SavedCrewMemberSchema = z.strictObject({
   role: ChatCrewRoleSchema,
+  /** Only on the builder, and required once `builders` is present. */
+  name: ChatBuilderNameSchema.optional(),
   selection: ChatModelSelectionSchema.nullable(),
   allowSubagents: AllowSubagentsSchema,
 });
 export type SavedCrewMember = z.infer<typeof SavedCrewMemberSchema>;
 
+/** A thread's crew rules hold here too: each role at most once, and named builders beside them. */
 export const SavedCrewSchema = z
   .strictObject({
     id: SavedCrewIdSchema,
     name: SavedCrewNameSchema,
     members: z.array(SavedCrewMemberSchema).min(1).max(5),
+    builders: z
+      .array(crewBuilderSchema(ChatModelSelectionSchema.nullable()))
+      .min(1)
+      .max(MAX_CREW_BUILDERS - 1)
+      .optional(),
     /** The flight mode a thread takes when it starts from this crew. */
     flightMode: ChatFlightModeSchema,
   })
@@ -64,7 +80,11 @@ export const SavedCrewSchema = z
   .refine(
     (crew) => crew.members.some((member) => member.role === 'builder'),
     'A crew needs a builder.',
-  );
+  )
+  .superRefine((crew, context) => {
+    const problem = crewBuildersProblem(crew);
+    if (problem) context.addIssue({ code: 'custom', message: problem });
+  });
 export type SavedCrew = z.infer<typeof SavedCrewSchema>;
 
 export const SavedCrewsReadSchema = z.strictObject({

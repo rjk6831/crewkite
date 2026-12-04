@@ -13,6 +13,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - The composer crew control names the API connection a turn bills through, and its accessible name says provider charges apply. It opens the Crew tab, which offers the choice. The control and the controller route billing with one shared rule.
 - The OpenAI API sign-in is a short block that asks for the key in the terminal with echo off and pipes it to the login command. It needs no variable set first, so it works in a terminal opened while CrewKite runs from the Dock.
 - A second launch on a profile the same version already holds prints why and exits, and the open window comes forward. When an older or newer CrewKite holds the home, the launch shows the reason in a dialog and ends within a minute if nobody answers. A refused launch never stays running.
+- Recipe files may use schema 2, which adds a graph (review rounds, fix limit, challenge, slice rules and checks per stage) and up to two named builders beside the roles. A schema 1 file reads and hashes as before. [Proposed ADR 0062](docs/adr/0062-a-recipe-graph-is-data-the-runner-obeys.md) records the rules. The CLI's `--json` lines move to `v` 11 because the shapes they carry gained these fields, so a script that checks `v` must accept 11.
 
 ### 0.3.0
 

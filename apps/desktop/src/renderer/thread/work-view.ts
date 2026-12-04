@@ -57,6 +57,7 @@ const stepWords: Record<ChatPlanLaneStep, string> = {
   build: 'Building',
   review: 'Reviewing',
   fix: 'Fixing',
+  challenge: 'Challenging',
   merge: 'Merging',
   resolve: 'Resolving',
 };
