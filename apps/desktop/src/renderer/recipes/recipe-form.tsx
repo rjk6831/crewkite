@@ -8,19 +8,24 @@ import {
   type PlanRecipe,
 } from '@crewkite/contracts';
 import { Plus, X } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useId, useLayoutEffect, useRef, useState } from 'react';
 import { familyName } from '../family-name.ts';
 import { Select } from '../select.tsx';
+import { NamedBuilders } from '../settings/crews-card.tsx';
 import { modelChoices, SelectionFields } from '../settings/general-card.tsx';
 import {
+  builderSelection,
   crewRoleNames,
   flightModes,
   handoffModes,
   permissionPolicies,
 } from '../settings/preferences.ts';
+import { GraphFields } from './graph-form.tsx';
+import { editCrew, removeCheck, setCheckCommand } from './graph-model.ts';
 import {
   type Available,
   addMember,
+  builderSeat,
   limitFamilies,
   member,
   offLines,
@@ -29,8 +34,9 @@ import {
   shapeWords,
 } from './model.ts';
 
-// The form half of the recipe editor: crew, how it runs, checks, schedule and budget. Each field
-// writes into the draft through `change`, and nothing here talks to the controller.
+// The form half of the recipe editor: crew, the rest of the graph, how it runs, checks, schedule
+// and budget. Each field writes into the draft through `change`, and nothing here talks to the
+// controller.
 
 type Change = (edit: (draft: PlanRecipe) => void) => void;
 type Props = {
@@ -40,10 +46,18 @@ type Props = {
   catalog: ChatCatalogRead | null;
   /** The choices the controller has switched on. One it has off is shown, not offered. */
   available: Available;
-  /** Why a role cannot take a turn now, by role. The editor works these out once for the page. */
-  readiness: Partial<Record<ChatCrewRole, string>>;
+  /** Why a seat cannot take a turn now. The editor works these out once for the page. */
+  readiness: Readiness;
   readOnly: boolean;
+  /** Hears whether a builder name field holds a refused name, so the editor can hold its Save. */
+  onPending: (pending: boolean) => void;
 };
+
+/**
+ * Why each seat of a crew cannot take a turn now: a member under its role, a named builder under
+ * builderSeat of its name.
+ */
+export type Readiness = Partial<Record<string, string>>;
 
 const OPTIONAL: readonly ChatCrewRole[] = ['reviewer', 'fixer', 'challenger'];
 
@@ -118,12 +132,15 @@ export function RecipeForm({
   available,
   readiness,
   readOnly,
+  onPending,
 }: Props) {
   const ids = useId();
   const off = offLines(draft, available);
   const choices = modelChoices(catalog);
   const has = (field: string) => problems.some((problem) => problem.field === field);
   const describe = (field: string) => (has(field) ? `${ids}-${field}-problem` : undefined);
+  // A builder's name may hold spaces, which an id list cannot.
+  const seatId = (name: string) => `${ids}-builder-${encodeURIComponent(name.toLowerCase())}`;
   // A remove button takes its own row away, so focus moves on once the next render is drawn.
   const focusNext = useRef<(() => HTMLElement | null | undefined) | null>(null);
   const checkFields = useRef<(HTMLInputElement | null)[]>([]);
@@ -169,64 +186,106 @@ export function RecipeForm({
           if (!found) return null;
           const line = readiness[role] ?? null;
           return (
-            <fieldset
-              key={role}
-              className="rc-row is-member"
-              aria-labelledby={`${ids}-${role}-role`}
-              aria-describedby={describedBy(
-                describe(`crew.${role}`),
-                line ? `${ids}-${role}-ready` : undefined,
-              )}
-            >
-              <span id={`${ids}-${role}-role`} className="rc-label">
-                {crewRoleNames[role]}
-              </span>
-              <span className="rc-controls">
-                <SelectionFields
-                  id={`${ids}-${role}`}
-                  label={`${crewRoleNames[role]} model`}
-                  effortLabel={`${crewRoleNames[role]} effort`}
-                  choices={choices}
-                  value={found.selection.model ? found.selection : null}
-                  onChange={(selection) =>
-                    change((next) => {
-                      const target = member(next, role);
-                      if (target && selection) target.selection = selection;
-                    })
-                  }
-                />
-                {OPTIONAL.includes(role) && (
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`Remove ${role}`}
-                    data-tooltip={`Remove ${role}`}
-                    onClick={() => {
-                      change((next) => {
-                        next.crew.members = next.crew.members.filter((item) => item.role !== role);
-                      });
-                      // The next row's model picker, else the one before.
-                      const rows = ROLE_ORDER.filter((other) => member(draft, other));
-                      const at = rows.indexOf(role);
-                      const to = rows[at + 1] ?? rows[at - 1];
-                      focusNext.current = () => document.getElementById(`${ids}-${to}`);
-                    }}
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </button>
+            <Fragment key={role}>
+              <fieldset
+                className="rc-row is-member"
+                aria-labelledby={`${ids}-${role}-role`}
+                aria-describedby={describedBy(
+                  describe(`crew.${role}`),
+                  line ? `${ids}-${role}-ready` : undefined,
                 )}
-              </span>
-              <Problems
-                id={`${ids}-crew.${role}-problem`}
-                field={`crew.${role}`}
-                problems={problems}
-              />
-              {line && (
-                <p id={`${ids}-${role}-ready`} className="rc-note is-warn">
-                  {line}
-                </p>
+              >
+                <span id={`${ids}-${role}-role`} className="rc-label">
+                  {crewRoleNames[role]}
+                </span>
+                <span className="rc-controls">
+                  <SelectionFields
+                    id={`${ids}-${role}`}
+                    label={`${crewRoleNames[role]} model`}
+                    effortLabel={`${crewRoleNames[role]} effort`}
+                    choices={choices}
+                    value={found.selection.model ? found.selection : null}
+                    onChange={(selection) =>
+                      change((next) => {
+                        const target = member(next, role);
+                        if (target && selection) target.selection = selection;
+                      })
+                    }
+                  />
+                  {OPTIONAL.includes(role) && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`Remove ${role}`}
+                      data-tooltip={`Remove ${role}`}
+                      onClick={() => {
+                        change((next) => {
+                          next.crew.members = next.crew.members.filter(
+                            (item) => item.role !== role,
+                          );
+                        });
+                        // The next row's model picker, else the one before.
+                        const rows = ROLE_ORDER.filter((other) => member(draft, other));
+                        const at = rows.indexOf(role);
+                        const to = rows[at + 1] ?? rows[at - 1];
+                        focusNext.current = () => document.getElementById(`${ids}-${to}`);
+                      }}
+                    >
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+                <Problems
+                  id={`${ids}-crew.${role}-problem`}
+                  field={`crew.${role}`}
+                  problems={problems}
+                />
+                {line && (
+                  <p id={`${ids}-${role}-ready`} className="rc-note is-warn">
+                    {line}
+                  </p>
+                )}
+              </fieldset>
+              {role === 'builder' && (
+                <div className="rc-row">
+                  <NamedBuilders
+                    id={`${ids}-builders`}
+                    crew={draft.crew}
+                    choices={choices}
+                    newSelection={
+                      builderSelection(draft.crew, catalog, draft.run.handoff.mode) ??
+                      found.selection
+                    }
+                    addClass="button secondary"
+                    describedBy={(name) =>
+                      describedBy(
+                        has(`crew.${builderSeat(name)}`) ? `${seatId(name)}-problem` : undefined,
+                        readiness[builderSeat(name)] ? `${seatId(name)}-ready` : undefined,
+                      )
+                    }
+                    status={(name) => {
+                      const ready = readiness[builderSeat(name)];
+                      return (
+                        <>
+                          <Problems
+                            id={`${seatId(name)}-problem`}
+                            field={`crew.${builderSeat(name)}`}
+                            problems={problems}
+                          />
+                          {ready && (
+                            <p id={`${seatId(name)}-ready`} className="rc-note is-warn">
+                              {ready}
+                            </p>
+                          )}
+                        </>
+                      );
+                    }}
+                    onPending={onPending}
+                    onChange={(edit) => change((next) => editCrew(next, edit))}
+                  />
+                </div>
               )}
-            </fieldset>
+            </Fragment>
           );
         })}
         <div className="rc-adds">
@@ -264,6 +323,8 @@ export function RecipeForm({
           <Problems id={`${ids}-run.maxSlices-problem`} field="run.maxSlices" problems={problems} />
         </div>
       </section>
+
+      <GraphFields draft={draft} change={change} problems={problems} />
 
       <section className="rc-section" aria-labelledby={`${ids}-run`}>
         <h3 id={`${ids}-run`}>How it runs</h3>
@@ -405,7 +466,9 @@ export function RecipeForm({
         <p className="rc-note">
           {draft.checks.length === 0
             ? 'No checks. A run ends without one.'
-            : 'The same checks run at three points: after each slice, after each merge and at Accept.'}{' '}
+            : draft.graph?.checks
+              ? 'Checks per stage, under Graph, says which run after each slice, after each merge and at Accept.'
+              : 'The same checks run at three points: after each slice, after each merge and at Accept.'}{' '}
           One line each, as you would type it.
         </p>
         {draft.checks.map((check, index) => (
@@ -425,12 +488,11 @@ export function RecipeForm({
                 maxLength={500}
                 spellCheck={false}
                 value={check.command}
-                onChange={(event) =>
-                  change((next) => {
-                    const target = next.checks[index];
-                    if (target) target.command = event.target.value;
-                  })
-                }
+                onChange={(event) => {
+                  // A stage that ticked this check keeps it under its new command.
+                  const command = event.target.value;
+                  change((next) => setCheckCommand(next, index, command));
+                }}
               />
               <button
                 type="button"
@@ -438,9 +500,7 @@ export function RecipeForm({
                 aria-label={`Remove check ${index + 1}`}
                 data-tooltip="Remove check"
                 onClick={() => {
-                  change((next) => {
-                    next.checks.splice(index, 1);
-                  });
+                  change((next) => removeCheck(next, index));
                   // The field now in this row's place, else the row before, else Add check.
                   focusNext.current = () =>
                     checkFields.current[index] ??

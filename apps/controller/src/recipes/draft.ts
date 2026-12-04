@@ -4,6 +4,7 @@ import {
   PlanRecipeCheckSchema,
   type PlanRecipeDraft,
   PlanRecipeSchema,
+  planRecipeSchemaFor,
 } from '@crewkite/contracts';
 import { enabledChecks } from '../chat/checks.ts';
 import type { Store } from '../store/index.ts';
@@ -46,7 +47,7 @@ export function draftRecipe(store: Store, taskId: string): PlanRecipeDraft {
   if (!name) defaults.push('Name: Recipe');
   const recipe = PlanRecipeSchema.parse({
     // A crew that names its builders needs schema 2. Any other stays on schema 1.
-    schema: crew.builders || crew.members.some((member) => member.name !== undefined) ? 2 : 1,
+    schema: planRecipeSchemaFor({ crew }),
     name: name || 'Recipe',
     description: '',
     shape: 'change',

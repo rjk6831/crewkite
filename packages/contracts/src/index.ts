@@ -158,9 +158,11 @@ import {
   ReadDependencyPreparationPayloadSchema,
 } from './preparation.ts';
 import {
+  DraftRecipeFromDescriptionPayloadSchema,
   DraftRecipePayloadSchema,
   ForgetRecipePayloadSchema,
   PlanRecipeChecksSchema,
+  PlanRecipeDescribedSchema,
   PlanRecipeDraftSchema,
   PlanRecipeReadSchema,
   PlanRecipeRunStartedSchema,
@@ -3102,6 +3104,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   read('ReadRecipes', ReadRecipesPayloadSchema),
   read('ReadRecipe', ReadRecipePayloadSchema),
   read('DraftRecipe', DraftRecipePayloadSchema),
+  mutate('DraftRecipeFromDescription', DraftRecipeFromDescriptionPayloadSchema),
   read('ResolveRecipeChecks', ResolveRecipeChecksPayloadSchema),
   mutate('SetRecipeFolder', SetRecipeFolderPayloadSchema),
   mutate('SaveRecipe', SaveRecipePayloadSchema),
@@ -4035,6 +4038,8 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   PlanRecipesReadSchema.extend({ kind: z.literal('recipes') }),
   PlanRecipeReadSchema.extend({ kind: z.literal('recipe') }),
   PlanRecipeDraftSchema.extend({ kind: z.literal('recipe-draft') }),
+  // The check that each field has one origin stays with the kind tag.
+  PlanRecipeDescribedSchema.safeExtend({ kind: z.literal('recipe-described') }),
   PlanRecipeChecksSchema.extend({ kind: z.literal('recipe-checks') }),
   PlanRecipeSavedSchema.extend({ kind: z.literal('recipe-saved') }),
   PlanRecipeRunStartedSchema.extend({ kind: z.literal('recipe-run') }),

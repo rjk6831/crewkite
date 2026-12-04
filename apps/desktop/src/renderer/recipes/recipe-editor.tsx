@@ -1,13 +1,14 @@
 import type {
   ChatCatalogRead,
-  ChatCrewRole,
   PlanRecipe,
   PlanRecipeChecks,
+  PlanRecipeField,
   PlanRecipeRead,
   PlanRecipeRun,
 } from '@crewkite/contracts';
 import { Play } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Dialog } from '../components.tsx';
 import { familyName } from '../family-name.ts';
 import { formatLocalTime } from '../format-time.ts';
@@ -25,10 +26,12 @@ import {
   saveRecipe,
   setRecipeSchedule,
 } from './commands.ts';
+import { DryRun } from './graph-form.tsx';
 import {
   type Available,
   askWords,
   blankRecipe,
+  builderSeat,
   changeWords,
   defaultPath,
   filesWords,
@@ -48,7 +51,7 @@ import {
   tidy,
   triggerWords,
 } from './model.ts';
-import { RecipeForm, readinessLine } from './recipe-form.tsx';
+import { type Readiness, RecipeForm, readinessLine } from './recipe-form.tsx';
 import { resumable } from './schedules-model.ts';
 
 // One recipe: what a run of it does, the form that changes it, the review that saves it, the
@@ -59,7 +62,30 @@ import { resumable } from './schedules-model.ts';
 export type RecipeTarget =
   | { kind: 'record'; recipeId: string }
   | { kind: 'file'; path: string }
-  | { kind: 'new'; draft?: PlanRecipe; from?: string; defaults?: string[] };
+  | {
+      kind: 'new';
+      draft?: PlanRecipe;
+      from?: string;
+      defaults?: string[];
+      /** A draft from the person's words: which parts the words set and which kept a default. */
+      described?: { said: PlanRecipeField[]; kept: PlanRecipeField[] };
+    };
+
+/** The part of the editor each top-level field of a recipe is set in. */
+const partWords: Record<PlanRecipeField, string> = {
+  name: 'Name',
+  description: 'Description',
+  shape: 'Run type',
+  crew: 'Crew',
+  run: 'How it runs',
+  checks: 'Hooks',
+  trigger: 'Starts',
+  work: 'Work',
+  budget: 'Budget',
+  graph: 'Graph',
+};
+const parts = (fields: readonly PlanRecipeField[]) =>
+  fields.map((field) => partWords[field]).join(', ');
 
 export const when = (iso: string | null | undefined) => formatLocalTime(iso) ?? 'an unknown time';
 const day = (iso: string) =>
@@ -81,7 +107,7 @@ function Steps({
 }: {
   recipe: PlanRecipe;
   catalog: ChatCatalogRead | null;
-  readiness: Partial<Record<ChatCrewRole, string>>;
+  readiness: Readiness;
 }) {
   const steps = recipeSteps(recipe);
   const label = catalogLabels(catalog);
@@ -118,8 +144,8 @@ function Steps({
     <section className="rc-steps" aria-labelledby="rc-steps-title">
       <h4 id="rc-steps-title">Steps</h4>
       <p className="rc-note">
-        CrewKite sets the order and who takes each step. The orchestrator splits each request into
-        slices when the run starts.
+        CrewKite sets the order. The orchestrator splits each request into slices when the run
+        starts.
       </p>
       <ol className="rc-step-list">
         {steps.slice(0, first).map(row)}
@@ -201,25 +227,43 @@ function Runs({
 }
 
 /**
- * Why each member of the recipe on screen cannot take a turn now. The controller judged the
- * members of the file it read, or of the saved version when the file does not read. Its line
- * stays for a member whose provider and model are still the ones it judged, whatever else the
- * person edits. A member changed since is judged from the catalog the page holds.
+ * Why each member and named builder of the recipe on screen cannot take a turn now, a member by
+ * its role and a named builder by its name, so two builders on one model keep a line each. The
+ * controller judged the crew of the file it read, or of the saved version when the file does not
+ * read. Its line stays for a seat whose provider and model are still the ones it judged, whatever
+ * else the person edits. A seat changed since, or a builder renamed since, is judged from the
+ * catalog the page holds.
  */
 function crewReadiness(
   shown: PlanRecipe | null,
   read: PlanRecipeRead | null,
   catalog: ChatCatalogRead | null,
-): Partial<Record<ChatCrewRole, string>> {
-  const lines: Partial<Record<ChatCrewRole, string>> = {};
+): Readiness {
+  const lines: Readiness = {};
   if (!shown) return lines;
   const judged = read ? (read.recipe ?? read.saved) : null;
-  for (const item of shown.crew.members) {
+  const same = (a?: string, b?: string) => a?.toLowerCase() === b?.toLowerCase();
+  const seats = [
+    ...shown.crew.members.map((item) => ({
+      key: item.role as string,
+      item,
+      was: judged ? member(judged, item.role) : undefined,
+    })),
+    ...(shown.crew.builders ?? []).map((item) => ({
+      key: builderSeat(item.name),
+      item: { ...item, role: 'builder' as const },
+      was: judged?.crew.builders?.find((value) => same(value.name, item.name)),
+    })),
+  ];
+  for (const { key, item, was } of seats) {
     const { family, model } = item.selection;
-    const was = judged ? member(judged, item.role)?.selection : undefined;
+    // The controller names a builder on each of its lines once the crew names its builders.
     const known =
-      was?.family === family && was.model === model
-        ? read?.readiness.find((entry) => entry.role === item.role && entry.family === family)
+      was?.selection.family === family && was.selection.model === model
+        ? read?.readiness.find(
+            (entry) =>
+              entry.role === item.role && same(entry.builder, was.name) && entry.family === family,
+          )
         : undefined;
     const name = familyName(family);
     const line =
@@ -230,7 +274,7 @@ function crewReadiness(
             ? `${name} does not list this model. Pick another.`
             : `${name} is not connected. Connect it in Settings, or pick another provider.`
         : readinessLine(catalog, family, model);
-    if (line) lines[item.role] = line;
+    if (line) lines[key] = line;
   }
   return lines;
 }
@@ -293,6 +337,9 @@ export function RecipeEditor({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [refusal, setRefusal] = useState<string | null>(null);
+  // A builder name field that holds a refused name keeps the draft on the last name it took, so a
+  // save would quietly drop what the person typed.
+  const [heldName, setHeldName] = useState(false);
   const [tried, setTried] = useState(false);
   const [request, setRequest] = useState('');
   const [runs, setRuns] = useState<PlanRecipeRun[] | null>(null);
@@ -304,14 +351,17 @@ export function RecipeEditor({
   const nameRef = useRef<HTMLInputElement>(null);
   const focusName = useRef(false);
   const versionAsked = useRef(0);
-  const shortcut = useRef(() => {});
+  const shortcut = useRef((_from: HTMLElement | null): boolean => false);
   // Every read asks with the next number. An answer older than the one applied last is dropped,
   // and one that lands while a step is busy waits here until the step ends.
   const askSeq = useRef(0);
   const applied = useRef(0);
-  const waiting = useRef<{ next: PlanRecipeRead; asked: number } | null>(null);
+  const waiting = useRef<{ next: PlanRecipeRead; asked: number; had?: Element | null } | null>(
+    null,
+  );
   // Where focus goes once the next render is on screen, for a control that took itself away.
   const focusNext = useRef<(() => HTMLElement | null) | null>(null);
+  const banner = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const fileButton = useRef<HTMLButtonElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
@@ -319,8 +369,11 @@ export function RecipeEditor({
   // What had focus when a busy step began. Its button turns off while the step runs, and a
   // control that turns off drops focus to the page.
   const held = useRef<{ node: Element | null; fallback?: () => HTMLElement | null } | null>(null);
-  const begin = (fallback?: () => HTMLElement | null) => {
-    held.current = { node: document.activeElement, fallback };
+  const begin = (
+    fallback?: () => HTMLElement | null,
+    from: Element | null = document.activeElement,
+  ) => {
+    held.current = { node: from, fallback };
     stepNote.current = '';
     setBusy(true);
   };
@@ -399,6 +452,9 @@ export function RecipeEditor({
       setInitial(target.draft ? null : start);
       setPath(defaultPath(folder, start.name));
       setPathEdited(false);
+      // A draft from a description lands with focus on the lines that say where each part came
+      // from, so a screen reader hears them before the form.
+      if (target.described) focusNext.current = () => banner.current;
       return;
     }
     askSeq.current += 1;
@@ -491,10 +547,10 @@ export function RecipeEditor({
   // The reads of the recipe as it stands come here through `receive`: a refresh, the review's
   // read, and the read after a save, a schedule action or a step that did not go through. The
   // first read of an empty editor fills it directly. `planAnswer` decides what each one does,
-  // read against the editor as it is when the answer is applied.
-  const apply = (next: PlanRecipeRead) => {
+  // read against the editor as it is when the answer is applied. `had` is what held focus when
+  // the answer was asked for, for a step that moved focus off it first.
+  const apply = (next: PlanRecipeRead, had: Element | null = document.activeElement) => {
     const now = latest.current;
-    const had = document.activeElement;
     const version = next.entry.record?.version ?? 0;
     const plan = planAnswer(
       {
@@ -540,18 +596,18 @@ export function RecipeEditor({
             null);
     }
   };
-  const receive = (next: PlanRecipeRead, asked: number) => {
+  const receive = (next: PlanRecipeRead, asked: number, had?: Element | null) => {
     // An answer counts only for the recipe on screen, by its path or its record.
     const ours =
       next.entry.path === latest.current.path ||
       (next.entry.record !== null && next.entry.record.id === latest.current.recipeId);
     if (!ours || asked <= applied.current) return;
     if (latest.current.busy) {
-      if (!waiting.current || asked > waiting.current.asked) waiting.current = { next, asked };
+      if (!waiting.current || asked > waiting.current.asked) waiting.current = { next, asked, had };
       return;
     }
     applied.current = asked;
-    apply(next);
+    apply(next, had);
   };
   // Reads the recipe again and hands the answer to `receive`. A read that fails changes nothing,
   // and the result says whether there was an answer.
@@ -670,11 +726,11 @@ export function RecipeEditor({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the end of a busy step is the trigger
   useLayoutEffect(() => {
     if (busy || !waiting.current) return;
-    const { next, asked } = waiting.current;
+    const { next, asked, had } = waiting.current;
     waiting.current = null;
     if (asked <= applied.current) return;
     applied.current = asked;
-    apply(next);
+    apply(next, had);
   }, [busy]);
   // After a save the Name field takes focus once the saved version is back, which ends the busy
   // state, and the field is drawn enabled. A form the saved version leaves read only for a file
@@ -716,8 +772,11 @@ export function RecipeEditor({
           : older || fileBlock
             ? null
             : (runOff ?? crewLine);
+  // A read-only form takes no edit, so a refused name it still shows holds nothing back.
+  const nameHeld = heldName && !readOnly;
   const canReview =
     !busy &&
+    !nameHeld &&
     panel === null &&
     older === null &&
     file !== 'invalid' &&
@@ -728,6 +787,7 @@ export function RecipeEditor({
   const writesFile = fileMode || file === 'missing';
   const canSave =
     !busy &&
+    !nameHeld &&
     resolved !== null &&
     problems.length === 0 &&
     !(scheduled && unresolved !== undefined) &&
@@ -770,7 +830,8 @@ export function RecipeEditor({
       );
       return;
     }
-    begin();
+    // Cmd+S takes focus off a field before this runs, so the step holds the field it came from.
+    begin(undefined, from);
     setRefusal(null);
     try {
       // Another window may have saved, or the file may have moved, since this page read it. The
@@ -779,7 +840,7 @@ export function RecipeEditor({
         askSeq.current += 1;
         const asked = askSeq.current;
         const again = await readRecipe(source, { projectId, recipeId });
-        receive(again, asked);
+        receive(again, asked, from);
         const version = again.entry.record?.version ?? 0;
         if (again.entry.file !== file && again.entry.file !== 'current') {
           note('The file changed while you edited. Read the line above, then review again.');
@@ -925,18 +986,26 @@ export function RecipeEditor({
   }
 
   // Cmd+S opens the review from anywhere on the page, so it still works after an answer turned
-  // the form read only and focus moved to the page heading. An open dialog keeps it.
-  shortcut.current = () => {
-    if (canReview && !document.querySelector('dialog[open]'))
-      void openReview(
-        document.activeElement instanceof HTMLElement ? document.activeElement : null,
-      );
+  // the form read only and focus moved to the page heading. An open dialog keeps it. It says
+  // whether the review step started, so the shortcut can give focus back when it did not.
+  shortcut.current = (from) => {
+    if (!candidate || !canReview || document.querySelector('dialog[open]')) return false;
+    void openReview(from);
+    return true;
   };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
       event.preventDefault();
-      shortcut.current();
+      const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // A builder name commits on blur. Blurring first and drawing the result puts a rename typed
+      // just before the shortcut in the draft, or holds Save on a refused one, before the review
+      // reads either. An open dialog keeps its focus.
+      const blurred =
+        !!from && !!root.current?.contains(from) && !document.querySelector('dialog[open]');
+      if (blurred) flushSync(() => from.blur());
+      // Nothing opened, such as on an untouched form or a refused name, so the caret goes back.
+      if (!shortcut.current(from) && blurred) usable(from)?.focus();
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
@@ -1224,6 +1293,16 @@ export function RecipeEditor({
         <p id={`${ids}-banner`} className="rc-banner is-warn">
           {staleWords(stale)}
         </p>
+      ) : target.kind === 'new' && target.described ? (
+        <div id={`${ids}-banner`} ref={banner} className="rc-banner" tabIndex={-1}>
+          <p>Drafted from your description. Review it, name it and save.</p>
+          {target.described.said.length > 0 && (
+            <p>Set from your description: {parts(target.described.said)}.</p>
+          )}
+          {target.described.kept.length > 0 && (
+            <p>Left at the default: {parts(target.described.kept)}.</p>
+          )}
+        </div>
       ) : target.kind === 'new' && target.from ? (
         <div id={`${ids}-banner`} className="rc-banner">
           <p>Drafted from "{target.from}". Review it, name it and save.</p>
@@ -1288,13 +1367,14 @@ export function RecipeEditor({
       <div className="rc-graph">
         <h3>Graph</h3>
         <p className="rc-note">
-          The crew, how many slices a request may split into, and the order the steps run in. This
-          release has one fixed order.
+          The crew, how many slices a request may split into, who takes each slice, and how many
+          reviews, fixes and checks each step gets. The order of the steps is fixed.
         </p>
       </div>
       <div className="rc-body">
         <div className="rc-left">
           <Steps recipe={shown} catalog={catalog} readiness={readiness} />
+          <DryRun recipe={shown} label={label} />
         </div>
         <div className="rc-right">
           {panel === 'review' && candidate ? (
@@ -1480,6 +1560,7 @@ export function RecipeEditor({
               available={available}
               readiness={readiness}
               readOnly={readOnly}
+              onPending={setHeldName}
             />
           )}
         </div>

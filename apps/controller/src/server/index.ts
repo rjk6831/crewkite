@@ -238,10 +238,12 @@ export async function serve(
                     'StopAnthropicUsage',
                     'CheckNativeConnection',
                     'ProveConnection',
-                    // A dependency copy runs up to ten minutes and a design draft up to three.
-                    // The copy takes its place before its first wait, and a draft saves nothing.
+                    // A dependency copy runs up to ten minutes and a design or recipe draft up to
+                    // three. The copy takes its place before its first wait, and a draft saves
+                    // nothing.
                     'PrepareDependencies',
                     'DraftDesignSystem',
+                    'DraftRecipeFromDescription',
                     // A Google start waits up to 30 seconds before it commits, and a stop for that
                     // run has to be answered while it waits.
                     'StartRun',

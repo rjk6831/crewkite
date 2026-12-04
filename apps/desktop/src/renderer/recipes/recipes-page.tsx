@@ -1,5 +1,6 @@
 import {
   PLAN_RECIPE_FOLDER,
+  type PlanRecipeDescribed,
   type PlanRecipeEntry,
   type PlanRecipesRead,
 } from '@crewkite/contracts';
@@ -16,7 +17,7 @@ import {
 import { Select } from '../select.tsx';
 import { useCatalog } from '../settings/use-catalog.ts';
 import type { ThreadSource } from '../thread/commands.ts';
-import { readRecipes, setRecipeFolder } from './commands.ts';
+import { describeRecipe, readRecipes, setRecipeFolder } from './commands.ts';
 import type { ThreadDraft } from './draft-bus.ts';
 import {
   fileWords,
@@ -121,6 +122,95 @@ function RecipeList({
   );
 }
 
+/**
+ * Asks the orchestrator for a recipe from the person's words. The turn reads no file and saves
+ * nothing. A draft opens in the editor unsaved, and a refusal says why in one line.
+ */
+function DescribeRecipe({
+  source,
+  projectId,
+  onDrafted,
+  onCancel,
+}: {
+  source: ThreadSource;
+  projectId: string;
+  onDrafted: (draft: PlanRecipeDescribed) => void;
+  onCancel: () => void;
+}) {
+  const ids = useId();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // A draft takes up to three minutes. One that lands after the form closed is dropped.
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    field.current?.focus();
+    return () => {
+      live.current = false;
+    };
+  }, []);
+
+  async function draft() {
+    setBusy(true);
+    setNote(null);
+    try {
+      const answer = await describeRecipe(source, projectId, text.trim());
+      if (!live.current) return;
+      if ('draft' in answer) onDrafted(answer.draft);
+      else setNote(answer.next);
+    } catch (failure) {
+      if (live.current)
+        setNote(failure instanceof Error ? failure.message : 'The draft could not be made.');
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className="rc-describe"
+      aria-labelledby={`${ids}-label`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (text.trim() && !busy) void draft();
+      }}
+    >
+      <label id={`${ids}-label`} className="rc-label" htmlFor={`${ids}-text`}>
+        Describe the recipe
+      </label>
+      <textarea
+        ref={field}
+        id={`${ids}-text`}
+        className="rc-text"
+        rows={4}
+        maxLength={4000}
+        value={text}
+        aria-describedby={`${ids}-hint${note ? ` ${ids}-note` : ''}`}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <p id={`${ids}-hint`} className="rc-note">
+        Say what the job is, how often it runs, what it may spend and what must pass. The
+        orchestrator drafts it in one turn and reads no files. Nothing is saved until you review it.
+      </p>
+      <div className="rc-panel-actions">
+        <button type="submit" className="button primary" disabled={busy || !text.trim()}>
+          {busy ? 'Drafting' : 'Draft'}
+        </button>
+        <button type="button" className="button secondary" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+      {note && (
+        <p id={`${ids}-note`} className="rc-problem" role="status">
+          {note}
+        </p>
+      )}
+    </form>
+  );
+}
+
 export function RecipesPage({
   source,
   projects,
@@ -176,6 +266,10 @@ export function RecipesPage({
       : null,
   );
   const [changed, setChanged] = useState(0);
+  // The project whose Describe a recipe form is open. The recipe on screen stays open beside it
+  // until a draft comes back.
+  const [describing, setDescribing] = useState<string | null>(null);
+  const describeButton = useRef<HTMLButtonElement>(null);
   // The editor is remounted for each recipe the person picks, and kept through its own save.
   const [slot, setSlot] = useState(0);
   const pick = (next: RecipeTarget | null) => {
@@ -312,6 +406,38 @@ export function RecipesPage({
   useEffect(() => {
     focusList.current = false;
   }, [list, failure]);
+
+  const describe = projectId !== null && describing === projectId && (
+    <DescribeRecipe
+      source={source}
+      projectId={projectId}
+      onDrafted={(drafted) =>
+        leave(() => {
+          setDescribing(null);
+          pick({
+            kind: 'new',
+            draft: drafted.recipe,
+            described: { said: drafted.described, kept: drafted.defaults },
+          });
+        })
+      }
+      onCancel={() => {
+        setDescribing(null);
+        describeButton.current?.focus();
+      }}
+    />
+  );
+  const describeOpen = (
+    <button
+      ref={describeButton}
+      type="button"
+      className="button secondary"
+      aria-expanded={projectId !== null && describing === projectId}
+      onClick={() => setDescribing((open) => (open === projectId ? null : projectId))}
+    >
+      Describe a recipe
+    </button>
+  );
 
   const folder = list?.folder ?? PLAN_RECIPE_FOLDER;
   const entries = list?.recipes ?? [];
@@ -500,6 +626,8 @@ export function RecipesPage({
                   <Plus size={14} aria-hidden="true" />
                   New recipe
                 </button>
+                {describeOpen}
+                {describe}
                 <p>
                   To start from a plan that worked, open its thread and choose Save as recipe on the
                   Work tab.
@@ -545,6 +673,8 @@ export function RecipesPage({
                     <Plus size={13} aria-hidden="true" />
                     New recipe
                   </button>
+                  {describeOpen}
+                  {describe}
                   {folderDraft === null ? (
                     <p className="rc-folder">
                       <span>Folder: {folder}</span>

@@ -111,17 +111,24 @@ function styleFiles(root: string): string[] {
 }
 
 /**
- * The design system in a model's answer, value by value. The first json block is read, else the
- * text from the first brace to the last. Null when there is no JSON object or nothing in it fits.
+ * The JSON a model's answer holds: its first json block, else its text from the first brace to
+ * the last. Undefined when that does not parse. A recipe draft reads its answer the same way.
+ */
+export function answerJson(text: string): unknown {
+  const fenced = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/i.exec(text)?.[1];
+  try {
+    return JSON.parse(fenced ?? text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The design system in a model's answer, value by value. Null when there is no JSON object or
+ * nothing in it fits.
  */
 function readAnswer(text: string): { system: DesignSystem; skipped: number } | null {
-  const fenced = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/i.exec(text)?.[1];
-  let answer: unknown;
-  try {
-    answer = JSON.parse(fenced ?? text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-  } catch {
-    return null;
-  }
+  const answer = answerJson(text);
   if (!isObject(answer) || !isObject(answer.tokens)) return null;
   const draft = new Draft();
   for (const [group, tokens] of Object.entries(answer.tokens)) {

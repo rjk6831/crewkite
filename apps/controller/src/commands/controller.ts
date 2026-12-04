@@ -169,6 +169,7 @@ import {
 } from '../providers/openai/native-discovery.ts';
 import type { NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { startReplacement } from '../providers/openai/replacement.ts';
+import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
 import { fanOut } from '../recipes/events.ts';
 import { ResultRecorder } from '../recipes/results.ts';
@@ -353,7 +354,7 @@ export class Controller {
     abort: AbortController;
     promise: Promise<CommandResult>;
   };
-  /** Design drafts still waiting on their model, by command key. */
+  /** Design and recipe drafts still waiting on their model, by command key. */
   private readonly drafts = new Map<
     string,
     { hash: string; principal: string; promise: Promise<CommandResult> }
@@ -811,6 +812,17 @@ export class Controller {
     return this.recipesRuntime;
   }
 
+  private recipeDescriptionsRuntime?: RecipeDescriptions;
+  private recipeDescriptions(): RecipeDescriptions {
+    this.recipeDescriptionsRuntime ??= new RecipeDescriptions({
+      projectPath: (projectId) => this.projectPath(projectId),
+      now: () => this.now(),
+      selection: () => this.orchestratorSelection(),
+      turn: (input) => this.chat().oneTurn({ ...input, role: 'orchestrator' }),
+    });
+    return this.recipeDescriptionsRuntime;
+  }
+
   private recipeRunsRuntime?: RecipeRuns;
   private recipeRuns(): RecipeRuns {
     this.recipeRunsRuntime ??= new RecipeRuns({
@@ -850,8 +862,8 @@ export class Controller {
    * A draft asks its model before the command's transaction opens. A retry that arrives while the
    * model is still answering waits for that answer, so one key never asks a model twice.
    */
-  private draftDesignSystem(
-    command: Extract<Command, { command: 'DraftDesignSystem' }>,
+  private drafting(
+    command: Extract<Command, { command: 'DraftDesignSystem' | 'DraftRecipeFromDescription' }>,
     principal: string,
   ): Promise<CommandResult> {
     const hash = hashCanonical(command);
@@ -864,9 +876,12 @@ export class Controller {
             reason: 'idempotency-key-reused',
             next: 'Use a new key for changed command content.',
           });
-    const promise = this.designSystems()
-      .drafting(command.payload, () => this.commitCommand(command, principal))
-      .finally(() => this.drafts.delete(command.key));
+    const commit = () => this.commitCommand(command, principal);
+    const promise = (
+      command.command === 'DraftDesignSystem'
+        ? this.designSystems().drafting(command.payload, commit)
+        : this.recipeDescriptions().describing(command.payload, commit)
+    ).finally(() => this.drafts.delete(command.key));
     this.drafts.set(command.key, { hash, principal, promise });
     return promise;
   }
@@ -2263,8 +2278,12 @@ export class Controller {
     if (command.command === 'ImportChatAttachment' && !this.store.receipt(command.key))
       return this.chat().importing(command.payload, () => this.commitCommand(command, principal));
     // A replay answers from its receipt and asks no model.
-    if (command.command === 'DraftDesignSystem' && !this.store.receipt(command.key))
-      return this.draftDesignSystem(command, principal);
+    if (
+      (command.command === 'DraftDesignSystem' ||
+        command.command === 'DraftRecipeFromDescription') &&
+      !this.store.receipt(command.key)
+    )
+      return this.drafting(command, principal);
     const preparing = this.verificationPreparation;
     if (preparing?.key === command.key)
       return preparing.hash === hashCanonical(command) && preparing.principal === principal
@@ -2647,8 +2666,14 @@ export class Controller {
     if (crewsMutations.includes(command.command)) return;
     // A design system belongs to a project. A save checks its own expected version.
     if (designMutations.includes(command.command)) return;
-    // A recipe belongs to a project. A save checks its own expected version.
-    if (recipeMutations.includes(command.command) || runMutations.includes(command.command)) return;
+    // A recipe belongs to a project. A save checks its own expected version, and a draft from a
+    // description saves nothing.
+    if (
+      recipeMutations.includes(command.command) ||
+      runMutations.includes(command.command) ||
+      command.command === 'DraftRecipeFromDescription'
+    )
+      return;
     // So does a schedule, which belongs to its recipe.
     if (command.command === 'SetRecipeSchedule') return;
     // A design check reads its thread as it stands, and a finding names its own thread.
@@ -3023,6 +3048,8 @@ export class Controller {
         return recipesCommand(this.recipes(), command);
       case 'DraftRecipe':
         return draftCommand(this.store, command.payload);
+      case 'DraftRecipeFromDescription':
+        return this.recipeDescriptions().command(command.payload);
       case 'RunRecipe':
       case 'ReadRecipeRuns':
         return runsCommand(this.recipeRuns(), command, effects);

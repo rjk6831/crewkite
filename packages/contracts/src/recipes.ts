@@ -232,6 +232,20 @@ const ruleTarget = (crew: ChatCrew, to: PlanAssignRule['to']) =>
     : crewBuilders(crew).find((builder) => builder.name === to)?.selection;
 
 /**
+ * The lowest schema that holds the recipe: 2 once it has a graph or names a builder, else 1. A
+ * writer that uses it leaves a recipe with neither on schema 1, with the file and the hash it had.
+ */
+export const planRecipeSchemaFor = (recipe: {
+  graph?: unknown;
+  crew: { members: readonly { name?: string }[]; builders?: readonly unknown[] };
+}): 1 | 2 =>
+  recipe.graph !== undefined ||
+  recipe.crew.builders !== undefined ||
+  recipe.crew.members.some((member) => member.name !== undefined)
+    ? 2
+    : 1;
+
+/**
  * What a graph uses that `crew` lacks: the role of each step the graph runs, and each rule's
  * target, `fixer` or a builder's name. Both lists are empty when the crew can run the graph. The
  * recipe schema refuses a recipe with a gap, and the controller does not start a plan whose crew
@@ -335,11 +349,7 @@ export const PlanRecipeSchema = z
     return families.every((family) => family === 'local' || limits[family] !== undefined);
   }, 'A budget sets a limit for every metered provider a run can reach.')
   .refine(
-    (recipe) =>
-      recipe.schema === 2 ||
-      (recipe.graph === undefined &&
-        recipe.crew.builders === undefined &&
-        recipe.crew.members.every((member) => member.name === undefined)),
+    (recipe) => recipe.schema === 2 || planRecipeSchemaFor(recipe) === 1,
     'A graph or named builders need schema 2.',
   )
   .refine(
@@ -831,6 +841,47 @@ export const PlanRecipeDraftSchema = z.strictObject({
   defaults: z.array(line(200)).max(16),
 });
 export type PlanRecipeDraft = z.infer<typeof PlanRecipeDraftSchema>;
+
+/**
+ * Asks the orchestrator for a recipe from the person's words, in one read-only turn. It saves
+ * nothing. It is a mutation, so a retried key answers from its receipt and asks no model twice.
+ */
+export const DraftRecipeFromDescriptionPayloadSchema = z.strictObject({
+  projectId: id('prj'),
+  description: prose(1, 4000),
+});
+/** The top-level fields of a recipe, in form order: what a described draft marks. */
+export const PlanRecipeFieldSchema = z.enum([
+  'name',
+  'description',
+  'shape',
+  'crew',
+  'run',
+  'checks',
+  'trigger',
+  'work',
+  'budget',
+  'graph',
+]);
+export type PlanRecipeField = z.infer<typeof PlanRecipeFieldSchema>;
+/**
+ * A recipe drafted from a description, as the contract accepts it. `described` names the fields
+ * the answer set and `defaults` the ones CrewKite filled, each field in one of the two. Nothing is
+ * saved until the person reviews it and saves it.
+ */
+export const PlanRecipeDescribedSchema = z
+  .strictObject({
+    recipe: PlanRecipeSchema,
+    described: z.array(PlanRecipeFieldSchema).max(PlanRecipeFieldSchema.options.length),
+    defaults: z.array(PlanRecipeFieldSchema).max(PlanRecipeFieldSchema.options.length),
+  })
+  .refine(
+    (draft) =>
+      new Set([...draft.described, ...draft.defaults]).size ===
+      draft.described.length + draft.defaults.length,
+    'A field came from the description or is a default, not both.',
+  );
+export type PlanRecipeDescribed = z.infer<typeof PlanRecipeDescribedSchema>;
 
 /**
  * Runs the saved version on a new request: a new thread in its own copy, set up from the recipe,

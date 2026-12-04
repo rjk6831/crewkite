@@ -515,7 +515,8 @@ export class ControllerClient {
                                     command.command === 'RefreshGoogleAcpModels'
                                   ? 45000
                                   : // A draft runs one model turn with a three-minute deadline.
-                                    command.command === 'DraftDesignSystem'
+                                    command.command === 'DraftDesignSystem' ||
+                                      command.command === 'DraftRecipeFromDescription'
                                     ? 200000
                                     : // A remote write, its reconcile, a review comment read
                                       // and a merge readiness read run gh like a GitHub read.
