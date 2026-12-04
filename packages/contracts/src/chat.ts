@@ -908,6 +908,26 @@ export const ChatThreadSchema = z.strictObject({
     .max(64)
     .optional(),
   /**
+   * The thread's plain pushes with no settled result, oldest first, as the effect ledger holds
+   * them. The controller writes this copy so the Changes tab can offer Check and Settle. Each one
+   * keeps the thread until it settles.
+   */
+  openPushes: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^rfx_[0-7][0-9A-HJKMNP-TV-Z]{25}$/),
+        branch: z.string().min(1).max(250),
+        remote: z.string().min(1).max(100),
+        commit: z.string().regex(/^[a-f0-9]{40}$/),
+        /** False while the push's git may still run. */
+        ended: z.boolean(),
+        /** Why the push has no result, in the controller's words. */
+        line: z.string().min(1).max(600).nullable(),
+      }),
+    )
+    .max(64)
+    .optional(),
+  /**
    * A merge with the pull request's base that waits in the copy: the remote and branch it was
    * fetched from, the accepted branch it goes on and the files that conflicted. Accept clears it.
    */

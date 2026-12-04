@@ -241,8 +241,8 @@ const observed = z.strictObject({
     .nullable(),
 });
 
-/** What the person wrote when they settled a write after checking GitHub themselves. */
-const settlementNote = bounded(300, 1).regex(/\S/, 'Say what you saw on GitHub.');
+/** What the person wrote when they settled a write after checking the remote themselves. */
+const settlementNote = bounded(300, 1).regex(/\S/, 'Say what you saw on the remote.');
 
 export const RemoteEffectSchema = z
   .strictObject({

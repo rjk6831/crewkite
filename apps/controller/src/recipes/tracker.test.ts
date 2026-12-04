@@ -255,11 +255,20 @@ function harness(t: TestContext, setup: Setup) {
     });
   const chat = start();
   t.after(() => chat.close());
-  const act = (work: (effects: (() => void)[]) => CommandResult) => {
+  // Accept with no checks answers through `settled` once its branch is written, after the
+  // command commits.
+  const act = (
+    work: (effects: (() => void)[], settled: (result: CommandResult) => void) => CommandResult,
+  ) => {
     const effects: (() => void)[] = [];
-    const result = store.transaction(() => work(effects));
+    let later: CommandResult | undefined;
+    const result = store.transaction(() =>
+      work(effects, (value) => {
+        later = value;
+      }),
+    );
     for (const effect of effects) effect();
-    return result;
+    return later ?? result;
   };
   const subscriptions = new Set<() => void>();
   t.after(() => {
@@ -500,11 +509,12 @@ test('a run follows its thread from running to ready, and Accept settles it', {
   // Accept comes later, with other readings. The run keeps the end it had when it became ready.
   h.clock.advance(60_000);
   h.left.openai = 5;
-  const accepted = h.act((effects) =>
+  const accepted = h.act((effects, settled) =>
     h.chat.accept(
       { taskId: h.taskId, branch: 'feat/split-work' },
       { name: 'Fixture', email: 'fixture@example.invalid' },
       effects,
+      settled,
     ),
   );
   assert.equal(accepted.outcome, 'applied', JSON.stringify(accepted));
@@ -776,11 +786,12 @@ test('a run that changes nothing reads no-change, and a failed or stopped plan r
       mode: 'balanced',
       act: async (h) => {
         await pause(h);
-        const accepted = h.act((effects) =>
+        const accepted = h.act((effects, settled) =>
           h.chat.accept(
             { taskId: h.taskId, branch: 'feat/part-one' },
             { name: 'Fixture', email: 'fixture@example.invalid' },
             effects,
+            settled,
           ),
         );
         assert.equal(accepted.outcome, 'applied', JSON.stringify(accepted));
@@ -806,11 +817,12 @@ test('a run that changes nothing reads no-change, and a failed or stopped plan r
       act: async (h) => {
         await pause(h);
         assert.equal(h.run().state, 'asked');
-        h.act((effects) =>
+        h.act((effects, settled) =>
           h.chat.accept(
             { taskId: h.taskId, branch: 'feat/part-one' },
             { name: 'Fixture', email: 'fixture@example.invalid' },
             effects,
+            settled,
           ),
         );
         assert.ok(answerChecks(h, 'deny'), 'Accept asked about its checks');

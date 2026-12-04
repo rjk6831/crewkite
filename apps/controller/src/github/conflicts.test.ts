@@ -118,8 +118,18 @@ async function accepted(
       });
     });
   const thread = () => service.readThread({ taskId, limit: 100 });
-  const accept = (branch: string) =>
-    store.transaction(() => service.accept({ taskId, branch }, identity));
+  // Accept with no checks answers through `settled` once its branch is written.
+  const accept = (branch: string) => {
+    const effects: (() => void)[] = [];
+    let settled: CommandResult | undefined;
+    const first = store.transaction(() =>
+      service.accept({ taskId, branch }, identity, effects, (result) => {
+        settled = result;
+      }),
+    );
+    for (const effect of effects) effect();
+    return settled ?? first;
+  };
 
   const built = ended('assistant');
   const effects: (() => void)[] = [];

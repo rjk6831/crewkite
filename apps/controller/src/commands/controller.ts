@@ -29,6 +29,7 @@ import {
   CommandResultSchema,
   CommandSchema,
   type Connection,
+  canonicalJson,
   type Event,
   googleTermsCurrent,
   isOpenAiLocalEndpoint,
@@ -545,6 +546,14 @@ export class Controller {
       this.taskOperations().recover();
       this.chat().recover();
       this.remoteEffects().recover();
+      // After the GitHub writes, so their ledger rows already read unresolved.
+      this.store.transaction(() =>
+        this.remoteEffects().ledger.recover((taskId) => {
+          const task = this.store.get<Task>('task', taskId);
+          return task && this.projectPath(task.projectId);
+        }),
+      );
+      this.chat().showOpenPushes();
       this.armQuotaRetries();
       for (const row of this.store.db
         .prepare("SELECT candidate_id FROM publications WHERE state='prepared'")
@@ -581,6 +590,7 @@ export class Controller {
       fetch: options.webhookFetch ?? fetch,
       now: () => new Date(this.now()),
       log: options.webhookLog ?? ((line) => process.stderr.write(`${line}\n`)),
+      ledger: this.remoteEffects().ledger,
     });
     // Recovery told the tracker what it stopped. A run whose thread it left waiting or finished
     // is read again from the thread once. A failure here leaves the rows as they are, and the
@@ -2308,8 +2318,11 @@ export class Controller {
     // The write's own state answers a repeat, so neither keeps a receipt.
     if (command.command === 'ConfirmRemoteEffect')
       return this.remoteEffects().confirm(command.payload);
+    // A plain push has a ledger row and no GitHub record. The same command reads its remote.
     if (command.command === 'ReconcileRemoteEffect')
-      return this.remoteEffects().reconcile(command.payload);
+      return this.store.remoteEffect(command.payload.effectId)
+        ? this.remoteEffects().reconcile(command.payload)
+        : this.chat().reconcilePush(command.payload);
     if (command.command === 'ReadReviewComments')
       return this.remoteEffects().readReviewComments(command.payload);
     if (command.command === 'ReadMergeReadiness')
@@ -2976,7 +2989,13 @@ export class Controller {
       case 'RunExtensionCommand':
         return this.extensions().run(command.payload);
       case 'AcceptChatChanges':
-        return this.chat().accept(command.payload, this.options.identity, effects);
+        // Accept with no checks writes the branch after this command commits. Its result takes
+        // the place of the receipt's outcome-unknown in the transaction that wrote the branch.
+        return this.chat().accept(command.payload, this.options.identity, effects, (result) =>
+          this.store.db
+            .prepare('UPDATE receipts SET result=? WHERE command_key=?')
+            .run(canonicalJson(CommandResultSchema.parse(result)), command.key),
+        );
       case 'ReadAcceptance':
         return this.chat().readAcceptance(command.payload);
       case 'CancelAcceptance':
@@ -3128,7 +3147,9 @@ export class Controller {
       case 'CancelRemoteEffect':
         return this.remoteEffects().cancel(command.payload);
       case 'SettleRemoteEffect':
-        return this.remoteEffects().settle(command.payload);
+        return this.store.remoteEffect(command.payload.effectId)
+          ? this.remoteEffects().settle(command.payload)
+          : this.chat().settlePush(command.payload);
       case 'ReadRemoteEffectPreview':
         return this.remoteEffects().preview(command.payload);
       case 'SetFamilyModel': {

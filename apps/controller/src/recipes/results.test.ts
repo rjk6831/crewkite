@@ -205,11 +205,20 @@ function harness(t: TestContext, setup: Setup) {
     return { chat, recorder };
   };
   const { chat, recorder } = start();
-  const act = (work: (effects: (() => void)[]) => CommandResult) => {
+  // Accept with no checks answers through `settled` once its branch is written, after the
+  // command commits.
+  const act = (
+    work: (effects: (() => void)[], settled: (result: CommandResult) => void) => CommandResult,
+  ) => {
     const effects: (() => void)[] = [];
-    const result = store.transaction(() => work(effects));
+    let later: CommandResult | undefined;
+    const result = store.transaction(() =>
+      work(effects, (value) => {
+        later = value;
+      }),
+    );
     for (const effect of effects) effect();
-    return result;
+    return later ?? result;
   };
   const until = (match: (event: Event) => boolean) =>
     new Promise<Event>((resolve) => {
@@ -589,11 +598,12 @@ test("a record's final state moves once, from waiting to what the person decided
   };
   const finals = (h: H) => [...new Set(h.records().map((record) => record.final))].join();
   const accept = (h: H, branch: string) =>
-    h.act((effects) =>
+    h.act((effects, settled) =>
       h.chat.accept(
         { taskId: h.taskId, branch },
         { name: 'Fixture', email: 'fixture@example.invalid' },
         effects,
+        settled,
       ),
     );
   const discard = (path: string) => (h: H) => {

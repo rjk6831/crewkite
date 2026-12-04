@@ -41,6 +41,143 @@ export function gitAndGhEnvironment(source: NodeJS.ProcessEnv): Record<string, s
   return environment;
 }
 
+/**
+ * The commit `git ls-remote <remote> <ref>` lists for exactly `ref`, or '' when there is none.
+ * git matches the pattern against the tail of each ref, so `refs/heads/a` also lists a ref such as
+ * `refs/heads/x/refs/heads/a`. Only the line whose ref column is `ref` counts.
+ */
+export function listedTip(stdout: string, ref: string): string {
+  for (const line of stdout.split('\n')) {
+    const [commit, name] = line.trim().split(/\s+/);
+    if (name === ref && commit) return commit;
+  }
+  return '';
+}
+
+/**
+ * Any `scheme://user:password@` part of a URL in `text`, dropped before CrewKite prints it. The
+ * match runs to the last `@` before the path, so a password holding a quote or an `@` goes too.
+ */
+export const withoutUserinfo = (text: string) =>
+  text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1');
+
+/**
+ * The URL git really reads for a URL it is given, from `git ls-remote --get-url <url>`, or null
+ * when that failed. git applies insteadOf to every read, so a read can go somewhere else, and a
+ * failed answer says nothing about where.
+ */
+export const readTarget = (code: number | null, stdout: string) =>
+  code === 0 ? stdout.trim() || null : null;
+
+/** The line for a read that insteadOf sent away from the URL a push went to. */
+export const rewrittenRead = (read: string, url: string) =>
+  withoutUserinfo(
+    `git reads ${read} in place of ${url}, so a read cannot show this push. Settle it yourself once you have checked ${url}.`,
+  );
+
+// What git and ssh print after the line that says why a transport failed. Those lines add nothing,
+// so the line before them is git's last word. git prints the first one only when its first read
+// from the remote fails, before it sends anything.
+const COULD_NOT_READ = /^fatal: Could not read from remote repository\.$/;
+const TRAILER = [
+  /^fatal: Could not read from remote repository\.$/,
+  /^Please make sure you have the correct access rights$/,
+  /^and the repository exists\.$/,
+];
+// Only these stop git before it sends anything, from git's own fatal line or the ssh client's.
+const STOPPED =
+  /^(?:fatal|ssh):.*(?:permission denied|authentication failed|could not read (?:username|password)|repository not found|repository '.*' not found|does not appear to be a git repository|could not resolve host|connection refused|network is unreachable)/i;
+// git ends its own push report with ref status lines, one error line and hints.
+const REPORT_TAIL = /^(?:\s|error: failed to push some refs to |hint: )/;
+
+/** git's stderr as trimmed lines, with the trailer after its last word dropped. */
+function lastWords(stderr: string) {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  while (lines.length && TRAILER.some((trailer) => trailer.test(lines.at(-1) ?? ''))) lines.pop();
+  return lines;
+}
+
+/**
+ * git's own report of a push: the lines after its last `To <url>` line. A pre-push hook can print
+ * a To line of its own, and git can go on after its report and end another way, so any line there
+ * that git's report does not end with means the lines are not git's report.
+ */
+function pushReport(stderr: string) {
+  const lines = stderr.split(/\r?\n/);
+  const to = lines.findLastIndex((line) => line.startsWith('To '));
+  if (to < 0) return [];
+  const report = lines.slice(to + 1);
+  return report.some((line) => line.trim() && !REPORT_TAIL.test(line)) ? [] : report;
+}
+
+// git prints these only once it is past its first read of the remote.
+const PAST_FIRST_READ = /^(?:To |send-pack: |error: RPC failed|error: failed to push some refs)/;
+
+/**
+ * Whether git's stderr ends with an answer that proves it stopped before it sent anything: git's
+ * trailer about reading the remote with nothing after it, or a last word git or the ssh client
+ * prints only then. A pre-push hook, an ssh wrapper or a credential helper can print a `fatal:`
+ * line before git goes on, and a hook's child can print one after git ended, so the end counts
+ * only when nothing before it shows git got past its first read.
+ */
+export function stoppedBeforeSending(stderr: string) {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const words = lastWords(stderr);
+  const trailer = lines.slice(words.length).some((line) => COULD_NOT_READ.test(line));
+  const before = trailer ? words : words.slice(0, -1);
+  if (before.some((line) => PAST_FIRST_READ.test(line))) return false;
+  return trailer || STOPPED.test(words.at(-1) ?? '');
+}
+
+/**
+ * Whether git's own report rejected the push of `commit` to `branch`: declined by a remote hook,
+ * or moved. CrewKite pushes `<commit>:<ref>`, so git names the whole commit as the source. A tag
+ * pushed beside it can share the branch's short name, and git prints it with no `refs/` prefix.
+ */
+export function rejectedBranch(
+  stderr: string,
+  branch: string,
+  commit: string,
+): 'declined' | 'moved' | null {
+  for (const line of pushReport(stderr)) {
+    const found = /! \[(remote )?rejected\]\s+(\S+)\s+->\s+(\S+)/.exec(line);
+    if (
+      found &&
+      found[2] === commit &&
+      (found[3] === branch || found[3] === `refs/heads/${branch}`)
+    )
+      return found[1] ? 'declined' : 'moved';
+  }
+  return null;
+}
+
+/**
+ * The line of a failed push that says why: a rejection in git's own report, else its last word
+ * when that shows it stopped before sending, or the trailer when that is all it printed, else
+ * git's last `fatal:` line, else its last `error:` line. A hook's or a helper's other lines never
+ * stand for git's answer.
+ */
+export function answerLine(stderr: string): string | undefined {
+  const lines = lastWords(stderr);
+  const stopped = stoppedBeforeSending(stderr)
+    ? (lines.at(-1) ?? 'fatal: Could not read from remote repository.')
+    : undefined;
+  const line =
+    pushReport(stderr)
+      .map((part) => part.trim())
+      .findLast((part) => part.startsWith('! [')) ??
+    stopped ??
+    lines.findLast((part) => part.startsWith('fatal:')) ??
+    lines.findLast((part) => part.startsWith('error:'));
+  return line && withoutUserinfo(line);
+}
+
 export type RemoteRead =
   | { kind: 'github'; repo: GitHubRepository }
   /** A remote git can reach that is no GitHub repository: a path, file://, git://, another host. */

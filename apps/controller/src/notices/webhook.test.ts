@@ -25,6 +25,7 @@ import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { type ChatAdapter, chatFailure } from '../chat/adapter.ts';
 import { ChatService } from '../chat/service.ts';
+import { EffectLedger } from '../effects/ledger.ts';
 import { RemoteEffects } from '../github/effects.ts';
 import type { PlanEvent } from '../recipes/events.ts';
 import { installedTools, setup } from '../store/controller-fixture.ts';
@@ -1128,12 +1129,25 @@ test('a redirect is refused and a key in a title is redacted', { timeout: 30000 
       else waiting.push({ count, resolve });
     });
 
+  const directory = mkdtempSync(join(tmpdir(), 'ck-webhook-'));
+  const store = new Store(join(directory, 'state.sqlite'));
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.applyMigrations(fileURLToPath(new URL('../../migrations/', import.meta.url)));
+  const ids = createTestIds();
   const logs: string[] = [];
   const notifier = new WebhookNotifier({
     address: () => `http://127.0.0.1:${port}/hook`,
     fetch,
     now: () => new Date('2026-11-18T14:05:00.000Z'),
     log: (entry) => logs.push(entry),
+    ledger: new EffectLedger({
+      store,
+      now: () => '2026-11-18T14:05:00.000Z',
+      id: () => ids('rfx'),
+    }),
   });
   t.after(() => notifier.close());
 

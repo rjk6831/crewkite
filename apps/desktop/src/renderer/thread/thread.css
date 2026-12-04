@@ -2040,6 +2040,11 @@ button.th-first-run-item:hover {
 .th-gh-actions .th-button {
   margin-top: 0;
 }
+/* A Check that is reading keeps focus, so it says it waits without the disabled attribute. */
+.th-gh-actions .th-button[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
 .th-gh-link {
   justify-self: start;
   padding: 0;

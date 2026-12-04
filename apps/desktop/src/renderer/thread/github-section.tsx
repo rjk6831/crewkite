@@ -5,7 +5,15 @@ import type {
   RepositoryPolicy,
   ReviewCommentsRead,
 } from '@crewkite/contracts';
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useState } from 'react';
+import {
+  type FormEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
 import {
   cancelWrite,
   checkChatMerge,
@@ -52,20 +60,33 @@ const notes = new Map<string, string>();
 // Writes this window proposed, sent or checked. A Done line shows only for these, so an old write
 // that ended long ago does not crowd the tab.
 const touched = new Set<string>();
-// Unknown writes whose Check in this window read GitHub and could not settle them. Only these offer
-// "I checked GitHub", since the controller takes the person's word only after its own read.
+// Unknown writes and pushes whose Check in this window read the remote and could not settle them.
+// Only these offer the settle form, since the controller takes the person's word only after its
+// own read.
 const unproven = new Set<string>();
 const UNPROVEN = new Set([
   'remote-unreadable',
   'remote-write-may-land',
   'remote-write-process-unknown',
+  'remote-write-unproven',
+  'push-unresolved',
+  'push-running',
+  'push-unchanged',
 ]);
 // Unknown writes whose last Check here found their process still running. Settling one by hand
 // stays possible, and the form says it may still reach GitHub.
 const running = new Set<string>();
 
 // The controller's own sentence is the message, except where the write's state already says it.
-const SAID_BY_STATE = new Set(['remote-write-refused', 'remote-result-unknown']);
+// A push row says its own line, which names whether its git may still run, and a push that ended
+// is said once, in the section's announcement.
+const SAID_BY_STATE = new Set([
+  'remote-write-refused',
+  'remote-result-unknown',
+  'push-unresolved',
+  'push-running',
+  'push-settled',
+]);
 
 function remember(answer: WriteStep) {
   if (!answer.effect) return;
@@ -104,30 +125,39 @@ export function useRemoteWrites(source: ThreadSource, taskId: string) {
 }
 
 /**
- * Runs one write step at a time for a part of the tab and keeps what it said. The list is read
- * again after every step, so the row shows the record's own state.
+ * Runs one write step at a time for a part of the tab and keeps what it said, with the key of the
+ * step that said it, so a row can show its own message. The list is read again after every step,
+ * so the row shows the record's own state.
  */
+type Said = { key: string; text: string; quiet?: boolean };
+
 function useWriteStep(reread: () => void) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [said, setSaid] = useState<Said | null>(null);
   const run = async (key: string, step: () => Promise<WriteStep>) => {
     setBusy(key);
-    setMessage(null);
+    setSaid(null);
     try {
       const answer = await step();
       remember(answer);
-      if (!answer.ok && !(answer.reason && SAID_BY_STATE.has(answer.reason)))
-        setMessage(answer.message);
+      if (!answer.ok && !(answer.reason && SAID_BY_STATE.has(answer.reason)) && answer.message)
+        // A Check that found nothing new is news, not a failure.
+        setSaid({ key, text: answer.message, quiet: answer.reason === 'push-unchanged' });
       return answer;
     } catch (failure) {
-      setMessage(failure instanceof Error ? failure.message : 'The step did not run.');
+      setSaid({
+        key,
+        text: failure instanceof Error ? failure.message : 'The step did not run.',
+      });
       return null;
     } finally {
       setBusy(null);
       reread();
     }
   };
-  return { busy, message, run };
+  /** What the last step of the write `id` said, for its own row. */
+  const messageOf = (id: string) => (said?.key.endsWith(`:${id}`) ? said : null);
+  return { busy, message: said?.text ?? null, messageOf, run };
 }
 
 type Settlement = 'applied' | 'not-applied';
@@ -140,37 +170,49 @@ const NOTE_BYTES = 300;
 function SettleForm({
   busy,
   stillRunning,
+  where = 'GitHub',
+  what = 'this write',
+  label,
   onSettle,
   onClose,
 }: {
   busy: boolean;
+  /** What Confirm's accessible name says it settles, where rows of several writes show. */
+  label?: string;
   /** The last Check found the write's process still running. */
   stillRunning: boolean;
+  /** Where the write went: GitHub, or the plain remote a push named. */
+  where?: string;
+  /** What the caution calls the write. */
+  what?: string;
   onSettle: (outcome: Settlement, note: string) => void;
   onClose: () => void;
 }) {
   const name = useId();
+  // The form opens from a link that goes away, so focus moves to its first choice.
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => first.current?.focus(), []);
   const [outcome, setOutcome] = useState<Settlement | null>(null);
   const [note, setNote] = useState('');
   const long = new TextEncoder().encode(note.trim()).byteLength > NOTE_BYTES;
   const ready = outcome !== null && note.trim() !== '' && !long;
   return (
     <fieldset className="th-gh-form th-gh-settle">
-      <legend>What GitHub shows</legend>
+      <legend>What {where} shows</legend>
       {stillRunning && (
         <p className="th-gh-caution" role="note">
-          A process from this write was still running when CrewKite last looked. It may still reach
-          GitHub.
+          If you settle {what} now, it may still reach {where}.
         </p>
       )}
       <label className="check-row">
         <input
+          ref={first}
           type="radio"
           name={name}
           checked={outcome === 'applied'}
           onChange={() => setOutcome('applied')}
         />
-        Mark as done on GitHub
+        Mark as done on {where}
       </label>
       <label className="check-row">
         <input
@@ -188,7 +230,7 @@ function SettleForm({
           rows={2}
           maxLength={NOTE_BYTES}
           required
-          placeholder="What you saw on GitHub"
+          placeholder={`What you saw on ${where}`}
           onChange={(event) => setNote(event.target.value)}
         />
       </label>
@@ -198,6 +240,7 @@ function SettleForm({
           type="button"
           className="th-button"
           disabled={busy || !ready}
+          aria-label={label ? `Confirm what you saw for ${label}` : undefined}
           onClick={() => outcome && onSettle(outcome, note.trim())}
         >
           Confirm
@@ -226,10 +269,16 @@ function WriteRow({
   onCheck,
   onSettle,
   onPreview,
+  checkName,
+  message = null,
   children,
 }: {
   effect: RemoteEffect;
   confirmLabel: string;
+  /** What this row's last step said, where the row shows its own message. */
+  message?: Said | null;
+  /** What the Check button's accessible name says it checks, where rows of several writes show. */
+  checkName?: string;
   /** A step of this part of the tab is running, so every button waits. */
   busy: boolean;
   /** This window's confirm of this write is on its way. */
@@ -287,20 +336,34 @@ function WriteRow({
             </button>
           )}
           {view.actions.includes('check') && (
-            <button type="button" className="th-button" disabled={busy} onClick={onCheck}>
+            // Disabled would drop focus while the read runs, so it waits through aria-disabled.
+            <button
+              type="button"
+              className="th-button"
+              aria-disabled={busy}
+              aria-label={checkName ? `Check ${checkName}` : undefined}
+              onClick={() => !busy && onCheck()}
+            >
               Check
             </button>
           )}
           {checked && !settling && (
-            <button type="button" className="th-gh-link" onClick={() => setSettling(true)}>
+            <button
+              type="button"
+              className="th-gh-link"
+              aria-label={checkName ? `I checked GitHub for ${checkName}` : undefined}
+              onClick={() => setSettling(true)}
+            >
               I checked GitHub
             </button>
           )}
         </div>
       )}
+      <StepMessage text={message?.text ?? null} quiet={message?.quiet} />
       {checked && settling && (
         <SettleForm
           busy={busy}
+          label={checkName}
           stillRunning={running.has(effect.id)}
           onSettle={onSettle}
           onClose={() => setSettling(false)}
@@ -315,29 +378,250 @@ const rowActions = (
   source: ThreadSource,
   step: ReturnType<typeof useWriteStep>,
   effect: RemoteEffect,
+  /** Hears the sentence for a row a Check, Cancel or Settle ended. */
+  ended?: (said: string) => void,
 ) => ({
   busy: step.busy !== null,
   sending: step.busy === `confirm:${effect.id}`,
   onConfirm: () => void step.run(`confirm:${effect.id}`, () => confirmWrite(source, effect.id)),
-  onCancel: () => void step.run(`cancel:${effect.id}`, () => cancelWrite(source, effect.id)),
+  onCancel: () =>
+    void step.run(`cancel:${effect.id}`, async () => {
+      const answer = await cancelWrite(source, effect.id);
+      if (answer.ok) ended?.('You cancelled this write. Nothing was sent.');
+      return answer;
+    }),
   onCheck: () =>
     void step.run(`check:${effect.id}`, async () => {
       const answer = await checkWrite(source, effect.id);
       if (answer.reason && UNPROVEN.has(answer.reason)) unproven.add(effect.id);
-      if (answer.reason === 'remote-write-may-land') running.add(effect.id);
+      if (answer.reason === 'remote-write-may-land' || answer.reason === 'push-running')
+        running.add(effect.id);
       else running.delete(effect.id);
+      const state = answer.effect?.state;
+      if (state === 'applied') ended?.(answer.message ?? 'GitHub shows this write.');
+      else if (state === 'refused') ended?.(answer.message ?? 'GitHub does not show this write.');
       return answer;
     }),
   onSettle: (outcome: Settlement, note: string) =>
-    void step.run(`settle:${effect.id}`, () => settleWrite(source, effect.id, outcome, note)),
+    void step.run(`settle:${effect.id}`, async () => {
+      const answer = await settleWrite(source, effect.id, outcome, note);
+      if (answer.ok)
+        ended?.(
+          outcome === 'applied'
+            ? 'You marked this write as done on GitHub.'
+            : 'You marked this write as not sent.',
+        );
+      return answer;
+    }),
   onPreview: () => void step.run(`preview:${effect.id}`, () => readWritePreview(source, effect.id)),
 });
 
-const StepMessage = ({ text }: { text: string | null }) =>
+type OpenPush = NonNullable<ChatThread['openPushes']>[number];
+
+/**
+ * A push to a plain remote with no settled result, from the thread's own record. It keeps the
+ * thread until it settles. Check reads the remote again, and once Check could not settle it, the
+ * person can settle it from what they saw there.
+ */
+function PushRow({
+  push,
+  source,
+  step,
+  ended,
+  shared,
+}: {
+  push: OpenPush;
+  source: ThreadSource;
+  step: ReturnType<typeof useWriteStep>;
+  /** Hears the sentence for a push a Check or Settle ended. */
+  ended: (said: string) => void;
+  /** Another row of the section names the same remote, so the settle link names the branch. */
+  shared: boolean;
+}) {
+  const [settling, setSettling] = useState(false);
+  const busy = step.busy !== null;
+  const checked = unproven.has(push.id);
+  const name = `the push of ${push.commit.slice(0, 12)} to ${push.branch} on ${push.remote}`;
+  const check = () =>
+    void step.run(`check:${push.id}`, async () => {
+      const answer = await checkWrite(source, push.id);
+      if (answer.reason && UNPROVEN.has(answer.reason)) unproven.add(push.id);
+      else unproven.delete(push.id);
+      // A Check that changed nothing leaves what the last one found about git.
+      if (answer.reason === 'push-running') running.add(push.id);
+      else if (answer.reason !== 'push-unchanged') running.delete(push.id);
+      if (answer.ok || answer.reason === 'push-settled')
+        ended(answer.message ?? `${push.remote} shows the push of ${push.branch}.`);
+      return answer;
+    });
+  const settle = (outcome: Settlement, note: string) =>
+    void step.run(`settle:${push.id}`, async () => {
+      const answer = await settleWrite(source, push.id, outcome, note);
+      if (answer.ok)
+        ended(
+          outcome === 'applied'
+            ? `You marked the push of ${push.branch} as done on ${push.remote}.`
+            : `You marked the push of ${push.branch} as not sent.`,
+        );
+      return answer;
+    });
+  return (
+    <div className={`th-gh-write is-${push.ended ? 'unknown' : 'busy'}`}>
+      <p className="th-gh-state" role="status">
+        <span className="th-gh-pill">{push.ended ? 'Unknown' : 'Sending'}</span>
+        <span>
+          {push.line ??
+            `CrewKite cannot tell whether ${push.remote} took this push. Choose Check to read ${push.remote} again, or settle it yourself.`}
+        </span>
+      </p>
+      <p className="th-muted">
+        Push of {push.commit.slice(0, 12)} to {push.branch} on {push.remote}
+      </p>
+      <div className="th-gh-actions">
+        {/* Disabled would drop focus while the read runs, so it waits through aria-disabled. */}
+        <button
+          type="button"
+          className="th-button"
+          aria-disabled={busy}
+          aria-label={`Check ${name}`}
+          onClick={() => !busy && check()}
+        >
+          Check
+        </button>
+        {checked && !settling && (
+          <button
+            type="button"
+            className="th-gh-link"
+            aria-label={`I checked ${push.remote} for ${name}`}
+            onClick={() => setSettling(true)}
+          >
+            I checked {push.remote}
+            {shared && ` for ${push.branch}`}
+          </button>
+        )}
+      </div>
+      <StepMessage
+        text={step.messageOf(push.id)?.text ?? null}
+        quiet={step.messageOf(push.id)?.quiet}
+      />
+      {checked && settling && (
+        <SettleForm
+          busy={busy}
+          label={name}
+          stillRunning={running.has(push.id)}
+          where={push.remote}
+          what="this push"
+          onSettle={settle}
+          onClose={() => setSettling(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** A GitHub write in words, for a row shown away from its branch's steps. */
+function writeName(effect: RemoteEffect): string {
+  const { request, target } = effect;
+  switch (request.kind) {
+    case 'push':
+      return `Push of ${request.commit.slice(0, 12)} to ${target.branch} on GitHub`;
+    case 'pr-open':
+      return `Pull request from ${target.branch}`;
+    case 'pr-update':
+      return `Update of pull request #${target.pr}`;
+    case 'pr-ready':
+      return `Pull request #${target.pr} ready for review`;
+    case 'pr-draft':
+      return `Pull request #${target.pr} back to draft`;
+    case 'review-reply':
+      return `Reply on pull request #${target.pr}`;
+    case 'rerun':
+      return `CI rerun for ${target.branch}`;
+    case 'merge':
+      return `Merge of pull request #${target.pr}`;
+  }
+}
+
+const HELD = new Set<RemoteEffect['state']>(['confirmed', 'sent', 'unknown']);
+
+/**
+ * Every write that keeps the thread and that the branch's own steps do not show: each plain push
+ * with no settled result, and each GitHub write of another branch that is confirmed, sent or
+ * unknown. A GitHub push shows where Push is, whatever its branch, so it is left out here. The
+ * thread's delete refusal names this heading. Each row shows what its own last step said. When a
+ * row ends, focus moves to the heading and the section says what happened.
+ */
+function HeldWrites({
+  source,
+  thread,
+  branch,
+  effects,
+  reread,
+}: {
+  source: ThreadSource;
+  thread: ChatThread | null;
+  branch: string;
+  effects: readonly RemoteEffect[];
+  reread: () => void;
+}) {
+  const step = useWriteStep(reread);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
+  const [said, setSaid] = useState('');
+  const pushes = thread?.openPushes ?? [];
+  const writes = effects.filter(
+    (effect) => HELD.has(effect.state) && effect.kind !== 'push' && effect.target.branch !== branch,
+  );
+  const ended = (text: string) => {
+    setSaid(text);
+    heading.current?.focus();
+  };
+  if (!pushes.length && !writes.length && !said) return null;
+  return (
+    <section className="th-gh-block" aria-labelledby={titleId}>
+      <h3 className="th-gh-title" id={titleId} ref={heading} tabIndex={-1}>
+        Writes with no result
+      </h3>
+      <p className="th-muted" role="status" aria-live="polite">
+        {said}
+      </p>
+      {pushes.map((push) => (
+        <PushRow
+          key={push.id}
+          push={push}
+          source={source}
+          step={step}
+          ended={ended}
+          shared={pushes.some((other) => other.id !== push.id && other.remote === push.remote)}
+        />
+      ))}
+      {writes.map((effect) => (
+        <WriteRow
+          key={effect.id}
+          effect={effect}
+          confirmLabel="Confirm"
+          checkName={`the ${writeName(effect).replace(/^./, (first) => first.toLowerCase())}${effect.kind !== 'push' && effect.target.headSha ? ` at ${effect.target.headSha.slice(0, 12)}` : ''}`}
+          {...rowActions(source, step, effect, ended)}
+          message={step.messageOf(effect.id)}
+        >
+          <p className="th-muted">{writeName(effect)}</p>
+        </WriteRow>
+      ))}
+    </section>
+  );
+}
+
+const StepMessage = ({ text, quiet = false }: { text: string | null; quiet?: boolean }) =>
   text ? (
-    <p className="th-error" role="alert">
-      {text}
-    </p>
+    quiet ? (
+      <p className="th-muted" role="status">
+        {text}
+      </p>
+    ) : (
+      <p className="th-error" role="alert">
+        {text}
+      </p>
+    )
   ) : null;
 
 type PullRequestText = { title: string; body: string; draft: boolean };
@@ -1401,6 +1685,13 @@ export function GitSteps({
 
   return (
     <div className="th-changes">
+      <HeldWrites
+        source={source}
+        thread={thread}
+        branch={branch}
+        effects={effects}
+        reread={reread}
+      />
       {pushWrite?.request.kind === 'push' && (holding || (!pushed && pushWrite.settled)) && (
         <WriteRow effect={pushWrite} confirmLabel="Push" {...rowActions(source, step, pushWrite)}>
           <p className="th-muted">

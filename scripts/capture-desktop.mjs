@@ -847,6 +847,116 @@ const githubStates = [
   ['plain-check-bad-base', 'gh-plain', (page) => plainCheck(page, 'Release/1.2', false)],
   ['plain-check-passed', 'gh-plain', (page) => plainCheck(page, 'main')],
   ['plain-check-refused', 'gh-plain', (page) => plainCheck(page, 'release/next')],
+  // Two pushes to origin, which is not GitHub here, that have no settled result. The first one's
+  // git is gone, and the second one's may still run. Both show under Writes with no result.
+  [
+    'plain-pushes',
+    'gh-plain-pushes',
+    async (page) => {
+      await changesTab(page);
+      await into(page.getByRole('region', { name: 'Writes with no result' }));
+    },
+  ],
+  [
+    'plain-pushes-settle',
+    'gh-plain-pushes',
+    async (page) => {
+      await changesTab(page);
+      await button(
+        page,
+        'Check the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      ).click();
+      await button(
+        page,
+        'I checked origin for the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      ).click();
+      await page.getByLabel('Mark as done on origin').check();
+      await page.getByLabel('Note').fill('feat/net-minor-totals is at 9d3c7a1 on origin.');
+      await into(page.locator('.th-gh-settle'));
+    },
+  ],
+  [
+    'plain-pushes-running',
+    'gh-plain-pushes',
+    async (page) => {
+      await changesTab(page);
+      await button(
+        page,
+        'Check the push of 2b7e4f9a0c3d to feat/net-minor-rounding on origin',
+      ).click();
+      await page
+        .getByText('feat/net-minor-rounding is not on origin now.', { exact: false })
+        .waitFor();
+      await button(
+        page,
+        'I checked origin for the push of 2b7e4f9a0c3d to feat/net-minor-rounding on origin',
+      ).click();
+      await into(page.locator('.th-gh-settle'));
+    },
+  ],
+  // A second Check that reads nothing new says so in its own row.
+  [
+    'plain-pushes-unchanged',
+    'gh-plain-pushes',
+    async (page) => {
+      await changesTab(page);
+      const check = button(
+        page,
+        'Check the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      );
+      await check.click();
+      await button(
+        page,
+        'I checked origin for the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      ).waitFor();
+      await check.click();
+      await page.getByText('CrewKite checked origin again. Nothing changed.').waitFor();
+      await into(page.getByRole('region', { name: 'Writes with no result' }));
+    },
+  ],
+  [
+    'plain-pushes-settled',
+    'gh-plain-pushes',
+    async (page) => {
+      await changesTab(page);
+      await button(
+        page,
+        'Check the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      ).click();
+      await button(
+        page,
+        'I checked origin for the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      ).click();
+      await page.getByLabel('Mark as done on origin').check();
+      await page.getByLabel('Note').fill('feat/net-minor-totals is at 9d3c7a1 on origin.');
+      await button(
+        page,
+        'Confirm what you saw for the push of 9d3c7a1e5f2b to feat/net-minor-totals on origin',
+      ).click();
+      await page
+        .getByText('You marked the push of feat/net-minor-totals as done on origin.')
+        .waitFor();
+      await into(page.getByRole('region', { name: 'Writes with no result' }));
+    },
+  ],
+  // A pull request open for an earlier branch, with no result, shows apart from the current
+  // branch's steps.
+  [
+    'held-elsewhere',
+    'gh-held-elsewhere',
+    async (page) => {
+      await changesTab(page);
+      await button(
+        page,
+        'Check the pull request from feat/net-minor-totals at 9d3c7a1e5f2b',
+      ).click();
+      await button(
+        page,
+        'I checked GitHub for the pull request from feat/net-minor-totals at 9d3c7a1e5f2b',
+      ).click();
+      await into(page.locator('.th-gh-settle'));
+    },
+  ],
   // A GitHub thread with an open pull request offers Merge and Check merge together.
   [
     'pr-check-merge',

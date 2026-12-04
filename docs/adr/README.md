@@ -61,6 +61,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0061](0061-run-the-newest-verified-client-copy.md) | Run the newest verified copy of each provider's client | Proposed |
 | [0062](0062-a-recipe-graph-is-data-the-runner-obeys.md) | A recipe graph is data the runner obeys | Proposed |
 | [0063](0063-design-tokens-have-references-modes-and-an-enforcement-mode.md) | Design tokens have references, modes and an enforcement mode | Proposed |
+| [0064](0064-a-chat-threads-effects-and-webhook-posts-have-a-ledger-row.md) | A chat thread's effects and webhook posts have a ledger row | Proposed |
 | [0065](0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md) | The controller picks each plan's graph from a locked catalog | Proposed |
 
 ## Writing a new record
