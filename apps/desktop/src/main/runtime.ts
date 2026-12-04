@@ -260,6 +260,8 @@ async function homeController(home: string, root: string) {
   };
 }
 
+export const ALREADY_OPEN =
+  'CrewKite is already open with this profile. Use the window that is open.';
 /**
  * What a launch says when another CrewKite already holds this profile. Electron's lock answers
  * only yes or no, and a running 0.1.0 cannot reply, so the controller record in the home tells an
@@ -270,7 +272,7 @@ export async function secondLaunchMessage(paths: Pick<RuntimePaths, 'home' | 'ro
     const { refusal } = await homeController(paths.home, paths.root);
     if (refusal) return refusal;
   } catch {}
-  return 'CrewKite is already open with this profile. Use the window that is open.';
+  return ALREADY_OPEN;
 }
 
 export class DesktopController {
