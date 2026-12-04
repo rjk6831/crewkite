@@ -24,9 +24,15 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 
 ## Status
 
-CrewKite 0.3.0 is the current release. It adds recipes, loops and results, a design system and writing rules per project, checks after each writing turn and at Accept, GitHub in the thread, and OpenAI and Anthropic API connections. Settings now has an App scope and a Project scope. [Releases](docs/releases.md#version-030) says what each part holds and what is still unqualified. I ran all four families, Google, OpenAI, Anthropic and Local, live through development.
+CrewKite 0.3.0 is the current release. It names the parts of a project's setup with five words:
 
-Quit CrewKite 0.1.0 before you open 0.3.0. If 0.1.0 is still open, 0.3.0 refuses to share its home but may not show the dialog; quit it from Activity Monitor. The first open upgrades the database and leaves a copy of the old one beside it. [Releases](docs/releases.md#version-030) covers going back to 0.1.0.
+- Context: what every turn is given, which is the project notes, the writing rules you turn on and the project's design system.
+- Hooks: the project's checks, which run after each writing turn and again at Accept.
+- Loops: runs that start on their own, on a schedule or when an allowance resets, inside the limits you set.
+- Graphs: a crew and the order its steps run in. 0.3.0 runs one fixed graph shape: plan, build, review, fix, merge. Drawing your own graph comes next.
+- Results: one record per plan step of what ran, what it used and what became of the change, kept on this device.
+
+A recipe is the file in the project that saves a graph with its hooks and its loop. 0.3.0 also adds GitHub in the thread and OpenAI and Anthropic API connections, and Settings now has an App scope and a Project scope. [Releases](docs/releases.md#version-030) says what each part holds and what is still unqualified. I ran all four families, Google, OpenAI, Anthropic and Local, live through development.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/crew-finished-dark.png">
