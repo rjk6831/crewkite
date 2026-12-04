@@ -1,19 +1,25 @@
+import { lstatSync } from 'node:fs';
 import {
   type Command,
   type CommandResult,
   canonicalDesignSystem,
   canonicalJson,
+  DESIGN_EXPORT_BYTES,
+  DESIGN_READ_FORMATS,
   type DesignEnforcement,
   type DesignPreview,
   type DesignProjectScan,
   type DesignSystem,
   type DesignSystemDraft,
+  type DesignSystemExport,
   type DesignSystemRead,
   type DesignSystemRecord,
   type DesignSystemSaved,
   DesignSystemSchema,
   flattenTokens,
+  ImportDesignSystemPayloadSchema,
   MAX_DESIGN_FINDINGS,
+  MAX_IMPORT_FILES,
   type ProjectDesignFindings,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
@@ -28,6 +34,14 @@ import {
 import type { Store } from '../store/index.ts';
 import { ScanUnreadable, scanProject } from './check.ts';
 import { type DraftTurn, describeDraft } from './describe.ts';
+import {
+  type FormatFile,
+  formatOf,
+  IMPORT_BYTES,
+  importFormat,
+  writeFormat,
+} from './formats/index.ts';
+import { oneLine } from './formats/model.ts';
 import { importDraft, readSystemFile } from './import.ts';
 
 // A project's design system is a file in the project, so people and every tool read one source.
@@ -41,6 +55,7 @@ export type DesignCommand = Extract<
     command:
       | 'ReadDesignSystem'
       | 'ImportDesignSystem'
+      | 'ExportDesignSystem'
       | 'DraftDesignSystem'
       | 'SaveDesignSystem'
       | 'SetDesignSystemDelivery'
@@ -180,13 +195,77 @@ export class DesignSystems {
 
   import(payload: Payload<'ImportDesignSystem'>): DesignSystemDraft {
     const { path, source } = payload;
-    const refuse = refusal(path);
-    const text = readText(projectFile(this.root(payload.projectId), path, refuse), refuse);
-    if (text === undefined)
-      throw new DesignRefused('design-file-missing', `${path} is not in the project.`);
-    const draft = importDraft(source, text, path);
+    const root = this.root(payload.projectId);
+    // The files of one import share a byte bound, and the import stops at it before reading more.
+    let bytes = 0;
+    const read = (file: string): FormatFile => {
+      const refuse = refusal(file);
+      const at = projectFile(root, file, refuse);
+      const size = lstatSync(at, { throwIfNoEntry: false })?.size ?? 0;
+      if (bytes + size > IMPORT_BYTES)
+        throw new DesignRefused(
+          'design-file-too-large',
+          `The files hold more than ${IMPORT_BYTES / 1024 / 1024} MiB together, so ${file} is not read.`,
+        );
+      const text = readText(at, refuse);
+      if (text === undefined)
+        throw new DesignRefused('design-file-missing', `${file} is not in the project.`);
+      bytes += Buffer.byteLength(text);
+      return { path: file, text };
+    };
+    const format = DESIGN_READ_FORMATS.find((id) => id === source);
+    if (!format) {
+      const draft = importDraft(source, read(path).text, path);
+      if ('refused' in draft) throw new DesignRefused(draft.refused, draft.next);
+      return { source, path, system: draft.system, skipped: draft.skipped };
+    }
+    const files = [...new Set([path, ...(payload.also ?? [])])].map(read);
+    // A resolver or a Tokens Studio metadata file names the files it needs. Those are read once,
+    // under the same rules as a path the person chose.
+    for (const needed of formatOf(format).needs?.(files) ?? []) {
+      if (!ImportDesignSystemPayloadSchema.shape.path.safeParse(needed).success)
+        throw new DesignRefused(
+          'design-path-unsafe',
+          `${path} names ${oneLine(needed, 200)}, which is not a path inside the project.`,
+        );
+      if (files.length >= MAX_IMPORT_FILES)
+        throw new DesignRefused(
+          'design-file-invalid',
+          `${path} names more files than the ${MAX_IMPORT_FILES} one import reads.`,
+        );
+      files.push(read(needed));
+    }
+    const draft = importFormat(format, files);
     if ('refused' in draft) throw new DesignRefused(draft.refused, draft.next);
-    return { source, path, system: draft.system, skipped: draft.skipped };
+    return { source, path, ...draft };
+  }
+
+  /** The saved version in a token format, as files the person may save. It writes nothing. */
+  export(payload: Payload<'ExportDesignSystem'>): DesignSystemExport {
+    const { projectId, format } = payload;
+    this.root(projectId);
+    const record = this.deps.store.designSystem(projectId);
+    const saved = record && this.deps.store.designSystemVersion(projectId, record.version);
+    if (!record || !saved)
+      throw new DesignRefused(
+        'design-system-not-found',
+        'Save a design system for this project first.',
+      );
+    const answer = {
+      projectId,
+      format,
+      version: record.version,
+      files: writeFormat(format, saved.system),
+    };
+    // The answer travels in one frame. It is measured as the frame will encode it.
+    const bytes = Buffer.byteLength(JSON.stringify({ kind: 'design-system-export', ...answer }));
+    const kilobytes = (count: number) => `${Math.ceil(count / 1024).toLocaleString('en-US')} KB`;
+    if (bytes > DESIGN_EXPORT_BYTES)
+      throw new DesignRefused(
+        'design-export-too-large',
+        `The ${formatOf(format).label} export comes to ${kilobytes(bytes)}, and one answer holds at most ${kilobytes(DESIGN_EXPORT_BYTES)}.`,
+      );
+    return answer;
   }
 
   /** Findings from every thread of the project, newest first. */
@@ -329,6 +408,11 @@ export function designCommand(design: DesignSystems, command: DesignCommand): Co
         return {
           outcome: 'applied',
           data: { kind: 'design-system-draft', ...design.import(command.payload) },
+        };
+      case 'ExportDesignSystem':
+        return {
+          outcome: 'applied',
+          data: { kind: 'design-system-export', ...design.export(command.payload) },
         };
       case 'SaveDesignSystem': {
         const saved = design.save(command.payload);

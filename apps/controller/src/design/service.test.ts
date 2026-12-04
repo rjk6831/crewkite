@@ -9,10 +9,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { DesignSystem, Project } from '@crewkite/contracts';
+import { encodeFrame } from '@crewkite/client';
+import {
+  type DesignFormat,
+  type DesignSystem,
+  flattenTokens,
+  type Project,
+} from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
 import { git } from '../host/source.ts';
@@ -72,6 +78,16 @@ function harness(t: TestContext) {
     return 'saved';
   };
   return { design, store, projectId: project.id, folder, directory, save, refused };
+}
+
+/** What a call returns, or its refusal with the reason and the next step. */
+function outcome<T>(run: () => T): T | string {
+  try {
+    return run();
+  } catch (failure) {
+    if (failure instanceof DesignRefused) return `${failure.reason}: ${failure.next}`;
+    throw failure;
+  }
 }
 
 test('a save writes the file and the next version, and refuses a stale version or an edit on disk', (t) => {
@@ -339,4 +355,206 @@ test('a project scan counts values by file and line and reads of each token at H
     { path: 'spacing.sm', variable: '--spacing-sm', reads: 2 },
     { path: 'radius.sm', variable: '--radius-sm', reads: 0 },
   ]);
+});
+
+// Claim: a file a resolver or a Tokens Studio metadata file names is read under the rules of a path
+// the person chose. Nothing outside the project is read, through a link or not, and the import
+// stops at the file bound. A resolver's work is bounded too: one file under many spellings is
+// applied once, a resolver that would apply a 5,000-token file hundreds of times refuses, and
+// dropping values that do not resolve ends in one pass for many loops and refuses past 32.
+test('a resolver or metadata file cannot name a file outside the project, through a link, or past 32 files, or ask for unbounded work', (t) => {
+  const { design, projectId, folder, directory } = harness(t);
+  const outside = join(directory, 'outside.tokens.json');
+  writeFileSync(outside, JSON.stringify({ color: { ink: { $type: 'color', $value: '#111111' } } }));
+  symlinkSync(outside, join(folder, 'linked.tokens.json'));
+  const resolver = (...refs: string[]) =>
+    JSON.stringify({
+      sets: { base: { sources: refs.map(($ref) => ({ $ref })) } },
+      resolutionOrder: [{ $ref: '#/sets/base' }],
+    });
+  const sets = Array.from({ length: 32 }, (_, index) => `set${index}`);
+  const contexts = Object.fromEntries(
+    Array.from({ length: 64 }, (_, index) => [`b${index}`, [{ $ref: 'big.tokens.json' }]]),
+  );
+  type Tree = Record<string, Record<string, unknown>>;
+  const moded = (base: Tree, modifiers: Record<string, unknown>) =>
+    JSON.stringify({
+      sets: { base: { sources: [base] } },
+      modifiers,
+      resolutionOrder: [
+        { $ref: '#/sets/base' },
+        ...Object.keys(modifiers).map((name) => ({ $ref: `#/modifiers/${name}` })),
+      ],
+    });
+  // 200 loops of five tokens, each closed only with the last brand and every mode on. A pass drops
+  // every token that fails in it, so one pass clears all 1,000 and the shadow stays.
+  const px = { value: 1, unit: 'px' };
+  const kinds = [
+    ['color', 'color', '#111111'],
+    ['spacing', 'dimension', px],
+    ['radius', 'dimension', px],
+    ['motion', 'duration', { value: 1, unit: 's' }],
+    ['type', 'number', 1],
+  ] as const;
+  const groups = (): Tree => Object.fromEntries(kinds.map(([group]) => [group, {}]));
+  const loops: Tree = {
+    ...groups(),
+    shadow: {
+      kept: {
+        $type: 'shadow',
+        $value: { color: '#000000', offsetX: px, offsetY: px, blur: px, spread: px },
+      },
+    },
+  };
+  const steps = Array.from({ length: 5 }, groups);
+  for (let loop = 0; loop < 200; loop++) {
+    const [group, $type, $value] = kinds[loop % kinds.length] as (typeof kinds)[number];
+    steps.forEach((step, at) => {
+      loops[group][`l${loop}-${at}`] = { $type, $value };
+      step[group][`l${loop}-${at}`] = { $type, $value: `{${group}.l${loop}-${(at + 1) % 5}}` };
+    });
+  }
+  // A chain whose links fail in turn in the base and in theme dark, set off by a loop that closes
+  // only with theme dark and contrast high. Each pass drops two links, so 80 take more than 32.
+  const fixed = { $type: 'color', $value: '#000000' };
+  const to = (path: string) => ({ $type: 'color', $value: `{color.${path}}` });
+  const chain: Record<'base' | 'dark' | 'high', Record<string, unknown>> = {
+    base: { a: fixed, b: fixed },
+    dark: { a: to('b') },
+    high: { b: to('a') },
+  };
+  for (let link = 0; link < 80; link++) {
+    const next = to(link === 79 ? 'a' : `x${link + 1}`);
+    const dark = link % 2 === 1;
+    chain.base[`x${link}`] = dark ? fixed : next;
+    chain.dark[`x${link}`] = dark ? next : fixed;
+    if (!dark) chain.high[`x${link}`] = fixed;
+  }
+  const files: Record<string, string> = {
+    'loops.resolver.json': moded(loops, {
+      brand: {
+        default: 'b0',
+        contexts: Object.fromEntries(
+          Array.from({ length: 12 }, (_, index) => [`b${index}`, index === 11 ? [steps[0]] : []]),
+        ),
+      },
+      theme: { default: 'light', contexts: { light: [], dark: [steps[1]] } },
+      contrast: { default: 'default', contexts: { default: [], high: [steps[2]] } },
+      density: { default: 'comfortable', contexts: { comfortable: [], compact: [steps[3]] } },
+      motion: { default: 'full', contexts: { full: [], reduced: [steps[4]] } },
+    }),
+    'chain.resolver.json': moded(
+      { color: chain.base },
+      {
+        theme: { default: 'light', contexts: { light: [], dark: [{ color: chain.dark }] } },
+        contrast: { default: 'default', contexts: { default: [], high: [{ color: chain.high }] } },
+      },
+    ),
+    'big.tokens.json': JSON.stringify({
+      color: Object.fromEntries(
+        Array.from({ length: 5000 }, (_, index) => [
+          `c${index}`,
+          { $type: 'color', $value: '#2f6feb' },
+        ]),
+      ),
+    }),
+    'modes.resolver.json': JSON.stringify({
+      resolutionOrder: Array.from({ length: 16 }, () => ({
+        type: 'modifier',
+        name: 'brand',
+        contexts,
+      })),
+    }),
+    'spelled.resolver.json': resolver(
+      ...Array.from({ length: 8000 }, (_, index) => `d${index}/../big.tokens.json`),
+    ),
+    'outside.resolver.json': resolver('../outside.tokens.json'),
+    'linked.resolver.json': resolver('linked.tokens.json'),
+    'outside/$metadata.json': JSON.stringify({ tokenSetOrder: ['../../outside.tokens'] }),
+    'outside/$themes.json': '[]',
+    'many/$metadata.json': JSON.stringify({ tokenSetOrder: sets }),
+    'many/$themes.json': '[]',
+    ...Object.fromEntries(sets.map((set) => [`many/${set}.json`, '{}'])),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(folder, dirname(path)), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  }
+  const cases: [DesignFormat & ('w3c-tokens' | 'tokens-studio'), string][] = [
+    ['w3c-tokens', 'outside.resolver.json'],
+    ['w3c-tokens', 'linked.resolver.json'],
+    ['tokens-studio', 'outside/$metadata.json'],
+    ['tokens-studio', 'many/$metadata.json'],
+    ['w3c-tokens', 'modes.resolver.json'],
+    ['w3c-tokens', 'spelled.resolver.json'],
+    ['w3c-tokens', 'loops.resolver.json'],
+    ['w3c-tokens', 'chain.resolver.json'],
+  ];
+  const result = (source: (typeof cases)[number][0], path: string) => {
+    const draft = outcome(() => design.import({ projectId, source, path }));
+    return typeof draft === 'string'
+      ? draft
+      : `read ${flattenTokens(draft.system.tokens).length} tokens`;
+  };
+  assert.deepEqual(
+    cases.map(([source, path]) => result(source, path)),
+    [
+      'design-path-unsafe: outside.resolver.json names ../outside.tokens.json, which is not a path inside the project.',
+      'design-path-unsafe: linked.tokens.json must be a plain file inside the project, with no link on the way.',
+      'design-import-empty: outside/$metadata.json holds no token CrewKite can keep. $metadata: ../../outside.tokens: is outside the project, so it is not read.',
+      'design-file-invalid: many/$metadata.json names more files than the 32 one import reads.',
+      'design-file-invalid: modes.resolver.json applies more than 256 sources or 65,536 tokens across its sets and contexts, so it is not read.',
+      'read 200 tokens',
+      'read 1 tokens',
+      'design-file-invalid: chain.resolver.json: Dropping the values that do not resolve takes more than 32 passes, so the file is not read.',
+    ],
+  );
+});
+
+// Claim: an export answers in one frame, as the transport encodes it, or it refuses by name with
+// the format and the size. Past the frame the answer would be lost as response-too-large.
+test('an export fits one frame or refuses by name', (t) => {
+  const { design, projectId, save } = harness(t);
+  // Figma takes one file per brand with every token in it, so twelve brands turn this 70 KB
+  // system into more than a frame holds. The W3C files write each brand's overrides alone.
+  const color = Object.fromEntries(
+    Array.from({ length: 150 }, (_, index) => [
+      `c${index}`,
+      { $type: 'color' as const, $value: '#2f6feb', $description: 'x'.repeat(400) },
+    ]),
+  );
+  const brands = Object.fromEntries(
+    Array.from({ length: 12 }, (_, index) => [
+      `b${index}`,
+      index === 0 ? {} : { color: { c0: { $type: 'color' as const, $value: '#000000' } } },
+    ]),
+  );
+  save(
+    'design/system.json',
+    {
+      ...base,
+      schema: 2,
+      tokens: { ...base.tokens, color },
+      modifiers: { brand: { default: 'b0', contexts: brands } },
+    },
+    0,
+  );
+  const key = createTestIds()('cmd');
+  const frame = (format: DesignFormat) =>
+    outcome(
+      () =>
+        encodeFrame({
+          type: 'result',
+          key,
+          result: {
+            outcome: 'applied',
+            data: { kind: 'design-system-export', ...design.export({ projectId, format }) },
+          },
+        }).byteLength,
+    );
+  assert.equal(typeof frame('w3c-tokens'), 'number');
+  assert.match(
+    String(frame('figma-variables')),
+    /^design-export-too-large: The Figma variables export comes to 1,\d{3} KB, and one answer holds at most 1,020 KB\.$/,
+  );
 });

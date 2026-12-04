@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DesignSystemRecordSchema, DesignSystemSourceSchema } from '@crewkite/contracts';
-import { IMPORT_PROBES, type ImportAnswer, NEUTRAL_TEMPLATE, probeImports } from './start.ts';
+import {
+  IMPORT_PROBES,
+  IMPORT_SOURCES,
+  type ImportAnswer,
+  NEUTRAL_TEMPLATE,
+  probeImports,
+  UNPROBED_SOURCES,
+} from './start.ts';
 
 // Claim: the empty editor offers the project's own style files. Each well-known path is asked for
 // once, a path that is not there drops out, and a file that exists but does not read stays in the
@@ -10,7 +17,11 @@ test('the import probe asks for each well-known path once and keeps the files th
   for (const { path } of IMPORT_PROBES)
     assert.ok(DesignSystemRecordSchema.shape.path.safeParse(path).success, path);
   assert.deepEqual(
-    [...new Set(IMPORT_PROBES.map(({ source }) => source))].sort(),
+    [...new Set([...IMPORT_PROBES.map(({ source }) => source), ...UNPROBED_SOURCES])].sort(),
+    [...DesignSystemSourceSchema.options].sort(),
+  );
+  assert.deepEqual(
+    IMPORT_SOURCES.map(({ id }) => id).sort(),
     [...DesignSystemSourceSchema.options].sort(),
   );
 

@@ -93,9 +93,11 @@ import {
   DesignFindingsSchema,
   DesignProjectScanSchema,
   DesignSystemDraftSchema,
+  DesignSystemExportSchema,
   DesignSystemReadSchema,
   DesignSystemSavedSchema,
   DraftDesignSystemPayloadSchema,
+  ExportDesignSystemPayloadSchema,
   ImportDesignSystemPayloadSchema,
   ProjectDesignFindingsSchema,
   ReadDesignFindingsPayloadSchema,
@@ -195,6 +197,11 @@ import {
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_FRAME_BYTES = 1024 * 1024;
+/**
+ * The most bytes a design system export's answer encodes to. The answer travels in one frame, so
+ * the bound leaves the same room for the envelope that the workspace header leaves.
+ */
+export const DESIGN_EXPORT_BYTES = MAX_FRAME_BYTES - 4096;
 const text = z.string().min(1).max(4096);
 const label = z.string().min(1).max(200);
 export const RevisionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -3070,6 +3077,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('CancelAcceptance', CancelAcceptancePayloadSchema),
   read('ReadDesignSystem', ReadDesignSystemPayloadSchema),
   read('ImportDesignSystem', ImportDesignSystemPayloadSchema),
+  read('ExportDesignSystem', ExportDesignSystemPayloadSchema),
   mutate('DraftDesignSystem', DraftDesignSystemPayloadSchema),
   mutate('SaveDesignSystem', SaveDesignSystemPayloadSchema),
   mutate('SetDesignSystemDelivery', SetDesignSystemDeliveryPayloadSchema),
@@ -4016,6 +4024,10 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   DesignFindingsSchema.extend({ kind: z.literal('design-findings') }),
   ProjectDesignFindingsSchema.extend({ kind: z.literal('project-design-findings') }),
   DesignProjectScanSchema.extend({ kind: z.literal('design-project-scan') }),
+  DesignSystemExportSchema.extend({ kind: z.literal('design-system-export') }).refine(
+    (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <= DESIGN_EXPORT_BYTES,
+    'A design system export fits one frame.',
+  ),
   RepositoryPolicyReadSchema.extend({ kind: z.literal('repository-policy') }),
   RemoteEffectPreviewSchema.extend({ kind: z.literal('remote-effect') }),
   RemoteEffectsReadSchema.extend({ kind: z.literal('remote-effects') }),

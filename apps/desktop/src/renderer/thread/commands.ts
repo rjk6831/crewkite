@@ -49,11 +49,14 @@ import {
   type DesignEnforcement,
   type DesignFindings,
   DesignFindingsSchema,
+  type DesignFormat,
   type DesignProjectScan,
   DesignProjectScanSchema,
   type DesignSystem,
   type DesignSystemDraft,
   DesignSystemDraftSchema,
+  type DesignSystemExport,
+  DesignSystemExportSchema,
   type DesignSystemRead,
   DesignSystemReadSchema,
   type DesignSystemSaved,
@@ -64,6 +67,7 @@ import {
   DraftDesignSystemPayloadSchema,
   DraftRecipePayloadSchema,
   EditProjectNotePayloadSchema,
+  ExportDesignSystemPayloadSchema,
   ExportWritingRulesPayloadSchema,
   ForgetConnectionPayloadSchema,
   HandoffChatThreadPayloadSchema,
@@ -176,6 +180,7 @@ export const dispatch = (source: ThreadSource, command: string, payload: unknown
     command === 'CompleteChatMention' ||
     command === 'SearchChatHistory' ||
     command === 'ImportDesignSystem' ||
+    command === 'ExportDesignSystem' ||
     command === 'DraftRecipe' ||
     command === 'ResolveRecipeChecks'
       ? {}
@@ -1096,6 +1101,18 @@ export const importDesignSystem = (
     'ImportDesignSystem',
     ImportDesignSystemPayloadSchema.parse(input),
     'The controller did not answer. Import again once it is connected.',
+  );
+/** The saved version in a token format, as files to offer for saving. It writes nothing. */
+export const exportDesignSystem = (
+  source: ThreadSource,
+  projectId: string,
+  format: DesignFormat,
+): Promise<DesignSystemExport> =>
+  read(
+    source,
+    'ExportDesignSystem',
+    ExportDesignSystemPayloadSchema.parse({ projectId, format }),
+    DesignSystemExportSchema,
   );
 export const draftDesignSystem = (source: ThreadSource, projectId: string, description: string) =>
   designDraft(

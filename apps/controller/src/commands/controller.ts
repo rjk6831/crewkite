@@ -3005,6 +3005,7 @@ export class Controller {
         return notesCommand(this.projectNotes(), command);
       case 'ReadDesignSystem':
       case 'ImportDesignSystem':
+      case 'ExportDesignSystem':
       case 'DraftDesignSystem':
       case 'SaveDesignSystem':
       case 'SetDesignSystemDelivery':
