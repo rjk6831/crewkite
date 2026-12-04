@@ -328,6 +328,40 @@ export const ChatPlanAssignmentSchema = z.strictObject({
   builder: ChatBuilderNameSchema.optional(),
 });
 export type ChatPlanAssignment = z.infer<typeof ChatPlanAssignmentSchema>;
+
+/** The built-in graphs by ID. graph-catalog.ts holds each one (ADR 0065). */
+export const GraphIdSchema = z.enum([
+  'solo',
+  'pipeline',
+  'tandem',
+  'balanced',
+  'fan-out-review',
+  'long-run',
+]);
+export type GraphId = z.infer<typeof GraphIdSchema>;
+/**
+ * The rule that picked a plan's graph. recipe: a recipe run's saved version. crew: the catalog graph
+ * whose roles are the crew's. crew-steps: no catalog graph has the crew's roles, so each role the
+ * crew has runs its step. person: picked on the plan card before Run.
+ */
+export const GraphRuleSchema = z.enum(['recipe', 'crew', 'crew-steps', 'person']);
+export type GraphRule = z.infer<typeof GraphRuleSchema>;
+/**
+ * The graph a plan runs, the rule that picked it and why, in words for the person. `graphId` is
+ * null where no catalog graph runs: a recipe run and the crew's steps.
+ */
+export const GraphPickSchema = z
+  .strictObject({
+    graphId: GraphIdSchema.nullable(),
+    rule: GraphRuleSchema,
+    reason: z.string().min(1).max(300),
+  })
+  .refine(
+    (pick) => (pick.graphId === null) === (pick.rule === 'recipe' || pick.rule === 'crew-steps'),
+    'A recipe and the crew steps name no catalog graph, and the other rules name one.',
+  );
+export type GraphPick = z.infer<typeof GraphPickSchema>;
+
 /**
  * The plan card. It travels on the thread record, so it carries titles and status and leaves the
  * briefs in the orchestrator's reply. `candidates` are the crew models, or after a handoff the
@@ -369,6 +403,14 @@ export const ChatPlanStateSchema = z
      * words.
      */
     report: z.strictObject({ messageId: id('msg').nullable() }).optional(),
+    /** The graph the plan runs. Absent on a card stored before plans recorded one. */
+    graph: GraphPickSchema.optional(),
+    /**
+     * True once the plan has started, by its first Run or by Glide. A Run and the Local fallback
+     * clear a slice's turn, so the slices alone cannot tell a plan that ran from one that never
+     * did. Absent on a plan that has not started and on a card stored before plans recorded it.
+     */
+    started: z.boolean().optional(),
   })
   .refine(
     (state) => new Set(state.slices.map((slice) => slice.id)).size === state.slices.length,
@@ -1183,12 +1225,26 @@ export const RunChatPlanPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   planId: ChatPlanSchema.shape.planId,
   sliceId: ChatPlanSliceIdSchema.optional(),
+  /**
+   * The graph the plan card showed, so Run never starts a graph the person did not see. The plan
+   * does not start when the graph has changed since. Absent from a client that predates graphs.
+   */
+  graphId: GraphIdSchema.nullable().optional(),
   overrides: z
     .array(
       z.strictObject({ sliceId: ChatPlanSliceIdSchema, family: ChatFamilySchema, model: short }),
     )
     .max(MAX_PLAN_SLICES)
     .optional(),
+});
+/**
+ * Change the graph of a plan before the plan starts: a catalog graph by ID, or null for the one the
+ * controller's rules pick.
+ */
+export const SetChatPlanGraphPayloadSchema = z.strictObject({
+  taskId: id('tsk'),
+  planId: ChatPlanSchema.shape.planId,
+  graphId: GraphIdSchema.nullable(),
 });
 /** Cancel a proposed plan or stop a running one. Slices that have not run show not run. */
 export const CancelChatPlanPayloadSchema = z.strictObject({

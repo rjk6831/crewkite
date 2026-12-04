@@ -868,10 +868,16 @@ export function App(props: AppProps) {
     const plan = thread?.plan;
     const id = taskId;
     if (!plan || !id) return;
-    if (input === 'r') return run(() => client.runPlan({ taskId: id, planId: plan.planId }));
+    // Run names the graph the card shows, so the controller never starts one the person did not see.
+    const shown = {
+      taskId: id,
+      planId: plan.planId,
+      ...(plan.graph ? { graphId: plan.graph.graphId } : {}),
+    };
+    if (input === 'r') return run(() => client.runPlan(shown));
     if (input === 'c' || input === 's') return run(() => client.cancelPlan(id, plan.planId));
     if (/^[1-8]$/.test(input))
-      return run(() => client.runPlan({ taskId: id, planId: plan.planId, sliceId: Number(input) }));
+      return run(() => client.runPlan({ ...shown, sliceId: Number(input) }));
   }
 
   function settingsKeys(input: string, key: Key) {

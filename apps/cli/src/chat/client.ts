@@ -30,6 +30,7 @@ import {
   DiagnosticsReadSchema,
   type Event,
   type ExportFormat,
+  type GraphId,
   type ProjectNotesRead,
   ProjectNotesReadSchema,
   type ProjectPage,
@@ -235,6 +236,7 @@ export function chatClient(
       taskId: string;
       planId: string;
       sliceId?: number;
+      graphId?: GraphId | null;
       overrides?: { sliceId: number; family: string; model: string }[];
     }) => run('RunChatPlan', input),
     cancelPlan: (taskId: string, planId: string) => run('CancelChatPlan', { taskId, planId }),

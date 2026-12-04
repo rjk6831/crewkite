@@ -1,8 +1,14 @@
-import type {
-  ChatFlightMode,
-  ChatPlanAssignment,
-  ChatPlanSliceStatus,
-  ChatPlanState,
+import {
+  beforeRun,
+  type ChatCrew,
+  type ChatFlightMode,
+  type ChatPlanAssignment,
+  type ChatPlanSliceStatus,
+  type ChatPlanState,
+  catalogGraphs,
+  type GraphId,
+  graphGaps,
+  graphLine,
 } from '@crewkite/contracts';
 import type { ThreadItem } from './thread-state.ts';
 
@@ -32,6 +38,10 @@ export type PlanSliceView = {
 
 export type PlanCardView = {
   summary: string;
+  /** The graph the plan runs and why, in one line. Null on a card stored before plans had one. */
+  graph: string | null;
+  /** The person may pick another graph: the plan has run no slice, and no recipe set the graph. */
+  pickGraph: boolean;
   runPlan: boolean;
   cancel: boolean;
   stop: boolean;
@@ -94,6 +104,9 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
   const unfinished = plan.slices.some((slice) => slice.status !== 'done');
   return {
     summary,
+    graph: plan.graph ? graphLine(plan.graph) : null,
+    pickGraph:
+      beforeRun(plan) && flight !== 'glide' && !!plan.graph && plan.graph.rule !== 'recipe',
     runPlan:
       !running &&
       unfinished &&
@@ -102,6 +115,25 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
     stop: running || plan.phase === 'running' || (open && flight === 'glide'),
     rows,
   };
+}
+
+/**
+ * The graphs a person may pick for a plan: the ones the runner can run, each off with the role the
+ * crew lacks, which the controller would refuse.
+ */
+export function graphChoices(
+  crew: ChatCrew | null,
+): { id: GraphId; label: string; disabled: boolean }[] {
+  return catalogGraphs()
+    .filter((entry) => !entry.unsupported)
+    .map((entry) => {
+      const role = graphGaps(entry.graph, crew ?? { name: 'None', members: [] }).steps[0];
+      return {
+        id: entry.id,
+        label: role ? `${entry.name}, needs a ${role}` : entry.name,
+        disabled: !!role,
+      };
+    });
 }
 
 /** The slices whose picked candidate is not the one the controller assigned. */

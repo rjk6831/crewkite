@@ -47,6 +47,7 @@ import type {
   DependencyPreparation,
   DesignSystem,
   Event,
+  GraphId,
   PlanRecipe,
   Project,
   RemoteEffect,
@@ -377,7 +378,7 @@ function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) {
 
 /**
  * Record the thread as the run of a saved schema 2 recipe version, as RunRecipe leaves it, so its
- * plan runs that version's graph.
+ * plan runs that version's graph. Returns the recipe's ID.
  */
 function recipeRun(
   store: Store,
@@ -438,6 +439,7 @@ function recipeRun(
       allowance: { start: [], end: null },
     });
   });
+  return recipeId;
 }
 
 /** A catalog entry with one model and one weekly window. */
@@ -4518,6 +4520,14 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
       stamp,
     );
     store.putRemoteEffect(unknownPush, stamp);
+    store.putPlanGraph({
+      orchestratorTurnId: recordId('trn'),
+      projectId: (store.get<Task>('task', taskId) as Task).projectId,
+      taskId,
+      planId: 'p1',
+      pick: { graphId: 'solo', rule: 'crew', reason: "The thread's crew is Solo." },
+      at: stamp,
+    });
   });
   const held = remove();
   assert.deepEqual(
@@ -4683,6 +4693,7 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
     'connection_assignments',
     'design_findings',
     'remote_effects',
+    'plan_graphs',
   ])
     assert.equal(
       store.db.prepare(`SELECT count(*) AS rows FROM ${table} WHERE task_id=?`).get(taskId)?.rows,
@@ -7700,6 +7711,285 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
     const scratch = chatScratchDirectory(dirname(thread.root), taskId);
     assert.equal(readFileSync(join(scratch, 'a.txt'), 'utf8'), 'taxed\n', flightMode);
   }
+});
+
+// Claim: each plan records the graph it runs, the rule and the reason, on the card and on its own
+// row (ADR 0065). A rules pick follows the crew while the plan waits or is stopped, Run records the
+// graph that starts, and a finished plan keeps the graph it ran. The person can change the graph
+// only before the plan starts and only to one the runner can run with the crew's roles, a crew
+// change cannot drop a role their pick uses while it runs, and Run refuses a graph the card did
+// not show. The plan then runs the graph they picked.
+test('a plan records its graph pick, and the person can change it only before Run to a graph the crew can run', {
+  timeout: 60000,
+}, async (t) => {
+  const pick: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'default' };
+  const reply = (text: string): ChatScriptStep => ({ kind: 'text', itemId: 'r', chunks: [text] });
+  const plan = (planId: string) => ({
+    planId,
+    goal: 'Add tax to the order total.',
+    slices: [
+      {
+        id: 1,
+        title: 'Apply tax',
+        brief: 'Use TAX_RATE in orderTotal.',
+        files: [],
+        depends: [],
+        difficulty: 'easy',
+        readOnly: false,
+      },
+    ],
+  });
+  const block = (planId: string) => `\`\`\`json plan\n${JSON.stringify(plan(planId))}\n\`\`\``;
+  const build = (path: string): ChatScriptStep => ({
+    kind: 'tool',
+    callId: 'w',
+    toolKind: 'edit',
+    title: `Write ${path}`,
+    write: { path, content: 'taxed\n' },
+  });
+  // Four plans, two builds, a build that fails and a turn another thread holds. A review would
+  // find no script left.
+  const broke = chatFailure({ stage: 'stream', kind: 'internal', message: 'Broke.' });
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [
+      [reply(block('p1'))],
+      [build('a.txt')],
+      [reply(block('p0'))],
+      [reply(block('p2'))],
+      [{ kind: 'fail', stopReason: 'error', failure: broke }],
+      [build('b.txt')],
+      [reply(block('p3'))],
+      [{ kind: 'wait' }],
+    ],
+  });
+  const now = createTestClock().now();
+  const thread = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([['openai', openai]]),
+    catalog: () => ({ families: [familyEntry('openai', 10, null, now)] }),
+  });
+  const { store, service, taskId } = thread;
+  const tandem: ChatCrew = {
+    name: 'Tandem',
+    members: [
+      { role: 'builder', selection: pick },
+      { role: 'reviewer', selection: pick },
+      { role: 'orchestrator', selection: pick },
+    ],
+  };
+  const solo: ChatCrew = {
+    name: 'Solo',
+    members: tandem.members.filter((member) => member.role !== 'reviewer'),
+  };
+  const configure = (crew: ChatCrew) =>
+    store.transaction(() => service.configure({ taskId, crew }));
+  const settled = async (text: string, done: Promise<unknown>) => {
+    const free = settles(thread);
+    thread.send(text, pick);
+    await done;
+    await free;
+  };
+  const propose = (text: string, planId: string) =>
+    settled(
+      text,
+      next(
+        thread,
+        (event) =>
+          event.type === 'chat.thread' &&
+          (event.payload as ChatThread).plan?.planId === planId &&
+          (event.payload as ChatThread).plan?.phase === 'proposed',
+      ),
+    );
+  const line = (text: string) =>
+    next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' && (event.payload as { text: string }).text === text,
+    );
+  const finished = 'Crew finished: 1 slice, 0 reviews, 0 fixes.';
+  const setGraph = (planId: string, graphId: GraphId | null) =>
+    store.transaction(() => service.setPlanGraph({ taskId, planId, graphId }));
+  const run = (planId: string, graphId: GraphId | null) =>
+    act(store, (effects) => service.runPlan({ taskId, planId, graphId }, effects));
+  const card = () => thread.read().thread.plan?.graph;
+  const row = (planId: string) =>
+    store.db
+      .prepare('SELECT graph_id, rule, reason FROM plan_graphs WHERE task_id=? AND plan_id=?')
+      .all(taskId, planId)
+      .map((value) => ({ ...value }));
+  const byRule = (graphId: GraphId, reason: string) => ({ graphId, rule: 'crew', reason });
+  const tandemByRule = byRule('tandem', "The thread's crew is Tandem.");
+  const soloByRule = byRule('solo', "The thread's crew is Solo.");
+  const needsReviewer = {
+    outcome: 'blocked',
+    reason: 'crew-graph-needs',
+    next: 'The Tandem graph uses the reviewer. Keep a reviewer in the crew.',
+  };
+  store.transaction(() => service.configure({ taskId, crew: tandem, flightMode: 'balanced' }));
+
+  // A recipe run keeps its recipe's graph while the saved version exists.
+  const recipeId = recipeRun(store, taskId, now, { crew: tandem });
+  await propose('Add tax.', 'p1');
+  const byRecipe = {
+    graphId: null,
+    rule: 'recipe',
+    reason: 'The recipe Graph sets no graph, so each role in its crew runs its step.',
+  };
+  assert.deepEqual(card(), byRecipe);
+  assert.deepEqual(row('p1'), [{ graph_id: null, rule: 'recipe', reason: byRecipe.reason }]);
+  assert.deepEqual(setGraph('p1', 'solo'), {
+    outcome: 'blocked',
+    reason: 'recipe-graph',
+    next: 'A recipe run keeps the graph its saved version sets.',
+  });
+  assert.deepEqual(configure(solo), { outcome: 'applied' });
+  assert.deepEqual(card(), byRecipe);
+  // Once the recipe is forgotten the crew's rule picks. A Run sent from the old card is refused
+  // once and moves the card and the row, so the next Run starts the graph they show.
+  store.transaction(() => store.deleteRecipe(recipeId));
+  assert.deepEqual(run('p1', null), {
+    outcome: 'blocked',
+    reason: 'graph-changed',
+    next: 'The graph changed to Solo. Check the plan card and press Run again.',
+  });
+  assert.deepEqual(card(), soloByRule);
+  assert.deepEqual(row('p1'), [{ graph_id: 'solo', rule: 'crew', reason: soloByRule.reason }]);
+  const first = line(finished);
+  assert.equal(run('p1', 'solo').outcome, 'applied');
+  await first;
+  // A finished plan keeps the graph it ran when the crew changes after it.
+  assert.deepEqual(configure(tandem), { outcome: 'applied' });
+  assert.deepEqual(card(), soloByRule);
+  assert.deepEqual(row('p1'), [{ graph_id: 'solo', rule: 'crew', reason: soloByRule.reason }]);
+
+  // A plan whose graph cannot be recorded stops before its card shows.
+  store.db.exec(
+    "CREATE TEMP TRIGGER plan_graphs_refused BEFORE INSERT ON plan_graphs BEGIN SELECT RAISE(ABORT, 'refused'); END",
+  );
+  await settled(
+    'Add tax once more.',
+    line('Plan stopped: the graph the plan runs could not be recorded.'),
+  );
+  store.db.exec('DROP TRIGGER plan_graphs_refused');
+  assert.equal(thread.read().thread.plan?.planId, 'p1');
+  assert.deepEqual(row('p0'), []);
+
+  // A plan cancelled before Run can still change its graph, and a pick the rules made follows the
+  // crew, on the card and on the row. A person's pick binds the crew only while the plan runs, so
+  // Run refuses a pick the crew lacks a role for.
+  assert.deepEqual(configure(tandem), { outcome: 'applied' });
+  await propose('Add tax again.', 'p2');
+  assert.deepEqual(card(), tandemByRule);
+  assert.deepEqual(row('p2'), [{ graph_id: 'tandem', rule: 'crew', reason: tandemByRule.reason }]);
+  assert.deepEqual(setGraph('p2', 'tandem'), { outcome: 'applied' });
+  assert.equal(
+    act(store, (effects) => service.cancelPlan({ taskId, planId: 'p2' }, effects)).outcome,
+    'applied',
+  );
+  assert.deepEqual(configure(solo), { outcome: 'applied' });
+  assert.deepEqual(run('p2', 'tandem'), needsReviewer);
+  assert.deepEqual(setGraph('p2', null), { outcome: 'applied' });
+  assert.deepEqual(card(), soloByRule);
+  assert.deepEqual(row('p2'), [{ graph_id: 'solo', rule: 'crew', reason: soloByRule.reason }]);
+  assert.deepEqual(configure(tandem), { outcome: 'applied' });
+  assert.deepEqual(card(), tandemByRule);
+  assert.deepEqual(row('p2'), [{ graph_id: 'tandem', rule: 'crew', reason: tandemByRule.reason }]);
+
+  for (const [graphId, refusal] of [
+    [
+      'balanced',
+      {
+        outcome: 'blocked',
+        reason: 'crew-graph-needs',
+        next: 'The Balanced graph uses the fixer. Keep a fixer in the crew.',
+      },
+    ],
+    [
+      'long-run',
+      {
+        outcome: 'blocked',
+        reason: 'graph-unsupported',
+        next: 'The run record holds no feature list. The runner cannot keep one, take the next failing feature on each run or mark a feature passing only when its checks pass.',
+      },
+    ],
+  ] as const)
+    assert.deepEqual(setGraph('p2', graphId), refusal, graphId);
+  assert.deepEqual(setGraph('p2', 'solo'), { outcome: 'applied' });
+  const chosen = { graphId: 'solo', rule: 'person', reason: 'Picked before Run.' };
+  assert.deepEqual(card(), chosen);
+  assert.deepEqual(row('p2'), [{ graph_id: 'solo', rule: 'person', reason: chosen.reason }]);
+
+  // Run starts only the graph the card shows. A plan that ran a slice keeps its graph, after the
+  // slice failed too.
+  const failed = line('Plan stopped: slice 1 failed. Run it again from the plan card.');
+  assert.deepEqual(run('p2', 'tandem'), {
+    outcome: 'blocked',
+    reason: 'graph-changed',
+    next: 'The graph changed to Solo. Check the plan card and press Run again.',
+  });
+  assert.equal(run('p2', 'solo').outcome, 'applied');
+  const started = {
+    outcome: 'blocked',
+    reason: 'plan-started',
+    next: 'A plan keeps its graph once it starts.',
+  };
+  assert.deepEqual(setGraph('p2', null), started);
+  await failed;
+  assert.deepEqual(setGraph('p2', null), started);
+  // Solo runs no review, though the crew has a reviewer.
+  const second = line(finished);
+  assert.equal(run('p2', 'solo').outcome, 'applied');
+  await second;
+  assert.deepEqual(row('p2'), [{ graph_id: 'solo', rule: 'person', reason: chosen.reason }]);
+
+  // A Run whose slice waits for a family another thread holds has started, though no slice has a
+  // turn. While it runs, the person's pick keeps the reviewer in the crew. Once it is cancelled, it
+  // keeps its graph.
+  const other = { ...(store.get<Task>('task', taskId) as Task), id: `tsk_${'1'.repeat(26)}` };
+  store.transaction(() => store.put('task', other.id, 0, other));
+  await propose('Add tax a third time.', 'p3');
+  assert.deepEqual(setGraph('p3', 'tandem'), { outcome: 'applied' });
+  const busy = turnReaches(thread, 'running');
+  const launched = next(
+    thread,
+    (event) => event.type === 'agent.event' && event.payload.type === 'turn.started',
+  );
+  const elsewhere = act(store, (effects) =>
+    service.sendMessage(
+      {
+        taskId: other.id,
+        text: 'Elsewhere.',
+        selection: pick,
+        role: 'assistant',
+        attachments: [],
+        files: [],
+      },
+      effects,
+    ),
+  );
+  assert.equal(elsewhere.outcome, 'applied');
+  const held = await busy;
+  await launched;
+  assert.equal(run('p3', 'tandem').outcome, 'applied');
+  assert.deepEqual(
+    thread.read().thread.plan?.slices.map((slice) => [slice.status, slice.turnId]),
+    [['queued', null]],
+  );
+  assert.deepEqual(configure(solo), needsReviewer);
+  assert.equal(
+    act(store, (effects) => service.cancelPlan({ taskId, planId: 'p3' }, effects)).outcome,
+    'applied',
+  );
+  assert.deepEqual(setGraph('p3', null), started);
+  const freed = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      event.taskId === other.id &&
+      (event.payload as ChatTurn).state === 'stopped',
+  );
+  act(store, (effects) => service.stopTurn({ taskId: other.id, turnId: held.id }, effects));
+  await freed;
 });
 
 // Claim: a turn whose completion is unknown fails once and keeps what it wrote. Nothing moves on

@@ -28,6 +28,7 @@ import {
   retryTurn,
   runPlan,
   sendMessage,
+  setPlanGraph,
   steerMessage,
   stopTurn,
   type ThreadSource,
@@ -400,12 +401,19 @@ function ThreadBody({
     <PlanCard
       plan={plan}
       flight={thread.flightMode}
+      crew={thread.crew ?? null}
       onRun={async (input) => {
-        await runPlan(source, { taskId: task.id, planId: plan.planId, ...input });
+        // Run names the graph the card shows, so the controller never starts another.
+        const graph = plan.graph ? { graphId: plan.graph.graphId } : {};
+        await runPlan(source, { taskId: task.id, planId: plan.planId, ...graph, ...input });
         setNotice(null);
       }}
       onCancel={async () => {
         await cancelPlan(source, { taskId: task.id, planId: plan.planId });
+        setNotice(null);
+      }}
+      onGraph={async (graphId) => {
+        await setPlanGraph(source, { taskId: task.id, planId: plan.planId, graphId });
         setNotice(null);
       }}
       onStop={async () => {

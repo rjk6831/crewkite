@@ -2765,6 +2765,7 @@ export class Controller {
         'AskChatFamily',
         'RunChatPlan',
         'CancelChatPlan',
+        'SetChatPlanGraph',
       ].includes(command.command)
     ) {
       // A thread streams events many times a second. Its commands serialize on the active turn,
@@ -2964,6 +2965,8 @@ export class Controller {
         return this.chat().runPlan(command.payload, effects);
       case 'CancelChatPlan':
         return this.chat().cancelPlan(command.payload, effects);
+      case 'SetChatPlanGraph':
+        return this.chat().setPlanGraph(command.payload);
       case 'ReadChatTurnEvents':
         return this.chat().readTurnEvents(command.payload);
       case 'ReadExtensions':
