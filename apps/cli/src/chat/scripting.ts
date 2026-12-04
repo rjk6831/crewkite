@@ -11,12 +11,15 @@ import {
   type AgentEvent,
   type ChatAdmission,
   type ChatAttachment,
+  ChatBuilderNameSchema,
   type ChatCatalogRead,
+  ChatCrewRoleSchema,
   ChatEffortSchema,
   type ChatFailure,
   ChatFamilySchema,
   type ChatModelSelection,
   ChatPermissionPolicySchema,
+  type ChatThread,
   type ChatThreadRead,
   type ChatTurn,
   CLI_EXIT,
@@ -28,10 +31,15 @@ import {
   ConnectionIdSchema,
   ConnectionRoleSchema,
   type Event,
+  MeteredFamilySchema,
   ProjectIdSchema,
   ProjectSchema,
   rankFamilies,
   TaskIdSchema,
+  USAGE_STOP_OVERSHOOT,
+  type UsageStop,
+  usageForecastLine,
+  usageStopLine,
 } from '@crewkite/contracts';
 import {
   CHARGES_APPLY,
@@ -67,6 +75,9 @@ export const threadHelp = `Usage: crewkite thread new <project-id> <message> [--
        crewkite thread prepare <task-id> [--json]
        crewkite thread use-api <task-id> <connection-id> [--role builder|reviewer|challenger|fixer|orchestrator] --confirm [--json]
        crewkite thread use-api <task-id> --off [--role ...] [--json]
+       crewkite thread usage-stop <task-id> <openai|anthropic|google> <1-99> --pause|--handoff|--stop [--role builder|reviewer|challenger|fixer|orchestrator | --builder name] [--json]
+       crewkite thread usage-stop <task-id> <openai|anthropic|google> --off [--role ... | --builder name] [--json]
+       crewkite thread forecast <task-id> [--plan] [--json]
        crewkite thread release-check <task-id> --confirm --note <text> [--json]
        crewkite thread list [--json]
        crewkite thread show <task-id> [--json]
@@ -84,7 +95,13 @@ and starts the fixer, and Accept then takes the result. prepare copies the proje
 dependencies into the thread's copy so its checks can run. It installs nothing and answers when
 the copy is done. use-api picks an API connection from crewkite connections for the thread's
 turns on its provider, or with --role for one role's turns. Provider charges apply. Without
---confirm it only says what it would do, and --off removes the choice.
+--confirm it only says what it would do, and --off removes the choice. usage-stop says what
+happens once a provider reads at or below a percent left: --pause holds new turns on it, --handoff
+moves the step to the next provider, --stop holds every new turn in the thread. With --role or
+--builder the stop covers that role's or named builder's turns and replaces the thread's for that
+provider. --off clears it. forecast prints how much of each provider's allowance the next send
+took before, from turns CrewKite measured, or with --plan the slices a plan has not run. send and
+new print the same lines on stderr before they send.
 
 release-check   Release a thread held by a check whose process CrewKite lost track of
 `;
@@ -741,6 +758,8 @@ function threadSummaryText(read: ChatThreadRead): string {
     ...(thread.queuePaused ? [pausedQueueLine(thread.queued.length) ?? ''] : []),
     ...thread.queued.map((message) => `Queued: ${terminalText(message.text.split('\n')[0])}`),
   ];
+  const stops = usageStopLines(thread);
+  if (stops.length > 0) lines.push('Usage stops:', ...stops.map((line) => `  ${line}`));
   for (const message of read.messages) {
     const who =
       message.author.kind === 'user'
@@ -754,6 +773,66 @@ function threadSummaryText(read: ChatThreadRead): string {
     if (event.type === 'permission.requested')
       lines.push('', `Permission requested ${event.requestId}: ${terminalText(event.question)}`);
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Every usage stop a thread holds, one line each: the thread's own, then each crew role's and
+ * each named builder's under its role or name. A builder name holds no control characters, so it
+ * prints as it is.
+ */
+export function usageStopLines(thread: Pick<ChatThread, 'usageStops' | 'crew'>): string[] {
+  const owned = (owner: string, stops: readonly UsageStop[] | undefined) =>
+    (stops ?? []).map((stop) => `${owner}: ${usageStopLine(stop)}`);
+  return [
+    ...(thread.usageStops ?? []).map(usageStopLine),
+    ...(thread.crew?.members ?? []).flatMap((member) => owned(member.role, member.usageStops)),
+    ...(thread.crew?.builders ?? []).flatMap((builder) => owned(builder.name, builder.usageStops)),
+  ];
+}
+
+type StopFlags = {
+  pause?: boolean;
+  handoff?: boolean;
+  stop?: boolean;
+  off?: boolean;
+  role?: string;
+  builder?: string;
+};
+
+/**
+ * The `usageStop` edit of ConfigureChatThread from the command line, or a one line refusal. The
+ * controller checks the edit again and refuses a role or builder the crew lacks.
+ */
+function usageStopEdit(family: string | undefined, left: string | undefined, flags: StopFlags) {
+  const metered = MeteredFamilySchema.safeParse(family);
+  if (!metered.success)
+    throw new UsageError('Give the provider: openai, anthropic or google. Local takes no stop.');
+  const actions = (['pause', 'handoff', 'stop', 'off'] as const).filter((flag) => flags[flag]);
+  if (actions.length !== 1)
+    throw new UsageError('Give one of --pause, --handoff, --stop or --off.');
+  const [action] = actions;
+  if (flags.role !== undefined && flags.builder !== undefined)
+    throw new UsageError(
+      'A stop belongs to the thread, one role or one named builder. Give --role or --builder once.',
+    );
+  const role = flags.role === undefined ? undefined : ChatCrewRoleSchema.safeParse(flags.role);
+  if (role && !role.success)
+    throw new UsageError('Use --role builder, reviewer, challenger, fixer or orchestrator.');
+  const builder =
+    flags.builder === undefined ? undefined : ChatBuilderNameSchema.safeParse(flags.builder);
+  if (builder && !builder.success)
+    throw new UsageError(
+      'A builder name starts with a letter and holds letters, digits, spaces and hyphens.',
+    );
+  if (action === 'off' && left !== undefined) throw new UsageError('Give --off or a percent.');
+  if (action !== 'off' && !/^[1-9][0-9]?$/.test(left ?? ''))
+    throw new UsageError('Give the percent left as a whole number from 1 to 99.');
+  return {
+    family: metered.data,
+    ...(role ? { role: role.data } : {}),
+    ...(builder ? { builder: builder.data } : {}),
+    stop: action === 'off' ? null : { left: Number(left), action },
+  };
 }
 
 /** Open permission requests on the running turn, from the live events of a thread read. */
@@ -780,6 +859,8 @@ const threadActions = new Set([
   'merge-check',
   'prepare',
   'use-api',
+  'usage-stop',
+  'forecast',
   'release-check',
   'show',
   'changes',
@@ -811,6 +892,11 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         commit: { type: 'string' },
         role: { type: 'string' },
         off: { type: 'boolean' },
+        pause: { type: 'boolean' },
+        handoff: { type: 'boolean' },
+        stop: { type: 'boolean' },
+        builder: { type: 'string' },
+        plan: { type: 'boolean' },
         note: { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -821,6 +907,8 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
       await io.out(threadHelp);
       return 0;
     }
+    // usage-stop alone takes a third argument, the percent left.
+    const third = action === 'usage-stop' ? extra.shift() : undefined;
     if (extra.length > 0) throw new UsageError('Quote a message that has spaces.');
     const need = (value: string | undefined, what: string) => {
       if (!value) throw new UsageError(`Give the ${what}.`);
@@ -867,6 +955,14 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
           await withThreadDropped(client, taskId, created, () =>
             applyPolicy(client as ChatClient, io, taskId, policyFlag(values['permission-policy'])),
           );
+        // The forecast is advice, for the model and effort the message goes to. A read that fails
+        // prints nothing and the message goes anyway.
+        if (!json)
+          for (const entry of await client.readUsageForecast(taskId, false, selection).then(
+            (forecast) => forecast.entries,
+            () => [],
+          ))
+            io.err(`${usageForecastLine(entry)}\n`);
         return await sendAndFollow(client, io, {
           taskId,
           text,
@@ -1097,6 +1193,44 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         const code = await report('AssignConnection', result, taskId);
         if (!json && code === 0) await io.out(`${name} now runs ${runs}. ${CHARGES_APPLY}\n`);
         return code;
+      }
+      case 'usage-stop': {
+        const taskId = need(first, 'thread ID');
+        const usageStop = usageStopEdit(second, third, values);
+        const result = await client.send('ConfigureChatThread', { taskId, usageStop });
+        const code = await report('ConfigureChatThread', result, taskId);
+        if (json || code !== 0) return code;
+        const { family, role, builder, stop } = usageStop;
+        // The same line `thread show` prints for this stop, then what crossing it allows.
+        const owner = role ?? builder;
+        if (stop)
+          await io.out(
+            `${owner ? `${owner}: ` : ''}${usageStopLine({ family, ...stop })}\n${USAGE_STOP_OVERSHOOT}\n`,
+          );
+        else
+          await io.out(
+            `Cleared the ${familyNames[family]} stop for ${role ? `the ${role}` : (builder ?? 'this thread')}.\n`,
+          );
+        return code;
+      }
+      case 'forecast': {
+        const taskId = need(first, 'thread ID');
+        const plan = values.plan === true;
+        const forecast = await client.readUsageForecast(taskId, plan);
+        if (json)
+          await io.out(
+            jsonLine(
+              resultLine(
+                'ReadUsageForecast',
+                { outcome: 'applied', data: { kind: 'usage-forecast', ...forecast } },
+                taskId,
+              ),
+            ),
+          );
+        else if (forecast.entries.length === 0)
+          io.err(`No metered provider to forecast for this ${plan ? 'plan' : 'send'}.\n`);
+        else for (const entry of forecast.entries) await io.out(`${usageForecastLine(entry)}\n`);
+        return 0;
       }
       case 'release-check': {
         const taskId = need(first, 'thread ID');

@@ -69,6 +69,7 @@ import {
 import {
   familyName,
   fixerBrief,
+  handoffReason,
   localSliceBrief,
   PLAN_RETRY,
   planRetryText,
@@ -76,6 +77,12 @@ import {
   reportChallengeBrief,
   sliceBrief,
 } from './prompt.ts';
+import {
+  NO_TAKER_WHY,
+  openEffectsLine,
+  type StopFacts,
+  type StopKept as UsageStopAnswer,
+} from './usage-stop.ts';
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 type Effects = (() => void)[];
@@ -215,7 +222,12 @@ export type PlanHost = {
    */
   creditsPaused?: (taskId: string, selection: ChatModelSelection, role: ChatRole) => boolean;
   /** Where an automatic handoff would move this role's work off `from`, or null. */
-  nextFamily?: (taskId: string, from: ChatFamily, role: ChatRole) => ChatModelSelection | null;
+  nextFamily?: (
+    taskId: string,
+    from: ChatFamily,
+    role: ChatRole,
+    facts?: StopFacts,
+  ) => ChatModelSelection | null;
   /**
    * The connection the person assigned for this role on this family, and whether it can run now,
    * or null for the family's own route. Absent means no role has one.
@@ -237,6 +249,33 @@ export type PlanHost = {
    * causes carries that line, since the provider never saw the turn.
    */
   keptBack?: (turnId: string) => string | undefined;
+  /**
+   * The usage stop's answer for a step about to open, from the current reading (ADR 0069): the
+   * action and why when the reading is at or below the stop, or null. Absent means no stops.
+   */
+  usageStop?: (
+    taskId: string,
+    selection: ChatModelSelection,
+    role: ChatRole,
+    builder: string | undefined,
+    slice: number,
+  ) => UsageStopAnswer | null;
+  /**
+   * Whose usage stop a step on `family` runs under, as the stop names it, or null when none
+   * applies. A plan holds a provider for that member only.
+   */
+  stopScope?: (
+    taskId: string,
+    family: ChatFamily,
+    role: ChatRole,
+    facts: StopFacts,
+  ) => string | null;
+  /** What the usage stop decided for a turn it kept back at launch, or undefined. */
+  stoppedBy?: (turnId: string) => UsageStopAnswer | undefined;
+  /** Why a stop's handoff may not move this slice now, or null when it may. */
+  stopHandoffBlocked?: (taskId: string, slice: number) => string | null;
+  /** The kinds of the thread's writes with no settled result, for the handoff's line. */
+  openEffects?: (taskId: string) => string[];
   /** Ask the running turn to stop. Its settle finishes the rest. */
   stopActive: (taskId: string, effects: Effects) => void;
   /**
@@ -378,6 +417,16 @@ export class PlanRunner {
    * one. The entry goes when the plan ends.
    */
   private readonly recipes = new Map<string, { planId: string; recipe: PlanRecipePart | null }>();
+  /**
+   * What a usage stop holds in each running plan, keyed by provider and whose stop tripped, with
+   * why, and the plans a stop drains (ADR 0069). No step of that member opens on a held provider,
+   * and other members and providers go on. A drained plan opens no step at all. The plan ends
+   * paused or stopped once nothing else moves. Each held slice writes its line once. All of it
+   * goes when the plan ends or a stop changes.
+   */
+  private readonly stopHeld = new Map<string, Map<string, string>>();
+  private readonly stopDrained = new Map<string, string>();
+  private readonly stopLined = new Map<string, Set<number>>();
 
   constructor(host: PlanHost) {
     this.host = host;
@@ -411,12 +460,80 @@ export class PlanRunner {
     return this.host.recipe?.(thread.taskId) ?? chosenGraph(thread.plan);
   }
 
+  /**
+   * The models the slices the thread's plan has not run take part in, each with the slices it runs
+   * in: the slice's builder, and the reviewer, the fixer and the challenger when the graph runs
+   * their steps on each slice. The usage forecast counts on them (ADR 0069).
+   */
+  plannedSelections(taskId: string): { selection: ChatModelSelection; slices: number[] }[] {
+    const thread = this.host.thread(taskId);
+    const plan = thread.plan;
+    if (!plan) return [];
+    const policy = this.policy(thread);
+    const counts = new Map<string, { selection: ChatModelSelection; slices: number[] }>();
+    for (const slice of plan.slices) {
+      if (slice.status === 'done' || !slice.assignment) continue;
+      const steps = [
+        this.selection(taskId, thread, slice.assignment),
+        ...(slice.readOnly
+          ? []
+          : [
+              policy.reviewRounds > 0 ? policy.reviewer : null,
+              policy.fixBy === 'fixer' && policy.fixLimit > 0 ? policy.fixer : null,
+              policy.challenge === 'each-slice' ? policy.challenger : null,
+            ]),
+      ];
+      const seen = new Set<string>();
+      for (const selection of steps) {
+        if (!selection) continue;
+        const key = `${selection.family} ${selection.model} ${selection.effort}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const entry = counts.get(key) ?? { selection, slices: [] };
+        entry.slices.push(slice.id);
+        counts.set(key, entry);
+      }
+    }
+    return [...counts.values()];
+  }
+
   /** `plan` starts on the thread: it keeps the recipe it starts with until it ends. */
   private started(thread: ChatThread, plan: ChatPlanState) {
+    this.forgetStops(thread.taskId);
     this.recipes.set(thread.taskId, {
       planId: plan.planId,
       recipe: this.host.recipe?.(thread.taskId) ?? chosenGraph(plan),
     });
+  }
+
+  /**
+   * Why a stop's handoff may not move slice `id` now, or null. The slice recorded the base commit
+   * and the copy it stands on, and a slice moved after either changed outside the plan would build
+   * on what it never planned (ADR 0066). A slice with no record, as on a plan stored before
+   * records, moves. While a merge runs or a resolve turn writes the thread copy, the plan itself is
+   * changing the copy and rebases every record after, so only the commit is compared. A copy that
+   * cannot be read is refused at the slice's merge.
+   */
+  baseMoved(task: Task, thread: ChatThread, id: number): string | null {
+    const record = thread.plan && this.sliceRecord(task.id, thread.plan, id);
+    const root = this.host.projectPath(task);
+    if (!record || !root || !thread.base) return null;
+    if (record.base.commit !== thread.base)
+      return moved(
+        id,
+        `the thread's base moved from ${short(record.base.commit)} to ${short(thread.base)} outside the plan`,
+      )[1];
+    const resolving = thread.plan?.slices.some(
+      (slice) => slice.lane?.step === 'resolve' && !slice.lane.pending,
+    );
+    if (resolving || this.combining.has(task.id)) return null;
+    try {
+      if (copyTree(root, thread.base, this.host.scratchDirectory(task.id)) !== record.base.tree)
+        return moved(id, 'the thread copy changed outside the plan')[1];
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   /**
@@ -673,6 +790,7 @@ export class PlanRunner {
     );
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'stopped', slices } });
     this.recipes.delete(task.id);
+    this.forgetStops(task.id);
     if (!line) return;
     const text = `Plan stopped: ${cause}.`;
     this.host.line(task, text);
@@ -1065,6 +1183,16 @@ export class PlanRunner {
   ) {
     const lane = slice.lane as Lane;
     const id = slice.id;
+    // A step a usage stop kept back was never sent. It waits in its lane for what the stop says.
+    // A handoff is decided again when the step opens. Any other answer holds the slice, and the
+    // kept-back turn's line already says why.
+    const kept = turn.state === 'done' ? undefined : this.host.stoppedBy?.(turn.id);
+    if (kept) {
+      this.put(task, thread, plan, { [id]: { lane: { ...lane, pending: true } } });
+      this.holdOnStop(task.id, kept);
+      if (kept.action !== 'handoff' || kept.unknown) this.lined(task.id).add(id);
+      return true;
+    }
     if (turn.state !== 'done' && this.handOn(task, thread, plan, slice, turn)) return true;
     if (turn.state !== 'done') {
       const stopped = turn.state === 'stopped';
@@ -1295,7 +1423,7 @@ export class PlanRunner {
     // on one family take turns: one turn runs per family across the app, so the second slice
     // waits for the family to free.
     const busy = new Set(ChatFamilySchema.options.filter((family) => this.host.familyBusy(family)));
-    for (const slice of readySlices(thread.plan, busy)) {
+    for (const slice of this.stopDrained.has(task.id) ? [] : readySlices(thread.plan, busy)) {
       thread = this.startSlice(task, thread, slice, effects);
       if (thread.plan?.phase !== 'running') return;
     }
@@ -1304,13 +1432,15 @@ export class PlanRunner {
     if (ended(plan)) return this.close(task, thread, plan, effects);
     const moving = plan.slices.some(
       (slice) =>
-        slice.status === 'running' ||
-        (slice.status === 'blocked' && slice.lane) ||
-        (slice.status === 'queued' &&
-          slice.depends.every((dep) => find(plan, dep)?.status === 'done')),
+        !this.stopWaits(task.id, thread, slice) &&
+        (slice.status === 'running' ||
+          (slice.status === 'blocked' && slice.lane) ||
+          (slice.status === 'queued' &&
+            slice.depends.every((dep) => find(plan, dep)?.status === 'done'))),
     );
     if (moving) return;
     const left = plan.slices.filter((slice) => slice.status !== 'done').length;
+    if (this.stopEnd(task, left)) return;
     this.halt(task, `${plural(left, 'slice has', 'slices have')} not run`);
     const text = `Plan paused: ${plural(left, 'slice has', 'slices have')} not run. Run ${left === 1 ? 'it' : 'them'} from the plan card.`;
     this.host.line(task, text);
@@ -1338,15 +1468,12 @@ export class PlanRunner {
     return this.openStep(task, saved, { ...slice, status: 'running', lane }, selection, effects);
   }
 
-  /** Open the turn of a lane's pending step. */
-  private openStep(
-    task: Task,
+  /** The role a lane's step runs as, and what picks its usage stop beside the role. */
+  private stepStop(
     thread: ChatThread,
     slice: Slice,
-    chosen: ChatModelSelection,
-    effects: Effects,
-  ): ChatThread {
-    const lane = slice.lane as Lane;
+    lane: Lane,
+  ): { role: ChatRole; facts: StopFacts } {
     // A read-only slice runs as an ask, the read-only role every adapter enforces. The resolve
     // turn writes the thread copy, so it runs as a fixer on the orchestrator's model.
     const role =
@@ -1359,12 +1486,32 @@ export class PlanRunner {
           : lane.step === 'challenge'
             ? 'challenger'
             : 'fixer';
+    // The slice's builder runs its build, and its fixes when the crew's fixer does not.
+    const builder =
+      lane.step === 'build' || (lane.step === 'fix' && !this.fixerFixes(thread))
+        ? slice.assignment?.builder
+        : undefined;
+    return { role, facts: { slice: slice.id, ...(builder === undefined ? {} : { builder }) } };
+  }
+
+  /** Open the turn of a lane's pending step. */
+  private openStep(
+    task: Task,
+    thread: ChatThread,
+    slice: Slice,
+    chosen: ChatModelSelection,
+    effects: Effects,
+  ): ChatThread {
+    const lane = slice.lane as Lane;
+    const { role, facts } = this.stepStop(thread, slice, lane);
+    const opening = this.stopGate(task, slice, chosen, role, facts);
+    if (!opening) return thread;
     // Every step of a slice, the build, review, fix, challenge and resolve, passes the credit
     // switch the way a single turn does. It moves to the family a handoff would pick, or the plan
     // pauses.
-    let selection = chosen;
+    let selection = opening;
     if (this.host.creditsPaused?.(task.id, selection, role)) {
-      const next = this.host.nextFamily?.(task.id, selection.family, role);
+      const next = this.host.nextFamily?.(task.id, selection.family, role, facts);
       if (!next || this.host.familyBusy(next.family)) {
         this.halt(task, `slice ${slice.id} needs credits that are off`);
         const text = `Plan paused: ${familyName[selection.family]} is out of included allowance and credit spending is off. Turn it on in Settings or run the slice from the plan card later.`;
@@ -1418,11 +1565,6 @@ export class PlanRunner {
         folder: laneFolder(this.host.scratchDirectory(task.id), id),
         conflicts: slice.conflicts ?? [],
       });
-    // The slice's builder runs its build, and its fixes when the crew's fixer does not.
-    const builder =
-      lane.step === 'build' || (lane.step === 'fix' && !this.fixerFixes(thread))
-        ? slice.assignment?.builder
-        : undefined;
     const started = this.host.beginLane(
       task,
       thread,
@@ -1433,7 +1575,7 @@ export class PlanRunner {
         attachments: [],
         files: [],
         slice: id,
-        ...(builder === undefined ? {} : { builder }),
+        ...(facts.builder === undefined ? {} : { builder: facts.builder }),
         ...(lane.step === 'resolve' ? { step: 'resolve' as const } : {}),
       },
       effects,
@@ -2392,6 +2534,147 @@ export class PlanRunner {
 
   private ended(task: Task, outcome: PlanEnding, line: string, findings: number | null = null) {
     this.observe(task, { kind: 'plan-ended', outcome, line, findings });
+  }
+
+  /**
+   * The usage stop's answer for a step about to open (ADR 0069): the selection to open it on, or
+   * null when it waits in its lane. A drained plan opens nothing, and neither does a provider the
+   * plan holds for this step's member. A reading at or below the stop acts on the stop's action:
+   * pause holds the provider for that member in this plan, stop drains the plan, and handoff moves
+   * the step to the provider automatic handoff would pick, with a line that names the stop and any
+   * write with no settled result. A handoff waits while its taker runs another turn, and pauses
+   * while Accept runs, when the slice's base moved, or with no taker. A provider the plan holds
+   * for the member is no taker, so a step never moves back onto it. It never records the slice's
+   * base again. An unknown reading opens the step, and its launch waits for a reading. A slice
+   * held here writes one line that names whose stop holds it.
+   */
+  private stopGate(
+    task: Task,
+    slice: Slice,
+    selection: ChatModelSelection,
+    role: ChatRole,
+    facts: StopFacts,
+  ): ChatModelSelection | null {
+    const drained = this.stopDrained.get(task.id);
+    if (drained !== undefined) return this.heldSlice(task, slice.id, drained);
+    const mine = this.heldWhy(task.id, selection.family, role, facts);
+    if (mine !== undefined) return this.heldSlice(task, slice.id, mine);
+    const over = this.host.usageStop?.(task.id, selection, role, facts.builder, slice.id);
+    if (!over) return selection;
+    if (over.action !== 'handoff') {
+      this.holdOnStop(task.id, over);
+      return this.heldSlice(task, slice.id, over.why);
+    }
+    const taker = this.host.nextFamily?.(task.id, selection.family, role, facts);
+    const free =
+      taker && this.heldWhy(task.id, taker.family, role, facts) === undefined ? taker : null;
+    // A slice waiting for a busy taker waits in its lane. The base check reads the whole thread
+    // copy, so it runs only once the taker is free.
+    if (free && this.host.familyBusy(free.family)) return null;
+    const blocked = free ? (this.host.stopHandoffBlocked?.(task.id, slice.id) ?? null) : null;
+    const next = blocked ? null : free;
+    if (!next) {
+      const why = `${over.why} ${blocked ?? NO_TAKER_WHY}`;
+      this.holdOnStop(task.id, { ...over, action: 'pause', why });
+      return this.heldSlice(task, slice.id, why);
+    }
+    const open = this.host.openEffects?.(task.id) ?? [];
+    this.host.line(
+      task,
+      [
+        `Slice ${slice.id} continued on ${familyName[next.family]} from ${familyName[selection.family]}. Reason: ${handoffReason('stop', selection.family, over.left)}.`,
+        openEffectsLine(open),
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+    return next;
+  }
+
+  /** Why the plan holds `family` for the member a step of `role` runs as, or undefined. */
+  private heldWhy(
+    taskId: string,
+    family: ChatFamily,
+    role: ChatRole,
+    facts: StopFacts,
+  ): string | undefined {
+    const held = this.stopHeld.get(taskId);
+    if (!held?.size) return undefined;
+    const scope = this.host.stopScope?.(taskId, family, role, facts);
+    return scope ? held.get(`${family} ${scope}`) : undefined;
+  }
+
+  /** Write a held slice's line once, and keep its step in its lane. */
+  private heldSlice(task: Task, id: number, why: string): null {
+    const lined = this.lined(task.id);
+    if (!lined.has(id)) {
+      lined.add(id);
+      this.host.line(task, `Slice ${id} is held. ${why}`);
+    }
+    return null;
+  }
+
+  private lined(taskId: string): Set<number> {
+    const lined = this.stopLined.get(taskId) ?? new Set<number>();
+    this.stopLined.set(taskId, lined);
+    return lined;
+  }
+
+  /**
+   * The person changed or cleared a stop: forget what the stops held and drained in the thread's
+   * plan, so each step is judged again on the stop as it stands when it next opens.
+   */
+  stopsChanged(taskId: string) {
+    this.forgetStops(taskId);
+  }
+
+  private forgetStops(taskId: string) {
+    this.stopHeld.delete(taskId);
+    this.stopDrained.delete(taskId);
+    this.stopLined.delete(taskId);
+  }
+
+  /** Hold the provider for the member whose stop answered, or drain the plan, as it says. */
+  private holdOnStop(taskId: string, answer: UsageStopAnswer) {
+    if (answer.action === 'stop' && !answer.unknown) {
+      if (!this.stopDrained.has(taskId)) this.stopDrained.set(taskId, answer.why);
+      return;
+    }
+    // A handoff kept back at launch is decided again when its step opens.
+    if (answer.action === 'handoff' && !answer.unknown) return;
+    const held = this.stopHeld.get(taskId) ?? new Map<string, string>();
+    const key = `${answer.family} ${answer.scope}`;
+    if (!held.has(key)) held.set(key, answer.why);
+    this.stopHeld.set(taskId, held);
+  }
+
+  /** Whether a slice waits on a usage stop: its step cannot open, so it is not moving. */
+  private stopWaits(taskId: string, thread: ChatThread, slice: Slice): boolean {
+    if (this.stopDrained.has(taskId)) return slice.status === 'queued' || !!slice.lane?.pending;
+    if (!this.stopHeld.get(taskId)?.size || !slice.lane?.pending) return false;
+    const family = this.laneSelection(taskId, thread, slice, slice.lane.step)?.family;
+    if (!family) return false;
+    const { role, facts } = this.stepStop(thread, slice, slice.lane);
+    return this.heldWhy(taskId, family, role, facts) !== undefined;
+  }
+
+  /**
+   * End a plan a usage stop held, once nothing else moves: paused when it held a family, stopped
+   * when it drained the plan. The work that was running finished. True when it ended the plan.
+   */
+  private stopEnd(task: Task, left: number): boolean {
+    const drained = this.stopDrained.get(task.id);
+    const why = drained ?? [...(this.stopHeld.get(task.id)?.values() ?? [])][0];
+    if (why === undefined) return false;
+    const rest = `${plural(left, 'slice has', 'slices have')} not run. Run ${left === 1 ? 'it' : 'them'} from the plan card.`;
+    this.halt(task, drained === undefined ? 'a usage stop paused it' : 'a usage stop stopped it');
+    const text =
+      drained === undefined ? `Plan paused: ${why} ${rest}` : `Plan stopped: ${why} ${rest}`;
+    this.host.line(task, text);
+    this.ended(task, drained === undefined ? 'paused' : 'stopped', text);
+    // The plan waits on an allowance the person has to free, so it posts the limit.
+    this.host.notice('limit', task, text);
+    return true;
   }
 
   /**

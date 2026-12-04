@@ -20,8 +20,8 @@
 // and light, with a row reached by the arrow keys, a thread held by a check with its release panel
 // open, and a narrow window. The states mode writes each
 // named state of the provider cards, Accept's required checks, the Work tab, the writing rules,
-// feedback and API connections, in dark and light, some at the smallest window and some with
-// keyboard focus. The setup mode writes the Harness card in Settings with every part set up,
+// feedback, API connections and usage stops, in dark and light, some at the smallest window and
+// some with keyboard focus. The setup mode writes the Harness card in Settings with every part set up,
 // with some set up and one read failing, and with nothing set up, in dark and light, at the three
 // sizes the recipes mode uses. The settings mode writes each section of both Settings scopes in
 // dark and light, named scope-section, at 1440 by 900 and at the smallest window, plus Providers
@@ -1195,6 +1195,47 @@ const touched = [
       await page.getByText('Provider charges apply.').first().waitFor();
     },
   ],
+  // Usage stops: the Crew tab's roles and its stop section, the crew pill with the next send's
+  // forecast under the box, and the plan card's forecast above Run plan.
+  [
+    'usage-stops-roles',
+    'usage-stops',
+    async (page) => {
+      await inspector('Crew')(page);
+      await page.getByRole('group', { name: 'Reviewer: Anthropic usage stop' }).waitFor();
+    },
+  ],
+  [
+    'usage-stops-crew',
+    'usage-stops',
+    async (page) => {
+      await inspector('Crew')(page);
+      await page.getByText(/^No history yet for Google/).waitFor();
+      // The automatic handoff switch sits just above, so the shot shows the two together.
+      await page
+        .getByText('Continue on another provider when a limit is reached')
+        .evaluate((node) => node.scrollIntoView({ block: 'start' }));
+    },
+  ],
+  [
+    'usage-stops-composer',
+    'usage-stops',
+    async (page) => {
+      await page
+        .getByRole('textbox', { name: 'Message', exact: true })
+        .fill('Cover netMinor with a property test.');
+      await page.getByText(/of OpenAI's .* window per send/).waitFor();
+    },
+  ],
+  [
+    'usage-stops-plan',
+    'usage-stops',
+    async (page) => {
+      const lines = page.getByRole('list', { name: 'Usage forecast' });
+      await lines.waitFor();
+      await lines.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    },
+  ],
   // Keyboard focus: the first rule switch, a feedback box and the Prepare action, each reached by
   // Tab so the ring is the one a keyboard sees.
   [
@@ -1232,6 +1273,7 @@ const touched = [
 ];
 // The smallest window the app allows.
 const touchedNarrow = [
+  'usage-stops-crew',
   'provider-sign-in',
   'check-failed',
   'check-preparation-stale',

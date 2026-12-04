@@ -46,6 +46,8 @@ import {
   type TaskPageRequest,
   TaskSchema,
   type TaskSummary,
+  type UsageForecast,
+  UsageForecastSchema,
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { completeMentionLocally, type MentionCandidate } from './composer-shared.ts';
@@ -194,6 +196,20 @@ export function chatClient(
     },
     readCatalog: (taskId?: string): Promise<ChatCatalogRead> =>
       read('ReadChatCatalog', taskId ? { taskId } : {}, ChatCatalogReadSchema),
+    /**
+     * The next send's forecast per provider, on `selection` when given, or with `plan` the
+     * forecast of the unrun slices.
+     */
+    readUsageForecast: (
+      taskId: string,
+      plan = false,
+      selection?: ChatModelSelection,
+    ): Promise<UsageForecast> =>
+      read(
+        'ReadUsageForecast',
+        { taskId, ...(plan ? { plan } : {}), ...(selection ? { selection } : {}) },
+        UsageForecastSchema,
+      ),
     readBranchStatus: (taskId: string, branch: string): Promise<ChatBranchStatus> =>
       read('ReadChatBranchStatus', { taskId, branch }, ChatBranchStatusSchema),
     /** The first message creates the thread's task, the way the desktop's new thread does. */

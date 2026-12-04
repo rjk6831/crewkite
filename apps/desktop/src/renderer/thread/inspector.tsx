@@ -67,6 +67,7 @@ import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
 import { usageCards, useUsageClock } from './usage-cards.ts';
+import { RoleStops, stopEditor, ThreadStops, useUsageForecast } from './usage-stops.tsx';
 import './crew.css';
 import { Select } from '../select.tsx';
 import { useModelLabel } from './model-labels.ts';
@@ -646,6 +647,43 @@ function CrewTab({
   const current = choiceNamed(choices, crew?.name);
   const idBase = useId();
   const billing = useCrewBilling(source, thread, draft, draftBilling);
+  // A stop needs the thread's record, so a new thread sets its stops after the first message. The
+  // forecast is read again when a turn ends, a stop changes or the thread's model or effort
+  // changes, since each moves its lines.
+  const stopped = !draft && thread ? thread : null;
+  const editStop = stopped && stopEditor(source, stopped.taskId, setNote);
+  const forecast = useUsageForecast(
+    source,
+    stopped?.taskId ?? null,
+    false,
+    stopped
+      ? JSON.stringify([
+          stopped.activeTurnId,
+          stopped.usageStops,
+          stopped.selection,
+          crew?.members,
+          crew?.builders,
+        ])
+      : null,
+  );
+  const builderStops = (name: string) => {
+    // A name can hold spaces, so the controls' ids use the builder's place.
+    const at = crew?.builders?.findIndex((value) => value.name === name) ?? -1;
+    const builder = crew?.builders?.[at];
+    return (
+      stopped &&
+      builder && (
+        <RoleStops
+          id={`${idBase}-builder-${at}-stop`}
+          label={`Builder ${name}`}
+          family={builder.selection.family}
+          stops={builder.usageStops ?? []}
+          thread={stopped}
+          onEdit={(family, stop) => editStop?.({ family, builder: name, stop })}
+        />
+      )
+    );
+  };
   // The thread's crew moves when the controller answers. An edit made before then, such as a
   // rename and Add builder in one click, applies to the crew sent last, so neither edit is lost.
   // A crew that arrives from the controller is the one the next edit builds on.
@@ -805,6 +843,16 @@ function CrewTab({
                 <span className="th-muted">{fallback ?? 'Not in this crew'}</span>
               )}
               {doing && <CrewNow member={doing} />}
+              {stopped && member && (
+                <RoleStops
+                  id={`${idBase}-${role}-stop`}
+                  label={crewRoleNames[role]}
+                  family={member.selection.family}
+                  stops={member.usageStops ?? []}
+                  thread={stopped}
+                  onEdit={(family, stop) => editStop?.({ family, role, stop })}
+                />
+              )}
               {billing.offered && member && (
                 <ApiBilling
                   read={billing.read}
@@ -823,7 +871,12 @@ function CrewTab({
                   choices={models}
                   newSelection={newBuilder}
                   addClass="th-pill th-outline"
-                  status={builderNow}
+                  status={(name) => (
+                    <>
+                      {builderNow(name)}
+                      {builderStops(name)}
+                    </>
+                  )}
                   onChange={send}
                 />
               )}
@@ -838,6 +891,7 @@ function CrewTab({
                       </span>
                     </span>
                     {builderNow(builder.name)}
+                    {builderStops(builder.name)}
                   </Fragment>
                 ))}
               {role === 'orchestrator' && crew && (
@@ -915,6 +969,16 @@ function CrewTab({
         <p className="th-muted">Read-only commands in the scratch copy run without asking.</p>
       )}
       <AutoHandoff thread={thread} onConfigure={onConfigure} />
+      {stopped ? (
+        <ThreadStops
+          id={`${idBase}-stops`}
+          thread={stopped}
+          entries={forecast}
+          onEdit={(family, stop) => editStop?.({ family, stop })}
+        />
+      ) : (
+        <p className="th-muted">Usage stops are set after the first message.</p>
+      )}
       {draft ? (
         <p className="th-muted">Project checks are read after the first message.</p>
       ) : (

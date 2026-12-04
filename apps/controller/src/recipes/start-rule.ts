@@ -4,6 +4,7 @@ import {
   type ChatCrew,
   type ChatFamily,
   type ChatModelSelection,
+  familyName,
   type MeteredFamily,
   MeteredFamilySchema,
   PLAN_SCHEDULE_DRY_RUNS,
@@ -13,7 +14,6 @@ import {
   type PlanScheduleState,
   windowAppliesTo,
 } from '@crewkite/contracts';
-import { familyName } from '../chat/prompt.ts';
 import type { ChecklistItem } from './checklist.ts';
 
 // When a schedule starts a run, and when a turn of a scheduled run may start (ADR 0058). Every
@@ -123,28 +123,71 @@ export function precondition(input: PreconditionInput): Precondition | null {
   return null;
 }
 
-/** One metered family's reading judged against its limit. */
+/**
+ * A line a reading is judged against. A loop's limit is percent used, crossed above it. A usage
+ * stop is percent left, reached at or below it (ADR 0069). `scope` names whose stop it is in the
+ * line a person reads: this thread, the reviewer, or a named builder.
+ */
+export type UsageLine =
+  | { kind: 'loop'; maxUsed: number }
+  | { kind: 'stop'; left: number; scope: string };
+
+/** One metered family's reading judged against its line. */
 export type Verdict =
   | { kind: 'ok' }
-  | { kind: 'no-limit' | 'unknown'; family: MeteredFamily }
-  | { kind: 'over'; family: MeteredFamily; used: number; limit: number };
+  | { kind: 'no-limit'; family: MeteredFamily }
+  | { kind: 'unknown'; family: MeteredFamily; line?: UsageLine }
+  | {
+      kind: 'over';
+      family: MeteredFamily;
+      used: number;
+      limit: number;
+      /** Set for a stop, with the percent left rounded down. */
+      line?: UsageLine;
+      left?: number;
+    };
 
 /**
- * A reading with no value, none observed, one from the future and one as old as
- * PLAN_SCHEDULE_READING_MS or older are unknown. Over means used above the limit. The used value
- * is rounded up, so a line never shows a value equal to the limit it crossed. A family the budget
- * sets no limit for cannot be judged.
+ * The one judge of a reading against a line, for the loop's limit and for a usage stop alike. A
+ * reading with no value, none observed, one from the future and one as old as
+ * PLAN_SCHEDULE_READING_MS or older are unknown. With `after`, a reading observed before it is
+ * unknown too: a stop reads only what was observed after the last turn on the family ended, so
+ * usage passes its line by one turn at most. A loop passes no `after`. Over for a loop means used
+ * above the limit, rounded up for the line, so a line never shows a value equal to the limit it
+ * crossed. Over for a stop means percent left, rounded down, at or below it. No line cannot be
+ * judged.
  */
-export function judge(reading: AllowanceReading, limit: number | undefined, at: string): Verdict {
+export function judgeLine(
+  reading: AllowanceReading,
+  line: UsageLine | undefined,
+  at: string,
+  after: string | null = null,
+): Verdict {
   const { family } = reading;
-  if (limit === undefined) return { kind: 'no-limit', family };
-  const age =
-    reading.observedAt === null ? Number.NaN : Date.parse(at) - Date.parse(reading.observedAt);
-  if (reading.used === null || !(age >= 0 && age < PLAN_SCHEDULE_READING_MS))
-    return { kind: 'unknown', family };
-  if (reading.used > limit)
-    return { kind: 'over', family, used: Math.min(100, Math.ceil(reading.used)), limit };
-  return { kind: 'ok' };
+  if (line === undefined) return { kind: 'no-limit', family };
+  const observed = reading.observedAt === null ? Number.NaN : Date.parse(reading.observedAt);
+  const age = Date.parse(at) - observed;
+  if (
+    reading.used === null ||
+    !(age >= 0 && age < PLAN_SCHEDULE_READING_MS) ||
+    (after !== null && !(observed >= Date.parse(after)))
+  )
+    return line.kind === 'loop' ? { kind: 'unknown', family } : { kind: 'unknown', family, line };
+  const used = Math.min(100, Math.ceil(reading.used));
+  if (line.kind === 'loop')
+    return reading.used > line.maxUsed
+      ? { kind: 'over', family, used, limit: line.maxUsed }
+      : { kind: 'ok' };
+  // The rail shows percent left rounded down, so the stop acts on that same number.
+  const left = Math.max(0, Math.floor(100 - reading.used));
+  return left <= line.left
+    ? { kind: 'over', family, used, limit: line.left, line, left }
+    : { kind: 'ok' };
+}
+
+/** A reading judged against a loop's limit. A family the budget sets no limit for cannot be judged. */
+export function judge(reading: AllowanceReading, limit: number | undefined, at: string): Verdict {
+  return judgeLine(reading, limit === undefined ? undefined : { kind: 'loop', maxUsed: limit }, at);
 }
 
 /**
@@ -233,16 +276,27 @@ export function allowanceOf(
 }
 
 /**
- * Why a turn of a scheduled run does not start, as two sentences: the step, then the reason. The
- * thread writes them as one line, so the line names the step.
+ * Why a turn does not start under a loop's limit or a usage stop, as two sentences: the step, then
+ * the reason. The thread writes them as one line, so the line names the step.
  */
 export function turnRefusal(
   step: string,
   verdict: Exclude<Verdict, { kind: 'ok' }>,
 ): { message: string; next: string } {
   const provider = familyName[verdict.family];
+  const message = `${step} did not start.`;
+  if (verdict.kind !== 'no-limit' && verdict.line?.kind === 'stop') {
+    const { left, scope } = verdict.line;
+    return {
+      message,
+      next:
+        verdict.kind === 'over'
+          ? `${provider} is at ${verdict.left ?? 0}% left. The stop for ${scope} is at ${left}% left.`
+          : `CrewKite has no current usage reading for ${provider}, and the stop for ${scope} at ${left}% left waits for one.`,
+    };
+  }
   return {
-    message: `${step} did not start.`,
+    message,
     next:
       verdict.kind === 'over'
         ? `${provider} is at ${verdict.used}% used. The limit for this loop is ${verdict.limit}%.`

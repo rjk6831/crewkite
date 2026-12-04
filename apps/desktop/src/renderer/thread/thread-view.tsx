@@ -45,7 +45,7 @@ import { Inspector, type InspectorTab } from './inspector.tsx';
 import { MessageList, modelLine, type Reveal, StartingTurn } from './message-list.tsx';
 import { catalogLabels, ModelLabels } from './model-labels.ts';
 import { outputLimitLine } from './output-limit.ts';
-import { planRow } from './plan-card.ts';
+import { planCard, planRow } from './plan-card.ts';
 import { PlanCard } from './plan-card.tsx';
 import { usePrepareDependencies, useThreadCopy } from './prepare-dependencies.tsx';
 import { ProjectNotesProvider } from './project-notes.tsx';
@@ -72,6 +72,7 @@ import {
 } from './thread-state.ts';
 import { ThreadTitle } from './thread-title.tsx';
 import type { TurnIdentity, TurnView } from './turn-fold.ts';
+import { threadStops, useUsageForecast } from './usage-stops.tsx';
 import { useReveal } from './use-reveal.ts';
 import { useThread } from './use-thread.ts';
 import { copyNeed, HELD } from './work-view.ts';
@@ -401,12 +402,27 @@ function ThreadBody({
   // The plan card reads thread.plan. Each button is one command, and the controller answers with
   // the plan's new state on its chat.thread event.
   const plan = thread?.plan ?? null;
+  // The forecast of the unrun slices shows while Run plan is offered. It is read again when a slice
+  // moves or a stop changes.
+  const planForecast = useUsageForecast(
+    source,
+    task.id,
+    true,
+    plan && thread && planCard(plan, thread.flightMode).runPlan
+      ? JSON.stringify([
+          plan.planId,
+          plan.slices.map((slice) => [slice.status, slice.assignment?.family]),
+          threadStops(thread),
+        ])
+      : null,
+  );
   const planned = plan && thread && (
     <>
       <PlanCard
         plan={plan}
         flight={thread.flightMode}
         crew={thread.crew ?? null}
+        forecast={planForecast}
         onRun={async (input) => {
           // Run names the graph the card shows, so the controller never starts another.
           const graph = plan.graph ? { graphId: plan.graph.graphId } : {};

@@ -14,6 +14,7 @@ import {
   type ChatCheck,
   type ChatFamily,
   type ChatRole,
+  familyName,
   MAX_PLAN_SLICES,
   PROJECT_NOTES_BYTES,
   PROJECT_NOTES_MAX,
@@ -29,12 +30,7 @@ import { anthropicInstructionFile } from '../providers/anthropic/instructions.ts
 import { googleInstructionFile } from '../providers/google/instructions.ts';
 import type { ChatHistoryEntry } from './adapter.ts';
 
-export const familyName: Record<ChatFamily, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  google: 'Google',
-  local: 'Local',
-};
+export { familyName };
 
 // rerun: Retry or Regenerate on the family that already answered the message, in a new session.
 // model: the person picked another model of the same family, which starts a new native session.
@@ -42,10 +38,12 @@ export const familyName: Record<ChatFamily, string> = {
 // ask: a read-only side question to one family, which reads the thread from the packet.
 // schedule: a step of a scheduled run that the loop's limit for `from` held back, so `from`
 // never received it and no usage limit was reached there.
+// stop: the usage stop for `from` held a step back before `from` received it (ADR 0069).
 export type HandoffReason =
   | 'manual'
   | 'limit'
   | 'schedule'
+  | 'stop'
   | 'steer'
   | 'rerun'
   | 'model'
@@ -53,9 +51,16 @@ export type HandoffReason =
   | 'ask'
   | 'plan';
 
-/** The reason a handoff gives, in the thread's line and in the packet. `from` is where it moved from. */
-export function handoffReason(reason: HandoffReason, from: ChatFamily): string {
+/**
+ * The reason a handoff gives, in the thread's line and in the packet. `from` is where it moved
+ * from. `left` is the line of the stop that moved it, in percent left.
+ */
+export function handoffReason(reason: HandoffReason, from: ChatFamily, left?: number): string {
   if (reason === 'schedule') return `the loop's limit for ${familyName[from]}`;
+  if (reason === 'stop')
+    return left === undefined
+      ? `the usage stop for ${familyName[from]}`
+      : `the stop for ${familyName[from]} at ${left}% left`;
   if (reason === 'rerun') return 'the person asked for the reply again';
   if (reason === 'steer') return 'the person sent a new message during the reply';
   if (reason === 'model') return 'model changed in the composer';
@@ -743,6 +748,13 @@ export function handoffPacket(input: {
   threadTools: boolean;
   /** The thread's last plan and its slice results, for an orchestrator turn. */
   plan?: string | null;
+  /** The stop's line in percent left, when a usage stop moved the thread. */
+  left?: number;
+  /**
+   * Writes the thread started before a usage stop moved it that have no settled result. The new
+   * provider must not start them again: only the person settles them.
+   */
+  effects?: readonly string[];
 }): string {
   const answers = input.history.flatMap((entry, index) =>
     entry.role === 'assistant' ? [index] : [],
@@ -776,9 +788,12 @@ export function handoffPacket(input: {
             ? `This thread continues on ${familyName[input.to]} in a new session. Reason: ${handoffReason(input.reason, input.from)}.`
             : input.from === input.to
               ? `The last reply on ${familyName[input.from]} was stopped before it finished. Reason: ${handoffReason(input.reason, input.from)}.`
-              : `This thread moved from ${familyName[input.from]} to ${familyName[input.to]}. Reason: ${handoffReason(input.reason, input.from)}.`;
+              : `This thread moved from ${familyName[input.from]} to ${familyName[input.to]}. Reason: ${handoffReason(input.reason, input.from, input.left)}.`;
   return [
     opening,
+    input.effects?.length
+      ? `These writes started before the handoff and have no settled result. Do not start them again: ${input.effects.join(', ')}.`
+      : '',
     'Earlier work is in the same scratch copy. Read files before you change them.',
     ...(input.threadTools ? [THREAD_TOOLS_LINE] : []),
     `Conversation so far, oldest first:\n\n${transcript.join('\n\n') || 'No earlier messages.'}`,
@@ -931,6 +946,9 @@ export function deltaPacket(input: {
   clip?: number;
   /** True when this turn has the thread tools. The packet names them only then. */
   threadTools: boolean;
+  /** As in `handoffPacket`, for a thread a usage stop moved. */
+  left?: number;
+  effects?: readonly string[];
 }): string {
   const cut = (text: string, characters: number) =>
     text.length > characters ? `${text.slice(0, characters).toWellFormed()} [trimmed]` : text;
@@ -951,10 +969,13 @@ export function deltaPacket(input: {
   const to = familyName[input.to];
   const opening =
     input.from && input.from !== input.to && input.reason
-      ? `This thread moved from ${familyName[input.from]} to ${to}. Reason: ${handoffReason(input.reason, input.from)}. This session holds the thread up to its last turn on ${to}.`
+      ? `This thread moved from ${familyName[input.from]} to ${to}. Reason: ${handoffReason(input.reason, input.from, input.left)}. This session holds the thread up to its last turn on ${to}.`
       : `Other providers took turns in this thread since its last turn on ${to}.`;
   return [
     opening,
+    input.effects?.length
+      ? `These writes started before the handoff and have no settled result. Do not start them again: ${input.effects.join(', ')}.`
+      : '',
     'Earlier work is in the same scratch copy. Read files before you change them.',
     ...(input.threadTools ? [THREAD_TOOLS_LINE] : []),
     `Turns since then, oldest first:\n\n${turns.join('\n\n')}`,

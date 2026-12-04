@@ -107,6 +107,17 @@
 .th-plan-pick .ck-select {
   max-width: 100%;
 }
+/* What the unrun slices took before, one line per provider, read before Run plan. */
+.th-plan-forecast {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
 .th-plan-actions {
   display: flex;
   flex-wrap: wrap;

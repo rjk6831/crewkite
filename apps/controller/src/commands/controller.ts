@@ -183,6 +183,7 @@ import { createIds, type IdPrefix } from '../store/ids.ts';
 import { type LaunchIdentity, type LaunchIntent, Store } from '../store/index.ts';
 import { assertSchemaCompatibility } from '../store/schema-compatibility.ts';
 import { projectPage, taskPage } from '../store/workspace.ts';
+import { TurnUsageLog } from '../usage/turn-usage.ts';
 import { AcceptanceCommands } from './acceptance.ts';
 import { CandidateCommands } from './candidates.ts';
 import { CombinedCommands } from './combined.ts';
@@ -230,6 +231,9 @@ export type { NativePilotAppointment } from './schemas.ts';
 // The newest OpenAI model list the chat path read, and the record of the read that produced it.
 const CHAT_MODEL_CATALOG = 'chat-model-catalog:openai';
 const CHAT_MODEL_READ = 'chat-model-read:openai';
+// A read after a turn is skipped while the family's reading is younger than this and was observed
+// after that turn ended (ADR 0069).
+const FRESH_READING_MS = 30_000;
 
 // Commands whose contracts are fixed and whose handlers are not built yet. Each answers blocked
 // before any receipt is written, so the same key runs for real once its handler lands. A handler
@@ -1115,6 +1119,52 @@ export class Controller {
     return this.crewsRuntime;
   }
 
+  private turnUsageRuntime?: TurnUsageLog;
+  private turnUsage(): TurnUsageLog {
+    this.turnUsageRuntime ??= new TurnUsageLog({ store: this.store, now: this.now });
+    return this.turnUsageRuntime;
+  }
+
+  /**
+   * The read after a turn and at a permission card, then a look at the turn usage log once it
+   * lands: a pair closes on the first reading after its turn ends. Reads of the log only read. A
+   * fresh reading is used as it is (ADR 0069).
+   */
+  private readAndSweep(family: ChatFamily): Promise<unknown> | undefined {
+    if (this.readingFresh(family)) return undefined;
+    const read = this.readAfterTurn(family);
+    const sweep = () => {
+      try {
+        this.turnUsage().sweep();
+      } catch {
+        // The next settle or read tries again.
+      }
+    };
+    void read?.then(sweep, sweep);
+    return read;
+  }
+
+  /**
+   * Whether every window the catalog shows for the family was observed under FRESH_READING_MS ago
+   * and at or after the newest turn there ended and the last sign-out. Such a reading already
+   * holds what that turn spent, so another read would only cost a call. A reading from before the
+   * turn ended is not fresh for it, which keeps a stop at most one turn past its line (ADR 0069).
+   */
+  private readingFresh(family: ChatFamily): boolean {
+    try {
+      const seen = (
+        this.chatCatalog().families.find((entry) => entry.family === family)?.remaining ?? []
+      ).flatMap((window) => (window.observedAt ? [Date.parse(window.observedAt)] : []));
+      if (!seen.length) return false;
+      const now = Date.parse(this.now());
+      const floor = this.store.readingFloor(family);
+      const after = floor === null ? Number.NEGATIVE_INFINITY : Date.parse(floor);
+      return seen.every((at) => now - at >= 0 && now - at < FRESH_READING_MS && at >= after);
+    } catch {
+      return false;
+    }
+  }
+
   private chatRuntime?: ChatService;
   private chat(): ChatService {
     this.chatRuntime ??= new ChatService({
@@ -1156,10 +1206,12 @@ export class Controller {
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
         else if (family === 'google') await this.refreshGoogleUsage('interval');
       },
-      // A settled turn spent allowance, so the gauge reads again.
-      onTurnSettled: (family) => {
-        if (family === 'anthropic') void this.anthropicUsage().refreshWhenDue(this.id('cmd'));
-      },
+      // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
+      // before the next turn on the family, and asks again while it waits (ADR 0069).
+      onTurnSettled: (family) => void this.readAndSweep(family),
+      readUsage: (family) => this.readAndSweep(family),
+      turnUsage: this.turnUsage(),
+      launchRead: (family) => this.launchReads.get(family),
       // The turn's thread tools token dies with the turn.
       onTurnEnded: (turnId) => this.threadToolsRuntime?.broker.end(turnId),
       threadToolsDown: () =>
@@ -3125,11 +3177,28 @@ export class Controller {
           data: { kind: 'results', ...this.results().read(projectId, recipeId) },
         };
       }
-      case 'ExportResults':
+      case 'ExportResults': {
+        const { part, ...rest } = command.payload;
         return {
           outcome: 'applied',
-          data: { kind: 'results-export', ...this.results().page(command.payload) },
+          data: {
+            kind: 'results-export',
+            ...(part === 'usage'
+              ? this.turnUsage().page(rest)
+              : this.results().page({ ...rest, part })),
+          },
         };
+      }
+      case 'ReadUsageForecast': {
+        const forecast = this.chat().readUsageForecast(
+          command.payload.taskId,
+          command.payload.plan ?? false,
+          command.payload.selection,
+        );
+        return forecast
+          ? { outcome: 'applied', data: { kind: 'usage-forecast', ...forecast } }
+          : { outcome: 'blocked', reason: 'task-not-found' };
+      }
       case 'RunDesignCheck':
       case 'ReadDesignFindings':
       case 'ResolveDesignFinding':

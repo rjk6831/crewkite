@@ -14,6 +14,7 @@ import {
   MAX_PLAN_SLICES,
 } from './chat.ts';
 import { MAX_LANE_FIXES, MAX_LANE_ROUNDS } from './plan-lanes.ts';
+import { MeteredFamilySchema } from './usage-stop.ts';
 
 // A recipe keeps the setup of a plan run so it can run again: the crew, how the run asks, the
 // checks and, when it runs on a schedule, its trigger, budget and source of work. The canonical
@@ -96,10 +97,6 @@ export const PLAN_SCHEDULE_DRY_RUNS = 2;
 export const PLAN_SCHEDULE_READING_MS = 15 * 60 * 1000;
 /** At most this many runs start for the starts a schedule missed while CrewKite was closed. */
 export const PLAN_SCHEDULE_CATCH_UP = 1;
-
-/** A family with a metered allowance. Local has none, so it takes no limit. */
-export const MeteredFamilySchema = z.enum(['openai', 'anthropic', 'google']);
-export type MeteredFamily = z.infer<typeof MeteredFamilySchema>;
 
 /**
  * What starts a run. manual: only the person. once: at one time. interval: every so many minutes,
@@ -313,6 +310,14 @@ export const PlanRecipeSchema = z
   .refine(
     (recipe) => recipe.crew.members.some((member) => member.role === 'orchestrator'),
     'A recipe needs an orchestrator, since a recipe run is a plan.',
+  )
+  .refine(
+    // A loop's budget is its brake. A stop belongs to a thread and its crew (ADR 0069).
+    (recipe) =>
+      [...recipe.crew.members, ...(recipe.crew.builders ?? [])].every(
+        (member) => member.usageStops === undefined,
+      ),
+    "A recipe sets no usage stop. Set one on the run's thread.",
   )
   .refine(
     (recipe) =>

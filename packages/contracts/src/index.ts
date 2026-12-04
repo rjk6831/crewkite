@@ -45,6 +45,7 @@ import {
   ReadChatCatalogPayloadSchema,
   ReadChatThreadPayloadSchema,
   ReadChatTurnEventsPayloadSchema,
+  ReadUsageForecastPayloadSchema,
   RefreshChatModelsPayloadSchema,
   RenameChatThreadPayloadSchema,
   ResolveChatPermissionPayloadSchema,
@@ -188,6 +189,7 @@ import {
   ResultsExportSchema,
   ResultsReadSchema,
 } from './results.ts';
+import { UsageForecastSchema } from './usage-stop.ts';
 import { ReadWebhookPayloadSchema, SetWebhookPayloadSchema, WebhookReadSchema } from './webhook.ts';
 import {
   ExportWritingRulesPayloadSchema,
@@ -2801,6 +2803,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   read('ReadChatCatalog', ReadChatCatalogPayloadSchema),
   read('CheckProviderClient', CheckProviderClientPayloadSchema),
   read('ReadChatAnalytics', ReadChatAnalyticsPayloadSchema),
+  read('ReadUsageForecast', ReadUsageForecastPayloadSchema),
   read('CompleteChatMention', CompleteChatMentionPayloadSchema),
   read('ReadChatInstructions', ReadChatInstructionsPayloadSchema),
   read('ReadChatPrompts', ReadChatPromptsPayloadSchema),
@@ -4004,6 +4007,7 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   ChatChangesReadSchema.extend({ kind: z.literal('chat-changes') }),
   ChatCatalogReadSchema.extend({ kind: z.literal('chat-catalog') }),
   ChatAnalyticsReadSchema.extend({ kind: z.literal('chat-analytics') }),
+  UsageForecastSchema.extend({ kind: z.literal('usage-forecast') }),
   ChatMentionsReadSchema.extend({ kind: z.literal('chat-mentions') }),
   ChatInstructionsReadSchema.extend({ kind: z.literal('chat-instructions') }),
   SavedPromptsSchema.extend({ kind: z.literal('chat-prompts') }),
@@ -4359,6 +4363,7 @@ export * from './preparation.ts';
 export * from './recipes.ts';
 export * from './results.ts';
 export * from './subagents.ts';
+export * from './usage-stop.ts';
 export * from './webhook.ts';
 export * from './writing-rules.ts';
 

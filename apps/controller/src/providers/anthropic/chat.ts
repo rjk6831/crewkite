@@ -24,6 +24,7 @@ import {
   type ChatPermissionPolicy,
   ChatSetEffortSchema,
   type ChatToolKind,
+  type ChatTurnTokens,
 } from '@crewkite/contracts';
 import { z } from 'zod';
 import {
@@ -825,6 +826,8 @@ function startTurn(
   let usageSeen: ChatTurnResult['usage'] = null;
   // Dollars the client priced the run at, in millionths. Null until a result carries one.
   let costMicros: number | null = null;
+  // The result frame's usage covers every call in the turn. A turn with no result has none.
+  let spentTokens: ChatTurnTokens | null = null;
   let lastCall: number | null = null;
   let apiError: { kind: ChatFailure['kind']; resetsAt: string | null } | null = null;
   let closed = false;
@@ -1428,6 +1431,13 @@ function startTurn(
       const reported = sessionId.safeParse(data.session_id);
       if (reported.success) session ??= reported.data;
       if (data.total_cost_usd != null) costMicros = Math.round(data.total_cost_usd * 1_000_000);
+      if (data.usage?.input_tokens != null && data.usage.output_tokens != null)
+        spentTokens = {
+          input: data.usage.input_tokens,
+          output: data.usage.output_tokens,
+          cacheRead: data.usage.cache_read_input_tokens ?? null,
+          cacheWrite: data.usage.cache_creation_input_tokens ?? null,
+        };
       const windows = Object.values(data.modelUsage ?? {});
       const capacity =
         data.modelUsage?.[model]?.contextWindow ??
@@ -1644,6 +1654,7 @@ function startTurn(
             : null,
       usage: usageSeen,
       changedPaths: [...changed],
+      ...(spentTokens ? { tokens: spentTokens } : {}),
       // Only a connection that bills per token has a spend, and only the client's own figure counts.
       ...(request.connection?.billingMode === 'api' && costMicros !== null
         ? {

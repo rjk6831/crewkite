@@ -10,6 +10,7 @@ import type {
   ChatRole,
   ChatSession,
   ChatToolKind,
+  ChatTurnTokens,
   Spend,
 } from '@crewkite/contracts';
 import { LOW_ALLOWANCE_PERCENT } from '@crewkite/contracts';
@@ -137,6 +138,11 @@ export type ChatTurnResult = Readonly<{
    * leaves the turn counted as unreported.
    */
   spend?: Spend;
+  /**
+   * The tokens the client reported for the whole turn. Absent when it reported none, and for a
+   * family whose client reports none (ADR 0069).
+   */
+  tokens?: ChatTurnTokens;
 }>;
 
 export type ChatTurnHandle = Readonly<{

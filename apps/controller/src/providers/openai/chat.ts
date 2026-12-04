@@ -16,6 +16,7 @@ import {
   type ChatPermissionOption,
   ChatSetEffortSchema,
   type ChatToolKind,
+  type ChatTurnTokens,
 } from '@crewkite/contracts';
 import { z } from 'zod';
 import {
@@ -472,6 +473,21 @@ const spent = z.object({
     }),
   }),
 });
+// A thread's running totals, and what the request that moved them last spent. The turn's tokens
+// are how far the totals moved during it, so a frame the client sends twice counts once.
+const totals = z.object({
+  tokenUsage: z.object({
+    total: z.object({
+      inputTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      outputTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    }),
+    last: z.object({
+      inputTokens: maybe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)),
+      outputTokens: maybe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)),
+    }),
+  }),
+});
+type Tally = { input: number; output: number };
 // A subagent's items CrewKite keeps for its approvals, the same facts it keeps for the parent's.
 const MAX_CHILD_ITEMS = 4096;
 const notice = z.object({
@@ -627,6 +643,9 @@ class OpenAiChatTurn {
   private tokensIn: number | null = null;
   private tokensOut: number | null = null;
   private childSpent = false;
+  // Each thread's totals as the turn began, worked back from its first frame, and its newest
+  // totals. The parent's thread and every subagent's thread count.
+  private readonly totals = new Map<string, { start: Tally; end: Tally }>();
   // Dollars the client reported for the turn, in millionths. Null until a frame carries one.
   private costMicros: number | null = null;
   private modeChanged = false;
@@ -1472,7 +1491,7 @@ class OpenAiChatTurn {
         return;
       }
       case 'thread/tokenUsage/updated': {
-        this.spend(params);
+        this.spend(params, this.threadId ?? '');
         const value = tokenUsage.safeParse(params).data?.tokenUsage;
         if (!value) return;
         this.usage = {
@@ -1693,7 +1712,7 @@ class OpenAiChatTurn {
     if (!this.subagents.parentOf(threadId)) return;
     // The subagent spends the same allowance, so its requests count in the turn's tokens.
     if (method === 'thread/tokenUsage/updated') {
-      if (this.spend(params)) this.childSpent = true;
+      if (this.spend(params, threadId)) this.childSpent = true;
       return;
     }
     if (method === 'turn/completed') {
@@ -2071,13 +2090,38 @@ class OpenAiChatTurn {
   }
 
   /** Adds one model request's tokens to the turn. True when the frame carried any. */
-  private spend(params: unknown) {
+  private spend(params: unknown, threadId: string) {
+    const frame = totals.safeParse(params).data?.tokenUsage;
+    if (frame) {
+      const seen = this.totals.get(threadId);
+      const end = {
+        input: Math.max(seen?.end.input ?? 0, frame.total.inputTokens),
+        output: Math.max(seen?.end.output ?? 0, frame.total.outputTokens),
+      };
+      const start = seen?.start ?? {
+        input: Math.max(0, frame.total.inputTokens - (frame.last.inputTokens ?? 0)),
+        output: Math.max(0, frame.total.outputTokens - (frame.last.outputTokens ?? 0)),
+      };
+      this.totals.set(threadId, { start, end });
+    }
     const cost = costFrame.safeParse(params).data?.tokenUsage.last.costUsd;
     if (cost != null) this.costMicros = (this.costMicros ?? 0) + Math.round(cost * 1_000_000);
     const last = spent.safeParse(params).data?.tokenUsage.last;
     if (last?.inputTokens != null) this.tokensIn = (this.tokensIn ?? 0) + last.inputTokens;
     if (last?.outputTokens != null) this.tokensOut = (this.tokensOut ?? 0) + last.outputTokens;
     return last?.inputTokens != null || last?.outputTokens != null;
+  }
+
+  /** How far every thread's totals moved during the turn, or nothing when no frame had totals. */
+  private spentTokens(): { tokens?: ChatTurnTokens } {
+    if (!this.totals.size) return {};
+    let input = 0;
+    let output = 0;
+    for (const { start, end } of this.totals.values()) {
+      input += Math.max(0, end.input - start.input);
+      output += Math.max(0, end.output - start.output);
+    }
+    return { tokens: { input, output, cacheRead: null, cacheWrite: null } };
   }
 
   private end(outcome: Outcome) {
@@ -2205,6 +2249,9 @@ class OpenAiChatTurn {
           : session,
       usage: this.usage,
       changedPaths: [...this.changed],
+      // The input total already holds the cached input, so the cache count stays unreported and
+      // nothing counts twice.
+      ...this.spentTokens(),
       ...(this.request.connection?.billingMode === 'api' &&
       !this.modeChanged &&
       this.costMicros !== null

@@ -31,6 +31,7 @@ import {
 } from '../../../desktop/src/renderer/thread/turn-fold.ts';
 import { gaugeAge, railFamilies } from '../../../desktop/src/renderer/usage-presentation.ts';
 import { type SlashCommand, slashCommands } from '../chat/composer-shared.ts';
+import { usageStopLines } from '../chat/scripting.ts';
 import { type Art, pickWordmark, spinnerFrames } from './brand.ts';
 import type { Composer } from './composer-state.ts';
 import { defaultKeys, keyLabel, keysFor } from './keys.ts';
@@ -630,6 +631,9 @@ export function CrewView({
       Text,
       null,
       `Handoff: ${handoffLabels[thread.handoffMode]}, automatic ${thread.autoHandoff ? 'on' : 'off'}`,
+    ),
+    ...usageStopLines(thread).map((line, index) =>
+      h(Text, { key: `stop-${index}` }, `${(index === 0 ? 'Usage stops:' : '').padEnd(13)}${line}`),
     ),
     chain
       ? h(

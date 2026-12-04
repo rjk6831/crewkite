@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { CLI_JSON_LINE_SHAPE, type CliJsonLine, CliJsonLineSchema } from '@crewkite/contracts';
+import {
+  CLI_JSON_LINE_SHAPE,
+  type CliJsonLine,
+  CliJsonLineSchema,
+  USAGE_STOP_OVERSHOOT,
+} from '@crewkite/contracts';
 import { cliJsonLineShape } from '../../../../packages/contracts/src/cli-shape.ts';
 import { createSyntheticRepository } from '../../../../packages/testkit/src/repository.ts';
 import { OperationStore } from '../../../controller/src/commands/operation-store.ts';
@@ -764,4 +769,74 @@ test('release-check refuses without confirm and note, and releases with both', {
   );
   assert.equal(released.io.out, "Released. CrewKite never confirmed the check's process ended.\n");
   assert.equal(journal.get(id('cmd'))?.state, 'failed');
+});
+
+// Claim: usage-stop sends one stop edit and prints the stop it set, a stop on a role the crew lacks
+// is refused with the controller's words, thread show lists the stops while they stand, and
+// forecast prints the line the controller computed, as text and as one schema line.
+test('thread usage-stop sets and clears a stop and thread forecast prints what the controller read', {
+  timeout: 60_000,
+}, async (t) => {
+  const { home, repository } = await startScriptedController(t, []);
+  const added = capture();
+  assert.equal(
+    await runCli(['project', 'add', repository, '--json', '--home', home], added.output),
+    0,
+  );
+  const client = await connectChat(home);
+  const taskId = (await client.createThread(JSON.parse(added.io.out).result.entity.id, 'Hold')).id;
+  await client.configure({
+    taskId,
+    selection: { family: 'anthropic', model: 'fixture-model', effort: 'default' },
+  });
+  client.transport.close();
+  const thread = async (...args: string[]) => {
+    const run = capture();
+    const code = await runCli(['thread', ...args, '--home', home], run.output);
+    return { code, ...run.io };
+  };
+  const stopLine = 'When Anthropic reaches 5% left, pause.';
+
+  assert.deepEqual(await thread('usage-stop', taskId, 'anthropic', '5', '--pause'), {
+    code: 0,
+    out: `${stopLine}\n${USAGE_STOP_OVERSHOOT}\n`,
+    err: '',
+  });
+  assert.deepEqual(
+    await thread('usage-stop', taskId, 'anthropic', '5', '--stop', '--role', 'reviewer'),
+    { code: 2, out: '', err: 'The crew has no reviewer.\n' },
+  );
+  assert.match((await thread('show', taskId)).out, new RegExp(`\nUsage stops:\n  ${stopLine}\n`));
+
+  // The thread has run no turn on its model, so the controller has no history to forecast from.
+  const forecast = await thread('forecast', taskId);
+  assert.deepEqual(forecast, {
+    code: 0,
+    out: 'No history yet for Anthropic: 0 of 5 past sends. Stop set at 5% left.\n',
+    err: '',
+  });
+  const read = await thread('forecast', taskId, '--json');
+  const line = CliJsonLineSchema.parse(JSON.parse(read.out));
+  assert.equal(line.kind === 'result' && line.command, 'ReadUsageForecast');
+  assert.deepEqual(line.kind === 'result' && line.data, {
+    kind: 'usage-forecast',
+    taskId,
+    entries: [
+      {
+        family: 'anthropic',
+        unit: 'send',
+        planned: 1,
+        window: null,
+        stop: { family: 'anthropic', left: 5, action: 'pause' },
+        forecast: { kind: 'no-history', samples: 0 },
+      },
+    ],
+  });
+
+  assert.deepEqual(await thread('usage-stop', taskId, 'anthropic', '--off'), {
+    code: 0,
+    out: 'Cleared the Anthropic stop for this thread.\n',
+    err: '',
+  });
+  assert.doesNotMatch((await thread('show', taskId)).out, /Usage stops:/);
 });
