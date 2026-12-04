@@ -426,17 +426,26 @@ export function askContext(projectName: string, directory: string, family: ChatF
   ].join('\n');
 }
 
-/** Brief for a challenger turn: the assumptions the last answer rests on, and which may not hold. */
+/**
+ * Brief for a challenger turn: the assumptions the last answer rests on, and which may not hold.
+ * The challenge of a plan slice ends on a count line, since its findings go to the fixer.
+ */
 export function challengeContext(
   projectName: string,
   directory: string,
   family: ChatFamily,
   answer: string | null,
+  statesFindings = false,
 ): string {
   const lines = [
     `You are challenging the last answer in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
     readOnlyRules(family, 'check an assumption'),
     'Name the assumptions the answer rests on, starting with the one that would change it most if it were wrong. For each, say whether it is verified, unverified or wrong, and what evidence would settle it. Keep it under 300 words.',
+    ...(statesFindings
+      ? [
+          'A fixer works from your reply. For each assumption that is wrong, name the file and the line and say what you would change. End your reply with one line that reads exactly `Findings: N`, where N is the number of assumptions you found wrong. Write `Findings: 0` when none is.',
+        ]
+      : []),
   ];
   if (answer === null) return [...lines, 'There is no earlier answer in this thread.'].join('\n');
   const text =
@@ -642,16 +651,17 @@ const FIXER_REVIEW_CHARACTERS = 16_000;
 /**
  * The message a fixer turn answers. It is the builder again, so it may resume the builder's native
  * session, which skips the system context. The findings therefore travel in the message itself.
+ * `from` names the turn that found them: a review, or the challenge of a plan slice.
  */
-export function fixerBrief(review: string): string {
+export function fixerBrief(review: string, from: 'review' | 'challenge' = 'review'): string {
   const text =
     review.length > FIXER_REVIEW_CHARACTERS
       ? `${review.slice(0, FIXER_REVIEW_CHARACTERS).toWellFormed()} [trimmed]`
       : review;
   return [
-    'A review of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.',
+    `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
-    `The review:\n\n${text
+    `The ${from}:\n\n${text
       .trim()
       .split('\n')
       .map((line) => `> ${line}`)

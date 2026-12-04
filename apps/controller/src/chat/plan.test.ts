@@ -438,6 +438,153 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
   );
 });
 
+test('a matching rule picks the named builder or fixer, an unmatched slice goes to the builder member, and the fit check and ranking still apply', () => {
+  const main = { family: 'openai', model: 'openai-model', effort: 'high' } as const;
+  const quick = { family: 'local', model: 'local-model', effort: 'default' } as const;
+  const deep = { family: 'anthropic', model: 'anthropic-model', effort: 'medium' } as const;
+  const fixer = { family: 'google', model: 'google-model', effort: 'default' } as const;
+  const builders = [
+    { name: 'Main', selection: main },
+    { name: 'Quick', selection: quick },
+    { name: 'Deep', selection: deep },
+  ];
+  const files: Record<string, PlanFile> = {
+    'src/small.ts': { bytes: 4000, image: false },
+    'src/big.ts': { bytes: 40_000, image: false },
+  };
+  const all = [
+    entry('openai', 60, 10),
+    entry('anthropic', 40, 2),
+    entry('google', 80, 10),
+    entry('local', null, null),
+  ];
+  const read = (value: ChatPlanSlice): ChatPlanSlice => ({ ...value, readOnly: true });
+  const rows: {
+    name: string;
+    assign: PlanInputs['assign'];
+    slices: ChatPlanSlice[];
+    families?: ChatCatalogEntry[];
+    want: (string | undefined)[][];
+  }[] = [
+    {
+      name: 'the first rule that matches decides, and no match goes to the builder member',
+      assign: [
+        { when: { difficulty: 'easy', fitsLocal: true }, to: 'Quick' },
+        { when: { difficulty: 'hard' }, to: 'Deep' },
+        { when: { readOnly: true }, to: 'fixer' },
+      ],
+      slices: [
+        slice(1, 'easy', ['src/small.ts']),
+        slice(2, 'easy', ['src/big.ts']),
+        slice(3, 'hard'),
+        read(slice(4, 'medium')),
+        slice(5, 'medium'),
+      ],
+      want: [
+        ['local', 'Slice 1 (easy) assigned to Local (local): Quick, rule 1.', 'Quick'],
+        ['openai', "Slice 2 (easy) assigned to OpenAI (openai): Main, the crew's model.", 'Main'],
+        ['anthropic', 'Slice 3 (hard) assigned to Anthropic (anthropic): Deep, rule 2.', 'Deep'],
+        ['google', 'Slice 4 (medium) assigned to Google (google): Fixer, rule 3.', undefined],
+        ['openai', "Slice 5 (medium) assigned to OpenAI (openai): Main, the crew's model.", 'Main'],
+      ],
+    },
+    {
+      name: "a rule's builder the fit check or the ranking passes over leaves the slice to the builder member",
+      assign: [
+        { when: { difficulty: 'easy' }, to: 'Quick' },
+        { when: { difficulty: 'hard' }, to: 'Deep' },
+      ],
+      slices: [slice(1, 'easy', ['src/big.ts']), slice(2, 'hard')],
+      families: [entry('openai', 60, 10), entry('anthropic', 0, 2), entry('local', null, null)],
+      want: [
+        [
+          'openai',
+          "Slice 1 (easy) assigned to OpenAI (openai): Main, since the files do not fit Local's 5,478 token room.",
+          'Main',
+        ],
+        [
+          'openai',
+          'Slice 2 (hard) assigned to OpenAI (openai): Main, since Anthropic has no allowance left.',
+          'Main',
+        ],
+      ],
+    },
+  ];
+  for (const row of rows) {
+    const { rows: cards } = assignPlan(
+      { planId: 'p1', goal: 'Ship it.', slices: row.slices },
+      {
+        families: row.families ?? all,
+        mode: 'most-left',
+        now: NOW,
+        builder: main,
+        builders,
+        fixer,
+        assign: row.assign,
+        autoHandoff: false,
+        excluded: [],
+        localContext: 8192,
+        localSliceFits: fits,
+        files,
+      },
+    );
+    assert.deepEqual(
+      cards.map((card) => [
+        card.assignment?.family,
+        card.assignment?.reason,
+        card.assignment?.builder,
+      ]),
+      row.want,
+      row.name,
+    );
+  }
+});
+
+test('builders on two families start their slices together', () => {
+  const pick = (family: ChatFamily) =>
+    ({ family, model: `${family}-model`, effort: 'default' }) as const;
+  // Main takes the medium slice and Quick the easy one, both with no dependency. One turn per
+  // family is the readySlices test's claim, so only two families are checked here.
+  const { rows } = assignPlan(
+    {
+      planId: 'p1',
+      goal: 'Ship it.',
+      slices: [
+        { ...slice(1, 'easy'), depends: [] },
+        { ...slice(2, 'medium'), depends: [] },
+      ],
+    },
+    {
+      families: [entry('openai', 60, 10), entry('anthropic', 40, 2)],
+      mode: 'most-left',
+      now: NOW,
+      builder: pick('openai'),
+      builders: [
+        { name: 'Main', selection: pick('openai') },
+        { name: 'Quick', selection: pick('anthropic') },
+      ],
+      fixer: null,
+      assign: [
+        { when: { difficulty: 'easy' }, to: 'Quick' },
+        { when: { difficulty: 'medium' }, to: 'Main' },
+      ],
+      autoHandoff: false,
+      excluded: [],
+      localContext: null,
+      localSliceFits: fits,
+      files: {},
+    },
+  );
+  assert.deepEqual(
+    rows.map((row) => row.assignment?.builder),
+    ['Quick', 'Main'],
+  );
+  assert.deepEqual(
+    readySlices({ slices: rows }, new Set()).map((row) => row.id),
+    [1, 2],
+  );
+});
+
 test('ready slices start together with every dependency done, one per family, none while one is blocked', () => {
   type Row = { id: number; family: ChatFamily | null; depends: number[]; status: string };
   const card = (rows: Row[]) => ({

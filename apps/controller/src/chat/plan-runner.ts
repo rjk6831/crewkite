@@ -2,6 +2,7 @@ import { closeSync, existsSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   type ChatCatalogRead,
+  type ChatCrew,
   type ChatCrewChain,
   type ChatFamily,
   ChatFamilySchema,
@@ -14,6 +15,9 @@ import {
   type ChatTurn,
   type Command,
   type CommandResult,
+  type GraphPolicy,
+  type PlanRecipe,
+  resolveGraphPolicy,
   type Task,
   type WebhookEventKind,
   writesScratch,
@@ -27,11 +31,12 @@ import {
   stepTurn,
 } from '../recipes/events.ts';
 import { listChanges } from './changes.ts';
-import { type ChecksOutcome, enabledChecks } from './checks.ts';
+import { type CheckStage, type ChecksOutcome, stageChecks } from './checks.ts';
 import { detectType } from './files.ts';
 import {
   type AssignedRoute,
   assignPlan,
+  graphMissing,
   hasPlanBlock,
   type PlanFile,
   type PlanInputs,
@@ -155,7 +160,8 @@ export type PlanHost = {
   beginLane: (
     task: Task,
     thread: ChatThread,
-    input: Message & { slice: number },
+    /** `builder` names the builder whose turn it is, on a crew that names its builders. */
+    input: Message & { slice: number; builder?: string },
     effects: Effects,
     line?: string,
   ) => string | CommandResult;
@@ -171,6 +177,8 @@ export type PlanHost = {
   findings: (review: string) => number | null;
   /** The message every crew review answers. */
   reviewBrief: string;
+  /** The message a slice's challenge answers. */
+  challengeBrief: string;
   /** Whether a turn on this family is open in any thread, this one included. */
   familyBusy: (family: ChatFamily) => boolean;
   /**
@@ -187,6 +195,8 @@ export type PlanHost = {
   assigned?: (taskId: string, family: ChatFamily, role: SliceRole) => AssignedRoute;
   /** The most slices a plan on this thread may hold, when a recipe run set one. */
   sliceCap?: (taskId: string) => number | undefined;
+  /** The saved recipe version a recipe run started the thread from, or null for any other thread. */
+  recipe?: (taskId: string) => PlanRecipePart | null;
   /**
    * Whether a report recipe's run started the thread, whatever the run's state, or null. Every
    * plan on such a thread is a report plan. The one answer every report rule reads.
@@ -214,14 +224,24 @@ export type PlanHost = {
   scratchDirectory: (taskId: string) => string;
   /**
    * The gate after a slice's builder or fixer turn, in the slice's own copy with its own
-   * dependency copy. It asks like any run.
+   * dependency copy. It asks like any run. `stage` says which enabled checks the gate runs.
    */
-  runLaneChecks: (taskId: string, slice: number, directory: string) => Promise<PlanChecks>;
+  runLaneChecks: (
+    taskId: string,
+    slice: number,
+    directory: string,
+    stage: CheckStage,
+  ) => Promise<PlanChecks>;
   /**
    * The project checks on the thread copy after slice `slice` merged into it. They ask like any
-   * run.
+   * run. `stage` says which enabled checks run.
    */
-  runCombinedChecks: (taskId: string, directory: string, slice: number) => Promise<PlanChecks>;
+  runCombinedChecks: (
+    taskId: string,
+    directory: string,
+    slice: number,
+    stage: CheckStage,
+  ) => Promise<PlanChecks>;
   /** End the plan's runs, and the question before them. Only the plan calls it. */
   stopCombinedChecks: (taskId: string) => boolean;
   /** The loaded Local model's context length, or null. */
@@ -236,8 +256,33 @@ const blocked = (reason: string, next?: string): CommandResult => ({
 });
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 const OPEN = new Set<ChatTurn['state']>(['queued', 'running', 'waiting-permission']);
-/** The crew chain's cap: at most two fixes, so at most three reviews per slice. */
-const MAX_FIXES = 2;
+
+/** What a plan reads of its recipe: the graph, and the checks the recipe holds by command. */
+type PlanRecipePart = Pick<PlanRecipe, 'graph' | 'checks'>;
+
+/**
+ * The graph a plan runs (ADR 0062) with the thread's crew as it stands, and the crew members the
+ * graph does not name. Each lookup resolves it again, so a crew change reaches the next step.
+ */
+type PlanPolicy = GraphPolicy & {
+  orchestrator: ChatModelSelection | null;
+  reviewer: ChatModelSelection | null;
+  challenger: ChatModelSelection | null;
+};
+
+/** A thread with no crew has no member to run a step on, so every lookup finds none. */
+const NO_CREW: ChatCrew = { name: 'No crew', members: [] };
+
+function planPolicy(recipe: PlanRecipePart | null, crew: ChatCrew): PlanPolicy {
+  const member = (role: string) =>
+    crew.members.find((entry) => entry.role === role)?.selection ?? null;
+  return {
+    ...resolveGraphPolicy(recipe, crew),
+    orchestrator: member('orchestrator'),
+    reviewer: member('reviewer'),
+    challenger: member('challenger'),
+  };
+}
 
 /**
  * Runs an orchestrator plan (ADR 0045). The orchestrator turn replaces the builder turn and the
@@ -245,9 +290,10 @@ const MAX_FIXES = 2;
  * own scratch copy with its own review chain, and at most one turn runs per family. Each writing
  * turn of a slice passes its gate in the slice's copy before anything else runs there. A finished
  * slice replays onto the thread copy in plan order, and the project checks run on the merged copy
- * before the next slice merges. After the last slice the challenger runs. A report run has no
- * writing slice: after the last one the challenger argues against the findings and the
- * orchestrator writes the report, both read only.
+ * before the next slice merges. After the last slice the challenger runs, or before each writing
+ * slice merges when the recipe challenges each slice. A report run has no writing slice: after the
+ * last one the challenger argues against the findings and the orchestrator writes the report, both
+ * read only.
  */
 export class PlanRunner {
   private readonly host: PlanHost;
@@ -267,6 +313,13 @@ export class PlanRunner {
   private readonly briefs = new Map<string, string>();
   /** The model and effort a Retry picked for a slice, by task and slice, until the slice starts. */
   private readonly retried = new Map<string, ChatModelSelection>();
+  /**
+   * The recipe of each thread's running plan, as it stood when the plan started, so a recipe
+   * forgotten meanwhile changes no plan halfway through. The crew is read live: a person may swap
+   * a member mid-plan, such as a reviewer that hit its limit, and the next step runs on the new
+   * one. The entry goes when the plan ends.
+   */
+  private readonly recipes = new Map<string, { planId: string; recipe: PlanRecipePart | null }>();
 
   constructor(host: PlanHost) {
     this.host = host;
@@ -277,10 +330,42 @@ export class PlanRunner {
    * on its own. Manual keeps the builder, since nothing would run the plan.
    */
   route<M extends Message>(thread: ChatThread, message: M): M {
-    const orchestrator = thread.crew?.members.find((member) => member.role === 'orchestrator');
+    const orchestrator = this.policy(thread).orchestrator;
     if (message.role !== 'assistant' || !orchestrator || thread.flightMode === 'manual')
       return message;
-    return { ...message, role: 'orchestrator', selection: orchestrator.selection };
+    return { ...message, role: 'orchestrator', selection: orchestrator };
+  }
+
+  /** The thread's policy: its plan's recipe with the crew as it stands now. */
+  private policy(thread: ChatThread): PlanPolicy {
+    return planPolicy(this.recipe(thread), thread.crew ?? NO_CREW);
+  }
+
+  /**
+   * The recipe of the thread's running plan as it started, or for any other thread the one a plan
+   * would start with now.
+   */
+  private recipe(thread: ChatThread): PlanRecipePart | null {
+    const kept = this.recipes.get(thread.taskId);
+    if (kept && thread.plan?.phase === 'running' && kept.planId === thread.plan.planId)
+      return kept.recipe;
+    return this.host.recipe?.(thread.taskId) ?? null;
+  }
+
+  /** The plan `planId` starts on the thread: it keeps the recipe it starts with until it ends. */
+  private started(thread: ChatThread, planId: string) {
+    this.recipes.set(thread.taskId, { planId, recipe: this.host.recipe?.(thread.taskId) ?? null });
+  }
+
+  /**
+   * Which enabled checks one stage of the thread's plans runs: the slice gate, the merge or
+   * Accept. Accept reads its own stage here.
+   */
+  checkStage(thread: ChatThread, stage: keyof GraphPolicy['checks']): CheckStage {
+    return {
+      commands: this.policy(thread).checks[stage],
+      own: this.recipe(thread)?.checks.map((check) => check.command) ?? [],
+    };
   }
 
   /** A running plan holds the thread: a message waits in the queue until the plan ends. */
@@ -377,6 +462,7 @@ export class PlanRunner {
     // A continuation answers a message of its own, so the plan names that one from now on.
     const report = { messageId: turn.userMessageId };
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'running', report } });
+    this.started(thread, plan.planId);
     this.observe(task, { kind: 'plan-started' });
     this.reportStep(task, plan, turn);
     // The report closes the plan, so nothing may start the challenge again meanwhile.
@@ -425,6 +511,7 @@ export class PlanRunner {
         : slice,
     );
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'stopped', slices } });
+    this.recipes.delete(task.id);
     if (!line) return;
     const text = `Plan stopped: ${cause}.`;
     this.host.line(task, text);
@@ -459,7 +546,10 @@ export class PlanRunner {
     const slice = plan && turn.slice !== undefined ? find(plan, turn.slice) : undefined;
     if (!plan || !slice)
       return blocked('plan-not-found', 'Refresh the thread and use the plan card shown.');
-    const builder = thread.crew?.members.find((member) => member.role === 'builder')?.selection;
+    // The slice's own builder runs it again, or the builder member when the slice had none.
+    const builders = this.policy(thread).builders;
+    const taker = builders.find((value) => value.name === slice.assignment?.builder) ?? builders[0];
+    const builder = taker?.selection;
     const selection = picked ?? builder;
     if (!selection) return blocked('selection-unavailable', 'Pick a provider and model.');
     const listed = this.host
@@ -469,9 +559,15 @@ export class PlanRunner {
     if (!listed)
       return blocked('selection-unavailable', 'Pick a model a connected provider lists.');
     const own = selection.family === builder?.family && selection.model === builder.model;
-    const reason = `Slice ${slice.id} (${slice.difficulty}) assigned to ${familyName[selection.family]} (${selection.model}): ${own ? "Builder, the crew's model" : 'picked on Retry'}.`;
+    const name = own ? (taker?.name ?? null) : null;
+    const reason = `Slice ${slice.id} (${slice.difficulty}) assigned to ${familyName[selection.family]} (${selection.model}): ${own ? `${name ?? 'Builder'}, the crew's model` : 'picked on Retry'}.`;
     return this.run({ taskId: task.id, planId: plan.planId, sliceId: slice.id }, effects, {
-      assignment: { family: selection.family, model: selection.model, reason },
+      assignment: {
+        family: selection.family,
+        model: selection.model,
+        reason,
+        ...(name === null ? {} : { builder: name }),
+      },
       selection,
     });
   }
@@ -513,6 +609,10 @@ export class PlanRunner {
         return blocked('slice-waiting', 'Run the slices it depends on first.');
     } else if (plan.phase === 'finished')
       return blocked('plan-finished', 'Every slice of this plan is done.');
+    // The runner never skips a step or rule the graph names, so a plan whose crew lacks the role
+    // or builder does not start.
+    const missing = graphMissing(this.recipe(thread)?.graph, thread.crew ?? NO_CREW);
+    if (missing) return blocked('crew-graph-needs', missing);
     const changes: Record<number, Partial<Slice>> = {};
     const picked: string[] = [];
     for (const override of payload.overrides ?? []) {
@@ -552,6 +652,7 @@ export class PlanRunner {
     // names no report message until it writes a new one.
     const report = reporting ? { report: { messageId: null } } : {};
     this.put(task, thread, { ...plan, ...report, phase: 'running' }, changes);
+    this.started(thread, plan.planId);
     this.observe(task, { kind: 'plan-started' });
     for (const reason of picked) this.host.line(task, reason);
     this.pump(task, effects);
@@ -594,7 +695,8 @@ export class PlanRunner {
   /** Read the orchestrator's plan: send a bad one back once, then assign and show the card. */
   private propose(task: Task, thread: ChatThread, turn: ChatTurn, effects: Effects) {
     if (turn.state !== 'done') return;
-    const builder = thread.crew?.members.find((member) => member.role === 'builder')?.selection;
+    const policy = this.policy(thread);
+    const builder = policy.builders[0]?.selection;
     if (!builder) return;
     const reply = this.host.reply(turn) ?? '';
     // A thread that reports always plans, so a reply with no plan block goes back like a refused
@@ -641,13 +743,14 @@ export class PlanRunner {
       return;
     }
     const plan = parsed.plan;
-    const fixer = thread.crew?.members.find((member) => member.role === 'fixer')?.selection;
     const { rows: slices, unassigned } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
       now: Date.parse(this.host.now()),
       builder,
-      fixer: fixer ?? null,
+      builders: policy.builders,
+      fixer: policy.fixer,
+      assign: policy.assign,
       autoHandoff: thread.autoHandoff,
       // The message the orchestrator answered, or on its retry the request it quotes.
       excluded: ruledOut(this.host.message(turn) ?? ''),
@@ -656,15 +759,20 @@ export class PlanRunner {
       files: this.files(task.id, plan),
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
     });
+    // The person may switch to a smaller crew while the orchestrator plans, or before a rerun of
+    // its turn. A crew that lacks a role or builder the graph uses leaves the card waiting, and Run
+    // refuses with the same line until the crew has it again.
+    const missing = graphMissing(this.recipe(thread)?.graph, thread.crew ?? NO_CREW);
     const state: ChatPlanState = {
       planId: plan.planId,
       orchestratorTurnId: turn.id,
       goal: plan.goal,
-      phase: thread.flightMode === 'glide' ? 'running' : 'proposed',
+      phase: thread.flightMode === 'glide' && !missing ? 'running' : 'proposed',
       slices,
       ...(report ? { report: { messageId: null } } : {}),
     };
     this.host.putThread(task, { ...thread, plan: state });
+    if (state.phase === 'running') this.started(thread, state.planId);
     const waits = state.phase === 'proposed';
     this.observe(task, {
       kind: 'plan-proposed',
@@ -679,6 +787,7 @@ export class PlanRunner {
       const why = unassigned[slice.id];
       if (!slice.assignment && why) this.host.line(task, why);
     }
+    if (missing) this.host.line(task, missing);
     if (state.phase === 'running') this.pump(task, effects);
     // Balanced and Manual wait for Run plan. Each orchestrator turn proposes one plan.
     else this.host.notice('approval-needed', task, 'waiting for approval');
@@ -702,6 +811,9 @@ export class PlanRunner {
     if (turn.state !== 'done' && this.handOn(task, thread, plan, slice, turn)) return true;
     if (turn.state !== 'done') {
       const stopped = turn.state === 'stopped';
+      // A Local build that outgrew the window, with the recipe's fallback off, stops here.
+      const unfit =
+        !this.policy(thread).localFallback && lane.step === 'build' && outgrewLocal(turn);
       const status = lane.step === 'resolve' ? 'blocked' : stopped ? 'not-run' : 'failed';
       this.put(task, thread, plan, { [id]: { status, lane: undefined } });
       // A turn the client ended on its own is a failure. Any other stop was asked for.
@@ -720,7 +832,9 @@ export class PlanRunner {
             ? `${kept} Run it again from the plan card`
             : lane.step === 'resolve'
               ? `the orchestrator could not resolve slice ${id}`
-              : `slice ${id} failed. Run it again from the plan card`,
+              : unfit
+                ? `slice ${id} did not fit on Local, and the recipe turns the Local fallback off. Run it again from the plan card`
+                : `slice ${id} failed. Run it again from the plan card`,
         true,
         stopped
           ? turn.stopCause === 'client'
@@ -737,72 +851,90 @@ export class PlanRunner {
       // The slice's clean paths go in only now, beside the conflicts the orchestrator merged.
       const merged = this.merge(task, thread, slice, false, true);
       if (merged.thread.plan?.phase !== 'running') return false;
-      if (!merged.changed || !checksOn(merged.thread)) return true;
+      if (!merged.changed || !this.checksOn(merged.thread, 'merge')) return true;
       effects.push(() => this.combine(task.id, id));
       return false;
     }
-    const chain = chained(thread, slice);
-    // A slice's own changes are what its builder and fixes changed. What only a review changed,
-    // such as another slice's merged work in this copy, stays out of the replay.
-    if (lane.step !== 'build' || chain)
-      try {
-        const root = this.host.projectPath(task);
-        if (!root || !thread.base) throw Error('The project is no longer registered.');
-        recordStep({
-          root,
-          base: thread.base,
-          folder: laneFolder(this.host.scratchDirectory(task.id), id),
-          writer: lane.step !== 'review',
-        });
-      } catch (error) {
-        this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
-        const why = error instanceof Error ? ` ${error.message}` : '';
-        this.halt(
-          task,
-          `slice ${id} could not record its changes.${why}`.replace(/\.$/, ''),
-          true,
-          'failed',
-        );
-        return false;
-      }
+    // A slice's own changes are what its builder and fixes changed. What only a review or a
+    // challenge changed, such as another slice's merged work in this copy, stays out of the replay.
+    // Every build records. The crew is read live, so a reviewer added before the build's gate ends
+    // still reviews this lane, and the replay needs the build's paths.
+    try {
+      const root = this.host.projectPath(task);
+      if (!root || !thread.base) throw Error('The project is no longer registered.');
+      recordStep({
+        root,
+        base: thread.base,
+        folder: laneFolder(this.host.scratchDirectory(task.id), id),
+        writer: lane.step === 'build' || lane.step === 'fix',
+      });
+    } catch (error) {
+      this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
+      const why = error instanceof Error ? ` ${error.message}` : '';
+      this.halt(
+        task,
+        `slice ${id} could not record its changes.${why}`.replace(/\.$/, ''),
+        true,
+        'failed',
+      );
+      return false;
+    }
     // The slice's writing turn passes its gate in its own copy before the lane moves on.
-    if ((lane.step === 'build' || lane.step === 'fix') && !slice.readOnly && checksOn(thread)) {
+    if (
+      (lane.step === 'build' || lane.step === 'fix') &&
+      !slice.readOnly &&
+      this.checksOn(thread, 'slice')
+    ) {
       const step = lane.step;
       effects.push(() => this.gate(task.id, id, turn.id, step));
       return true;
     }
     if (lane.step === 'build') {
-      this.put(task, thread, plan, next(chain ? { step: 'review', pending: true } : merge));
+      this.put(task, thread, plan, next(this.onward(thread, slice, lane)));
       return true;
     }
     if (lane.step === 'fix') {
       // A crew with no reviewer gets a fix only from the gate. With the checks switched off
       // since, that fix merges.
-      const after = chain ? { step: 'review' as const, pending: true } : merge;
-      this.put(task, thread, plan, next({ ...after, fixes: lane.fixes + 1 }));
+      this.put(
+        task,
+        thread,
+        plan,
+        next({ ...this.onward(thread, slice, lane), fixes: lane.fixes + 1 }),
+      );
       return true;
     }
-    const review = this.host.reply(turn) ?? '';
-    const findings = this.host.findings(review);
-    const rounds = lane.rounds + 1;
+    // A review or a challenge states its findings, and they go to the fixer while fixes remain.
+    const findings = this.host.findings(this.host.reply(turn) ?? '');
     if (findings === null) {
       this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
-      this.halt(task, `the review of slice ${id} did not state its findings`, true, 'failed');
+      this.halt(task, `the ${lane.step} of slice ${id} did not state its findings`, true, 'failed');
       return false;
     }
-    const fix = findings > 0 && lane.fixes < MAX_FIXES;
+    const fix = findings > 0 && lane.fixes < this.policy(thread).fixLimit;
+    if (lane.step === 'challenge') {
+      this.put(task, thread, plan, next(fix ? { step: 'fix', pending: true } : merge));
+      return true;
+    }
+    const rounds = lane.rounds + 1;
     this.put(
       task,
       thread,
       plan,
-      next(fix ? { step: 'fix', pending: true, rounds } : { ...merge, rounds }),
+      next(
+        fix
+          ? { step: 'fix', pending: true, rounds }
+          : { ...this.challengeOrMerge(thread, slice, lane), rounds },
+      ),
     );
     return true;
   }
 
   /**
-   * A Local slice whose work did not fit the window goes to the crew builder, once, when the crew
-   * runs on its own. The slice starts over from a fresh copy. True when it was handed on.
+   * A Local slice whose work did not fit the window goes to the crew's builder member, once, when
+   * the crew runs on its own and the policy keeps the Local fallback on. A slice a rule sent to a
+   * named builder on Local goes there too. The slice starts over from a fresh copy. True when it
+   * was handed on.
    */
   private handOn(
     task: Task,
@@ -811,12 +943,13 @@ export class PlanRunner {
     slice: Slice,
     turn: ChatTurn,
   ) {
-    const builder = thread.crew?.members.find((member) => member.role === 'builder')?.selection;
+    const policy = this.policy(thread);
+    const member = policy.builders[0];
+    const builder = member?.selection;
     if (
-      turn.state !== 'failed' ||
+      !policy.localFallback ||
       slice.lane?.step !== 'build' ||
-      turn.selection.family !== 'local' ||
-      !isLocalFitFailure(turn.failure) ||
+      !outgrewLocal(turn) ||
       thread.flightMode === 'manual' ||
       sentMessage(thread) ||
       !builder ||
@@ -833,6 +966,7 @@ export class PlanRunner {
           family: builder.family,
           model: builder.model,
           reason: `Slice ${slice.id} (${slice.difficulty}) assigned to ${name}: it did not fit Local's context.`,
+          ...(member.name === null ? {} : { builder: member.name }),
         },
       },
     });
@@ -871,7 +1005,7 @@ export class PlanRunner {
         thread = merged.thread;
         if (thread.plan?.phase !== 'running') return;
         if (find(thread.plan, id)?.status !== 'done') break;
-        if (merged.changed && checksOn(thread)) {
+        if (merged.changed && this.checksOn(thread, 'merge')) {
           checking = true;
           effects.push(() => this.combine(task.id, id));
           break;
@@ -893,6 +1027,9 @@ export class PlanRunner {
       thread = this.openStep(task, thread, slice, selection, effects);
       if (thread.plan?.phase !== 'running') return;
     }
+    // Each slice runs in its own copy, so two builders on different families build at once. Two
+    // on one family take turns: one turn runs per family across the app, so the second slice
+    // waits for the family to free.
     const busy = new Set(ChatFamilySchema.options.filter((family) => this.host.familyBusy(family)));
     for (const slice of readySlices(thread.plan, busy)) {
       thread = this.startSlice(task, thread, slice, effects);
@@ -955,9 +1092,12 @@ export class PlanRunner {
           : 'assistant'
         : lane.step === 'review'
           ? 'reviewer'
-          : 'fixer';
-    // Every step of a slice, the build, review, fix and resolve, passes the credit switch the
-    // way a single turn does. It moves to the family a handoff would pick, or the plan pauses.
+          : lane.step === 'challenge'
+            ? 'challenger'
+            : 'fixer';
+    // Every step of a slice, the build, review, fix, challenge and resolve, passes the credit
+    // switch the way a single turn does. It moves to the family a handoff would pick, or the plan
+    // pauses.
     let selection = chosen;
     if (this.host.creditsPaused?.(task.id, selection, role)) {
       const next = this.host.nextFamily?.(task.id, selection.family, role);
@@ -994,13 +1134,19 @@ export class PlanRunner {
           ? localSliceBrief(source, brief, report)
           : sliceBrief(source, brief, slice.assignment.reason, report);
     } else if (lane.step === 'review') text = this.host.reviewBrief;
+    else if (lane.step === 'challenge') text = this.host.challengeBrief;
     else if (lane.step === 'fix') {
-      // A fix the slice's gate sent works from the checks' output. One a review sent works from
-      // the review.
+      // A fix the slice's gate sent works from the checks' output. One a review or a challenge
+      // sent works from that reply.
       const checked = slice.turnId ? this.briefs.get(slice.turnId) : undefined;
       if (slice.turnId) this.briefs.delete(slice.turnId);
       const last = slice.turnId ? this.host.turn(slice.turnId) : undefined;
-      text = checked ?? fixerBrief((last && this.host.reply(last)) ?? '');
+      text =
+        checked ??
+        fixerBrief(
+          (last && this.host.reply(last)) ?? '',
+          last?.role === 'challenger' ? 'challenge' : 'review',
+        );
     } else
       text = resolveBrief({
         slice,
@@ -1008,10 +1154,23 @@ export class PlanRunner {
         folder: laneFolder(this.host.scratchDirectory(task.id), id),
         conflicts: slice.conflicts ?? [],
       });
+    // The slice's builder runs its build, and its fixes when the crew's fixer does not.
+    const builder =
+      lane.step === 'build' || (lane.step === 'fix' && !this.fixerFixes(thread))
+        ? slice.assignment?.builder
+        : undefined;
     const started = this.host.beginLane(
       task,
       thread,
-      { text, role, selection, attachments: [], files: [], slice: id },
+      {
+        text,
+        role,
+        selection,
+        attachments: [],
+        files: [],
+        slice: id,
+        ...(builder === undefined ? {} : { builder }),
+      },
       effects,
       lane.step === 'build'
         ? `Slice ${id} started on ${familyName[selection.family]} (${selection.model}).`
@@ -1151,6 +1310,10 @@ export class PlanRunner {
     })?.turnId;
     // Manual runs nothing after a builder turn, so the plan closes without a challenge.
     if (thread.flightMode === 'manual' || !last) return this.finish(task, thread, plan);
+    // A recipe that challenges each slice has challenged them all by now, and one that never
+    // challenges runs nothing here. A crew with no challenger finishes in the chain below.
+    const policy = this.policy(thread);
+    if (policy.challenger && policy.challenge !== 'end') return this.finish(task, thread, plan);
     // The chain moves the plan on from here. Marked once the transaction commits, so a rollback
     // leaves the plan free to move on. A crew with no challenger has finished the plan by then.
     effects.push(() => {
@@ -1172,7 +1335,7 @@ export class PlanRunner {
   private challengeReport(task: Task, thread: ChatThread, plan: ChatPlanState, effects: Effects) {
     if (thread.flightMode === 'manual')
       return this.halt(task, 'the thread is in manual mode', true);
-    if (!thread.crew?.members.some((member) => member.role === 'challenger'))
+    if (!this.policy(thread).challenger)
       return this.halt(task, 'the crew has no challenger', true, 'failed');
     // The chain moves the plan on from here, as after a change plan's last slice.
     effects.push(() => {
@@ -1195,9 +1358,7 @@ export class PlanRunner {
 
   /** The orchestrator takes one read-only turn and writes the report from what the slices found. */
   private report(task: Task, thread: ChatThread, plan: ChatPlanState, effects: Effects) {
-    const orchestrator = thread.crew?.members.find(
-      (member) => member.role === 'orchestrator',
-    )?.selection;
+    const orchestrator = this.policy(thread).orchestrator;
     if (!orchestrator) return this.halt(task, 'the crew has no orchestrator', true, 'failed');
     const challenge = this.host
       .turns(task.id)
@@ -1277,6 +1438,7 @@ export class PlanRunner {
   /** The report is written. A copy that changed makes it no report. Otherwise the plan finishes. */
   private reportDone(task: Task, thread: ChatThread, plan: ChatPlanState, turn: ChatTurn) {
     this.closing.delete(task.id);
+    this.recipes.delete(task.id);
     const changed = this.copyChanged(task, thread);
     if (changed !== false) {
       const text = changed
@@ -1342,10 +1504,11 @@ export class PlanRunner {
       const lane = slice?.lane;
       return slice?.turnId === turnId && lane?.step === step && !lane.pending ? slice : undefined;
     };
+    const stage = this.checkStage(this.host.thread(taskId), 'slice');
     this.queue(taskId, async () => {
       if (!current()) return;
       const copy = laneCopy(laneFolder(this.host.scratchDirectory(taskId), id));
-      const result = await this.host.runLaneChecks(taskId, id, copy).catch(() => null);
+      const result = await this.host.runLaneChecks(taskId, id, copy, stage).catch(() => null);
       this.work((effects) => {
         const task = this.host.task(taskId);
         const slice = current();
@@ -1387,16 +1550,18 @@ export class PlanRunner {
         result: gateResult(outcome),
       });
     if (typeof outcome === 'string') return fail(outcome);
+    const policy = this.policy(thread);
     const fixes = lane.fixes + (step === 'fix' ? 1 : 0);
     if (outcome.outcome === 'failed') {
       const failed = labels(outcome, 'failed');
-      if (fixes >= MAX_FIXES)
+      if (fixes >= policy.fixLimit)
         return fail(
-          `${failed} still failed after ${plural(fixes, 'fix', 'fixes')}. Run slice ${id} again from the plan card`,
+          `${failed} ${fixes ? `still failed after ${plural(fixes, 'fix', 'fixes')}` : 'failed, and the recipe allows no fix'}. Run slice ${id} again from the plan card`,
         );
+      const fixer = this.fixerFixes(thread) ? 'The fixer' : "The slice's builder";
       this.host.line(
         task,
-        `Checks failed in slice ${id}: ${failed}. The fixer runs on their output.`,
+        `Checks failed in slice ${id}: ${failed}. ${fixer} runs on their output.`,
       );
       if (slice.turnId) this.briefs.set(slice.turnId, outcome.brief ?? '');
       this.put(task, thread, plan, {
@@ -1411,7 +1576,7 @@ export class PlanRunner {
       );
     if (outcome.outcome === 'passed')
       this.host.line(task, `Checks passed in slice ${id}: ${labels(outcome, 'passed')}.`);
-    const next: Partial<Lane> = chained(thread, slice) ? { step: 'review', pending: true } : merge;
+    const next = this.onward(thread, slice, lane);
     this.put(task, thread, plan, { [id]: { lane: { ...lane, ...next, fixes } } });
     this.pump(task, effects);
   }
@@ -1426,12 +1591,13 @@ export class PlanRunner {
     if (this.host.thread(taskId).plan?.phase !== 'running') return;
     const mark = Symbol(String(id));
     this.combining.set(taskId, mark);
+    const stage = this.checkStage(this.host.thread(taskId), 'merge');
     const current = () =>
       this.combining.get(taskId) === mark && this.host.thread(taskId).plan?.phase === 'running';
     this.queue(taskId, async () => {
       const result = current()
         ? await this.host
-            .runCombinedChecks(taskId, this.host.scratchDirectory(taskId), id)
+            .runCombinedChecks(taskId, this.host.scratchDirectory(taskId), id, stage)
             .catch(() => null)
         : null;
       if (!current()) return;
@@ -1498,6 +1664,7 @@ export class PlanRunner {
 
   private finish(task: Task, thread: ChatThread, plan: ChatPlanState) {
     this.closing.delete(task.id);
+    this.recipes.delete(task.id);
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'finished' } });
     const start = this.host.turn(plan.orchestratorTurnId)?.sequence ?? 0;
     const after = this.host
@@ -1520,19 +1687,79 @@ export class PlanRunner {
     this.observe(task, { kind: 'plan-ended', outcome, line, findings });
   }
 
-  /** The model a lane step runs on. A slice's fixer is the crew's fixer, else its own builder. */
+  /**
+   * The model a lane step runs on. A slice's fix runs on the crew's fixer when the policy says so,
+   * otherwise on the slice's own builder.
+   */
   private laneSelection(
     taskId: string,
     thread: ChatThread,
     slice: Slice,
     step: Lane['step'],
   ): ChatModelSelection | null {
-    const member = (role: string) =>
-      thread.crew?.members.find((entry) => entry.role === role)?.selection;
-    if (step === 'review') return member('reviewer') ?? null;
-    if (step === 'resolve') return member('orchestrator') ?? null;
-    if (step === 'fix' && member('fixer')) return member('fixer') ?? null;
+    const policy = this.policy(thread);
+    if (step === 'review') return policy.reviewer;
+    if (step === 'challenge') return policy.challenger;
+    if (step === 'resolve') return policy.orchestrator;
+    if (step === 'fix' && this.fixerFixes(thread)) return policy.fixer;
     return slice.assignment ? this.selection(taskId, thread, slice.assignment) : null;
+  }
+
+  /**
+   * Whether the stage gates anything: outside Manual, with an enabled check its recipe names, or
+   * any enabled check when it names none.
+   */
+  private checksOn(thread: ChatThread, stage: 'slice' | 'merge'): boolean {
+    return (
+      thread.flightMode !== 'manual' &&
+      stageChecks(thread, this.checkStage(thread, stage)).length > 0
+    );
+  }
+
+  /**
+   * Where a lane goes after a writing turn passed its gate: a review while the policy leaves the
+   * slice a round, else its challenge or the merge.
+   */
+  private onward(thread: ChatThread, slice: Slice, lane: Lane): Partial<Lane> {
+    const policy = this.policy(thread);
+    return chained(thread, slice, policy) && lane.rounds < policy.reviewRounds
+      ? { step: 'review', pending: true }
+      : this.challengeOrMerge(thread, slice, lane);
+  }
+
+  /**
+   * The step before a lane merges: its one challenge when the policy challenges each slice and
+   * this build has had none yet, else the merge. A fix the challenge asked for comes back here
+   * and merges.
+   */
+  private challengeOrMerge(thread: ChatThread, slice: Slice, lane: Lane): Partial<Lane> {
+    if (!this.challenges(thread, slice)) return merge;
+    const build = lane.build ? this.host.turn(lane.build) : undefined;
+    const challenged = this.host
+      .turns(thread.taskId)
+      .some(
+        (turn) =>
+          turn.slice === slice.id &&
+          turn.role === 'challenger' &&
+          !!build &&
+          turn.sequence > build.sequence,
+      );
+    return challenged ? merge : { step: 'challenge', pending: true };
+  }
+
+  /** A slice that writes gets a challenge of its own when the policy challenges each slice. */
+  private challenges(thread: ChatThread, slice: Slice): boolean {
+    return (
+      !slice.readOnly &&
+      thread.flightMode !== 'manual' &&
+      this.policy(thread).challenge === 'each-slice'
+    );
+  }
+
+  /** Whether the crew's fixer runs a slice's fixes. Otherwise the slice's own builder does. */
+  private fixerFixes(thread: ChatThread): boolean {
+    const policy = this.policy(thread);
+    return policy.fixBy === 'fixer' && policy.fixer !== null;
   }
 
   private open(turnId: string): boolean {
@@ -1555,9 +1782,13 @@ export class PlanRunner {
     thread: ChatThread,
     assignment: NonNullable<Slice['assignment']>,
   ): ChatModelSelection {
-    const own = ['builder', 'fixer']
-      .map((role) => thread.crew?.members.find((member) => member.role === role)?.selection)
-      .find((value) => value?.family === assignment.family && value.model === assignment.model);
+    const policy = this.policy(thread);
+    const named = policy.builders.find((builder) => builder.name === assignment.builder);
+    const own = [
+      named?.selection,
+      ...policy.builders.map((builder) => builder.selection),
+      policy.fixer,
+    ].find((value) => value?.family === assignment.family && value.model === assignment.model);
     if (own) return own;
     const effort = this.host
       .catalog(taskId)
@@ -1672,15 +1903,13 @@ function firstReviews(
   return sum;
 }
 
-/** A plan gates its slices' writing turns and checks each merge when checks are on, outside Manual. */
-const checksOn = (thread: ChatThread) =>
-  thread.flightMode !== 'manual' && enabledChecks(thread).length > 0;
+/** A build on Local that failed because its work outgrew the model's window. */
+const outgrewLocal = (turn: ChatTurn) =>
+  turn.state === 'failed' && turn.selection.family === 'local' && isLocalFitFailure(turn.failure);
 
-/** A slice that writes runs a review chain in its lane when the crew has a reviewer. */
-const chained = (thread: ChatThread, slice: Slice) =>
-  !slice.readOnly &&
-  thread.flightMode !== 'manual' &&
-  !!thread.crew?.members.some((member) => member.role === 'reviewer');
+/** A slice that writes runs a review chain in its lane when the policy gives it reviews. */
+const chained = (thread: ChatThread, slice: Slice, policy: PlanPolicy) =>
+  !slice.readOnly && thread.flightMode !== 'manual' && policy.reviewRounds > 0;
 
 /**
  * A plan's checks as the plan reads them: the outcome when it stands, or why nothing may go on. A

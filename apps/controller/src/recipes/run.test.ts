@@ -155,7 +155,7 @@ async function open(
   return { ...context, adapter, run, task, projectId, ended, thread, families, git, save, counts };
 }
 
-test('a finished plan thread saved as a recipe and run again sets up the same crew, flight mode, handoff and checks, with the recipe version on the run', {
+test('a finished plan thread saved as a recipe and run again sets up the same crew, flight mode, handoff and checks, with the recipe version and its policy on the run', {
   timeout: 20000,
 }, async (t) => {
   const { run, task, projectId, ended, thread, git, save, source } = await open(t, [
@@ -256,6 +256,16 @@ test('a finished plan thread saved as a recipe and run again sets up the same cr
     row.allowance.start.map((reading) => reading.family),
     ['openai'],
   );
+  // A schema 1 recipe runs every default, and the run writes each one out.
+  assert.deepEqual(row.policy, {
+    steps: {
+      review: { rounds: 0 },
+      fix: { by: 'builder', fixes: 2 },
+      challenge: { when: 'never' },
+    },
+    local: { fallback: true },
+    checks: {},
+  });
 
   const made = (await thread(row.taskId)).thread as ChatThread;
   const was = (await thread(task.id)).thread as ChatThread;

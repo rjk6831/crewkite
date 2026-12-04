@@ -1,6 +1,7 @@
 import {
   type BillingMode,
   type ChatCatalogEntry,
+  type ChatCrew,
   type ChatFamily,
   type ChatHandoffMode,
   type ChatModelSelection,
@@ -9,6 +10,11 @@ import {
   ChatPlanSchema,
   type ChatPlanSlice,
   type ChatPlanState,
+  type GraphBuilder,
+  graphGaps,
+  type PlanAssignRule,
+  type PlanRecipe,
+  pickByRules,
   planOrder,
   rankFamilies,
 } from '@crewkite/contracts';
@@ -94,6 +100,21 @@ export function ruledOut(message: string): ChatFamily[] {
   return [...found];
 }
 
+/**
+ * Why `crew` cannot run a recipe's graph, or null: the first role or rule target the graph uses
+ * that the crew lacks, as one line for the person. The runner never skips a field it was given
+ * (ADR 0062), so a plan does not start without them.
+ */
+export function graphMissing(graph: PlanRecipe['graph'], crew: ChatCrew): string | null {
+  const { steps, rules } = graphGaps(graph, crew);
+  const role = steps[0] ?? (rules.includes('fixer') ? 'fixer' : undefined);
+  if (role) return `The recipe's graph uses the ${role}. Keep a ${role} in the crew.`;
+  const builder = rules[0];
+  return builder
+    ? `The recipe's graph sends slices to the builder ${builder}. Keep ${builder} in the crew.`
+    : null;
+}
+
 /** What the controller knows about one named file of a slice, read from the scratch copy. */
 export type PlanFile = { bytes: number; image: boolean };
 
@@ -116,8 +137,19 @@ export type PlanInputs = {
   now: number;
   /** The crew builder. Every slice runs on it unless a rule below moves it. */
   builder: ChatModelSelection;
+  /**
+   * The crew's builders in order, the builder member first, when the crew names them. Absent: the
+   * builder member alone, with no name.
+   */
+  builders?: readonly GraphBuilder[];
   /** The crew fixer, or null when the crew has none. A hard slice runs on it. */
   fixer: ChatModelSelection | null;
+  /**
+   * The recipe's assignment rules in order, or null to assign as a recipe without them does: the
+   * first rule that matches picks the taker, and a slice no rule matches goes to the builder
+   * member. The fit check, the allowance ranking and the handoff rule apply after either.
+   */
+  assign?: readonly PlanAssignRule[] | null;
   /**
    * Continue on another provider. When no model of the crew can take a slice, the handoff rule
    * may move it to the family the thread's mode ranks first.
@@ -198,7 +230,13 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
   return { rows, unassigned };
 }
 
-type Member = { role: 'Builder' | 'Fixer'; selection: ChatModelSelection; why: string };
+type Member = {
+  role: 'Builder' | 'Fixer';
+  /** The builder's name on a crew that names its builders. Null for the fixer. */
+  name: string | null;
+  selection: ChatModelSelection;
+  why: string;
+};
 
 function assignSlice(
   slice: ChatPlanSlice,
@@ -208,8 +246,12 @@ function assignSlice(
   candidates: ChatPlanAssignment[];
   missing: string | null;
 } {
-  const { builder, fixer, mode, now } = inputs;
-  const crew = [builder, ...(fixer ? [fixer] : [])];
+  const { fixer, mode, now } = inputs;
+  const builders = inputs.builders ?? [{ name: null, selection: inputs.builder }];
+  const builder = (builders[0] as GraphBuilder).selection;
+  // Every builder of the crew counts as the crew: a crew family ranks on its model, and the
+  // handoff rule moves a slice out of all of them.
+  const crew = [...builders.map((value) => value.selection), ...(fixer ? [fixer] : [])];
   // A crew family ranks on the model the crew runs there.
   const modelFor = (entry: ChatCatalogEntry) =>
     crew.find((member) => member.family === entry.family)?.model ?? entry.defaultModel;
@@ -250,21 +292,28 @@ function assignSlice(
     family: member.selection.family,
     model: member.selection.model,
     reason: `${head} ${named(member.selection)}: ${member.why}.`,
+    ...(member.name === null ? {} : { builder: member.name }),
   });
+  const name = (builders[0] as GraphBuilder).name;
+  const member: Member = {
+    role: 'Builder',
+    name,
+    selection: builder,
+    why: `${name ?? 'Builder'}, the crew's model`,
+  };
   // The fixer takes a hard slice when the crew has its own fixer model. Otherwise the builder.
   const ownFixer = fixer && !sameModel(fixer, builder) ? fixer : null;
-  const order: Member[] =
-    slice.difficulty === 'hard' && ownFixer
-      ? [
-          { role: 'Fixer', selection: ownFixer, why: 'Fixer, hard slice' },
-          { role: 'Builder', selection: builder, why: "Builder, the crew's model" },
-        ]
+  const order: Member[] = inputs.assign
+    ? ruled(slice, inputs.assign, localFits, member, builders, fixer)
+    : slice.difficulty === 'hard' && ownFixer
+      ? [{ role: 'Fixer', name: null, selection: ownFixer, why: 'Fixer, hard slice' }, member]
       : [
-          { role: 'Builder', selection: builder, why: "Builder, the crew's model" },
+          member,
           ...(ownFixer
             ? [
                 {
                   role: 'Fixer',
+                  name: null,
                   selection: ownFixer,
                   why: "Fixer, the crew's other model",
                 } as Member,
@@ -276,7 +325,8 @@ function assignSlice(
   const firstWhy = blockedBy(first);
   const chosen = open[0];
   if (chosen) {
-    const why = chosen === first ? chosen.why : `${chosen.role}, since ${firstWhy as string}`;
+    const why =
+      chosen === first ? chosen.why : `${chosen.name ?? chosen.role}, since ${firstWhy as string}`;
     const assignment = pick({ ...chosen, why });
     const candidates = open.map((member) => (member === chosen ? assignment : pick(member)));
     return { assignment, candidates, missing: null };
@@ -327,6 +377,35 @@ function assignSlice(
     .slice(0, MAX_CANDIDATES)
     .map((value, index) => (value === entry ? assignment : moved(value, index)));
   return { assignment, candidates, missing: null };
+}
+
+/**
+ * Who may take a slice under a recipe's assignment rules, in order: the taker the first matching
+ * rule names, then the builder member. A slice no rule matches goes to the builder member alone.
+ * A rule never adds a model outside the crew, so the fit check and the ranking still decide
+ * between these two.
+ */
+function ruled(
+  slice: ChatPlanSlice,
+  rules: readonly PlanAssignRule[],
+  fitsLocal: boolean,
+  first: Member,
+  builders: readonly GraphBuilder[],
+  fixer: ChatModelSelection | null,
+): Member[] {
+  const picked = pickByRules({ ...slice, fitsLocal }, { assign: rules });
+  if (!picked) return [first];
+  const why = `${picked.to === 'fixer' ? 'Fixer' : picked.to}, rule ${picked.rule + 1}`;
+  const named = builders.find((value) => value.name === picked.to);
+  const taker: Member | null =
+    picked.to === 'fixer'
+      ? fixer && { role: 'Fixer', name: null, selection: fixer, why }
+      : named
+        ? { role: 'Builder', name: named.name, selection: named.selection, why }
+        : null;
+  if (!taker) return [first];
+  if (taker.role === 'Builder' && taker.name === first.name) return [{ ...first, why }];
+  return sameModel(taker.selection, first.selection) ? [taker] : [taker, first];
 }
 
 const sameModel = (a: ChatModelSelection, b: ChatModelSelection) =>

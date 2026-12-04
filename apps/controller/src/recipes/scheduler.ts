@@ -27,6 +27,7 @@ import type { RecipeRuns } from './run.ts';
 import { type RecipeApproval, RecipeRefused, type Recipes, recipeFileRefusal } from './service.ts';
 import {
   allowanceOf,
+  crewSelections,
   decideStart,
   memberReadings,
   type Precondition,
@@ -851,9 +852,9 @@ export class Scheduler {
     try {
       const entry = this.deps.families().find((value) => value.family === trigger.family);
       if (!entry) return null;
-      const models = recipe.crew.members
-        .filter((member) => member.selection.family === trigger.family)
-        .map((member) => member.selection.model);
+      const models = crewSelections(recipe.crew)
+        .filter((selection) => selection.family === trigger.family)
+        .map((selection) => selection.model);
       let tightest: ChatCatalogEntry['remaining'][number] | null = null;
       for (const model of models.length ? models : [null]) {
         const window = tightestWindow(entry, model);
@@ -1034,16 +1035,16 @@ function shown(schedule: PlanScheduleRecord): PlanSchedule {
   return rest;
 }
 
-/** The families a crew names, in crew order. */
+/** The families a crew names, its named builders included, in crew order. */
 function families(recipe: Pick<PlanRecipe, 'crew'>): ChatFamily[] {
-  return [...new Set(recipe.crew.members.map(({ selection }) => selection.family))];
+  return [...new Set(crewSelections(recipe.crew).map((selection) => selection.family))];
 }
 
 /** The metered families a crew names, in crew order. Local has no allowance to read. */
 function metered(recipe: Pick<PlanRecipe, 'crew'>): MeteredFamily[] {
   return [
     ...new Set(
-      recipe.crew.members.flatMap(({ selection }) => {
+      crewSelections(recipe.crew).flatMap((selection) => {
         const family = MeteredFamilySchema.safeParse(selection.family);
         return family.success ? [family.data] : [];
       }),

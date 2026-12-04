@@ -16,7 +16,7 @@ import { failedByRestart } from '../chat/restart-failure.ts';
 import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import type { Store } from '../store/index.ts';
 import type { PlanEvent } from './events.ts';
-import { memberReading } from './start-rule.ts';
+import { crewSelections, memberReading } from './start-rule.ts';
 
 // A recipe run's row follows its thread. The chat service and the plan runner send what they
 // decide, and `nextRun` turns each event into the run's next row. A thread that is no recipe run
@@ -247,10 +247,7 @@ export class RunTracker {
         window: null,
         observedAt: null,
       }));
-    return crewReadings(
-      recipe.crew.members.map((member) => member.selection),
-      this.deps.families(),
-    );
+    return crewReadings(crewSelections(recipe.crew), this.deps.families());
   }
 
   /** The event the thread's records stand for, or null when they move nothing. */

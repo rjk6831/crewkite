@@ -363,12 +363,26 @@ export class Recipes {
     this.deps.changed(record.projectId, record.id);
   }
 
-  /** Whether each crew member can take a turn now. Nothing starts. */
+  /**
+   * Whether each crew member and named builder can take a turn now, in crew order: the members,
+   * then the named builders. A builder carries its name once the crew names its builders. Nothing
+   * starts.
+   */
   readiness(crew: ChatCrew): RecipeReadiness[] {
-    const reasons = this.deps.readiness(crew.members.map((member) => member.selection));
-    return crew.members.map(({ role, selection }, index) => {
+    const seats = [
+      ...crew.members,
+      ...(crew.builders ?? []).map((builder) => ({ ...builder, role: 'builder' as const })),
+    ];
+    const reasons = this.deps.readiness(seats.map((seat) => seat.selection));
+    return seats.map(({ role, name, selection }, index) => {
       const reason = reasons[index] ?? null;
-      return { role, family: selection.family, ready: reason === null, reason };
+      return {
+        role,
+        ...(name === undefined ? {} : { builder: name }),
+        family: selection.family,
+        ready: reason === null,
+        reason,
+      };
     });
   }
 
@@ -500,7 +514,10 @@ export function readRecipeFile(text: string): { recipe: PlanRecipe } | { problem
   return { problem: `Line ${lineAt(body, jsonIndex(body, issue?.path ?? []))}: ${clean}` };
 }
 
-/** What a save changed, by field path. Crew members are keyed by role and checks by command. */
+/**
+ * What a save changed, by field path. Crew members are keyed by role, named builders by name and
+ * checks by command.
+ */
 export function changedFields(before: PlanRecipe | null, after: PlanRecipe): string[] {
   const old = recipeFields(before);
   const next = recipeFields(after);
@@ -523,6 +540,8 @@ function recipeFields(recipe: PlanRecipe | null): Map<string, string> {
   walk(crew.name, 'crew.name');
   for (const { role, selection, ...member } of crew.members)
     walk({ ...selection, ...member }, `crew.${role}`);
+  for (const { name, selection, ...builder } of crew.builders ?? [])
+    walk({ ...selection, ...builder }, `crew.builders.${name}`);
   for (const { command } of checks) fields.set(`checks.${command}`, 'on');
   return fields;
 }
