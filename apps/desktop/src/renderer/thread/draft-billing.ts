@@ -9,6 +9,13 @@ import {
 
 export type DraftBilling = ReadonlyMap<ConnectionRole, string | null>;
 
+/** A new thread's billing choices, held by the view until the first send applies them. */
+export type DraftBillingControls = {
+  choices: DraftBilling | null;
+  disabled: boolean;
+  onChange: (role: ConnectionRole, connectionId: string | null) => void;
+};
+
 export async function sendDraftMessage(
   source: ThreadSource,
   input: Parameters<typeof sendMessage>[1],

@@ -1,11 +1,14 @@
 import {
   type BillingMode,
   type ChatFamily,
+  type ChatRole,
   type ChatThread,
   CONNECTION_COPY,
   type Connection,
+  type ConnectionAssignment,
   type ConnectionRole,
   type ConnectionsRead,
+  routeFor,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
 
@@ -65,6 +68,27 @@ export function readyApiConnections(
       connectionAttention(connection) === null &&
       (family === null || connection.family === family),
   );
+}
+
+/**
+ * The API connections a thread's turns bill through, each named once the way the Crew tab names
+ * it, or null while every turn runs on its family's own route. It routes each role the way the
+ * controller does. Advisor and ask turns read only the thread's slot, and the pill describes a
+ * normal send, so they are left out.
+ */
+export function billingSummary(
+  read: ConnectionsRead | null,
+  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId'>[],
+  roles: readonly (readonly [ChatRole, ChatFamily])[],
+): string | null {
+  const connection = (connectionId: string) =>
+    read?.connections.find((value) => value.connectionId === connectionId);
+  const names = new Set<string>();
+  for (const [role, family] of roles) {
+    const route = routeFor(assignments, connection, role, family);
+    if (route) names.add(connectionName(route));
+  }
+  return names.size > 0 ? [...names].join(', ') : null;
 }
 
 /**

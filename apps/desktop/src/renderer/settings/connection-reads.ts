@@ -65,11 +65,22 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
   };
 }
 
-// The rail and Settings use the same workspace read. A thread read has its own assignments.
-const workspaceReads = new WeakMap<ThreadSource, ReturnType<typeof createConnectionRead>>();
+// The rail and Settings use the same workspace read. A thread read has its own assignments, and
+// the composer and the Crew tab share it, so a turn's end reads once. An idle read holds no
+// snapshot, so keeping one per thread opened costs only the closure.
+type ConnectionRead = ReturnType<typeof createConnectionRead>;
+const workspaceReads = new WeakMap<ThreadSource, ConnectionRead>();
+const threadReads = new WeakMap<ThreadSource, Map<string, ConnectionRead>>();
 
 export function connectionRead(source: ThreadSource | undefined, taskId?: string | null) {
-  if (!source || taskId) return createConnectionRead(source, taskId);
+  if (!source) return createConnectionRead(source, taskId);
+  if (taskId) {
+    const reads = threadReads.get(source) ?? new Map<string, ConnectionRead>();
+    threadReads.set(source, reads);
+    const read = reads.get(taskId) ?? createConnectionRead(source, taskId);
+    reads.set(taskId, read);
+    return read;
+  }
   const current = workspaceReads.get(source);
   if (current) return current;
   const read = createConnectionRead(source);
