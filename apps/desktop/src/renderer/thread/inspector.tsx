@@ -1,5 +1,6 @@
 import {
   allowsSubagents,
+  type ChatCrew,
   type ChatCrewChain,
   ChatCrewRoleSchema,
   type ChatFlightMode,
@@ -14,6 +15,7 @@ import {
 } from '@crewkite/contracts';
 import { ArrowRightLeft, RefreshCw, X } from 'lucide-react';
 import {
+  Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -36,10 +38,12 @@ import {
 } from '../extension-slots.tsx';
 import { shortTime } from '../format-time.ts';
 import { clientFor } from '../settings/client-status.tsx';
-import { CrewSelect, useCrewChoices } from '../settings/crews-card.tsx';
+import { roleFamilies } from '../settings/connection-view.ts';
+import { CrewSelect, NamedBuilders, useCrewChoices } from '../settings/crews-card.tsx';
 import { modelChoices, SelectionFields } from '../settings/general-card.tsx';
 import { McpThreadMenu } from '../settings/mcp-card.tsx';
 import {
+  builderSelection,
   choiceNamed,
   crewFromPreset,
   crewRoleNames,
@@ -69,7 +73,8 @@ import { useModelLabel } from './model-labels.ts';
 import type { ThreadCopy } from './prepare-dependencies.tsx';
 import { InfoMark, RoleInfo } from './role-info.tsx';
 import { SubagentSwitch } from './subagent-switch.tsx';
-import { WorkTab } from './work-tab.tsx';
+import { CrewNow, WorkTab } from './work-tab.tsx';
+import { crewActivity } from './work-view.ts';
 
 export type InspectorTab =
   | 'changes'
@@ -628,49 +633,65 @@ function CrewTab({
   const crew = thread?.crew ?? null;
   const mode = flightModes.find(({ id }) => id === thread?.flightMode) ?? flightModes[0];
   const models = modelChoices(catalog);
+  // A builder added here starts on a family no builder holds yet, so the two can work at once.
+  const newBuilder = crew && builderSelection(crew, catalog, thread?.handoffMode);
+  // While a plan runs, each role and each builder says what it does now. The builder member
+  // comes first among the builders.
+  const activity = thread ? crewActivity(thread) : null;
+  const builderNow = (name: string) => {
+    const doing = activity?.find((value) => value.role === 'builder' && value.name === name);
+    return doing && <CrewNow member={doing} />;
+  };
   const { choices } = useCrewChoices();
   const current = choiceNamed(choices, crew?.name);
   const idBase = useId();
   const billing = useCrewBilling(source, thread, draft, draftBilling);
+  // The thread's crew moves when the controller answers. An edit made before then, such as a
+  // rename and Add builder in one click, applies to the crew sent last, so neither edit is lost.
+  // A crew that arrives from the controller is the one the next edit builds on.
+  const sent = useRef(crew);
+  useEffect(() => {
+    sent.current = crew;
+  }, [crew]);
+  function send(edit: (current: ChatCrew) => ChatCrew, also: ThreadSettings = {}) {
+    if (!sent.current) return;
+    sent.current = edit(sent.current);
+    onConfigure({ crew: sent.current, ...also });
+  }
   // Builder turns run on the thread's selection, which the composer follows. Moving it in the same
   // configure call keeps the builder row and the composer on one model.
   function assign(role: string, selection: ChatModelSelection | null) {
-    if (!crew || !selection) return;
-    onConfigure({
-      crew: {
-        ...crew,
-        members: crew.members.map((member) =>
+    if (!selection) return;
+    send(
+      (current) => ({
+        ...current,
+        members: current.members.map((member) =>
           member.role === role ? { ...member, selection } : member,
         ),
-      },
-      ...(role === 'builder' ? { selection } : {}),
-    });
+      }),
+      role === 'builder' ? { selection } : {},
+    );
   }
   // The person's choice is saved as set, since a role with no choice takes its family default.
   function allowSubagents(role: string, on: boolean) {
-    if (!crew) return;
-    onConfigure({
-      crew: {
-        ...crew,
-        members: crew.members.map((member) =>
-          member.role === role ? { ...member, allowSubagents: on } : member,
-        ),
-      },
-    });
+    send((current) => ({
+      ...current,
+      members: current.members.map((member) =>
+        member.role === role ? { ...member, allowSubagents: on } : member,
+      ),
+    }));
   }
   // The orchestrator starts on the builder's model, and the row's select changes it. Removing it
   // goes back to one builder turn per message.
   function setOrchestrator(on: boolean) {
-    if (!crew) return;
-    const builder = crew.members.find((member) => member.role === 'builder');
-    if (on && !builder) return;
-    const rest = crew.members.filter((member) => member.role !== 'orchestrator');
-    onConfigure({
-      crew: {
-        ...crew,
+    send((current) => {
+      const builder = current.members.find((member) => member.role === 'builder');
+      const rest = current.members.filter((member) => member.role !== 'orchestrator');
+      return {
+        ...current,
         members:
           on && builder ? [...rest, { role: 'orchestrator', selection: builder.selection }] : rest,
-      },
+      };
     });
   }
   // A crew replaces the whole crew, so Solo or Tandem is the way back from Full crew. A saved crew
@@ -690,6 +711,7 @@ function CrewTab({
         builder.model !== thread.selection?.model ||
         builder.effort !== thread.selection?.effort);
     const mode = flightMode ?? choice.flightMode;
+    sent.current = next;
     onConfigure({
       crew: next,
       ...(moved ? { selection: builder } : {}),
@@ -728,7 +750,7 @@ function CrewTab({
           assignedId={billing.assignedId('thread')}
           disabled={billing.disabled}
           onChange={(id) => billing.change('thread', id)}
-          family={null}
+          families={null}
           label="Whole thread"
           heading="Billing for the whole thread"
           onNote={setNote}
@@ -741,6 +763,7 @@ function CrewTab({
           const fallback = role === 'fixer' && crew ? 'The builder, with the findings' : null;
           // A role stays read only until the catalog arrives, so its select never shows a gap.
           const editable = member && models.length > 0;
+          const doing = member && activity?.find((value) => value.role === role);
           return (
             <li key={role}>
               <span className="role-name">
@@ -773,22 +796,50 @@ function CrewTab({
               ) : member ? (
                 <span className="th-session" title={member.selection.model}>
                   <FamilyMark family={member.selection.family} />
-                  <span className="th-crew-model">{modelLine(member.selection, label)}</span>
+                  <span className="th-crew-model">
+                    {member.name ? `${member.name}: ` : ''}
+                    {modelLine(member.selection, label)}
+                  </span>
                 </span>
               ) : (
                 <span className="th-muted">{fallback ?? 'Not in this crew'}</span>
               )}
+              {doing && <CrewNow member={doing} />}
               {billing.offered && member && (
                 <ApiBilling
                   read={billing.read}
                   assignedId={billing.assignedId(role)}
                   disabled={billing.disabled}
                   onChange={(id) => billing.change(role, id)}
-                  family={member.selection.family}
+                  families={roleFamilies({ crew: crew ?? null, selection: null }, role)}
                   label={crewRoleNames[role]}
                   onNote={setNote}
                 />
               )}
+              {role === 'builder' && crew && editable && newBuilder && (
+                <NamedBuilders
+                  id={`${idBase}-builders`}
+                  crew={crew}
+                  choices={models}
+                  newSelection={newBuilder}
+                  addClass="th-pill th-outline"
+                  status={builderNow}
+                  onChange={send}
+                />
+              )}
+              {role === 'builder' &&
+                !editable &&
+                crew?.builders?.map((builder) => (
+                  <Fragment key={builder.name}>
+                    <span className="th-session th-crew-more" title={builder.selection.model}>
+                      <FamilyMark family={builder.selection.family} />
+                      <span className="th-crew-model">
+                        {builder.name}: {modelLine(builder.selection, label)}
+                      </span>
+                    </span>
+                    {builderNow(builder.name)}
+                  </Fragment>
+                ))}
               {role === 'orchestrator' && crew && (
                 <button
                   type="button"

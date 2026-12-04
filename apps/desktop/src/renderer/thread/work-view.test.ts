@@ -4,13 +4,14 @@ import {
   type AcceptanceAttempt,
   type ChatCheckRun,
   ChatCheckRunSchema,
+  type ChatPlanSliceStatus,
   type ChatPlanState,
   type ChatThread,
   ChatThreadSchema,
   type DependencyPreparation,
   type RemoteEffect,
 } from '@crewkite/contracts';
-import { holds, workRows } from './work-view.ts';
+import { crewActivity, holds, workRows } from './work-view.ts';
 
 const turn = (n: number) => `trn_0${String(n).padStart(25, '0')}`;
 const owner = { family: 'openai' as const, model: 'gpt-5.2', reason: "Builder, the crew's model" };
@@ -159,6 +160,131 @@ test('slice rows carry owner, standing, dependencies and their own check results
   assert.deepEqual(
     standing(workRows(plan('proposed', ['queued', 'queued', 'queued', 'queued']), [])),
     ['Queued', 'Queued', 'Queued', 'Queued'],
+  );
+});
+
+// Claim: while a plan runs, each builder reads as the slices it holds and each role as the
+// slices at its step, in words. A slice that names no builder is the builder's, or the fixer's
+// when it runs on the fixer's own model. A step whose family answers elsewhere, and a builder
+// whose next slice could start, read as waiting on that provider. A member with nothing is Idle,
+// and no plan running shows nothing.
+test('each builder and role says what it does now while a plan runs', () => {
+  const pick = (family: 'openai' | 'anthropic' | 'google', model: string) =>
+    ({ family, model, effort: 'high' }) as const;
+  const crew: ChatThread['crew'] = {
+    name: 'Side by side',
+    members: [
+      { role: 'builder', name: 'Ada', selection: pick('openai', 'gpt-5.2') },
+      { role: 'reviewer', selection: pick('google', 'gemini-3') },
+      { role: 'challenger', selection: pick('anthropic', 'sonnet') },
+      { role: 'fixer', selection: pick('google', 'gemini-3-pro') },
+      { role: 'orchestrator', selection: pick('openai', 'gpt-5.2') },
+    ],
+    builders: [{ name: 'Grace', selection: pick('anthropic', 'opus') }],
+  };
+  type Lane = NonNullable<ChatPlanState['slices'][number]['lane']>;
+  const lane = (step: Lane['step'], pending = false): Lane => ({
+    step,
+    pending,
+    rounds: 0,
+    fixes: 0,
+    build: null,
+  });
+  const to = (family: 'openai' | 'anthropic' | 'google', model: string, builder?: string) => ({
+    family,
+    model,
+    reason: 'Assigned by the controller.',
+    ...(builder ? { builder } : {}),
+  });
+  type Row = [ChatPlanSliceStatus, ReturnType<typeof to>, Lane?, number[]?];
+  const running = (slices: Row[]): ChatPlanState => ({
+    ...plan('running', ['queued']),
+    slices: slices.map(([status, assignment, laneNow, depends = []], index) => ({
+      ...plan('running', ['queued']).slices[0],
+      id: index + 1,
+      depends,
+      status,
+      assignment,
+      turnId: status === 'queued' ? null : turn(index + 1),
+      ...(laneNow ? { lane: laneNow } : {}),
+    })),
+  });
+  // Each member in one line: who, what it does now, and the tone it shows in.
+  const now = (slices: Row[], crewChain: ChatThread['crewChain'] = null) =>
+    crewActivity({ crew, plan: running(slices), crewChain })?.map(
+      ({ role, name, lines, tone }) => `${name ?? role}: ${lines.join(' / ')} (${tone})`,
+    );
+  // A slice that names no builder is the builder member's, or the fixer's on the fixer's own model.
+  // Names match without case, and a builder no longer in the crew keeps a row for its slice. Only
+  // the member whose model works on a step reads as busy. Ada's slice 2 is in review.
+  assert.deepEqual(
+    now([
+      ['running', to('anthropic', 'opus', 'grace'), lane('build')],
+      ['running', to('openai', 'gpt-5.2'), lane('review')],
+      ['running', to('anthropic', 'opus', 'Grace'), lane('fix', true)],
+      ['running', to('google', 'gemini-3-pro'), lane('build')],
+      ['running', to('anthropic', 'sonnet', 'Linus'), lane('build')],
+      ['queued', to('openai', 'gpt-5.2')],
+    ]),
+    [
+      'Ada: Slice 2 in review (held)',
+      'Grace: Building slice 1 / Slice 3 with the fixer (running)',
+      'Linus: Building slice 5 (running)',
+      'reviewer: Reviewing slice 2 (running)',
+      'challenger: Idle (idle)',
+      'fixer: Waiting on Google for slice 3 / Building slice 4 (running)',
+      'orchestrator: Idle (idle)',
+    ],
+  );
+  // Ada holds nothing once slice 1 is done, and slice 2 could start: her provider is busy.
+  assert.deepEqual(
+    now([
+      ['done', to('openai', 'gpt-5.2')],
+      ['queued', to('openai', 'gpt-5.2'), undefined, [1]],
+      ['queued', to('anthropic', 'opus', 'Grace'), undefined, [2]],
+    ])?.slice(0, 2),
+    ['Ada: Waiting on OpenAI for slice 2 (waiting)', 'Grace: Idle (idle)'],
+  );
+  // A merge conflict blocks slice 2 while the orchestrator resolves it, and the runner starts
+  // nothing else until it clears, so slice 3 does not wait on a provider.
+  assert.deepEqual(
+    now([
+      ['done', to('openai', 'gpt-5.2')],
+      ['blocked', to('anthropic', 'opus', 'Grace'), lane('resolve')],
+      ['queued', to('openai', 'gpt-5.2'), undefined, [1]],
+    ]),
+    [
+      'Ada: Idle (idle)',
+      'Grace: Slice 2 with the orchestrator (held)',
+      'reviewer: Idle (idle)',
+      'challenger: Idle (idle)',
+      'fixer: Idle (idle)',
+      'orchestrator: Resolving slice 2 (running)',
+    ],
+  );
+  // After the last slice the plan still runs while the challenger argues against slice 2.
+  assert.deepEqual(
+    now(
+      [
+        ['done', to('anthropic', 'opus', 'Grace')],
+        ['done', to('openai', 'gpt-5.2')],
+      ],
+      { builderTurnId: turn(2), step: 'challenge', reviewRounds: 0, fixes: 0, reason: null },
+    ),
+    [
+      'Ada: Slice 2 with the challenger (held)',
+      'Grace: Idle (idle)',
+      'reviewer: Idle (idle)',
+      'challenger: Challenging slice 2 (running)',
+      'fixer: Idle (idle)',
+      'orchestrator: Idle (idle)',
+    ],
+  );
+  const chainless = { crewChain: null };
+  assert.equal(crewActivity({ crew, plan: plan('stopped', ['failed']), ...chainless }), null);
+  assert.equal(
+    crewActivity({ crew: null, plan: plan('running', ['running']), ...chainless }),
+    null,
   );
 });
 

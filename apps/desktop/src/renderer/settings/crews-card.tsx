@@ -3,10 +3,12 @@ import {
   type ChatCatalogRead,
   ChatCrewRoleSchema,
   type ChatFlightMode,
+  type ChatModelSelection,
+  MAX_CREW_BUILDERS,
   SAVED_CREWS_MAX,
 } from '@crewkite/contracts';
-import { Pencil, Plus, RotateCw, Trash2 } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { Pencil, Plus, RotateCw, Trash2, X } from 'lucide-react';
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '../components.tsx';
 import { InfoMark, RoleInfo } from '../thread/role-info.tsx';
 import { SubagentSwitch } from '../thread/subagent-switch.tsx';
@@ -21,21 +23,30 @@ import {
 } from './crew-store.ts';
 import { modelChoices, SelectionFields } from './general-card.tsx';
 import {
+  addBuilder,
+  type BuilderCrew,
+  type BuilderSlot,
+  builderPlace,
   type CrewChoice,
   type CrewMemberPin,
   type CrewPreset,
+  changeBuilder,
   crewChoices,
   crewNameProblem,
   crewPresetHints,
   crewRoleNames,
   flightModeInfo,
   flightModes,
+  type NamedBuilder,
   onCrewChoices,
   readCrewPresets,
   readDefaultCrew,
   readProjectCrews,
   readSavedCrews,
+  removeBuilder,
+  renameBuilder,
   type SavedCrew,
+  type SelectionOf,
   savedCrewId,
   savedCrewsLoaded,
   writeCrewPresets,
@@ -45,13 +56,271 @@ import '../thread/crew.css';
 import { Select } from '../select.tsx';
 
 const presetId = (name: string) => name.toLowerCase().replace(/\s+/g, '-');
-// The fixer and the orchestrator are the builder's model unless the person pins another.
+// The fixer and the orchestrator are the builder's model unless the person pins another. A
+// builder beside the first one takes another family, so the two can build at once.
 export const autoLabel = (role: string) =>
   role === 'builder'
     ? "The thread's model"
     : role === 'fixer' || role === 'orchestrator'
       ? 'Same as the builder'
       : 'Another connected family';
+const namedAuto = autoLabel('named');
+
+/**
+ * One builder's name. The field saves on Enter or when it loses focus. A name the contract
+ * refuses stays in the field, marked invalid with the refusal under it, until the next edit.
+ * Escape goes back to the saved name.
+ */
+function BuilderName({
+  id,
+  label,
+  value,
+  onCommit,
+  onProblem,
+}: {
+  id: string;
+  label: ReactNode;
+  value: string;
+  /** Saves the name, or returns why it cannot be saved. */
+  onCommit: (name: string) => string | null;
+  /** Hears each time the field starts or stops holding a refused name. */
+  onProblem: (problem: string | null) => void;
+}) {
+  const [text, setText] = useState(value);
+  const [problem, setProblem] = useState<string | null>(null);
+  const report = useRef(onProblem);
+  report.current = onProblem;
+  const show = (next: string | null) => {
+    setProblem(next);
+    report.current(next);
+  };
+  // A name saved elsewhere, or a row that moved up after a removal, shows as it is now.
+  useEffect(() => {
+    setText(value);
+    setProblem(null);
+    report.current(null);
+  }, [value]);
+  // A row that goes away holds no refused name.
+  useEffect(() => () => report.current(null), []);
+  const commit = () => {
+    if (text.trim() === value) {
+      setText(value);
+      show(null);
+      return;
+    }
+    show(onCommit(text));
+  };
+  return (
+    <label className="crew-builder-name" htmlFor={id}>
+      {label}
+      <input
+        id={id}
+        value={text}
+        maxLength={24}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={problem ? true : undefined}
+        aria-describedby={problem ? `${id}-problem` : undefined}
+        onChange={(event) => {
+          setText(event.target.value);
+          if (problem) show(null);
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            commit();
+          } else if (event.key === 'Escape' && text !== value) {
+            event.preventDefault();
+            setText(value);
+            show(null);
+          }
+        }}
+      />
+      {problem && (
+        <small id={`${id}-problem`} className="crew-builder-problem" role="alert">
+          {problem}
+        </small>
+      )}
+    </label>
+  );
+}
+
+/**
+ * The builder's name and the named builders beside it, for any crew editor: a thread's crew, a
+ * saved crew, a preset or a recipe's crew. Each named builder has a name, a model, an effort and
+ * its subagent switch. A crew holds MAX_CREW_BUILDERS builders at most. Each edit reaches
+ * `onChange` as a function of the crew, so an editor whose crew is still on its way applies it to
+ * the crew it sent last. Every crew an edit returns holds the contract's crew rules.
+ */
+export function NamedBuilders<C extends BuilderCrew<ChatModelSelection | null>>({
+  id,
+  crew,
+  choices,
+  newSelection,
+  autoText,
+  addClass,
+  scope,
+  status,
+  onPending,
+  onChange,
+}: {
+  id: string;
+  crew: C;
+  choices: ReturnType<typeof modelChoices>;
+  /** The model a new builder starts on. Null on a saved crew or preset picks one per thread. */
+  newSelection: SelectionOf<C>;
+  /** The choice a builder with no model shows. Only a saved crew or preset offers it. */
+  autoText?: string;
+  /** The Add builder button's class, so it matches the buttons beside it. */
+  addClass: string;
+  /** Goes before each control's name for a screen reader, where several crews share a page. */
+  scope?: string;
+  /** What a named builder does now, under its model. Only a thread's crew has one. */
+  status?: (name: string) => ReactNode;
+  /** Hears whether any name field holds a refused name, so a form can hold its Save. */
+  onPending?: (pending: boolean) => void;
+  onChange: (edit: (crew: C) => C) => void;
+}) {
+  const builders: NamedBuilder<ChatModelSelection | null>[] = crew.builders ?? [];
+  const member = crew.members.find((value) => value.role === 'builder');
+  const full = 1 + builders.length >= MAX_CREW_BUILDERS;
+  // An added row takes focus, and a removed one hands it to the row that moved up or to Add. A
+  // thread's crew draws the row once the controller answers, so the target waits until then.
+  const focus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const target = focus.current && document.getElementById(focus.current);
+    if (!target) return;
+    focus.current = null;
+    target.focus();
+  });
+  const refused = useRef(new Set<string>());
+  const held = (field: string) => (problem: string | null) => {
+    const before = refused.current.size > 0;
+    if (problem) refused.current.add(field);
+    else refused.current.delete(field);
+    if (before !== refused.current.size > 0) onPending?.(!before);
+  };
+  // A thread's crew can move on before these rows redraw, so an edit finds its builder first.
+  const edit = (index: number, change: (current: C, at: number) => C) => {
+    const shown = builders.map((value) => value.name);
+    onChange((current) => {
+      const at = builderPlace(shown, index, current);
+      return at < 0 ? current : change(current, at);
+    });
+  };
+  const rename = (slot: BuilderSlot, typed: string) => {
+    const { problem } = renameBuilder(crew, slot, typed);
+    if (problem) return problem;
+    const apply = (current: C, at: BuilderSlot) => {
+      const next = renameBuilder(current, at, typed);
+      return next.problem ? current : next.crew;
+    };
+    if (slot === 'member') onChange((current) => apply(current, 'member'));
+    else edit(slot, apply);
+    return null;
+  };
+  const scoped = (text: string) => (scope ? `${scope} ${text}` : text);
+  return (
+    <div className="crew-builders">
+      <BuilderName
+        id={`${id}-name`}
+        label={
+          <span>
+            {scope && <span className="th-sr">{scope} </span>}
+            Builder name
+          </span>
+        }
+        value={member?.name ?? ''}
+        onCommit={(typed) => rename('member', typed)}
+        onProblem={held(`${id}-name`)}
+      />
+      {builders.map((builder, index) => {
+        const field = `${id}-${index}`;
+        return (
+          <fieldset
+            // A row has no ID of its own. One that moves up takes the next one's values.
+            // biome-ignore lint/suspicious/noArrayIndexKey: the place is the row's identity
+            key={index}
+            className="crew-builder"
+            aria-label={scoped(`Builder ${builder.name}`)}
+          >
+            <BuilderName
+              id={`${field}-name`}
+              label={
+                <span>
+                  Name<span className="th-sr"> of {scoped(`builder ${index + 2}`)}</span>
+                </span>
+              }
+              value={builder.name}
+              onCommit={(typed) => rename(index, typed)}
+              onProblem={held(`${field}-name`)}
+            />
+            <span className="crew-builder-pick">
+              <SelectionFields
+                id={field}
+                label={scoped(`${builder.name} model`)}
+                effortLabel={scoped(`${builder.name} effort`)}
+                choices={choices}
+                value={builder.selection}
+                autoText={autoText}
+                onChange={(selection) => {
+                  if (selection || autoText !== undefined)
+                    edit(index, (current, at) =>
+                      changeBuilder(current, at, { selection: selection as SelectionOf<C> }),
+                    );
+                }}
+              />
+              <SubagentSwitch
+                id={`${field}-subagents`}
+                role={scoped(`builder ${builder.name}`)}
+                family={builder.selection?.family ?? null}
+                checked={allowsSubagents(builder, builder.selection?.family)}
+                onChange={(allowSubagents) =>
+                  edit(index, (current, at) => changeBuilder(current, at, { allowSubagents }))
+                }
+              />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`Remove ${scoped(`builder ${builder.name}`)}`}
+                title={`Remove builder ${builder.name}`}
+                onClick={() => {
+                  focus.current = index + 1 < builders.length ? `${field}-name` : `${id}-add`;
+                  edit(index, removeBuilder);
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </span>
+            {status?.(builder.name)}
+          </fieldset>
+        );
+      })}
+      <span className="crew-builders-add">
+        <button
+          id={`${id}-add`}
+          type="button"
+          className={addClass}
+          disabled={full}
+          aria-describedby={full ? `${id}-full` : undefined}
+          onClick={() => {
+            focus.current = `${id}-${builders.length}-name`;
+            onChange((current) => addBuilder(current, newSelection));
+          }}
+        >
+          <Plus size={13} aria-hidden="true" />
+          Add builder
+        </button>
+        {full && (
+          <small id={`${id}-full`} className="crew-builders-hint">
+            A crew holds up to {MAX_CREW_BUILDERS} builders.
+          </small>
+        )}
+      </span>
+    </div>
+  );
+}
 
 const readChoices = () => ({
   choices: crewChoices(),
@@ -137,7 +406,7 @@ export function CrewSelect({
 
 /**
  * Build or edit a saved crew: which roles it has, the model and effort of each (or a pick when a
- * thread starts), the subagent switch, the flight mode and a name.
+ * thread starts), the subagent switch, the builders beside the first, the flight mode and a name.
  */
 export function CrewDialog({
   catalog,
@@ -155,11 +424,17 @@ export function CrewDialog({
 }) {
   const idBase = useId();
   const [name, setName] = useState(initial?.name ?? '');
-  const [members, setMembers] = useState<CrewMemberPin[]>(
-    initial?.members ?? [{ role: 'builder', selection: null }],
-  );
+  const [roles, setRoles] = useState<BuilderCrew<ChatModelSelection | null>>(() => ({
+    members: initial?.members ?? [{ role: 'builder', selection: null }],
+    ...(initial?.builders ? { builders: initial.builders } : {}),
+  }));
+  const { members } = roles;
+  const setMembers = (change: (current: CrewMemberPin[]) => CrewMemberPin[]) =>
+    setRoles((current) => ({ ...current, members: change(current.members) }));
   const [flightMode, setFlightMode] = useState<ChatFlightMode>(initial?.flightMode ?? 'manual');
   const [tried, setTried] = useState(false);
+  // A builder name the contract refused stays in its field until it is fixed, so Save waits.
+  const [heldName, setHeldName] = useState(false);
   const choices = modelChoices(catalog);
   const problem = crewNameProblem(name, saved, initial?.id ?? null);
   const mode = flightModes.find(({ id }) => id === flightMode) ?? flightModes[0];
@@ -178,8 +453,8 @@ export function CrewDialog({
     );
   function save() {
     setTried(true);
-    if (problem) return;
-    onSave({ id: initial?.id ?? savedCrewId(), name: name.trim(), members, flightMode });
+    if (problem || heldName) return;
+    onSave({ id: initial?.id ?? savedCrewId(), name: name.trim(), ...roles, flightMode });
   }
   return (
     <Dialog title={initial ? 'Edit crew' : 'New crew'} onClose={onClose} wide>
@@ -211,8 +486,9 @@ export function CrewDialog({
           <fieldset className="crew-dialog-roles">
             <legend className="st-name">Roles</legend>
             <small className="st-hint">
-              The builder is in every crew. A role left on its automatic choice gets a model when a
-              thread starts from the crew, so the crew still works after a provider disconnects.
+              The builder is in every crew, and up to two named builders can work beside it. A role
+              left on its automatic choice gets a model when a thread starts from the crew, so the
+              crew still works after a provider disconnects.
             </small>
             {ChatCrewRoleSchema.options.map((role) => {
               const member = members.find((item) => item.role === role);
@@ -257,6 +533,18 @@ export function CrewDialog({
                         ? 'Not in this crew. The builder fixes the findings.'
                         : 'Not in this crew'}
                     </span>
+                  )}
+                  {role === 'builder' && (
+                    <NamedBuilders
+                      id={`${field}-builders`}
+                      crew={roles}
+                      choices={choices}
+                      newSelection={null}
+                      autoText={namedAuto}
+                      addClass="button secondary"
+                      onPending={setHeldName}
+                      onChange={setRoles}
+                    />
                   )}
                 </div>
               );
@@ -326,24 +614,22 @@ export function CrewsCard({
     }
   }
   const choicesOfModels = modelChoices(catalog);
-  const pin = (
-    name: CrewPreset['name'],
-    role: string,
-    change: Partial<Pick<CrewMemberPin, 'selection' | 'allowSubagents'>>,
-  ) => {
-    const next = presets.map((preset) =>
-      preset.name === name
-        ? {
-            ...preset,
-            members: preset.members.map((member) =>
-              member.role === role ? { ...member, ...change } : member,
-            ),
-          }
-        : preset,
-    );
+  const put = (changed: CrewPreset) => {
+    const next = presets.map((preset) => (preset.name === changed.name ? changed : preset));
     setPresets(next);
     writeCrewPresets(next);
   };
+  const pin = (
+    preset: CrewPreset,
+    role: string,
+    change: Partial<Pick<CrewMemberPin, 'selection' | 'allowSubagents'>>,
+  ) =>
+    put({
+      ...preset,
+      members: preset.members.map((member) =>
+        member.role === role ? { ...member, ...change } : member,
+      ),
+    });
   // The controller hands the default back to Solo when it named the crew. A project crew that
   // named it follows the default again.
   async function remove(crew: SavedCrew) {
@@ -511,18 +797,28 @@ export function CrewsCard({
                       choices={choicesOfModels}
                       value={member.selection}
                       autoText={autoLabel(member.role)}
-                      onChange={(selection) => pin(preset.name, member.role, { selection })}
+                      onChange={(selection) => pin(preset, member.role, { selection })}
                     />
                     <SubagentSwitch
                       id={`settings-${presetId(preset.name)}-${member.role}-subagents`}
                       role={`${preset.name} ${crewRoleNames[member.role]}`}
                       family={member.selection?.family ?? null}
                       checked={allowsSubagents(member, member.selection?.family)}
-                      onChange={(allowSubagents) =>
-                        pin(preset.name, member.role, { allowSubagents })
-                      }
+                      onChange={(allowSubagents) => pin(preset, member.role, { allowSubagents })}
                     />
                   </span>
+                  {member.role === 'builder' && (
+                    <NamedBuilders
+                      id={`settings-${presetId(preset.name)}-builders`}
+                      crew={preset}
+                      choices={choicesOfModels}
+                      newSelection={null}
+                      autoText={namedAuto}
+                      addClass="button secondary"
+                      scope={preset.name}
+                      onChange={(edit) => put(edit(preset))}
+                    />
+                  )}
                 </div>
               ))}
             </div>

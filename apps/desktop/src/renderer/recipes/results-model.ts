@@ -151,10 +151,12 @@ export type CrewRow = {
   allowance: string;
 };
 
+// Two named builders on one model keep a row each, so the builder's name is part of the key and
+// stands beside the role.
 export const crewRows = (rows: ResultsRead['crew']): CrewRow[] =>
   rows.map((row) => ({
-    key: [row.role, row.family, row.model, row.effort ?? ''].join('\u0000'),
-    role: crewRoleNames[row.role],
+    key: [row.role, row.builder ?? '', row.family, row.model, row.effort ?? ''].join('\u0000'),
+    role: row.builder ? `${crewRoleNames[row.role]} · ${row.builder}` : crewRoleNames[row.role],
     model: row.model,
     provider: familyName(row.family),
     // A record with no effort ran on the provider's own default.

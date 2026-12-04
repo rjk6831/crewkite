@@ -199,6 +199,13 @@ test('each results cell says what was counted and says Unknown where nothing was
   );
   const keys = crewRows(read.crew).map(({ key }) => key);
   assert.equal(new Set(keys).size, keys.length);
+  // Two named builders on one model are two rows, each named beside its role.
+  const named = crewRows(['Ada', 'Grace'].map((builder) => ({ ...read.crew[1], builder })));
+  assert.deepEqual(
+    named.map(({ role }) => role),
+    ['Builder · Ada', 'Builder · Grace'],
+  );
+  assert.notEqual(named[0].key, named[1].key);
 
   // Nothing recorded and no row to draw is the empty state. A recipe with a run and no record is not.
   const none = {

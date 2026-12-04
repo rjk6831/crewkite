@@ -193,3 +193,35 @@
 .th-work-evidence :is(.is-failed, .is-unknown) {
   color: var(--red);
 }
+/* Each builder and role while a plan runs. The Crew tab shows the same line under each role. */
+.th-work-crew {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.th-work-crew li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  overflow-wrap: anywhere;
+}
+.th-work-role {
+  color: var(--text-dim);
+}
+/* A builder whose slice another member has reads in the plain color, since its model is free. */
+.crew-now {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.crew-now.is-running {
+  color: var(--accent);
+}
+.crew-now.is-waiting {
+  color: var(--amber);
+}
+.crew-now.is-idle {
+  color: var(--text-dim);
+}

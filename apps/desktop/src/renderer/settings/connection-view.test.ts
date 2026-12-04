@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Connection, ConnectionsRead } from '@crewkite/contracts';
-import { billingSummary, readyApiConnections } from './connection-view.ts';
+import type { ChatCrew, Connection, ConnectionsRead } from '@crewkite/contracts';
+import { billingSummary, readyApiConnections, turnRoutes } from './connection-view.ts';
 
 const at = '2026-11-18T08:00:00.000Z';
 const id = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
@@ -62,10 +62,18 @@ test('Use API billing offers only ready API connections on the role family', () 
 });
 
 // Claim: the crew pill names each connection a turn bills through once, and nothing while every
-// turn runs on its subscription. The routing itself is covered with routeFor in contracts.
+// turn runs on its subscription. A named builder's turns count on its own family, and so do the
+// build turns a plan gives the crew's own fixer. The routing itself is covered with routeFor in
+// contracts.
 test('the crew pill names each billing connection once', () => {
   const thread = { role: 'thread' as const, connectionId: id(2) };
   const reviewer = { role: 'reviewer' as const, connectionId: id(1) };
+  const pick = (family: 'anthropic' | 'openai') => ({ family, model: 'm', effort: 'high' });
+  const named: ChatCrew = {
+    name: 'Pair',
+    members: [{ role: 'builder', name: 'Ada', selection: pick('anthropic') }],
+    builders: [{ name: 'Bea', selection: pick('openai') }],
+  };
   const rows: [string, Parameters<typeof billingSummary>, string | null][] = [
     ['every turn on its subscription', [read, [], [['assistant', 'anthropic']]], null],
     [
@@ -80,6 +88,33 @@ test('the crew pill names each billing connection once', () => {
         ],
       ],
       'Anthropic API billing, OpenAI API billing',
+    ],
+    [
+      'a named builder on the thread connection',
+      [
+        read,
+        [{ role: 'thread', connectionId: id(1) }],
+        turnRoutes({ crew: named, selection: null }),
+      ],
+      'OpenAI API billing',
+    ],
+    [
+      'a hard slice on the fixer reads the builder slot',
+      [
+        read,
+        [{ role: 'builder', connectionId: id(1) }],
+        turnRoutes({
+          crew: {
+            name: 'Fixer apart',
+            members: [
+              { role: 'builder', selection: pick('anthropic') },
+              { role: 'fixer', selection: pick('openai') },
+            ],
+          },
+          selection: null,
+        }),
+      ],
+      'OpenAI API billing',
     ],
   ];
   for (const [name, input, expected] of rows)

@@ -1,5 +1,4 @@
 import {
-  ChatCrewRoleSchema,
   type ChatFamily,
   type ChatThread,
   CONNECTION_COPY,
@@ -15,7 +14,7 @@ import {
   connectionAttention,
   connectionName,
   readyApiConnections,
-  roleFamily,
+  turnRoutes,
 } from '../settings/connection-view.ts';
 import { connectionsChanged, useConnections } from '../settings/use-catalog.ts';
 import { assignConnection, type ThreadSource, unassignConnection } from './commands.ts';
@@ -51,14 +50,7 @@ export function useCrewBilling(
     }
   }
   const offered = !!(billingTask || draftBilling);
-  // The roles that take turns in this thread, each with the family it runs on. A builder turn is
-  // the assistant role.
-  const roles = thread
-    ? ChatCrewRoleSchema.options.flatMap((role) => {
-        const family = roleFamily(thread, role);
-        return family ? [[role === 'builder' ? 'assistant' : role, family] as const] : [];
-      })
-    : [];
+  const roles = thread ? turnRoutes(thread) : [];
   const assignments = draftBilling
     ? [...(draftBilling.choices ?? [])].flatMap(([role, connectionId]) =>
         connectionId ? [{ role, connectionId }] : [],
@@ -74,16 +66,18 @@ export function useCrewBilling(
   };
 }
 
+const runsOn = new Intl.ListFormat('en', { type: 'conjunction' });
+
 /**
  * Use API billing for one crew role, or for the whole thread. It offers the ready API connections
- * on the role's family, or on any family for the whole thread, and assigns the one the person
+ * on the role's families, or on any family for the whole thread, and assigns the one the person
  * picks. While one is assigned it names it, says provider charges apply and offers Remove, which
  * goes back to the subscription. With nothing to offer and nothing assigned it shows nothing.
  */
 export function ApiBilling({
   read,
   assignedId,
-  family,
+  families,
   label,
   heading,
   disabled = false,
@@ -92,8 +86,8 @@ export function ApiBilling({
 }: {
   read: ConnectionsRead | null;
   assignedId: string | null;
-  /** The family the role runs on. Null for the whole thread. */
-  family: ChatFamily | null;
+  /** The families the role runs on, one per builder for the builder. Null for the whole thread. */
+  families: readonly ChatFamily[] | null;
   /** The role's name, for the control's accessible label. */
   label: string;
   /** A visible title above the control, for the whole thread's choice. */
@@ -113,7 +107,9 @@ export function ApiBilling({
     changedFrom.current = undefined;
     box.current?.querySelector<HTMLElement>('button')?.focus();
   });
-  const choices = readyApiConnections(read, family);
+  const choices = families
+    ? [...new Set(families)].flatMap((family) => readyApiConnections(read, family))
+    : readyApiConnections(read, null);
   if (!assignedId && choices.length === 0) return null;
   async function change(connectionId: string | null) {
     setBusy(true);
@@ -133,8 +129,8 @@ export function ApiBilling({
     // A role moved to another family keeps its assignment, which then never reaches it.
     const attention = !connection
       ? 'This connection is gone. Remove it.'
-      : family && connection.family !== family
-        ? `${label} runs on ${familyName(family)}, so this connection is not used.`
+      : families && !families.includes(connection.family)
+        ? `${label} runs on ${runsOn.format(families.map(familyName))}, so this connection is not used.`
         : connectionAttention(connection);
     control = (
       <span className="th-crew-billing" ref={box}>

@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   type ChatCatalogRead,
+  type ChatCrew,
+  ChatCrewSchema,
   ChatFlightModeSchema,
   type ChatModelSelection,
   ChatPermissionPolicySchema,
+  crewBuilders,
   type SavedCrew,
+  SavedCrewSchema,
   type SavedCrewsRead,
 } from '@crewkite/contracts';
 import {
@@ -17,7 +21,9 @@ import {
   setDefaultCrew,
 } from './crew-store.ts';
 import {
+  addBuilder,
   applyDraft,
+  builderPlace,
   choiceNamed,
   clearLegacyCrews,
   composerPick,
@@ -44,6 +50,8 @@ import {
   readSettingsProject,
   readSettingsSection,
   readThreadDefaults,
+  removeBuilder,
+  renameBuilder,
   setSavedCrews,
   startCrew,
   writeCrewPresets,
@@ -486,6 +494,116 @@ test('saved crews join the presets, one is the default, and a missing one falls 
   // A default naming a crew the list no longer holds reads as Solo.
   setSavedCrews({ crews: [], defaultCrew: 'saved:crew-a', imported: true });
   assert.equal(readDefaultCrew(store), 'preset:Solo');
+});
+
+// Claim: every crew editor adds, renames and removes named builders through the same functions,
+// and an edit either keeps a crew the contract accepts or returns the contract's own refusal. A
+// crew of two names both builders, so the first one added names the builder member too. An edit
+// from a row drawn before the last edit landed finds the same builder, or none once it is gone.
+test('named builder edits keep a crew the contract accepts and refuse a bad name in its words', () => {
+  const openai = { family: 'openai', model: 'large-1', effort: 'low' } as const;
+  const google = { ...openai, family: 'google' } as const;
+  const solo: ChatCrew = {
+    name: 'Solo',
+    members: [
+      { role: 'builder', selection: openai },
+      { role: 'reviewer', selection: google },
+    ],
+  };
+  const names = (crew: ChatCrew) => crewBuilders(crew).map(({ name }) => name);
+  const two = addBuilder(solo, google);
+  assert.deepEqual(names(two), ['Builder 1', 'Builder 2']);
+  const three = addBuilder(renameBuilder(two, 'member', ' Ada ').crew, google);
+  assert.deepEqual(names(three), ['Ada', 'Builder 2', 'Builder 1']);
+  assert.equal(addBuilder(three, google), three, 'a crew holds three builders at most');
+  for (const crew of [two, three]) assert.equal(ChatCrewSchema.safeParse(crew).success, true);
+  const refusals: [Parameters<typeof renameBuilder>[1], string, string][] = [
+    [
+      0,
+      '2nd',
+      'A builder name starts with a letter and holds letters, digits, spaces and hyphens.',
+    ],
+    [0, 'Fixer', 'A builder cannot be named fixer.'],
+    [1, 'ADA', 'Each builder needs its own name.'],
+    ['member', '', 'Name the builder when the crew has more than one.'],
+  ];
+  for (const [slot, name, problem] of refusals)
+    assert.equal(renameBuilder(three, slot, name).problem, problem, `${slot} as ${name}`);
+  const shown = ['Builder 2', 'Builder 1'];
+  const removed = removeBuilder(three, 0);
+  const renamed = renameBuilder(three, 0, 'Grace').crew;
+  assert.deepEqual(
+    [
+      builderPlace(shown, 1, removed),
+      builderPlace(shown, 0, removed),
+      builderPlace(shown, 0, renamed),
+    ],
+    [0, -1, 0],
+  );
+  // Without named builders the key goes, and only then can the builder go unnamed again.
+  const alone = removeBuilder(removeBuilder(three, 1), 0);
+  assert.equal('builders' in alone, false);
+  assert.deepEqual(renameBuilder(alone, 'member', '  '), { crew: solo, problem: null });
+});
+
+// Claim: named builders reach a thread's crew from a preset and from a saved crew. A pinned one
+// keeps its model and effort, and one left on its automatic choice takes the best ranked family no
+// other builder holds, a pin listed after it included. A preset's builders survive storage, and a
+// hand edit that breaks the crew rules drops them whole, so the preset still starts with its one
+// builder.
+test('named builders of a preset or saved crew reach the thread crew, and a broken entry drops whole', (t) => {
+  t.after(() => setSavedCrews(null));
+  const values = new Map<string, string>();
+  const store = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+  };
+  const three: ChatCatalogRead = {
+    families: [
+      entry('openai', true, [window('weekly', 30, at(600))]),
+      entry('anthropic', true, [window('weekly', 80, at(600))]),
+      entry('google', true, [window('weekly', 50, at(600))]),
+    ],
+  };
+  const pinned = { family: 'google', model: 'large-1', effort: 'high' } as const;
+  // Anthropic ranks next after the builder's family, so the automatic builder would take it.
+  const opus = { family: 'anthropic', model: 'large-1', effort: 'high' } as const;
+  const [solo] = readCrewPresets(store);
+  writeCrewPresets(
+    readCrewPresets(store).map((preset) =>
+      preset.name === 'Solo' ? addBuilder(addBuilder(preset, null), opus) : preset,
+    ),
+    store,
+  );
+  const crew = crewFromPreset(readCrewPresets(store)[0], three, null, 'most-left', NOW, store);
+  assert.equal(ChatCrewSchema.safeParse(crew).success, true);
+  const line = ({ name, selection }: { name: string | null; selection: ChatModelSelection }) =>
+    `${name}:${selection.family}:${selection.effort}`;
+  assert.deepEqual(crew && crewBuilders(crew).map(line), [
+    'Builder 1:openai:low',
+    'Builder 2:google:low',
+    'Builder 3:anthropic:high',
+  ]);
+  values.set(
+    'crewkite-crew-builders-v1',
+    JSON.stringify({ Solo: { builders: [{ name: 'Ada', selection: null }] } }),
+  );
+  assert.deepEqual(readCrewPresets(store)[0], solo);
+  const saved = SavedCrewSchema.parse({
+    id: 'crew-b',
+    name: 'Side by side',
+    members: [{ role: 'builder', name: 'Ada', selection: null }],
+    builders: [{ name: 'Grace', selection: pinned }],
+    flightMode: 'glide',
+  });
+  setSavedCrews({ crews: [saved], defaultCrew: 'preset:Solo', imported: true });
+  const choice = crewChoices(store).find(({ id }) => id === 'saved:crew-b');
+  assert.equal(choice?.hint, '2 builders. Glide.');
+  const fromSaved = choice && crewFromPreset(choice.template, three, null, 'most-left', NOW, store);
+  assert.deepEqual(fromSaved && crewBuilders(fromSaved).map(line), [
+    'Ada:openai:low',
+    'Grace:google:high',
+  ]);
 });
 
 // Claim: Tandem was named Pair before 0.1.0. Pins, project crews, a window's old default and a

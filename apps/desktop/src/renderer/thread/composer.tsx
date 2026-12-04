@@ -17,6 +17,7 @@ import {
   type ChatMention,
   type ChatModelSelection,
   type ChatThread,
+  crewBuilders,
   type LocalSetup,
   type WorkspaceState,
 } from '@crewkite/contracts';
@@ -283,6 +284,8 @@ export function Composer({
           }));
   const menuOpen = menuItems.length > 0;
   const flight = flightModes.find(({ id }) => id === thread?.flightMode) ?? flightModes[0];
+  // The crew button names what the Crew tab holds, the named builders included.
+  const builders = thread?.crew ? crewBuilders(thread.crew).length : 0;
   // The crew pill names any API connection a role bills through, so nobody sends on one unseen.
   // The Crew tab it opens changes the same assignments.
   const billed = useCrewBilling(source, thread, taskId === null, draftBilling).summary;
@@ -758,7 +761,9 @@ export function Composer({
               title={`${flight.title}${billed ? ` ${billed}.` : ''} Open Crew to change it.`}
               onClick={onOpenCrew}
             >
-              {thread.crew ? `${flight.label} · ${thread.crew.name}` : flight.label}
+              {thread.crew
+                ? `${flight.label} · ${thread.crew.name}${builders > 1 ? ` · ${builders} builders` : ''}`
+                : flight.label}
               {billed && (
                 <>
                   <span className="th-flight-billing">· {billed}</span>
