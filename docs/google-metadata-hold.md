@@ -1,6 +1,6 @@
 # The Google metadata hold
 
-One interrupted Google quota read kept my installed 0.1.0 from reading Google for at least five days while the card said Ready. This page records the incident and what 0.2.0 changes. [Proposed ADR 0054](adr/0054-release-a-google-metadata-hold-once-its-owner-is-proven-gone.md) records the decision and its reasons.
+One interrupted Google quota read kept my installed 0.1.0 from reading Google for at least five days while the card said Ready. This page records the incident and what 0.3.0 changes. [Proposed ADR 0054](adr/0054-release-a-google-metadata-hold-once-its-owner-is-proven-gone.md) records the decision and its reasons.
 
 ## What failed
 
@@ -26,7 +26,7 @@ The journal kept one state for two facts: whether a process that could still wri
 
 The journal also could not tell how a settled row ended. A row that closed normally and a row released by Stop both read as settled, so a late answer from a released command could still publish.
 
-## What 0.2.0 changes
+## What 0.3.0 changes
 
 Startup, a new Recover action and Stop on an unknown setup step share one rule. When a row has a recorded process group and no Google runtime or pending start remains in this controller, the controller sends signal 0 to that group. `ESRCH` releases the row. The row settles as owner absent, with its receipt and evidence, in one transaction. Its result stays unknown. Earlier quota readings keep their times, and Ready and the setup proof stay. Nothing replays.
 
@@ -59,14 +59,14 @@ The tests run on real SQLite in temporary homes with scripted clients. None of t
 
 ## Upgrade evidence
 
-Version 0.2.0 moves the database from schema 21 to 27. A test fills a schema 21 home with the state 0.1.0 writes, upgrades it and checks every unchanged table byte for byte. Its three Google rows come out as the rule expects: a settled row with a group reads legacy, one with no group reads never spawned, and a row still owned stays open for recovery to judge. [Releases](releases.md#version-020) covers going back to 0.1.0.
+Version 0.3.0 moves the database from schema 21 to 27. A test fills a schema 21 home with the state 0.1.0 writes, upgrades it and checks every unchanged table byte for byte. Its three Google rows come out as the rule expects: a settled row with a group reads legacy, one with no group reads never spawned, and a row still owned stays open for recovery to judge. [Releases](releases.md#version-030) covers going back to 0.1.0.
 
 An installed upgrade of my own home is not done. Neither is recovery on that home, or a fresh quota read and model refresh there. Until they are, this page describes tested code, and the incident stays open on the machine where it happened.
 
 ## What still holds
 
 - A group whose leader has exited, and a leader that started within the hour of the row. In the first case the members of the group may be the read's own children. In the second the process may be CrewKite's own client. The row holds, and the card says "The process number this operation recorded is still in use, so CrewKite cannot confirm that it ended. Another program may hold the number. Restart the computer to free the number. The operation is then released when CrewKite starts, or by Recover." Recover is offered for these rows too. It only reruns the probe and the proof. I accept a false hold here, since the gate exists so that two Google client processes never run on one home.
-- A row with no recorded group. The process may have started before its group was written down, so nothing can prove it gone. The row holds through every restart, and 0.2.0 has no action that clears it. Other providers keep working.
-- A home moved between machines. A probe answers for this machine only. 0.2.0 records boot and machine digests before each launch and compares nothing yet, so a home copied from another machine looks local. Do not move a home that has a held row.
+- A row with no recorded group. The process may have started before its group was written down, so nothing can prove it gone. The row holds through every restart, and 0.3.0 has no action that clears it. Other providers keep working.
+- A home moved between machines. A probe answers for this machine only. 0.3.0 records boot and machine digests before each launch and compares nothing yet, so a home copied from another machine looks local. Do not move a home that has a held row.
 - An escaped descendant. A process that left the recorded group survives `ESRCH`, and this rule does not contain it. I accept that here because none of these operations sends a prompt, writes to a project, replays or publishes its released result. The client may still write its own cache or session files. The folder sweep proves nothing about such a process.
 - The model my account has. Refresh models lists what the agent in use offers, which is the newest signed Google agent CrewKite found. I have not run a newer agent against the real service. The fetch and the newer agent have run only against scripted replies, so the list can still be the 1.4.0 agent's list until a live check passes.

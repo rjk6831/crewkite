@@ -1,9 +1,4 @@
-import {
-  type ChatFamily,
-  CONNECTION_COPY,
-  type ConnectionRole,
-  type ConnectionsRead,
-} from '@crewkite/contracts';
+import { type ChatFamily, CONNECTION_COPY, type ConnectionsRead } from '@crewkite/contracts';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { familyName } from '../family-name.ts';
 import { Select } from '../select.tsx';
@@ -13,8 +8,6 @@ import {
   connectionName,
   readyApiConnections,
 } from '../settings/connection-view.ts';
-import { connectionsChanged } from '../settings/use-catalog.ts';
-import { assignConnection, type ThreadSource, unassignConnection } from './commands.ts';
 
 /**
  * Use API billing for one crew role, or for the whole thread. It offers the ready API connections
@@ -23,61 +16,55 @@ import { assignConnection, type ThreadSource, unassignConnection } from './comma
  * goes back to the subscription. With nothing to offer and nothing assigned it shows nothing.
  */
 export function ApiBilling({
-  source,
-  taskId,
   read,
-  slot,
+  assignedId,
   family,
   label,
   heading,
+  disabled = false,
   onNote,
+  onChange,
 }: {
-  source: ThreadSource;
-  taskId: string;
   read: ConnectionsRead | null;
-  /** The whole thread, or the one crew role this control assigns. */
-  slot: ConnectionRole;
+  assignedId: string | null;
   /** The family the role runs on. Null for the whole thread. */
   family: ChatFamily | null;
   /** The role's name, for the control's accessible label. */
   label: string;
   /** A visible title above the control, for the whole thread's choice. */
   heading?: string;
+  disabled?: boolean;
   onNote: (note: string | null) => void;
+  onChange: (connectionId: string | null) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
-  const assigned = read?.assignments.find((value) => value.role === slot);
   // A pick replaces the select with Remove, and Remove brings the select back. Once the read shows
   // the change, focus moves to the control that took the place of the one that had it.
   const box = useRef<HTMLSpanElement>(null);
   const changedFrom = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (changedFrom.current === undefined) return;
-    if ((assigned?.connectionId ?? null) === changedFrom.current) return;
+    if (busy || assignedId === changedFrom.current) return;
     changedFrom.current = undefined;
     box.current?.querySelector<HTMLElement>('button')?.focus();
   });
   const choices = readyApiConnections(read, family);
-  if (!assigned && choices.length === 0) return null;
-  async function change(step: () => Promise<unknown>) {
-    const before = assigned?.connectionId ?? null;
+  if (!assignedId && choices.length === 0) return null;
+  async function change(connectionId: string | null) {
     setBusy(true);
     try {
-      await step();
-      changedFrom.current = before;
+      await onChange(connectionId);
+      changedFrom.current = assignedId;
       onNote(null);
     } catch (failure) {
       onNote(failure instanceof Error ? failure.message : 'The change was not saved.');
     } finally {
       setBusy(false);
-      connectionsChanged();
     }
   }
   let control: ReactNode;
-  if (assigned) {
-    const connection = read?.connections.find(
-      (value) => value.connectionId === assigned.connectionId,
-    );
+  if (assignedId) {
+    const connection = read?.connections.find((value) => value.connectionId === assignedId);
     // A role moved to another family keeps its assignment, which then never reaches it.
     const attention = !connection
       ? 'This connection is gone. Remove it.'
@@ -94,9 +81,9 @@ export function ApiBilling({
         <button
           type="button"
           className="th-pill th-outline"
-          disabled={busy}
+          disabled={busy || disabled}
           aria-label={`Remove API billing from ${label}`}
-          onClick={() => void change(() => unassignConnection(source, taskId, slot))}
+          onClick={() => void change(null)}
         >
           Remove
         </button>
@@ -108,11 +95,10 @@ export function ApiBilling({
         <Select
           aria-label={`${label}: ${CONNECTION_COPY.useApiBilling}`}
           value=""
-          disabled={busy}
+          disabled={busy || disabled}
           onChange={(event) => {
             const connectionId = event.target.value;
-            if (connectionId)
-              void change(() => assignConnection(source, { taskId, role: slot, connectionId }));
+            if (connectionId) void change(connectionId);
           }}
         >
           <option value="">{CONNECTION_COPY.subscriptionLabel}</option>

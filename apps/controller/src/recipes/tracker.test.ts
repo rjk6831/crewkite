@@ -261,14 +261,39 @@ function harness(t: TestContext, setup: Setup) {
     for (const effect of effects) effect();
     return result;
   };
-  const until = (match: (event: Event) => boolean) =>
-    new Promise<Event>((resolve) => {
+  const subscriptions = new Set<() => void>();
+  t.after(() => {
+    for (const stop of subscriptions) stop();
+    subscriptions.clear();
+  });
+  const until = (match: (event: Event) => boolean, ended?: (event: Event) => string | undefined) =>
+    new Promise<Event>((resolve, reject) => {
       const stop = store.subscribe((event) => {
-        if (!match(event)) return;
-        stop();
-        resolve(event);
+        try {
+          if (match(event)) {
+            finish();
+            resolve(event);
+            return;
+          }
+          const reason = ended?.(event);
+          if (reason) throw new Error(reason);
+        } catch (error) {
+          finish();
+          reject(error);
+        }
       });
+      const finish = () => {
+        stop();
+        subscriptions.delete(stop);
+      };
+      subscriptions.add(stop);
     });
+  const untilReport = (milestone: string, match: (event: Event) => boolean) =>
+    until(match, (event) =>
+      event.taskId === taskId && event.type === 'conversation.entry' && reportEnds(event)
+        ? `Expected ${milestone}. The plan ended with: ${event.payload.text}`
+        : undefined,
+    );
   // A step after an ending runs a few ticks after the commit that wrote the ending.
   const quiet = async () => {
     for (let n = 0; n < 5; n++) await new Promise((resolve) => setImmediate(resolve));
@@ -376,6 +401,7 @@ function harness(t: TestContext, setup: Setup) {
     logs,
     act,
     until,
+    untilReport,
     quiet,
     run,
     put,
@@ -1181,9 +1207,9 @@ const entries = (h: ReturnType<typeof harness>) =>
     });
 const reportCrew = crewOf('orchestrator', 'builder', 'challenger');
 /** Any line that ends a plan, so a run that goes wrong fails on its assertions and not on a wait. */
-const reportEnds = lineIs(
-  /^(Plan stopped|Plan paused|Report finished|Report stopped|Crew finished|Crew stopped)/,
-);
+const reportEnding =
+  /^(Plan stopped|Plan paused|Report finished|Report stopped|Crew finished|Crew stopped)/;
+const reportEnds = lineIs(reportEnding);
 const limited: ChatScriptStep[] = [
   {
     kind: 'fail',
@@ -1203,12 +1229,6 @@ const ended = (h: ReturnType<typeof harness>) =>
 const slow = (text: string): ChatScriptStep[] => [
   { kind: 'text', itemId: 'r', chunks: [...Array(30).fill(''), text] },
 ];
-/** Wait, a tick at a time, until `ready` holds. */
-const ticks = async (ready: () => boolean) => {
-  for (let n = 0; n < 4000 && !ready(); n++) await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(ready(), 'the run reached the point the test acts at');
-};
-
 // Claim: a report run reads every slice, has the challenger argue against what they found and
 // ends with the orchestrator's one message. Both closing turns run on the read-only profile, so
 // a write one of them attempts is refused, and nothing in the copy changes.
@@ -1548,7 +1568,7 @@ test('a report run reads in parallel, has the challenger argue against the findi
     if (row.stray) writeFileSync(join(copy, 'stray.txt'), 'x\n');
     const finished = g.until(reportEnds);
     if (row.link) {
-      await ticks(() => g.turns().some((turn) => turn.role === 'challenger'));
+      await g.untilReport('the challenger to start', turnIn('running', 'challenger'));
       writeFileSync(join(copy, 'stray.txt'), 'x\n');
       symlinkSync('stray.txt', join(copy, 'stray-link'));
     }
@@ -1725,6 +1745,13 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
   );
   /** A second thread, so a turn there can end while this one runs. */
   const OTHER_TASK = 'tsk_01M50838M0000000000000ZZZ9';
+  const reportRunning = (h: H) =>
+    h.untilReport(
+      'the report turn to start',
+      (event) =>
+        turnIn('running', 'orchestrator')(event) &&
+        h.turns().filter((turn) => turn.role === 'orchestrator').length === 2,
+    );
   /** Act once the run has ended, and wait for the plan to end again. */
   const again = async (h: H, act: (effects: (() => void)[]) => CommandResult) => {
     const next = h.until(reportEnds);
@@ -1926,14 +1953,17 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
       openai: [...closing, limited],
       anthropic: [wait],
       during: async (h) => {
-        const rerun = () =>
-          h
-            .turns()
-            .find((turn) => turn.selection.family === 'anthropic' && turn.state === 'running');
-        await ticks(() => !!rerun());
+        const rerun = await h.untilReport(
+          'the rerun to start',
+          (event) =>
+            event.type === 'chat.turn' &&
+            event.payload.state === 'running' &&
+            event.payload.selection.family === 'anthropic',
+        );
+        assert.equal(rerun.type, 'chat.turn');
         await h.quiet();
         h.act((effects) =>
-          h.chat.stopTurn({ taskId: h.taskId, turnId: rerun()?.id as string }, effects),
+          h.chat.stopTurn({ taskId: h.taskId, turnId: rerun.payload.id }, effects),
         );
       },
       roles: ['orchestrator', 'ask', 'challenger', 'orchestrator', 'orchestrator'],
@@ -1972,11 +2002,7 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
       name: 'a message sent while the report runs',
       openai: [...closing, slow('net.mjs:12\nFindings: 1'), planOf(1, false), planOf(1, false)],
       during: async (h) => {
-        await ticks(
-          () =>
-            h.turns().filter((turn) => turn.role === 'orchestrator').length === 2 &&
-            h.turns().at(-1)?.state === 'running',
-        );
+        await reportRunning(h);
         h.act((effects) =>
           h.chat.sendMessage(
             {
@@ -1991,7 +2017,9 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
         );
       },
       after: async (h) => {
-        await ticks(() => entries(h).at(-1)?.text === `Plan stopped: ${refusedAfter}`);
+        const next = entries(h).findLast((entry) => reportEnding.test(entry.text));
+        if (!next || next.text === reported) await h.until(reportEnds);
+        assert.equal(entries(h).at(-1)?.text, `Plan stopped: ${refusedAfter}`);
         await h.quiet();
       },
       roles: ['orchestrator', 'ask', 'challenger', 'orchestrator', 'orchestrator', 'orchestrator'],
@@ -2017,7 +2045,7 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
       openai: [limited, ...closing.slice(1), reply('net.mjs:12\nFindings: 1')],
       anthropic: [planOf(1, false), planOf(1, true)],
       during: async (h) => {
-        await ticks(() => h.turns()[0]?.state === 'failed');
+        await h.untilReport('the planner to fail', turnIn('failed', 'orchestrator'));
         await h.quiet();
         h.act((effects) =>
           h.chat.handoff(
@@ -2058,7 +2086,7 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
       ],
       during: async (h) => {
         h.openai.resetsAt = '2026-10-15T19:00:00.000Z';
-        await ticks(() => h.turns()[0]?.state === 'failed');
+        await h.untilReport('the planner to fail', turnIn('failed', 'orchestrator'));
         await h.quiet();
         const armed = h.act((effects) =>
           h.chat.configure({ taskId: h.taskId, startAtReset: true }, effects),
@@ -2087,7 +2115,10 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
       mode: 'balanced',
       openai: [...closing, reply('net.mjs:12\nFindings: 1')],
       during: async (h) => {
-        await ticks(() => h.store.chatThread(h.taskId)?.plan?.phase === 'proposed');
+        await h.untilReport(
+          'the plan to be proposed',
+          (event) => event.type === 'chat.thread' && event.payload.plan?.phase === 'proposed',
+        );
         const row = h.store.db
           .prepare('SELECT body FROM chat_threads WHERE task_id=?')
           .get(h.taskId) as { body: string };
@@ -2141,10 +2172,7 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
         reply(`${planBlock}\nnet.mjs:12 rounds half up.\nFindings: 1`),
       ],
       during: async (h) => {
-        const writing = () =>
-          h.turns().filter((turn) => turn.role === 'orchestrator').length === 2 &&
-          h.turns().at(-1)?.state === 'running';
-        await ticks(writing);
+        await reportRunning(h);
         await h.quiet();
         h.act((effects) =>
           h.chat.stopTurn({ taskId: h.taskId, turnId: h.turns().at(-1)?.id as string }, effects),
@@ -2197,7 +2225,7 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
       // says why before the plan's stop line.
       name: 'the report cannot start',
       during: async (h) => {
-        await ticks(() => h.turns().some((turn) => turn.role === 'challenger'));
+        await h.untilReport('the challenger to start', turnIn('running', 'challenger'));
         h.openai.gone = true;
       },
       ...stops(
@@ -2227,8 +2255,15 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
         ],
       ],
       after: async (h) => {
-        const next = h.until(lineIs(/^Report finished/));
-        h.act((effects) =>
+        const next = h.until(reportEnds);
+        const reopened = h.untilReport(
+          'the reopened report to start',
+          (event) =>
+            event.type === 'chat.turn' &&
+            event.payload.state === 'running' &&
+            event.payload.selection.family === 'anthropic',
+        );
+        const handed = h.act((effects) =>
           h.chat.handoff(
             {
               taskId: h.taskId,
@@ -2238,13 +2273,23 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
             effects,
           ),
         );
-        await ticks(() => h.turns().at(-1)?.selection.family === 'anthropic');
+        assert.equal(handed.outcome, 'applied');
+        await reopened;
         const other = {
           ...(h.store.get('task', h.taskId) as Task),
           id: OTHER_TASK,
           title: 'Other',
         };
         h.store.transaction(() => h.store.put('task', other.id, 0, other));
+        const answered = h.until(
+          (event) => event.taskId === other.id && turnIn('done', 'assistant')(event),
+          (event) =>
+            event.taskId === other.id &&
+            event.type === 'chat.turn' &&
+            ['done', 'failed', 'stopped'].includes(event.payload.state)
+              ? `Expected the other thread to answer. Its ${event.payload.role} turn was ${event.payload.state}.`
+              : undefined,
+        );
         const sent = h.act((effects) =>
           h.chat.sendMessage(
             {
@@ -2259,8 +2304,7 @@ test('a report run with a failed slice ends failed and runs no closing turn', {
           ),
         );
         assert.equal(sent.outcome, 'applied');
-        await next;
-        await ticks(() => h.notices.length === 3);
+        await Promise.all([next, answered]);
         await h.quiet();
       },
       roles: ['orchestrator', 'ask', 'challenger', 'orchestrator', 'orchestrator'],

@@ -55,7 +55,7 @@ Check for Updates… sits under About in the CrewKite menu on macOS and in Help 
 
 ### Expired Anthropic sign-in
 
-CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.2.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings.
+CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.3.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings.
 
 OpenAI compatibility follows its protocol checks and replies; version 0.133.0 introduced the named read profile. Anthropic accepts builds from 2.1.259, and the Google quota reader accepts builds from 1.4.0. Only the minimum refuses, and CrewKite runs the newest trusted copy it finds, including the one inside a provider desktop app. Settings shows the found version and its checked-build date. [Provider routes](docs/providers.md#client-versions) lists tested builds, update commands and setup.
 
@@ -88,7 +88,7 @@ Google's third-party access FAQ says that third-party access through its coding 
 
 After 0.1.0, in rough order. [docs/roadmap.md](docs/roadmap.md) has the detail.
 
-- Version 0.2.0 holds design systems enforced on every provider, GitHub in the thread, API connections for OpenAI and Anthropic, and recipes with loops and results. The [roadmap](docs/roadmap.md#020) says what each one holds and what is left.
+- Version 0.3.0 holds design systems enforced on every provider, GitHub in the thread, API connections for OpenAI and Anthropic, and recipes with loops and results. The [roadmap](docs/roadmap.md#030) says what each one holds and what is left.
 - Named builders. A crew roster where each builder has its own provider, model and effort, with a live view of who works on which slice and the subagents each one starts.
 - A Google API route inside Google's terms, and the full model list for Anthropic.
 - Grok (xAI) as the other choice for the G row. Grok's own coding client speaks the same protocol as the Google route and signs in with your xAI subscription, so it would bring a fourth subscription family to Linux and to people who skip the Google route. It ships after I review xAI's terms and qualify Grok on macOS and Linux.

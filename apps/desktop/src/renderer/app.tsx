@@ -20,7 +20,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Activity, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import wordmark from './assets/crewkite-wordmark.png';
 import inverseWordmark from './assets/crewkite-wordmark-inverse.png';
 import { Dialog, short, titleCase } from './components.tsx';
@@ -589,6 +589,7 @@ export function App() {
   );
   // The project a new thread will be created in. Null while a saved thread is open.
   const [newThread, setNewThread] = useState<string | null>(null);
+  const [draftNumber, setDraftNumber] = useState(0);
   // The message a new thread was created with. The thread opens with it before its first read.
   const [firstSend, setFirstSend] = useState<FirstSend | null>(null);
   const [palette, setPalette] = useState(false);
@@ -649,6 +650,7 @@ export function App() {
   );
   function startThread(projectId?: string) {
     away(() => {
+      setDraftNumber((current) => current + 1);
       setNewThread(projectId ?? task?.projectId ?? projects[0]?.id ?? '');
       setPage('tasks');
     });
@@ -1121,6 +1123,26 @@ export function App() {
             Reconnecting thread detail. Displayed state is stale; controls resume after refresh.
           </p>
         )}
+        {newThread !== null && threadSource && (
+          <Activity key={draftNumber} mode={header && page === 'tasks' ? 'visible' : 'hidden'}>
+            <NewThread
+              source={threadSource}
+              createTask={workspace.command}
+              projects={projects}
+              projectId={newThread}
+              onProject={setNewThread}
+              onCreated={openThread}
+              onOpenSettings={() => setPage('settings')}
+              onAddProject={workspace.canPickProject ? () => void addProject() : null}
+              focusComposer={addedProject === newThread}
+              prefill={prefill}
+              onPrefilled={() => setPrefill(null)}
+              localSetup={header?.localSetup}
+              refresh={workspace.refresh}
+              blocked={connection === 'connected' ? null : 'Reconnect to the controller to send.'}
+            />
+          </Activity>
+        )}
         {!header ? (
           <div className="loading-workspace">
             <Empty
@@ -1213,24 +1235,7 @@ export function App() {
           <div className="loading-workspace" role="alert">
             <p>The desktop bridge is unavailable.</p>
           </div>
-        ) : newThread !== null ? (
-          <NewThread
-            source={threadSource}
-            createTask={workspace.command}
-            projects={projects}
-            projectId={newThread}
-            onProject={setNewThread}
-            onCreated={openThread}
-            onOpenSettings={() => setPage('settings')}
-            onAddProject={workspace.canPickProject ? () => void addProject() : null}
-            focusComposer={addedProject === newThread}
-            prefill={prefill}
-            onPrefilled={() => setPrefill(null)}
-            localSetup={header?.localSetup}
-            refresh={workspace.refresh}
-            blocked={connection === 'connected' ? null : 'Reconnect to the controller to send.'}
-          />
-        ) : selected && !snapshot && !fresh ? (
+        ) : newThread !== null ? null : selected && !snapshot && !fresh ? (
           <OpeningSnapshot key={selected} onRetry={() => void workspace.selectTask(selected)} />
         ) : shown ? (
           <ThreadView
