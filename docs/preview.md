@@ -34,7 +34,7 @@ For example, on Ubuntu x64 run `sudo apt install ./crewkite_amd64.deb`; on Fedor
 
 AppImages are optional and ship only as a pair. If the release includes them, choose the matching architecture, verify its checksum, make that file executable and open it as your normal account. No release step disables the Chromium sandbox.
 
-Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). Version 0.1.0 starts fresh installed state. Keep an existing directory preview intact; its state import and rollback qualification wait for a later release.
+Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). An installed CrewKite starts fresh state. Keep an existing directory preview intact; its state import and rollback qualification wait for a later release.
 
 ## Verify a legacy directory download
 
@@ -133,7 +133,7 @@ The keys above are the macOS keys. In the Linux preview the same shortcuts use C
 
 ## Expired Anthropic sign-in
 
-CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.3.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings.
+CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.3.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings > App > Providers.
 
 ## Uninstall
 

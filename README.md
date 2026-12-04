@@ -11,7 +11,7 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 
 ## Why CrewKite
 
-- Use the plans you already pay for. CrewKite runs each provider's own signed-in client, sets no API key and adds no plan of its own.
+- Use the plans you already pay for. CrewKite runs each provider's own signed-in client and adds no plan of its own. An OpenAI or Anthropic API connection spends only on the thread or crew role you assign it to.
 - Keep working when a limit hits. A thread moves to another provider mid task with its messages and edited files, by hand or by the handoff rule you pick.
 - See every allowance in one place. The rail shows the five-hour and weekly windows each provider reports, or the weekly and model windows for a plan with no five-hour limit, and Local shows no limit.
 - Split large work across providers. An orchestrator proposes up to 8 slices, the controller assigns each one by allowance and difficulty, and a reviewer, fixer and challenger check the result.
@@ -24,11 +24,19 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 
 ## Status
 
-CrewKite 0.1.0 is its first public release. I ran all four families, Google, OpenAI, Anthropic and Local, live through development.
+CrewKite 0.3.0 is the current release. It names the parts of a project's setup with five words:
+
+- Context: what every turn is given, which is the project notes, the writing rules you turn on and the project's design system.
+- Hooks: the project's checks, which run after each writing turn and again at Accept.
+- Loops: runs that start on their own, on a schedule or when an allowance resets, inside the limits you set.
+- Graphs: a crew and the order its steps run in. 0.3.0 runs one fixed graph shape: plan, build, review, fix, merge. Drawing your own graph comes next.
+- Results: one record per plan step of what ran, what it used and what became of the change, kept on this device.
+
+A recipe is the file in the project that saves a graph with its hooks and its loop. 0.3.0 also adds GitHub in the thread and OpenAI and Anthropic API connections, and Settings now has an App scope and a Project scope. [Releases](docs/releases.md#version-030) says what each part holds and what is still unqualified. I ran all four families, Google, OpenAI, Anthropic and Local, live through development.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/crew-finished-dark.png">
-  <img alt="A CrewKite thread on demo-shop after a crew run: a review that checks each claim against the code, the line Crew finished: 4 slices, 5 reviews, 1 fix, and the change accepted to a branch. The rail shows Google, OpenAI, Anthropic and Local allowances." src="docs/images/crew-finished-light.png">
+  <img alt="A CrewKite thread on demo-shop after a crew run: a challenger that checks each claim against the code, the line Crew finished: 4 slices, 5 reviews, 1 fix, and the change accepted to a branch. The rail shows Google, OpenAI, Anthropic and Local allowances." src="docs/images/crew-finished-light.png">
 </picture>
 
 A crew can work a large request in slices. In the Full crew preset an orchestrator model reads the request and proposes a plan of up to 8 slices. The controller checks the plan and assigns each slice to the crew's builder or its fixer for a hard slice. Local takes a slice only when a crew role uses Local and the slice fits its context. Any model can read what another did through read-only thread tools.
@@ -41,7 +49,7 @@ Download the [latest release](https://github.com/rjk6831/crewkite/releases/lates
 - Ubuntu and Debian: [crewkite_amd64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_amd64.deb) or [crewkite_arm64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_arm64.deb), then `sudo apt install ./crewkite_amd64.deb`.
 - Fedora: [crewkite.x86_64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.x86_64.rpm) or [crewkite.aarch64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.aarch64.rpm), then `sudo dnf install ./crewkite.x86_64.rpm`.
 
-Linux is a preview. The DEB was tested on Ubuntu 24.04 with desktop launch. The RPM was tested on Fedora 45 for install, headless runtime and the CLI. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. Version 0.1.0 starts fresh installed state; directory-preview import waits for a later release.
+Linux is a preview. The DEB was tested on Ubuntu 24.04 with desktop launch. The RPM was tested on Fedora 45 for install, headless runtime and the CLI. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. An installed CrewKite starts fresh state; directory-preview import waits for a later release.
 
 From source:
 
@@ -49,13 +57,13 @@ From source:
 2. Run `pnpm install`, then `pnpm desktop:install` to download the Electron binary.
 3. Run `pnpm demo` to open the desktop on a synthetic project with scripted providers. To use your own clients on Apple silicon, stage a package with `node scripts/package.mjs --id my-build` and open `bin/desktop` in the folder it prints. The script expects the pinned Node binary under `internal/tools` and a committed working tree.
 
-Connect each provider once from its card. OpenAI signs in through CrewKite's own client home; the person's existing client sign-in stays separate. Later launches reconnect providers that were connected before.
+Connect each provider once from its card in Settings > App > Providers. OpenAI signs in through CrewKite's own client home; your existing client sign-in stays separate. Later launches reconnect providers that were connected before. The API connections card on the same tab adds an OpenAI or Anthropic API connection with its own client folder, and the Crew tab on a new thread assigns it to the thread or to one role before the first send.
 
 Check for Updates… sits under About in the CrewKite menu on macOS and in Help on Linux. CrewKite also checks once a day after launch and offers a newer release's download page. Updating is a manual download.
 
 ### Expired Anthropic sign-in
 
-CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.3.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings.
+CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.3.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings > App > Providers.
 
 OpenAI compatibility follows its protocol checks and replies; version 0.133.0 introduced the named read profile. Anthropic accepts builds from 2.1.259, and the Google quota reader accepts builds from 1.4.0. Only the minimum refuses, and CrewKite runs the newest trusted copy it finds, including the one inside a provider desktop app. Settings shows the found version and its checked-build date. [Provider routes](docs/providers.md#client-versions) lists tested builds, update commands and setup.
 
@@ -71,7 +79,7 @@ CrewKite's safety rests on POSIX behavior. Each provider client runs in its own 
 
 ## Plans per family
 
-CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite sets no API key and never falls back to paid API billing. The OpenAI and Anthropic routes stop a turn with a message when their client is signed in with an API key, because that bills per token. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
+CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite never falls back to paid API billing. The subscription routes for OpenAI and Anthropic stop a turn with a message when their client is signed in with an API key, because that bills per token. API billing runs only through an API connection you add and assign to a thread or a crew role, and [billing connections](docs/providers.md#billing-connections) says how. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
 
 | Family | Account | Plan facts |
 |--------|---------|------------|
@@ -86,9 +94,8 @@ Google's third-party access FAQ says that third-party access through its coding 
 
 ## Roadmap
 
-After 0.1.0, in rough order. [docs/roadmap.md](docs/roadmap.md) has the detail.
+After 0.3.0, in rough order. [docs/roadmap.md](docs/roadmap.md) has the detail, and [its 0.3.0 section](docs/roadmap.md#030) says what is left from this release: checklist work for loops and report runs, which are in the build and switched off.
 
-- Version 0.3.0 holds design systems enforced on every provider, GitHub in the thread, API connections for OpenAI and Anthropic, and recipes with loops and results. The [roadmap](docs/roadmap.md#030) says what each one holds and what is left.
 - Named builders. A crew roster where each builder has its own provider, model and effort, with a live view of who works on which slice and the subagents each one starts.
 - A Google API route inside Google's terms, and the full model list for Anthropic.
 - Grok (xAI) as the other choice for the G row. Grok's own coding client speaks the same protocol as the Google route and signs in with your xAI subscription, so it would bring a fourth subscription family to Linux and to people who skip the Google route. It ships after I review xAI's terms and qualify Grok on macOS and Linux.

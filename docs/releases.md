@@ -6,7 +6,7 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 ## Version 0.3.0
 
-[Version 0.3.0](https://github.com/rjk6831/crewkite/releases/tag/v0.3.0) is tagged `v0.3.0` at `1f0bf5b0`, the squash of #163, tree `69ddef75`. It adds recipes, loops and results, a design system per project, checks after each writing turn and at Accept, GitHub writes from the thread and API connections. It also fixes the Google hold that the [Google metadata hold](google-metadata-hold.md) page describes. The [changelog](../CHANGELOG.md) lists every change.
+[Version 0.3.0](https://github.com/rjk6831/crewkite/releases/tag/v0.3.0) is tagged `v0.3.0` at `1f0bf5b0`, the squash of #163, tree `69ddef75`. It adds five parts of a project's setup: context, hooks, loops, graphs and results. Context is what every turn is given, which is the project notes, the writing rules you turn on and the project's design system. Hooks are the project's checks, which run after each writing turn and again at Accept. Loops are runs that start on their own inside the limits you set. A graph is a crew and the order its steps run in, and 0.3.0 runs one fixed graph shape: plan, build, review, fix, merge. Drawing your own graph comes next. Results keep one record per plan step on this device. A recipe is the file in the project that saves a graph with its hooks and its loop. The release also adds GitHub writes from the thread and API connections. It also fixes the Google hold that the [Google metadata hold](google-metadata-hold.md) page describes. The [changelog](../CHANGELOG.md) lists every change.
 
 The macOS arm64 DMG is signed with Developer ID and notarized, with the ticket stapled to both the app and the DMG. Linux packages come from [run 47315202206](https://github.com/rjk6831/crewkite/actions/runs/47315202206) on the same commit: a DEB and an RPM for x64 and for arm64. Each package header says crewkite 0.3.0 with its architecture, and each digest matches the run's receipt.
 
@@ -40,11 +40,11 @@ Recovery on the home where the Google hold happened, a live quota read and model
 
 One live run covered a brand-new thread with a Tandem crew whose builder billed an Anthropic API connection: two turns sent, the rail reported $0.10 and then $0.33, the review found nothing, and Accept committed the change to a fresh branch. A recipe saved from the New recipe editor ran once with one slice, merged one file and showed in Results. An OpenAI API turn has not run, because an OpenAI API connection offers no model when the OpenAI subscription sign-in is gone. No live run has exercised a recipe saved from a real plan thread, a loop on a real allowance, a loop across an app restart, or a design system with its check on a real project. The GitHub writes, the OpenAI-compatible Local servers and the feedback issue link have no live check either. Directory-preview import is not part of this release.
 
-## Version 0.1.0 distribution in preparation
+## Version 0.1.0
 
-The installed release is in preparation. Its fixed state layout follows [Proposed ADR 0041](adr/0041-installed-distribution.md). No signed DMG, browser first-open result or installed Linux launch is qualified by this entry. Final source, artifact checksums and the observed release checks belong here when they exist.
+[Version 0.1.0](https://github.com/rjk6831/crewkite/releases/tag/v0.1.0) is tagged `v0.1.0` at `a89cf34b`. It was the first installed release, and 0.3.0 replaces it. Its fixed state layout follows [Proposed ADR 0041](adr/0041-installed-distribution.md).
 
-Version 0.1.0 starts fresh installed state. Directory-preview import and installed rollback qualification wait for a later release. AppImages ship only if both architectures pass normal sandboxed launch on Ubuntu 24.04. RPM qualification requires build inspection and Fedora container installation; native Fedora desktop launch remains pending. [Distribution](distribution.md#installed-distribution-in-progress) records the required evidence.
+Version 0.1.0 started fresh installed state. Directory-preview import and installed rollback qualification wait for a later release. AppImages ship only if both architectures pass normal sandboxed launch on Ubuntu 24.04. RPM qualification requires build inspection and Fedora container installation; native Fedora desktop launch remains pending. [Distribution](distribution.md#installed-distribution-in-progress) records the required evidence.
 
 ## Earlier prereleases
 
