@@ -1,4 +1,4 @@
-import type { BillingMode } from '@crewkite/contracts';
+import { apiKeySignInBlock, type BillingMode } from '@crewkite/contracts';
 import { z } from 'zod';
 import type { DiscoveryEnvelope } from './discovery.ts';
 import type { NativeLaunch, NativeTranscript } from './native-discovery.ts';
@@ -37,14 +37,17 @@ export function openAiAccountMode(type: string | null | undefined): BillingMode 
 }
 
 /**
- * The line a person runs in their own terminal to put an API key into the provider's login for
- * one API connection. The client reads the key only from stdin, so the line pipes it from
- * OPENAI_API_KEY in that terminal. CrewKite never sees it, stores it or puts it in an argument,
- * and checks the result with a read step afterward.
+ * The block a person runs in their own terminal to put an API key into the provider's login for
+ * one API connection. The client reads the key only from stdin, so the block asks for it there
+ * and pipes it in. CrewKite never sees it, stores it or puts it in an argument, and checks the
+ * result with a read step afterward.
  */
 export function openAiApiLoginLine(environment: NodeJS.ProcessEnv, profileId: string): string {
   const home = crewKiteCodexHome({ ...environment, CREWKITE_CODEX_PROFILE: profileId });
-  return `printenv OPENAI_API_KEY | CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login --with-api-key`;
+  return apiKeySignInBlock(
+    'OpenAI API key',
+    `CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login --with-api-key`,
+  );
 }
 
 const MAX_LINE_BYTES = 65_536;
