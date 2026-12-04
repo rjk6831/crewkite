@@ -442,6 +442,43 @@ test('thread commands with --json write only lines the published schema accepts'
   );
 });
 
+// Claim: a refused push prints the reason git gave, then the next step. A reason that is only the
+// controller's log code is left out, as the desktop leaves it out.
+test('a push refusal prints a readable reason before the next step and drops a code', async (t) => {
+  const taskId = 'tsk_01HZZZZZZZZZZZZZZZZZZZZZZZ';
+  const branch = 'feat/lease-check';
+  const next = 'Fetch it, check what is there, then push again from a terminal.';
+  const rows = [
+    {
+      reason: 'feat/lease-check changed on origin since you last saw it.',
+      err: `feat/lease-check changed on origin since you last saw it.\n${next}\n`,
+    },
+    { reason: 'remote-not-found', err: `${next}\n` },
+  ];
+  for (const { reason, err } of rows) {
+    const home = mkdtempSync(join(tmpdir(), 'crewkite-home-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const client = {
+      readThread: async () => ({
+        thread: { lastAcceptance: { branch, commit: 'a'.repeat(40) } },
+      }),
+      push: async () => ({ outcome: 'blocked', reason, next }),
+      transport: { close: () => {} },
+    } as unknown as ChatClient;
+    const run = capture();
+    assert.equal(
+      await runCli(
+        ['thread', 'push', taskId, '--confirm', '--home', home],
+        run.output,
+        async () => client,
+      ),
+      2,
+    );
+    assert.equal(run.io.out, '');
+    assert.equal(run.io.err, err, reason);
+  }
+});
+
 // Claim: a refused send prints its admission, exits notDone and never waits for a turn. The
 // controller's answer is injected, and the thread never opens a turn.
 test('print mode writes a refused admission, exits 2 and does not wait for a turn', async (t) => {
@@ -499,6 +536,83 @@ test('print mode writes a refused admission, exits 2 and does not wait for a tur
     next: 'Turn credit spending on in Settings or pick another provider.',
   });
   assert.equal(waits, 1);
+});
+
+// Claim: thread watch shows each permission request with the commands that answer it before the
+// line that says it waits, whether the request was open when the watch began or arrived after, and
+// says once what it waits on however many unchanged events follow.
+test('thread watch prints a permission request before the line that waits on it', async (t) => {
+  const taskId = 'tsk_01HZZZZZZZZZZZZZZZZZZZZZZZ';
+  const turnId = 'trn_1';
+  const thread = { taskId, activeTurnId: turnId, permissionPolicy: 'ask', queued: [] };
+  const request = {
+    type: 'permission.requested',
+    turnId,
+    requestId: 'req-1',
+    question: 'Edit net.mjs?',
+    options: [
+      { kind: 'allow-once', label: 'Allow once' },
+      { kind: 'deny', label: 'Deny' },
+    ],
+  };
+  const rows = [
+    { name: 'open at start', state: 'waiting-permission', open: [request], later: [] },
+    {
+      name: 'asked after start',
+      state: 'running',
+      open: [],
+      later: [{ type: 'agent.event', taskId, cursor: '6', payload: request }],
+    },
+  ];
+  for (const row of rows) {
+    const home = mkdtempSync(join(tmpdir(), 'crewkite-home-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const read = {
+      thread,
+      turns: [{ id: turnId, sequence: 0, role: 'assistant', state: row.state }],
+      messages: [],
+      liveEvents: row.open,
+      cursor: '5',
+    };
+    const subscribed = Promise.withResolvers<(event: unknown) => void>();
+    const lost: (() => void)[] = [];
+    const client = {
+      readThread: async () => read,
+      transport: {
+        subscribe: async (_after: string, onEvent: (event: unknown) => void) => {
+          subscribed.resolve(onEvent);
+          return () => {};
+        },
+        onReconnectExhausted: (listener: () => void) => {
+          lost.push(listener);
+          return () => {};
+        },
+        close: () => {},
+      },
+    } as unknown as ChatClient;
+    const run = capture();
+    const watching = runCli(
+      ['thread', 'watch', taskId, '--home', home],
+      run.output,
+      async () => client,
+    );
+    const emit = await subscribed.promise;
+    await new Promise(setImmediate);
+    for (const event of row.later) emit(event);
+    emit({ type: 'chat.thread', taskId, cursor: '7', payload: thread });
+    await new Promise(setImmediate);
+    for (const listener of lost) listener();
+    assert.equal(await watching, 1, row.name);
+    assert.equal(
+      run.io.err.split('The connection to the controller ended')[0],
+      'Permission requested: Edit net.mjs?\n' +
+        '  Options: Allow once, Deny\n' +
+        `  crewkite thread permit ${taskId} req-1\n` +
+        `  crewkite thread deny ${taskId} req-1\n` +
+        'Waiting for an answer to the permission question.\n',
+      row.name,
+    );
+  }
 });
 
 // Claim: with --json, an option that does not parse still ends in a JSON error line.

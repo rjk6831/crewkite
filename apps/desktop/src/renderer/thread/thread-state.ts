@@ -7,11 +7,13 @@ import {
   type ChatMessage,
   ChatMessageSchema,
   type ChatModelSelection,
+  type ChatQueuedMessage,
   type ChatThread,
   type ChatThreadRead,
   ChatThreadSchema,
   type ChatTurn,
   ChatTurnSchema,
+  type CommandResult,
   ConversationEntrySchema,
 } from '@crewkite/contracts';
 import {
@@ -529,6 +531,51 @@ export function pausedQueueLine(count: number): string | null {
   if (count <= 0) return null;
   return `Stopped. ${count} queued ${count === 1 ? 'message is' : 'messages are'} waiting.`;
 }
+
+/**
+ * A sent message the controller queued, with the line its answer gave for why it waits. The answer
+ * names no message, so `before` holds the queue's ids at send, and `id` is the first new queued
+ * message with the same text once a snapshot shows it.
+ */
+export type QueuedWait = {
+  text: string;
+  line: string;
+  before: readonly string[];
+  id: string | null;
+};
+
+// The controller queues a message on a free thread when its provider answers in another thread.
+// It applies the send and says why only in `next`, so the view has to keep that line itself.
+export const queuedWait = (
+  text: string,
+  before: readonly string[],
+  result: Pick<CommandResult, 'outcome' | 'next'>,
+): QueuedWait | null =>
+  result.outcome === 'applied' && result.next
+    ? { text, line: result.next, before, id: null }
+    : null;
+
+/**
+ * The wait tied to its queued message by ID, so a later message with the same text never takes
+ * its line. Null once that message has left the queue.
+ */
+export function bindWait(
+  wait: QueuedWait | null,
+  queued: readonly ChatQueuedMessage[],
+): QueuedWait | null {
+  if (!wait) return null;
+  if (wait.id) return queued.some((message) => message.id === wait.id) ? wait : null;
+  const found = queued.find(
+    (message) => message.text === wait.text && !wait.before.includes(message.id),
+  );
+  return found ? { ...wait, id: found.id } : wait;
+}
+
+/** The line for a queued message while it is still in the queue. Once it starts, it goes. */
+export const waitLine = (wait: QueuedWait | null, queued: readonly ChatQueuedMessage[]) => {
+  const bound = bindWait(wait, queued);
+  return bound?.id ? bound.line : null;
+};
 
 export function activeTurnId(state: ThreadState): string | null {
   const candidates = [state.thread?.activeTurnId ?? null, ...Object.keys(state.turns)];

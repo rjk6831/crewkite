@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   type ChatCatalogRead,
   ChatFlightModeSchema,
+  type ChatModelSelection,
   ChatPermissionPolicySchema,
   type SavedCrew,
   type SavedCrewsRead,
@@ -19,11 +20,13 @@ import {
   applyDraft,
   choiceNamed,
   clearLegacyCrews,
+  composerPick,
   crewChoicePatch,
   crewChoices,
   crewForProject,
   crewFromPreset,
   crewNameProblem,
+  type DraftSettings,
   draftConfigure,
   draftSettings,
   familyModel,
@@ -317,17 +320,96 @@ test('new thread settings follow the controller rules and configure only what ch
   assert.equal(firstAnswer({ crew: null, flightMode: 'manual' }, null), null);
 });
 
-// Claim: on a new thread a model and effort the person picked in the composer survive the
-// automatic crew pick that arrives after it, such as a saved crew whose builder is pinned to high.
-// Before a pick, the automatic crew moves the composer to its builder.
-test('an automatic crew pick on a new thread keeps the model the person picked in the composer', () => {
-  const high = { family: 'google', model: 'flash', effort: 'high' } as const;
-  const medium = { ...high, effort: 'medium' } as const;
-  const crew = { name: 'Pinned', members: [{ role: 'builder' as const, selection: high }] };
-  const picked = applyDraft(draftSettings(null), { selection: medium });
-  assert.deepEqual(startCrew(picked, crew, 'balanced', true).selection, medium);
-  assert.deepEqual(startCrew(picked, crew, 'balanced', true).crew, crew);
-  assert.deepEqual(startCrew(draftSettings(null), crew, null, false).selection, high);
+// Claim: on a new thread the composer pick is the builder. While the crew is the automatic one its
+// unpinned roles are assigned around that pick, whether the pick came before the crew or after. A
+// crew the person picked takes only the new builder.
+test('a new thread keeps its composer and builder on the selected model and effort', () => {
+  const high = { family: 'google', model: 'large-1', effort: 'high' } as const;
+  const low = { family: 'openai', model: 'large-1', effort: 'low' } as const;
+  const template = {
+    name: 'Pinned',
+    members: [
+      { role: 'builder' as const, selection: high, allowSubagents: false },
+      { role: 'reviewer' as const, selection: null },
+      { role: 'fixer' as const, selection: null },
+    ],
+  };
+  const catalog: ChatCatalogRead = {
+    families: [entry('openai', true, []), entry('google', true, [])],
+  };
+  const choice = { template, flightMode: 'balanced' as const };
+  const fresh = draftSettings(null);
+  const automatic = startCrew(fresh, choice, catalog, null, false);
+  const selections = (draft: DraftSettings) =>
+    draft.crew?.members.map((member) => member.selection);
+  assert.deepEqual(automatic.selection, high);
+  assert.deepEqual(selections(automatic), [high, low, high]);
+  const pickedBeforeCrew = startCrew(
+    applyDraft(fresh, { selection: low }),
+    choice,
+    catalog,
+    low,
+    true,
+  );
+  const pickedAfterCrew = composerPick(automatic, low, { choice, catalog });
+  const expectedCrew = {
+    name: 'Pinned',
+    members: [
+      { role: 'builder', selection: low, allowSubagents: false },
+      { role: 'reviewer', selection: { ...high, effort: 'low' } },
+      { role: 'fixer', selection: low },
+    ],
+  };
+  for (const draft of [pickedBeforeCrew, pickedAfterCrew]) {
+    assert.deepEqual(draftConfigure(draft), [
+      { selection: low, crew: expectedCrew, flightMode: 'balanced' },
+    ]);
+  }
+  assert.deepEqual(selections(composerPick(automatic, low, null)), [low, low, high]);
+});
+
+test('an automatic crew ranks unpinned roles around the composer pick', () => {
+  const model = (family: 'openai' | 'anthropic' | 'google') =>
+    ({ family, model: 'large-1', effort: 'high' }) as const;
+  const openai = model('openai');
+  const anthropic = model('anthropic');
+  const google = model('google');
+  const catalog: ChatCatalogRead = {
+    families: [entry('openai', true, []), entry('anthropic', true, []), entry('google', true, [])],
+  };
+  const template = {
+    name: 'Pinned',
+    members: [
+      { role: 'builder' as const, selection: openai, allowSubagents: false },
+      { role: 'reviewer' as const, selection: null },
+      { role: 'challenger' as const, selection: null },
+      { role: 'fixer' as const, selection: google },
+    ],
+  };
+  const fresh = draftSettings(null);
+  const start = (selection: ChatModelSelection) => {
+    const draft = applyDraft(fresh, { selection });
+    return startCrew(draft, { template, flightMode: 'balanced' }, catalog, selection, true);
+  };
+  const preferred = start(anthropic);
+  assert.deepEqual(preferred.crew?.members, [
+    { role: 'builder', selection: anthropic, allowSubagents: false },
+    { role: 'reviewer', selection: { ...openai, effort: 'low' } },
+    { role: 'challenger', selection: { ...google, effort: 'low' } },
+    { role: 'fixer', selection: google },
+  ]);
+  assert.deepEqual(preferred.selection, anthropic);
+  // A model ID the catalog does not list, typed in the composer, still builds.
+  const typed = { ...anthropic, model: 'typed-id', effort: 'default' } as const;
+  assert.deepEqual(start(typed).selection, typed);
+  assert.deepEqual(
+    start(typed).crew?.members.map((member) => member.selection),
+    [typed, { ...openai, effort: 'low' }, { ...google, effort: 'low' }, google],
+  );
+  assert.deepEqual(start({ ...anthropic, effort: 'medium' }).selection, {
+    ...anthropic,
+    effort: 'low',
+  });
 });
 
 // Claim: saved crews from the controller list with the presets in one set of choices, one of them

@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   followWorkflow,
+  readableReason,
   sinceNextTurn,
   sinceUnderWay,
   type WorkflowResult,
@@ -302,6 +303,14 @@ type Follow = {
   tap?: { event?: (event: Event) => void; resync?: () => void };
 };
 
+/** A permission request and the two commands that answer it, as watch prints it on stderr. */
+function requestText(
+  taskId: string,
+  event: Extract<AgentEvent, { type: 'permission.requested' }>,
+): string {
+  return `Permission requested: ${terminalText(event.question)}\n  Options: ${event.options.map((option) => option.label).join(', ')}\n  crewkite thread permit ${taskId} ${event.requestId}\n  crewkite thread deny ${taskId} ${event.requestId}\n`;
+}
+
 /**
  * Streams one thread from `read` onwards and settles with the status of the turn it follows. The
  * turn is the one started by the message with `follow.text`, matched by the stored message or the
@@ -365,9 +374,7 @@ export function followThread(
         if (event.status !== 'ok') io.err(`  ${event.status}\n`);
         break;
       case 'permission.requested':
-        io.err(
-          `Permission requested: ${terminalText(event.question)}\n  Options: ${event.options.map((option) => option.label).join(', ')}\n  crewkite thread permit ${taskId} ${event.requestId}\n  crewkite thread deny ${taskId} ${event.requestId}\n`,
-        );
+        io.err(requestText(taskId, event));
         break;
       case 'provider.notice':
         if (!event.trace) io.err(`${terminalText(event.message)}\n`);
@@ -402,53 +409,54 @@ export function followThread(
       if (turn && !turnId) turnId = turn.id;
       if (turn && ended(turn)) finish(turn.state as 'done' | 'stopped' | 'failed', turn.failure);
     }, lost);
+  const print = (event: Event) => {
+    const line = threadEvent(event, taskId);
+    if (!line) return;
+    if (follow.json)
+      void io.out(jsonLine({ v: CLI_JSON_LINE_VERSION, kind: 'event', taskId, event: line }));
+    if (line.type === 'message' && follow.text !== null && !messageId) {
+      const message = line.payload;
+      if (message.author.kind === 'user' && !known.has(message.id) && message.text === follow.text)
+        messageId = message.id;
+    } else if (line.type === 'chat.thread' && follow.text !== null && !messageId) {
+      const queued = line.payload.queued.find((item) => item.text === follow.text);
+      if (queued) messageId = queued.id;
+    } else if (line.type === 'chat.turn') {
+      const turn = line.payload;
+      // Following a thread, each new turn's record names the turn to print next.
+      const next = follow.forever && !ended(turn) && turn.id !== turnId;
+      if (next || (!turnId && messageId && turn.userMessageId === messageId)) {
+        turnId = turn.id;
+        // The record of a turn can follow its first events. Those wait here until it names it.
+        for (const event of early.get(turn.id) ?? []) onAgent(event);
+        early.clear();
+      }
+      if (turn.id === turnId && ended(turn))
+        finish(turn.state as 'done' | 'stopped' | 'failed', turn.failure);
+    } else if (line.type === 'agent.event') {
+      const event = line.payload;
+      if ((!turnId || (follow.forever && event.turnId !== turnId)) && !follow.json)
+        early.set(event.turnId, [...(early.get(event.turnId) ?? []), event].slice(-10_000));
+      onAgent(event);
+      if (event.type === 'turn.completed' && event.turnId === turnId)
+        finish(
+          event.stopReason === 'stopped' || event.failure?.kind === 'stopped'
+            ? 'stopped'
+            : event.stopReason === 'done' && !event.failure
+              ? 'done'
+              : 'failed',
+          event.failure?.kind === 'stopped' ? null : event.failure,
+        );
+    }
+  };
   void client.transport
     .subscribe(
       read.cursor,
       (event) => {
+        print(event);
+        // The workflow hears each event after it printed, so its line about what it waits on
+        // follows the request it means.
         follow.tap?.event?.(event);
-        const line = threadEvent(event, taskId);
-        if (!line) return;
-        if (follow.json)
-          void io.out(jsonLine({ v: CLI_JSON_LINE_VERSION, kind: 'event', taskId, event: line }));
-        if (line.type === 'message' && follow.text !== null && !messageId) {
-          const message = line.payload;
-          if (
-            message.author.kind === 'user' &&
-            !known.has(message.id) &&
-            message.text === follow.text
-          )
-            messageId = message.id;
-        } else if (line.type === 'chat.thread' && follow.text !== null && !messageId) {
-          const queued = line.payload.queued.find((item) => item.text === follow.text);
-          if (queued) messageId = queued.id;
-        } else if (line.type === 'chat.turn') {
-          const turn = line.payload;
-          // Following a thread, each new turn's record names the turn to print next.
-          const next = follow.forever && !ended(turn) && turn.id !== turnId;
-          if (next || (!turnId && messageId && turn.userMessageId === messageId)) {
-            turnId = turn.id;
-            // The record of a turn can follow its first events. Those wait here until it names it.
-            for (const event of early.get(turn.id) ?? []) onAgent(event);
-            early.clear();
-          }
-          if (turn.id === turnId && ended(turn))
-            finish(turn.state as 'done' | 'stopped' | 'failed', turn.failure);
-        } else if (line.type === 'agent.event') {
-          const event = line.payload;
-          if ((!turnId || (follow.forever && event.turnId !== turnId)) && !follow.json)
-            early.set(event.turnId, [...(early.get(event.turnId) ?? []), event].slice(-10_000));
-          onAgent(event);
-          if (event.type === 'turn.completed' && event.turnId === turnId)
-            finish(
-              event.stopReason === 'stopped' || event.failure?.kind === 'stopped'
-                ? 'stopped'
-                : event.stopReason === 'done' && !event.failure
-                  ? 'done'
-                  : 'failed',
-              event.failure?.kind === 'stopped' ? null : event.failure,
-            );
-        }
       },
       () => {
         follow.tap?.resync?.();
@@ -506,8 +514,15 @@ function followWorkflowOf(
       onLost: (listener) => client.transport.onReconnectExhausted?.(listener) ?? (() => {}),
     },
     read,
-    // A permission request waits for crewkite thread permit or deny, or the desktop.
-    { since, keepWaiting: ['permission'] },
+    // A permission request waits for crewkite thread permit or deny, or the desktop. One line says
+    // so, since the turn prints nothing until it is answered.
+    {
+      since,
+      keepWaiting: ['permission'],
+      onWaiting: (on) => {
+        if (!follow.json) io.err(`Waiting for ${on}.\n`);
+      },
+    },
   );
   return {
     adopt: turns.adopt,
@@ -821,7 +836,14 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
     const report = async (command: string, result: CommandResult, taskId: string | null) => {
       if (json) await io.out(jsonLine(resultLine(command, result, taskId)));
       if (!applied(result)) {
-        if (!json) io.err(`${result.next ?? result.reason ?? 'The controller refused.'}\n`);
+        if (!json) {
+          const said = command === 'PushChatBranch' ? readableReason(result.reason) : null;
+          const diagnosis =
+            said && result.next && said !== result.next
+              ? `${said}\n${result.next}`
+              : (result.next ?? result.reason ?? 'The controller refused.');
+          io.err(`${diagnosis}\n`);
+        }
         return CLI_EXIT.notDone;
       }
       return 0;
@@ -873,6 +895,11 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
             return 0;
           }
         }
+        // The stream only carries requests made from now on. One already open would otherwise
+        // keep the watch silent until someone answers it elsewhere.
+        if (!json)
+          for (const request of openRequests(read))
+            io.err(requestText(read.thread.taskId, request));
         if (values.follow === true) {
           const follow = followThread(client, read, io, { text: null, json, forever: true });
           try {

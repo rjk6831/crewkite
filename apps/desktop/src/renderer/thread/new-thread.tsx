@@ -13,8 +13,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import {
   applyDraft,
+  composerPick,
   crewForProject,
-  crewFromPreset,
   type DraftSettings,
   draftConfigure,
   draftSettings,
@@ -33,6 +33,7 @@ import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { Inspector, type InspectorTab } from './inspector.tsx';
 import { defaultSelection } from './model-picker.tsx';
+import { queuedWait } from './thread-state.ts';
 import type { FirstSend } from './thread-view.tsx';
 import './thread.css';
 import { Select } from '../select.tsx';
@@ -185,8 +186,7 @@ export function NewThread({
     setDraft((current) => {
       const choice = crewForProject(projectId);
       const model = current.selection ?? preferredSelection(catalog) ?? defaultSelection(catalog);
-      const crew = choice && crewFromPreset(choice.template, catalog, model, current.handoffMode);
-      return startCrew(current, crew, choice?.flightMode, composerPicked.current);
+      return startCrew(current, choice, catalog, model, composerPicked.current);
     });
   }, [catalog, projectId, crewsRead]);
   const [panel, setPanel] = useState<{ open: boolean; tab: InspectorTab }>({
@@ -256,7 +256,7 @@ export function NewThread({
     const stored: ChatAttachment[] = [];
     for (const item of files)
       stored.push(item.file ?? (await importAttachment(source, taskId, item.path ?? '')));
-    await sendDraftMessage(
+    const result = await sendDraftMessage(
       source,
       { taskId, text, files: stored, ...(selection ? { selection } : {}) },
       billing,
@@ -268,6 +268,7 @@ export function NewThread({
       selection,
       answeredBy: firstAnswer(draft, selection),
       at: new Date().toISOString(),
+      wait: queuedWait(text, [], result),
     });
   }
 
@@ -348,7 +349,11 @@ export function NewThread({
           onStop={async () => {}}
           onConfigured={(selection) => {
             composerPicked.current = true;
-            setDraft((current) => applyDraft(current, { selection }));
+            const automatic =
+              catalog && !crewPicked.current
+                ? { choice: crewForProject(projectId), catalog }
+                : null;
+            setDraft((current) => composerPick(current, selection, automatic));
           }}
           onHandoff={async () => {}}
           onOpenCrew={() => setPanel({ open: true, tab: 'crew' })}

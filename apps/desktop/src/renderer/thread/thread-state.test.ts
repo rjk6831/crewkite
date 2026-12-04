@@ -27,6 +27,7 @@ import { outputLimitLine, outputSplit, statsSplit } from './output-limit.ts';
 import { planCard, planlessText, planOverrides, planRow } from './plan-card.ts';
 import {
   announcements,
+  bindWait,
   earlierCursor,
   FIRST_READ_BACKOFF,
   initialThreadState,
@@ -36,6 +37,7 @@ import {
   lastUserMessage,
   liveSignals,
   newestTurnId,
+  queuedWait,
   reduceThread,
   retryRead,
   THREAD_PAGE_SIZE,
@@ -43,6 +45,7 @@ import {
   type ThreadItem,
   TRY_AGAIN_AFTER_MS,
   threadItems,
+  waitLine,
 } from './thread-state.ts';
 import {
   type Block,
@@ -567,6 +570,41 @@ test('a message the controller queued leaves no pending bubble', () => {
   // Up in an empty composer loads this message back, files and all.
   assert.deepEqual(lastUserMessage(bareStored), { text: '', files: [file] });
   assert.equal(lastUserMessage(initialThreadState(task)), null);
+});
+
+// The controller can queue a message on a free thread when its provider answers in another one,
+// and only its answer says why. New thread and an open thread both keep that line beside the
+// queued message while it waits, and drop it once the message leaves the queue. The line follows
+// the message by ID, so neither an earlier nor a later message with the same text takes it.
+test('a queued send keeps the reason it waits only while that message is queued', () => {
+  const text = 'Clamp the discount.';
+  const line =
+    'Anthropic is answering in another thread. This message starts when that reply ends.';
+  const message = (n: number, value: string) => ({
+    id: id('msg', n),
+    at: stamp,
+    text: value,
+    role: 'assistant' as const,
+    attachments: [],
+    files: [],
+  });
+  const earlier = message(1, text);
+  const sent = message(2, text);
+  const later = message(3, text);
+  const waiting = queuedWait(text, [earlier.id], { outcome: 'applied', next: line });
+  const bound = bindWait(waiting, [earlier, sent]);
+  const rows = [
+    { name: 'queued', wait: bound, queued: [earlier, sent], line },
+    { name: 'started', wait: bound, queued: [earlier], line: null },
+    { name: 'same text sent later', wait: bound, queued: [later], line: null },
+    {
+      name: 'no reason',
+      wait: queuedWait(text, [], { outcome: 'applied' }),
+      queued: [sent],
+      line: null,
+    },
+  ];
+  for (const row of rows) assert.equal(waitLine(row.wait, row.queued), row.line, row.name);
 });
 
 test('the limit offer shows only while the newest turn is the one that hit a limit', () => {

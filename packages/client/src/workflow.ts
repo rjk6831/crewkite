@@ -68,6 +68,11 @@ export type WorkflowOptions = {
    * through these and ends on any other question.
    */
   keepWaiting?: readonly ('permission' | 'checks' | 'plan')[];
+  /**
+   * Called once as the follow starts to wait through one of `keepWaiting`, with what it waits on.
+   * Events that leave the question open call it no more.
+   */
+  onWaiting?: (on: string) => void;
 };
 
 /** The sequence of the next turn a thread opens, for a workflow that starts with a send. */
@@ -155,7 +160,7 @@ function fromRead(read: ChatThreadRead, model?: Model): Model {
   return next;
 }
 
-type Assessment = { end: WorkflowEnd } | { running: string };
+type Assessment = { end: WorkflowEnd } | { running: string; waiting?: true };
 
 const unknownProcess: WorkflowEnd = {
   state: 'blocked',
@@ -177,7 +182,7 @@ function assessWorkflow(
 ): Assessment {
   const asked = assessOnce(model, since, baseline);
   if ('end' in asked && asked.end.state === 'waiting' && keepWaiting.includes(asked.end.on))
-    return { running: `an answer to the ${asked.end.on} question` };
+    return { running: `an answer to the ${asked.end.on} question`, waiting: true };
   return asked;
 }
 
@@ -348,6 +353,13 @@ export function followWorkflow(
   let evaluating = false;
   let again = false;
   let inFlight = 'the thread';
+  let waitingOn: string | null = null;
+  const running = (assessment: { running: string; waiting?: true }) => {
+    inFlight = assessment.running;
+    if (assessment.waiting && waitingOn !== assessment.running)
+      options.onWaiting?.(assessment.running);
+    waitingOn = assessment.waiting ? assessment.running : null;
+  };
   const cleanups: Array<() => void> = [];
   const close = () => {
     closed = true;
@@ -374,14 +386,14 @@ export function followWorkflow(
         again = false;
         const first = assessWorkflow(model, options.since, baseline, options.keepWaiting);
         if ('running' in first) {
-          inFlight = first.running;
+          running(first);
           continue;
         }
         const fresh = await source.readThread(taskId);
         if (closed) return;
         fromRead(fresh, model);
         const second = assessWorkflow(model, options.since, baseline, options.keepWaiting);
-        if ('running' in second) inFlight = second.running;
+        if ('running' in second) running(second);
         else if (second.end.state === first.end.state) finish(second.end);
         else again = true;
       } while (again && !closed);

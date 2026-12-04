@@ -84,6 +84,7 @@ export type ComposerHandle = {
 };
 
 const MAX_FILES = 32;
+const FILES_ADDING = 'Wait for the files to finish adding, then send.';
 const stored = (file: ChatAttachment): ComposerFile => ({ ...chipOf(file), path: null, file });
 const local = (found: DesktopFile, busy: boolean): ComposerFile => ({
   key: `path:${found.path}`,
@@ -325,6 +326,10 @@ export function Composer({
       ? lastSeen(saved.observedAt, Date.now(), !!saved.connected)
       : null;
   const adding = files.some((file) => file.busy);
+  // The line Enter left while files were adding is wrong once they are in.
+  useEffect(() => {
+    if (!adding) setNote((current) => (current === FILES_ADDING ? null : current));
+  }, [adding]);
   // The meter is about the next message for the selected model, so it moves with the model, the
   // draft and the attachments. Local reads its window from the loaded instance.
   const estimate =
@@ -365,7 +370,12 @@ export function Composer({
       await roles.ask();
       return;
     }
-    if (!canSend({ text: body, files: files.length, blocked, adding })) return;
+    if (!canSend({ text: body, files: files.length, blocked, adding })) {
+      // Send is disabled and says why in its title, which Enter never shows. A block already
+      // shows below the box, and an empty box needs no word.
+      if (adding && !blocked) setNote(FILES_ADDING);
+      return;
+    }
     const sent = { text: body, files };
     setText('');
     setFiles([]);

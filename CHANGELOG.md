@@ -4,6 +4,13 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## Unreleased
 
+### 1.0.0
+
+- A refused branch push prints the reason and next step in the CLI. Changes shows push success only for the currently accepted commit.
+- Changing the composer model or effort on a new thread sets the Builder to the same choice. A saved crew uses that Builder when assigning its unpinned roles.
+- `crewkite thread watch` shows a permission request that was already open, with the commands that answer it, and says once that it waits for an answer.
+- A message queued on a free thread because its provider answers in another thread says why it waits until it starts, while the window stays open. Enter while files are still adding says to wait for them.
+
 ### 0.3.0
 
 This release adds recipes, loops and results, a design system per project, checks after every writing turn and at Accept, GitHub writes from the thread and API connections that spend only where I assign them. It also fixes the Google hold that kept a Ready setup refusing every read, which the [Google metadata hold](docs/google-metadata-hold.md) page records, and makes CrewKite say what it cannot confirm. It moves the database from schema 21 to 27. Two parts are in the build and switched off: checklist work for loops, and report runs. The installed upgrade from 0.1.0 passed on macOS arm64 and is still pending on Linux, as [releases](docs/releases.md#version-030) records.
