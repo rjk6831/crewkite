@@ -114,16 +114,28 @@ function head(text: string, budget: number): string {
 const clipped = (text: string, characters: number) =>
   text.length > characters ? text.slice(0, characters).toWellFormed() : text;
 
-/** Paths an edit names in its input, the way the permission check reads them. */
-function inputPaths(input: unknown): string[] {
+// The input fields an edit names its files in, across the families. Google's client writes to
+// TargetFile.
+const EDIT_PATH_FIELDS = ['file_path', 'notebook_path', 'path', 'filePath', 'paths', 'TargetFile'];
+
+/**
+ * What an edit's input holds in its path fields. A list gives its entries, and anything else that
+ * is set gives itself, so the permission check can refuse a value it cannot place. The permission
+ * check and the trace both read the fields through this.
+ */
+export function editPathValues(input: unknown): unknown[] {
   if (!input || typeof input !== 'object') return [];
   const fields = input as Record<string, unknown>;
-  return ['file_path', 'notebook_path', 'path', 'filePath', 'paths'].flatMap((key) => {
+  return EDIT_PATH_FIELDS.flatMap((key) => {
     const value = fields[key];
-    if (typeof value === 'string') return [value];
-    return Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];
+    if (value === undefined) return [];
+    return Array.isArray(value) ? value : [value];
   });
 }
+
+/** Paths an edit names in its input. */
+const inputPaths = (input: unknown) =>
+  editPathValues(input).filter((value): value is string => typeof value === 'string');
 
 /** What a call named: the path of an edit or read, or the command line. Never its stdin. */
 function target(event: Extract<AgentEvent, { type: 'tool.started' }>): string | null {

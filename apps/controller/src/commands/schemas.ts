@@ -64,6 +64,7 @@ import type { startGoogleWriter } from '../providers/google/native-writer.ts';
 import { availableMemory, type GpuFacts, gpuFacts } from '../providers/local/hardware.ts';
 import type { LocalStart } from '../providers/local/profile.ts';
 import type { startLocalReplacement } from '../providers/local/replacement.ts';
+import { ACCOUNT_ANSWERS } from '../providers/openai/discovery.ts';
 import { ReplacementPathSchema, type startReplacement } from '../providers/openai/replacement.ts';
 import type { startRepository } from '../providers/openai/repository.ts';
 import type { ReviewPlan, startReview } from '../providers/openai/review.ts';
@@ -705,6 +706,11 @@ export const ChatModelReadSchema = z.strictObject({
   attemptedAt: TimestampSchema,
   groups: z.array(z.number().int().positive().safe()).max(2),
   reason: z.string().min(1).max(400).nullable(),
+  /**
+   * How the client answered its account read, when the read stopped there. `no-account` means it
+   * has no sign-in, and Connect reads the models again at once.
+   */
+  accountAnswer: z.enum(ACCOUNT_ANSWERS).optional(),
 });
 export type LocalWriterRuntime = {
   plan: LocalPrepared;

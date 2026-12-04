@@ -5,7 +5,12 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { type DiscoveryMetadata, MODALITIES, OpenAiDiscovery } from './discovery.ts';
+import {
+  type AccountAnswer,
+  type DiscoveryMetadata,
+  MODALITIES,
+  OpenAiDiscovery,
+} from './discovery.ts';
 import { type NativeLifecycle, startNativeSession } from './native-discovery.ts';
 import type { NativeProfileResolution } from './profile.ts';
 
@@ -114,13 +119,18 @@ export function modelReadFailure(outcome: {
   reason: string | null;
   lastRequest: string;
   stderr?: readonly string[];
+  accountAnswer?: AccountAnswer | null;
 }) {
   const reason = readFailure(outcome);
   const said = outcome.stderr?.at(-1);
   return said ? `${reason} The client wrote: ${said}`.slice(0, 400) : reason;
 }
 
-function readFailure(outcome: { reason: string | null; lastRequest: string }) {
+function readFailure(outcome: {
+  reason: string | null;
+  lastRequest: string;
+  accountAnswer?: AccountAnswer | null;
+}) {
   switch (outcome.reason) {
     case 'deadline':
       return 'The OpenAI client did not list its models within 20 seconds. Refresh to try again.';
@@ -133,7 +143,13 @@ function readFailure(outcome: { reason: string | null; lastRequest: string }) {
   }
   switch (outcome.lastRequest) {
     case 'account/read':
-      return 'The OpenAI client reported no ChatGPT sign-in. Sign in with a ChatGPT plan, then refresh.';
+      // Only an answer with no account is a missing sign-in. A crash or an error reply says
+      // nothing about the account.
+      if (outcome.accountAnswer === 'no-account')
+        return 'The OpenAI client reported no ChatGPT sign-in. Press Connect to sign in again.';
+      if (outcome.accountAnswer === 'other-account')
+        return 'The OpenAI client answered without an account CrewKite can use to read models. The connection stays. Refresh models to try again.';
+      return 'The model read failed while the OpenAI client read its account. Refresh models to try again.';
     case 'features-list':
     case 'config/read':
     case 'configRequirements/read':
@@ -160,6 +176,9 @@ export function startOpenAiModelCatalogObservation(
 ) {
   const current = availableProfile(profile);
   const now = options.now ?? (() => performance.now());
+  // The reader of the last launch, so the outcome can say how the client answered its account
+  // read.
+  let reader = null as OpenAiDiscovery | null;
   const handle = startNativeSession(
     {
       executable: current.client.executable,
@@ -170,23 +189,34 @@ export function startOpenAiModelCatalogObservation(
     },
     options,
     (remaining) =>
-      new OpenAiDiscovery({
+      (reader = new OpenAiDiscovery({
         now,
         timeoutMs: remaining,
         readConfiguration: true,
         configurationDirectory: paths.directory,
         includeHidden: true,
-      }),
+      })),
   );
   const result = handle.result.then((outcome) => {
-    if (!outcome.metadata) return { ...outcome, metadata: null };
+    if (!outcome.metadata) {
+      // The reader sees only the client's side. A read CrewKite ended looks to it like the client
+      // leaving.
+      const answer = reader?.accountAnswer ?? null;
+      const ended = outcome.reason === 'stopped' || outcome.reason === 'deadline';
+      return {
+        ...outcome,
+        metadata: null,
+        accountAnswer: answer && ended ? ('stopped' as const) : answer,
+      };
+    }
     try {
       return {
         ...outcome,
         metadata: openAiModelCatalogObservation(profile, outcome.metadata, options.observedAt()),
+        accountAnswer: null,
       };
     } catch {
-      return { ...outcome, metadata: null, reason: 'protocol' as const };
+      return { ...outcome, metadata: null, reason: 'protocol' as const, accountAnswer: null };
     }
   });
   return {

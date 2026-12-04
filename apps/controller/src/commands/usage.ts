@@ -324,6 +324,20 @@ export class UsageCommands {
     };
   }
 
+  /**
+   * A model read found that CrewKite's own client home has no OpenAI sign-in. OpenAI's connection
+   * ends where Sign out leaves it, so the card and the rail offer Connect, and the launch reads
+   * stop until the person connects again. `alongside` saves the read in the same transaction. A
+   * refused account on the quota read keeps the connection and its timed reads.
+   */
+  openAiSignInEnded(this: Controller, alongside: () => void) {
+    this.store.transaction(() => {
+      this.store.forgetConnectedOnce('openai');
+      alongside();
+    });
+    this.openAiAccountChanged();
+  }
+
   private openAiAccountChanged(this: Controller) {
     try {
       const status = this.openAiUsageReader();
