@@ -1,10 +1,15 @@
-import { type DesignSystem, DesignSystemRecordSchema } from '@crewkite/contracts';
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  type DesignSystem,
+  DesignSystemRecordSchema,
+  flattenTokens,
+  tokenTiers,
+} from '@crewkite/contracts';
+import { FileText, Info, PenLine } from 'lucide-react';
+import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Select } from '../select.tsx';
 import { draftDesignSystem, importDesignSystem, type ThreadSource } from '../thread/commands.ts';
 import tokensCss from '../tokens.css?raw';
-import type { SheetRequest } from './context.ts';
-import type { ColorCheck } from './model.ts';
+import { type ColorCheck, cssValue, valueText } from './model.ts';
 import {
   crewkiteTemplate,
   IMPORT_SOURCES,
@@ -15,7 +20,29 @@ import {
   probeImports,
   sourceLabel,
 } from './start.ts';
-import { START_WAYS } from './system-card.tsx';
+
+/** The three ways to start, each in one sentence, for a project with no system. */
+export const START_WAYS: readonly {
+  id: 'import' | 'template' | 'describe';
+  label: string;
+  text: string;
+}[] = [
+  {
+    id: 'import',
+    label: 'Import from a file',
+    text: 'Read a stylesheet, a Tailwind config, a tokens file or DESIGN.md from this project into a draft.',
+  },
+  {
+    id: 'template',
+    label: 'Start from a template',
+    text: 'A small system to edit: neutral greys with one accent, or the tokens CrewKite uses.',
+  },
+  {
+    id: 'describe',
+    label: 'Describe it',
+    text: 'Write the look in your own words. A draft comes back for you to review value by value.',
+  },
+];
 
 export type Started = {
   system: DesignSystem;
@@ -38,13 +65,13 @@ export const notMapped = (count: number) =>
 export function StartPanel({
   source,
   projectId,
-  focus,
+  projectName,
   isColor,
   onStart,
 }: {
   source: ThreadSource;
   projectId: string;
-  focus: SheetRequest['start'];
+  projectName: string;
   isColor: ColorCheck;
   onStart: (started: Started) => void;
 }) {
@@ -66,15 +93,6 @@ export function StartPanel({
     },
     [],
   );
-  const first = {
-    import: useRef<HTMLHeadingElement>(null),
-    template: useRef<HTMLHeadingElement>(null),
-    describe: useRef<HTMLHeadingElement>(null),
-  };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the way in is read once, when the sheet opens
-  useEffect(() => {
-    if (focus) first[focus].current?.focus();
-  }, []);
   useEffect(() => {
     let live = true;
     probeImports((probe) => importDesignSystem(source, { projectId, ...probe })).then(
@@ -99,6 +117,41 @@ export function StartPanel({
     };
   }, [source, projectId]);
 
+  // Each template with what its card shows: its size, its first colors and the tiers it holds.
+  const templates = useMemo(
+    () =>
+      [
+        {
+          name: 'Neutral',
+          from: 'the Neutral template',
+          text: 'A grey scale, one accent, a 4 px spacing scale and two shadows.',
+          system: NEUTRAL_TEMPLATE,
+        },
+        {
+          name: 'CrewKite tokens',
+          from: 'the CrewKite tokens',
+          text: 'The dark theme colors, 2 px spacing and radius steps, and both font stacks.',
+          system: crewkiteTemplate(tokensCss, isColor),
+        },
+      ].map((template) => {
+        const flat = flattenTokens(template.system.tokens);
+        const tiers = new Set(tokenTiers(template.system).map(({ tier }) => tier));
+        return {
+          ...template,
+          count: flat.length,
+          colors: flat
+            .filter(({ group }) => group === 'color')
+            .flatMap(({ token }) => cssValue('color', valueText(token), isColor) ?? [])
+            .filter((css, index, all) => all.indexOf(css) === index)
+            .slice(0, 6),
+          tiers: ['primitive', 'semantic', 'component']
+            .filter((tier) => tiers.has(tier as 'primitive'))
+            .map((tier) => `${tier.charAt(0).toUpperCase()}${tier.slice(1)}`)
+            .join(', '),
+        };
+      }),
+    [isColor],
+  );
   const started = (system: DesignSystem, from: string, skipped: number, adopt?: string) =>
     onStart({
       system,
@@ -163,173 +216,195 @@ export function StartPanel({
 
   const way = (id: (typeof START_WAYS)[number]['id']) =>
     START_WAYS.find((value) => value.id === id) as (typeof START_WAYS)[number];
+  const step = (number: number, id: (typeof START_WAYS)[number]['id']) => (
+    <div className="ds-step-head">
+      <span className="ds-step-number" aria-hidden="true">
+        {number}
+      </span>
+      <div>
+        <h3 id={`${ids}-${id}`}>{way(id).label}</h3>
+        <p className="ds-hint">{way(id).text}</p>
+      </div>
+    </div>
+  );
   return (
     <div className="ds-start">
       <p className="ds-start-lead">
-        This project has no design system yet. Start from one of these, review every value, then
-        save version 1.
+        {projectName} has no design system yet. Once one is saved, every writing turn gets it, and
+        the project scan finds values in your files that go around it.
       </p>
       <section className="ds-way" aria-labelledby={`${ids}-import`}>
-        <h3 id={`${ids}-import`} ref={first.import} tabIndex={-1}>
-          {way('import').label}
-        </h3>
-        <p className="ds-hint">{way('import').text}</p>
-        {probeError ? (
-          <p className="ds-field-error">{probeError}</p>
-        ) : !probes ? (
-          <p className="ds-hint" role="status">
-            Looking for style files in this project.
-          </p>
-        ) : probes.length === 0 ? (
-          <p className="ds-hint">No style files at the usual paths. Enter a path below.</p>
-        ) : (
-          <ul className="ds-found" aria-label="Files found in this project">
-            {[
-              ...probes.filter((probe) => 'draft' in probe),
-              ...probes.filter((probe) => !('draft' in probe)),
-            ].map((probe) =>
-              'draft' in probe ? (
-                <li key={probe.path}>
-                  <button
-                    type="button"
-                    className="ds-found-file"
-                    onClick={() =>
-                      started(
-                        probe.draft.system,
-                        probe.path,
-                        probe.draft.skipped,
-                        probe.source === 'design-system' ? probe.path : undefined,
-                      )
-                    }
-                  >
+        {step(1, 'import')}
+        <div className="ds-step-body">
+          {probeError ? (
+            <p className="ds-field-error">{probeError}</p>
+          ) : !probes ? (
+            <p className="ds-hint" role="status">
+              Looking for style files in this project.
+            </p>
+          ) : probes.length === 0 ? (
+            <p className="ds-hint">No style files at the usual paths. Enter a path below.</p>
+          ) : (
+            <ul className="ds-found" aria-label="Files found in this project">
+              {[
+                ...probes.filter((probe) => 'draft' in probe),
+                ...probes.filter((probe) => !('draft' in probe)),
+              ].map((probe) =>
+                'draft' in probe ? (
+                  <li key={probe.path} className="ds-found-file">
+                    <FileText size={14} aria-hidden="true" />
                     <code>{probe.path}</code>
                     <span className="ds-found-kind">
                       {sourceLabel(probe.source)}. {notMapped(probe.draft.skipped)}
                     </span>
-                  </button>
-                </li>
-              ) : (
-                <li key={probe.path} className="is-problem">
-                  <code>{probe.path}</code>
-                  <span className="ds-field-error">{probe.problem}</span>
-                </li>
-              ),
-            )}
-          </ul>
-        )}
-        <form
-          className="ds-import-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void runImport();
-          }}
-        >
-          <div className="ds-field">
-            <span className="ds-label" id={`${ids}-source`}>
-              Source
-            </span>
-            <Select
-              aria-labelledby={`${ids}-source`}
-              value={sourceId}
-              onChange={(event) => setSourceId(event.target.value as ImportSource)}
-            >
-              {IMPORT_SOURCES.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div className="ds-field">
-            <label htmlFor={`${ids}-path`}>Path</label>
-            <input
-              id={`${ids}-path`}
-              value={path}
-              spellCheck={false}
-              autoComplete="off"
-              placeholder={IMPORT_SOURCES.find((item) => item.id === sourceId)?.example}
-              aria-invalid={importNote ? true : undefined}
-              aria-describedby={importNote ? `${ids}-import-note` : undefined}
-              onChange={(event) => {
-                setPath(event.target.value);
-                setImportNote(null);
-              }}
-            />
-          </div>
-          <button type="submit" className="button secondary" disabled={importing || !path.trim()}>
-            {importing ? 'Importing' : 'Import'}
-          </button>
-        </form>
-        {importNote && (
-          <p className="ds-field-error" id={`${ids}-import-note`} role="alert">
-            {importNote}
-          </p>
-        )}
+                    <button
+                      type="button"
+                      className="button secondary"
+                      aria-label={`Import ${probe.path}`}
+                      onClick={() =>
+                        started(
+                          probe.draft.system,
+                          probe.path,
+                          probe.draft.skipped,
+                          probe.source === 'design-system' ? probe.path : undefined,
+                        )
+                      }
+                    >
+                      Import
+                    </button>
+                  </li>
+                ) : (
+                  <li key={probe.path} className="is-problem">
+                    <FileText size={14} aria-hidden="true" />
+                    <code>{probe.path}</code>
+                    <span className="ds-field-error">{probe.problem}</span>
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          <form
+            className="ds-import-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runImport();
+            }}
+          >
+            <div className="ds-field">
+              <span className="ds-label" id={`${ids}-source`}>
+                Source
+              </span>
+              <Select
+                aria-labelledby={`${ids}-source`}
+                value={sourceId}
+                onChange={(event) => setSourceId(event.target.value as ImportSource)}
+              >
+                {IMPORT_SOURCES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="ds-field">
+              <label htmlFor={`${ids}-path`}>Path</label>
+              <input
+                id={`${ids}-path`}
+                value={path}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder={IMPORT_SOURCES.find((item) => item.id === sourceId)?.example}
+                aria-invalid={importNote ? true : undefined}
+                aria-describedby={importNote ? `${ids}-import-note` : undefined}
+                onChange={(event) => {
+                  setPath(event.target.value);
+                  setImportNote(null);
+                }}
+              />
+            </div>
+            <button type="submit" className="button secondary" disabled={importing || !path.trim()}>
+              {importing ? 'Importing' : 'Import'}
+            </button>
+          </form>
+          {importNote && (
+            <p className="ds-field-error" id={`${ids}-import-note`} role="alert">
+              {importNote}
+            </p>
+          )}
+        </div>
       </section>
       <section className="ds-way" aria-labelledby={`${ids}-template`}>
-        <h3 id={`${ids}-template`} ref={first.template} tabIndex={-1}>
-          {way('template').label}
-        </h3>
-        <p className="ds-hint">{way('template').text}</p>
-        <div className="ds-templates">
-          <button
-            type="button"
-            className="ds-template"
-            onClick={() => started(NEUTRAL_TEMPLATE, 'the Neutral template', 0)}
-          >
-            <strong>Neutral</strong>
-            <span className="ds-template-text">
-              A grey scale, one accent, a 4 px spacing scale and two shadows.
-            </span>
-          </button>
-          <button
-            type="button"
-            className="ds-template"
-            onClick={() => started(crewkiteTemplate(tokensCss, isColor), 'the CrewKite tokens', 0)}
-          >
-            <strong>CrewKite tokens</strong>
-            <span className="ds-template-text">
-              The dark theme colors, 2 px spacing and radius steps, and both font stacks.
-            </span>
-          </button>
+        {step(2, 'template')}
+        <div className="ds-step-body ds-templates">
+          {templates.map((template) => (
+            <button
+              key={template.name}
+              type="button"
+              className="ds-template"
+              onClick={() => started(template.system, template.from, 0)}
+            >
+              <span className="ds-template-head">
+                <strong>{template.name}</strong>
+                <span className="dp-count">{template.count} tokens</span>
+                <span className="ds-template-use">Use</span>
+              </span>
+              <span className="ds-template-text">{template.text}</span>
+              <span className="ds-template-swatches" aria-hidden="true">
+                {template.colors.map((css) => (
+                  <span
+                    key={css}
+                    className="ds-template-swatch"
+                    style={{ '--ds-swatch': css } as CSSProperties}
+                  />
+                ))}
+              </span>
+              <span className="ds-template-tiers">{template.tiers}</span>
+            </button>
+          ))}
         </div>
       </section>
       <section className="ds-way" aria-labelledby={`${ids}-describe`}>
-        <h3 id={`${ids}-describe`} ref={first.describe} tabIndex={-1}>
-          {way('describe').label}
-        </h3>
-        <form
-          className="ds-describe"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (description.trim()) void describe();
-          }}
-        >
-          <div className="ds-field">
-            <label htmlFor={`${ids}-description`}>Describe colors, type and density.</label>
-            <textarea
-              id={`${ids}-description`}
-              value={description}
-              rows={3}
-              maxLength={4000}
-              aria-describedby={describeNote ? `${ids}-describe-note` : undefined}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </div>
-          <button
-            type="submit"
-            className="button secondary"
-            disabled={describing || !description.trim()}
+        {step(3, 'describe')}
+        <div className="ds-step-body">
+          <form
+            className="ds-describe"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (description.trim()) void describe();
+            }}
           >
-            {describing ? 'Drafting' : 'Draft'}
-          </button>
-        </form>
-        {describeNote && (
-          <p className="ds-field-error" id={`${ids}-describe-note`} role="status">
-            {describeNote}
-          </p>
-        )}
+            <div className="ds-field">
+              <label htmlFor={`${ids}-description`}>Describe colors, type and density.</label>
+              <textarea
+                id={`${ids}-description`}
+                value={description}
+                rows={3}
+                maxLength={4000}
+                aria-describedby={describeNote ? `${ids}-describe-note` : undefined}
+                onChange={(event) => setDescription(event.target.value)}
+              />
+            </div>
+            <button
+              type="submit"
+              className="button secondary"
+              disabled={describing || !description.trim()}
+            >
+              <PenLine size={13} aria-hidden="true" />
+              {describing ? 'Drafting' : 'Draft'}
+            </button>
+          </form>
+          {describeNote && (
+            <p className="ds-field-error" id={`${ids}-describe-note`} role="status">
+              {describeNote}
+            </p>
+          )}
+        </div>
       </section>
+      <p className="ds-start-foot">
+        <Info size={13} aria-hidden="true" />
+        Nothing is saved until you save version 1. Version 1 starts in Report, so findings show and
+        nothing is refused.
+      </p>
     </div>
   );
 }

@@ -71,6 +71,14 @@
   /* The dim layer behind a modal dialog, and the white an exported page renders on. */
   --scrim: #050807b3;
   --paper: #fff;
+  /* The plain greys the design preview draws a part with when a project's system has no token for
+     it, so the app's own theme never mixes into the sample. */
+  --sample-ink: #222;
+  --sample-muted: #666;
+  --sample-line: #999;
+  --sample-fill: #555;
+  --sample-soft: #eee;
+  --sample-font: system-ui, sans-serif;
 
   --shadow-tooltip: 0 8px 24px #0004;
   --shadow-raised: 0 2px 14px #0002;

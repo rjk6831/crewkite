@@ -1,14 +1,16 @@
-import type {
-  ChatChangeEntry,
-  CommandResult,
-  DesignFinding,
-  DesignSystem,
-  DesignSystemRecord,
+import {
+  type ChatChangeEntry,
+  type CommandResult,
+  type DesignFinding,
+  type DesignScanValue,
+  type DesignSystem,
+  type DesignSystemRecord,
+  flattenTokens,
 } from '@crewkite/contracts';
 
 // The design system and findings the browser preview answers with. A `state` query parameter
 // picks one named state, so the screenshot script can open each of them on stable data:
-// design-empty (the default), design-probing, design-describe-refused, design-record,
+// design-empty (the default), design-probing, design-describe-refused, design-record, design-tiers,
 // design-conflict, design-stale, design-missing, design-invalid, findings, findings-none,
 // findings-empty, findings-running, findings-error, findings-cap, findings-older and
 // findings-states. Conflict and stale change the file or the record from the first read after the
@@ -120,6 +122,171 @@ const SAMPLE: DesignSystem = {
   ],
 };
 
+const ref = (path: string) => color(`{${path}}`);
+const ramp = (steps: Record<string, string>) =>
+  Object.fromEntries(Object.entries(steps).map(([step, value]) => [step, color(value)]));
+const alias = <T extends string>(type: T, path: string) => ({ $type: type, $value: `{${path}}` });
+
+/**
+ * A schema 2 system with all three tiers and every modifier, so the sheet shows ramps, references,
+ * chains, the mode switch and the tokens a mode moves.
+ */
+const TIERED = {
+  schema: 2,
+  tokens: {
+    color: {
+      blue: ramp({
+        50: '#eff5ff',
+        100: '#dbe7fe',
+        200: '#bfd3fe',
+        300: '#93b4fd',
+        400: '#6090fa',
+        500: '#3b6ef6',
+        600: '#2556eb',
+        700: '#1d44d8',
+        800: '#1e3aaf',
+        900: '#1e348a',
+      }),
+      gray: ramp({
+        0: '#ffffff',
+        50: '#f7f8fa',
+        100: '#eef0f3',
+        200: '#d9dee7',
+        400: '#9aa3b2',
+        600: '#5b6577',
+        800: '#2b3242',
+        900: '#1d2433',
+        950: '#11151f',
+      }),
+      red: ramp({ 100: '#fde4e4', 400: '#ea7b7b', 600: '#c43d3d', 900: '#5c1d1d' }),
+      green: ramp({ 100: '#dcf3e4', 400: '#5cc285', 600: '#2f8a4e' }),
+      amber: ramp({ 100: '#fdf0d5', 500: '#d4890f' }),
+      bg: ref('color.gray.0'),
+      surface: ref('color.gray.50'),
+      border: ref('color.gray.200'),
+      text: ref('color.gray.900'),
+      'text-muted': ref('color.gray.600'),
+      action: ref('color.blue.600'),
+      'action-hover': ref('color.blue.700'),
+      'action-soft': ref('color.blue.100'),
+      'on-action': ref('color.gray.0'),
+      focus: ref('color.blue.500'),
+      danger: ref('color.red.600'),
+      'danger-soft': ref('color.red.100'),
+      success: ref('color.green.600'),
+      warning: ref('color.amber.500'),
+      button: {
+        background: ref('color.action'),
+        'background-hover': ref('color.action-hover'),
+        text: ref('color.on-action'),
+      },
+      input: { border: ref('color.border'), 'border-focus': ref('color.focus') },
+      card: { background: ref('color.surface') },
+      alert: { background: ref('color.danger-soft'), text: ref('color.danger') },
+    },
+    type: {
+      font: {
+        sans: { $type: 'fontFamily', $value: ['Inter', 'system-ui', 'sans-serif'] },
+        mono: { $type: 'fontFamily', $value: ['JetBrains Mono', 'monospace'] },
+      },
+      weight: {
+        regular: { $type: 'fontWeight', $value: 400 },
+        semibold: { $type: 'fontWeight', $value: 600 },
+      },
+      size: { 12: px(12), 14: px(14), 16: px(16), 20: px(20), 28: px(28) },
+      body: alias('dimension', 'type.size.14'),
+      heading: alias('dimension', 'type.size.20'),
+      button: { size: alias('dimension', 'type.body') },
+    },
+    spacing: {
+      space: { 1: px(4), 2: px(8), 3: px(12), 4: px(16), 6: px(24), 8: px(32) },
+      gap: alias('dimension', 'spacing.space.3'),
+      inset: alias('dimension', 'spacing.space.4'),
+      button: { padding: alias('dimension', 'spacing.inset') },
+    },
+    radius: {
+      r: { 2: px(4), 4: px(8), 6: px(12) },
+      pill: px(999),
+      control: alias('dimension', 'radius.r.2'),
+      card: alias('dimension', 'radius.r.4'),
+      button: alias('dimension', 'radius.control'),
+    },
+    shadow: {
+      raised: { $type: 'shadow', $value: layer(1, 2, 0, '#1d24331a') },
+      overlay: {
+        $type: 'shadow',
+        $value: [layer(8, 24, 0, '#1d243329'), layer(2, 6, 0, '#1d24331f')],
+      },
+      card: alias('shadow', 'shadow.raised'),
+    },
+    motion: {
+      fast: { $type: 'duration', $value: { value: 120, unit: 'ms' } },
+      base: { $type: 'duration', $value: { value: 200, unit: 'ms' } },
+      standard: { $type: 'cubicBezier', $value: [0.2, 0, 0, 1] },
+      enter: alias('duration', 'motion.base'),
+    },
+  },
+  modifiers: {
+    brand: { default: 'main', contexts: { main: {} } },
+    theme: {
+      default: 'light',
+      contexts: {
+        light: {},
+        dark: {
+          color: {
+            bg: ref('color.gray.950'),
+            surface: ref('color.gray.900'),
+            border: ref('color.gray.600'),
+            text: ref('color.gray.0'),
+            'text-muted': ref('color.gray.200'),
+            action: ref('color.blue.300'),
+            'action-hover': ref('color.blue.200'),
+            'action-soft': ref('color.blue.900'),
+            'on-action': ref('color.gray.950'),
+            focus: ref('color.blue.400'),
+            danger: ref('color.red.400'),
+            'danger-soft': ref('color.red.900'),
+            success: ref('color.green.400'),
+          },
+        },
+      },
+    },
+    contrast: {
+      default: 'default',
+      contexts: {
+        default: {},
+        high: { color: { 'text-muted': ref('color.text'), border: ref('color.text-muted') } },
+      },
+    },
+    density: {
+      default: 'comfortable',
+      contexts: {
+        comfortable: {},
+        compact: {
+          spacing: {
+            gap: alias('dimension', 'spacing.space.2'),
+            inset: alias('dimension', 'spacing.space.3'),
+          },
+        },
+      },
+    },
+    motion: {
+      default: 'full',
+      contexts: {
+        full: {},
+        reduced: {
+          motion: {
+            fast: { $type: 'duration', $value: { value: 0, unit: 'ms' } },
+            base: { $type: 'duration', $value: { value: 0, unit: 'ms' } },
+          },
+        },
+      },
+    },
+  },
+  components: SAMPLE.components,
+  rules: SAMPLE.rules,
+} as DesignSystem;
+
 /** What a stylesheet import reads: tokens only, since CSS holds no rules. */
 const CSS_DRAFT: DesignSystem = { ...structuredClone(SAMPLE), components: [], rules: [] };
 const EDITED_ON_DISK: DesignSystem = (() => {
@@ -130,6 +297,59 @@ const EDITED_ON_DISK: DesignSystem = (() => {
 })();
 
 const hash = (version: number) => version.toString(16).padStart(64, '0');
+
+// What the project scan finds in the preview: values that go around the system, most lines first.
+const SCAN_VALUES: DesignScanValue[] = [
+  {
+    rule: 'raw-color',
+    found: '#3b82f6',
+    nearestToken: 'color.accent',
+    files: 3,
+    lines: 6,
+    places: [
+      { file: 'src/components/card.css', line: 14 },
+      { file: 'src/components/card.css', line: 27 },
+      { file: 'src/pages/checkout.css', line: 8 },
+      { file: 'src/pages/checkout.css', line: 63 },
+      { file: 'src/styles/legacy.css', line: 112 },
+      { file: 'src/styles/legacy.css', line: 140 },
+    ],
+  },
+  {
+    rule: 'off-scale-spacing',
+    found: '13px',
+    nearestToken: 'spacing.3',
+    files: 2,
+    lines: 5,
+    places: [
+      { file: 'src/components/card.css', line: 22 },
+      { file: 'src/components/card.css', line: 41 },
+      { file: 'src/pages/cart.css', line: 9 },
+      { file: 'src/pages/cart.css', line: 30 },
+      { file: 'src/pages/cart.css', line: 51 },
+    ],
+  },
+  {
+    rule: 'off-scale-radius',
+    found: '6px',
+    nearestToken: 'radius.md',
+    files: 2,
+    lines: 3,
+    places: [
+      { file: 'src/components/card.css', line: 4 },
+      { file: 'src/components/badge.css', line: 3 },
+      { file: 'src/components/badge.css', line: 18 },
+    ],
+  },
+  {
+    rule: 'unknown-font',
+    found: 'Helvetica Neue',
+    nearestToken: null,
+    files: 1,
+    lines: 1,
+    places: [{ file: 'src/components/Button.tsx', line: 31 }],
+  },
+];
 const findingId = (index: number) => `dsf_01${String(index).padStart(24, '0')}`;
 
 // Each finding's line holds the value it names, so Changes at a line shows the literal.
@@ -219,7 +439,9 @@ export function designPreview(state: string | null, projectId: string, taskId: s
           enforcement: 'refuse',
           updatedAt: '2026-11-18T14:02:00.000Z',
         };
-  let system: DesignSystem | null = record ? structuredClone(SAMPLE) : null;
+  let system: DesignSystem | null = record
+    ? structuredClone(state === 'design-tiers' ? TIERED : SAMPLE)
+    : null;
   let file: 'current' | 'changed' | 'missing' | 'invalid' | null = record
     ? state === 'design-missing'
       ? 'missing'
@@ -381,6 +603,38 @@ export function designPreview(state: string | null, projectId: string, taskId: s
           return applied({ kind: 'design-system-draft', source, path, system, skipped: 0 });
         return blocked('design-file-missing', `${path} is not in the project.`);
       }
+      case 'ExportDesignSystem': {
+        if (!record || !system)
+          return blocked('design-system-not-found', 'Save a design system for this project first.');
+        // The preview writes a plain stand-in for each format. The real writers run in the
+        // controller, which the renderer never imports.
+        const format = String(payload.format);
+        const flat = flattenTokens(system.tokens);
+        const css = `/* demo-shop design system, version ${record.version} */\n:root {\n${flat
+          .map(
+            ({ path, token }) =>
+              `  --${path.replaceAll('.', '-')}: ${typeof token.$value === 'string' ? token.$value : JSON.stringify(token.$value)};`,
+          )
+          .join('\n')}\n}\n`;
+        const json = `${JSON.stringify(system.tokens, null, 2)}\n`;
+        const files =
+          format === 'css-tokens'
+            ? [{ path: 'tokens.css', text: css }]
+            : format === 'w3c-tokens'
+              ? [
+                  { path: 'design.tokens.json', text: json },
+                  { path: 'design-theme-dark.tokens.json', text: json },
+                  { path: 'design.resolver.json', text: '{\n  "version": "2025.10"\n}\n' },
+                ]
+              : [{ path: `tokens.${format}.txt`, text: json }];
+        return applied({
+          kind: 'design-system-export',
+          projectId,
+          format,
+          version: record.version,
+          files,
+        });
+      }
       case 'DraftDesignSystem':
         if (state === 'design-describe-refused')
           return blocked(
@@ -453,6 +707,33 @@ export function designPreview(state: string | null, projectId: string, taskId: s
         return findingsRead();
       case 'ReadDesignFindings':
         return findingsRead();
+      case 'ReadProjectDesignFindings':
+        return applied({
+          kind: 'project-design-findings',
+          projectId,
+          findings: structuredClone(findings),
+          total: findings.length,
+        });
+      case 'ScanDesignProject':
+        if (!record || !system)
+          return blocked('design-system-not-found', 'Save a design system for this project first.');
+        return applied({
+          kind: 'design-project-scan',
+          projectId,
+          commit: 'c0ffee'.padEnd(40, '0'),
+          versionHash: record.versionHash,
+          files: 212,
+          skipped: 0,
+          skippedPaths: [],
+          values: SCAN_VALUES,
+          total: SCAN_VALUES.length,
+          // Every third token goes unread, so the sheet shows what unused looks like.
+          usage: flattenTokens(system.tokens).map(({ path }, index) => ({
+            path,
+            variable: `--${path.replaceAll('.', '-')}`,
+            reads: index % 3 === 2 ? 0 : (index * 7) % 23,
+          })),
+        });
       case 'ResolveDesignFinding': {
         const row = findings.find((value) => value.id === payload.findingId);
         if (!row) return blocked('design-finding-not-found', 'Run the design check again.');

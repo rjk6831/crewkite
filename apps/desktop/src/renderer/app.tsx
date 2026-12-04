@@ -10,6 +10,7 @@ import {
   Info,
   ListChecks,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -20,11 +21,21 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { Activity, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import wordmark from './assets/crewkite-wordmark.png';
 import inverseWordmark from './assets/crewkite-wordmark-inverse.png';
 import { Dialog, short, titleCase } from './components.tsx';
-import { DesignSystemHost } from './design/system-sheet.tsx';
+import { DesignContext, type SheetRequest } from './design/context.ts';
+import { DesignPage } from './design/design-page.tsx';
 import { CrashBanner } from './diagnostics.tsx';
 import { Empty, WorkspaceEmpty } from './empty-state.tsx';
 import { ExternalLink } from './external-link.tsx';
@@ -522,12 +533,16 @@ export function App() {
       : connection === 'offline'
         ? 'Controller offline'
         : titleCase(connection);
-  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes'>('tasks');
+  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design'>('tasks');
   // A recipe drafted from a finished plan thread opens the Recipes page on that draft. Each draft
   // counts, so a second one opens a fresh page even from the same thread.
   const [recipeDraft, setRecipeDraft] = useState<(ThreadDraft & { seq: number }) | null>(null);
   // The Harness card in Settings opens the Recipes page on its project and one view.
   const [recipesAt, setRecipesAt] = useState<{ projectId: string; view: RecipesView } | null>(null);
+  // What the Design page opened on. Each way in counts, so a second one opens the page afresh.
+  const [designAt, setDesignAt] = useState<(SheetRequest & { seq: number }) | null>(null);
+  // Counts design system saves, so Settings and the thread's Design tab read the record again.
+  const [designSaves, setDesignSaves] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const onboarding = useOnboarding(workspace);
   useLocalReconnect(workspace);
@@ -620,8 +635,17 @@ export function App() {
   // through `away`, which asks that page first, and a draft from a thread asks it through the
   // guard below. Buttons on the other pages cannot be reached while it is open.
   const recipesGuard = useRef<((go: () => void, late?: boolean) => void) | null>(null);
+  // The Design page holds an unsaved draft the same way, and asks through its own guard.
+  const designGuard = useRef<((go: () => void) => void) | null>(null);
+  const registerDesignGuard = useCallback((guard: ((go: () => void) => void) | null) => {
+    designGuard.current = guard;
+  }, []);
   const away = (go: () => void) =>
-    page === 'recipes' && recipesGuard.current ? recipesGuard.current(go) : go();
+    page === 'recipes' && recipesGuard.current
+      ? recipesGuard.current(go)
+      : page === 'design' && designGuard.current
+        ? designGuard.current(go)
+        : go();
   // The rail button and the palette open the page the same way. Already open, it stays as it
   // is, a draft from a thread included.
   const openRecipes = () => {
@@ -632,6 +656,41 @@ export function App() {
       setPage('recipes');
     });
   };
+  // The rail opens the Design page on the project it showed last, else on the open thread's. A link
+  // from Settings or a thread names its project and, for a finding, the value to add. Every way in
+  // goes through `away`, so a page with unsaved changes asks first, the Design page included.
+  // Closing the page puts focus back on what opened it, or on the composer when that is gone.
+  const designOpener = useRef<HTMLElement | null>(null);
+  const designReturn = useRef<HTMLElement | null | undefined>(undefined);
+  const openDesign = (request?: SheetRequest) => {
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    away(() => {
+      if (page !== 'design') designOpener.current = from;
+      setDesignAt((current) => ({
+        ...(request ?? {
+          projectId: current?.projectId ?? task?.projectId ?? newThread ?? projects[0]?.id ?? '',
+        }),
+        seq: (current?.seq ?? 0) + 1,
+      }));
+      setPage('design');
+    });
+  };
+  useEffect(() => {
+    const target = designReturn.current;
+    if (page === 'design' || target === undefined) return;
+    designReturn.current = undefined;
+    // The thread view mounts with this render, so focus waits a frame for its composer.
+    requestAnimationFrame(() => {
+      if (target?.isConnected) target.focus();
+      else document.querySelector<HTMLElement>('textarea[aria-label="Message"]')?.focus();
+    });
+  }, [page]);
+  const openDesignRef = useRef(openDesign);
+  openDesignRef.current = openDesign;
+  const design = useMemo(
+    () => ({ open: (request: SheetRequest) => openDesignRef.current(request), saved: designSaves }),
+    [designSaves],
+  );
   // A draft can arrive after the person moved on, even onto the Recipes page with edits of their
   // own, so it goes through the page's ask like every other way onto it. The page holds its guard
   // only while it is open, and drops a draft that lands while it already asks about another way.
@@ -643,17 +702,22 @@ export function App() {
           setRecipesAt(null);
           setPage('recipes');
         };
-        if (recipesGuard.current) recipesGuard.current(open, true);
+        // The page open now asks first, whichever page holds unsaved changes.
+        const recipes = recipesGuard.current;
+        const design = designGuard.current;
+        if (recipes) recipes(open, true);
+        else if (design) design(open);
         else open();
       }),
     [],
   );
+  function openNewThread(projectId?: string) {
+    setDraftNumber((current) => current + 1);
+    setNewThread(projectId ?? task?.projectId ?? projects[0]?.id ?? '');
+    setPage('tasks');
+  }
   function startThread(projectId?: string) {
-    away(() => {
-      setDraftNumber((current) => current + 1);
-      setNewThread(projectId ?? task?.projectId ?? projects[0]?.id ?? '');
-      setPage('tasks');
-    });
+    away(() => openNewThread(projectId));
   }
   // The wordmark leads home: a new thread in the current project, out of Settings.
   function goHome() {
@@ -1026,6 +1090,20 @@ export function App() {
           </button>
           <button
             type="button"
+            className={`nav-item ${page === 'design' ? 'active' : ''}`}
+            aria-current={page === 'design' ? 'page' : undefined}
+            onClick={() => {
+              if (page !== 'design') openDesign();
+            }}
+            disabled={projects.length === 0}
+            data-tooltip="Design"
+          >
+            <Palette size={16} aria-hidden="true" />
+            <span className="nav-text">Design</span>
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             className={`nav-item ${page === 'settings' ? 'active' : ''}`}
             aria-current={page === 'settings' ? 'page' : undefined}
             onClick={() => away(() => setPage('settings'))}
@@ -1193,6 +1271,38 @@ export function App() {
               setPage('tasks');
             }}
           />
+        ) : page === 'design' && workspace.source && designAt?.projectId ? (
+          <DesignPage
+            key={`${designAt.projectId}-${designAt.seq}`}
+            source={workspace.source}
+            projects={projects}
+            request={designAt}
+            onProject={(projectId) =>
+              setDesignAt((current) => ({ projectId, seq: (current?.seq ?? 0) + 1 }))
+            }
+            onSaved={() => setDesignSaves((count) => count + 1)}
+            registerGuard={registerDesignGuard}
+            thread={(id) =>
+              Object.values(taskPages)
+                .flatMap((loaded) => loaded.tasks)
+                .find((row) => row.id === id) ?? null
+            }
+            onFixInThread={(message) =>
+              // The message goes in the box only once the page has let the person leave.
+              away(() => {
+                setPrefill(message);
+                openNewThread(designAt.projectId);
+              })
+            }
+            onOpenThread={(id) => openThread(id)}
+            onClose={() => {
+              // The page already asked before it called this.
+              designGuard.current = null;
+              designReturn.current = designOpener.current;
+              designOpener.current = null;
+              setPage('tasks');
+            }}
+          />
         ) : page === 'settings' ? (
           <SettingsPage
             workspace={workspace}
@@ -1310,12 +1420,8 @@ export function App() {
       )}
     </div>
   );
-  // The design system editor opens over any page, so its host wraps the whole shell.
-  return (
-    <DesignSystemHost source={workspace.source} projects={projects}>
-      {shell}
-    </DesignSystemHost>
-  );
+  // Settings and a thread's Design tab open the Design page through this, and read its saves.
+  return <DesignContext.Provider value={design}>{shell}</DesignContext.Provider>;
 }
 
 const credits = [

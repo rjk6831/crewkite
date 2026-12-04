@@ -156,6 +156,21 @@ const bridge: DesktopSource = {
     const value: unknown = await invoke('crewkite:feedback-send', input);
     return value === 'done' ? 'done' : 'refused';
   },
+  saveDesignExport: async (input) => {
+    const value: unknown = await invoke('crewkite:save-design-export', input);
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      'files' in value &&
+      'place' in value &&
+      'version' in value
+    ) {
+      const { files, place, version } = value;
+      if (typeof files === 'number' && typeof place === 'string' && typeof version === 'number')
+        return { files, place, version };
+    }
+    return 'cancelled';
+  },
   saveNotes: async (projectId) => {
     const value: unknown = await invoke('crewkite:save-notes', projectId);
     return value === 'cancelled' ? 'cancelled' : 'saved';

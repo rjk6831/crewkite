@@ -1,6 +1,7 @@
 import {
   type DesignFinding,
   type DesignFindings,
+  type DesignScanValue,
   type DesignSystemRecord,
   MAX_DESIGN_FINDINGS,
   type TokenGroup,
@@ -100,3 +101,25 @@ export function versionLabel(
 /** The controller stops at 500 rows and sends no flag, so a full list is the signal. */
 export const capped = (findings: readonly DesignFinding[]) =>
   findings.length >= MAX_DESIGN_FINDINGS;
+
+/**
+ * The first message of a thread that fixes one value the project scan found. It names the token to
+ * use and every place the scan listed, so the thread starts with the whole job in view.
+ */
+export function fixMessage(value: DesignScanValue, variable: string | null): string {
+  const token = variable
+    ? `var(${variable}), the ${value.nearestToken} token,`
+    : `the ${value.nearestToken} token`;
+  const rest =
+    value.lines > value.places.length
+      ? [
+          `The scan listed the first ${value.places.length} of ${value.lines} places. Search the style files for the rest.`,
+        ]
+      : [];
+  return [
+    `Use ${token} in place of ${value.found} in these places:`,
+    ...value.places.map(({ file, line }) => `- ${file}:${line}`),
+    ...rest,
+    'Leave every other line as it is.',
+  ].join('\n');
+}
