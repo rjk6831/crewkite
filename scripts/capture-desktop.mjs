@@ -8,6 +8,7 @@
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> states [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> setup [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> settings [name-prefix]
+//   pnpm build && node scripts/capture-desktop.mjs <output-dir> graphs [name-prefix]
 //
 // Needs the Playwright Chromium build: `pnpm exec playwright install chromium` once per machine,
 // or CREWKITE_CHROMIUM set to an installed Chrome. Writes thread.png (dark) and settings.png (dark)
@@ -25,7 +26,12 @@
 // sizes the recipes mode uses. The settings mode writes each section of both Settings scopes in
 // dark and light, named scope-section, at 1440 by 900 and at the smallest window, plus Providers
 // scrolled under the strip, a scope and a section reached with the arrow keys, and the inspector's
-// tabs.
+// tabs. The graphs mode writes the Graphs card in Settings > Project > Harness, a built-in graph
+// and a recipe's graph full size, Pipeline as a graph this release does not run, the compact
+// chart of a running plan, a stopped plan and a plan running in Manual in the thread, and the
+// running plan full size with its live state, in dark and light, at 1440 by 900 and at the
+// smallest window. With the inspector open at the smallest window the thread's chart is at its
+// narrowest.
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -1455,6 +1461,85 @@ const settingsStates = [
   // The thread inspector shares the tab style, so one shot shows its tabs unchanged.
   ['inspector-tabs', 'work-queued', inspector('Work')],
 ];
+// The Graphs card and the flow charts. Each state starts on a running plan with the Balanced graph
+// and a recipe whose saved version sets a graph of its own.
+const graphsCard = (page) => page.locator('section[aria-labelledby="settings-graphs"]');
+// The section strip stays at the top of the settings column, so the card scrolls to just under it.
+const underStrip = async (page) => {
+  await graphsCard(page).evaluate((node) => {
+    const column = node.closest('.settings-page');
+    const strip = column?.querySelector('.st-nav');
+    if (column && strip)
+      column.scrollTop +=
+        node.getBoundingClientRect().top - strip.getBoundingClientRect().bottom - 12;
+  });
+  await page.waitForTimeout(200);
+};
+const graphsList = async (page) => {
+  await settingsTab(page, 'Harness');
+  await graphsCard(page).getByRole('heading', { name: 'Split by difficulty' }).waitFor();
+  await underStrip(page);
+};
+const graphOpen = (name) => async (page) => {
+  await graphsList(page);
+  await page.getByRole('button', { name: `Open ${name}`, exact: true }).click();
+  await underStrip(page);
+};
+const threadGraph = (page) => page.getByRole('region', { name: 'Graph: Balanced' });
+const inThread = async (page) => {
+  await threadGraph(page).waitFor();
+  await threadGraph(page).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(200);
+};
+const graphStates = [
+  ['graphs-list', 'graphs-running', graphsList],
+  [
+    'graphs-unsupported',
+    'graphs-running',
+    async (page) => {
+      await graphsList(page);
+      await graphsCard(page)
+        .getByRole('heading', { name: 'Pipeline', exact: true })
+        .evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await page.waitForTimeout(200);
+    },
+  ],
+  ['graph-full-builtin', 'graphs-running', graphOpen('Balanced')],
+  ['graph-full-recipe', 'graphs-running', graphOpen('Split by difficulty')],
+  ['graph-thread-live', 'graphs-running', inThread],
+  ['graph-thread-stopped', 'graphs-stopped', inThread],
+  ['graph-thread-manual', 'graphs-manual', inThread],
+  // A step's button with the keyboard's focus ring. Shift sets keyboard modality and opens nothing.
+  [
+    'graph-thread-focus',
+    'graphs-running',
+    async (page) => {
+      await inThread(page);
+      await threadGraph(page).locator('.gc-hit').first().focus();
+      await page.keyboard.press('Shift');
+    },
+  ],
+  // The inspector takes its share of the window, so the thread's chart is at its narrowest.
+  [
+    'graph-thread-narrowest',
+    'graphs-running',
+    async (page) => {
+      await inspector('Work')(page);
+      await inThread(page);
+    },
+  ],
+  [
+    'graph-full-live',
+    'graphs-running',
+    async (page) => {
+      await threadGraph(page).getByRole('button', { name: 'Open full size' }).click();
+      await graphsCard(page)
+        .getByRole('heading', { name: /the plan in/ })
+        .waitFor();
+      await underStrip(page);
+    },
+  ],
+];
 const recipeNarrow = [
   'empty',
   'clean',
@@ -1555,7 +1640,13 @@ try {
       await context.close();
     }
     console.log(`Wrote ${runs.length} ${label} states to ${output}`);
-  } else if (mode === 'states' || mode === 'recipes' || mode === 'setup' || mode === 'settings') {
+  } else if (
+    mode === 'states' ||
+    mode === 'recipes' ||
+    mode === 'setup' ||
+    mode === 'settings' ||
+    mode === 'graphs'
+  ) {
     // The Recipes page turns to one column under 960, so its narrow shots sit below that.
     const [states, narrow, small] =
       mode === 'recipes'
@@ -1564,11 +1655,13 @@ try {
           ? [setupStates, setupStates.map(([name]) => name), { width: 900, height: 900 }]
           : mode === 'settings'
             ? [settingsStates, settingsSections.map(([name]) => name), { width: 1080, height: 700 }]
-            : [touched, touchedNarrow, { width: 1080, height: 700 }];
+            : mode === 'graphs'
+              ? [graphStates, graphStates.map(([name]) => name), { width: 1080, height: 700 }]
+              : [touched, touchedNarrow, { width: 1080, height: 700 }];
     const sizes = [
       ['', { width: 1440, height: 900 }],
       // The settings mode's small size is the smallest window the app allows, and its names say so.
-      [mode === 'settings' ? 'smallest-' : 'narrow-', small],
+      [mode === 'settings' || mode === 'graphs' ? 'smallest-' : 'narrow-', small],
       // The smallest window the app allows keeps the list beside a one-column recipe.
       ...(mode === 'recipes' || mode === 'setup'
         ? [['smallest-', { width: 1080, height: 700 }]]

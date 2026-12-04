@@ -550,6 +550,7 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
         return null;
     }
   }
-  // A preview state can start the thread further along, such as accepted and pushed.
-  return { command, patch: setThread };
+  // A preview state can start the thread further along, such as accepted and pushed, or with a
+  // plan's own turns. Both land before the first read.
+  return { command, patch: setThread, addTurns: (list: ChatTurn[]) => turns.push(...list) };
 }

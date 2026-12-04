@@ -58,7 +58,11 @@ import { RecipesPage, type RecipesView } from './recipes/recipes-page.tsx';
 import { ResultsView } from './recipes/results-view.tsx';
 import { SchedulesView } from './recipes/schedules-view.tsx';
 import { loadCrews } from './settings/crew-store.ts';
-import { onFamilyDefaults, readFamilyDefaults } from './settings/preferences.ts';
+import {
+  onFamilyDefaults,
+  readFamilyDefaults,
+  writeSettingsProject,
+} from './settings/preferences.ts';
 import { focusSettingsCard } from './settings/provider-card.tsx';
 import { SettingsPage } from './settings/settings-page.tsx';
 import { useWorkspace, type Workspace } from './source.ts';
@@ -534,6 +538,8 @@ export function App() {
         ? 'Controller offline'
         : titleCase(connection);
   const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design'>('tasks');
+  // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
+  const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
   // A recipe drafted from a finished plan thread opens the Recipes page on that draft. Each draft
   // counts, so a second one opens a fresh page even from the same thread.
   const [recipeDraft, setRecipeDraft] = useState<(ThreadDraft & { seq: number }) | null>(null);
@@ -1310,6 +1316,8 @@ export function App() {
             theme={themeMode}
             onTheme={setThemeMode}
             threadId={task?.id}
+            openPlanOf={planGraphOf}
+            onOpenedPlan={() => setPlanGraphOf(null)}
             onClose={() => setPage('tasks')}
             onOpenThread={openThread}
             onOpenRecipes={(projectId, view) =>
@@ -1362,6 +1370,13 @@ export function App() {
             find={find?.taskId === shown.id ? find : null}
             onNewThread={() => startThread()}
             onOpenSettings={() => setPage('settings')}
+            onOpenGraph={() => {
+              // Settings shows the thread's project, and its Graphs card opens this plan.
+              writeSettingsProject(shown.projectId);
+              setPlanGraphOf(shown.id);
+              setPage('settings');
+              focusSection('settings-graphs');
+            }}
           />
         ) : (
           <WorkspaceEmpty

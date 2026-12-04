@@ -144,3 +144,43 @@ export const ReleaseChatCheckPayloadSchema = z.strictObject({
     )
     .regex(/\S/),
 });
+
+const PLAIN_WORD = /^[A-Za-z0-9._/=:,+@%-]+$/;
+const SHELLS = new Set(['bash', 'cmd', 'dash', 'fish', 'ksh', 'powershell', 'pwsh', 'sh', 'zsh']);
+// A word's last path part, the way a POSIX basename reads it. A plain word holds no backslash.
+// Windows would read `C:sh` as the shell `sh`. CrewKite ships for macOS, so POSIX is the rule.
+const lastPart = (word: string) => word.replace(/\/+$/, '').split('/').at(-1) ?? '';
+
+/** The words of a command, or null when it needs a shell to mean what it says. */
+export function commandWords(command: string): string[] | null {
+  const words = command.trim().split(/\s+/);
+  if (
+    !words[0] ||
+    words.length > 32 ||
+    words.some((word) => !PLAIN_WORD.test(word) || word.length > 200) ||
+    SHELLS.has(lastPart(words[0]).toLowerCase())
+  )
+    return null;
+  return words;
+}
+
+/**
+ * One stage of a recipe's plan: the slice gate, the merge or Accept. `commands` are the recipe's
+ * checks the stage runs, or null for all of them. `own` are every check the recipe holds.
+ */
+export type CheckStage = { commands: readonly string[] | null; own: readonly string[] };
+
+/**
+ * The enabled checks one stage runs. A stage list narrows only the recipe's own checks, compared
+ * by command the way the thread holds them. A check the person switched on in the thread is no
+ * recipe check, so it runs at every stage, Accept included. The controller runs a stage by this
+ * rule and the plan's flow chart draws its gates by it.
+ */
+export function stageChecks(items: readonly ChatCheck[], stage: CheckStage): ChatCheck[] {
+  const enabled = items.filter((item) => item.enabled);
+  if (stage.commands === null) return enabled;
+  const normal = (command: string) => commandWords(command)?.join(' ') ?? command;
+  const named = new Set(stage.commands.map(normal));
+  const own = new Set(stage.own.map(normal));
+  return enabled.filter((item) => named.has(item.command) || !own.has(item.command));
+}

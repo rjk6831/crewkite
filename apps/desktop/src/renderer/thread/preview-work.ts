@@ -3,6 +3,7 @@ import type {
   ChatCheckRun,
   ChatPlanState,
   ChatThread,
+  ChatTurn,
   CommandResult,
   DependencyPreparation,
   RemoteEffect,
@@ -14,7 +15,8 @@ import { preparedCopy } from './preview-accept.ts';
 // a four-slice plan in that state, with the checks each slice ran and the records the tab reads
 // beside the thread, in the shapes the controller writes. work-held starts it held by a check
 // whose process CrewKite lost track of, and Release the thread opens the panel that releases it.
-// Nothing leaves the window.
+// graphs-running, graphs-stopped and graphs-manual start a plan on a crew with every role and the
+// Balanced graph, with the plan's own turns for its flow chart. Nothing leaves the window.
 
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const mint = (prefix: string, n: number) => `${prefix}_0${String(n).padStart(25, '0')}`;
@@ -34,6 +36,15 @@ const CREW: NonNullable<ChatThread['crew']> = {
     { role: 'orchestrator', selection: ANTHROPIC },
   ],
 };
+const BALANCED_CREW: NonNullable<ChatThread['crew']> = {
+  ...CREW,
+  members: [...CREW.members, { role: 'challenger', selection: OPENAI }],
+};
+const BALANCED = {
+  graphId: 'balanced',
+  rule: 'crew',
+  reason: "The thread's crew is Full crew.",
+} as const;
 
 type Slice = ChatPlanState['slices'][number];
 const SLICES: [string, Slice['difficulty'], number[], typeof OPENAI | typeof GOOGLE][] = [
@@ -205,20 +216,126 @@ function scene(state: string): Partial<ChatThread> | null {
           },
         ]),
       };
+    // The running plan of a crew with every role, on the Balanced graph the rules picked, for the
+    // plan's flow chart in the thread and in the Graphs card.
+    case 'graphs-running': {
+      const running = scene('work-running');
+      const plan = running?.plan;
+      if (!plan) return null;
+      return { ...running, crew: BALANCED_CREW, plan: { ...plan, graph: BALANCED, started: true } };
+    }
+    // The same plan paused after its first slice merged, with three slices never run.
+    case 'graphs-stopped':
+      return {
+        ...base,
+        crew: BALANCED_CREW,
+        flightMode: 'glide',
+        plan: {
+          ...plan('stopped', ['done', 'not-run', 'not-run', 'not-run']),
+          graph: BALANCED,
+          started: true,
+        },
+        checks: checks([
+          run(1, 'after-write', 'test', 'passed', 14),
+          run(1, 'after-write', 'lint', 'passed', 14, 2),
+          run(1, 'combined', 'test', 'passed', 9),
+          run(1, 'combined', 'lint', 'passed', 9, 2),
+        ]),
+      };
+    // A plan running in Manual, which builds and merges each slice and runs nothing between. Its
+    // third slice builds now.
+    case 'graphs-manual':
+      return {
+        ...base,
+        crew: BALANCED_CREW,
+        flightMode: 'manual',
+        plan: {
+          ...plan('running', ['done', 'done', 'running', 'queued'], {
+            step: 'build',
+            pending: false,
+            rounds: 0,
+            fixes: 0,
+            build: mint('trn', 93),
+          }),
+          graph: BALANCED,
+          started: true,
+        },
+        checks: checks([]),
+      };
     default:
       return null;
   }
 }
 
+/**
+ * The plan's own turns in a graphs state, in the shapes the controller writes: the orchestrator's
+ * plan, then each slice's build and the review, fix and checks the scene's check runs follow.
+ */
+function planTurns(state: string, taskId: string): ChatTurn[] {
+  const turn = (
+    n: number,
+    role: ChatTurn['role'],
+    minutes: number,
+    selection: ChatTurn['selection'],
+    slice?: number,
+    open = false,
+  ): ChatTurn => ({
+    id: mint('trn', n),
+    taskId,
+    sequence: n,
+    role,
+    selection,
+    userMessageId: mint('msg', 90),
+    assistantMessageId: null,
+    state: open ? 'running' : 'done',
+    startedAt: ago(minutes * 60_000),
+    endedAt: open ? null : ago((minutes - 1) * 60_000),
+    failure: null,
+    handoffFrom: null,
+    rules: null,
+    designSystem: null,
+    spend: null,
+    ...(slice === undefined ? {} : { slice }),
+  });
+  const planned = turn(90, 'orchestrator', 20, ANTHROPIC);
+  const first = [turn(91, 'assistant', 16, OPENAI, 1), turn(95, 'reviewer', 13, ANTHROPIC, 1)];
+  switch (state) {
+    case 'graphs-running':
+      return [
+        planned,
+        ...first,
+        turn(92, 'assistant', 8, GOOGLE, 2),
+        turn(96, 'reviewer', 5, ANTHROPIC, 2),
+        turn(97, 'fixer', 3, GOOGLE, 2, true),
+      ];
+    case 'graphs-stopped':
+      return [planned, ...first];
+    case 'graphs-manual':
+      return [
+        planned,
+        ...SLICES.slice(0, 3).map(([, , , selection], index) =>
+          turn(91 + index, 'assistant', 16 - 3 * index, selection, index + 1, index === 2),
+        ),
+      ];
+    default:
+      return [];
+  }
+}
+
+const GRAPH_STATES = new Set(['graphs-running', 'graphs-stopped', 'graphs-manual']);
+
 export type WorkPreview = {
   /** The thread fields the state starts from. Null outside the Work states. */
   thread: Partial<ChatThread> | null;
+  /** Turns the state adds to the demo thread, such as a plan's own. */
+  turns: ChatTurn[];
   command: (name: string, payload: Record<string, unknown>) => CommandResult | null;
 };
 
 export function workPreview(state: string | null, taskId: string): WorkPreview {
-  const thread = state?.startsWith('work-') ? scene(state) : null;
-  if (!state || !thread) return { thread: null, command: () => null };
+  const thread =
+    state?.startsWith('work-') || GRAPH_STATES.has(state ?? '') ? scene(state ?? '') : null;
+  if (!state || !thread) return { thread: null, turns: [], command: () => null };
   // The finished plan waits on an Accept that is running its required checks.
   const accept: AcceptanceAttempt | null =
     state === 'work-finished'
@@ -297,6 +414,7 @@ export function workPreview(state: string | null, taskId: string): WorkPreview {
   const read = (data: unknown) => ({ outcome: 'applied', data }) as CommandResult;
   return {
     thread,
+    turns: planTurns(state, taskId),
     command(name) {
       switch (name) {
         case 'ReadAcceptance':

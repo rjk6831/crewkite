@@ -1,0 +1,223 @@
+/* Flow charts of graphs: the chart, the thread's compact chart and the Graphs card in Settings. */
+.gc {
+  margin: 0;
+  /* A grid item keeps its content's width by default, which pushes a wide chart past its card. */
+  min-width: 0;
+}
+/* A chart draws at its own size. A column narrower than the chart scrolls sideways. */
+.gc-scroll {
+  overflow-x: auto;
+  border-radius: var(--radius-4);
+}
+.gc-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.gc-canvas {
+  position: relative;
+}
+.gc-canvas svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-ui);
+}
+.gc-group rect {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-dasharray: 4 4;
+}
+.gc-group text {
+  fill: var(--text-dim);
+  font-size: 12px;
+}
+.gc-edge path {
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 1.25;
+}
+.gc-edge.is-back path {
+  stroke-dasharray: 5 4;
+}
+.gc-edge text {
+  fill: var(--text-muted);
+  font-size: 12px;
+}
+.gc-arrowhead {
+  fill: var(--text-dim);
+}
+.gc-step {
+  color: var(--text-dim);
+}
+/* The box is the step's own rect. The icons hold rects too, and these rules leave them alone. */
+.gc-step > rect {
+  fill: var(--surface-raised);
+  stroke: var(--border-strong);
+  stroke-width: 1.25;
+}
+.gc-step.is-check > rect,
+.gc-step.is-effect > rect {
+  fill: var(--surface);
+}
+.gc-title {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+/* graph-chart.ts sizes the compact chart for this text. */
+.gc-title.is-short {
+  font-size: 12px;
+  font-weight: 500;
+  text-anchor: middle;
+}
+.gc-detail {
+  fill: var(--text-muted);
+  font-size: 12px;
+}
+.gc-count {
+  font-weight: 500;
+}
+.gc-icon {
+  stroke: currentColor;
+  fill: none;
+}
+.gc-state {
+  fill: currentColor;
+  font-size: 12px;
+  font-weight: 500;
+  text-anchor: end;
+}
+/* Each state pairs its color with an icon, and at full size with a word. */
+.gc-step.is-running {
+  color: var(--blue);
+}
+.gc-step.is-running > rect {
+  stroke: var(--blue);
+  stroke-width: 2;
+}
+.gc-step.is-passed {
+  color: var(--green);
+}
+.gc-step.is-passed > rect {
+  stroke: var(--green);
+}
+/* A turn that ended did its work, whatever it found, so it reads apart from a gate that passed. */
+.gc-step.is-done {
+  color: var(--text-muted);
+}
+/* Failed text sits on the plain surface, as it does elsewhere, so it keeps its contrast. */
+.gc-step.is-failed {
+  color: var(--red);
+}
+.gc-step.is-failed > rect {
+  fill: var(--surface);
+  stroke: var(--red);
+  stroke-width: 2;
+}
+.gc-step.is-stopped > rect,
+.gc-step.is-skipped > rect,
+.gc-step.is-manual > rect {
+  stroke-dasharray: 4 3;
+}
+.gc-step.is-skipped .gc-title,
+.gc-step.is-manual .gc-title {
+  fill: var(--text-dim);
+}
+/* At 14 px the Stopped icon's square reads only when filled. */
+.gc-step.is-stopped .gc-icon rect {
+  fill: currentColor;
+}
+.gc-hit {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-4);
+  background: transparent;
+  cursor: pointer;
+}
+.gc-hit:hover {
+  background: var(--accent-soft);
+}
+.gc-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The compact chart under the plan card. */
+.gc-plan {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-7);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-6);
+  background: var(--surface);
+}
+.gc-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+}
+.gc-plan-head h4 {
+  font-size: 12px;
+  font-weight: 600;
+}
+.gc-plan-head .th-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The Graphs card in Settings > Project > Harness. */
+.gc-list {
+  display: grid;
+  gap: var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gc-list-head {
+  margin: var(--space-6) 0 var(--space-4);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+.gc-item {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-7);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-5);
+}
+.gc-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+}
+.gc-item-head h4 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.gc-item-head .button {
+  margin-left: auto;
+}
+.gc-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.gc-note.is-gap {
+  color: var(--amber);
+}
+.gc-open {
+  display: grid;
+  gap: var(--space-6);
+}
+.gc-open .button {
+  justify-self: start;
+}
+.gc-open h3 {
+  font-size: 15px;
+  font-weight: 600;
+}

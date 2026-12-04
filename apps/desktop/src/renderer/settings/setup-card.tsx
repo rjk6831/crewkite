@@ -1,4 +1,6 @@
+import { catalogGraphs } from '@crewkite/contracts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { RecipeGraphs } from '../graphs/graphs-card.tsx';
 import { focusSection } from '../palette/focus-section.ts';
 import { readRecipes, readSchedules } from '../recipes/commands.ts';
 import { termLines } from '../recipes/model.ts';
@@ -24,6 +26,7 @@ import {
   newestOfPages,
   newestThread,
   type RowRead,
+  recipesLine,
   resultsLine,
   rowLine,
   type SetupLine,
@@ -138,6 +141,7 @@ export function SetupCard({
   workspace,
   projectId,
   contextChanged,
+  recipeGraphs,
   onOpenThread,
   onOpenRecipes,
 }: {
@@ -156,6 +160,8 @@ export function SetupCard({
   projectId: string;
   /** Moves when a writing rule, the design system or a note is saved on the Settings page. */
   contextChanged: number;
+  /** The project's recipe graphs, read once for this row and the Graphs card. */
+  recipeGraphs: RecipeGraphs;
   onOpenThread?: (taskId: string) => void;
   onOpenRecipes?: (projectId: string, view: RecipesView) => void;
 }) {
@@ -245,7 +251,12 @@ export function SetupCard({
     changed + checksChanged,
   );
   const loops = useRowRead(projectId, 'loops', () => readSchedules(source, projectId), changed);
-  const graphs = useRowRead(projectId, 'graphs', () => readRecipes(source, projectId), changed);
+  const recipeList = useRowRead(
+    projectId,
+    'recipes',
+    () => readRecipes(source, projectId),
+    changed,
+  );
   const results = useRowRead(projectId, 'results', () => readResults(source, projectId), changed);
 
   // The thread the row names. A failed read keeps the button only when the rail holds every page.
@@ -315,6 +326,22 @@ export function SetupCard({
         }
       : undefined;
 
+  // The built-in graphs never change. The recipe graphs come from the read the Graphs card draws.
+  const builtIn = {
+    total: catalogGraphs().length,
+    runnable: catalogGraphs().filter((entry) => !entry.unsupported).length,
+  };
+  const graphCount: RowRead<{ graphs: number; unread: number }> =
+    recipeGraphs.state === 'read'
+      ? {
+          state: 'read',
+          value: {
+            graphs: recipeGraphs.items.filter((item) => item.policy).length,
+            unread: recipeGraphs.items.filter((item) => !item.policy).length,
+          },
+        }
+      : recipeGraphs;
+
   const rows: {
     name: string;
     what: string;
@@ -348,10 +375,17 @@ export function SetupCard({
       open: recipes('schedules'),
     },
     {
+      name: 'Recipes',
+      what: termLines.recipes,
+      state: rowLine(recipeList, recipesLine),
+      open: recipes('recipes'),
+    },
+    {
       name: 'Graphs',
       what: termLines.graphs,
-      state: rowLine(graphs, graphsLine),
-      open: recipes('recipes'),
+      state: rowLine(graphCount, (count) => graphsLine(builtIn, count)),
+      // The Graphs card below draws every graph, so the row never leaves Settings to show one.
+      open: () => focusSection('settings-graphs'),
     },
     {
       name: 'Results',

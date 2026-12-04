@@ -276,6 +276,7 @@ export function createPreviewSource(): DesktopSource {
       scripts.set(taskId, script);
       if (taskId === fixtures.task.id && github.thread) script.patch(github.thread);
       if (taskId === fixtures.task.id && work.thread) script.patch(work.thread);
+      if (taskId === fixtures.task.id) script.addTurns(work.turns);
       if (taskId === fixtures.task.id && accept.thread) script.patch(accept.thread);
       if (taskId === fixtures.task.id && connections.thread) script.patch(connections.thread);
       if (taskId === fixtures.task.id && setup) script.patch(setup);
