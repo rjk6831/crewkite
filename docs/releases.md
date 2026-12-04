@@ -40,11 +40,11 @@ Recovery on the home where the Google hold happened, a live quota read and model
 
 One live run covered a brand-new thread with a Tandem crew whose builder billed an Anthropic API connection: two turns sent, the rail reported $0.10 and then $0.33, the review found nothing, and Accept committed the change to a fresh branch. A recipe saved from the New recipe editor ran once with one slice, merged one file and showed in Results. An OpenAI API turn has not run, because an OpenAI API connection offers no model when the OpenAI subscription sign-in is gone. No live run has exercised a recipe saved from a real plan thread, a loop on a real allowance, a loop across an app restart, or a design system with its check on a real project. The GitHub writes, the OpenAI-compatible Local servers and the feedback issue link have no live check either. Directory-preview import is not part of this release.
 
-## Version 0.1.0 distribution in preparation
+## Version 0.1.0
 
-The installed release is in preparation. Its fixed state layout follows [Proposed ADR 0041](adr/0041-installed-distribution.md). No signed DMG, browser first-open result or installed Linux launch is qualified by this entry. Final source, artifact checksums and the observed release checks belong here when they exist.
+[Version 0.1.0](https://github.com/rjk6831/crewkite/releases/tag/v0.1.0) is tagged `v0.1.0` at `a89cf34b`. It was the first installed release, and 0.3.0 replaces it. Its fixed state layout follows [Proposed ADR 0041](adr/0041-installed-distribution.md).
 
-Version 0.1.0 starts fresh installed state. Directory-preview import and installed rollback qualification wait for a later release. AppImages ship only if both architectures pass normal sandboxed launch on Ubuntu 24.04. RPM qualification requires build inspection and Fedora container installation; native Fedora desktop launch remains pending. [Distribution](distribution.md#installed-distribution-in-progress) records the required evidence.
+Version 0.1.0 started fresh installed state. Directory-preview import and installed rollback qualification wait for a later release. AppImages ship only if both architectures pass normal sandboxed launch on Ubuntu 24.04. RPM qualification requires build inspection and Fedora container installation; native Fedora desktop launch remains pending. [Distribution](distribution.md#installed-distribution-in-progress) records the required evidence.
 
 ## Earlier prereleases
 
