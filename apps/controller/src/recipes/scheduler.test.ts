@@ -47,6 +47,7 @@ const plan = reply(
         depends: [],
         difficulty: 'medium',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   })}\n\`\`\``,

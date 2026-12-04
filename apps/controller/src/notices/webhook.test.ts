@@ -752,7 +752,7 @@ test('a crew chain posts once at its end and nothing when the person stops it', 
   }
 });
 
-const sliceOf = (id: number) => ({
+const sliceOf = (id: number, doneWhen: string[]) => ({
   id,
   title: `Part ${id}`,
   brief: `Do part ${id}.`,
@@ -760,13 +760,15 @@ const sliceOf = (id: number) => ({
   depends: [],
   difficulty: 'medium',
   readOnly: false,
+  doneWhen,
 });
-const planOf = (count: number) =>
+/** Each slice names the checks in `doneWhen`, the thread's check when it has one. */
+const planOf = (count: number, doneWhen: string[] = []) =>
   reply(
     `\`\`\`json plan\n${JSON.stringify({
       planId: 'p1',
       goal: 'Split it.',
-      slices: Array.from({ length: count }, (_, at) => sliceOf(at + 1)),
+      slices: Array.from({ length: count }, (_, at) => sliceOf(at + 1, doneWhen)),
     })}\n\`\`\``,
   );
 const planned = {
@@ -850,7 +852,7 @@ test('a plan posts once for how it ends and nothing the person caused', {
       // The slice's checks wait on the person, who switches the thread to Manual and then allows
       // them. The plan stops for the person's switch, and the run's plan ends stopped.
       name: "a switch to Manual while a plan's question waits",
-      openai: [planOf(1), reply('Built.')],
+      openai: [planOf(1, ['custom:1']), reply('Built.')],
       policy: 'ask',
       run: async (thread) => {
         thread.configure({ checks: { add: 'node --version' } });

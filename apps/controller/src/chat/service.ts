@@ -1378,6 +1378,9 @@ export class ChatService {
     // A running plan merges its slices into the copy, so the copy Accept would freeze can move.
     if (this.plans.holds(thread))
       return blocked('thread-busy', 'Wait for the plan to finish or stop it, then accept.');
+    // A plan slice in the copy whose declared checks did not pass on what merged (ADR 0066).
+    const unverified = this.plans.unverified(task, thread);
+    if (unverified) return blocked('done-when-unmet', unverified);
     const root = this.deps.projectPath(task.projectId);
     if (!root) return blocked('project-not-found', 'Add the project again, then accept.');
     const base = thread.base;
@@ -2742,6 +2745,8 @@ export class ChatService {
               : `Discarded the changes to ${payload.path}. It matches the base commit ${short}.`,
     });
     this.observe(task.id, { kind: 'changes-discarded' });
+    // A slice whose unverified merge this discard undid no longer holds Accept (ADR 0066).
+    this.plans.heldMerges(task, this.thread(task.id));
     return { outcome: 'applied' };
   }
 
@@ -3187,6 +3192,8 @@ export class ChatService {
         }
         return this.stopCombinedChecks(taskId) || !!asked;
       },
+      sliceRecords: (taskId, turnId) => this.deps.store.planSlices(taskId, turnId),
+      putSliceRecord: (record) => this.deps.store.putPlanSlice(record),
       localContext: () => this.deps.localContext?.() ?? null,
       localSliceFits: this.deps.localSliceFits ?? localSliceFits,
       sliceCap: (taskId) => this.deps.store.recipeSliceCap(taskId),
@@ -3290,7 +3297,10 @@ export class ChatService {
 
   discardHunk(payload: Payload<'DiscardChatHunk'>): CommandResult {
     const result = changeCommands.discardHunk(this.changeHost(), payload);
-    if (result.outcome === 'applied') this.observe(payload.taskId, { kind: 'changes-discarded' });
+    if (result.outcome !== 'applied') return result;
+    this.observe(payload.taskId, { kind: 'changes-discarded' });
+    const task = this.task(payload.taskId);
+    if (task) this.plans.heldMerges(task, this.thread(task.id));
     return result;
   }
 
@@ -4516,6 +4526,8 @@ export class ChatService {
       // The next command or restart that finds every group gone clears this.
       ...(end.groups.length ? { ownershipUnknown: true } : {}),
     });
+    // A resolve turn a stop left open wrote the thread copy until now, at a quit or a restart too.
+    this.plans.stoppedResolve(turn.id);
     // The provider's limit line is for a turn it received. A turn the schedule's limit kept back
     // was never sent, and its own line says why.
     if (end.stopReason === 'limit' && end.spend !== null)
@@ -6989,6 +7001,7 @@ export class ChatService {
               family,
               this.deps.store.recipeSliceCap(turn.taskId),
               !!this.reportThread(turn.taskId),
+              thread.flightMode === 'manual' ? 'manual' : enabledChecks(thread),
             ),
         notes,
       );

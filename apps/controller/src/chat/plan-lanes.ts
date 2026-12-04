@@ -20,6 +20,7 @@ import {
   MAX_PLAN_CONFLICTS,
   planOrder,
 } from '@crewkite/contracts';
+import { hashCanonical } from '@crewkite/contracts/hash';
 import {
   blobToFile,
   type CandidateHash,
@@ -143,15 +144,35 @@ export function recordStep(input: {
 }
 
 /**
+ * One digest of a copy's files by path, mode and blob oid: what a commit of the copy would hold,
+ * under the Changes tab rules for links, special files and ignored paths (ADR 0066).
+ */
+function treeDigest(files: Iterable<CandidateHash>): string {
+  return hashCanonical(
+    [...files].map(({ path, mode, oid }) => [path, mode, oid]).sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
+
+/** The thread copy's tree digest, read from disk. */
+export function copyTree(root: string, base: string, threadScratch: string): string {
+  return treeDigest(hashCandidateFiles(threadScratch, root, scratchPlan(root, base)));
+}
+
+/**
  * `dropped` holds the paths only a review changed, outside the slice's own changes. `skipped`
  * holds the paths the replay after a resolve turn left out because they lead out of the thread
- * copy through a link.
+ * copy through a link. `stale` says the thread copy did not hold the expected tree, so nothing was
+ * written. `tree` is the thread copy's tree digest once the replay ends.
  */
 export type Replay = {
   applied: string[];
   conflicts: string[];
   dropped: string[];
   skipped: string[];
+  /** The slice's own changed paths that the thread copy now holds as the slice or a resolve left them. */
+  paths: string[];
+  stale: boolean;
+  tree: string;
 };
 
 /**
@@ -161,7 +182,9 @@ export type Replay = {
  * counts as a conflict. A slice with any conflict writes nothing, so a resolve turn that fails
  * leaves the thread copy as the finished slices left it. After the resolve turn, `resolved`
  * writes the clean paths and leaves each path the thread copy changed as the orchestrator left
- * it. A path only a review changed, outside the slice's own changes, is dropped.
+ * it. A path only a review changed, outside the slice's own changes, is dropped. With `expected`,
+ * a thread copy whose tree digest differs writes nothing and reads as stale. The digest comes from
+ * the read the replay compares against, so it costs no second pass over the copy.
  */
 export function replayLane(input: {
   root: string;
@@ -169,6 +192,7 @@ export function replayLane(input: {
   threadScratch: string;
   folder: string;
   resolved?: boolean;
+  expected?: string;
 }): Replay {
   const { root, base, threadScratch, folder } = input;
   const { plan, lane, startOf, changed } = laneState(root, base, folder);
@@ -177,6 +201,17 @@ export function replayLane(input: {
     ? new Set((JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned).own)
     : null;
   const thread = byPath(hashCandidateFiles(threadScratch, root, plan));
+  const before = treeDigest(thread.values());
+  if (input.expected !== undefined && input.expected !== before)
+    return {
+      applied: [],
+      conflicts: [],
+      dropped: [],
+      skipped: [],
+      paths: [],
+      stale: true,
+      tree: before,
+    };
   const clean: string[] = [];
   const conflicts: string[] = [];
   const dropped: string[] = [];
@@ -198,13 +233,24 @@ export function replayLane(input: {
     }
     clean.push(path);
   }
-  if (conflicts.length) return { applied: [], conflicts, dropped, skipped };
+  if (conflicts.length)
+    return { applied: [], conflicts, dropped, skipped, paths: [], stale: false, tree: before };
   const copy = laneCopy(folder);
   for (const path of clean) {
     const mine = lane.get(path);
     put(threadScratch, path, mine ? join(copy, path) : null, mine?.mode);
+    if (mine) thread.set(path, mine);
+    else thread.delete(path);
   }
-  return { applied: clean, conflicts, dropped, skipped };
+  return {
+    applied: clean,
+    conflicts,
+    dropped,
+    skipped,
+    paths: changed.filter((path) => (!own || own.has(path)) && !skipped.includes(path)),
+    stale: false,
+    tree: treeDigest(thread.values()),
+  };
 }
 
 /** The lane copy by path, where it started, and the paths it changed since, sorted. */

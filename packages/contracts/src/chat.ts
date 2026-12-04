@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ChatChecksEditSchema, ChatChecksStateSchema } from './checks.ts';
+import { ChatCheckSchema, ChatChecksEditSchema, ChatChecksStateSchema } from './checks.ts';
 import { ClientVersionStatusSchema } from './client-versions.ts';
 import { ChatPlanConflictsSchema, chatPlanLaneSchema } from './plan-lanes.ts';
 import { AllowSubagentsSchema, subagentActivityFields } from './subagents.ts';
@@ -239,6 +239,8 @@ const scratchPath = z
   );
 
 export const MAX_PLAN_SLICES = 8;
+/** The most checks one slice declares. A thread holds at most 16 checks. */
+export const MAX_DONE_WHEN = 16;
 export const ChatPlanSliceIdSchema = z.number().int().min(1).max(MAX_PLAN_SLICES);
 export const ChatPlanDifficultySchema = z.enum(['easy', 'medium', 'hard']);
 /** One slice of an orchestrator plan. The controller assigns it; `hint` only breaks ties. */
@@ -256,6 +258,12 @@ export const ChatPlanSliceSchema = z.strictObject({
     })
     .optional(),
   readOnly: z.boolean(),
+  /**
+   * The checks that must pass on the slice's own copy before it merges, by check ID from the
+   * thread's enabled checks (ADR 0066). The controller decides whether the list fits the project.
+   * A writing slice that leaves it out names no check, and its card gets an empty list.
+   */
+  doneWhen: z.array(ChatCheckSchema.shape.id).max(MAX_DONE_WHEN).optional(),
 });
 export type ChatPlanSlice = z.infer<typeof ChatPlanSliceSchema>;
 
@@ -363,6 +371,17 @@ export const GraphPickSchema = z
 export type GraphPick = z.infer<typeof GraphPickSchema>;
 
 /**
+ * One declared check of a slice and where it stands on the slice's final state. pending: no run
+ * on that state yet. not-run: the gate ended without running it, as when the commands were not
+ * allowed. Only a run the controller started sets passed or failed.
+ */
+export const ChatPlanDoneWhenSchema = z.strictObject({
+  checkId: ChatCheckSchema.shape.id,
+  label: ChatCheckSchema.shape.label,
+  status: z.enum(['pending', 'passed', 'failed', 'not-run']),
+});
+export type ChatPlanDoneWhen = z.infer<typeof ChatPlanDoneWhenSchema>;
+/**
  * The plan card. It travels on the thread record, so it carries titles and status and leaves the
  * briefs in the orchestrator's reply. `candidates` are the crew models, or after a handoff the
  * ranked families, a person can pick from before the slice runs. proposed waits for Run plan;
@@ -391,6 +410,14 @@ export const ChatPlanStateSchema = z
           lane: chatPlanLaneSchema(ChatTurnIdSchema).optional(),
           /** A blocked slice's paths that the thread copy changed too. */
           conflicts: ChatPlanConflictsSchema.optional(),
+          /**
+           * A writing slice's declared checks. Empty when it named none, as on a project with no
+           * check on or in a plan made in Manual, and the card shows no checks declared. Absent on
+           * a slice that reads, and on a card stored before the rule, which runs as plans did then.
+           */
+          doneWhen: z.array(ChatPlanDoneWhenSchema).max(MAX_DONE_WHEN).optional(),
+          /** Why the slice's write was refused, and the step that runs it on the copy as it is. */
+          replan: z.string().min(1).max(400).optional(),
         }),
       )
       .min(1)
@@ -411,12 +438,51 @@ export const ChatPlanStateSchema = z
      * did. Absent on a plan that has not started and on a card stored before plans recorded it.
      */
     started: z.boolean().optional(),
+    /**
+     * Set on a plan the orchestrator made in Manual, whose brief asks for no declared checks. Run
+     * in Balanced or Glide with a check on names the switch as the reason it refuses.
+     */
+    manual: z.literal(true).optional(),
   })
   .refine(
     (state) => new Set(state.slices.map((slice) => slice.id)).size === state.slices.length,
     'Each slice on the card needs its own id.',
   );
 export type ChatPlanState = z.infer<typeof ChatPlanStateSchema>;
+
+/**
+ * What the controller keeps for one writing slice of a plan once the plan runs (ADR 0066). The
+ * card shows a copy of `doneWhen`, where each declared check stands on the slice's latest state.
+ * `base` is the thread's base commit and a digest of every file the thread copy held, by path,
+ * mode and blob oid, when the slice last stood on it: at Run, and after each of the plan's own
+ * merges. `merged` is set only when the slice's work reaches the thread copy and by the checks
+ * after that merge: where each declared check stands on what merged, and the paths the slice
+ * changed. Accept reads it.
+ */
+export const ChatPlanSliceRecordSchema = z.strictObject({
+  taskId: id('tsk'),
+  orchestratorTurnId: ChatTurnIdSchema,
+  sliceId: ChatPlanSliceIdSchema,
+  doneWhen: z.array(ChatPlanDoneWhenSchema).max(MAX_DONE_WHEN),
+  base: z.strictObject({
+    commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+    tree: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  merged: z
+    .strictObject({
+      doneWhen: z.array(ChatPlanDoneWhenSchema).max(MAX_DONE_WHEN),
+      // Paths the controller read from the copy, held as the conflict list holds them.
+      paths: z.array(z.string().min(1).max(4096)),
+      /**
+       * Set when no merge wrote these paths: a resolve turn that did not end done wrote part of
+       * the slice into the thread copy, on its conflict paths.
+       */
+      resolveOnly: z.literal(true).optional(),
+    })
+    .nullable(),
+  updatedAt: timestamp,
+});
+export type ChatPlanSliceRecord = z.infer<typeof ChatPlanSliceRecordSchema>;
 
 export const ChatToolKindSchema = z.enum(['read', 'search', 'edit', 'command', 'other']);
 

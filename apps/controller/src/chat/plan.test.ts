@@ -7,6 +7,7 @@ import type { ChatCatalogEntry, ChatFamily, ChatPlan, ChatPlanSlice } from '@cre
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import {
   assignPlan,
+  doneWhenProblem,
   hasPlanBlock,
   type PlanFile,
   type PlanInputs,
@@ -60,6 +61,7 @@ const slice = (
   depends: id > 1 ? [id - 1] : [],
   difficulty,
   readOnly: false,
+  doneWhen: [],
   ...(hint ? { hint } : {}),
 });
 
@@ -436,6 +438,37 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     (parsePlan(block(JSON.stringify(outside))) as { error: string }).error,
     /slices\.0\.files\.0: A plan names files by their path inside the scratch copy\./,
   );
+  // A writing slice names a check while one is on, and a missing list names none. In Manual no
+  // check runs, so none is needed.
+  const { doneWhen: _list, ...bare } = slice(1, 'easy');
+  const doneWhen: [string, ChatPlanSlice[], string[], boolean, string | null][] = [
+    [
+      'a writing slice with none',
+      [slice(1, 'easy')],
+      ['custom:1'],
+      true,
+      'Slice 1 changes files and names no check in doneWhen. Name checks from this list: custom:1.',
+    ],
+    ['a writing slice with none in Manual', [slice(1, 'easy')], ['custom:1'], false, null],
+    [
+      'a reading slice with none',
+      [{ ...slice(1, 'easy'), readOnly: true }],
+      ['custom:1'],
+      true,
+      null,
+    ],
+    [
+      'a writing slice with no list',
+      [bare],
+      ['custom:1'],
+      true,
+      'Slice 1 changes files and names no check in doneWhen. Name checks from this list: custom:1.',
+    ],
+    ['a writing slice with no list and no check on', [bare], [], true, null],
+    ['a writing slice with no list in Manual', [bare], ['custom:1'], false, null],
+  ];
+  for (const [name, slices, enabled, needsOne, problem] of doneWhen)
+    assert.equal(doneWhenProblem(slices, enabled, needsOne), problem, name);
 });
 
 test('a matching rule picks the named builder or fixer, an unmatched slice goes to the builder member, and the fit check and ranking still apply', () => {
@@ -771,11 +804,19 @@ test('a slice replays only its own changes, and a blocked slice writes nothing u
     for (const [path, text] of Object.entries(row.thread ?? {}))
       writeFileSync(join(threadScratch, path), text);
     const input = { root, base, threadScratch, folder };
-    assert.deepEqual(replayLane(input), row.want, row.name);
+    // The tree digest and the slice's paths serve the stale-base guard and Accept, which the
+    // runner's claims cover.
+    const paths = ({
+      stale: _stale,
+      tree: _tree,
+      paths: _paths,
+      ...replay
+    }: ReturnType<typeof replayLane>) => replay;
+    assert.deepEqual(paths(replayLane(input)), row.want, row.name);
     if (row.resolve) {
       for (const [path, text] of Object.entries(row.resolve))
         writeFileSync(join(threadScratch, path), text);
-      assert.deepEqual(replayLane({ ...input, resolved: true }), row.after, row.name);
+      assert.deepEqual(paths(replayLane({ ...input, resolved: true })), row.after, row.name);
     }
     for (const [path, text] of Object.entries(row.files)) assert.equal(at(path), text, row.name);
     // Each row starts from the same thread copy.

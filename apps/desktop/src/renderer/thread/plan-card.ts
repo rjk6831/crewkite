@@ -32,6 +32,13 @@ export type PlanSliceView = {
   waitsOn: string | null;
   /** The paths a blocked slice conflicts on in the thread copy. */
   conflicts: string | null;
+  /**
+   * The checks a writing slice must pass before it merges, each with where it stands, or that it
+   * declared none. Null on a slice that reads and on a card from before slices declared checks.
+   */
+  doneWhen: string | null;
+  /** Why the slice's write was refused, and the Run that builds it on the copy as it is. */
+  replan: string | null;
   /** Balanced lets the person pick among these before the plan runs. */
   picker: readonly ChatPlanAssignment[] | null;
 };
@@ -48,6 +55,14 @@ export type PlanCardView = {
   rows: PlanSliceView[];
 };
 
+/** Where one declared check stands on the slice's final state, after its label. */
+const doneWhenWord: Record<NonNullable<Slice['doneWhen']>[number]['status'], string> = {
+  pending: 'not run yet',
+  passed: 'passed',
+  failed: 'failed',
+  'not-run': 'did not run',
+};
+
 const waiting = (slice: Slice) => slice.status === 'queued' || slice.status === 'not-run';
 const runnable = (slice: Slice) =>
   waiting(slice) || slice.status === 'failed' || slice.status === 'blocked';
@@ -56,7 +71,8 @@ const runnable = (slice: Slice) =>
  * What the plan card shows and offers, from the controller's plan state and the thread's flight
  * mode. The controller decides the plan and runs it; the card only asks.
  *
- * Manual runs nothing on its own: Run plan, and Run on each slice. Balanced waits for Run plan, with
+ * Manual runs nothing on its own: Run plan, and Run on each slice. A slice that declared checks does
+ * not run in Manual, and Run says to switch to Balanced or Glide. Balanced waits for Run plan, with
  * a family picker per slice and Cancel. Glide starts at once and shows status with Stop. A plan that
  * stopped or finished lets a failed or unrun slice be run on its own in every mode, once the slices
  * it depends on are done.
@@ -83,6 +99,12 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
         slice.status === 'blocked' && slice.conflicts?.length
           ? `Conflicts in the thread copy: ${slice.conflicts.join(', ')}`
           : null,
+      doneWhen: slice.doneWhen
+        ? slice.doneWhen.length
+          ? `Done when: ${slice.doneWhen.map((check) => `${check.label} ${doneWhenWord[check.status]}`).join(', ')}`
+          : 'No checks declared'
+        : null,
+      replan: slice.replan ? `Not merged. ${slice.replan}` : null,
       picker:
         flight === 'balanced' && open && waiting(slice) && slice.candidates.length > 1
           ? slice.candidates

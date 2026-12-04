@@ -60,6 +60,39 @@ export function parsePlan(reply: string): { plan: ChatPlan } | { error: string }
   return { error: `The plan does not match the schema. ${issues.join('; ')}` };
 }
 
+/**
+ * Why the plan's done-when lists do not fit the thread's enabled checks, or null (ADR 0066). The
+ * words go to the orchestrator on its second try and into the line when that fails too. While the
+ * project has a check on, a slice that writes names at least one enabled check, unless `needsOne`
+ * is false, as in Manual, where no check runs after a turn. With none on, it names none, and its
+ * card says no checks are declared. A slice that only reads runs no gate, so it names none either.
+ * A slice with no list counts as one that names none. Its card still gets an empty list, so only
+ * a card stored before the rule has a writing slice without one.
+ */
+export function doneWhenProblem(
+  slices: readonly Pick<ChatPlanSlice, 'id' | 'readOnly' | 'doneWhen'>[],
+  enabled: readonly string[],
+  needsOne = true,
+): string | null {
+  const on = new Set(enabled);
+  const choose = on.size
+    ? `Name checks from this list: ${enabled.join(', ')}.`
+    : 'The project has no check switched on, so doneWhen stays empty.';
+  for (const slice of slices) {
+    const named = slice.doneWhen ?? [];
+    if (slice.readOnly && named.length)
+      return `Slice ${slice.id} only reads, so its doneWhen stays empty.`;
+    const unknown = named.filter((check) => !on.has(check));
+    if (unknown.length)
+      return `Slice ${slice.id} names ${unknown.join(', ')} in doneWhen, and that is no enabled check. ${choose}`;
+    if (new Set(named).size !== named.length)
+      return `Slice ${slice.id} names a check twice in doneWhen.`;
+    if (needsOne && !slice.readOnly && on.size && !named.length)
+      return `Slice ${slice.id} changes files and names no check in doneWhen. ${choose}`;
+  }
+  return null;
+}
+
 // A provider the person rules out as a worker, such as "don't use Google" or "no OpenAI for this".
 // The negation leads straight to the name, with at most a use verb, its object, a preposition and
 // an article between, and the name ends the clause or takes a word like model, provider or crew.

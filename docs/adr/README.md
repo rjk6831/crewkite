@@ -63,6 +63,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0063](0063-design-tokens-have-references-modes-and-an-enforcement-mode.md) | Design tokens have references, modes and an enforcement mode | Proposed |
 | [0064](0064-a-chat-threads-effects-and-webhook-posts-have-a-ledger-row.md) | A chat thread's effects and webhook posts have a ledger row | Proposed |
 | [0065](0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md) | The controller picks each plan's graph from a locked catalog | Proposed |
+| [0066](0066-a-slice-merges-only-on-its-declared-checks-and-its-recorded-base.md) | A slice merges only on its declared checks and its recorded base | Proposed |
 
 ## Writing a new record
 

@@ -11,6 +11,7 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   type ChatAttachment,
+  type ChatCheck,
   type ChatFamily,
   type ChatRole,
   MAX_PLAN_SLICES,
@@ -543,9 +544,18 @@ export function reportBrief(
   ].join('\n\n');
 }
 
-/** The example in the orchestrator brief. A test parses it with the plan schema. */
-export const PLAN_EXAMPLE =
-  '{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"], "depends": [1], "difficulty": "medium", "readOnly": false}]}';
+/** A check's name in the orchestrator brief. A custom check's label is its command, which stays out. */
+const checkName = (check: Pick<ChatCheck, 'id' | 'label'>) =>
+  check.id.startsWith('custom:') ? `custom check ${check.id.slice('custom:'.length)}` : check.label;
+
+/**
+ * The example in the orchestrator brief. Its slices declare the first check switched on, or none
+ * when the project has none, as the brief's doneWhen rule says.
+ */
+const planExample = (check: string | undefined) => {
+  const doneWhen = JSON.stringify(check ? [check] : []);
+  return `{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false, "doneWhen": ${doneWhen}}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"], "depends": [1], "difficulty": "medium", "readOnly": false, "doneWhen": ${doneWhen}}]}`;
+};
 
 /**
  * Brief for an orchestrator turn. It reads, then answers a question itself or proposes one plan
@@ -558,7 +568,10 @@ export function orchestratorContext(
   family: ChatFamily,
   sliceCap: number = MAX_PLAN_SLICES,
   report = false,
+  checks: readonly Pick<ChatCheck, 'id' | 'label'>[] | 'manual' = [],
 ): string {
+  // Manual runs no check after a turn, so its plans declare none (ADR 0066).
+  const listed = checks === 'manual' ? [] : checks;
   return [
     `You are the orchestrator in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
     readOnlyRules(family, 'plan the work'),
@@ -569,7 +582,7 @@ export function orchestratorContext(
     `${report ? 'Split' : 'For that work, split'} the request into slices that one model can each finish in one turn. CrewKite checks the plan and assigns each slice inside the crew: every slice runs on the crew builder, and a hard slice runs on the crew fixer when the crew has one. No provider outside the crew takes a slice, and Local takes one only when a crew role is Local. When the crew builder reaches its usage limit and Continue on another provider is on, the handoff rule may still move a slice to another provider. A provider the person rules out in the message, such as "do not assign anything to Local", takes no slice, and CrewKite reads that from the message itself. Slices whose dependencies are done start together, each in its own copy of the project, with at most one turn per provider at a time. Each slice that changes files gets a review.`,
     'The slices are the parallel workers, and CrewKite starts them after your turn. Your own turn only reads and plans, so you start no agent to do the work. When the person asks for a number of agents or subagents, split the work into that many slices where it divides that way, leave the independent ones without depends, and say in your summary which slices run side by side.',
     'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
-    PLAN_EXAMPLE,
+    planExample(listed[0]?.id),
     'Rules:',
     '- planId: letters, digits, dot, underscore or hyphen, at most 64 characters.',
     '- goal: at most 2,000 characters.',
@@ -579,6 +592,12 @@ export function orchestratorContext(
     '- depends: ids of the slices that must finish first. No cycles.',
     '- difficulty: easy for a small change a small local model can make from the named files alone; medium for a change across a few files that needs judgment; hard for design work or a change that needs much of the codebase in view.',
     '- readOnly: true when the slice only reads, such as an investigation, and changes no file.',
+    // ADR 0066: the controller runs these and merges a slice only once each one passed.
+    checks === 'manual'
+      ? '- doneWhen: leave it empty on every slice. The thread runs in Manual, where no check runs after a turn.'
+      : listed.length
+        ? `- doneWhen: the ids of the project checks that must pass in the slice's own copy before its work merges. CrewKite runs them itself. A slice that changes files names at least one, and a slice that only reads names none. The checks switched on, by id and name: ${listed.map((check) => `${check.id} (${checkName(check)})`).join(', ')}.`
+        : '- doneWhen: the project has no check switched on, so leave it empty on every slice. The plan card then says no checks are declared.',
     '- hint is optional and can be left out. hint.family only breaks a tie when the handoff rule moves a slice out of the crew.',
   ].join('\n');
 }

@@ -51,7 +51,8 @@ const write = (content: string, text: string, ...paths: string[]): ChatScriptSte
   ),
   ...reply(text),
 ];
-const planOf = (count: number, planId = 'p1', readOnly = false) =>
+/** Each writing slice names the checks in `doneWhen`, the recipe's check when it has one. */
+const planOf = (count: number, planId = 'p1', readOnly = false, doneWhen: string[] = []) =>
   reply(
     `\`\`\`json plan\n${JSON.stringify({
       planId,
@@ -64,6 +65,7 @@ const planOf = (count: number, planId = 'p1', readOnly = false) =>
         depends: [],
         difficulty: 'medium',
         readOnly,
+        ...(readOnly ? {} : { doneWhen }),
       })),
     })}\n\`\`\``,
   );
@@ -334,7 +336,7 @@ test('a plan leaves one record per step, with who ran it and what the first chec
     crew: crewOf('orchestrator', 'builder', 'reviewer', 'challenger'),
     checks: ['node gate.mjs'],
     openai: [
-      planOf(1),
+      planOf(1, 'p1', false, ['custom:1']),
       write('export const net = 1;\n', 'Built.'),
       reply('Rounding drops a cent.\nFindings: 1'),
       write('export const net = 2;\n', 'Fixed.'),
@@ -541,6 +543,7 @@ test('two builders on one model keep their own records and their own rows', {
         depends: [],
         difficulty: id === 1 ? 'easy' : 'hard',
         readOnly: false,
+        doneWhen: [],
       })),
     })}\n\`\`\``,
   );

@@ -3,12 +3,15 @@ import { join } from 'node:path';
 import {
   beforeRun,
   type ChatCatalogRead,
+  type ChatCheck,
+  type ChatCheckRun,
   type ChatCrew,
   type ChatCrewChain,
   type ChatFamily,
   ChatFamilySchema,
   type ChatModelSelection,
   type ChatPlan,
+  type ChatPlanSliceRecord,
   type ChatPlanState,
   type ChatQueuedMessage,
   type ChatRole,
@@ -36,11 +39,12 @@ import {
   stepTurn,
 } from '../recipes/events.ts';
 import { listChanges } from './changes.ts';
-import { type CheckStage, type ChecksOutcome, stageChecks } from './checks.ts';
+import { type CheckStage, type ChecksOutcome, enabledChecks, stageChecks } from './checks.ts';
 import { detectType } from './files.ts';
 import {
   type AssignedRoute,
   assignPlan,
+  doneWhenProblem,
   graphMissing,
   hasPlanBlock,
   type PlanFile,
@@ -50,11 +54,13 @@ import {
   type SliceRole,
 } from './plan.ts';
 import {
+  copyTree,
   laneCopy,
   laneFolder,
   listedConflicts,
   order,
   prepareLaneCopy,
+  type Replay,
   readySlices,
   recordStep,
   replayLane,
@@ -102,6 +108,20 @@ function onlyReads(parsed: ReturnType<typeof parsePlan>, report: ReportThread | 
   if (!report || 'error' in parsed || parsed.plan.slices.every((slice) => slice.readOnly))
     return parsed;
   return { error: writes(report) };
+}
+
+/**
+ * A plan whose slices do not declare their checks the way the thread's enabled checks ask fails
+ * the way one over the cap does (ADR 0066), and the orchestrator hears why once.
+ */
+function declares(parsed: ReturnType<typeof parsePlan>, thread: ChatThread) {
+  if ('error' in parsed) return parsed;
+  const problem = doneWhenProblem(
+    parsed.plan.slices,
+    enabledChecks(thread).map((check) => check.id),
+    thread.flightMode !== 'manual',
+  );
+  return problem ? { error: problem } : parsed;
 }
 
 /** Why a thread that reports refuses a slice that writes, while its run is going and after. */
@@ -254,6 +274,12 @@ export type PlanHost = {
   ) => Promise<PlanChecks>;
   /** End the plan's runs, and the question before them. Only the plan calls it. */
   stopCombinedChecks: (taskId: string) => boolean;
+  /**
+   * The records of the thread's writing slices: one plan's, named by its orchestrator turn, or
+   * with none named every plan's.
+   */
+  sliceRecords: (taskId: string, orchestratorTurnId?: string) => ChatPlanSliceRecord[];
+  putSliceRecord: (record: ChatPlanSliceRecord) => void;
   /** The loaded Local model's context length, or null. */
   localContext: () => number | null;
   localSliceFits: PlanInputs['localSliceFits'];
@@ -500,6 +526,31 @@ export class PlanRunner {
     });
   }
 
+  /**
+   * A resolve turn that a stop left open kept writing the thread copy for the plan until it
+   * ended. The card names it as the turn of a blocked slice in a plan that no longer runs. Its
+   * slice records move to the copy as the turn left it (ADR 0066). True when `turnId` was such a
+   * turn. The controller calls this as it records the turn's end, whether the turn ended on its
+   * own, at a quit or in recovery after a crash, so nothing between the stop and the end is lost.
+   */
+  stoppedResolve(turnId: string): boolean {
+    const turn = this.host.turn(turnId);
+    const task = turn && this.host.task(turn.taskId);
+    if (!turn || !task || turn.slice === undefined) return false;
+    const thread = this.host.thread(task.id);
+    const plan = thread.plan;
+    const slice = plan && find(plan, turn.slice);
+    if (
+      !plan ||
+      plan.phase === 'running' ||
+      slice?.status !== 'blocked' ||
+      slice.turnId !== turn.id
+    )
+      return false;
+    this.rebase(task, thread, plan, slice);
+    return true;
+  }
+
   /** Move every running plan on. A family that freed in another thread may let a lane start. */
   wake() {
     for (const taskId of this.host.planThreads())
@@ -577,6 +628,9 @@ export class PlanRunner {
   ) {
     let thread = this.host.thread(task.id);
     if (thread.plan?.phase !== 'running') return;
+    const resolving = thread.plan.slices.find(
+      (slice) => slice.lane?.step === 'resolve' && !slice.lane.pending,
+    );
     for (const slice of thread.plan.slices) {
       if (slice.lane && !slice.lane.pending && slice.turnId && this.open(slice.turnId))
         this.host.stopTurn(task.id, slice.turnId, cause);
@@ -587,6 +641,9 @@ export class PlanRunner {
     if (this.checking.has(task.id)) this.host.stopCombinedChecks(task.id);
     this.closing.delete(task.id);
     this.combining.delete(task.id);
+    // A resolve turn wrote the thread copy for the plan, so whatever it wrote before this stop is
+    // no outside change for the slices not done, those that merge below included (ADR 0066).
+    if (resolving) this.rebase(task, thread, thread.plan, resolving);
     // A slice whose chain finished and only waited for its turn to merge keeps its work: it
     // merges now, in plan order, ahead of the stop.
     for (const id of order(thread.plan)) {
@@ -595,10 +652,24 @@ export class PlanRunner {
         thread = this.merge(task, thread, slice, true).thread;
     }
     const plan = thread.plan as ChatPlanState;
+    // A slice whose merged work has a declared check with no pass on it, as when the checks after
+    // its resolve turn never ended, shows failed with where its checks stand on what merged, so
+    // Run takes it again (ADR 0066).
+    const unverified = new Map(
+      this.host
+        .sliceRecords(task.id, plan.orchestratorTurnId)
+        .flatMap((record) =>
+          record.merged?.doneWhen.some((check) => check.status !== 'passed')
+            ? [[record.sliceId, record.merged.doneWhen] as const]
+            : [],
+        ),
+    );
     const slices = plan.slices.map(({ lane: _lane, ...slice }) =>
       slice.status === 'queued' || slice.status === 'running'
         ? { ...slice, status: 'not-run' as const }
-        : slice,
+        : slice.status === 'done' && unverified.has(slice.id)
+          ? { ...slice, status: 'failed' as const, doneWhen: unverified.get(slice.id) }
+          : slice,
     );
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'stopped', slices } });
     this.recipes.delete(task.id);
@@ -720,6 +791,10 @@ export class PlanRunner {
         `The graph changed to ${graphName(graph)}. Check the plan card and press Run again.`,
       );
     }
+    const undeclared = this.undeclared(thread, plan);
+    if (undeclared) return blocked('done-when-changed', undeclared);
+    const unchecked = this.uncheckedInManual(thread, plan, one);
+    if (unchecked) return blocked('done-when-manual', unchecked);
     const changes: Record<number, Partial<Slice>> = {};
     const picked: string[] = [];
     for (const override of payload.overrides ?? []) {
@@ -754,12 +829,24 @@ export class PlanRunner {
         changes[slice.id] = {
           ...changes[slice.id],
           status: runs ? 'queued' : 'not-run',
-          ...(runs ? { turnId: null, lane: undefined, conflicts: undefined } : {}),
+          ...(runs
+            ? {
+                turnId: null,
+                lane: undefined,
+                conflicts: undefined,
+                replan: undefined,
+                ...(slice.doneWhen
+                  ? { doneWhen: slice.doneWhen.map((check) => ({ ...check, status: 'pending' })) }
+                  : {}),
+              }
+            : {}),
         };
       }
     // Every plan on a thread that reports is a report plan, a card stored without the mark too. It
     // names no report message until it writes a new one.
     const report = reporting ? { report: { messageId: null } } : {};
+    const unread = this.recordRun(task, thread, plan, changes, !!retry || !!one);
+    if (unread) return blocked('scratch-unreadable', unread);
     this.put(task, thread, { ...plan, ...report, graph, started: true, phase: 'running' }, changes);
     this.started(thread, plan);
     this.observe(task, { kind: 'plan-started' });
@@ -859,7 +946,10 @@ export class PlanRunner {
       this.ended(task, 'finished', '');
       return this.host.notice('finished', task, '');
     }
-    const parsed = onlyReads(withinCap(parsePlan(reply), this.host.sliceCap?.(task.id)), report);
+    const parsed = declares(
+      onlyReads(withinCap(parsePlan(reply), this.host.sliceCap?.(task.id)), report),
+      thread,
+    );
     if ('error' in parsed) {
       const retried = this.host.message(turn)?.startsWith(PLAN_RETRY);
       if (!retried && !sentMessage(thread) && !thread.activeTurnId) {
@@ -884,7 +974,7 @@ export class PlanRunner {
       return;
     }
     const plan = parsed.plan;
-    const { rows: slices, unassigned } = assignPlan(plan, {
+    const { rows, unassigned } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
       now: Date.parse(this.host.now()),
@@ -900,6 +990,7 @@ export class PlanRunner {
       files: this.files(task.id, plan),
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
     });
+    const slices = rows.map((row) => this.declaredRow(thread, plan, row));
     // The person may switch to a smaller crew while the orchestrator plans, or before a rerun of
     // its turn. A crew that lacks a role or builder the graph uses leaves the card waiting, and Run
     // refuses with the same line until the crew has it again. A new plan starts with no pick of
@@ -908,7 +999,7 @@ export class PlanRunner {
     const crew = thread.crew ?? NO_CREW;
     const missing = graphMissing(recipe?.graph, crew);
     const glides = thread.flightMode === 'glide' && !missing;
-    const state: ChatPlanState = {
+    let state: ChatPlanState = {
       planId: plan.planId,
       orchestratorTurnId: turn.id,
       goal: plan.goal,
@@ -917,6 +1008,7 @@ export class PlanRunner {
       slices,
       ...(report ? { report: { messageId: null } } : {}),
       graph: selectGraph({ recipe, crew: thread.crew ?? null }),
+      ...(thread.flightMode === 'manual' ? { manual: true as const } : {}),
     };
     // A plan whose graph has no record would run with nothing to say what it ran, so it stops.
     if (!this.record(task, state)) {
@@ -926,7 +1018,17 @@ export class PlanRunner {
       this.host.notice('failed', task, text);
       return;
     }
+    // Glide runs the plan now, so its slices record what they stand on now. A copy that cannot be
+    // read leaves the plan waiting for Run plan, with a line that says why it did not start.
+    const queued = Object.fromEntries(
+      slices.map((slice) => [slice.id, { status: 'queued' as const }]),
+    );
+    const unread =
+      state.phase === 'running' ? this.recordRun(task, thread, state, queued, false) : null;
+    if (unread) state = { ...state, phase: 'proposed', started: false };
     this.host.putThread(task, { ...thread, plan: state });
+    if (unread)
+      this.host.line(task, `The plan did not start. ${unread} Choose Run plan to try again.`);
     if (state.phase === 'running') this.started(thread, state);
     const waits = state.phase === 'proposed';
     this.observe(task, {
@@ -970,6 +1072,8 @@ export class PlanRunner {
       const unfit =
         !this.policy(thread).localFallback && lane.step === 'build' && outgrewLocal(turn);
       const status = lane.step === 'resolve' ? 'blocked' : stopped ? 'not-run' : 'failed';
+      // A resolve turn wrote the thread copy for the plan, so its edits are no outside change.
+      if (lane.step === 'resolve') this.rebase(task, thread, plan, slice);
       this.put(task, thread, plan, { [id]: { status, lane: undefined } });
       // A turn the client ended on its own is a failure. Any other stop was asked for.
       const limited =
@@ -1006,8 +1110,12 @@ export class PlanRunner {
       // The slice's clean paths go in only now, beside the conflicts the orchestrator merged.
       const merged = this.merge(task, thread, slice, false, true);
       if (merged.thread.plan?.phase !== 'running') return false;
-      if (!merged.changed || !this.checksOn(merged.thread, 'merge')) return true;
-      effects.push(() => this.combine(task.id, id));
+      // What the orchestrator merged is the slice's final state now, so its declared checks run on
+      // the thread copy whatever the merge stage names (ADR 0066). One switched off since has no
+      // run there, which fails the slice.
+      const declared = !!this.sliceRecord(task.id, plan, id)?.doneWhen.length;
+      if (!merged.changed || !(declared || this.checksOn(merged.thread, 'merge'))) return true;
+      effects.push(() => this.combine(task.id, id, declared));
       return false;
     }
     // A slice's own changes are what its builder and fixes changed. What only a review or a
@@ -1034,29 +1142,30 @@ export class PlanRunner {
       );
       return false;
     }
-    // The slice's writing turn passes its gate in its own copy before the lane moves on.
-    if (
-      (lane.step === 'build' || lane.step === 'fix') &&
-      !slice.readOnly &&
-      this.checksOn(thread, 'slice')
-    ) {
-      const step = lane.step;
-      effects.push(() => this.gate(task.id, id, turn.id, step));
-      return true;
-    }
-    if (lane.step === 'build') {
-      this.put(task, thread, plan, next(this.onward(thread, slice, lane)));
-      return true;
-    }
-    if (lane.step === 'fix') {
+    if (lane.step === 'build' || lane.step === 'fix') {
+      // The writing turn changed the slice's final state, so no declared check has run on it.
+      const pending = this.verdicts(task.id, plan, id, null);
+      // The slice's writing turn passes its gate in its own copy before the lane moves on.
+      if (!slice.readOnly && this.gated(thread, id)) {
+        if (pending) this.put(task, thread, plan, { [id]: pending });
+        const step = lane.step;
+        effects.push(() => this.gate(task.id, id, turn.id, step));
+        return true;
+      }
+      // A slice that declared a check no gate runs now, as in Manual or with the check switched
+      // off, can never merge, so it stops before its review and challenge (ADR 0066).
+      if (pending?.doneWhen?.length) {
+        this.put(task, thread, plan, { [id]: { ...pending, status: 'failed', lane: undefined } });
+        // A switch to Manual is the person's own doing, so it posts no failure.
+        const failed = thread.flightMode !== 'manual';
+        this.stopAt(task, `at slice ${id}`, unmetCause(thread, id, pending.doneWhen), failed);
+        return false;
+      }
       // A crew with no reviewer gets a fix only from the gate. With the checks switched off
       // since, that fix merges.
-      this.put(
-        task,
-        thread,
-        plan,
-        next({ ...this.onward(thread, slice, lane), fixes: lane.fixes + 1 }),
-      );
+      const fixes = lane.fixes + (lane.step === 'fix' ? 1 : 0);
+      const onward = { ...this.onward(thread, slice, lane), fixes };
+      this.put(task, thread, plan, { [id]: { ...pending, lane: { ...lane, ...onward } } });
       return true;
     }
     // A review or a challenge states its findings, and they go to the fixer while fixes remain.
@@ -1390,17 +1499,43 @@ export class PlanRunner {
       );
     };
     step();
-    let replay: ReturnType<typeof replayLane>;
+    // A slice merges only on its record (ADR 0066): every declared check passed on its final state,
+    // and the thread stands where the plan left it. A resolve turn wrote the thread copy for the
+    // plan, so that replay is checked by the checks after it.
+    const record = slice.readOnly || resolved ? undefined : this.sliceRecord(task.id, plan, id);
+    const unmet = record?.doneWhen.filter((check) => check.status !== 'passed') ?? [];
+    const refuse = (cause: string, replan?: string) => {
+      step('failed');
+      return this.refuse(task, thread, id, cause, stopping, replan);
+    };
+    if (unmet.length) return refuse(unmetCause(thread, id, unmet));
+    if (record && thread.base && record.base.commit !== thread.base)
+      return refuse(
+        ...moved(
+          id,
+          `the thread's base moved from ${short(record.base.commit)} to ${short(thread.base)} outside the plan`,
+        ),
+      );
+    let replay: Replay;
     try {
       if (!root || !thread.base) throw Error('The project is no longer registered.');
       replay = slice.readOnly
-        ? { applied: [], conflicts: [], dropped: [], skipped: [] }
+        ? {
+            applied: [],
+            conflicts: [],
+            dropped: [],
+            skipped: [],
+            paths: [],
+            stale: false,
+            tree: '',
+          }
         : replayLane({
             root,
             base: thread.base,
             threadScratch: this.host.scratchDirectory(task.id),
             folder,
             resolved,
+            ...(record ? { expected: record.base.tree } : {}),
           });
     } catch (error) {
       const failed = this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
@@ -1410,10 +1545,28 @@ export class PlanRunner {
       this.halt(task, `slice ${id} could not merge.${why}`.replace(/\.$/, ''), true, 'failed');
       return { thread: this.host.thread(task.id), changed: false };
     }
+    if (replay.stale) return refuse(...moved(id, 'the thread copy changed outside the plan'));
     const { applied, conflicts, dropped, skipped } = replay;
     if (!conflicts.length) {
+      const card =
+        slice.readOnly || !thread.base
+          ? null
+          : this.merged(
+              task.id,
+              plan,
+              id,
+              { commit: thread.base, tree: replay.tree },
+              replay.paths,
+              resolved,
+            );
       const saved = this.put(task, thread, plan, {
-        [id]: { status: 'done', turnId: lane.build, lane: undefined, conflicts: undefined },
+        [id]: {
+          status: 'done',
+          turnId: lane.build,
+          lane: undefined,
+          conflicts: undefined,
+          ...card,
+        },
       });
       step('done');
       const named = (paths: readonly string[]) =>
@@ -1452,6 +1605,354 @@ export class PlanRunner {
       `Slice ${id} blocked: ${plural(conflicts.length, 'file conflicts', 'files conflict')} with the thread copy: ${named}${more}. ${stopping ? 'Run it again from the plan card.' : 'The orchestrator gets one turn to resolve it.'}`,
     );
     return { thread: saved, changed: false };
+  }
+
+  /**
+   * Refuse a slice's merge (ADR 0066). Nothing of it reaches the thread copy, and it shows failed,
+   * where Retry runs it again. `replan` is the card's reason when the base moved. A refusal while
+   * the plan stops writes its own line; otherwise the stop's line says it.
+   */
+  private refuse(
+    task: Task,
+    thread: ChatThread,
+    id: number,
+    cause: string,
+    stopping: boolean,
+    replan?: string,
+  ): { thread: ChatThread; changed: boolean } {
+    const failed = this.put(task, thread, thread.plan as ChatPlanState, {
+      [id]: { status: 'failed', lane: undefined, ...(replan ? { replan } : {}) },
+    });
+    if (stopping) {
+      this.host.line(task, `Slice ${id} did not merge: ${cause}.`);
+      return { thread: failed, changed: false };
+    }
+    this.halt(task, `slice ${id} did not merge: ${cause}`, true, 'failed');
+    return { thread: this.host.thread(task.id), changed: false };
+  }
+
+  /**
+   * After slice `id` merged, the copy as that merge left it is what every slice of the plan that
+   * is not done stands on, the merged slice too, since the change is the plan's own (ADR 0066).
+   * The slice's record keeps where its declared checks stand on what merged and the paths it
+   * changed. After a resolve turn that is what the orchestrator merged, so no declared check has
+   * run on it yet. Returns the card change for the slice, or null when it has no record.
+   */
+  private merged(
+    taskId: string,
+    plan: ChatPlanState,
+    id: number,
+    base: ChatPlanSliceRecord['base'],
+    paths: string[],
+    resolved: boolean,
+  ): Partial<Slice> | null {
+    const updatedAt = this.host.now();
+    let own: ChatPlanSliceRecord | null = null;
+    for (const record of this.host.sliceRecords(taskId, plan.orchestratorTurnId)) {
+      if (record.sliceId === id) {
+        const doneWhen = resolved ? pending(record) : record.doneWhen;
+        own = { ...record, doneWhen, base, merged: { doneWhen, paths }, updatedAt };
+        this.host.putSliceRecord(own);
+      } else if (find(plan, record.sliceId)?.status !== 'done')
+        this.host.putSliceRecord({ ...record, base, updatedAt });
+    }
+    return own && { doneWhen: own.doneWhen };
+  }
+
+  /**
+   * Where each check slice `id` declared stands on its latest state: pending with no runs yet, or
+   * as the controller's own runs on that state ended. A declared check missing from the runs did
+   * not run. `onMerged` marks runs on what the slice merged, the only ones Accept reads. Returns
+   * the card change, or null when the slice declared nothing.
+   */
+  private verdicts(
+    taskId: string,
+    plan: ChatPlanState,
+    id: number,
+    runs: readonly ChatCheckRun[] | null,
+    onMerged = false,
+  ): Partial<Slice> | null {
+    const record = this.sliceRecord(taskId, plan, id);
+    if (!record?.doneWhen.length) return null;
+    const doneWhen = runs
+      ? record.doneWhen.map((check) => {
+          const run = runs.findLast((value) => value.checkId === check.checkId);
+          const status = !run ? 'not-run' : run.status === 'passed' ? 'passed' : 'failed';
+          return { ...check, status } as const;
+        })
+      : pending(record);
+    const merged = onMerged && record.merged ? { ...record.merged, doneWhen } : record.merged;
+    this.host.putSliceRecord({ ...record, doneWhen, merged, updatedAt: this.host.now() });
+    return { doneWhen };
+  }
+
+  /**
+   * The checks after a clean merge ran on what merged. Each declared check among them stands on
+   * the slice's merged work as it ended there, so one that fails holds Accept (ADR 0066).
+   */
+  private checkedMerge(
+    taskId: string,
+    plan: ChatPlanState,
+    id: number,
+    runs: readonly ChatCheckRun[],
+  ) {
+    const record = this.sliceRecord(taskId, plan, id);
+    if (!record?.merged) return;
+    const doneWhen = record.merged.doneWhen.map((check) => {
+      const run = runs.findLast((value) => value.checkId === check.checkId);
+      return run ? { ...check, status: run.status === 'passed' ? 'passed' : 'failed' } : check;
+    }) as DoneWhen;
+    const merged = { ...record.merged, doneWhen };
+    this.host.putSliceRecord({ ...record, merged, updatedAt: this.host.now() });
+  }
+
+  /**
+   * Every slice of `plan` that is not done stands on the thread copy as it is now. `resolving` is
+   * the slice whose resolve turn ended without done. When the copy moved from that slice's record,
+   * the turn wrote part of the slice into it, so the record keeps that as merged with no declared
+   * check passed. Accept then refuses until a Run of the slice merges (ADR 0066).
+   */
+  private rebase(task: Task, thread: ChatThread, plan: ChatPlanState, resolving?: Slice) {
+    const root = this.host.projectPath(task);
+    if (!root || !thread.base) return;
+    let tree: string;
+    try {
+      tree = copyTree(root, thread.base, this.host.scratchDirectory(task.id));
+    } catch {
+      // The next merge reads the copy again and refuses on what it finds.
+      return;
+    }
+    const base = { commit: thread.base, tree };
+    for (const record of this.host.sliceRecords(task.id, plan.orchestratorTurnId)) {
+      if (find(plan, record.sliceId)?.status === 'done') continue;
+      const wrote = record.sliceId === resolving?.id && record.base.tree !== tree;
+      const merged = wrote
+        ? {
+            doneWhen: pending(record),
+            paths: resolving.conflicts ?? [],
+            resolveOnly: true as const,
+          }
+        : record.merged;
+      this.host.putSliceRecord({ ...record, base, merged, updatedAt: this.host.now() });
+    }
+  }
+
+  /** The record of a writing slice of `plan`, from when the plan ran. */
+  private sliceRecord(taskId: string, plan: ChatPlanState, id: number) {
+    return this.host
+      .sliceRecords(taskId, plan.orchestratorTurnId)
+      .find((record) => record.sliceId === id);
+  }
+
+  /** The enabled checks slice `id` of the thread's plan declared, from its record. */
+  private declared(thread: ChatThread, id: number): ChatCheck[] {
+    const record = thread.plan && this.sliceRecord(thread.taskId, thread.plan, id);
+    const named = new Set(record?.doneWhen.map((check) => check.checkId));
+    return enabledChecks(thread).filter((check) => named.has(check.id));
+  }
+
+  /**
+   * A stage with slice `id`'s declared checks in it, whatever the recipe's stage names, since the
+   * slice merges only once each of them passed (ADR 0066).
+   */
+  private withDeclared(thread: ChatThread, stage: CheckStage, id: number): CheckStage {
+    const declared = this.declared(thread, id).map((check) => check.command);
+    return stage.commands === null || !declared.length
+      ? stage
+      : { ...stage, commands: [...stage.commands, ...declared] };
+  }
+
+  /** Whether a writing turn of slice `id` runs its gate: outside Manual, with a check to run. */
+  private gated(thread: ChatThread, id: number): boolean {
+    const stage = this.withDeclared(thread, this.checkStage(thread, 'slice'), id);
+    return thread.flightMode !== 'manual' && stageChecks(thread, stage).length > 0;
+  }
+
+  /**
+   * Why Accept refuses the thread's plan work, or null (ADR 0066): a slice of any of the thread's
+   * plans merged work whose declared checks did not pass on what merged, and the thread copy still
+   * changes a path that slice changed. Only the controller's records count. A plan from before the
+   * rule has none and refuses nothing.
+   */
+  unverified(task: Task, thread: ChatThread): string | null {
+    const [held] = this.heldMerges(task, thread);
+    if (!held) return null;
+    const { record, left } = held;
+    const n = record.sliceId;
+    const unmet = (record.merged?.doneWhen ?? []).filter((check) => check.status !== 'passed');
+    const files = `${left.slice(0, 3).join(', ')}${left.length > 3 ? ` and ${left.length - 3} more` : ''}`;
+    const current = record.orchestratorTurnId === thread.plan?.orchestratorTurnId;
+    if (record.merged?.resolveOnly) {
+      const one = left.length === 1;
+      const wrote = `wrote ${files} into the thread copy, and its done-when ${unmet.length === 1 ? 'check' : 'checks'} did not run on ${one ? 'it' : 'them'}.`;
+      const discard = one ? 'that file' : 'those files';
+      return current
+        ? `Slice ${n}'s resolve turn ${wrote} Run slice ${n} again, or discard ${discard}.`
+        : `A resolve turn of slice ${n} of an earlier plan ${wrote} Discard ${discard}.`;
+    }
+    return current
+      ? `Slice ${n} merged, and ${unmetWords(unmet)} on what merged. Nothing was published. Run slice ${n} again from the plan card, or discard the files it changed: ${files}.`
+      : `Slice ${n} of an earlier plan merged, and ${unmetWords(unmet)} on what merged. Nothing was published. Discard the files it changed: ${files}.`;
+  }
+
+  /**
+   * The merges whose declared checks did not pass on what merged, each with the paths it changed
+   * that the thread copy still changes. A merge whose paths all match the base again, as after a
+   * discard, is settled: its record forgets it, so a later edit of those paths brings no refusal
+   * back. A copy that cannot be read keeps every merge with all its paths, so Accept refuses on
+   * the declared checks before it reads the copy. Call it inside the command's transaction.
+   */
+  heldMerges(task: Task, thread: ChatThread) {
+    const unmet = this.host
+      .sliceRecords(task.id)
+      .filter((record) => record.merged?.doneWhen.some((check) => check.status !== 'passed'));
+    const root = this.host.projectPath(task);
+    if (!unmet.length || !root || !thread.base) return [];
+    let changed: Set<string> | null = null;
+    try {
+      const listing = listChanges(root, this.host.scratchDirectory(task.id), thread.base);
+      changed = new Set(listing.entries.map((entry) => entry.path));
+    } catch {
+      changed = null;
+    }
+    const held: { record: ChatPlanSliceRecord; left: string[] }[] = [];
+    for (const record of unmet) {
+      const paths = record.merged?.paths ?? [];
+      const left = changed ? paths.filter((path) => changed.has(path)) : paths;
+      if (left.length || !changed) held.push({ record, left });
+      else this.host.putSliceRecord({ ...record, merged: null, updatedAt: this.host.now() });
+    }
+    return held;
+  }
+
+  /**
+   * Why Run refuses in Manual (ADR 0066): Manual runs no checks after a turn, so a writing slice
+   * that declared one could never merge. Run says so before any builder turn starts.
+   */
+  private uncheckedInManual(
+    thread: ChatThread,
+    plan: ChatPlanState,
+    one: Slice | undefined,
+  ): string | null {
+    if (thread.flightMode !== 'manual') return null;
+    const declares = plan.slices.find(
+      (slice) =>
+        slice.status !== 'done' &&
+        (!one || slice.id === one.id) &&
+        !slice.readOnly &&
+        !!slice.doneWhen?.length,
+    );
+    return declares
+      ? `Slice ${declares.id} declares checks that must pass before it merges, and Manual runs no checks after a turn. Switch the flight mode to Balanced or Glide, then run it.`
+      : null;
+  }
+
+  /**
+   * Record each writing slice a Run queues (ADR 0066): the checks it declared and the base it
+   * stands on. Run plan keeps a slice's recorded base, so a change outside the plan since then is
+   * caught at its merge. Run on one slice and Retry are the person's word to run on the copy as it
+   * stands, so `again` records the base again. A slice written before the rule has no list and no
+   * record, so it runs as plans did then. Returns why the copy could not be read, or null.
+   */
+  private recordRun(
+    task: Task,
+    thread: ChatThread,
+    plan: ChatPlanState,
+    changes: Record<number, Partial<Slice>>,
+    again: boolean,
+  ): string | null {
+    const records = new Map(
+      this.host
+        .sliceRecords(task.id, plan.orchestratorTurnId)
+        .map((record) => [record.sliceId, record]),
+    );
+    const fresh = plan.slices.filter(
+      (slice) =>
+        !slice.readOnly &&
+        slice.doneWhen !== undefined &&
+        changes[slice.id]?.status === 'queued' &&
+        (again || !records.has(slice.id)),
+    );
+    if (!fresh.length) return null;
+    let base: ChatPlanSliceRecord['base'];
+    try {
+      const root = this.host.projectPath(task);
+      if (!root || !thread.base) throw Error('The project is no longer registered.');
+      const tree = copyTree(root, thread.base, this.host.scratchDirectory(task.id));
+      base = { commit: thread.base, tree };
+    } catch (error) {
+      return `The thread copy could not be read. ${error instanceof Error ? error.message : ''}`.trim();
+    }
+    const labels = new Map(enabledChecks(thread).map((check) => [check.id, check.label]));
+    const updatedAt = this.host.now();
+    for (const slice of fresh) {
+      const earlier = records.get(slice.id);
+      this.host.putSliceRecord(
+        earlier
+          ? { ...earlier, base, updatedAt }
+          : {
+              taskId: task.id,
+              orchestratorTurnId: plan.orchestratorTurnId,
+              sliceId: slice.id,
+              doneWhen: (slice.doneWhen ?? []).map(({ checkId, label }) => ({
+                checkId,
+                label: labels.get(checkId) ?? label,
+                status: 'pending',
+              })),
+              base,
+              merged: null,
+              updatedAt,
+            },
+      );
+    }
+    return null;
+  }
+
+  /**
+   * Why the plan cannot run on the checks switched on now (ADR 0066), as when a declared check was
+   * switched off, or a check was switched on after a plan that declared none. A new plan fixes
+   * it. The lists come from the card. A card stored before the rule has none and runs as it did
+   * then, and Manual asks for none. A plan made in Manual names that switch as the cause.
+   */
+  private undeclared(thread: ChatThread, plan: ChatPlanState): string | null {
+    const left = plan.slices.flatMap((slice) =>
+      !slice.readOnly && slice.doneWhen && slice.status !== 'done'
+        ? [{ ...slice, doneWhen: slice.doneWhen.map((check) => check.checkId) }]
+        : [],
+    );
+    const on = new Set(enabledChecks(thread).map((check) => check.id));
+    if (!doneWhenProblem(left, [...on], thread.flightMode !== 'manual')) return null;
+    const off = left.find((slice) => slice.doneWhen.some((check) => !on.has(check)));
+    if (off) {
+      const names = (find(plan, off.id)?.doneWhen ?? [])
+        .filter((check) => !on.has(check.checkId))
+        .map((check) => check.label);
+      return `Slice ${off.id} must pass ${names.join(', ')} before it merges, and that check is switched off now. Switch it on, or send the request again for a new plan.`;
+    }
+    const bare = left.find((slice) => !slice.doneWhen.length);
+    if (!bare) return null;
+    return plan.manual
+      ? `Slice ${bare.id} was planned in Manual, so it names no check that must pass before it merges, and ${thread.flightMode === 'glide' ? 'Glide' : 'Balanced'} runs one after each turn. Switch back to Manual, or send the request again for a new plan.`
+      : `Slice ${bare.id} names no check that must pass before it merges, and the project has checks switched on now. Send the request again for a new plan.`;
+  }
+
+  /**
+   * A writing slice's card row lists the checks it declared, none passed yet. A new plan gives
+   * every writing row a list, empty where Manual left it out, so only a card from before the rule
+   * has a writing row without one.
+   */
+  private declaredRow(thread: ChatThread, plan: ChatPlan, row: Slice): Slice {
+    if (row.readOnly) return row;
+    const named = plan.slices.find((slice) => slice.id === row.id)?.doneWhen ?? [];
+    const labels = new Map(enabledChecks(thread).map((check) => [check.id, check.label]));
+    return {
+      ...row,
+      doneWhen: named.map((checkId) => ({
+        checkId,
+        label: labels.get(checkId) ?? checkId,
+        status: 'pending',
+      })),
+    };
   }
 
   /**
@@ -1660,7 +2161,8 @@ export class PlanRunner {
       const lane = slice?.lane;
       return slice?.turnId === turnId && lane?.step === step && !lane.pending ? slice : undefined;
     };
-    const stage = this.checkStage(this.host.thread(taskId), 'slice');
+    const thread = this.host.thread(taskId);
+    const stage = this.withDeclared(thread, this.checkStage(thread, 'slice'), id);
     this.queue(taskId, async () => {
       if (!current()) return;
       const copy = laneCopy(laneFolder(this.host.scratchDirectory(taskId), id));
@@ -1690,10 +2192,11 @@ export class PlanRunner {
     const plan = thread.plan as ChatPlanState;
     const lane = slice.lane as Lane;
     const id = slice.id;
+    let verdict: Partial<Slice> | null = null;
     const fail = (cause: string) => {
       // A stop from the person leaves the slice not run, as a stopped turn does.
       const status = result?.outcome === 'stopped' ? 'not-run' : 'failed';
-      this.put(task, thread, plan, { [id]: { status, lane: undefined } });
+      this.put(task, thread, plan, { [id]: { status, lane: undefined, ...verdict } });
       this.stopAt(task, `at slice ${id}`, cause, !byPerson(result, thread));
     };
     const outcome = standing(result, thread);
@@ -1706,6 +2209,8 @@ export class PlanRunner {
         result: gateResult(outcome),
       });
     if (typeof outcome === 'string') return fail(outcome);
+    // Only the controller's own runs on this state stand for the slice's declared checks.
+    verdict = this.verdicts(task.id, plan, id, outcome.runs);
     const policy = this.policy(thread);
     const fixes = lane.fixes + (step === 'fix' ? 1 : 0);
     if (outcome.outcome === 'failed') {
@@ -1721,7 +2226,7 @@ export class PlanRunner {
       );
       if (slice.turnId) this.briefs.set(slice.turnId, outcome.brief ?? '');
       this.put(task, thread, plan, {
-        [id]: { lane: { ...lane, step: 'fix', pending: true, fixes } },
+        [id]: { ...verdict, lane: { ...lane, step: 'fix', pending: true, fixes } },
       });
       return this.pump(task, effects);
     }
@@ -1732,8 +2237,15 @@ export class PlanRunner {
       );
     if (outcome.outcome === 'passed')
       this.host.line(task, `Checks passed in slice ${id}: ${labels(outcome, 'passed')}.`);
+    // A declared check that did not run, such as one the person did not allow, keeps the slice
+    // from merging, so nothing else runs in its lane.
+    const unmet = this.sliceRecord(task.id, plan, id)?.doneWhen.filter(
+      (check) => check.status !== 'passed',
+    );
+    if (unmet?.length)
+      return fail(`${unmetWords(unmet)}. Run slice ${id} again from the plan card`);
     const next = this.onward(thread, slice, lane);
-    this.put(task, thread, plan, { [id]: { lane: { ...lane, ...next, fixes } } });
+    this.put(task, thread, plan, { [id]: { ...verdict, lane: { ...lane, ...next, fixes } } });
     this.pump(task, effects);
   }
 
@@ -1743,11 +2255,14 @@ export class PlanRunner {
    * checks. A plan that stopped in the step that merged, as when the next slice could not start,
    * runs none.
    */
-  private combine(taskId: string, id: number) {
-    if (this.host.thread(taskId).plan?.phase !== 'running') return;
+  private combine(taskId: string, id: number, resolved = false) {
+    const thread = this.host.thread(taskId);
+    if (thread.plan?.phase !== 'running') return;
     const mark = Symbol(String(id));
     this.combining.set(taskId, mark);
-    const stage = this.checkStage(this.host.thread(taskId), 'merge');
+    // After a resolve turn the slice's declared checks run here, on what merged.
+    const merging = this.checkStage(thread, 'merge');
+    const stage = resolved ? this.withDeclared(thread, merging, id) : merging;
     const current = () =>
       this.combining.get(taskId) === mark && this.host.thread(taskId).plan?.phase === 'running';
     this.queue(taskId, async () => {
@@ -1760,7 +2275,7 @@ export class PlanRunner {
       this.combining.delete(taskId);
       this.work((effects) => {
         const task = this.host.task(taskId);
-        if (task) this.combined(task, id, result, effects);
+        if (task) this.combined(task, id, result, effects, resolved);
       });
       this.host.wakeQueues();
     });
@@ -1770,12 +2285,18 @@ export class PlanRunner {
    * The checks after a merge ended. A failure leaves the slice failed, so Retry runs it again,
    * and stops the plan with the slice named. A pass lets the next slice merge.
    */
-  private combined(task: Task, id: number, result: PlanChecks | null, effects: Effects) {
-    const thread = this.host.thread(task.id);
+  private combined(
+    task: Task,
+    id: number,
+    result: PlanChecks | null,
+    effects: Effects,
+    resolved: boolean,
+  ) {
+    let thread = this.host.thread(task.id);
     const where = `after slice ${id} merged`;
     // `failed` also covers a check whose process may still run.
     if (result?.outcome === 'failed')
-      this.put(task, thread, thread.plan as ChatPlanState, { [id]: { status: 'failed' } });
+      thread = this.put(task, thread, thread.plan as ChatPlanState, { [id]: { status: 'failed' } });
     const outcome = standing(result, thread);
     const anchor = thread.plan && find(thread.plan, id)?.turnId;
     if (anchor)
@@ -1786,8 +2307,26 @@ export class PlanRunner {
         trigger: 'combined',
         result: gateResult(outcome),
       });
-    if (typeof outcome === 'string')
-      return this.stopAt(task, where, outcome, !byPerson(result, thread));
+    if (typeof outcome === 'string') {
+      // A held result says nothing for sure about what merged, so a pass in it verifies nothing.
+      // A failure on what merged still stands (ADR 0066).
+      const failed = result?.runs.filter((run) => run.status !== 'passed') ?? [];
+      const plan = thread.plan as ChatPlanState;
+      if (resolved) this.verdicts(task.id, plan, id, failed, true);
+      else this.checkedMerge(task.id, plan, id, failed);
+      const named = failed
+        .filter((run) => run.status === 'failed')
+        .map((run) => run.label)
+        .join(', ');
+      const cause = named ? `${outcome}, and ${named} failed` : outcome;
+      return this.stopAt(task, where, cause, !byPerson(result, thread));
+    }
+    // After a resolve turn these runs are the only ones on what the slice merged. After a clean
+    // merge each declared check they ran stands as it ended on what merged.
+    const plan = thread.plan as ChatPlanState;
+    const verdict = resolved ? this.verdicts(task.id, plan, id, outcome.runs, true) : null;
+    if (verdict) thread = this.put(task, thread, plan, { [id]: verdict });
+    else this.checkedMerge(task.id, plan, id, outcome.runs);
     if (outcome.outcome === 'failed')
       return this.stopAt(
         task,
@@ -1802,6 +2341,18 @@ export class PlanRunner {
       );
     if (outcome.outcome === 'passed')
       this.host.line(task, `Checks passed after slice ${id} merged: ${labels(outcome, 'passed')}.`);
+    const unmet = verdict
+      ? this.sliceRecord(task.id, plan, id)?.doneWhen.filter((check) => check.status !== 'passed')
+      : undefined;
+    if (unmet?.length) {
+      this.put(task, thread, thread.plan as ChatPlanState, { [id]: { status: 'failed' } });
+      return this.stopAt(
+        task,
+        where,
+        `${unmetWords(unmet)} on what merged. Run slice ${id} again from the plan card`,
+        true,
+      );
+    }
     this.pump(task, effects);
   }
 
@@ -1970,14 +2521,45 @@ export class PlanRunner {
   ): ChatThread {
     // A field set to undefined leaves the record, so the card never carries a stale lane.
     const slices = plan.slices.map((slice) => {
-      const { lane, conflicts, ...rest } = { ...slice, ...changes[slice.id] };
-      return { ...rest, ...(lane ? { lane } : {}), ...(conflicts ? { conflicts } : {}) };
+      const { lane, conflicts, replan, ...rest } = { ...slice, ...changes[slice.id] };
+      return {
+        ...rest,
+        ...(lane ? { lane } : {}),
+        ...(conflicts ? { conflicts } : {}),
+        ...(replan ? { replan } : {}),
+      };
     });
     return this.host.putThread(task, { ...thread, plan: { ...plan, slices } });
   }
 }
 
 const merge: Partial<Lane> = { step: 'merge', pending: false };
+
+type DoneWhen = ChatPlanSliceRecord['doneWhen'];
+
+/** A record's declared checks with no run on the slice's latest state yet. */
+const pending = (record: ChatPlanSliceRecord): DoneWhen =>
+  record.doneWhen.map((check) => ({ ...check, status: 'pending' }));
+
+/** The declared checks that did not pass, in words for the plan's line. */
+const unmetWords = (unmet: DoneWhen) =>
+  `its done-when ${unmet.length === 1 ? 'check' : 'checks'} did not pass: ${unmet
+    .map((check) => `${check.label} ${check.status === 'failed' ? 'failed' : 'did not run'}`)
+    .join(', ')}`;
+
+/** Why a slice with declared checks that did not pass cannot merge, and the step that recovers it. */
+const unmetCause = (thread: ChatThread, id: number, unmet: DoneWhen) =>
+  thread.flightMode === 'manual'
+    ? `${unmetWords(unmet)}. Manual runs no checks after a turn. Switch to Balanced or Glide and run slice ${id} again from the plan card`
+    : `${unmetWords(unmet)}. Run slice ${id} again from the plan card`;
+
+/** The cause and the card's reason for a slice whose base moved outside the plan. */
+const moved = (id: number, reason: string): [string, string] => {
+  const next = `Run slice ${id} again from the plan card to build it on the copy as it stands`;
+  return [`${reason}. ${next}`, `${reason[0]?.toUpperCase()}${reason.slice(1)}. ${next}.`];
+};
+
+const short = (commit: string) => commit.slice(0, 7);
 
 /** The crew role whose model runs each lane step. The resolve turn runs on the orchestrator's. */
 const LANE_ROLE = {
