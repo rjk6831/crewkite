@@ -1,11 +1,24 @@
 import { z } from 'zod';
+import {
+  type DesignTokens,
+  DesignTokensSchema,
+  flattenTokens,
+  isReferenceToken,
+  MAX_GROUP_TOKENS,
+  ModifiersSchema,
+  SchemaOneTokensSchema,
+  TokenGroupSchema,
+  TokenPathSchema,
+  tokenProblem,
+} from './design-tokens.ts';
 
 // A project's design system. The canonical copy is a file in the project at a path the person
 // picks, so people and every tool read the same source. The controller records each saved version
 // and its hash, delivers the current one to every writing role, and checks changed files against
 // its tokens. Tokens follow the W3C design tokens community format where it fits: `$type`,
 // `$value` and `$description`, with dimension and duration values as `{ value, unit }`. Colors are
-// CSS color strings, which is what every import source already holds.
+// CSS color strings, which is what every import source already holds. design-tokens.ts holds the
+// token model, its modes and the functions that resolve them.
 
 const id = (prefix: string) =>
   z.string().regex(new RegExp(`^${prefix}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`));
@@ -39,114 +52,8 @@ const projectPath = z
 
 /** The most bytes a design system takes as JSON. */
 export const DESIGN_SYSTEM_BYTES = 256 * 1024;
-/** The most tokens one group holds. */
-export const MAX_GROUP_TOKENS = 200;
 /** The most findings one design check reports. */
 export const MAX_DESIGN_FINDINGS = 500;
-
-export const TokenNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
-export const TokenGroupSchema = z.enum(['color', 'type', 'spacing', 'radius', 'shadow', 'motion']);
-export type TokenGroup = z.infer<typeof TokenGroupSchema>;
-/** A token by group and name, such as `color.accent` or `spacing.md`. */
-export const TokenPathSchema = z
-  .string()
-  .regex(/^(?:color|type|spacing|radius|shadow|motion)\.[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
-
-const description = { $description: line(500).optional() };
-const color = line(100);
-const dimension = z.strictObject({ value: z.number(), unit: z.enum(['px', 'rem']) });
-const shadowLayer = z.strictObject({
-  color,
-  offsetX: dimension,
-  offsetY: dimension,
-  blur: dimension,
-  spread: dimension,
-  inset: z.boolean().optional(),
-});
-const unit = z.number().min(0).max(1);
-
-const ColorTokenSchema = z.strictObject({
-  $type: z.literal('color'),
-  $value: color,
-  ...description,
-});
-const DimensionTokenSchema = z.strictObject({
-  $type: z.literal('dimension'),
-  $value: dimension,
-  ...description,
-});
-const FontFamilyTokenSchema = z.strictObject({
-  $type: z.literal('fontFamily'),
-  $value: z.union([line(100), z.array(line(100)).min(1).max(20)]),
-  ...description,
-});
-const FontWeightTokenSchema = z.strictObject({
-  $type: z.literal('fontWeight'),
-  $value: z.union([
-    z.number().int().min(1).max(1000),
-    z.enum([
-      'thin',
-      'hairline',
-      'extra-light',
-      'ultra-light',
-      'light',
-      'normal',
-      'regular',
-      'book',
-      'medium',
-      'semi-bold',
-      'demi-bold',
-      'bold',
-      'extra-bold',
-      'ultra-bold',
-      'black',
-      'heavy',
-      'extra-black',
-      'ultra-black',
-    ]),
-  ]),
-  ...description,
-});
-const DurationTokenSchema = z.strictObject({
-  $type: z.literal('duration'),
-  $value: z.strictObject({ value: z.number().nonnegative(), unit: z.enum(['ms', 's']) }),
-  ...description,
-});
-const CubicBezierTokenSchema = z.strictObject({
-  $type: z.literal('cubicBezier'),
-  $value: z.tuple([unit, z.number(), unit, z.number()]),
-  ...description,
-});
-const ShadowTokenSchema = z.strictObject({
-  $type: z.literal('shadow'),
-  $value: z.union([shadowLayer, z.array(shadowLayer).min(1).max(8)]),
-  ...description,
-});
-const NumberTokenSchema = z.strictObject({
-  $type: z.literal('number'),
-  $value: z.number(),
-  ...description,
-});
-
-export const TokenSchema = z.discriminatedUnion('$type', [
-  ColorTokenSchema,
-  DimensionTokenSchema,
-  FontFamilyTokenSchema,
-  FontWeightTokenSchema,
-  DurationTokenSchema,
-  CubicBezierTokenSchema,
-  ShadowTokenSchema,
-  NumberTokenSchema,
-]);
-export type Token = z.infer<typeof TokenSchema>;
-
-const group = <T extends z.ZodType>(token: T) =>
-  z
-    .record(TokenNameSchema, token)
-    .refine(
-      (tokens) => Object.keys(tokens).length <= MAX_GROUP_TOKENS,
-      `A group holds at most ${MAX_GROUP_TOKENS} tokens.`,
-    );
 
 const doLines = z.array(line(300)).max(20);
 export const DesignComponentSchema = z.strictObject({
@@ -168,34 +75,101 @@ export type DesignRule = z.infer<typeof DesignRuleSchema>;
 
 const uniqueIds = (items: readonly { id: string }[]) =>
   new Set(items.map((item) => item.id)).size === items.length;
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+// A group in a group: an object under a top-level group that holds no `$value`.
+const nestsGroups = (tokens: Record<string, unknown>) =>
+  Object.values(tokens).some(
+    (group) =>
+      isObject(group) &&
+      Object.values(group).some((child) => isObject(child) && !('$value' in child)),
+  );
+
+/** The schema numbers this version reads. */
+export const DESIGN_SCHEMAS = [1, 2] as const;
 
 export const DesignSystemSchema = z
   .strictObject({
-    schema: z.literal(1),
-    tokens: z.strictObject({
-      color: group(ColorTokenSchema),
-      /** Families, weights, sizes and line heights. */
-      type: group(
-        z.discriminatedUnion('$type', [
-          FontFamilyTokenSchema,
-          FontWeightTokenSchema,
-          DimensionTokenSchema,
-          NumberTokenSchema,
-        ]),
-      ),
-      spacing: group(DimensionTokenSchema),
-      radius: group(DimensionTokenSchema),
-      shadow: group(ShadowTokenSchema),
-      motion: group(z.discriminatedUnion('$type', [DurationTokenSchema, CubicBezierTokenSchema])),
+    // Schema 1 is the shape 0.3.0 reads. A file that needs references, nested groups or modes is
+    // schema 2, which 0.3.0 refuses at this key, so it never reads half a file.
+    schema: z.literal(DESIGN_SCHEMAS, {
+      error: 'This file needs a newer CrewKite. This version reads design system schemas 1 and 2.',
     }),
+    // The schema number picks the rules for the tokens, so they are read below, once it is known.
+    tokens: z.custom<DesignTokens>(isObject, 'Tokens are an object of six groups.'),
+    /** Modes: values that change with theme, contrast, density, motion or brand. */
+    modifiers: ModifiersSchema.optional(),
     components: z.array(DesignComponentSchema).max(100).refine(uniqueIds, 'Component IDs differ.'),
     rules: z.array(DesignRuleSchema).max(100).refine(uniqueIds, 'Rule IDs differ.'),
+  })
+  .superRefine((system, context) => {
+    // Schema 1 reads with 0.3.0's rules, so a file 0.3.0 saved reads as it did there, a value in
+    // braces included. Schema 2 reads references and nested groups.
+    if (system.schema === 1 && (system.modifiers !== undefined || nestsGroups(system.tokens))) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Schema 1 holds no nested groups or modes. Save it as schema 2.',
+        path: ['schema'],
+      });
+      return;
+    }
+    const tokens = (system.schema === 1 ? SchemaOneTokensSchema : DesignTokensSchema).safeParse(
+      system.tokens,
+    );
+    if (!tokens.success) {
+      for (const issue of tokens.error.issues)
+        context.addIssue({
+          code: 'custom',
+          message: issue.message,
+          path: ['tokens', ...issue.path],
+        });
+      return;
+    }
+    const problem = tokenProblem(system);
+    if (problem)
+      context.addIssue({ code: 'custom', message: problem.message, path: problem.field });
   })
   .refine(
     (system) => new TextEncoder().encode(JSON.stringify(system)).byteLength <= DESIGN_SYSTEM_BYTES,
     'A design system stays within its byte bound.',
   );
 export type DesignSystem = z.infer<typeof DesignSystemSchema>;
+
+/**
+ * The lowest schema that holds a system: 2 once it uses a reference, a nested group or a mode, else
+ * 1. Saving writes this number, so a system that needs nothing new stays readable by 0.3.0. A system
+ * read as schema 1 holds no references, since there a value in braces is plain text.
+ */
+export function designSchemaFor(
+  system: Pick<DesignSystem, 'tokens' | 'modifiers'> & { schema?: 1 | 2 },
+): 1 | 2 {
+  const nested = flattenTokens(system.tokens).some(
+    ({ path, token }) =>
+      path.split('.').length > 2 || (system.schema !== 1 && isReferenceToken(token)),
+  );
+  return nested || Object.keys(system.modifiers ?? {}).length > 0 ? 2 : 1;
+}
+
+/**
+ * The system as the controller saves it: under the lowest schema that holds it, and without a
+ * modes key that holds no modifier.
+ */
+export function canonicalDesignSystem<
+  T extends Pick<DesignSystem, 'tokens' | 'modifiers'> & { schema?: 1 | 2 },
+>(system: T): T & { schema: 1 | 2 } {
+  const { modifiers, ...rest } = system;
+  const kept = modifiers && Object.keys(modifiers).length > 0 ? { modifiers } : {};
+  const out = { ...rest, ...kept } as unknown as T;
+  return { ...out, schema: designSchemaFor(out) };
+}
+
+/**
+ * How the design check holds a project's threads. off: no check runs. report: findings are recorded
+ * and shown, the gate passes and Accept goes ahead. refuse: an open finding fails the gate, sends
+ * the fixer and refuses Accept until the person settles it.
+ */
+export const DesignEnforcementSchema = z.enum(['off', 'report', 'refuse']);
+export type DesignEnforcement = z.infer<typeof DesignEnforcementSchema>;
 
 /** Where the project's design system lives and which saved version is current. */
 export const DesignSystemRecordSchema = z.strictObject({
@@ -206,6 +180,8 @@ export const DesignSystemRecordSchema = z.strictObject({
   versionHash: hash,
   /** Writing roles receive the system. On by default once a system exists. */
   delivery: z.boolean(),
+  /** A first save starts in report. A system saved before enforcement existed keeps refuse. */
+  enforcement: DesignEnforcementSchema,
   updatedAt: timestamp,
 });
 export type DesignSystemRecord = z.infer<typeof DesignSystemRecordSchema>;
@@ -253,8 +229,12 @@ export const SaveDesignSystemPayloadSchema = z.strictObject({
   expectedVersion: z.number().int().nonnegative(),
   confirm: z.literal('explicit'),
 });
-const changed = z.array(z.string().min(1).max(200)).max(2000);
-/** What a save changed, by token path, `component:<id>` and `rule:<id>`. */
+// A nested token path runs to 396 characters.
+const changed = z.array(z.string().min(1).max(400)).max(2000);
+/**
+ * What a save changed, by token path, `component:<id>`, `rule:<id>`, `mode:<modifier>` for its
+ * default and `mode:<modifier>.<context>` for the values a context sets.
+ */
 export const DesignSystemSavedSchema = z.strictObject({
   record: DesignSystemRecordSchema,
   added: changed,
@@ -385,6 +365,11 @@ export const SetDesignSystemDeliveryPayloadSchema = z.strictObject({
   projectId: id('prj'),
   enabled: z.boolean(),
 });
+/** Switches how the design check holds the project's threads. It needs a saved design system. */
+export const SetDesignEnforcementPayloadSchema = z.strictObject({
+  projectId: id('prj'),
+  enforcement: DesignEnforcementSchema,
+});
 export const RunDesignCheckPayloadSchema = z.strictObject({ taskId: id('tsk') });
 export const ReadDesignFindingsPayloadSchema = z.strictObject({ taskId: id('tsk') });
 /** A thread's findings, oldest first. */
@@ -395,6 +380,66 @@ export const DesignFindingsSchema = z.strictObject({
   findings: z.array(DesignFindingSchema).max(MAX_DESIGN_FINDINGS),
 });
 export type DesignFindings = z.infer<typeof DesignFindingsSchema>;
+
+export const ReadProjectDesignFindingsPayloadSchema = z.strictObject({ projectId: id('prj') });
+/** A project's findings across its threads, newest first. */
+export const ProjectDesignFindingsSchema = z.strictObject({
+  projectId: id('prj'),
+  findings: z.array(DesignFindingSchema).max(MAX_DESIGN_FINDINGS),
+  /** Every finding the project holds, which may be more than `findings` lists. */
+  total: z.number().int().nonnegative(),
+});
+export type ProjectDesignFindings = z.infer<typeof ProjectDesignFindingsSchema>;
+
+/** The most places one scanned value lists, and the most skipped files a scan names. */
+export const MAX_SCAN_PLACES = 20;
+/** Reads the project's committed style files against the saved system. It writes nothing. */
+export const ScanDesignProjectPayloadSchema = z.strictObject({ projectId: id('prj') });
+export const DesignScanValueSchema = z.strictObject({
+  rule: DesignFindingRuleSchema,
+  /** The value as the first place writes it. Values that differ only in case are one value. */
+  found: line(200),
+  nearestToken: TokenPathSchema.nullable(),
+  /** How many files hold the value, and how many lines across them. */
+  files: z.number().int().min(1),
+  lines: z.number().int().min(1),
+  /** The first places by path and line. */
+  places: z
+    .array(z.strictObject({ file: projectPath, line: z.number().int().min(1) }))
+    .min(1)
+    .max(MAX_SCAN_PLACES),
+});
+export type DesignScanValue = z.infer<typeof DesignScanValueSchema>;
+/** How often the project's style files read a token's CSS variable. */
+export const DesignTokenUsageSchema = z.strictObject({
+  path: TokenPathSchema,
+  /** The name the project reads most, or `--<group>-<path>` when it reads none. */
+  variable: z.string().regex(/^--[A-Za-z0-9_-]{1,512}$/),
+  reads: z.number().int().nonnegative(),
+});
+export type DesignTokenUsage = z.infer<typeof DesignTokenUsageSchema>;
+export const DesignProjectScanSchema = z.strictObject({
+  projectId: id('prj'),
+  /** The commit the scan read. Null for a project with no commit yet, which has nothing to scan. */
+  commit: z
+    .string()
+    .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+    .nullable(),
+  /** The saved version the values were matched against. */
+  versionHash: hash,
+  /** Style files read. */
+  files: z.number().int().nonnegative(),
+  /** Style files left unread: too large, past the total, or too deeply nested to scan. */
+  skipped: z.number().int().nonnegative(),
+  skippedPaths: z.array(projectPath).max(MAX_SCAN_PLACES),
+  /** Values that go around the system, most lines first. */
+  values: z.array(DesignScanValueSchema).max(MAX_DESIGN_FINDINGS),
+  /** Every value found, which may be more than `values` lists. */
+  total: z.number().int().nonnegative(),
+  /** Every token in file order, read or not. */
+  usage: z.array(DesignTokenUsageSchema).max(TokenGroupSchema.options.length * MAX_GROUP_TOKENS),
+});
+export type DesignProjectScan = z.infer<typeof DesignProjectScanSchema>;
 /**
  * update-system opens a draft that covers the finding. The system changes only when the person
  * confirms that draft through SaveDesignSystem.

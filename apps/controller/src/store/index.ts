@@ -1501,7 +1501,7 @@ export class Store {
   designSystem(projectId: string): DesignSystemRecord | undefined {
     const row = this.db
       .prepare(
-        'SELECT project_id,path,version,version_hash,delivery,updated_at FROM design_systems WHERE project_id=?',
+        'SELECT project_id,path,version,version_hash,delivery,enforcement,updated_at FROM design_systems WHERE project_id=?',
       )
       .get(projectId);
     return row
@@ -1511,6 +1511,7 @@ export class Store {
           version: row.version,
           versionHash: row.version_hash,
           delivery: row.delivery === 1,
+          enforcement: row.enforcement,
           updatedAt: row.updated_at,
         })
       : undefined;
@@ -1521,9 +1522,10 @@ export class Store {
     const value = DesignSystemRecordSchema.parse(record);
     this.db
       .prepare(
-        `INSERT INTO design_systems(project_id,path,version,version_hash,delivery,updated_at) VALUES (?,?,?,?,?,?)
+        `INSERT INTO design_systems(project_id,path,version,version_hash,delivery,enforcement,updated_at) VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(project_id) DO UPDATE SET path=excluded.path,version=excluded.version,
-        version_hash=excluded.version_hash,delivery=excluded.delivery,updated_at=excluded.updated_at`,
+        version_hash=excluded.version_hash,delivery=excluded.delivery,
+        enforcement=excluded.enforcement,updated_at=excluded.updated_at`,
       )
       .run(
         value.projectId,
@@ -1531,6 +1533,7 @@ export class Store {
         value.version,
         value.versionHash,
         value.delivery ? 1 : 0,
+        value.enforcement,
         value.updatedAt,
       );
   }
@@ -2017,6 +2020,23 @@ export class Store {
       'SELECT body FROM design_findings WHERE task_id=? ORDER BY created_at,id',
       taskId,
     );
+  }
+
+  /** A project's findings across its threads, newest first, at most `limit`, and how many it holds. */
+  projectDesignFindings(
+    projectId: string,
+    limit: number,
+  ): { findings: DesignFinding[]; total: number } {
+    const row = this.db
+      .prepare('SELECT count(*) AS total FROM design_findings WHERE project_id=?')
+      .get(projectId);
+    const findings = this.db
+      .prepare(
+        'SELECT body FROM design_findings WHERE project_id=? ORDER BY created_at DESC,id DESC LIMIT ?',
+      )
+      .all(projectId, limit)
+      .map((value) => DesignFindingSchema.parse(JSON.parse(value.body as string)));
+    return { findings, total: Number(row?.total ?? 0) };
   }
 
   deleteDesignFindings(taskId: string) {

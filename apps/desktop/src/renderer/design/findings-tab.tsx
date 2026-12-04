@@ -1,4 +1,9 @@
-import type { ChatThread, DesignFinding, DesignFindings } from '@crewkite/contracts';
+import {
+  type ChatThread,
+  type DesignFinding,
+  type DesignFindings,
+  resolveTokens,
+} from '@crewkite/contracts';
 import { MoreHorizontal, RefreshCw } from 'lucide-react';
 import {
   type CSSProperties,
@@ -397,10 +402,11 @@ export function DesignTab({
         ? `No findings against version ${record?.version}.`
         : 'No findings. The check read an older version.'
       : null;
+  // A nearest token may refer to another, so its swatch takes the resolved value.
+  const colors = state.system ? resolveTokens(state.system).color : {};
   const colorOf = (token: string | null) => {
     if (!token?.startsWith('color.')) return undefined;
-    const value = state.system?.tokens.color[token.slice(6)];
-    return value?.$value;
+    return colors[token.slice(6)]?.$value;
   };
   return (
     <div className="ds-findings">

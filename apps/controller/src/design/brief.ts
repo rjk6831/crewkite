@@ -1,27 +1,71 @@
 import { createHash } from 'node:crypto';
-import { type DesignSystem, type Token, TokenGroupSchema } from '@crewkite/contracts';
+import {
+  type DesignSystem,
+  flattenTokens,
+  isReferenceToken,
+  ModifierNameSchema,
+  modeName,
+  referencePath,
+  resolveTokens,
+  type Token,
+  TokenGroupSchema,
+  tokenSetsByMode,
+} from '@crewkite/contracts';
 import type { Store } from '../store/index.ts';
 
 // Every writing turn on every provider gets the same text for a saved version, so the version a
-// turn records says exactly what the model read. Groups keep their fixed order, token names are
+// turn records says exactly what the model read. Groups keep their fixed order, token paths are
 // sorted, and components and rules keep the order the person gave them. The brief has no blank
-// line inside, so it reads as one section next to the rules and notes around it.
+// line inside, so it reads as one section next to the rules and notes around it. A model reads
+// each value plainly: a token that refers to another shows the resolved value and names the token
+// it comes from, so no reader has to follow references. A token that a mode changes lists that
+// mode's value after its own.
 
 const HEAD =
   'Design system for this project. Use its tokens for every color, type, spacing, radius, shadow and motion value, and refer to them the way the code already does, such as CSS custom properties or theme keys. Follow its component and written rules. When no token fits, say which value you used and why.';
 
+const REFERENCES =
+  'Some tokens take their value from another token, named after the value. In code, use the token whose name says what it is for.';
+
+const MODES =
+  'Some tokens change with a mode, such as a dark theme or high contrast. Each lists its value in another mode after a semicolon. In code, set the token again for that mode and keep reading the token.';
+
 /** The design system as a writing turn reads it. The same system always gives the same text. */
 export function designBrief(system: DesignSystem): string {
+  const resolved = resolveTokens(system);
+  // The first set is the default modes, which `resolved` already holds.
+  const modes = tokenSetsByMode(system).slice(1);
+  const written = new Map(flattenTokens(system.tokens).map(({ path, token }) => [path, token]));
+  // Schema 1 holds no references: there a value in braces is plain text.
+  const source = (path: string) => {
+    const token = written.get(path);
+    return token && system.schema !== 1 && isReferenceToken(token)
+      ? referencePath(token.$value as string)
+      : null;
+  };
   const tokens = TokenGroupSchema.options.flatMap((group) =>
-    Object.entries(system.tokens[group])
+    Object.entries(resolved[group])
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(
-        ([name, token]) =>
-          `${group}.${name}: ${tokenValue(token)}${token.$description ? ` (${token.$description})` : ''}`,
-      ),
+      .map(([name, token]) => {
+        const from = source(`${group}.${name}`);
+        const value = tokenValue(token);
+        const other = modes.flatMap(({ selection, tokens }) => {
+          const there = tokenValue(tokens[group][name] as Token);
+          return there === value ? [] : [`; ${modeName(selection)}: ${there}`];
+        });
+        return `${group}.${name}: ${value}${from ? `, from ${from}` : ''}${token.$description ? ` (${token.$description})` : ''}${other.join('')}`;
+      }),
   );
+  const modifiers = ModifierNameSchema.options.flatMap((name) => {
+    const modifier = system.modifiers?.[name];
+    if (!modifier) return [];
+    const others = Object.keys(modifier.contexts).filter((context) => context !== modifier.default);
+    return [[`${name} ${modifier.default} (default)`, ...others].join(', ')];
+  });
   return [
     HEAD,
+    ...([...written.keys()].some(source) ? [REFERENCES] : []),
+    ...(modifiers.length ? [MODES, `Modes: ${modifiers.join('; ')}`] : []),
     ...(tokens.length ? ['Tokens:', ...tokens] : []),
     ...ruleLines(
       'Component rules:',

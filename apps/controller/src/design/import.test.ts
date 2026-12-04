@@ -3,13 +3,14 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { type DesignSystem, TokenGroupSchema } from '@crewkite/contracts';
+import { type DesignSystem, flattenTokens, isReferenceToken } from '@crewkite/contracts';
 import { importDraft } from './import.ts';
 
-/** Each token as `group.name:type`, then each rule with its do and don't counts. */
+/** Each token as `path:type`, a reference with its target, then each rule's do and don't counts. */
 const contents = (system: DesignSystem) => [
-  ...TokenGroupSchema.options.flatMap((group) =>
-    Object.entries(system.tokens[group]).map(([name, token]) => `${group}.${name}:${token.$type}`),
+  ...flattenTokens(system.tokens).map(
+    ({ path, token }) =>
+      `${path}:${token.$type}${isReferenceToken(token) ? `=${String(token.$value)}` : ''}`,
   ),
   ...system.rules.map((rule) => `rule:${rule.id} ${rule.do.length}/${rule.dont.length}`),
 ];
@@ -34,13 +35,15 @@ test('an import maps each source to tokens and rules, counts what it skipped and
   const cases: [Parameters<typeof importDraft>[0], string, string[], number][] = [
     [
       'css-variables',
-      // An alias, a size no group holds and the dark theme's second accent are skipped.
-      `:root { --color-accent: #2f6feb; --space-4: 1rem; --radius-md: 6px;
-        --font-sans: Inter, sans-serif; --duration-fast: 120ms; --link: var(--color-accent);
-        --sidebar-width: 280px; }
+      // An alias of a kept token becomes a reference. An alias of nothing, a size no group holds
+      // and the dark theme's second accent are skipped.
+      `:root { --link: var(--color-accent); --color-accent: #2f6feb; --space-4: 1rem;
+        --radius-md: 6px; --font-sans: Inter, sans-serif; --duration-fast: 120ms;
+        --ghost: var(--missing); --sidebar-width: 280px; }
        [data-theme='dark'] { --color-accent: #58a6ff; }`,
       [
         'color.accent:color',
+        'color.link:color={color.accent}',
         'type.font-sans:fontFamily',
         'spacing.4:dimension',
         'radius.md:dimension',
@@ -67,14 +70,14 @@ test('an import maps each source to tokens and rules, counts what it skipped and
     ],
     [
       'tokens-json',
-      // An alias and a typography composite have no place in the contract.
+      // An alias keeps its reference. A typography composite has no place in the contract.
       JSON.stringify({
         color: { $type: 'color', brand: { $value: '#0055ff' }, link: { $value: '{color.brand}' } },
         spacing: { 4: { $type: 'dimension', $value: { value: 16, unit: 'px' } } },
         font: { heading: { $type: 'typography', $value: {} } },
       }),
-      ['color.brand:color', 'spacing.4:dimension'],
-      2,
+      ['color.brand:color', 'color.link:color={color.brand}', 'spacing.4:dimension'],
+      1,
     ],
     [
       'design-md',

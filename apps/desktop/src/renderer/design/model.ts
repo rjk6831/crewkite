@@ -4,10 +4,17 @@ import {
   type DesignRule,
   type DesignSystem,
   DesignSystemSchema,
+  type DesignToken,
+  designSchemaFor,
+  flattenTokens,
+  isReference,
+  MAX_TOKEN_DEPTH,
+  nestTokens,
   type Token,
   type TokenGroup,
   TokenGroupSchema,
   TokenNameSchema,
+  TokenReferenceSchema,
 } from '@crewkite/contracts';
 
 // The design system editor works on text. Every field keeps what the person typed, valid or not,
@@ -64,8 +71,26 @@ const layerText = (layer: ShadowLayer) =>
     .filter(Boolean)
     .join(' ');
 
-/** A token's value as the person reads and types it. */
-export function valueText(token: Token): string {
+/**
+ * One group's tokens by their path inside the group, nested names joined with dots, in file order.
+ * The editor lists a nested token as one row named like `brand.500`.
+ */
+export const flatGroup = (
+  system: Pick<DesignSystem, 'tokens'>,
+  group: TokenGroup,
+): Record<string, DesignToken> =>
+  Object.fromEntries(
+    flattenTokens({ [group]: system.tokens[group] }).map(({ path, token }) => [
+      path.slice(group.length + 1),
+      token,
+    ]),
+  );
+
+/** A token's value as the person reads and types it. A reference reads as written. */
+export function valueText(written: DesignToken): string {
+  // A literal color is a string too, so only the braces mark a reference.
+  if (isReference(written.$value)) return written.$value as string;
+  const token = written as Token;
   switch (token.$type) {
     case 'color':
       return token.$value;
@@ -171,10 +196,14 @@ export function parseValue(
   type: TokenType,
   raw: string,
   isColor: ColorCheck,
-): { value: Token['$value'] } | { problem: string } {
+): { value: DesignToken['$value'] } | { problem: string } {
   const text = raw.trim();
   const fail = { problem: text ? VALUE_HELP[type] : 'Enter a value.' };
   if (!text) return fail;
+  if (isReference(text))
+    return TokenReferenceSchema.safeParse(text).success
+      ? { value: text }
+      : { problem: 'A reference is a token path in braces, such as {color.accent}.' };
   switch (type) {
     case 'color':
       return colorValue(text, isColor) ? { value: text } : fail;
@@ -225,6 +254,8 @@ export function parseValue(
 
 /** The CSS a specimen draws with, or null when the value does not parse. */
 export function cssValue(type: TokenType, text: string, isColor: ColorCheck): string | null {
+  // A reference has no value of its own here. The specimen draws nothing for it.
+  if (isReference(text.trim())) return null;
   const parsed = parseValue(type, text, isColor);
   if ('problem' in parsed) return null;
   const token = { $type: type, $value: parsed.value } as Token;
@@ -242,8 +273,13 @@ export type TokenDraft = {
   value: string;
   description: string;
   /** The token as loaded. Unchanged text keeps this exact value, so a load never reads as a change. */
-  original?: Token;
+  original?: DesignToken;
   originalName?: string;
+  /**
+   * Set when a schema 1 file loaded a value with braces in it, which 0.3.0 wrote as plain text. An
+   * edit to the value clears it.
+   */
+  literal?: boolean;
 };
 export type ItemDraft = {
   key: string;
@@ -259,13 +295,15 @@ export type EditModel = {
   tokens: Record<TokenGroup, TokenDraft[]>;
   components: ItemDraft[];
   rules: ItemDraft[];
+  /** The loaded modes. The editor does not change them yet, so a save keeps them as they were. */
+  modifiers?: DesignSystem['modifiers'];
 };
 
 let keys = 0;
 /** A key for a new row. Rows keep it through renames, so focus and edit state follow the row. */
 export const draftKey = () => `d${++keys}`;
 
-export function tokenDraft(name: string, token: Token, key = draftKey()): TokenDraft {
+export function tokenDraft(name: string, token: DesignToken, key = draftKey()): TokenDraft {
   return {
     key,
     name,
@@ -276,6 +314,23 @@ export function tokenDraft(name: string, token: Token, key = draftKey()): TokenD
     originalName: name,
   };
 }
+// 0.3.0 took braces as plain text in a color, a font family and a shadow layer's color.
+const braced = (token: DesignToken) =>
+  isReference(token.$value) ||
+  (token.$type === 'shadow' &&
+    [token.$value as ShadowLayer | ShadowLayer[]].flat().some((layer) => isReference(layer.color)));
+
+/** A row for a token loaded from `system`, marked when schema 1 holds its braces as plain text. */
+const loadedDraft = (
+  system: Pick<DesignSystem, 'schema'>,
+  name: string,
+  token: DesignToken,
+  key?: string,
+): TokenDraft => ({
+  ...tokenDraft(name, token, key),
+  ...(system.schema === 1 && braced(token) ? { literal: true } : {}),
+});
+
 const itemDraft = (item: DesignComponent | DesignRule, key = draftKey()): ItemDraft => ({
   key,
   id: item.id,
@@ -291,11 +346,14 @@ export function toModel(system: DesignSystem): EditModel {
     tokens: Object.fromEntries(
       GROUPS.map((group) => [
         group,
-        Object.entries(system.tokens[group]).map(([name, token]) => tokenDraft(name, token)),
+        Object.entries(flatGroup(system, group)).map(([name, token]) =>
+          loadedDraft(system, name, token),
+        ),
       ]),
     ) as EditModel['tokens'],
     components: system.components.map((item) => itemDraft(item)),
     rules: system.rules.map((item) => itemDraft(item)),
+    ...(system.modifiers ? { modifiers: system.modifiers } : {}),
   };
 }
 
@@ -347,12 +405,25 @@ export function fromModel(
   // New rows that do not parse yet. The diff still counts them, so a drafted token shows as a
   // change before it has a name.
   const unfinished: DiffLine[] = [];
-  const tokens = {} as Record<TokenGroup, Record<string, Token>>;
+  const tokens = {} as Record<TokenGroup, Record<string, DesignToken>>;
+  // Rows that still hold a schema 1 value in braces as loaded. They stay plain text while the file
+  // stays schema 1.
+  const literals: { group: TokenGroup; key: string; label: string }[] = [];
+  const plain = new Set<string>();
+  // Two names clash when they are the same or one is nested under the other, since a tree cannot
+  // hold a token and a group at one path.
+  const clash = (left: string, right: string) =>
+    left === right || left.startsWith(`${right}.`) || right.startsWith(`${left}.`);
   for (const group of GROUPS) {
-    const out: Record<string, Token> = {};
+    // In row order. A row with a problem keeps its loaded token unless its name clashes with an
+    // accepted row or with a row placed before it.
+    const entries: { name: string; token: DesignToken; kept: boolean; literal: boolean }[] = [];
     const names = new Map<string, number>();
     for (const draft of model.tokens[group])
       names.set(draft.name.trim(), (names.get(draft.name.trim()) ?? 0) + 1);
+    const nested = (name: string) =>
+      [...names.keys()].some((other) => other.startsWith(`${name}.`));
+    const under = (name: string) => [...names.keys()].some((other) => name.startsWith(`${other}.`));
     for (const draft of model.tokens[group]) {
       const name = draft.name.trim();
       const label = name ? `${group}.${name}` : newLabel(group);
@@ -360,13 +431,18 @@ export function fromModel(
         problems.push({ category: group, key: draft.key, field, label, message });
       const before = problems.length;
       if (!name) problem('name', 'Name this token.');
-      else if (!TokenNameSchema.safeParse(name).success)
+      else if (
+        name.split('.').length > MAX_TOKEN_DEPTH ||
+        !name.split('.').every((part) => TokenNameSchema.safeParse(part).success)
+      )
         problem(
           'name',
-          'Use letters, digits, hyphens and underscores. Start with a letter or digit.',
+          'Use letters, digits, hyphens and underscores, with a dot between nested names. Start each name with a letter or digit.',
         );
       else if ((names.get(name) ?? 0) > 1)
         problem('name', 'Another token in this group has this name.');
+      else if (nested(name)) problem('name', 'Another token is nested under this name.');
+      else if (under(name)) problem('name', 'This name is nested under another token.');
       const unchanged =
         draft.original &&
         draft.original.$type === draft.type &&
@@ -377,8 +453,13 @@ export function fromModel(
       if (description && (description.length > 500 || !oneLine(description)))
         problem('description', 'Keep the description to one line under 500 characters.');
       if (problems.length > before) {
-        if (draft.original && draft.originalName && !(draft.originalName in out))
-          out[draft.originalName] = draft.original;
+        if (draft.original && draft.originalName)
+          entries.push({
+            name: draft.originalName,
+            token: draft.original,
+            kept: true,
+            literal: !!draft.literal,
+          });
         if (!draft.original)
           unfinished.push({
             key: `new:${draft.key}`,
@@ -394,14 +475,27 @@ export function fromModel(
       // a change to it.
       const kept =
         unchanged && (draft.original?.$description ?? '') === draft.description && draft.original;
-      out[name] = kept
-        ? kept
-        : ({
-            $type: draft.type,
-            $value: value,
-            ...(description ? { $description: description } : {}),
-          } as Token);
+      entries.push({
+        name,
+        token: kept
+          ? kept
+          : ({
+              $type: draft.type,
+              $value: value,
+              ...(description ? { $description: description } : {}),
+            } as DesignToken),
+        kept: false,
+        literal: !!(draft.literal && unchanged),
+      });
+      if (draft.literal && unchanged) literals.push({ group, key: draft.key, label });
     }
+    const accepted = entries.filter((entry) => !entry.kept).map((entry) => entry.name);
+    const out: Record<string, DesignToken> = {};
+    for (const { name, token, kept, literal } of entries)
+      if (!kept || ![...Object.keys(out), ...accepted].some((other) => clash(name, other))) {
+        out[name] = token;
+        if (literal) plain.add(`${group}.${name}`);
+      }
     tokens[group] = out;
   }
   const items = (category: 'components' | 'rules') => {
@@ -460,10 +554,36 @@ export function fromModel(
       return [category === 'components' ? { ...body, name: title } : { ...body, text: title }];
     });
   };
-  // Each token was built for its own group above, which the record type cannot express.
+  // Each token was built for its own group above, which the record type cannot express. Accepted
+  // names are unique and none runs through another, and a kept token clashes with no name placed
+  // before it, so the tree builds.
+  const tree = nestTokens(
+    GROUPS.flatMap((group) =>
+      Object.entries(tokens[group]).map(([name, token]) => ({ path: `${group}.${name}`, token })),
+    ),
+  ) as DesignSystem['tokens'];
+  const modifiers = model.modifiers ? { modifiers: model.modifiers } : {};
+  // Nested groups, modes or a reference the person wrote need schema 2. A value still in braces as
+  // schema 1 loaded it would then read as a reference, so its row must be entered again.
+  const schema =
+    designSchemaFor({ tokens: tree, ...modifiers, schema: 1 }) === 2 ||
+    flattenTokens(tree).some(({ path, token }) => !plain.has(path) && isReference(token.$value))
+      ? 2
+      : 1;
+  if (schema === 2)
+    for (const { group, key, label } of literals)
+      problems.push({
+        category: group,
+        key,
+        field: 'value',
+        label,
+        message:
+          'Another change makes this file schema 2, where a value in braces is a reference. Schema 1 kept this one as plain text. Type it again, as plain text or as a reference.',
+      });
   const system: DesignSystem = {
-    schema: 1,
-    tokens: tokens as unknown as DesignSystem['tokens'],
+    schema,
+    tokens: tree,
+    ...modifiers,
     components: items('components') as DesignComponent[],
     rules: items('rules') as DesignRule[],
   };
@@ -495,7 +615,8 @@ export type DiffLine = {
 };
 
 const same = (left: unknown, right: unknown) => canonicalJson(left) === canonicalJson(right);
-const valueKey = (token: Token) => canonicalJson({ $type: token.$type, $value: token.$value });
+const valueKey = (token: DesignToken) =>
+  canonicalJson({ $type: token.$type, $value: token.$value });
 const titleOf = (item: DesignComponent | DesignRule) => {
   const text = 'name' in item ? item.name : item.text;
   return text.length > 60 ? `${text.slice(0, 60)}…` : text;
@@ -512,17 +633,21 @@ const mentions = (example: string, group: TokenGroup, name: string) => {
  */
 export function diffLines(before: DesignSystem, after: DesignSystem): DiffLine[] {
   const out: DiffLine[] = [];
+  // Schema 1 holds braces as plain text and schema 2 reads them as a reference, so the same text
+  // changes meaning across a save that moves the file up.
+  const reread = (was: DesignToken, now: DesignToken) =>
+    before.schema === 1 && after.schema === 2 && braced(was) && braced(now);
   for (const group of GROUPS) {
-    const old = before.tokens[group];
-    const next = after.tokens[group];
+    const old = flatGroup(before, group);
+    const next = flatGroup(after, group);
     const added = Object.keys(next).filter((name) => !Object.hasOwn(old, name));
     const removed = Object.keys(old).filter((name) => !Object.hasOwn(next, name));
     // A rename pairs one removed and one added token whose value no other moved token shares.
     const renamedFrom = new Map<string, string>();
     for (const name of added) {
-      const key = valueKey(next[name] as Token);
-      const gone = removed.filter((value) => valueKey(old[value] as Token) === key);
-      const arrived = added.filter((value) => valueKey(next[value] as Token) === key);
+      const key = valueKey(next[name] as DesignToken);
+      const gone = removed.filter((value) => valueKey(old[value] as DesignToken) === key);
+      const arrived = added.filter((value) => valueKey(next[value] as DesignToken) === key);
       if (gone.length === 1 && arrived.length === 1) renamedFrom.set(name, gone[0] as string);
     }
     const renamedTo = new Set(renamedFrom.values());
@@ -550,8 +675,8 @@ export function diffLines(before: DesignSystem, after: DesignSystem): DiffLine[]
           path,
           text: `Added ${path} ${valueText(token)}`,
         });
-      else if (!same(old[name], token)) {
-        const was = old[name] as Token;
+      else if (!same(old[name], token) || reread(old[name] as DesignToken, token)) {
+        const was = old[name] as DesignToken;
         const valueChanged = valueText(was) !== valueText(token) || was.$type !== token.$type;
         out.push({
           key: `change:${path}`,
@@ -560,7 +685,9 @@ export function diffLines(before: DesignSystem, after: DesignSystem): DiffLine[]
           path,
           text: valueChanged
             ? `Changed ${path} ${valueText(was)} to ${valueText(token)}`
-            : `Changed ${path} description`,
+            : reread(was, token)
+              ? `Changed ${path} ${valueText(token)} from plain text to a reference`
+              : `Changed ${path} description`,
         });
       }
     }
@@ -677,21 +804,26 @@ export function revertLine(model: EditModel, before: DesignSystem, line: DiffLin
   const name = line.path.slice(group.length + 1);
   const oldName = (line.from ?? line.path).slice(group.length + 1);
   const at = drafts.findIndex((draft) => draft.name.trim() === name);
-  const original = before.tokens[group][oldName];
+  const saved = flatGroup(before, group);
+  const original = saved[oldName];
   let next = drafts;
   if (line.kind === 'added') next = drafts.filter((_, index) => index !== at);
   else if (original && (line.kind === 'changed' || line.kind === 'renamed'))
     next = drafts.map((draft, index) =>
-      index === at ? tokenDraft(oldName, original, draft.key) : draft,
+      index === at ? loadedDraft(before, oldName, original, draft.key) : draft,
     );
   else if (original && line.kind === 'removed') {
-    const order = Object.keys(before.tokens[group]);
+    const order = Object.keys(saved);
     const earlier = order.slice(0, order.indexOf(oldName)).reverse();
     const anchor = earlier
       .map((value) => drafts.findIndex((draft) => draft.name.trim() === value))
       .find((index) => index >= 0);
     const position = anchor === undefined ? 0 : anchor + 1;
-    next = [...drafts.slice(0, position), tokenDraft(oldName, original), ...drafts.slice(position)];
+    next = [
+      ...drafts.slice(0, position),
+      loadedDraft(before, oldName, original),
+      ...drafts.slice(position),
+    ];
   }
   return { ...model, tokens: { ...model.tokens, [group]: next } };
 }

@@ -9,6 +9,7 @@ import {
   fromModel,
   type Rgba,
   revertLine,
+  type TokenDraft,
   toModel,
 } from './model.ts';
 
@@ -60,7 +61,11 @@ const saved: DesignSystem = {
 
 // Claim: the review lists what a save changes. A token that left one name and arrived under
 // another with the same value is one rename, which lists the rules still naming the old token; a
-// removal and an addition with different values stay two lines. Revert undoes one line only.
+// removal and an addition with different values stay two lines. Revert undoes one line only. A
+// name typed or reverted under a token that still stands is a problem on both rows, and the review
+// still builds. A schema 1 value in braces stays plain text until the person types it again, an
+// edit that needs schema 2 names each such row, and the review lists one an import turns into a
+// reference.
 test('the diff reads a same-value move as a rename and reverts one line at a time', () => {
   const edited: DesignSystem = {
     ...saved,
@@ -96,4 +101,119 @@ test('the diff reads a same-value move as a rename and reverts one line at a tim
   );
   // An unchanged load is no change at all.
   assert.deepEqual(diffLines(saved, fromModel(toModel(saved), () => true).system), []);
+
+  const isColor = (value: string) => value.startsWith('#');
+  const typed = toModel(saved);
+  typed.tokens.color.push({
+    key: 'n1',
+    name: 'brand.500',
+    type: 'color',
+    value: '#1f4fd6',
+    description: '',
+  });
+  const clashed = fromModel(typed, isColor);
+  assert.deepEqual(
+    clashed.problems.map(({ label, message }) => `${label}: ${message}`),
+    [
+      'color.brand: Another token is nested under this name.',
+      'color.brand.500: This name is nested under another token.',
+    ],
+  );
+  assert.deepEqual(clashed.system.tokens.color, saved.tokens.color);
+  // A row with a problem keeps its loaded token only while no accepted row clashes with its name.
+  const moved = toModel(saved);
+  const brand = moved.tokens.color[0] as (typeof moved.tokens.color)[number];
+  moved.tokens.color[0] = { ...brand, name: 'accent', value: 'blue-ish' };
+  moved.tokens.color.push({
+    key: 'n2',
+    name: 'brand.500',
+    type: 'color',
+    value: '#1f4fd6',
+    description: '',
+  });
+  const built = fromModel(moved, isColor);
+  assert.deepEqual(
+    built.problems.map(({ label, message }) => `${label}: ${message}`),
+    ['color.accent: Not a CSS color.'],
+  );
+  assert.deepEqual(Object.keys(built.system.tokens.color), ['text', 'danger', 'brand']);
+  // Two loaded rows can clash too: an import that holds brand, with the saved brand.500 reverted.
+  const nested: DesignSystem = {
+    ...saved,
+    schema: 2,
+    tokens: { ...saved.tokens, color: { brand: { '500': color('#2f6feb') } } },
+  };
+  const imported: DesignSystem = {
+    ...saved,
+    tokens: { ...saved.tokens, color: { brand: color('#111111') } },
+  };
+  const removed = diffLines(nested, imported).find((line) => line.kind === 'removed');
+  assert(removed);
+  const reverted = fromModel(revertLine(toModel(imported), nested, removed), isColor);
+  assert.deepEqual(
+    reverted.problems.map(({ label }) => label),
+    ['color.brand.500', 'color.brand'],
+  );
+
+  const one: DesignSystem = {
+    ...saved,
+    schema: 1,
+    tokens: {
+      ...saved.tokens,
+      color: { blue: color('#0000ff'), link: color('{color.blue}') },
+      type: { ui: { $type: 'fontFamily', $value: '{brand font}' } },
+    },
+  };
+  const add = (model: ReturnType<typeof toModel>, name: string) => {
+    model.tokens.color.push({ key: name, name, type: 'color', value: '#888888', description: '' });
+    return fromModel(model, isColor);
+  };
+  const flat = add(toModel(one), 'muted');
+  assert.deepEqual([flat.system.schema, flat.problems], [1, []]);
+  assert.deepEqual(
+    diffLines(one, flat.system).map(({ text }) => text),
+    ['Added color.muted #888888'],
+  );
+  const deeper = toModel(one);
+  assert.deepEqual(
+    add(deeper, 'gray.500').problems.map(({ label, field }) => `${label} ${field}`),
+    ['color.link value', 'type.ui value'],
+  );
+  // Typing the link again makes it a reference on purpose, and the font family gets a real name.
+  deeper.tokens.color[1] = { ...(deeper.tokens.color[1] as TokenDraft), literal: false };
+  deeper.tokens.type[0] = {
+    ...(deeper.tokens.type[0] as TokenDraft),
+    value: 'Brand Sans',
+    literal: false,
+  };
+  const retyped = fromModel(deeper, isColor);
+  assert.deepEqual([retyped.system.schema, retyped.problems], [2, []]);
+  // An import that writes the same text as an alias moves the file to schema 2, and the review
+  // lists the value it turns into a reference. Reverting that line keeps it plain text.
+  const imported2: DesignSystem = {
+    ...one,
+    schema: 2,
+    tokens: {
+      ...one.tokens,
+      color: { ...one.tokens.color, muted: color('#888888') },
+      type: {},
+    },
+  };
+  const adopted = diffLines(one, fromModel(toModel(imported2), isColor).system);
+  assert.deepEqual(
+    adopted.map(({ text }) => text),
+    [
+      'Changed color.link {color.blue} from plain text to a reference',
+      'Added color.muted #888888',
+      'Removed type.ui',
+    ],
+  );
+  const kept = fromModel(
+    revertLine(toModel(imported2), one, adopted[0] as (typeof adopted)[number]),
+    isColor,
+  );
+  assert.deepEqual(
+    [kept.system.schema, diffLines(one, kept.system).map(({ text }) => text)],
+    [1, ['Added color.muted #888888', 'Removed type.ui']],
+  );
 });
