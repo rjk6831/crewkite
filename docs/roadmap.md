@@ -72,11 +72,10 @@ These stay out of the first build. Each one gets its own gates when I enable it:
 - A CI helper for user projects: inspect workflows, explain cost and coverage, propose a candidate patch on request
 - Platforms beyond macOS, each with its own writer qualification. Linux runs a chat preview in 0.1.0; Windows waits on the port of process groups, the control socket and the file trust checks
 
-## After 0.1.0
+## After 0.4.0
 
 The README lists these in rough order. Each gets its own ADR or amendment before it ships.
 
-- Named builders: a crew roster with a provider, model and effort per builder, a live view of slice ownership, and each builder's subagents
 - A Google API route inside Google's terms, and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
 - A choice of provider for the G row: Google, or Grok (xAI) through its own coding client over the same Agent Client Protocol the Google route uses. It signs in with the person's xAI subscription, and the controller removes any xAI API key from the client's environment, so turns draw on the plan and never on per-token billing. It ships after a dated review of xAI's terms, a qualification run on macOS and Linux, and its own ADR. The GOAL display order stays as ADR 0053 sets it
 - The Windows port
