@@ -1532,16 +1532,14 @@ test('a feature loop retains its verified copy across restart and waits for a de
 test('a merged check failure holds the feature until an explicit retry passes', {
   timeout: 30000,
 }, async (t) => {
-  const h = await open(t, [
-    plan,
-    builds('export const net = 1;\n'),
-    builds('export const net = 2;\n'),
-  ]);
+  const candidate = builds('export const net = 1;\n');
+  const h = await open(t, [plan, candidate, candidate]);
   const root = h.source.directory;
   const check = 'node feature-check.mjs';
+  const permit = join(h.directory, 'check-retry');
   writeFileSync(
     join(root, 'feature-check.mjs'),
-    "import { net } from './net.mjs';\nif (!process.cwd().split('/').includes('slices') && net !== 2) process.exit(1);\n",
+    `import { existsSync } from 'node:fs';\nif (!process.cwd().split('/').includes('slices') && !existsSync(${JSON.stringify(permit)})) process.exit(1);\n`,
   );
   git(root, ['add', 'feature-check.mjs']);
   git(root, [
@@ -1566,21 +1564,33 @@ test('a merged check failure holds the feature until an explicit retry passes', 
       },
     ),
   );
+  let atMerge: string[] = [];
+  const merged = h.when(() => {
+    const taskId = h.runs(record.id)[0]?.taskId;
+    const staged = taskId && h.controller().store.planSlices(taskId)[0]?.merged;
+    if (!staged) return false;
+    atMerge = staged.doneWhen.map(({ status }) => status);
+    return true;
+  });
   h.controller().clientsChanged(1);
   h.clock.advance(30 * MINUTE);
   await h.fire(h.pending()[0]);
+  await merged;
+  assert.deepEqual(atMerge, ['pending']);
   await h.when(() => !!h.runs(record.id)[0]?.endedAt);
   const [failed] = h.runs(record.id);
   assert.equal(failed.state, 'failed');
   assert.equal(failed.feature?.verified, null);
   const checks = h.controller().store.chatThread(failed.taskId)?.checks?.runs;
-  assert(checks?.some((run) => run.trigger === 'after-write' && run.status === 'passed'));
+  assert(checks);
+  assert(checks.some((run) => run.trigger === 'after-write' && run.status === 'passed'));
   assert(checks.some((run) => run.trigger === 'combined' && run.status === 'failed'));
   h.clock.advance(30 * MINUTE);
   await h.fire(h.pending()[0]);
   assert.equal(h.runs(record.id).length, 1);
   assert.equal(h.schedule(record.id)?.state, 'paused');
 
+  writeFileSync(permit, 'ready');
   const taskId = failed.taskId;
   const revision = h.controller().store.get<Task>('task', taskId)?.revision ?? 0;
   const retry = await h.run(

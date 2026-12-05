@@ -1631,13 +1631,15 @@ export class ChatService {
       );
     }
     const feature = this.deps.store.recipeRunOf(task.id)?.feature;
+    if (feature && !feature.verified)
+      return blocked('feature-unverified', 'Retry the feature before accepting it.');
     if (
-      feature &&
-      (feature.verified?.base !== base || feature.verified.tree !== treeDigest(candidates))
+      feature?.verified &&
+      (feature.verified.base !== base || feature.verified.tree !== treeDigest(candidates))
     )
       return blocked(
         'feature-unverified',
-        'Accept needs the whole verified feature. Retry its checks if the candidate changed.',
+        'Accept needs the whole verified feature. Restore the verified copy if it changed.',
       );
     const { plan } = listing;
     // The Changes tab count, so the system line matches what the person reviewed. A base link

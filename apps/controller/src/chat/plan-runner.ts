@@ -1763,6 +1763,9 @@ export class PlanRunner {
     if (replay.stale) return refuse(...moved(id, 'the thread copy changed outside the plan'));
     const { applied, conflicts, dropped, skipped } = replay;
     if (!conflicts.length) {
+      // A retry can keep the previous candidate and run its checks again without editing it.
+      const kept =
+        this.host.feature?.(task.id) && !replay.paths.length ? (record?.merged?.paths ?? []) : [];
       const card =
         slice.readOnly || !thread.base
           ? null
@@ -1771,7 +1774,7 @@ export class PlanRunner {
               plan,
               id,
               { commit: thread.base, tree: replay.tree },
-              replay.paths,
+              kept.length ? kept : replay.paths,
               resolved,
             );
       const saved = this.put(task, thread, plan, {
@@ -1802,7 +1805,7 @@ export class PlanRunner {
             ? `Slice ${id} finished: the orchestrator merged it in the thread copy.${left}`
             : `Slice ${id} finished: ${plural(applied.length, 'file', 'files')} merged.${left}`,
       );
-      return { thread: saved, changed: applied.length > 0 || resolved };
+      return { thread: saved, changed: applied.length > 0 || kept.length > 0 || resolved };
     }
     const saved = this.put(task, thread, plan, {
       [id]: {
@@ -1865,7 +1868,9 @@ export class PlanRunner {
     let own: ChatPlanSliceRecord | null = null;
     for (const record of this.host.sliceRecords(taskId, plan.orchestratorTurnId)) {
       if (record.sliceId === id) {
-        const doneWhen = resolved ? pending(record) : record.doneWhen;
+        // Long run must recover as unverified if the controller quits before its merged gate.
+        const needsMergedGate = resolved || !!this.host.feature?.(taskId);
+        const doneWhen = needsMergedGate ? pending(record) : record.doneWhen;
         own = { ...record, doneWhen, base, merged: { doneWhen, paths }, updatedAt };
         this.host.putSliceRecord(own);
       } else if (find(plan, record.sliceId)?.status !== 'done')
@@ -2176,13 +2181,16 @@ export class PlanRunner {
    */
   private close(task: Task, thread: ChatThread, plan: ChatPlanState, effects: Effects) {
     if (this.host.reportThread?.(task.id)) return this.challengeReport(task, thread, plan, effects);
-    if (this.host.feature?.(task.id))
+    if (this.host.feature?.(task.id)) {
+      const slice = plan.slices[0];
+      if (slice) this.put(task, thread, plan, { [slice.id]: { status: 'failed' } });
       return this.stopAt(
         task,
         'at the feature gate',
         'the feature produced no verified change',
         true,
       );
+    }
     const last = plan.slices.findLast((slice) => {
       const turn = slice.turnId ? this.host.turn(slice.turnId) : undefined;
       return turn && writesScratch(turn.role);
