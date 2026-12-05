@@ -17,6 +17,8 @@ import {
   type Artifact,
   ArtifactSchema,
   type Attempt,
+  type ChatPlanSliceRecord,
+  ChatPlanSliceRecordSchema,
   type ChatThread,
   ChatThreadSchema,
   CombinedDispatchPhaseSchema,
@@ -1430,6 +1432,45 @@ export class Store {
     this.upsertRecord('acceptance_attempts', value, { task_id: value.taskId }, at);
   }
 
+  /**
+   * The records of a thread's writing slices, by plan and slice ID. A plan is named by its
+   * orchestrator turn; with none named, every plan of the thread.
+   */
+  planSlices(taskId: string, orchestratorTurnId?: string): ChatPlanSliceRecord[] {
+    const rows =
+      orchestratorTurnId === undefined
+        ? this.db
+            .prepare(
+              'SELECT body FROM chat_plan_slices WHERE task_id=? ORDER BY orchestrator_turn_id, slice_id',
+            )
+            .all(taskId)
+        : this.db
+            .prepare(
+              'SELECT body FROM chat_plan_slices WHERE task_id=? AND orchestrator_turn_id=? ORDER BY slice_id',
+            )
+            .all(taskId, orchestratorTurnId);
+    return rows.map((row) => ChatPlanSliceRecordSchema.parse(JSON.parse(row.body as string)));
+  }
+
+  putPlanSlice(record: ChatPlanSliceRecord) {
+    this.recordWrite();
+    const value = ChatPlanSliceRecordSchema.parse(record);
+    this.db
+      .prepare(
+        `INSERT INTO chat_plan_slices(task_id,orchestrator_turn_id,slice_id,body,updated_at)
+        VALUES (?,?,?,?,?)
+        ON CONFLICT(task_id,orchestrator_turn_id,slice_id)
+        DO UPDATE SET body=excluded.body,updated_at=excluded.updated_at`,
+      )
+      .run(
+        value.taskId,
+        value.orchestratorTurnId,
+        value.sliceId,
+        canonicalJson(value),
+        value.updatedAt,
+      );
+  }
+
   connection(connectionId: string): Connection | undefined {
     return this.bodies(
       ConnectionSchema,
@@ -2293,6 +2334,7 @@ export class Store {
         'DELETE FROM task_conversations WHERE task_id=?',
         'DELETE FROM chat_turns WHERE task_id=?',
         'DELETE FROM chat_hunk_decisions WHERE task_id=?',
+        'DELETE FROM chat_plan_slices WHERE task_id=?',
         'DELETE FROM chat_threads WHERE task_id=?',
         'DELETE FROM plan_graphs WHERE task_id=?',
         "DELETE FROM entities WHERE kind='task' AND id=?",

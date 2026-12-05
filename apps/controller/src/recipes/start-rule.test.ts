@@ -1190,6 +1190,7 @@ const onePlan = reply(
         depends: [],
         difficulty: 'medium',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   })}\n\`\`\``,

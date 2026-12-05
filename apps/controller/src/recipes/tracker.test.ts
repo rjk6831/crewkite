@@ -50,8 +50,11 @@ const write = (content: string, text: string, path = 'net.mjs'): ChatScriptStep[
   },
   ...reply(text),
 ];
-/** A plan of `count` slices, or of one slice per difficulty given. */
-const planOf = (count: number | ('medium' | 'hard')[], readOnly = false) =>
+/**
+ * A plan of `count` slices, or of one slice per difficulty given. Each writing slice names the
+ * checks in `doneWhen`, the recipe's check when it has one.
+ */
+const planOf = (count: number | ('medium' | 'hard')[], readOnly = false, doneWhen: string[] = []) =>
   reply(
     `\`\`\`json plan\n${JSON.stringify({
       planId: 'p1',
@@ -65,6 +68,7 @@ const planOf = (count: number | ('medium' | 'hard')[], readOnly = false) =>
           depends: [],
           difficulty,
           readOnly,
+          ...(readOnly ? {} : { doneWhen }),
         }),
       ),
     })}\n\`\`\``,
@@ -811,7 +815,7 @@ test('a run that changes nothing reads no-change, and a failed or stopped plan r
     },
     {
       name: 'a paused plan whose checks the person denies at Accept',
-      openai: [planOf(2), write('export const net = 1;\n', 'Built.')],
+      openai: [planOf(2, false, ['custom:1']), write('export const net = 1;\n', 'Built.')],
       mode: 'balanced',
       checks: ['node gate.mjs'],
       act: async (h) => {
@@ -1109,7 +1113,7 @@ test("the events carry each step's role, model, first review findings and gate r
     crew: crewOf('orchestrator', 'builder', 'reviewer', 'challenger'),
     checks: ['node gate.mjs'],
     openai: [
-      planOf(1),
+      planOf(1, false, ['custom:1']),
       write('export const net = 1;\n', 'Built.'),
       reply('Rounding drops a cent.\nFindings: 1'),
       write('export const net = 2;\n', 'Fixed.'),

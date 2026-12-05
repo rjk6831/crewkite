@@ -50,6 +50,7 @@ const planOf = (count: number) =>
         depends: [],
         difficulty: 'medium',
         readOnly: false,
+        doneWhen: [],
       })),
     })}\n\`\`\``,
   );

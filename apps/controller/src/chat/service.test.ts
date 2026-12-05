@@ -2049,6 +2049,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
     depends,
     difficulty,
     readOnly: false,
+    doneWhen: [],
   });
   const twoSlices = {
     planId: 'p1',
@@ -2320,6 +2321,26 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['orchestrator', 'openai'],
       ],
       line: `Plan stopped: the plan did not pass validation. ${(parsePlan('```json plan\n{"planId": "p1"}\n```') as { error: string }).error}`,
+      chain: null,
+      card: null,
+    },
+    {
+      // A slice may name only a check the project runs, and with none switched on it names none.
+      name: 'a plan whose slice declares a check the project does not run goes back once, then stops',
+      plan: [0, 1].map(() =>
+        planReply({
+          ...twoSlices,
+          slices: [{ ...twoSlices.slices[0], doneWhen: ['package.json:test'] }],
+        }),
+      ),
+      builds: [reply('Unused.')],
+      reviews: [reply('Clean.\nFindings: 0')],
+      autoHandoff: undefined,
+      turns: [
+        ['orchestrator', 'openai'],
+        ['orchestrator', 'openai'],
+      ],
+      line: 'Plan stopped: the plan did not pass validation. Slice 1 names package.json:test in doneWhen, and that is no enabled check. The project has no check switched on, so doneWhen stays empty.',
       chain: null,
       card: null,
     },
@@ -2781,6 +2802,7 @@ test('plan slices run side by side in their own copies, merge in plan order and 
     depends,
     difficulty,
     readOnly: false,
+    doneWhen: [],
   });
   const planned = (slices: object[]): ChatScriptStep[] => [
     reply(
@@ -3282,6 +3304,7 @@ test('a restart during a plan shows the plan stopped with a line', {
         depends: [],
         difficulty: 'medium',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   };
@@ -4640,6 +4663,15 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
       pick: { graphId: 'solo', rule: 'crew', reason: "The thread's crew is Solo." },
       at: stamp,
     });
+    store.putPlanSlice({
+      taskId,
+      orchestratorTurnId: recordId('trn'),
+      sliceId: 1,
+      doneWhen: [{ checkId: 'custom:1', label: 'node gate.mjs', status: 'passed' }],
+      base: { commit: 'e'.repeat(40), tree: 'a'.repeat(64) },
+      merged: null,
+      updatedAt: stamp,
+    });
   });
   const held = remove();
   assert.deepEqual(
@@ -4838,6 +4870,7 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
     'design_findings',
     'remote_effects',
     'plan_graphs',
+    'chat_plan_slices',
   ])
     assert.equal(
       store.db.prepare(`SELECT count(*) AS rows FROM ${table} WHERE task_id=?`).get(taskId)?.rows,
@@ -6532,6 +6565,33 @@ const writes = (path: string, content: string): ChatScriptStep[] => [
 ];
 
 /**
+ * Gate code that holds until the test writes `release` in the controller home. A hold nobody
+ * releases within `seconds` fails the check, and its output says why.
+ */
+const released = (home: string, seconds: number) =>
+  [
+    `const release = ${JSON.stringify(join(home, 'release'))};`,
+    "const { watch } = await import('node:fs');",
+    'await new Promise((resolve) => {',
+    '  const timer = setTimeout(() => {',
+    `    console.log('gate: nobody released this check within ${seconds} seconds');`,
+    '    process.exit(3);',
+    `  }, ${seconds * 1000});`,
+    `  const watcher = watch(${JSON.stringify(home)}, () => go());`,
+    // A watch can miss a file made just after it starts, so a slow poll backs it up.
+    '  const poll = setInterval(() => go(), 100);',
+    '  const go = () => {',
+    '    if (!existsSync(release)) return;',
+    '    clearTimeout(timer);',
+    '    clearInterval(poll);',
+    '    watcher.close();',
+    '    resolve();',
+    '  };',
+    '  go();',
+    '});',
+  ].join('\n');
+
+/**
  * A plan thread in Glide over a project that installs one npm package, with Allow all unless the
  * row allows edits only. The base commits the manifest, the lockfile and `gate.mjs`, and
  * `node gate.mjs` is the one check on. The thread copy is prepared before the plan, the way a
@@ -6539,12 +6599,16 @@ const writes = (path: string, content: string): ChatScriptStep[] => [
  * Slice 2 is hard, so the crew's fixer on Local builds it beside slice 1, or after it when the
  * row says so, and Local runs every fix in a lane. Local offers Allow for this thread on its
  * questions, and a row can leave it unconnected. The check prints where it ran and where `tiny`
- * resolved from, then runs the row's gate body, which gets the controller home.
+ * resolved from, then runs the row's gate body, which gets the controller home. Each slice declares
+ * the check. A `late` row plans in Balanced with no check on and empty lists, then switches the
+ * check on. For a card stored before the rule, the lists come off the card, and the thread moves
+ * to Glide. For Manual, the thread moves to Manual and the orchestrator plans again there with no
+ * lists at all. The row runs the plan. Slice 3 is hard, like slice 2.
  */
 async function lanePlan(
   t: TestContext,
   row: {
-    slices: 1 | 2;
+    slices: 1 | 2 | 3;
     gate: (home: string) => string;
     openai: ChatScriptStep[][];
     local?: ChatScriptStep[][];
@@ -6552,24 +6616,29 @@ async function lanePlan(
     policy?: 'allow-edits';
     after?: true;
     unplugged?: true;
+    late?: 'before-rule' | 'manual';
   },
 ) {
   const now = createTestClock().now();
-  const slices = [1, 2].slice(0, row.slices).map((id) => ({
-    id,
-    title: `Part ${id}`,
-    brief: `Do part ${id}.`,
-    files: [],
-    depends: id === 2 && row.after ? [1] : [],
-    difficulty: id === 1 ? 'medium' : 'hard',
-    readOnly: false,
-  }));
-  const plan = textReply(
-    `\`\`\`json plan\n${JSON.stringify({ planId: 'p1', goal: 'Split it.', slices })}\n\`\`\``,
-  );
+  const slices = (doneWhen?: string[]) =>
+    [1, 2, 3].slice(0, row.slices).map((id) => ({
+      id,
+      title: `Part ${id}`,
+      brief: `Do part ${id}.`,
+      files: [],
+      depends: id === 2 && row.after ? [1] : [],
+      difficulty: id === 1 ? 'medium' : 'hard',
+      readOnly: false,
+      ...(doneWhen ? { doneWhen } : {}),
+    }));
+  const plan = (doneWhen?: string[]) =>
+    textReply(
+      `\`\`\`json plan\n${JSON.stringify({ planId: 'p1', goal: 'Split it.', slices: slices(doneWhen) })}\n\`\`\``,
+    );
+  const plans = row.late === 'manual' ? [plan([]), plan()] : [plan(row.late ? [] : ['custom:1'])];
   const openai = createScriptedChatAdapter({
     family: 'openai',
-    turns: [textReply('Read it.'), plan, ...row.openai],
+    turns: [textReply('Read it.'), ...plans, ...row.openai],
   });
   const local = createScriptedChatAdapter({ family: 'local', turns: row.local ?? [] });
   const allowThread = {
@@ -6591,7 +6660,12 @@ async function lanePlan(
   } as typeof local;
   const late: { preparer?: DependencyPreparer } = {};
   const preparer = () => late.preparer as DependencyPreparer;
+  /** How each plan run ended, as its listener heard it. */
+  const outcomes: string[] = [];
   const thread = standalone(t, {
+    observe: (event) => {
+      if (event.kind === 'plan-ended') outcomes.push(event.outcome);
+    },
     adapters: new Map([
       ['openai', openai],
       ...(row.unplugged ? [] : [['local', offering] as const]),
@@ -6625,7 +6699,7 @@ async function lanePlan(
     }),
     '.gitignore': 'node_modules\n',
     'gate.mjs': [
-      "import { existsSync, writeFileSync } from 'node:fs';",
+      "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
       "import { createRequire } from 'node:module';",
       "console.log(process.cwd(), createRequire(process.cwd() + '/').resolve('tiny'));",
       row.gate(home),
@@ -6663,17 +6737,20 @@ async function lanePlan(
           { role: 'orchestrator', selection: pick('openai') },
         ],
       },
-      flightMode: 'glide',
+      flightMode: row.late ? 'balanced' : 'glide',
       permissionPolicy: row.policy ?? 'allow-all',
-      checks: { add: 'node gate.mjs' },
+      ...(row.late ? {} : { checks: { add: 'node gate.mjs' } }),
     }),
   );
-  const ended = next(
-    thread,
-    (event) =>
-      event.type === 'conversation.entry' &&
-      /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
-  ).then((event) => (event.payload as { text: string }).text);
+  /** The next line that closes a plan run. */
+  const closing = () =>
+    next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+    ).then((event) => (event.payload as { text: string }).text);
+  const ended = closing();
   thread.send('Split the work.', pick('openai'));
   const scratch = realpathSync(chatScratchDirectory(home, taskId));
   const copy = (id: number) =>
@@ -6703,7 +6780,7 @@ async function lanePlan(
       ? Promise.resolve()
       : next(thread, () => ok(thread.read())).then(() => undefined);
   /** Answer the open checks question. */
-  const answer = (choice: 'allow' | 'allow-thread') =>
+  const answer = (choice: 'allow' | 'allow-thread' | 'deny') =>
     act(store, (effects) =>
       service.resolvePermission(
         {
@@ -6715,11 +6792,46 @@ async function lanePlan(
         effects,
       ),
     ).outcome;
+  if (row.late) {
+    await until((read) => read.thread.plan?.phase === 'proposed');
+    const first = thread.read().thread.plan?.orchestratorTurnId;
+    if (row.late === 'before-rule')
+      for (const index of slices().keys())
+        store.db
+          .prepare(
+            `UPDATE chat_threads SET body=json_remove(body,'$.plan.slices[${index}].doneWhen') WHERE task_id=?`,
+          )
+          .run(taskId);
+    const flightMode = row.late === 'manual' ? 'manual' : 'glide';
+    store.transaction(() =>
+      service.configure({ taskId, flightMode, checks: { add: 'node gate.mjs' } }),
+    );
+    if (row.late === 'manual') {
+      const again = act(store, (effects) =>
+        service.retryTurn({ taskId, turnId: first ?? '', mode: 'regenerate' }, effects),
+      );
+      assert.equal(again.outcome, 'applied', JSON.stringify(again));
+      await until(
+        (read) =>
+          read.thread.plan?.phase === 'proposed' && read.thread.plan.orchestratorTurnId !== first,
+      );
+    }
+  }
+  let asked = '';
+  /** Answer the next checks question to open, once `before` has run. */
+  const answerNext = async (choice: 'allow' | 'deny', before?: () => void) => {
+    await until((read) => !!read.thread.checks?.ask && read.thread.checks.ask.requestId !== asked);
+    asked = thread.read().thread.checks?.ask?.requestId ?? '';
+    before?.();
+    assert.equal(answer(choice), 'applied');
+  };
   return {
     ...thread,
     openai,
     local,
     ended,
+    outcomes,
+    closing,
     scratch,
     copy,
     runs,
@@ -6729,6 +6841,7 @@ async function lanePlan(
     tiny,
     until,
     answer,
+    answerNext,
   };
 }
 
@@ -6944,6 +7057,591 @@ test('the checks after a merge catch a break each slice passed alone and stop th
   });
 });
 
+// Claim: a writing slice merges only when every check it declared passed on its final state in a
+// run the controller started (ADR 0066). A gate whose commands the person did not allow leaves the
+// check not run, and a switch to Manual during the build leaves no gate to run it, so the slice
+// stops and nothing of it reaches the thread copy. A plan stopped by the switch to Manual ends as
+// stopped, and Run then refuses in Manual before any turn starts. A plan stored before slices
+// declared checks runs as plans did before, on a project with a check on. A plan made in Manual
+// that declared none runs in Manual, and Glide refuses it and names the switch.
+test('a slice whose declared check did not pass is not merged', { timeout: 90000 }, async (t) => {
+  type Plan = Awaited<ReturnType<typeof lanePlan>>;
+  const park: ChatScriptStep = { kind: 'permission', requestId: 'park', question: 'Go on?' };
+  const run = (plan: Plan, sliceId?: number) =>
+    act(plan.store, (effects) =>
+      plan.service.runPlan(
+        { taskId: plan.taskId, planId: 'p1', ...(sliceId ? { sliceId } : {}) },
+        effects,
+      ),
+    );
+  const declared = (status: string) => [{ checkId: 'custom:1', label: 'node gate.mjs', status }];
+  const rows: {
+    name: string;
+    openai: ChatScriptStep[][];
+    policy?: 'allow-edits';
+    late?: 'before-rule' | 'manual';
+    acts: (plan: Plan) => Promise<void>;
+    ended: string;
+    card: [string, string, unknown];
+    merged: boolean;
+    after?: (plan: Plan) => void;
+  }[] = [
+    {
+      name: 'a gate the person did not allow',
+      openai: [writes('a.txt', 'one\n')],
+      policy: 'allow-edits',
+      acts: (plan) => plan.answerNext('deny'),
+      ended:
+        'Plan stopped at slice 1: its done-when check did not pass: node gate.mjs did not run. Run slice 1 again from the plan card.',
+      card: ['stopped', 'failed', declared('not-run')],
+      merged: false,
+      // The brief names a custom check by its ID and number, and never by its command.
+      after: (plan) => {
+        const brief = plan.openai.requests[1]?.systemContext ?? '';
+        assert.match(
+          brief,
+          /The checks switched on, by id and name: custom:1 \(custom check 1\)\./,
+        );
+        assert.doesNotMatch(brief, /node gate\.mjs/);
+      },
+    },
+    {
+      name: 'a switch to Manual before the build ends',
+      openai: [[park, ...writes('a.txt', 'one\n')]],
+      policy: 'allow-edits',
+      acts: async (plan) => {
+        // Allow edits answers the ask as it is raised. The switch lands while the build runs.
+        await plan.until((read) => read.turns.some((turn) => turn.state === 'waiting-permission'));
+        plan.store.transaction(() =>
+          plan.service.configure({ taskId: plan.taskId, flightMode: 'manual' }),
+        );
+      },
+      // The slice stops after its build, before any review or merge.
+      ended:
+        'Plan stopped at slice 1: its done-when check did not pass: node gate.mjs did not run. Manual runs no checks after a turn. Switch to Balanced or Glide and run slice 1 again from the plan card.',
+      card: ['stopped', 'failed', declared('pending')],
+      merged: false,
+      after: (plan) => {
+        // The person's switch stopped it. Nothing failed on its own.
+        assert.deepEqual(plan.outcomes, ['stopped']);
+        const again = run(plan, 1);
+        assert.deepEqual(
+          [again.reason, again.next],
+          [
+            'done-when-manual',
+            'Slice 1 declares checks that must pass before it merges, and Manual runs no checks after a turn. Switch the flight mode to Balanced or Glide, then run it.',
+          ],
+        );
+      },
+    },
+    {
+      // A card stored before the rule has no lists, and Glide runs it with no gate on them.
+      name: 'a plan stored before slices declared checks',
+      openai: [writes('a.txt', 'one\n')],
+      late: 'before-rule',
+      acts: async (plan) => {
+        assert.equal(run(plan).outcome, 'applied');
+      },
+      ended: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      card: ['finished', 'done', undefined],
+      merged: true,
+    },
+    {
+      // The orchestrator planned again in Manual, where its brief asks for no checks, and left
+      // the list out. Glide refuses that plan, and Manual runs it.
+      name: 'a plan made in Manual with no checks',
+      openai: [writes('a.txt', 'one\n')],
+      late: 'manual',
+      acts: async (plan) => {
+        const brief = plan.openai.requests[2]?.systemContext ?? '';
+        assert.match(brief, /- doneWhen: leave it empty on every slice\./);
+        assert.deepEqual(plan.read().thread.plan?.slices[0]?.doneWhen, []);
+        plan.store.transaction(() =>
+          plan.service.configure({ taskId: plan.taskId, flightMode: 'glide' }),
+        );
+        const refused = run(plan);
+        assert.deepEqual(
+          [refused.reason, refused.next],
+          [
+            'done-when-changed',
+            'Slice 1 was planned in Manual, so it names no check that must pass before it merges, and Glide runs one after each turn. Switch back to Manual, or send the request again for a new plan.',
+          ],
+        );
+        plan.store.transaction(() =>
+          plan.service.configure({ taskId: plan.taskId, flightMode: 'manual' }),
+        );
+        assert.equal(run(plan, 1).outcome, 'applied');
+      },
+      ended: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      card: ['finished', 'done', []],
+      merged: true,
+    },
+  ];
+  for (const row of rows)
+    await t.test(row.name, { timeout: 30000 }, async (t) => {
+      const plan = await lanePlan(t, {
+        slices: 1,
+        gate: () => '',
+        openai: row.openai,
+        ...(row.policy ? { policy: row.policy } : {}),
+        ...(row.late ? { late: row.late } : {}),
+      });
+      await row.acts(plan);
+      assert.equal(await plan.ended, row.ended);
+      const card = plan.read().thread.plan;
+      assert.deepEqual([card?.phase, card?.slices[0]?.status, card?.slices[0]?.doneWhen], row.card);
+      assert.equal(existsSync(join(plan.scratch, 'a.txt')), row.merged);
+      row.after?.(plan);
+    });
+});
+
+// Claim: Accept publishes nothing while a slice's merged work has a declared check that did not
+// pass on what merged (ADR 0066). After a resolve turn the merge is the slice's final state, so a
+// check there that the person denied, that passed while it was switched off, or that a restart cut
+// short leaves the slice failed and Accept refused. A later lane of that slice that passes its gate
+// and does not merge changes nothing Accept reads. A clean merge whose checks fail holds Accept,
+// even when a setting changed while they ran. A merge whose checks pass, or a discard of the files
+// the slice changed, lifts the refusal. A resolve turn that fails after it wrote leaves its writes
+// as the plan's own, so Run plan builds on them and Accept then goes through. Once a new plan takes
+// the card, those writes still hold Accept, and the refusal names the earlier plan.
+test('Accept refuses an unrun declared check', { timeout: 240000 }, async (t) => {
+  type Plan = Awaited<ReturnType<typeof lanePlan>>;
+  /**
+   * A gate body that waits on the thread copy, when `when` holds there, until the row releases
+   * it, then runs `then`. The row changes a setting meanwhile, so the result is held.
+   */
+  const holds =
+    (when: string, then = '') =>
+    (home: string) =>
+      [`if (!process.cwd().includes('slices') && ${when}) {`, released(home, 15), then, '}'].join(
+        '\n',
+      );
+  /** Wait for the checks on the thread copy to start, change a setting, then let them end. */
+  const meanwhile = async (plan: Plan, change: Parameters<Plan['service']['configure']>[0]) => {
+    await plan.until(
+      (read) =>
+        !!read.thread.checks?.runs.some(
+          (run) => run.status === 'running' && run.trigger === 'combined',
+        ),
+    );
+    const changed = plan.store.transaction(() => plan.service.configure(change));
+    assert.equal(changed.outcome, 'applied');
+    writeFileSync(join(dirname(plan.root), 'release'), '');
+  };
+  const resolveWrote =
+    "Slice 2's resolve turn wrote net.mjs into the thread copy, and its done-when check did not run on it. Run slice 2 again, or discard that file.";
+  const changedWhile =
+    'Plan stopped after slice 2 merged: the checks or their permissions changed while they ran';
+  const resolveFails: ChatScriptStep = {
+    kind: 'fail',
+    stopReason: 'error',
+    failure: chatFailure({ stage: 'stream', kind: 'internal', message: 'Broke.' }),
+  };
+  const unrun =
+    'Plan stopped after slice 2 merged: its done-when check did not pass: node gate.mjs did not run on what merged. Run slice 2 again from the plan card.';
+  const held = (checks: string, files: string) =>
+    `Slice 2 merged, and its done-when check did not pass: node gate.mjs ${checks} on what merged. Nothing was published. Run slice 2 again from the plan card, or discard the files it changed: ${files}.`;
+  const accept = (plan: Plan, on = plan.service) =>
+    act(plan.store, (effects) =>
+      on.accept(
+        { taskId: plan.taskId, branch: 'feat/unverified' },
+        { name: 'Fixture owner', email: 'owner@example.invalid' },
+        effects,
+      ),
+    );
+  /** Accept goes ahead: its own check asks once under Allow edits, and the branch is written. */
+  const publishes = async (plan: Plan) => {
+    const started = accept(plan);
+    assert.equal(started.outcome, 'applied', JSON.stringify(started));
+    const accepting = () => plan.service.accepting(plan.taskId);
+    await plan.until((read) => !!read.thread.checks?.ask || !accepting());
+    if (plan.read().thread.checks?.ask) assert.equal(plan.answer('allow'), 'applied');
+    await plan.until(() => !accepting());
+    const read = plan.service.readAcceptance({ taskId: plan.taskId });
+    assert(read.data?.kind === 'acceptance');
+    assert.equal(read.data.last?.state, 'published', JSON.stringify(read.data.last));
+  };
+  /** Run slice 2 again from the card, answer its gate, and return the line the run ends on. */
+  const runAgain = async (plan: Plan, merges: boolean, before?: () => void) => {
+    const ended = plan.closing();
+    const again = act(plan.store, (effects) =>
+      plan.service.runPlan({ taskId: plan.taskId, planId: 'p1', sliceId: 2 }, effects),
+    );
+    assert.equal(again.outcome, 'applied', JSON.stringify(again));
+    await plan.answerNext('allow', before);
+    if (merges) await plan.answerNext('allow');
+    return ended;
+  };
+  const rows: {
+    name: string;
+    gate?: (home: string) => string;
+    resolve?: ChatScriptStep[];
+    next?: ChatScriptStep[][];
+    acts: (plan: Plan) => Promise<void>;
+  }[] = [
+    {
+      name: 'a later lane that passes and does not merge, until a discard',
+      acts: async (plan) => {
+        await plan.answerNext('deny');
+        assert.equal(await plan.ended, unrun);
+        assert.equal(accept(plan).next, held('did not run', 'net.mjs'));
+        // The person edits the thread copy while the new gate waits, so the merge refuses.
+        const edit = () => writeFileSync(join(plan.scratch, 'notes.txt'), 'mine\n');
+        assert.match(await runAgain(plan, false, edit), /the thread copy changed outside the plan/);
+        assert.equal(accept(plan).next, held('did not run', 'net.mjs'));
+        // Discarding the file the slice merged lifts the refusal for good.
+        const discarded = act(plan.store, () =>
+          plan.service.discardChange({ taskId: plan.taskId, path: 'net.mjs' }),
+        );
+        assert.equal(discarded.outcome, 'applied', JSON.stringify(discarded));
+        await publishes(plan);
+      },
+    },
+    {
+      name: 'a later lane whose merge passes',
+      acts: async (plan) => {
+        await plan.answerNext('deny');
+        assert.equal(await plan.ended, unrun);
+        assert.equal(accept(plan).next, held('did not run', 'net.mjs'));
+        assert.match(await runAgain(plan, true), /^Crew finished/);
+        await publishes(plan);
+      },
+    },
+    {
+      name: 'a later lane whose checks fail on what merged',
+      // The check fails on the thread copy once slice 2's second lane merged c.txt into it.
+      gate: () =>
+        "if (existsSync('c.txt') && !process.cwd().includes('slices')) {\nconsole.log('c.txt breaks the thread copy');\nprocess.exitCode = 1;\n}",
+      acts: async (plan) => {
+        await plan.answerNext('deny');
+        assert.equal(await plan.ended, unrun);
+        assert.equal(
+          await runAgain(plan, true),
+          'Plan stopped after slice 2 merged: node gate.mjs failed. Run slice 2 again from the plan card.',
+        );
+        assert.equal(accept(plan).next, held('failed', 'c.txt'));
+      },
+    },
+    {
+      // The same failure, while a flight mode change holds the result. The failure still stands.
+      name: 'a later lane whose checks fail on what merged while a setting changes',
+      gate: holds(
+        "existsSync('c.txt')",
+        "console.log('c.txt breaks the thread copy');\nprocess.exitCode = 1;",
+      ),
+      acts: async (plan) => {
+        await plan.answerNext('deny');
+        assert.equal(await plan.ended, unrun);
+        const line = runAgain(plan, true);
+        await meanwhile(plan, { taskId: plan.taskId, flightMode: 'balanced' });
+        assert.equal(await line, `${changedWhile}, and node gate.mjs failed.`);
+        assert.equal(accept(plan).next, held('failed', 'c.txt'));
+      },
+    },
+    {
+      // The check passes on what the resolve turn merged, but it was switched off while it ran,
+      // so that pass verifies nothing.
+      name: 'a declared check switched off while it runs on what the resolve turn merged',
+      gate: holds("existsSync('net.mjs') && readFileSync('net.mjs', 'utf8') === 'one\\ntwo\\n'"),
+      acts: async (plan) => {
+        await plan.answerNext('allow');
+        await meanwhile(plan, {
+          taskId: plan.taskId,
+          checks: { switch: { id: 'custom:1', enabled: false } },
+        });
+        assert.equal(await plan.ended, `${changedWhile}.`);
+        assert.equal(plan.read().thread.plan?.slices[1]?.status, 'failed');
+        assert.equal(accept(plan).next, held('did not run', 'net.mjs'));
+        // Run refuses while the check the slice declared stays off.
+        const again = act(plan.store, (effects) =>
+          plan.service.runPlan({ taskId: plan.taskId, planId: 'p1', sliceId: 2 }, effects),
+        );
+        assert.deepEqual(
+          [again.reason, again.next],
+          [
+            'done-when-changed',
+            'Slice 2 must pass node gate.mjs before it merges, and that check is switched off now. Switch it on, or send the request again for a new plan.',
+          ],
+        );
+      },
+    },
+    {
+      // What the resolve turn wrote holds Accept, with the declared check switched off too, since
+      // no check passed on it. Its edits are the plan's own, so Run plan builds slice 2 on them.
+      name: 'a resolve turn that fails after it wrote',
+      resolve: [...writes('net.mjs', 'one\ntwo\n'), resolveFails],
+      acts: async (plan) => {
+        assert.equal(await plan.ended, 'Plan stopped: the orchestrator could not resolve slice 2.');
+        const check = (enabled: boolean) =>
+          plan.store.transaction(() =>
+            plan.service.configure({
+              taskId: plan.taskId,
+              checks: { switch: { id: 'custom:1', enabled } },
+            }),
+          );
+        assert.equal(check(false).outcome, 'applied');
+        assert.equal(accept(plan).next, resolveWrote);
+        assert.equal(check(true).outcome, 'applied');
+        const ended = plan.closing();
+        const again = act(plan.store, (effects) =>
+          plan.service.runPlan({ taskId: plan.taskId, planId: 'p1' }, effects),
+        );
+        assert.equal(again.outcome, 'applied', JSON.stringify(again));
+        await plan.answerNext('allow');
+        await plan.answerNext('allow');
+        assert.match(await ended, /^Crew finished/);
+        assert.equal(readFileSync(join(plan.scratch, 'c.txt'), 'utf8'), 'three\n');
+        await publishes(plan);
+      },
+    },
+    {
+      // A new plan takes the card. What the earlier plan's resolve turn wrote still holds Accept,
+      // and only a discard settles it, since no Run of that plan is left.
+      name: 'a resolve turn of an earlier plan that wrote',
+      resolve: [...writes('net.mjs', 'one\ntwo\n'), resolveFails],
+      next: [
+        textReply(
+          `\`\`\`json plan\n${JSON.stringify({
+            planId: 'p2',
+            goal: 'Read it again.',
+            slices: [
+              {
+                id: 1,
+                title: 'Read',
+                brief: 'Read the cart.',
+                files: [],
+                depends: [],
+                difficulty: 'medium',
+                readOnly: true,
+              },
+            ],
+          })}\n\`\`\``,
+        ),
+      ],
+      acts: async (plan) => {
+        assert.equal(await plan.ended, 'Plan stopped: the orchestrator could not resolve slice 2.');
+        await plan.until((read) => !read.thread.activeTurnId);
+        // Balanced sends the message to the orchestrator, and its plan waits for Run plan.
+        plan.store.transaction(() =>
+          plan.service.configure({ taskId: plan.taskId, flightMode: 'balanced' }),
+        );
+        const proposed = plan.until((read) => read.thread.plan?.planId === 'p2');
+        assert.equal(plan.send('Read the cart again.', pick('openai')).outcome, 'applied');
+        await proposed;
+        assert.equal(
+          accept(plan).next,
+          'A resolve turn of slice 2 of an earlier plan wrote net.mjs into the thread copy, and its done-when check did not run on it. Discard that file.',
+        );
+      },
+    },
+    {
+      name: 'a restart while the checks after the resolve turn wait',
+      acts: async (plan) => {
+        await plan.until((read) => !!read.thread.checks?.ask);
+        const restarted = plan.start();
+        t.after(() => restarted.close());
+        restarted.recover();
+        const read = plan.read(restarted);
+        assert.equal(read.messages.at(-1)?.text, 'Plan stopped: restarted.');
+        assert.deepEqual(
+          [
+            read.thread.plan?.phase,
+            ...(read.thread.plan?.slices.map((slice) => slice.status) ?? []),
+          ],
+          ['stopped', 'done', 'failed'],
+        );
+        assert.equal(accept(plan, restarted).next, held('did not run', 'net.mjs'));
+      },
+    },
+  ];
+  for (const row of rows)
+    await t.test(row.name, { timeout: 45000 }, async (t) => {
+      const plan = await lanePlan(t, {
+        slices: 2,
+        policy: 'allow-edits',
+        gate: row.gate ?? (() => ''),
+        openai: [
+          writes('net.mjs', 'one\n'),
+          row.resolve ?? writes('net.mjs', 'one\ntwo\n'),
+          ...(row.next ?? []),
+        ],
+        local: [writes('net.mjs', 'two\n'), writes('c.txt', 'three\n')],
+      });
+      t.after(() => plan.service.close());
+      // Both gates and the checks after slice 1 merged pass. The row takes it from the resolve.
+      for (let ask = 0; ask < 3; ask += 1) await plan.answerNext('allow');
+      await row.acts(plan);
+    });
+});
+
+// Claim: a stop while a resolve turn is open keeps what it wrote as the plan's own (ADR 0066).
+// Slice 3 waited to merge behind slice 2's resolve turn, so it merges at the stop on the copy the
+// resolve turn wrote. A write that lands before the stopped turn settles counts too, and so does
+// one that lands before a quit or a crash ends the turn. Accept refuses what the resolve turn
+// wrote. Run plan then builds slice 2 again on that copy and merges it, and Accept
+// goes through.
+test("a stop during a resolve turn keeps its writes as the plan's own", {
+  timeout: 150000,
+}, async (t) => {
+  const rows: {
+    name: string;
+    resolve: ChatScriptStep[];
+    late: [string, string];
+    end?: 'quit' | 'crash';
+  }[] = [
+    {
+      name: 'the stopped turn settles',
+      resolve: [...writes('net.mjs', 'one\ntwo\n'), { kind: 'wait' }],
+      // The stop reaches the client after the plan stopped. This file stands in for a last
+      // write of the resolve turn before it ends.
+      late: ['late.txt', 'late\n'],
+    },
+    {
+      // The resolve turn had written nothing when the plan stopped. Its write lands after the
+      // stop, and the person quits before the turn settles. The quit ends it as stopped.
+      name: 'a quit before the stopped turn settles',
+      resolve: [{ kind: 'wait' }],
+      late: ['net.mjs', 'one\ntwo\n'],
+      end: 'quit',
+    },
+    {
+      // The same, but the controller dies, so recovery after the restart ends the turn.
+      name: 'a crash before the stopped turn settles',
+      resolve: [{ kind: 'wait' }],
+      late: ['net.mjs', 'one\ntwo\n'],
+      end: 'crash',
+    },
+  ];
+  for (const row of rows)
+    await t.test(row.name, { timeout: 45000 }, async (t) => {
+      const plan = await lanePlan(t, {
+        slices: 3,
+        gate: () => '',
+        openai: [writes('net.mjs', 'one\n'), row.resolve],
+        local: [writes('net.mjs', 'two\n'), writes('c.txt', 'three\n'), writes('d.txt', 'four\n')],
+      });
+      t.after(() => plan.service.close());
+      await plan.until((read) => {
+        const [, second, third] = read.thread.plan?.slices ?? [];
+        return (
+          third?.lane?.step === 'merge' &&
+          second?.lane?.step === 'resolve' &&
+          !second.lane.pending &&
+          (!!row.end || readFileSync(join(plan.scratch, 'net.mjs'), 'utf8') === 'one\ntwo\n')
+        );
+      });
+      const stopped = act(plan.store, (effects) =>
+        plan.service.cancelPlan({ taskId: plan.taskId, planId: 'p1' }, effects),
+      );
+      assert.equal(stopped.outcome, 'applied', JSON.stringify(stopped));
+      writeFileSync(join(plan.scratch, row.late[0]), row.late[1]);
+      let on = plan.service;
+      if (row.end) {
+        const closed = plan.service.close();
+        if (row.end === 'quit') await closed;
+        on = plan.start();
+        t.after(() => on.close());
+        on.recover();
+      }
+      assert.equal(await plan.ended, 'Plan stopped: you cancelled it.');
+      await plan.until((read) => !read.thread.activeTurnId);
+      const statuses = () => plan.read(on).thread.plan?.slices.map((slice) => slice.status);
+      assert.deepEqual(statuses(), ['done', 'blocked', 'done']);
+      // No check passed on what the resolve turn wrote, so Accept refuses it.
+      const accept = () =>
+        act(plan.store, (effects) =>
+          on.accept(
+            { taskId: plan.taskId, branch: 'feat/unverified' },
+            { name: 'Fixture owner', email: 'owner@example.invalid' },
+            effects,
+          ),
+        );
+      const refused = accept();
+      assert.deepEqual(
+        [refused.reason, refused.next],
+        [
+          'done-when-unmet',
+          "Slice 2's resolve turn wrote net.mjs into the thread copy, and its done-when check did not run on it. Run slice 2 again, or discard that file.",
+        ],
+      );
+      const ended = plan.closing();
+      const again = act(plan.store, (effects) =>
+        on.runPlan({ taskId: plan.taskId, planId: 'p1' }, effects),
+      );
+      assert.equal(again.outcome, 'applied', JSON.stringify(again));
+      assert.match(await ended, /^Crew finished/);
+      assert.deepEqual(statuses(), ['done', 'done', 'done']);
+      assert.deepEqual(
+        ['net.mjs', 'c.txt', 'd.txt'].map((path) => readFileSync(join(plan.scratch, path), 'utf8')),
+        ['one\ntwo\n', 'three\n', 'four\n'],
+      );
+      // The rerun merged on what the resolve turn wrote and its check passed there.
+      assert.equal(accept().outcome, 'applied');
+      await plan.until(() => !on.accepting(plan.taskId));
+      const read = on.readAcceptance({ taskId: plan.taskId });
+      assert(read.data?.kind === 'acceptance');
+      assert.equal(read.data.last?.state, 'published', JSON.stringify(read.data.last));
+    });
+});
+
+// Claim: a slice writes only onto the copy it was planned against (ADR 0066). An edit in the thread
+// copy outside the plan while slice 2 builds refuses its merge, marks it for a new run with the
+// reason, and keeps slice 1, which merged and passed its checks. Run on slice 2, the step the line
+// names, builds it on the copy as it stands and merges it.
+test('a moved base refuses the write and keeps the verified slices', {
+  timeout: 30000,
+}, async (t) => {
+  const plan = await lanePlan(t, {
+    slices: 2,
+    after: true,
+    policy: 'allow-edits',
+    gate: () => '',
+    openai: [writes('a.txt', 'one\n')],
+    local: [writes('b.txt', 'two\n'), writes('b.txt', 'two\n')],
+  });
+  await plan.answerNext('allow');
+  await plan.answerNext('allow');
+  // Slice 2's gate: the person edits the thread copy before it ends.
+  await plan.answerNext('allow', () => writeFileSync(join(plan.scratch, 'notes.txt'), 'mine\n'));
+  const next = 'Run slice 2 again from the plan card to build it on the copy as it stands';
+  assert.equal(
+    await plan.ended,
+    `Plan stopped: slice 2 did not merge: the thread copy changed outside the plan. ${next}.`,
+  );
+  const card = plan.read().thread.plan;
+  assert.deepEqual(
+    [card?.phase, ...(card?.slices.map((slice) => [slice.status, slice.replan]) ?? [])],
+    [
+      'stopped',
+      ['done', undefined],
+      ['failed', `The thread copy changed outside the plan. ${next}.`],
+    ],
+  );
+  assert.equal(readFileSync(join(plan.scratch, 'a.txt'), 'utf8'), 'one\n');
+  assert.equal(existsSync(join(plan.scratch, 'b.txt')), false);
+  const finished = plan.closing();
+  const again = act(plan.store, (effects) =>
+    plan.service.runPlan({ taskId: plan.taskId, planId: 'p1', sliceId: 2 }, effects),
+  );
+  assert.equal(again.outcome, 'applied', JSON.stringify(again));
+  await plan.answerNext('allow');
+  await plan.answerNext('allow');
+  assert.match(await finished, /^Crew finished/);
+  assert.deepEqual(
+    plan.read().thread.plan?.slices.map((slice) => [slice.status, slice.replan]),
+    [
+      ['done', undefined],
+      ['done', undefined],
+    ],
+  );
+  for (const [path, text] of [
+    ['a.txt', 'one\n'],
+    ['b.txt', 'two\n'],
+    ['notes.txt', 'mine\n'],
+  ])
+    assert.equal(readFileSync(join(plan.scratch, path), 'utf8'), text);
+});
+
 // Claim: slices that run at once each gate in their own copy with their own preparation of the
 // dependencies. Neither lane reads the other's copy or its prepared tree. A grant one lane's turn
 // adds while the other lane's checks run leaves those checks standing.
@@ -6954,13 +7652,7 @@ test('two slices in parallel gate in their own copies with their own dependency 
     slices: 2,
     policy: 'allow-edits',
     // The check holds until the test releases it, so slice 2's question lands while it runs.
-    gate: (home) =>
-      [
-        `const release = ${JSON.stringify(join(home, 'release'))};`,
-        'const end = Date.now() + 20000;',
-        'while (!existsSync(release) && Date.now() < end)',
-        '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);',
-      ].join('\n'),
+    gate: (home) => released(home, 20),
     openai: [writes('a.txt', 'one\n')],
     local: [
       [
@@ -7281,6 +7973,7 @@ test('accept runs the required checks in a copy of the frozen tree and publishes
     depends: [],
     difficulty: 'medium',
     readOnly: false,
+    doneWhen: [],
   });
   const plan = { planId: 'p1', goal: 'Split it.', slices: [slice(1), slice(2)] };
   const thread = await acceptCopy(t, {
@@ -7757,6 +8450,7 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
         depends: [],
         difficulty: 'hard',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   };
@@ -8176,6 +8870,7 @@ test('a turn whose completion is unknown fails once, keeps its files and starts 
         depends: [],
         difficulty: 'hard',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   };
@@ -8448,6 +9143,7 @@ test('a rule sends a slice to a named builder on Local whose turn carries its na
         depends: [],
         difficulty: 'easy',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   };
@@ -8629,6 +9325,7 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
           depends: [],
           difficulty: 'medium',
           readOnly: false,
+          doneWhen: [],
         },
       ],
     })}\n\`\`\``,
@@ -8789,6 +9486,7 @@ test("a slice's own challenge sends its findings to the fixer inside the fix lim
           depends: [],
           difficulty: 'medium',
           readOnly: false,
+          doneWhen: [],
         },
       ],
     })}\n\`\`\``,
@@ -8890,6 +9588,7 @@ test("each plan stage narrows only the recipe's own checks, a check added by han
         depends: [],
         difficulty: 'medium',
         readOnly: false,
+        doneWhen: ['custom:1'],
       },
     ],
   };
@@ -9316,6 +10015,7 @@ test('a plan slice on a family whose credits are paused runs on the next family'
         depends: [],
         difficulty: 'hard',
         readOnly: false,
+        doneWhen: [],
       },
     ],
   };
