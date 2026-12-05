@@ -2160,15 +2160,158 @@ button.ds-diff-text:hover {
 
 /* The Preview tab: the sample sheet in the saved version and the draft. Each part reads the
    system's values through --pv-* and falls back to plain greys, never the app's theme. */
-.pv-columns {
+.pv-layout {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   align-items: start;
-  gap: var(--space-10);
+  gap: var(--space-8);
+}
+
+@media (max-width: 1040px) {
+  .pv-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pv-samples,
+.pv-project {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-6);
   padding: var(--space-8);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-5);
   background: var(--surface);
+}
+
+.pv-samples h3,
+.pv-project h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pv-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: start;
+  gap: var(--space-8);
+}
+
+.pv-project-head,
+.pv-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.pv-settings summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.pv-fields,
+.pv-view-fields {
+  display: grid;
+  min-width: 0;
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  border: 0;
+  gap: var(--space-4);
+  font-size: 12px;
+}
+
+.pv-fields > label,
+.pv-view-fields > label {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.pv-fields input {
+  min-width: 0;
+}
+
+.pv-view-fields {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+}
+
+.pv-view-fields button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.pv-shots {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-3);
+}
+
+.pv-shots .pv-shot-thumb {
+  display: grid;
+  min-width: 0;
+  height: auto;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.pv-shots .pv-shot-thumb[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.pv-shot {
+  overflow: hidden;
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-4);
+}
+
+.pv-shot-label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  background: var(--surface-raised);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.pv-shot-label > .pv-view-path {
+  color: var(--text-muted);
+}
+.dp-usage-files {
+  margin-block: var(--space-2);
+}
+.dp-usage-files .dp-usage-path {
+  overflow-wrap: anywhere;
+}
+
+.pv-shot img,
+.pv-shot-thumb img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pv-shot-error {
+  margin: 0;
+  padding: var(--space-4) var(--space-6);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 .pv-column {
   display: grid;
@@ -2187,7 +2330,7 @@ button.ds-diff-text:hover {
   color: var(--text);
 }
 .pv-alone {
-  align-self: center;
+  align-self: start;
 }
 .pv-sample {
   display: grid;

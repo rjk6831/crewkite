@@ -301,6 +301,31 @@ export const DesignPreviewSchema = z.strictObject({
     ),
 });
 export type DesignPreview = z.infer<typeof DesignPreviewSchema>;
+
+export const DesignScreenshotRequestSchema = z.strictObject({
+  projectId: id('prj'),
+  expected: DesignPreviewSchema.pick({ url: true, views: true }),
+});
+export type DesignScreenshotRequest = z.infer<typeof DesignScreenshotRequestSchema>;
+export const DESIGN_SCREENSHOT_BYTES = 2 * 1024 * 1024;
+const screenshotName = DesignPreviewViewSchema.shape.name;
+const screenshot = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('captured'),
+    name: screenshotName,
+    png: z
+      .base64()
+      .startsWith('iVBORw0KGgo')
+      .max(4 * Math.ceil(DESIGN_SCREENSHOT_BYTES / 3)),
+  }),
+  z.strictObject({ status: z.literal('failed'), name: screenshotName, reason: line(200) }),
+]);
+/** The PNGs the desktop reads from an already running project preview. */
+export const DesignScreenshotsSchema = z.strictObject({
+  at: timestamp,
+  views: z.array(screenshot).min(1).max(MAX_PREVIEW_VIEWS),
+});
+export type DesignScreenshots = z.infer<typeof DesignScreenshotsSchema>;
 /** Declares the project's preview, or removes it with null. It needs a saved design system. */
 export const SetDesignPreviewPayloadSchema = z.strictObject({
   projectId: id('prj'),
@@ -492,12 +517,22 @@ export const DesignScanValueSchema = z.strictObject({
     .max(MAX_SCAN_PLACES),
 });
 export type DesignScanValue = z.infer<typeof DesignScanValueSchema>;
+export const MAX_TOKEN_USAGE_FILES = 6;
 /** How often the project's style files read a token's CSS variable. */
 export const DesignTokenUsageSchema = z.strictObject({
   path: TokenPathSchema,
   /** The name the project reads most, or `--<group>-<path>` when it reads none. */
   variable: z.string().regex(/^--[A-Za-z0-9_-]{1,512}$/),
   reads: z.number().int().nonnegative(),
+  /** File counts from the scan. The file names stop at the row or frame limit. */
+  sources: z
+    .strictObject({
+      files: z.number().int().min(1),
+      places: z
+        .array(z.strictObject({ file: projectPath, reads: z.number().int().min(1) }))
+        .max(MAX_TOKEN_USAGE_FILES),
+    })
+    .optional(),
 });
 export type DesignTokenUsage = z.infer<typeof DesignTokenUsageSchema>;
 export const DesignProjectScanSchema = z.strictObject({

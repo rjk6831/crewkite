@@ -350,9 +350,25 @@ test('a project scan counts values by file and line and reads of each token at H
     },
   ]);
   assert.deepEqual(scan.usage, [
-    { path: 'color.accent', variable: '--color-accent', reads: 2 },
+    {
+      path: 'color.accent',
+      variable: '--color-accent',
+      reads: 2,
+      sources: { files: 1, places: [{ file: 'src/card.css', reads: 2 }] },
+    },
     { path: 'color.muted', variable: '--color-muted', reads: 0 },
-    { path: 'spacing.sm', variable: '--spacing-sm', reads: 2 },
+    {
+      path: 'spacing.sm',
+      variable: '--spacing-sm',
+      reads: 2,
+      sources: {
+        files: 2,
+        places: [
+          { file: 'src/app.tsx', reads: 1 },
+          { file: 'src/card.css', reads: 1 },
+        ],
+      },
+    },
     { path: 'radius.sm', variable: '--radius-sm', reads: 0 },
   ]);
 });

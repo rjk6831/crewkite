@@ -7,11 +7,11 @@ import {
   type TokenSource,
 } from '@crewkite/contracts';
 import { Info } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { type CSSProperties, type ReactNode, useId, useState } from 'react';
 import { resolveColor } from './editors.tsx';
 import { type ColorCheck, contrastLabel, contrastRatio, cssValue, valueText } from './model.ts';
 import { modeRows, pickedModes } from './sheet.ts';
-import { ModeSwitch } from './tokens-sheet.tsx';
+import { ModeSwitch, Radios } from './tokens-sheet.tsx';
 
 /** A part of the sample sheet, the token names that usually play it, and what it is called. */
 type Role = {
@@ -211,6 +211,7 @@ export function PreviewTab({
   draft,
   version,
   unsaved,
+  projectViews,
   selection,
   onSelection,
   isColor,
@@ -220,10 +221,13 @@ export function PreviewTab({
   draft: TokenSource;
   version: number;
   unsaved: boolean;
+  projectViews: ReactNode;
   selection: ModeSelection;
   onSelection: (next: ModeSelection) => void;
   isColor: ColorCheck;
 }) {
+  const heading = useId();
+  const [layout, setLayout] = useState<'both' | 'draft'>('both');
   const rows = modeRows(draft);
   const savedSet = resolved(saved, selection);
   const draftSet = unsaved || !saved ? resolved(draft, selection) : null;
@@ -244,12 +248,21 @@ export function PreviewTab({
   return (
     <div className="pv-tab">
       <div className="dp-toolbar">
-        {/* shortcut: the tab draws the built-in sample sheet only. Nothing captures the views the
-            project's preview command serves. Upgrade: screenshot those views in the thread's copy
-            and show them beside the sample. */}
-        <p className="ds-hint">
-          A sample sheet of common parts, drawn with this system's tokens in the modes picked here.
-        </p>
+        {savedValues && draftValues && (
+          <fieldset className="dp-radio-set">
+            <legend className="ds-sr">Sample sheet comparison</legend>
+            <Radios
+              name={heading}
+              value={layout}
+              onPick={setLayout}
+              options={[
+                { id: 'both', label: 'Saved and draft' },
+                { id: 'draft', label: 'Draft only' },
+              ]}
+            />
+          </fieldset>
+        )}
+        <p className="ds-hint">Project screenshots show what the preview server is serving.</p>
         {rows.length > 0 && (
           <ModeSwitch
             rows={rows}
@@ -265,40 +278,46 @@ export function PreviewTab({
           {saved ? ` The sample shows version ${version}.` : ''}
         </p>
       )}
-      <div className="pv-columns">
-        {savedValues && (
-          <div className="pv-column">
-            <p className="pv-head">
-              <strong>Saved</strong> version {version}
-            </p>
-            <Sample values={savedValues} label={`Sample sheet, version ${version}`} />
-            <p className="pv-foot">{buttonContrast(savedValues, isColor)}</p>
-            {missingLine(savedValues) && <p className="pv-foot">{missingLine(savedValues)}</p>}
-          </div>
-        )}
-        {draftValues && (
-          <div className="pv-column">
-            <p className="pv-head">
-              <strong>Draft</strong> not saved
-            </p>
-            <Sample values={draftValues} label="Sample sheet, unsaved draft" />
-            <p className="pv-foot">{buttonContrast(draftValues, isColor)}</p>
-            {missingLine(draftValues) && <p className="pv-foot">{missingLine(draftValues)}</p>}
-            {savedValues && (
-              <p className="pv-foot">
-                <Info size={12} aria-hidden="true" />
-                {changed.length > 0
-                  ? `Changed here: ${changed.join(', ')}.`
-                  : 'The draft changes nothing these parts draw with.'}
+      <div className="pv-layout">
+        <section className="pv-samples" aria-labelledby={heading}>
+          <h3 id={heading}>Sample sheet</h3>
+          <div className="pv-columns">
+            {savedValues && (!draftValues || layout === 'both') && (
+              <div className="pv-column">
+                <p className="pv-head">
+                  <strong>Saved</strong> version {version}
+                </p>
+                <Sample values={savedValues} label={`Sample sheet, version ${version}`} />
+                <p className="pv-foot">{buttonContrast(savedValues, isColor)}</p>
+                {missingLine(savedValues) && <p className="pv-foot">{missingLine(savedValues)}</p>}
+              </div>
+            )}
+            {draftValues && (
+              <div className="pv-column">
+                <p className="pv-head">
+                  <strong>Draft</strong> not saved
+                </p>
+                <Sample values={draftValues} label="Sample sheet, unsaved draft" />
+                <p className="pv-foot">{buttonContrast(draftValues, isColor)}</p>
+                {missingLine(draftValues) && <p className="pv-foot">{missingLine(draftValues)}</p>}
+                {savedValues && (
+                  <p className="pv-foot">
+                    <Info size={12} aria-hidden="true" />
+                    {changed.length > 0
+                      ? `Changed here: ${changed.join(', ')}.`
+                      : 'The draft changes nothing these parts draw with.'}
+                  </p>
+                )}
+              </div>
+            )}
+            {savedValues && !draftValues && !broken && (
+              <p className="ds-hint pv-alone">
+                Edit a token to compare a draft with the saved version.
               </p>
             )}
           </div>
-        )}
-        {savedValues && !draftValues && !broken && (
-          <p className="ds-hint pv-alone">
-            No unsaved changes. Edit a token and the draft draws beside the saved version.
-          </p>
-        )}
+        </section>
+        {projectViews}
       </div>
     </div>
   );

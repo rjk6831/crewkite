@@ -568,12 +568,11 @@ function TokenDetail({
       setCopied('The clipboard is blocked. Select the variable to copy it.');
     }
   }
-  // shortcut: the project scan counts reads per token, not the files they sit in. Upgrade: return
-  // the files per token in the scan's usage rows and list them here.
   const reads =
     entry.reads === null
       ? 'Not counted until the project scan reads this version.'
-      : `${plural(entry.reads, 'var() read')} in the project's committed style files. A file that defines the tokens as CSS variables counts too.`;
+      : `${plural(entry.reads, 'var() read')} in the project's committed style files.`;
+  const sources = entry.sources;
   return (
     <div className="dp-detail-body">
       <div className="dp-detail-head">
@@ -619,6 +618,29 @@ function TokenDetail({
           {entry.referrers.length === 0
             ? 'No token refers to it.'
             : `Referred to by ${entry.referrers.join(', ')}.`}
+          {sources && (
+            <>
+              {sources.places.length > 0 && (
+                <ul className="dp-mode-values dp-usage-files">
+                  {sources.places.map(({ file, reads }) => (
+                    <li key={file}>
+                      <code className="dp-usage-path">{file}</code>
+                      <span>{plural(reads, 'read')}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {sources.files > sources.places.length && (
+                <span>
+                  {plural(
+                    sources.files - sources.places.length,
+                    sources.places.length ? 'more file' : 'file',
+                  )}
+                  .
+                </span>
+              )}
+            </>
+          )}
         </dd>
       </dl>
       <button type="button" className="button secondary" onClick={onEdit}>

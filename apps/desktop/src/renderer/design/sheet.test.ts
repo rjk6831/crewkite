@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { DesignTokens, TokenSource } from '@crewkite/contracts';
+import { CommandSchema, type DesignTokens, type TokenSource } from '@crewkite/contracts';
+import { scanDesignProject } from '../thread/commands.ts';
 import { drawSheet, filterEntries, modeLabel, modeRows, sheetEntries } from './sheet.ts';
 
 const color = (value: string) => ({ $type: 'color' as const, $value: value });
@@ -115,4 +116,40 @@ test('a token is unused only when a scan read nothing and no mode refers to it',
     'color.surface': 0,
     'color.button.bg': 3,
   });
+});
+
+test('the Design page sends the project scan as a read command', async () => {
+  const projectId = 'prj_01KP0000000000000000000001';
+  const scan = await scanDesignProject(
+    {
+      command: async (input) => {
+        const sent = CommandSchema.parse({
+          ...input,
+          protocol: 1,
+          key: 'cmd_01KP0000000000000000000001',
+          actor: { kind: 'desktop', id: 'fixture' },
+        });
+        assert.equal(sent.command, 'ScanDesignProject');
+        assert.deepEqual(sent.payload, { projectId });
+        return {
+          outcome: 'applied',
+          data: {
+            kind: 'design-project-scan',
+            projectId,
+            commit: null,
+            versionHash: 'a'.repeat(64),
+            files: 0,
+            skipped: 0,
+            skippedPaths: [],
+            values: [],
+            total: 0,
+            usage: [],
+          },
+        };
+      },
+      subscribe: () => () => {},
+    },
+    projectId,
+  );
+  assert.deepEqual(scan.usage, []);
 });
