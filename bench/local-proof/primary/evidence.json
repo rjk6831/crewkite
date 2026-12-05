@@ -3798,6 +3798,469 @@
       },
       "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
       "nativePlanCorrectionRequests": 0
+    },
+    {
+      "trial": "a4c9 C.1",
+      "commit": "a4c9fe1c7010793973ab303526eb5c07398cad96",
+      "startedAt": "2026-12-05T22:45:47.625Z",
+      "finishedAt": "2026-12-05T22:47:26.147Z",
+      "wallMs": 98522,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "failed"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 1
+      },
+      "checks": [],
+      "callsSubmitted": 15,
+      "completeTaskRequests": 7,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796510752147,
+          "tokensIn": 3030,
+          "tokensOut": 77,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510753525,
+          "tokensIn": 3264,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510756257,
+          "tokensIn": 4529,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510757577,
+          "tokensIn": 4638,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510766370,
+          "tokensIn": 5282,
+          "tokensOut": 311,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510768164,
+          "tokensIn": 5609,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510801058,
+          "tokensIn": 6056,
+          "tokensOut": 1226,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510803473,
+          "tokensIn": 3387,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510804646,
+          "tokensIn": 3598,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510806560,
+          "tokensIn": 4278,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510807728,
+          "tokensIn": 4350,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510809970,
+          "tokensIn": 4836,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510815868,
+          "tokensIn": 6006,
+          "tokensOut": 177,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510840750,
+          "tokensIn": 6224,
+          "tokensOut": 954,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510845985,
+          "tokensIn": 2630,
+          "tokensOut": 125,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Native correction named the declared check. The correction validator rejected an absolute path.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 1,
+      "nativePlanCorrection": {
+        "submittedAtMs": 1796510840797,
+        "completedAtMs": 1796510845985,
+        "stopReason": "eosFound",
+        "countedOutputTokens": 125,
+        "carriedEarlierReads": [
+          "packages/bench/src/cli.ts:1-120",
+          "packages/bench/src/manifest.ts:80-120",
+          "packages/bench/src/manifest.ts:80-110:",
+          "packages/bench/src/cli.ts:1-140:"
+        ],
+        "sliceCount": 1,
+        "checkIds": ["custom:1"],
+        "includedFileRanges": false,
+        "validationPath": ["slices", 0, "files", 0],
+        "validationFailure": "The Local planner returned JSON outside the correction schema.",
+        "draft7FilePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    {
+      "trial": "a4c9 C.2",
+      "commit": "a4c9fe1c7010793973ab303526eb5c07398cad96",
+      "startedAt": "2026-12-05T22:47:30.352Z",
+      "finishedAt": "2026-12-05T22:49:25.247Z",
+      "wallMs": 114895,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "failed"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 8
+      },
+      "checks": [],
+      "callsSubmitted": 20,
+      "completeTaskRequests": 9,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796510854347,
+          "tokensIn": 3025,
+          "tokensOut": 84,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510855723,
+          "tokensIn": 3266,
+          "tokensOut": 29,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510858016,
+          "tokensIn": 4249,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510860564,
+          "tokensIn": 5671,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510869368,
+          "tokensIn": 6047,
+          "tokensOut": 315,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510871262,
+          "tokensIn": 6403,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510876732,
+          "tokensIn": 6488,
+          "tokensOut": 191,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510878501,
+          "tokensIn": 6720,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510910416,
+          "tokensIn": 6807,
+          "tokensOut": 1211,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510912852,
+          "tokensIn": 3424,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510914242,
+          "tokensIn": 3492,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510916678,
+          "tokensIn": 4849,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510920681,
+          "tokensIn": 4955,
+          "tokensOut": 134,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510925931,
+          "tokensIn": 5801,
+          "tokensOut": 160,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510927732,
+          "tokensIn": 6063,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510929192,
+          "tokensIn": 6144,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510931719,
+          "tokensIn": 6235,
+          "tokensOut": 70,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510935873,
+          "tokensIn": 6347,
+          "tokensOut": 143,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510960735,
+          "tokensIn": 6529,
+          "tokensOut": 946,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510965049,
+          "tokensIn": 2248,
+          "tokensOut": 103,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Native correction named the declared check. The correction validator rejected an absolute path.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 1,
+      "nativePlanCorrection": {
+        "submittedAtMs": 1796510960784,
+        "completedAtMs": 1796510965049,
+        "stopReason": "eosFound",
+        "countedOutputTokens": 103,
+        "carriedEarlierReads": [
+          "packages/bench/src/manifest.ts:90-120",
+          "packages/bench/src/manifest.ts:1-200",
+          "packages/bench/src/cli.ts:1-200:",
+          "packages/bench/src/manifest.ts:70-120:"
+        ],
+        "sliceCount": 1,
+        "checkIds": ["custom:1"],
+        "includedFileRanges": false,
+        "validationPath": ["slices", 0, "files", 0],
+        "validationFailure": "The Local planner returned JSON outside the correction schema.",
+        "draft7FilePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    {
+      "trial": "a4c9 C.3",
+      "commit": "a4c9fe1c7010793973ab303526eb5c07398cad96",
+      "startedAt": "2026-12-05T22:49:29.488Z",
+      "finishedAt": "2026-12-05T22:49:53.670Z",
+      "wallMs": 24182,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 5
+      },
+      "checks": [],
+      "callsSubmitted": 11,
+      "completeTaskRequests": 11,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796510973075,
+          "tokensIn": 3028,
+          "tokensOut": 64,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510974643,
+          "tokensIn": 3152,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510977132,
+          "tokensIn": 4568,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510979629,
+          "tokensIn": 5306,
+          "tokensOut": 61,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510980998,
+          "tokensIn": 5527,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510982709,
+          "tokensIn": 6071,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510984432,
+          "tokensIn": 6150,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510985703,
+          "tokensIn": 6237,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510987630,
+          "tokensIn": 6316,
+          "tokensOut": 59,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510989411,
+          "tokensIn": 6415,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510993512,
+          "tokensIn": 6512,
+          "tokensOut": 150,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The Local runtime cut a file read at line 136 and denied five further tool calls. The reply asked for the rest of the function.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 0,
+      "contextLimit": {
+        "file": "packages/bench/src/runner.ts",
+        "requestedStart": 100,
+        "requestedEnd": 200,
+        "lastVisibleLine": 136,
+        "furtherCallsDenied": 5
+      }
+    },
+    {
+      "trial": "Native path pattern diagnostic",
+      "scored": false,
+      "commit": "a4c9fe1c7010793973ab303526eb5c07398cad96",
+      "syntheticPrompt": "Return the absolute path /draft folder/module.ts in a JSON path field.",
+      "predictions": [
+        {
+          "model": "openai/gpt-oss-20b",
+          "context": 8192,
+          "constrained": false,
+          "accepted": true,
+          "stopReason": "eosFound",
+          "observedPath": "/draft folder/module.ts",
+          "matchesProposedPattern": false,
+          "observedSpace": true
+        },
+        {
+          "model": "openai/gpt-oss-20b",
+          "context": 8192,
+          "constrained": true,
+          "accepted": true,
+          "stopReason": "eosFound",
+          "observedPath": " /draft folder/module.ts",
+          "matchesProposedPattern": true,
+          "observedSpace": true
+        }
+      ],
+      "summary": "The native SDK changed the requested absolute string when the pattern was present. Its matching result began with a space-only directory name."
     }
   ]
 }

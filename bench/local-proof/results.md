@@ -89,6 +89,20 @@ In C.1 the controller rejected malformed JSON and asked for one correction. The 
 
 C.2 started from a plan with five assigned slices and one unassigned slice. The sixth slice asked for lines 200 to 310 in a 126-line file. The controller merged four slices after Local build, review and repair. The runner reached its 900-second execution deadline during slice 5. The token totals cover 217 completed calls. One call had no final counts. The runner recorded nine passed syntax checks in its final thread view. The protected grader loaded three test files, and all three reported the same parse error in the changed manifest. Zero behavior cases ran. The bundled Node returned success for `--check` on that exact file. The protected import raised `ERR_INVALID_TYPESCRIPT_SYNTAX`. A repair had commented out the schema declaration and left its method chain behind.
 
+## Assignment feedback and scoped review rerun
+
+I repeated C on 1.0.0 candidate a4c9fe1c7010793973ab303526eb5c07398cad96 after the assignment, Local correction and review scope changes. The runner required an assignment for every slice before starting a plan. The same task, model, 8,192-token window, Tandem roles and grader applied. This candidate passed zero of three.
+
+| Trial | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| C.1 | 7/9 | 98.522 | 15 | 67,717 | 3,233 | 6,224 | Native correction named the declared check. The correction validator rejected an absolute path. |
+| C.2 | 7/9 | 114.895 | 20 | 104,763 | 3,790 | 6,807 | Native correction named the declared check. The correction validator rejected an absolute path. |
+| C.3 | 7/9 | 24.182 | 11 | 59,282 | 622 | 6,512 | The Local runtime cut a file read at line 136 and denied five further tool calls. The reply asked for the rest of the function. |
+
+C.1 and C.2 completed native structured corrections. Both prompts included earlier file observations. Each reply proposed one writing slice and named the available check. The native JSON Schema constrained the path to a nonempty string. The second validation step enforces repository-relative paths and rejected the first file in each correction as absolute. C.3 asked for the rest of a function after its read was cut mid-line. None of the trials reached a plan card, builder or check.
+
+I made one separate unscored comparison with a synthetic path and a small native SDK schema. With no pattern, the runtime returned the requested absolute path, `/draft folder/module.ts`. With a candidate path pattern, it returned ` /draft folder/module.ts` with a leading space. The second string matched the pattern. Its first segment would name a directory consisting of a space.
+
 ## Runner diagnostics
 
 | Setup | Scored? | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Observed issue |
