@@ -4607,7 +4607,7 @@ export class ChatService {
         ? {
             systemContext: withNotes(
               [
-                `You are correcting a plan for ${project.name}. The scratch copy is at ${directory}.`,
+                `You are correcting a plan for ${project.name}.`,
                 'Plan the original request from the observations available. Give each slice a concrete task and the files it needs. Name scope from observed lines, and use dependencies where work must finish first.',
                 ...(this.reportThread(task.id) ? ['Every report slice is read-only.'] : []),
               ].join('\n'),

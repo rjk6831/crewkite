@@ -1098,13 +1098,14 @@ test('a trusted native Local correction reads first and returns one schema-check
         },
       ],
     };
-    const corrected = (startLine: number, lineCount: number) =>
+    const corrected = (startLine: number, lineCount: number, path = 'src/f1.ts') =>
       JSON.stringify({
         ...plan,
         slices: [
           {
             ...plan.slices[0],
-            fileRanges: [{ path: 'src/f1.ts', startLine, lineCount }],
+            files: [path],
+            fileRanges: [{ path, startLine, lineCount }],
           },
         ],
       });
@@ -1112,7 +1113,11 @@ test('a trusted native Local correction reads first and returns one schema-check
     for (const [raw, end] of [
       [corrected(1, 1), 1],
       [corrected(1, 120), 120],
+      [corrected(1, 1, 'src/file name: tagged.ts'), 1],
       [corrected(1, 121), null],
+      [corrected(1, 1, '/scratch/file.ts'), null],
+      [corrected(1, 1, 'C:/scratch/file.ts'), null],
+      [corrected(1, 1, 'src/../file.ts'), null],
       [corrected(10_000_000, 2), null],
       [
         JSON.stringify({
@@ -1197,6 +1202,18 @@ test('a trusted native Local correction reads first and returns one schema-check
       assert.ok(jsonSchema.required.includes('slices'));
       const [read, write] = jsonSchema.properties.slices.items.anyOf;
       const count = read.properties.fileRanges.items.properties.lineCount;
+      const pathPattern = read.properties.files.items.pattern;
+      for (const shape of [read, write]) {
+        assert.equal(shape.properties.files.items.pattern, pathPattern);
+        assert.equal(shape.properties.fileRanges.items.properties.path.pattern, pathPattern);
+      }
+      const relative = new RegExp(pathPattern);
+      for (const path of ['a', 'a/file.ts', 'a name.ts', 'src/file name: tagged.ts', '1:note.ts'])
+        assert.match(path, relative);
+      for (const path of ['/file.ts', 'C:file.ts', 'c:/file.ts', 'a//file.ts', 'a/', 'a\\b'])
+        assert.doesNotMatch(path, relative);
+      assert.match(calls[1].chat[0].content ?? '', /paths relative to the repository root/);
+      assert.match(calls[1].chat[0].content ?? '', /line details only in fileRanges/);
       assert.deepEqual(count, { type: 'integer', minimum: 1, maximum: 120 });
       assert.equal(write.properties.files.minItems, 1);
       assert.equal(write.properties.doneWhen.minItems, 1);
@@ -1207,7 +1224,14 @@ test('a trusted native Local correction reads first and returns one schema-check
       if (end !== null) {
         const decoded = JSON.parse(result.assistantText.split('\n')[1]);
         if (end === 'write') assert.deepEqual(decoded.slices[0].doneWhen, ['custom:4']);
-        else assert.deepEqual(decoded.slices[0].fileRanges, [{ path: 'src/f1.ts', start: 1, end }]);
+        else
+          assert.deepEqual(decoded.slices[0].fileRanges, [
+            {
+              path: JSON.parse(raw).slices[0].files[0],
+              start: 1,
+              end,
+            },
+          ]);
       } else assert.equal(result.assistantText, '');
     }
   } finally {

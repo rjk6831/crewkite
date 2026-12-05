@@ -387,7 +387,7 @@ async function buildPrompt(
   let system = synthesis ? request.systemContext : systemPrompt(request, threads);
   if (synthesis === 'structured' && request.planCorrection) {
     const { checks, systemContext } = request.planCorrection;
-    system = `${systemContext}\n\nReturn the corrected plan as one bare JSON object. Tools are unavailable. In each file range give path, startLine and lineCount. Use 1 to ${MAX_PLAN_FILE_RANGE_LINES} lines observed in the file, counting the starting line.\n${
+    system = `${systemContext}\n\nReturn the corrected plan as one bare JSON object. Tools are unavailable. Use paths relative to the repository root in files and fileRanges. The files array contains only file paths. Put line details only in fileRanges, as path, startLine and lineCount. Use 1 to ${MAX_PLAN_FILE_RANGE_LINES} lines observed in the file, counting the starting line.\n${
       checks.length
         ? `Each writing slice names at least one of these checks in doneWhen: ${checks.join(', ')}. Read-only slices name none.`
         : 'There are no automatic done-when checks for this plan.'
@@ -763,12 +763,24 @@ const HARMONY_CALL =
 // the relationships between slices.
 const planSlice = ChatPlanSchema.shape.slices.element;
 const planRange = planSlice.shape.fileRanges.unwrap().element;
+// This positive pattern gives the native grammar the slash and drive-prefix rules. The shared
+// path refinement still checks dot segments, control characters and Unicode.
+const correctionPath = planRange.shape.path.regex(
+  /^(?:[A-Za-z](?:[^:/\\][^/\\]*)?|[^A-Za-z/\\][^/\\]*)(?:\/[^/\\]+)*$/,
+  'Use a repository-relative path with forward slashes.',
+);
+const correctionFiles = planSlice.shape.files.clone({
+  ...planSlice.shape.files.def,
+  element: correctionPath,
+});
 const correctionRange = planRange.omit({ start: true, end: true }).extend({
+  path: correctionPath,
   startLine: planRange.shape.start,
   lineCount: z.number().int().min(1).max(MAX_PLAN_FILE_RANGE_LINES),
 });
 function correctionSchema(correction: NonNullable<ChatTurnRequest['planCorrection']>) {
   const slice = planSlice.extend({
+    files: correctionFiles,
     fileRanges: z.array(correctionRange).max(MAX_PLAN_FILE_RANGES).optional(),
   });
   const noChecks = z.array(z.string()).max(0).optional();
