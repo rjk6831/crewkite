@@ -18,7 +18,11 @@ import {
   CommandSchema,
   GOOGLE_TERMS_VERSION,
 } from '@crewkite/contracts';
-import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
+import {
+  createDemoFixtures,
+  createTestClock,
+  createTestIds,
+} from '../../../../packages/testkit/src/fixtures.ts';
 import { startTimingLog } from '../diagnostics/timing.ts';
 import { spawnCheckChild } from '../host/check-ownership.ts';
 import { defaultSchedule } from '../host/worker.ts';
@@ -131,6 +135,7 @@ function readyHome(t: TestContext) {
     id,
     state,
     setScenario,
+    send,
     refresh,
     /** The person's Connect: terms, initialize, sign-in and discovery, ending Ready. */
     async ready() {
@@ -183,11 +188,38 @@ test('a refresh from Ready replaces the catalog and records refreshed', async (t
   assert.equal(row?.state, 'quiescent');
 });
 
-test('a failed refresh keeps Ready, the proof and the catalog, and keeps an evidence artifact', async (t) => {
+test('a failed refresh keeps Ready, the proof, the catalog and the grants, and a lost or new sign-in drops the grants', async (t) => {
   const home = readyHome(t);
   await home.ready();
   const before = home.controller.store.googleAcpSetup();
   const catalog = catalogOf(home.controller);
+  // A thread allowed commands on Google. Only a lost sign-in or a new one takes that back.
+  const { store } = home.controller;
+  const { task } = createDemoFixtures(home.clock.now());
+  const allowed = () =>
+    store.db.prepare('INSERT OR REPLACE INTO chat_threads(task_id,body) VALUES (?,?)').run(
+      task.id,
+      JSON.stringify({
+        taskId: task.id,
+        scratchReady: false,
+        base: null,
+        selection: null,
+        grants: [{ kind: 'command', route: 'google' }],
+      }),
+    );
+  const grants = () =>
+    JSON.parse(
+      (
+        store.db.prepare('SELECT body FROM chat_threads WHERE task_id=?').get(task.id) as {
+          body: string;
+        }
+      ).body,
+    ).grants;
+  store.transaction(() => {
+    store.put('project', task.projectId, 0, { id: task.projectId, name: 'demo', revision: 0 });
+    store.put('task', task.id, 0, task);
+  });
+  allowed();
 
   // The client names no personal sign-in. Setup stays Ready on the earlier proof.
   home.setScenario('no-sign-in');
@@ -204,8 +236,10 @@ test('a failed refresh keeps Ready, the proof and the catalog, and keeps an evid
     setup.modelRefresh?.evidenceId ?? '',
   );
   assert.ok(evidence, 'the diagnostic is stored as an artifact');
+  assert.deepEqual(grants(), [{ kind: 'command', route: 'google' }]);
 
-  // A client that no longer honors the sign-in is the one failure that leaves Ready.
+  // A client that no longer honors the sign-in is the one failure that leaves Ready. The next
+  // sign-in may be another account, so what threads allowed on Google is dropped.
   home.setScenario('sign-in-lost');
   await home.refresh();
   setup = home.controller.store.googleAcpSetup();
@@ -214,6 +248,51 @@ test('a failed refresh keeps Ready, the proof and the catalog, and keeps an evid
   assert.equal(setup.modelRefresh?.outcome, 'failed');
   assert.equal(setup.modelRefresh?.reason, 'authentication-required');
   assert.ok(home.controller.store.get('artifact', setup.modelRefresh?.evidenceId ?? ''));
+  assert.deepEqual(grants(), []);
+
+  // A sign-in that completes may be another account too, so it drops what was allowed meanwhile.
+  allowed();
+  home.setScenario('complete');
+  const signedIn = await home.send('AuthenticateGoogleAcp', {
+    method: 'oauth-personal',
+    profileId: 'google-acp-v1',
+    proofId: store.googleAcpSetup().proofId,
+    consent: 'explicit',
+  });
+  assert.equal(signedIn.outcome, 'applied', signedIn.reason);
+  assert.equal(store.googleAcpSetup().auth.status, 'authenticated');
+  assert.deepEqual(grants(), []);
+  // Discovery on that sign-in changes no account, so what is allowed after it stays.
+  allowed();
+  const discovered = await home.send('DiscoverGoogleAcp', {
+    profileId: 'google-acp-v1',
+    proofId: store.googleAcpSetup().proofId,
+    consent: 'explicit',
+  });
+  assert.equal(discovered.outcome, 'applied', discovered.reason);
+  assert.equal(store.googleAcpSetup().state, 'ready');
+  assert.deepEqual(grants(), [{ kind: 'command', route: 'google' }]);
+
+  // A setup step that finds the sign-in gone drops them as the refresh does.
+  const proof = () => ({
+    profileId: 'google-acp-v1',
+    proofId: store.googleAcpSetup().proofId,
+    consent: 'explicit',
+  });
+  const initialized = await home.send('InitializeGoogleAcp', {
+    profileId: 'google-acp-v1',
+    consent: 'explicit',
+  });
+  assert.equal(initialized.outcome, 'applied', initialized.reason);
+  const again = await home.send('AuthenticateGoogleAcp', { method: 'oauth-personal', ...proof() });
+  assert.equal(again.outcome, 'applied', again.reason);
+  allowed();
+  home.setScenario('sign-in-lost');
+  const lost = await home.send('DiscoverGoogleAcp', proof());
+  assert.deepEqual(
+    [lost.outcome, store.googleAcpSetup().reason, grants()],
+    ['blocked', 'authentication-required', []],
+  );
 });
 
 test('a refresh is refused while another Google metadata operation holds the gate', async (t) => {

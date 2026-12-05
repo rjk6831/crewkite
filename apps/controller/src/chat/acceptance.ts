@@ -177,7 +177,8 @@ export function commandsDigest(
     seen,
     flightMode: thread.flightMode ?? null,
     permissionPolicy: thread.permissionPolicy ?? null,
-    permissionGrants: [...(thread.permissionGrants ?? [])].sort(),
+    // The checks run under a command grant on any route, so the kinds count and the routes do not.
+    permissionGrants: [...new Set((thread.grants ?? []).map((grant) => grant.kind))].sort(),
   });
 }
 

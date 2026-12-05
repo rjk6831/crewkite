@@ -1236,6 +1236,7 @@ function turnRun(
     left?: Partial<Record<'openai' | 'anthropic' | 'google', [number, string]>>;
     refresh?: boolean;
     read?: Promise<void>;
+    signedOut?: (family: ChatFamily) => boolean;
     shape?: PlanRecipe['shape'];
     /** A usage stop the thread holds from its start (ADR 0069). */
     stop?: UsageStop;
@@ -1350,6 +1351,7 @@ function turnRun(
     ...(options.settled
       ? { onTurnSettled: (family: ChatFamily) => options.settled?.(family, left) }
       : {}),
+    ...(options.signedOut ? { signedOut: options.signedOut } : {}),
     ...(options.refresh || options.read
       ? {
           refreshUsage: async (family: ChatFamily) => {
@@ -1898,6 +1900,52 @@ test('a scheduled turn does not start above its limit, and a manual run is never
     [stopped.turns().map(({ state }) => state), stopped.requests('anthropic').length],
     [['stopped', 'done'], 1],
   );
+
+  // A sign-out before the step's usage read refuses it at once, with no read. One during that
+  // read is caught by the check after the wait, so the step fails unsent either way.
+  for (const during of [false, true]) {
+    const signing = Promise.withResolvers<void>();
+    let out = false;
+    const signed = turnRun(
+      t,
+      'schedule',
+      { anthropic: [reply('Never sent.')] },
+      {
+        auto: false,
+        refresh: true,
+        read: signing.promise,
+        signedOut: (family) => out && family === 'anthropic',
+        left: { anthropic: [60, new Date(Date.parse(at) - 20 * 60_000).toISOString()] },
+      },
+    );
+    // The launch yields once after admission, so this lands before its first check.
+    if (!during) out = true;
+    if (during) for (let n = 0; n < 50 && signed.refreshes.length === 0; n++) await signed.quiet();
+    assert.deepEqual(signed.refreshes, during ? ['anthropic'] : [], `during ${during}`);
+    out = true;
+    signing.resolve();
+    // Bounded, so a step that wrongly runs fails the assertion below and not the test timeout.
+    for (
+      let n = 0;
+      n < 100 && ['queued', 'running'].includes(signed.turns()[0]?.state ?? 'queued');
+      n++
+    )
+      await signed.quiet();
+    assert.deepEqual(
+      [signed.turns()[0], signed.requests('anthropic').length, signed.refreshes.length],
+      [
+        {
+          role: 'orchestrator',
+          family: 'anthropic',
+          state: 'failed',
+          line: 'The turn could not start. Anthropic is signed out of CrewKite. Press Connect on its card in Settings. Send again. If it repeats, report the details.',
+        },
+        0,
+        during ? 1 : 0,
+      ],
+      `during ${during}`,
+    );
+  }
 
   // A crew on Local runs with no reading at all.
   const local = turnRun(

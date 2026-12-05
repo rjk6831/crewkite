@@ -227,7 +227,8 @@ export function ChecksSettings({
     if (unread) void onEdit({ refresh: true }).catch((cause: unknown) => setError(failure(cause)));
   }, [unread, taskId]);
   const allowed =
-    thread?.permissionPolicy === 'allow-all' || !!thread?.permissionGrants?.includes('command');
+    thread?.permissionPolicy === 'allow-all' ||
+    !!thread?.grants?.some((grant) => grant.kind === 'command');
   const tests = items.filter((item) => item.kind === 'test');
   const blocker = runTestsBlocker(thread);
   const [starting, setStarting] = useState(false);

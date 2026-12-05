@@ -149,6 +149,8 @@ test('a provider connected once reconnects at every later launch with no command
   assert.equal(controller.store.hasConnectedOnce('openai'), false);
   // The next sign-in may be another account, so the usage account moves on (ADR 0069).
   assert.equal(controller.store.usageEpoch('openai'), 1);
+  // A send or a launch on OpenAI is refused until Connect, as for the other families.
+  assert.equal(controller.store.signedOut('openai'), true);
 });
 
 test('a launch reconnect writes one connect line with its time, for the provider connected once only', async (t) => {
@@ -168,17 +170,160 @@ test('a launch reconnect writes one connect line with its time, for the provider
   );
 });
 
-test('sign out of Anthropic or Google ends only the connection, so Connect is needed again', async (t) => {
-  const { controller, command } = await launchFixture(t);
-  for (const family of ['anthropic', 'google'] as const) {
-    controller.store.transaction(() => controller.store.markConnectedOnce(family));
+test('each sign-out ends only its own sign-in and drops only its grants, so Connect is needed again', async (t) => {
+  const { controller, command, draft } = await launchFixture(t);
+  // A thread allowed commands on four families and two API connections. Each step takes back its
+  // own route's grant and no other: a family's Sign out, a check that reads it signed out, a new
+  // OpenAI sign-in, a new Local endpoint, Local's Disconnect, and a connection's Disconnect or
+  // Forget. A step with no route takes back nothing.
+  const task = (await controller.execute(draft, 'local-owner')).entity as { id: string };
+  const kept = 'con_01KA0000000000000000000011';
+  const forgotten = 'con_01KA0000000000000000000012';
+  const routes = ['anthropic', 'google', 'openai', 'local', kept, forgotten] as const;
+  const at = '2026-12-04T12:00:00.000Z';
+  controller.store.transaction(() => {
+    for (const [connectionId, billingMode] of [
+      [kept, 'api'],
+      [forgotten, 'subscription'],
+    ] as const)
+      controller.store.putConnection(
+        {
+          connectionId,
+          family: 'openai',
+          backend: 'native-client',
+          billingMode,
+          profileId: `api-${connectionId.slice(4).toLowerCase()}`,
+          keepConnected: false,
+          readiness: 'ready',
+          proofGeneration: 1,
+          observedMode: billingMode,
+          observedAt: at,
+        },
+        at,
+      );
+  });
+  const thread = (grants: readonly string[]) =>
+    JSON.stringify({
+      taskId: task.id,
+      scratchReady: false,
+      base: null,
+      selection: null,
+      grants: grants.map((route) => ({ kind: 'command', route })),
+    });
+  controller.store.db
+    .prepare('INSERT INTO chat_threads(task_id,body) VALUES (?,?)')
+    .run(task.id, thread(routes));
+  const grantRoutes = () =>
+    (
+      JSON.parse(
+        (
+          controller.store.db
+            .prepare('SELECT body FROM chat_threads WHERE task_id=?')
+            .get(task.id) as { body: string }
+        ).body,
+      ).grants as { route: string }[]
+    ).map((grant) => grant.route);
+  const localRevision = () => controller.snapshot().localSetup?.revision ?? 0;
+  const run = async (name: string, payload: object) => {
+    const revision = name.endsWith('Local') ? localRevision() : 0;
     const result = await controller.execute(
-      command('SignOutProvider', { family }, 0) as never,
+      command(name, payload, revision) as never,
       'local-owner',
     );
-    assert.equal(result.outcome, 'applied', family);
+    assert.equal(result.outcome, 'applied', name);
+  };
+  const signOut = async (family: 'anthropic' | 'google') => {
+    controller.store.transaction(() => controller.store.markConnectedOnce(family));
+    await run('SignOutProvider', { family });
     assert.equal(controller.store.hasConnectedOnce(family), false, family);
     assert.equal(controller.store.signedOut(family), true, family);
+  };
+  // The Anthropic client's own check reads a state. Only signed out drops.
+  let checks = 0;
+  const anthropicCheck = (state: 'signed-out' | 'unknown') => () => {
+    const native = controller.nativeConnections() as unknown as {
+      options: { append(record: unknown): void };
+    };
+    checks += 1;
+    native.options.append({
+      key: `cmd_0000000000000000000000007${checks}`,
+      requestHash: 'c'.repeat(64),
+      profileId: 'anthropic-file-v1',
+      clientHash: 'd'.repeat(64),
+      phase: 'complete',
+      group: null,
+      status: {
+        family: 'anthropic',
+        profileId: 'anthropic-file-v1',
+        state,
+        authMethod: state === 'signed-out' ? 'none' : null,
+        observedAt: at,
+        reason: null,
+        next: 'Sign in with the Anthropic client, then press Connect.',
+        billing: 'unknown',
+        qualified: false,
+        quota: 'unknown',
+      },
+    });
+    controller.settleAnthropicConnect();
+  };
+  // The Google connect line settles on a ready setup. A settle changes no sign-in.
+  const googleSettle = () => {
+    const setup = controller.store.googleAcpSetup();
+    controller.store.transaction(() =>
+      controller.store.putGoogleAcpSetup({
+        ...setup,
+        state: 'ready',
+        operationId: null,
+        proofId: 'art_00000000000000000000000001',
+        client: { version: '1.4.0', sha256: 'a'.repeat(64), signerTeamId: 'TESTTEAM01' },
+        auth: { method: 'oauth-personal', status: 'authenticated' },
+      }),
+    );
+    (
+      controller as unknown as { connectLog: { begin(family: string, mode: string): void } }
+    ).connectLog.begin('google', 'manual');
+    controller.settleGoogleConnect();
+    // The rows after this table start from the setup as it was.
+    controller.store.transaction(() => controller.store.putGoogleAcpSetup(setup));
+  };
+  // A new OpenAI sign-in may be another account. The Sign out after it stops the login.
+  const openAiSignIn = async () => {
+    await run('SignInOpenAi', { consent: 'explicit' });
+    assert.equal(controller.workspaceState().providerConnections?.openAiSignIn.state, 'waiting');
+  };
+  const steps: [string, string, () => unknown][] = [
+    ['anthropic', 'Sign out of Anthropic', () => signOut('anthropic')],
+    ['', "Anthropic's check reads unknown", anthropicCheck('unknown')],
+    ['anthropic', "Anthropic's check reads signed out", anthropicCheck('signed-out')],
+    ['google', 'Sign out of Google', () => signOut('google')],
+    ['', 'Google settles on a ready setup', googleSettle],
+    ['openai', 'A new OpenAI sign-in', openAiSignIn],
+    ['openai', 'Sign out of OpenAI, which stops that sign-in', () => run('SignOutOpenAi', {})],
+    [
+      'local',
+      'Local on one endpoint',
+      () => run('ConfigureLocal', { endpoint: 'http://127.0.0.1:11434' }),
+    ],
+    [
+      'local',
+      'Local on another endpoint',
+      () => run('ConfigureLocal', { endpoint: 'http://127.0.0.1:11435' }),
+    ],
+    ['local', 'Disconnect Local', () => run('DisconnectLocal', {})],
+    [kept, 'Disconnect a connection', () => run('DisconnectConnection', { connectionId: kept })],
+    [forgotten, 'Forget a connection', () => run('ForgetConnection', { connectionId: forgotten })],
+  ];
+  for (const [route, step, act] of steps) {
+    controller.store.db
+      .prepare('UPDATE chat_threads SET body=? WHERE task_id=?')
+      .run(thread(routes), task.id);
+    await act();
+    assert.deepEqual(
+      grantRoutes(),
+      routes.filter((value) => value !== route),
+      step,
+    );
   }
   // A Google step in flight holds the setup, so Sign out waits and the connection stays.
   controller.store.transaction(() => {
@@ -238,8 +383,29 @@ test('only a client that answers with no account signs OpenAI out on Refresh mod
   for (const row of rows) {
     const name = `${row.answer}${'race' in row ? ' during Connect' : ''}`;
     const models: Models = { script: fixture };
-    const { controller, command, started } = await launchFixture(t, models);
+    const { controller, command, started, draft } = await launchFixture(t, models);
     const reads = () => started.filter((start) => start === 'models app-server').length;
+    // A thread allowed commands on OpenAI. Only a sign-out takes it back.
+    const task = (await controller.execute(draft, 'local-owner')).entity as { id: string };
+    const grants = [{ kind: 'command', route: 'openai' }];
+    controller.store.db.prepare('INSERT INTO chat_threads(task_id,body) VALUES (?,?)').run(
+      task.id,
+      JSON.stringify({
+        taskId: task.id,
+        scratchReady: false,
+        base: null,
+        selection: null,
+        grants,
+      }),
+    );
+    const kept = () =>
+      JSON.parse(
+        (
+          controller.store.db
+            .prepare('SELECT body FROM chat_threads WHERE task_id=?')
+            .get(task.id) as { body: string }
+        ).body,
+      ).grants;
     const refresh = () =>
       controller.execute(
         command('RefreshChatModels', { family: 'openai' }, 0) as never,
@@ -275,6 +441,8 @@ test('only a client that answers with no account signs OpenAI out on Refresh mod
     // may be another account, so the usage epoch moves on as well (ADR 0069).
     assert.equal(controller.store.hasConnectedOnce('openai'), !row.signsOut, name);
     assert.equal(controller.store.usageEpoch('openai'), row.signsOut ? 1 : 0, name);
+    assert.equal(controller.store.signedOut('openai'), row.signsOut, name);
+    assert.deepEqual(kept(), row.signsOut ? [] : grants, name);
     if ('race' in row) {
       // The read that spanned the Connect, then the one that follows it. A catalog read would start
       // one of its own, so the count comes first.

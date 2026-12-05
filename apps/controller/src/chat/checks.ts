@@ -468,9 +468,15 @@ const RECIPE: Record<ChatCheck['kind'], ProjectCommandRecipeName> = {
   custom: 'test',
 };
 
-/** The thread's own policy covers commands outside the read-only set: Allow all or a grant. */
+/**
+ * The thread's own policy covers commands outside the read-only set: Allow all or a grant. The
+ * controller runs the checks, no provider does, so a command grant on any route counts.
+ */
 export function commandsAllowed(thread: ChatThread): boolean {
-  return thread.permissionPolicy === 'allow-all' || !!thread.permissionGrants?.includes('command');
+  return (
+    thread.permissionPolicy === 'allow-all' ||
+    !!thread.grants?.some((grant) => grant.kind === 'command')
+  );
 }
 
 export const enabledChecks = (thread: ChatThread): ChatCheck[] =>

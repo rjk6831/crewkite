@@ -334,11 +334,21 @@ export class UsageCommands {
    */
   openAiSignInEnded(this: Controller, alongside: () => void) {
     this.store.transaction(() => {
-      this.store.forgetConnectedOnce('openai');
-      this.store.signedOutUsage('openai', this.now());
+      this.signedOutNow('openai');
       alongside();
     });
     this.openAiAccountChanged();
+  }
+
+  /**
+   * Where every sign-out leaves a family, inside the caller's transaction. A send and a launch on
+   * it are refused until Connect, and what threads allowed on it is dropped, so a sign-in
+   * after it, maybe to another account, asks again. The usage epoch moves on with it.
+   */
+  signedOutNow(this: Controller, family: 'openai' | 'anthropic' | 'google') {
+    this.store.forgetConnectedOnce(family);
+    this.store.markSignedOut(family, this.now());
+    this.chat().dropGrants(family);
   }
 
   private openAiAccountChanged(this: Controller) {
@@ -370,6 +380,8 @@ export class UsageCommands {
         reason: 'openai-client-unavailable',
         next: 'Install the OpenAI client, then press Connect again.',
       };
+    // A new sign-in may be another account, so what threads allowed on it is dropped first.
+    this.store.transaction(() => this.chat().dropGrants('openai'));
     let directory: string;
     try {
       directory = mkdtempSync(join(this.home, 'openai-sign-in-'));
@@ -423,6 +435,9 @@ export class UsageCommands {
             runtime.url = null;
           }
         }
+        // A turn launched while the login waited still ran on the old account, so what threads
+        // allowed on it is dropped again before the new account connects.
+        if (success && !this.closed) this.store.transaction(() => this.chat().dropGrants('openai'));
         if (success) this.connectedNow('openai');
         if (success) this.connectLog.ok('openai');
         else
@@ -449,10 +464,7 @@ export class UsageCommands {
       waiting.handle?.stop();
     }
     this.openAiSignIn = undefined;
-    this.store.transaction(() => {
-      this.store.forgetConnectedOnce('openai');
-      this.store.signedOutUsage('openai', this.now());
-    });
+    this.store.transaction(() => this.signedOutNow('openai'));
     let profile: NativeProfileResolution | undefined;
     try {
       profile = this.options.openAiUsageClient?.();
@@ -505,10 +517,7 @@ export class UsageCommands {
         reason: 'google-step-running',
         next: 'A Google setup step is still running. Cancel it or wait for it, then sign out.',
       };
-    this.store.transaction(() => {
-      this.store.forgetConnectedOnce(family);
-      this.store.markSignedOut(family, this.now());
-    });
+    this.store.transaction(() => this.signedOutNow(family));
     return { outcome: 'applied' };
   }
 

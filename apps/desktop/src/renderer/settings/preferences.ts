@@ -51,7 +51,8 @@ export const permissionPolicies: { id: ChatPermissionPolicy; label: string; titl
   {
     id: 'ask',
     label: 'Ask each time',
-    title: 'Every edit and every command asks first. Allow for this thread covers that kind later.',
+    title:
+      'Every edit and every command asks first. Allow for this thread covers that kind later, on the same provider and sign-in.',
   },
   {
     id: 'allow-edits',
@@ -87,7 +88,7 @@ export const flightModeInfo: Record<ChatFlightMode, InfoText> = {
 export const permissionInfo: Record<ChatPermissionPolicy, InfoText> = {
   ask: {
     name: 'Ask each time',
-    text: 'The client asks before every edit and every command, and you answer each one. Allow for this thread covers that kind of action in later turns. Choosing this again clears those grants.',
+    text: 'The client asks before every edit and every command, and you answer each one. Allow for this thread covers that kind of action in later turns on the same provider and sign-in. Another provider asks again. Signing out clears what that provider was allowed. Choosing this again clears every grant.',
   },
   'allow-edits': {
     name: 'Allow edits',

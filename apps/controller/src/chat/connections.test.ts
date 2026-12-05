@@ -46,6 +46,7 @@ function home(t: TestContext) {
   const modes = new Map<string, BillingMode | null>();
   const calls = { prepared: [] as string[], read: [] as string[], signedOut: [] as string[] };
   const stopped: string[] = [];
+  const dropped: string[] = [];
   const ids = createTestIds(clock.now());
   const connections = new Connections({
     store,
@@ -66,6 +67,7 @@ function home(t: TestContext) {
       },
     },
     stopTurns: (connectionId) => stopped.push(connectionId),
+    dropGrants: (connectionId) => dropped.push(connectionId),
   });
   const put = (connectionId: string, family: ChatFamily, keepConnected = false) =>
     store.transaction(() =>
@@ -98,7 +100,17 @@ function home(t: TestContext) {
     for (const effect of effects) effect();
     return result;
   };
-  return { store, connections, put, run, modes, calls, stopped, taskId: fixtures.task.id };
+  return {
+    store,
+    connections,
+    put,
+    run,
+    modes,
+    calls,
+    stopped,
+    dropped,
+    taskId: fixtures.task.id,
+  };
 }
 
 // Claim: an API connection reaches a turn only through the person's assignment, for that thread or
@@ -182,7 +194,7 @@ test('an API connection routes only the thread or the role it was assigned to', 
 // Forget stop a turn running on the connection, and Forget removes the record and its assignments
 // and signs out only the owned profile.
 test('a restart, Disconnect and Forget each keep only what they promise', async (t) => {
-  const { store, connections, put, run, modes, calls, stopped, taskId } = home(t);
+  const { store, connections, put, run, modes, calls, stopped, dropped, taskId } = home(t);
   put(OPENAI_API, 'openai');
   put(OPENAI_KEPT, 'openai', true);
   run('AssignConnection', {
@@ -219,9 +231,13 @@ test('a restart, Disconnect and Forget each keep only what they promise', async 
     proofGeneration: 2,
   });
   assert.equal(connections.route(taskId, 'reviewer', 'openai')?.connectionId, OPENAI_KEPT);
+  // A restart keeps what threads allowed on it.
+  assert.deepEqual(dropped, []);
 
-  // A turn's proof of another mode leaves it needing attention.
+  // A turn's proof of another mode leaves it needing attention and drops what threads allowed,
+  // since the sign-in may now be another account.
   store.transaction(() => connections.observe(OPENAI_KEPT, 'subscription'));
+  assert.deepEqual(dropped, [OPENAI_KEPT]);
   assert.deepEqual(state(OPENAI_KEPT), {
     readiness: 'needs-attention',
     observedMode: 'subscription',
@@ -231,8 +247,10 @@ test('a restart, Disconnect and Forget each keep only what they promise', async 
   store.transaction(() => connections.observe(OPENAI_KEPT, 'api'));
   assert.equal(state(OPENAI_KEPT).readiness, 'ready');
 
+  // Disconnect and Forget drop it too, since the next sign-in may be another account.
   run('DisconnectConnection', { connectionId: OPENAI_KEPT });
   assert.deepEqual(stopped, [OPENAI_KEPT]);
+  assert.deepEqual(dropped, [OPENAI_KEPT, OPENAI_KEPT]);
   // A turn still running on it reads its client again. That proof leaves it disconnected.
   store.transaction(() => connections.observe(OPENAI_KEPT, 'api'));
   assert.deepEqual(state(OPENAI_KEPT), {
@@ -256,6 +274,7 @@ test('a restart, Disconnect and Forget each keep only what they promise', async 
   assert.deepEqual(connections.read(taskId).assignments, []);
   assert.equal(connections.route(taskId, 'reviewer', 'openai'), null);
   assert.deepEqual(stopped, [OPENAI_KEPT, OPENAI_KEPT]);
+  assert.deepEqual(dropped, [OPENAI_KEPT, OPENAI_KEPT, OPENAI_KEPT]);
   assert.deepEqual(calls.signedOut, [OPENAI_KEPT]);
   assert.deepEqual(
     connections.read().connections.map((connection) => connection.connectionId),
@@ -267,7 +286,7 @@ test('a restart, Disconnect and Forget each keep only what they promise', async 
 // finds the chosen mode. Another mode, a signed-out client or an answer CrewKite cannot place each
 // leave it refusing, and the person's check is the one proof that brings back a disconnect.
 test('an added connection admits a turn only after a check proves its mode', async (t) => {
-  const { store, connections, put, run, modes, calls, stopped } = home(t);
+  const { store, connections, put, run, modes, calls, stopped, dropped } = home(t);
   const added = run('AddConnection', { family: 'anthropic', label: 'Team key' });
   assert.equal(added.outcome, 'applied');
   assert(added.data?.kind === 'connection-added');
@@ -323,18 +342,23 @@ test('an added connection admits a turn only after a check proves its mode', asy
     ],
     ["the person's check after a disconnect", 'api', { outcome: 'applied' }, null],
   ];
-  for (const [claim, mode, answer, refusal] of rows) {
+  // Another mode and a signed-out profile each drop what threads allowed on the connection,
+  // since the sign-in may now be another account. A matching proof or no answer keeps it.
+  const drops = [1, 1, 1, 2, 2];
+  for (const [index, [claim, mode, answer, refusal]] of rows.entries()) {
     if (mode === undefined) modes.delete(connectionId);
     else modes.set(connectionId, mode);
     const { data: _data, ...result } = await connections.prove(connectionId, true);
     assert.deepEqual(result, answer, claim);
     assert.equal(admits()?.message ?? null, refusal, claim);
+    assert.equal(dropped.length, drops[index], claim);
   }
   // A signed-out profile also stops a turn still running on it. A turn's own read that finds it
-  // signed out records the same way, so the connection's other turns stop too.
+  // signed out records the same way.
   assert.deepEqual(stopped, [connectionId]);
   assert.equal(connections.record(connectionId, null)?.readiness, 'disconnected');
   assert.deepEqual(stopped, [connectionId, connectionId]);
+  assert.deepEqual(dropped, [connectionId, connectionId, connectionId]);
 
   // One home keeps at most 64 connections.
   for (let index = 1; index < MAX_CONNECTIONS; index += 1)

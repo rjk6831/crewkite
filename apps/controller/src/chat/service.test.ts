@@ -1536,14 +1536,15 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
 // adapter emits for a tool call: tool.started, then permission.requested for the same call. Turn N
 // asks about `asks[N]`: a tool kind, null for a request with no tool call, `{ first }` for a call
 // whose ask names its kind and comes before its tool starts, or nothing once the list runs out.
-// It keeps every request it receives.
+// Like a real adapter it answers a kind its request grants on its own. It keeps every request.
 function editingAdapter(
   asks: readonly (ChatToolKind | null | { first: ChatToolKind })[],
   input?: unknown,
+  family: ChatFamily = 'openai',
 ) {
   const requests: ChatTurnRequest[] = [];
   const adapter: ChatAdapter = {
-    family: 'openai',
+    family,
     startTurn(request, emit) {
       const ask = asks[requests.length];
       requests.push(request);
@@ -1581,13 +1582,31 @@ function editingAdapter(
             question: 'Go ahead?',
             detail: null,
             ...((input as { deletes?: boolean } | undefined)?.deletes ? { deletes: true } : {}),
+            ...((input as { reason?: string } | undefined)?.reason
+              ? { reason: (input as { reason: string }).reason }
+              : {}),
             options: [
               { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
               { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
               { id: 'deny', label: 'Deny', kind: 'deny' },
             ],
           });
-          emit({ type: 'permission.resolved', turnId, requestId: 'edit-1', choice: await choice });
+          const kind = typeof ask === 'string' ? ask : ask?.first;
+          if (kind && request.permissionGrants?.includes(kind))
+            emit({
+              type: 'permission.resolved',
+              turnId,
+              requestId: 'edit-1',
+              choice: 'allow-thread',
+              answeredBy: 'thread-grant',
+            });
+          else
+            emit({
+              type: 'permission.resolved',
+              turnId,
+              requestId: 'edit-1',
+              choice: await choice,
+            });
         }
         emit({ type: 'turn.completed', turnId, stopReason: 'done', failure: null });
         return {
@@ -1627,9 +1646,12 @@ test('allow for this thread records the tool kind for later assistant turns and 
   await allow(() => send('Run the build.'));
   const review = { text: 'Review it.', role: 'reviewer', selection };
   await allow(() => run('SendChatMessage', review, task.revision));
-  assert.deepEqual((await read()).thread.permissionGrants, ['edit']);
+  assert.deepEqual((await read()).thread.grants, [{ kind: 'edit', route: 'openai' }]);
   await allow(() => send('Now the totals.'));
-  assert.deepEqual((await read()).thread.permissionGrants, ['edit', 'command']);
+  assert.deepEqual((await read()).thread.grants, [
+    { kind: 'edit', route: 'openai' },
+    { kind: 'command', route: 'openai' },
+  ]);
   // The person's answer comes back from the adapter without a source, and the thread names them.
   assert.ok(
     agentEvents(controller).every(
@@ -1644,6 +1666,288 @@ test('allow for this thread records the tool kind for later assistant turns and 
     adapter.requests.map((request) => request.permissionGrants),
     [[], ['edit'], [], ['edit'], ['edit', 'command']],
   );
+});
+
+/**
+ * A thread on two providers that each ask about one command per turn, as `editingAdapter` does,
+ * with a sign-out switch. `asks` waits until the turn waits for the person, `allow` answers it as
+ * the person and waits for the turn to end. `input` goes with the OpenAI tool call, and `openai`
+ * names the kind of each OpenAI ask.
+ */
+function grantThread(
+  t: TestContext,
+  turns: number,
+  input?: unknown,
+  openai: readonly (ChatToolKind | null)[] = Array(turns).fill('command'),
+) {
+  const signedOut = new Set<ChatFamily>();
+  const adapters = {
+    anthropic: Object.assign(editingAdapter(Array(turns).fill('command'), undefined, 'anthropic'), {
+      connectionModes: ['api'] as const,
+    }),
+    openai: editingAdapter(openai, input, 'openai'),
+  };
+  const on = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>(
+      Object.entries(adapters) as [ChatFamily, ChatAdapter][],
+    ),
+    signedOut: (family) => signedOut.has(family),
+  });
+  const pick = (family: ChatFamily): ChatModelSelection => ({
+    family,
+    model: `${family}-model`,
+    effort: 'default',
+  });
+  const asks = async (text: string, family: ChatFamily) => {
+    const parked = turnReaches(on, 'waiting-permission');
+    assert.equal(on.send(text, pick(family)).outcome, 'applied');
+    return parked;
+  };
+  const allow = async (turn: ChatTurn, choice: 'allow-once' | 'allow-thread') => {
+    const done = turnReaches(on, 'done');
+    const answered = act(on.store, (effects) =>
+      on.service.resolvePermission(
+        { taskId: on.taskId, turnId: turn.id, requestId: 'edit-1', choice },
+        effects,
+      ),
+    );
+    assert.equal(answered.outcome, 'applied');
+    await done;
+  };
+  // Who answered each ask of one turn. Anyone but the person is an operation nobody allowed here.
+  const answeredBy = (turnId: string) =>
+    agentEvents(on).flatMap((event) =>
+      event.type === 'permission.resolved' && event.turnId === turnId ? [event.answeredBy] : [],
+    );
+  return { ...on, adapters, signedOut, pick, asks, allow, answeredBy };
+}
+
+// Claim: a grant given while one provider ran never answers for the turn that follows a revoke.
+// After Ask each time, after the next provider's sign-out, even one in the same tick as the send,
+// and on a provider that was never allowed anything, the incoming turn's ask waits for the person
+// or the turn never starts. An ask that brings its own reason keeps it, and a grant list saved
+// before 1.0.0 answers nothing.
+test('a revoke between the outgoing and the incoming turn leaves the incoming turn nothing the person did not allow', {
+  timeout: 30000,
+}, async (t) => {
+  const allowedElsewhere =
+    'Asked because you allowed commands on Anthropic. Each provider and sign-in asks for itself.';
+  const outside = 'Asked because the command runs outside the scratch copy.';
+  const rows: {
+    between: 'ask each time' | 'sign out' | 'same tick' | 'nothing';
+    next: 'anthropic' | 'openai';
+    own?: string;
+    reason?: string;
+  }[] = [
+    { between: 'ask each time', next: 'anthropic' },
+    { between: 'sign out', next: 'openai' },
+    { between: 'same tick', next: 'openai' },
+    { between: 'nothing', next: 'openai', reason: allowedElsewhere },
+    { between: 'nothing', next: 'openai', own: outside, reason: outside },
+  ];
+  for (const row of rows) {
+    const on = grantThread(t, 2, row.own ? { reason: row.own } : undefined);
+    // The outgoing turn: the person allows commands for the thread while Anthropic runs.
+    await on.allow(await on.asks('Run the build.', 'anthropic'), 'allow-thread');
+    assert.deepEqual(on.read().thread.grants, [{ kind: 'command', route: 'anthropic' }]);
+    if (row.between === 'ask each time')
+      on.store.transaction(() =>
+        on.service.configure({ taskId: on.taskId, permissionPolicy: 'ask' }),
+      );
+    if (row.between === 'sign out') {
+      on.signedOut.add('openai');
+      const moved = on.store.transaction(() =>
+        on.service.handoff({ taskId: on.taskId, selection: on.pick('openai'), reason: 'manual' }),
+      );
+      assert.deepEqual(
+        [moved.outcome, (moved as { reason?: string }).reason, (moved as { next?: string }).next],
+        [
+          'blocked',
+          'provider-signed-out',
+          'OpenAI is signed out of CrewKite. Press Connect on its card in Settings, or pick another provider.',
+        ],
+        row.between,
+      );
+      assert.equal(on.send('Run it again.', on.pick('openai')).outcome, 'blocked', row.between);
+      assert.equal(on.adapters.openai.requests.length, 0, row.between);
+      assert.equal(on.read().thread.selection?.family, 'anthropic', row.between);
+      continue;
+    }
+    if (row.between === 'same tick') {
+      // The send is admitted, then the sign-out lands before the launch's last check.
+      const failed = turnReaches(on, 'failed');
+      assert.equal(on.send('Run it again.', on.pick('openai')).outcome, 'applied');
+      on.signedOut.add('openai');
+      await failed;
+      assert.equal(on.adapters.openai.requests.length, 0, row.between);
+      continue;
+    }
+    // A grant list saved before 1.0.0 carries no route, so nothing reads it.
+    on.store.db
+      .prepare(
+        `UPDATE chat_threads SET body=json_set(body,'$.permissionGrants',json('["command"]')) WHERE task_id=?`,
+      )
+      .run(on.taskId);
+    const incoming = await on.asks('Run it again.', row.next);
+    assert.deepEqual(on.adapters[row.next].requests.at(-1)?.permissionGrants, [], row.between);
+    const ask = agentEvents(on).find(
+      (event) => event.type === 'permission.requested' && event.turnId === incoming.id,
+    );
+    assert.equal(
+      ask?.type === 'permission.requested' ? ask.reason : undefined,
+      row.reason,
+      row.own ?? row.between,
+    );
+    await on.allow(incoming, 'allow-once');
+    assert.deepEqual(on.answeredBy(incoming.id), ['person'], row.between);
+  }
+});
+
+// Claim: a grant stays with the sign-in it was given under. It answers again when the thread
+// comes back to that provider, never on another provider or on an API connection of the same
+// family. Signing a route out takes back that route's grants and no other. An answer given in a
+// turn that outlived its sign-in applies to that one ask, even after a new Connect.
+test('a grant answers again only on the provider and sign-in it was given on', {
+  timeout: 30000,
+}, async (t) => {
+  const on = grantThread(t, 7, undefined, ['command', 'command', null, 'command', 'command']);
+  // What the adapter heard for each ask of one turn.
+  const choices = (turnId: string) =>
+    agentEvents(on).flatMap((event) =>
+      event.type === 'permission.resolved' && event.turnId === turnId ? [event.choice] : [],
+    );
+  // The person signs OpenAI out while its ask waits, then answers it, before and after Connect.
+  // The third ask has no kind. None of them is kept, and the adapter hears allow once.
+  for (const connectFirst of [false, true, true]) {
+    const late = await on.asks('Run the tests.', 'openai');
+    on.signedOut.add('openai');
+    on.store.transaction(() => on.service.dropGrants('openai'));
+    if (connectFirst) on.signedOut.delete('openai');
+    await on.allow(late, 'allow-thread');
+    assert.deepEqual(on.answeredBy(late.id), ['person']);
+    assert.deepEqual(choices(late.id), ['allow-once']);
+    assert.deepEqual(on.read().thread.grants ?? [], []);
+    on.signedOut.delete('openai');
+  }
+
+  // A drop marks only its own route. An Anthropic ask waiting through OpenAI's drop is kept.
+  const build = await on.asks('Run the build.', 'anthropic');
+  on.store.transaction(() => on.service.dropGrants('openai'));
+  await on.allow(build, 'allow-thread');
+  // A sign-out and a Connect before the launch leave the turn on the new sign-in, so its answer
+  // is kept.
+  const parked = turnReaches(on, 'waiting-permission');
+  assert.equal(on.send('Run it on OpenAI.', on.pick('openai')).outcome, 'applied');
+  on.signedOut.add('openai');
+  on.store.transaction(() => on.service.dropGrants('openai'));
+  on.signedOut.delete('openai');
+  await on.allow(await parked, 'allow-thread');
+  assert.deepEqual(on.read().thread.grants, [
+    { kind: 'command', route: 'anthropic' },
+    { kind: 'command', route: 'openai' },
+  ]);
+  // Back on Anthropic, its own grant answers without the person.
+  const back = turnReaches(on, 'done');
+  assert.equal(on.send('Run it once more.', on.pick('anthropic')).outcome, 'applied');
+  const answered = await back;
+  assert.deepEqual(on.answeredBy(answered.id), ['thread-grant']);
+  assert.deepEqual(on.adapters.anthropic.requests.at(-1)?.permissionGrants, ['command']);
+
+  // Signing Anthropic out takes back what it was allowed. OpenAI keeps its own.
+  on.store.transaction(() => on.service.dropGrants('anthropic'));
+  assert.deepEqual(on.read().thread.grants, [{ kind: 'command', route: 'openai' }]);
+  await on.allow(await on.asks('After the new sign-in.', 'anthropic'), 'allow-thread');
+
+  // An API connection on Anthropic is another account, so the subscription's grant stays out.
+  const connectionId = 'con_01KA0000000000000000000007';
+  assignConnection(
+    on.store,
+    on.taskId,
+    'thread',
+    apiConnection(connectionId, 'anthropic', on.clock.now()),
+  );
+  const connected = await on.asks('Run it on the API.', 'anthropic');
+  assert.equal(connected.connectionId, connectionId);
+  assert.deepEqual(on.adapters.anthropic.requests.at(-1)?.permissionGrants, []);
+  await on.allow(connected, 'allow-thread');
+  assert.deepEqual(on.read().thread.grants, [
+    { kind: 'command', route: 'openai' },
+    { kind: 'command', route: 'anthropic' },
+    { kind: 'command', route: connectionId },
+  ]);
+
+  // The connection answers to its own state. With the Anthropic subscription signed out, a move
+  // back from OpenAI still lands on the connection, and its grant still answers there.
+  const away = turnReaches(on, 'done');
+  assert.equal(on.send('Run it on OpenAI again.', on.pick('openai')).outcome, 'applied');
+  await away;
+  const move = () =>
+    on.store.transaction(() =>
+      on.service.handoff({ taskId: on.taskId, selection: on.pick('anthropic'), reason: 'manual' }),
+    );
+  // A connection that is not ready refuses the move before the thread moves.
+  const ready = on.store.connection(connectionId) as Connection;
+  const put = (value: Connection) =>
+    on.store.transaction(() => on.store.putConnection(value, on.clock.now()));
+  put({ ...ready, readiness: 'needs-attention' });
+  const refused = move() as { outcome: string; reason?: string };
+  assert.deepEqual([refused.outcome, refused.reason], ['blocked', 'provider-not-ready']);
+  assert.equal(on.read().thread.selection?.family, 'openai');
+  put(ready);
+  on.signedOut.add('anthropic');
+  assert.equal(move().outcome, 'applied');
+  const kept = turnReaches(on, 'done');
+  assert.equal(on.send('Run it on the API once more.', on.pick('anthropic')).outcome, 'applied');
+  assert.deepEqual(on.answeredBy((await kept).id), ['thread-grant']);
+  on.signedOut.delete('anthropic');
+
+  // A Disconnect takes back the connection's grant, so the next turn there asks. A check that
+  // finds another mode while it waits does the same. An answer given after a ready proof since is
+  // still not kept, since that turn ran on the sign-in before.
+  on.store.transaction(() => on.service.dropGrants(connectionId));
+  const after = await on.asks('Run it on the API again.', 'anthropic');
+  const connection = on.store.connection(connectionId) as Connection;
+  const proven = (readiness: Connection['readiness']) =>
+    on.store.transaction(() =>
+      on.store.putConnection({ ...connection, readiness }, on.clock.now()),
+    );
+  proven('needs-attention');
+  on.store.transaction(() => on.service.dropGrants(connectionId));
+  proven('ready');
+  await on.allow(after, 'allow-thread');
+  assert.deepEqual(choices(after.id), ['allow-once']);
+  assert.deepEqual(on.read().thread.grants, [
+    { kind: 'command', route: 'openai' },
+    { kind: 'command', route: 'anthropic' },
+  ]);
+
+  // A connection assigned to one role answers to its own state for that role too.
+  on.store.transaction(() => {
+    on.store.deleteConnectionAssignments(on.taskId, 'thread');
+    on.store.putConnectionAssignment(
+      { taskId: on.taskId, role: 'reviewer', connectionId },
+      on.clock.now(),
+    );
+  });
+  on.signedOut.add('anthropic');
+  const reviewing = turnReaches(on, 'waiting-permission');
+  const review = act(on.store, (effects) =>
+    on.service.sendMessage(
+      {
+        taskId: on.taskId,
+        text: 'Review it on the API.',
+        role: 'reviewer',
+        attachments: [],
+        files: [],
+        selection: on.pick('anthropic'),
+      },
+      effects,
+    ),
+  );
+  assert.equal(review.outcome, 'applied');
+  const reviewed = await reviewing;
+  assert.equal(reviewed.connectionId, connectionId);
+  await on.allow(reviewed, 'allow-once');
 });
 
 test('accept commits the scratch edit on the base as a new branch and leaves the checkout alone', {
@@ -7682,7 +7986,7 @@ test('two slices in parallel gate in their own copies with their own dependency 
     ),
   );
   assert.equal(granted.outcome, 'applied');
-  assert.deepEqual(plan.read().thread.permissionGrants, ['command']);
+  assert.deepEqual(plan.read().thread.grants, [{ kind: 'command', route: 'local' }]);
   writeFileSync(join(dirname(plan.root), 'release'), '');
   assert.equal(await plan.ended, 'Crew finished: 2 slices, 0 reviews, 0 fixes.');
   const runs = plan.runs();
