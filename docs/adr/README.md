@@ -60,6 +60,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0060](0060-a-recipe-changes-from-results-only-through-a-proposal-i-approve.md) | A recipe changes from results only through a proposal I approve and can revert | Proposed |
 | [0061](0061-run-the-newest-verified-client-copy.md) | Run the newest verified copy of each provider's client | Proposed |
 | [0062](0062-a-recipe-graph-is-data-the-runner-obeys.md) | A recipe graph is data the runner obeys | Proposed |
+| [0063](0063-design-tokens-have-references-modes-and-an-enforcement-mode.md) | Design tokens have references, modes and an enforcement mode | Proposed |
 
 ## Writing a new record
 

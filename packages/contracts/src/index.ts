@@ -91,16 +91,21 @@ import {
 } from './crews.ts';
 import {
   DesignFindingsSchema,
+  DesignProjectScanSchema,
   DesignSystemDraftSchema,
   DesignSystemReadSchema,
   DesignSystemSavedSchema,
   DraftDesignSystemPayloadSchema,
   ImportDesignSystemPayloadSchema,
+  ProjectDesignFindingsSchema,
   ReadDesignFindingsPayloadSchema,
   ReadDesignSystemPayloadSchema,
+  ReadProjectDesignFindingsPayloadSchema,
   ResolveDesignFindingPayloadSchema,
   RunDesignCheckPayloadSchema,
   SaveDesignSystemPayloadSchema,
+  ScanDesignProjectPayloadSchema,
+  SetDesignEnforcementPayloadSchema,
   SetDesignPreviewPayloadSchema,
   SetDesignSystemDeliveryPayloadSchema,
 } from './design-system.ts';
@@ -3068,9 +3073,12 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('DraftDesignSystem', DraftDesignSystemPayloadSchema),
   mutate('SaveDesignSystem', SaveDesignSystemPayloadSchema),
   mutate('SetDesignSystemDelivery', SetDesignSystemDeliveryPayloadSchema),
+  mutate('SetDesignEnforcement', SetDesignEnforcementPayloadSchema),
   mutate('SetDesignPreview', SetDesignPreviewPayloadSchema),
   mutate('RunDesignCheck', RunDesignCheckPayloadSchema),
   read('ReadDesignFindings', ReadDesignFindingsPayloadSchema),
+  read('ReadProjectDesignFindings', ReadProjectDesignFindingsPayloadSchema),
+  read('ScanDesignProject', ScanDesignProjectPayloadSchema),
   mutate('ResolveDesignFinding', ResolveDesignFindingPayloadSchema),
   read('ReadRepositoryPolicy', ReadRepositoryPolicyPayloadSchema),
   mutate('SetRepositoryPolicy', SetRepositoryPolicyPayloadSchema),
@@ -4006,6 +4014,8 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   // The check on the draft's file stays with the kind tag.
   DesignSystemDraftSchema.safeExtend({ kind: z.literal('design-system-draft') }),
   DesignFindingsSchema.extend({ kind: z.literal('design-findings') }),
+  ProjectDesignFindingsSchema.extend({ kind: z.literal('project-design-findings') }),
+  DesignProjectScanSchema.extend({ kind: z.literal('design-project-scan') }),
   RepositoryPolicyReadSchema.extend({ kind: z.literal('repository-policy') }),
   RemoteEffectPreviewSchema.extend({ kind: z.literal('remote-effect') }),
   RemoteEffectsReadSchema.extend({ kind: z.literal('remote-effects') }),
@@ -4313,6 +4323,7 @@ export * from './composer.ts';
 export * from './connections.ts';
 export * from './crews.ts';
 export * from './design-system.ts';
+export * from './design-tokens.ts';
 export * from './diagnostics.ts';
 export * from './export.ts';
 export * from './extensions.ts';

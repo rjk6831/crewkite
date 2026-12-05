@@ -6,6 +6,7 @@ import type {
   ChatThreadRead,
   ChatTurn,
   CommandResult,
+  DesignEnforcement,
   DesignFinding,
   DesignSystem,
   Event,
@@ -51,10 +52,15 @@ function next(controller: Pick<Controller, 'store'>, match: (event: Event) => bo
 }
 
 /**
- * A project whose base commit holds src/base.css with a raw color, a saved design system, and a
- * thread after one turn. Tests then write the scratch copy the way a provider edit would.
+ * A project whose base commit holds src/base.css with a raw color, a saved design system in the
+ * given enforcement, and a thread after one turn. Tests then write the scratch copy the way a
+ * provider edit would.
  */
-async function project(t: TestContext, turns: ChatScriptStep[][]) {
+async function project(
+  t: TestContext,
+  turns: ChatScriptStep[][],
+  enforcement: DesignEnforcement = 'refuse',
+) {
   const adapter = createScriptedChatAdapter({ family: 'openai', turns });
   const context = await setup(t, {
     chatAdapters: new Map([['openai', adapter]]),
@@ -88,6 +94,17 @@ async function project(t: TestContext, turns: ChatScriptStep[][]) {
       'local-owner',
     );
   assert.equal((await save(system, 0)).outcome, 'applied');
+  // A first save starts in report, so only another mode needs the switch.
+  if (enforcement !== 'report')
+    assert.equal(
+      (
+        await controller.execute(
+          command('SetDesignEnforcement', { projectId, enforcement }, 0),
+          'local-owner',
+        )
+      ).outcome,
+      'applied',
+    );
   const done = next(
     controller,
     (event) => event.type === 'chat.turn' && (event.payload as ChatTurn).state === 'done',
@@ -99,7 +116,7 @@ async function project(t: TestContext, turns: ChatScriptStep[][]) {
   const check = async () => listOf(await run('RunDesignCheck', { taskId: task.id }));
   const by = (findings: DesignFinding[], found: string) =>
     findings.find((finding) => finding.found === found)?.id as string;
-  return { controller, adapter, task, run, read, save, write, check, by };
+  return { controller, adapter, task, run, read, save, write, check, by, projectId };
 }
 
 test('the design check reports values in changed files with file, line, rule and nearest token, and fails on a changed file it cannot read', {
@@ -290,6 +307,8 @@ test('allow once covers only the value it was given for, and findings sent to th
   );
 });
 
+// Claim: a save settles a finding whose value the new version holds in any combination of modes,
+// one only two non-default contexts reach included, and leaves a literal the old version held open.
 test('saving a version that newly holds a found value marks that finding updated', {
   timeout: 30000,
 }, async (t) => {
@@ -312,7 +331,16 @@ test('saving a version that newly holds a found value marks that finding updated
 
   const brand = { $type: 'color', $value: '#123456' } as const;
   const tokens = { ...system.tokens, color: { ...system.tokens.color, brand } };
-  assert.equal((await save({ ...system, tokens }, 1)).outcome, 'applied');
+  // Compact density keeps brand beta's radius. Its default context sets another, and density
+  // applies after brand, so 6px shows only where brand beta and compact density meet.
+  const modifiers = {
+    brand: { default: 'acme', contexts: { acme: {}, beta: { radius: { '2': px(6) } } } },
+    density: {
+      default: 'comfortable',
+      contexts: { comfortable: { radius: { '2': px(5) } }, compact: {} },
+    },
+  } as const;
+  assert.equal((await save({ ...system, schema: 2, tokens, modifiers }, 1)).outcome, 'applied');
   const listed = await read('ReadDesignFindings', { taskId: task.id });
   // The literal equal to a token that version 1 already held stays open: its fix is to use it.
   assert.deepEqual(
@@ -335,9 +363,135 @@ test('saving a version that newly holds a found value marks that finding updated
         reason: 'Version 2 holds this value as color.brand.',
         versionHash: checked,
       },
-      { found: '6px', state: 'open', reason: null, versionHash: checked },
+      {
+        found: '6px',
+        state: 'updated',
+        reason: 'Version 2 holds this value as radius.2.',
+        versionHash: checked,
+      },
       { found: '#2f6feb', state: 'open', reason: null, versionHash: checked },
     ],
   );
   assert.equal(listed.data?.kind === 'design-findings' && listed.data.versionHash, checked);
+});
+
+// Claim: enforcement decides what a design finding holds back. Off runs no design check at the gate
+// or at Accept. Report records the finding and says so, and the chain and Accept go on. A finding
+// the person sends in report still starts the fixer. Refuse fails the gate, sends the finding to
+// the fixer and refuses Accept. Whatever was recorded, the project's findings read lists it.
+test('off checks nothing, report shows findings without holding anything, and refuse holds the gate and Accept', {
+  timeout: 90000,
+}, async (t) => {
+  const reported =
+    "Design system: 1 value goes around the design system. Enforcement is Report, so the chain goes on and the findings wait in the thread's Design tab.";
+  const sent = 'Design system: The fixer runs on the findings sent to it.';
+  const spent =
+    'Design system: The findings sent to the fixer are still there after 2 fixes, so the chain goes on.';
+  const cases: [
+    DesignEnforcement,
+    string[],
+    [string, string][],
+    string,
+    string | undefined,
+    boolean?,
+  ][] = [
+    ['off', [], [], 'applied', undefined],
+    ['report', [reported], [['#ff0000', 'open']], 'applied', undefined],
+    [
+      'report',
+      [reported, sent, reported, sent, reported, spent],
+      [['#ff0000', 'sent']],
+      'applied',
+      undefined,
+      true,
+    ],
+    [
+      'refuse',
+      [
+        'Checks failed: Design system. The fixer runs on their output.',
+        'Checks failed: Design system. The fixer runs on their output.',
+        'Checks failed: Design system. They still fail after 2 fixes, so the chain goes on.',
+      ],
+      [['#ff0000', 'sent']],
+      'blocked',
+      'design-system-findings',
+    ],
+  ];
+  for (const [enforcement, lines, findings, accepted, reason, send] of cases) {
+    const fixes = enforcement === 'refuse' || send ? 2 : 0;
+    const { controller, adapter, task, run, read, write, check, projectId } = await project(
+      t,
+      [
+        reply('Built the card.'),
+        reply('Tightened the card.'),
+        ...(fixes ? [reply('Left it.'), reply('Left it.')] : []),
+        reply('Clean.\nFindings: 0'),
+      ],
+      enforcement,
+    );
+    write('.card {\n  color: #ff0000;\n}\n');
+    if (send) {
+      const [finding] = await check();
+      const sentOne = await run('ResolveDesignFinding', {
+        findingId: finding?.id,
+        action: 'send-to-fixer',
+      });
+      assert.equal(sentOne.outcome, 'applied');
+    }
+    const finished = next(
+      controller,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        /^Crew (finished|stopped)/.test((event.payload as { text: string }).text),
+    );
+    await run('ConfigureChatThread', {
+      taskId: task.id,
+      crew: {
+        name: 'Pair',
+        members: [
+          { role: 'builder', selection },
+          { role: 'reviewer', selection },
+        ],
+      },
+      flightMode: 'glide',
+    });
+    await run('SendChatMessage', { taskId: task.id, text: 'Tighten the card.', selection });
+    await finished;
+    const thread = (await read('ReadChatThread', { taskId: task.id })).data as ChatThreadRead;
+    assert.deepEqual(
+      thread.messages.flatMap((message) =>
+        message.author.kind === 'system' && /^(Checks|Design system)/.test(message.text)
+          ? [message.text]
+          : [],
+      ),
+      lines,
+      enforcement,
+    );
+    assert.equal(
+      adapter.requests.filter((request) => request.role === 'fixer').length,
+      fixes,
+      enforcement,
+    );
+    assert.deepEqual(
+      listOf(await read('ReadDesignFindings', { taskId: task.id })).map(({ found, state }) => [
+        found,
+        state,
+      ]),
+      findings,
+      enforcement,
+    );
+    // The project's own read lists the same rows, so the Findings page needs no thread.
+    const all = await read('ReadProjectDesignFindings', { projectId });
+    assert(all.data?.kind === 'project-design-findings', enforcement);
+    assert.deepEqual(
+      [all.data.findings.map(({ found, state }) => [found, state]), all.data.total],
+      [findings, findings.length],
+      enforcement,
+    );
+    const accept = await run('AcceptChatChanges', {
+      taskId: task.id,
+      branch: `feat/${enforcement}${send ? '-sent' : ''}`,
+    });
+    assert.deepEqual([accept.outcome, accept.reason], [accepted, reason], enforcement);
+  }
 });

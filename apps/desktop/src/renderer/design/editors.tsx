@@ -306,13 +306,17 @@ function useTouched(editing: boolean) {
 
 function useTokenActions(group: TokenGroup, props: EditorProps) {
   const { change, setEditing, editing, focusRow } = props;
+  // A value typed again, even the same text, is the person's own, so braces in it now mean a
+  // reference.
   const update = (key: string, patch: Partial<TokenDraft>) =>
     change((model) => ({
       ...model,
       tokens: {
         ...model.tokens,
         [group]: model.tokens[group].map((draft) =>
-          draft.key === key ? { ...draft, ...patch } : draft,
+          draft.key === key
+            ? { ...draft, ...patch, ...('value' in patch ? { literal: false } : {}) }
+            : draft,
         ),
       },
     }));

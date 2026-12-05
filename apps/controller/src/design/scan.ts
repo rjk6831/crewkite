@@ -1,9 +1,10 @@
-import { type DesignFinding, type DesignSystem, TokenNameSchema } from '@crewkite/contracts';
+import { type DesignFinding, TokenNameSchema, type TokenSet } from '@crewkite/contracts';
 
 // The design check. It reads authored CSS and the literal values in TSX style objects, and reports
 // each value that goes around the design system: a raw color, a spacing step or radius written as
 // a literal, a font family the system does not name, or a shadow written out by hand. Callers pass
-// every file except the token source itself.
+// every file except the token source itself, and the system's resolved values: one set, or the
+// default set first and then one for each mode, so a value any mode holds counts as a token's.
 //
 // What passes, and why:
 // - A var() reference reads a token. Its fallback is checked like any other value.
@@ -32,7 +33,6 @@ import { type DesignFinding, type DesignSystem, TokenNameSchema } from '@crewkit
 // attributes would. An alias chain is followed 8 steps. A var() that reads further is reported as
 // written, under the rule of the property that reads it.
 
-export type TokenSet = DesignSystem['tokens'];
 export type DesignRule = DesignFinding['rule'];
 export type Finding = Pick<DesignFinding, 'file' | 'line' | 'rule' | 'found' | 'nearestToken'>;
 export type SourceFile = { path: string; text: string };
@@ -187,11 +187,18 @@ const tooDeep = () => new RangeError(`Nested more than ${MAX_DEPTH} levels deep.
 /** Every value in `files` that goes around `tokens`, for the rules asked for. */
 export function scan(
   files: readonly SourceFile[],
-  tokens: TokenSet,
+  tokens: TokenSet | readonly TokenSet[],
   rules: readonly DesignRule[],
 ): Finding[] {
   return scanFiles(files, tokens, rules).findings;
 }
+
+/**
+ * copies: a custom property that holds a token's value as written passes where it is declared.
+ * A scan of a whole project reads the project's own CSS copy of the tokens, and that copy is the
+ * system, not a value around it.
+ */
+export type ScanOptions = { copies?: boolean };
 
 /**
  * The findings, and the path of each file too deeply nested or too costly to read. A skipped file
@@ -199,9 +206,22 @@ export function scan(
  */
 export function scanFiles(
   files: readonly SourceFile[],
-  tokens: TokenSet,
+  tokens: TokenSet | readonly TokenSet[],
   rules: readonly DesignRule[],
+  options: ScanOptions = {},
 ): { findings: Finding[]; skipped: string[] } {
+  const sets: readonly TokenSet[] = Array.isArray(tokens) ? tokens : [tokens as TokenSet];
+  // Every set's tokens of one group. A name comes once for each value it holds across the sets, so
+  // a token that no mode changes is matched once.
+  const held = <G extends keyof TokenSet>(group: G) => [
+    ...new Map(
+      sets.flatMap((set) =>
+        (Object.entries(set[group]) as [string, TokenSet[G][string]][]).map(
+          (entry) => [`${entry[0]}\n${JSON.stringify(entry[1].$value)}`, entry] as const,
+        ),
+      ),
+    ).values(),
+  ];
   const skipped: string[] = [];
   const declarations = files.flatMap((file): Declaration[] => {
     const source = { path: file.path, text: file.text, lines: lineStarts(file.text) };
@@ -235,13 +255,22 @@ export function scanFiles(
     declarations.filter((declaration) => declaration.property.startsWith('--')),
     (declaration) => declaration.property,
   );
-  const palette = Object.entries(tokens.color).flatMap(([name, token]): [string, Color][] => {
-    const color = colorOf(token.$value, tokens);
-    return color ? [[name, color]] : [];
-  });
-  const fontTokens = Object.entries(tokens.type).flatMap(([name, token]) =>
+  const palette = [
+    ...new Map(
+      sets.flatMap((set) =>
+        Object.entries(set.color).flatMap(([name, token]) => {
+          const color = colorOf(token.$value, set);
+          return color
+            ? [[`${name}\n${color.join()}`, [name, color] as [string, Color]] as const]
+            : [];
+        }),
+      ),
+    ).values(),
+  ];
+  const fontTokens = held('type').flatMap(([name, token]) =>
     token.$type === 'fontFamily' ? [{ name, families: familyNames(token.$value) }] : [],
   );
+  const shadowTokens = held('shadow');
   const families = new Set(fontTokens.flatMap((token) => token.families));
   const found = new Map<string, { at: number; finding: Finding }>();
   const report = (rule: DesignRule, source: Source, at: number, { text, nearestToken }: Hit) => {
@@ -262,10 +291,15 @@ export function scanFiles(
       });
   };
 
+  // Whether a declaration is a token's copy, which passes when the caller asked for that.
+  const copy = (declaration: Declaration, hit: Hit) =>
+    options.copies === true &&
+    declaration.property.startsWith('--') &&
+    (hit.exact || copiesShadow(declaration.pieces));
   // Whether a value matches a shadow token layer for layer.
   const copiesShadow = (pieces: Piece[]) => {
     const layers = split(pieces).map(shadowLayer);
-    return Object.values(tokens.shadow).some((token) => {
+    return shadowTokens.some(([, token]) => {
       const held = [token.$value].flat();
       return (
         held.length === layers.length &&
@@ -306,7 +340,7 @@ export function scanFiles(
         local,
         local.pieces,
         (at, hit) => {
-          if (!hit.deep) report(rule, local.source, at, hit);
+          if (!hit.deep && !copy(local, hit)) report(rule, local.source, at, hit);
           if (readers && !hit.exact) first ??= hit;
         },
         steps,
@@ -350,7 +384,7 @@ export function scanFiles(
         }
         const size = dimension(piece.text);
         if (size && size.value !== 0 && FIXED_UNITS.has(size.unit))
-          sink(piece.at, { text: piece.text, ...nearestDimension(tokens, group, size) });
+          sink(piece.at, { text: piece.text, ...nearestDimension(held(group), group, size) });
       }
     };
     return check;
@@ -392,7 +426,7 @@ export function scanFiles(
       if (layer.length === 1 && (word === 'none' || CSS_WIDE.has(word))) continue;
       const text = declaration.source.text.slice(first.at, last.at + last.text.length);
       // An alias that copies a shadow token passes in resolve, so a layer alone is never exact.
-      sink(first.at, { text, nearestToken: nearestShadow(tokens, layer), exact: false });
+      sink(first.at, { text, nearestToken: nearestShadow(shadowTokens, layer), exact: false });
     }
   };
 
@@ -408,7 +442,8 @@ export function scanFiles(
           declaration,
           values,
           (at, hit) => {
-            if (!hit.deep || rule === own) report(rule, source, at, hit);
+            if ((!hit.deep || rule === own) && !copy(declaration, hit))
+              report(rule, source, at, hit);
           },
           0,
         );
@@ -845,12 +880,16 @@ function advance(script: Script, from: number, to: number): number {
 
 // The step nearest a size, and whether the size equals it: positive, the same number of pixels,
 // and in px or rem, the units a token holds.
-function nearestDimension(tokens: TokenSet, group: 'spacing' | 'radius', size: Dimension): Nearest {
+function nearestDimension(
+  steps: readonly [string, TokenSet['spacing'][string]][],
+  group: 'spacing' | 'radius',
+  size: Dimension,
+): Nearest {
   const scale = PX[size.unit];
   if (scale === undefined) return NONE;
   const target = Math.abs(size.value * scale);
   let best: { name: string; distance: number; px: number } | null = null;
-  for (const [name, token] of Object.entries(tokens[group])) {
+  for (const [name, token] of steps) {
     const px = token.$value.value * (token.$value.unit === 'rem' ? 16 : 1);
     const distance = Math.abs(px - target);
     // A value halfway between two steps takes the larger one.
@@ -1029,11 +1068,14 @@ function shadowLayer(pieces: Piece[]): ShadowLayer | null {
 }
 
 // The shadow token with the closest geometry; color breaks a tie.
-function nearestShadow(tokens: TokenSet, pieces: Piece[]): string | null {
+function nearestShadow(
+  shadows: readonly [string, TokenSet['shadow'][string]][],
+  pieces: Piece[],
+): string | null {
   const found = shadowLayer(pieces);
   if (!found) return null;
   let best: { name: string; distance: number } | null = null;
-  for (const [name, token] of Object.entries(tokens.shadow)) {
+  for (const [name, token] of shadows) {
     const [layer] = [token.$value].flat();
     if (!layer) continue;
     const distance = shadowDistance(layer, found);

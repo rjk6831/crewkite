@@ -1,15 +1,20 @@
 import {
   type Command,
   type CommandResult,
+  canonicalDesignSystem,
   canonicalJson,
+  type DesignEnforcement,
   type DesignPreview,
+  type DesignProjectScan,
   type DesignSystem,
   type DesignSystemDraft,
   type DesignSystemRead,
   type DesignSystemRecord,
   type DesignSystemSaved,
   DesignSystemSchema,
-  TokenGroupSchema,
+  flattenTokens,
+  MAX_DESIGN_FINDINGS,
+  type ProjectDesignFindings,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { ADDED_RULE, addedProblem, commandWords } from '../chat/checks.ts';
@@ -21,6 +26,7 @@ import {
   writeAtomically,
 } from '../host/project-file.ts';
 import type { Store } from '../store/index.ts';
+import { ScanUnreadable, scanProject } from './check.ts';
 import { type DraftTurn, describeDraft } from './describe.ts';
 import { importDraft, readSystemFile } from './import.ts';
 
@@ -38,7 +44,10 @@ export type DesignCommand = Extract<
       | 'DraftDesignSystem'
       | 'SaveDesignSystem'
       | 'SetDesignSystemDelivery'
-      | 'SetDesignPreview';
+      | 'SetDesignEnforcement'
+      | 'SetDesignPreview'
+      | 'ReadProjectDesignFindings'
+      | 'ScanDesignProject';
   }
 >;
 type Payload<T extends DesignCommand['command']> = Extract<
@@ -51,6 +60,7 @@ export const designMutations = [
   'DraftDesignSystem',
   'SaveDesignSystem',
   'SetDesignSystemDelivery',
+  'SetDesignEnforcement',
   'SetDesignPreview',
 ];
 
@@ -115,7 +125,7 @@ export class DesignSystems {
         read: { projectId, record, system: saved, file: 'invalid', preview },
         next: `${record.path}: ${parsed.error} Fix the file, then import it again.`,
       };
-    const file = hashCanonical(parsed.system) === record.versionHash ? 'current' : 'changed';
+    const file = fileHash(parsed.system) === record.versionHash ? 'current' : 'changed';
     return { read: { projectId, record, system: parsed.system, file, preview } };
   }
 
@@ -126,14 +136,16 @@ export class DesignSystems {
     const record = this.deps.store.designSystem(projectId);
     const current = record?.version ?? 0;
     if (payload.expectedVersion !== current) return { stale: current };
-    const system = DesignSystemSchema.parse(payload.body);
+    // The file takes the lowest schema that holds it, so a system that needs nothing new stays
+    // readable by an older CrewKite.
+    const system = DesignSystemSchema.parse(canonicalDesignSystem(payload.body));
     const versionHash = hashCanonical(system);
     const refuse = refusal(path);
     const file = projectFile(root, path, refuse);
     const text = readText(file, refuse);
     if (text !== undefined) {
       const onDisk = readSystemFile(text);
-      const hash = 'system' in onDisk ? hashCanonical(onDisk.system) : null;
+      const hash = 'system' in onDisk ? fileHash(onDisk.system) : null;
       // The file may hold what was saved last, or exactly what is being saved. Anything else is
       // someone's edit, and writing over it would lose that edit.
       const ours = record?.path === path && hash === record.versionHash;
@@ -155,6 +167,8 @@ export class DesignSystems {
       version: current + 1,
       versionHash,
       delivery: record?.delivery ?? true,
+      // A new system reports first, so a project sees what the check finds before it refuses.
+      enforcement: record?.enforcement ?? 'report',
       updatedAt: at,
     };
     const previous = record && this.deps.store.designSystemVersion(projectId, record.version);
@@ -175,8 +189,57 @@ export class DesignSystems {
     return { source, path, system: draft.system, skipped: draft.skipped };
   }
 
+  /** Findings from every thread of the project, newest first. */
+  projectFindings(projectId: string): ProjectDesignFindings {
+    this.root(projectId);
+    return {
+      projectId,
+      ...this.deps.store.projectDesignFindings(projectId, MAX_DESIGN_FINDINGS),
+    };
+  }
+
+  /** The project's committed style files against the saved version. It records nothing. */
+  scan(projectId: string): DesignProjectScan {
+    const root = this.root(projectId);
+    const record = this.deps.store.designSystem(projectId);
+    const saved = record && this.deps.store.designSystemVersion(projectId, record.version);
+    if (!record || !saved)
+      throw new DesignRefused(
+        'design-system-not-found',
+        'Save a design system for this project first.',
+      );
+    try {
+      return { projectId, versionHash: record.versionHash, ...scanProject(root, saved.system) };
+    } catch (failure) {
+      if (failure instanceof ScanUnreadable)
+        throw new DesignRefused(
+          'project-unreadable',
+          'CrewKite could not read the project with Git, so the scan did not run.',
+        );
+      throw new DesignRefused(
+        'design-scan-failed',
+        'The scanner stopped on an error after Git read the project, so the scan has no result.',
+      );
+    }
+  }
+
   /** The switch is not a version, and the record keeps the time of its last save. */
   setDelivery(projectId: string, enabled: boolean) {
+    this.switch(projectId, { delivery: enabled });
+  }
+
+  /**
+   * Like delivery, enforcement is a switch and not a version. A thread already past its gate keeps
+   * that result. The next gate and the next Accept read the new mode.
+   */
+  setEnforcement(projectId: string, enforcement: DesignEnforcement) {
+    this.switch(projectId, { enforcement });
+  }
+
+  private switch(
+    projectId: string,
+    change: Partial<Pick<DesignSystemRecord, 'delivery' | 'enforcement'>>,
+  ) {
     this.root(projectId);
     const record = this.deps.store.designSystem(projectId);
     if (!record)
@@ -184,7 +247,7 @@ export class DesignSystems {
         'design-system-not-found',
         'Save a design system for this project first.',
       );
-    this.deps.store.putDesignSystem({ ...record, delivery: enabled });
+    this.deps.store.putDesignSystem({ ...record, ...change });
   }
 
   /**
@@ -280,6 +343,22 @@ export function designCommand(design: DesignSystems, command: DesignCommand): Co
       case 'SetDesignSystemDelivery':
         design.setDelivery(command.payload.projectId, command.payload.enabled);
         return { outcome: 'applied' };
+      case 'SetDesignEnforcement':
+        design.setEnforcement(command.payload.projectId, command.payload.enforcement);
+        return { outcome: 'applied' };
+      case 'ReadProjectDesignFindings':
+        return {
+          outcome: 'applied',
+          data: {
+            kind: 'project-design-findings',
+            ...design.projectFindings(command.payload.projectId),
+          },
+        };
+      case 'ScanDesignProject':
+        return {
+          outcome: 'applied',
+          data: { kind: 'design-project-scan', ...design.scan(command.payload.projectId) },
+        };
       case 'SetDesignPreview':
         design.setPreview(command.payload.projectId, command.payload.preview);
         return { outcome: 'applied' };
@@ -297,19 +376,24 @@ export function designCommand(design: DesignSystems, command: DesignCommand): Co
 }
 
 /**
- * What changed between two versions, by token path, `component:<id>` and `rule:<id>`. A rename
- * reads as one path removed and one added.
+ * What changed between two versions, by token path, `component:<id>` and `rule:<id>`, with
+ * `mode:<modifier>` for a modifier's default and `mode:<modifier>.<context>` for the values one
+ * context sets. A rename reads as one path removed and one added.
  */
 export function diffSystems(before: DesignSystem | null, after: DesignSystem) {
   const entries = (system: DesignSystem | null) =>
     new Map<string, string>(
       system
         ? [
-            ...TokenGroupSchema.options.flatMap((group) =>
-              Object.entries(system.tokens[group]).map(
-                ([name, token]) => [`${group}.${name}`, canonicalJson(token)] as const,
-              ),
+            ...flattenTokens(system.tokens).map(
+              ({ path, token }) => [path, canonicalJson(token)] as const,
             ),
+            ...Object.entries(system.modifiers ?? {}).flatMap(([name, modifier]) => [
+              [`mode:${name}`, modifier.default] as const,
+              ...Object.entries(modifier.contexts).map(
+                ([context, values]) => [`mode:${name}.${context}`, canonicalJson(values)] as const,
+              ),
+            ]),
             ...system.components.map(
               (item) => [`component:${item.id}`, canonicalJson(item)] as const,
             ),
@@ -327,6 +411,12 @@ export function diffSystems(before: DesignSystem | null, after: DesignSystem) {
     removed: [...old.keys()].filter((key) => !next.has(key)),
   };
 }
+
+/**
+ * A file's version hash as a save would record it. A file another tool labelled with a higher schema
+ * than it needs is the same version, or a save of it would never match its own file.
+ */
+const fileHash = (system: DesignSystem) => hashCanonical(canonicalDesignSystem(system));
 
 /** The design system's own words for a project file it cannot read or write. */
 const refusal =

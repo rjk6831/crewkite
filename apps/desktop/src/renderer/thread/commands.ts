@@ -46,8 +46,11 @@ import {
   DeleteCrewPayloadSchema,
   type DependencyPreparation,
   DependencyPreparationsReadSchema,
+  type DesignEnforcement,
   type DesignFindings,
   DesignFindingsSchema,
+  type DesignProjectScan,
+  DesignProjectScanSchema,
   type DesignSystem,
   type DesignSystemDraft,
   DesignSystemDraftSchema,
@@ -75,6 +78,8 @@ import {
   PlanRecipeDraftSchema,
   PrepareDependenciesPayloadSchema,
   PreviewWritingRulesExportPayloadSchema,
+  type ProjectDesignFindings,
+  ProjectDesignFindingsSchema,
   type ProjectNotesRead,
   ProjectNotesReadSchema,
   ProposeRemoteEffectPayloadSchema,
@@ -94,6 +99,7 @@ import {
   ReadDesignFindingsPayloadSchema,
   ReadDesignSystemPayloadSchema,
   ReadMergeReadinessPayloadSchema,
+  ReadProjectDesignFindingsPayloadSchema,
   ReadProjectNotesPayloadSchema,
   ReadRemoteEffectPreviewPayloadSchema,
   ReadRemoteEffectsPayloadSchema,
@@ -123,10 +129,12 @@ import {
   SavedCrewsReadSchema,
   type SavedPrompts,
   SavedPromptsSchema,
+  ScanDesignProjectPayloadSchema,
   SearchChatHistoryPayloadSchema,
   SendChatMessagePayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetDefaultCrewPayloadSchema,
+  SetDesignEnforcementPayloadSchema,
   SetDesignSystemDeliveryPayloadSchema,
   SetFamilyModelPayloadSchema,
   SetKeepConnectedPayloadSchema,
@@ -1128,6 +1136,16 @@ export const setDesignDelivery = (source: ThreadSource, projectId: string, enabl
     'SetDesignSystemDelivery',
     SetDesignSystemDeliveryPayloadSchema.parse({ projectId, enabled }),
   );
+export const setDesignEnforcement = (
+  source: ThreadSource,
+  projectId: string,
+  enforcement: DesignEnforcement,
+) =>
+  run(
+    source,
+    'SetDesignEnforcement',
+    SetDesignEnforcementPayloadSchema.parse({ projectId, enforcement }),
+  );
 
 // A thread's findings. Every command answers with the whole list, so the tab never patches a row.
 // The check's refusals are worded the way the rest of the app names the thread's copy.
@@ -1159,6 +1177,27 @@ export const readDesignFindings = (source: ThreadSource, taskId: string): Promis
     'ReadDesignFindings',
     ReadDesignFindingsPayloadSchema.parse({ taskId }),
     DesignFindingsSchema,
+  );
+export const readProjectDesignFindings = (
+  source: ThreadSource,
+  projectId: string,
+): Promise<ProjectDesignFindings> =>
+  read(
+    source,
+    'ReadProjectDesignFindings',
+    ReadProjectDesignFindingsPayloadSchema.parse({ projectId }),
+    ProjectDesignFindingsSchema,
+  );
+/** Reads the project's committed style files against its saved system. It records nothing. */
+export const scanDesignProject = (
+  source: ThreadSource,
+  projectId: string,
+): Promise<DesignProjectScan> =>
+  read(
+    source,
+    'ScanDesignProject',
+    ScanDesignProjectPayloadSchema.parse({ projectId }),
+    DesignProjectScanSchema,
   );
 export const resolveDesignFinding = (
   source: ThreadSource,

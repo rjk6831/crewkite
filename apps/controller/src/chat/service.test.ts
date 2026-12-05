@@ -7363,8 +7363,9 @@ test('a cancelled attempt and one cut off by a restart never publish, and a new 
   assert.equal(branch('feat/checked'), attempts[2].commit);
 });
 
-// Claim: with a saved design system, Accept runs the design check first and refuses while a value
-// in a changed file goes around the system. A value the person allowed no longer holds it back.
+// Claim: with a saved design system in refuse, Accept runs the design check first and refuses while
+// a value in a changed file goes around the system. A value the person allowed no longer holds it
+// back.
 test('a value outside the saved design system refuses Accept until the person settles it', {
   timeout: 30000,
 }, async (t) => {
@@ -7399,6 +7400,10 @@ test('a value outside the saved design system refuses Accept until the person se
     0,
   );
   assert.equal(saved.outcome, 'applied', saved.next);
+  assert.equal(
+    (await execute('SetDesignEnforcement', { projectId, enforcement: 'refuse' }, 0)).outcome,
+    'applied',
+  );
   const done = turnReaches(controller, 'done');
   await send('Style the card.');
   await done;

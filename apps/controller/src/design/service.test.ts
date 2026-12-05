@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import type { DesignSystem, Project } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
+import { git } from '../host/source.ts';
 import { setup } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
 import { DesignRefused, DesignSystems } from './service.ts';
@@ -141,7 +142,7 @@ test('a save writes the file and the next version, and refuses a stale version o
 });
 
 test('a read reports the file as current, changed, invalid with its line, or missing', (t) => {
-  const { design, projectId, folder, save } = harness(t);
+  const { design, projectId, folder, save, refused } = harness(t);
   assert.deepEqual(design.read(projectId).read, {
     projectId,
     record: null,
@@ -152,10 +153,13 @@ test('a read reports the file as current, changed, invalid with its line, or mis
   save('design-system.json', base, 0);
   const file = join(folder, 'design-system.json');
   const edited: DesignSystem = { ...base, tokens: { ...base.tokens, spacing: {} } };
+  // Another tool may label the file 2 though it needs nothing past schema 1. It is the same version.
+  const labelled: DesignSystem = { ...base, schema: 2 };
   // Line 7 holds color.accent's value.
   const invalid = JSON.stringify(base, null, 2).replace('"#2f6feb"', '12');
   const cases: [string, string | null, string, DesignSystem, RegExp | undefined][] = [
     ['as saved', JSON.stringify(base), 'current', base, undefined],
+    ['labelled schema 2', JSON.stringify(labelled), 'current', labelled, undefined],
     ['edited on disk', JSON.stringify(edited), 'changed', edited, undefined],
     [
       'invalid',
@@ -175,6 +179,11 @@ test('a read reports the file as current, changed, invalid with its line, or mis
     if (problem) assert.match(next ?? '', problem, name);
     else assert.equal(next, undefined, name);
   }
+  writeFileSync(file, JSON.stringify(labelled));
+  assert.equal(
+    refused(() => save('design-system.json', labelled, 1)),
+    'saved',
+  );
 });
 
 test('turning delivery off changes the record and records no version', async (t) => {
@@ -256,4 +265,78 @@ test('a preview declaration round trips, and an address off this computer or a s
   }
   assert.equal((await run('SetDesignPreview', { projectId, preview: null })).outcome, 'applied');
   assert.equal(await read(), null);
+});
+
+// Claim: a project scan reads only the style files HEAD holds, counts each value once per rule across
+// its files and lines, passes the project's own CSS copy of its tokens, skips a file past the size
+// limit by name, and counts each token's CSS variable reads under every name the project uses for it.
+test('a project scan counts values by file and line and reads of each token at HEAD', (t) => {
+  const { design, projectId, folder, save } = harness(t);
+  const system: DesignSystem = {
+    ...base,
+    tokens: {
+      ...base.tokens,
+      color: { ...base.tokens.color, muted: { $type: 'color', $value: '#888888' } },
+    },
+  };
+  save('design-system.json', system, 0);
+  mkdirSync(join(folder, 'src'));
+  const files: Record<string, string> = {
+    'src/tokens.css':
+      ':root {\n  --color-accent: #2f6feb;\n  --space-sm: 8px;\n  --brand: #ff0000;\n}\n',
+    'src/card.css':
+      '.card {\n  color: var(--color-accent);\n  padding: var(--space-sm);\n  border-color: #FF0000;\n  margin: 13px;\n}\n.note {\n  color: #ff0000;\n  background: var(--accent);\n}\n',
+    'src/app.tsx':
+      "export const App = () => <p style={{ color: '#ff0000', padding: 'var(--spacing-sm)' }} />;\n",
+    'src/huge.css': `/*${'x'.repeat(1024 * 1024)}*/\n`,
+    'src/notes.md': 'Not a style file.\n',
+  };
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(folder, path), text);
+  git(folder, ['init', '-q']);
+  git(folder, ['add', '--', 'src']);
+  git(folder, ['commit', '-qm', 'fixture'], undefined, {
+    name: 'Fixture',
+    email: 'fixture@example.invalid',
+    at: '2026-10-15T18:00:00Z',
+  });
+  // A partial clone holds no blob it has not needed. The scan never asks for one it does not scan.
+  const notes = git(folder, ['rev-parse', 'HEAD:src/notes.md']).toString('utf8').trim();
+  rmSync(join(folder, '.git/objects', notes.slice(0, 2), notes.slice(2)));
+  // A file the person has not committed is not part of the scan.
+  writeFileSync(join(folder, 'src/draft.css'), '.draft {\n  color: #00ff00;\n}\n');
+
+  const scan = design.scan(projectId);
+  assert.deepEqual(
+    [scan.files, scan.skipped, scan.skippedPaths, scan.total],
+    [3, 1, ['src/huge.css'], 2],
+  );
+  assert.deepEqual(scan.values, [
+    {
+      rule: 'raw-color',
+      found: '#ff0000',
+      nearestToken: 'color.muted',
+      files: 3,
+      lines: 4,
+      places: [
+        { file: 'src/app.tsx', line: 1 },
+        { file: 'src/card.css', line: 4 },
+        { file: 'src/card.css', line: 8 },
+        { file: 'src/tokens.css', line: 4 },
+      ],
+    },
+    {
+      rule: 'off-scale-spacing',
+      found: '13px',
+      nearestToken: 'spacing.sm',
+      files: 1,
+      lines: 1,
+      places: [{ file: 'src/card.css', line: 5 }],
+    },
+  ]);
+  assert.deepEqual(scan.usage, [
+    { path: 'color.accent', variable: '--color-accent', reads: 2 },
+    { path: 'color.muted', variable: '--color-muted', reads: 0 },
+    { path: 'spacing.sm', variable: '--spacing-sm', reads: 2 },
+    { path: 'radius.sm', variable: '--radius-sm', reads: 0 },
+  ]);
 });

@@ -546,9 +546,7 @@ export type ScratchPlan = {
  * regular files; `readPlannedBlobs` reads them a few at a time.
  */
 export function scratchPlan(path: string, base: string): ScratchPlan {
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))
-    throw new Error('Invalid committed source identity.');
-  const classes = classifyScratch(listTree(path, base));
+  const classes = classified(path, base);
   const { regular, linked, encoded } = classes;
   const blobs = readBlobs(
     path,
@@ -558,18 +556,43 @@ export function scratchPlan(path: string, base: string): ScratchPlan {
     entry.content = blobs[linked.length + index];
   });
   const links = settleLinks(classes, blobs.slice(0, linked.length));
+  return { files: sized(path, regular), links, skipped: classes.skipped, kept: classes.kept };
+}
+
+/**
+ * The regular files of a commit whose paths `keep` accepts, as `scratchPlan` lists them. Git sizes
+ * only those, so a reader that wants a few kinds of file never asks for another blob, and a partial
+ * clone that lacks the rest still answers.
+ */
+export function plannedFiles(
+  path: string,
+  base: string,
+  keep: (path: string) => boolean,
+): PlannedFile[] {
+  return sized(
+    path,
+    classified(path, base).regular.filter((entry) => keep(entry.name)),
+  );
+}
+
+function classified(path: string, base: string): ScratchClasses {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))
+    throw new Error('Invalid committed source identity.');
+  return classifyScratch(listTree(path, base));
+}
+
+function sized(path: string, regular: ScratchClasses['regular']): PlannedFile[] {
   const sizes = blobSizes(
     path,
     regular.map((entry) => entry.oid),
   );
-  const files = regular.map(({ mode, oid, name }, index) => ({
+  return regular.map(({ mode, oid, name }, index) => ({
     path: name,
     mode,
     hash: '',
     bytes: sizes[index],
     oid,
   }));
-  return { files, links, skipped: classes.skipped, kept: classes.kept };
 }
 
 function blobSizes(path: string, oids: readonly string[]): number[] {

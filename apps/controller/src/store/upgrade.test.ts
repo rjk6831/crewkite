@@ -13,8 +13,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GOOGLE_TERMS_VERSION } from '@crewkite/contracts';
+import { type DesignSystem, GOOGLE_TERMS_VERSION } from '@crewkite/contracts';
+import { hashCanonical } from '@crewkite/contracts/hash';
 import { acknowledgeGoogleTerms } from '../commands/google-terms.ts';
+import { designBrief } from '../design/brief.ts';
+import { DesignSystems } from '../design/service.ts';
 import { Store } from './index.ts';
 import { assertSchemaCompatibility } from './schema-compatibility.ts';
 
@@ -238,6 +241,89 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'writing_rules',
       ],
     );
+  } finally {
+    store.close();
+  }
+});
+
+// Claim: a project that saved a design system before enforcement existed keeps refuse, the
+// behaviour it already had, and a project that saves its first version afterwards starts in report.
+// A version 0.3.0 stored with braces in its values still reads, with the braces as plain text, so
+// the project is never locked out of its own system.
+test('an upgrade keeps refuse and the stored version as written, and a first save after it starts in report', (t) => {
+  const saved = 'prj_01JB7Q0V2N8W3X4Y5Z6A7B8C9D';
+  const fresh = 'prj_01JB7Q0V2N8W3X4Y5Z6A7B8C9E';
+  const empty = { color: {}, type: {}, spacing: {}, radius: {}, shadow: {}, motion: {} };
+  const size = (value: number) => ({ value, unit: 'px' });
+  // 0.3.0 checked these values as one line of text each, so an import or a draft could store them.
+  const stored = {
+    schema: 1,
+    tokens: {
+      ...empty,
+      color: { link: { $type: 'color', $value: '{color.blue}' } },
+      type: { ui: { $type: 'fontFamily', $value: '{brand font}' } },
+      shadow: {
+        raised: {
+          $type: 'shadow',
+          $value: {
+            color: '{color.shadow}',
+            offsetX: size(0),
+            offsetY: size(2),
+            blur: size(8),
+            spread: size(0),
+          },
+        },
+      },
+    },
+    components: [],
+    rules: [],
+  };
+  const hash = hashCanonical(stored);
+  const { directory, database, before } = releasedHome(
+    t,
+    27,
+    `INSERT INTO entities(id, kind, revision, body) VALUES
+      ('${saved}', 'project', 0, '{"id":"${saved}","name":"Shop"}'),
+      ('${fresh}', 'project', 0, '{"id":"${fresh}","name":"Docs"}');
+    INSERT INTO design_systems(project_id, path, version, version_hash, delivery, updated_at)
+      VALUES ('${saved}', 'design-system.json', 3, '${hash}', 1, '${at}');
+    INSERT INTO design_system_versions(project_id, version, version_hash, body, saved_at)
+      VALUES ('${saved}', 3, '${hash}', '${JSON.stringify(stored)}', '${at}');`,
+  );
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrations);
+    const after = dump(store.db);
+    assertIntact(before, after, ['design_systems']);
+    assert.deepEqual(
+      after.tables.design_systems,
+      before.tables.design_systems?.map((row) => `${row},'refuse'`),
+    );
+    assert.equal(store.designSystem(saved)?.enforcement, 'refuse');
+    const version = store.designSystemVersion(saved, 3);
+    assert.deepEqual(version?.system, stored);
+    assert.match(
+      designBrief(version?.system as DesignSystem),
+      /^color\.link: \{color\.blue\}\ntype\.ui: \{brand font\}\n/m,
+    );
+
+    const folder = join(directory, 'docs');
+    mkdirSync(folder);
+    const design = new DesignSystems({
+      store,
+      now: () => at,
+      projectPath: (id) => (id === fresh ? folder : undefined),
+    });
+    store.transaction(() =>
+      design.save({
+        projectId: fresh,
+        path: 'design-system.json',
+        body: { schema: 1, tokens: empty, components: [], rules: [] },
+        expectedVersion: 0,
+        confirm: 'explicit',
+      }),
+    );
+    assert.equal(store.designSystem(fresh)?.enforcement, 'report');
   } finally {
     store.close();
   }

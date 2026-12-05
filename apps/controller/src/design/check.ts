@@ -11,12 +11,21 @@ import {
   type DesignFinding,
   DesignFindingRuleSchema,
   DesignFindingSchema,
+  type DesignProjectScan,
+  type DesignScanValue,
   type DesignSystem,
+  flattenTokens,
   MAX_DESIGN_FINDINGS,
+  MAX_SCAN_PLACES,
+  resolveTokens,
   type Task,
+  type TokenGroup,
+  type TokenSet,
+  tokenLiterals,
 } from '@crewkite/contracts';
 import { checksRunning } from '../chat/change-commands.ts';
 import { listChanges } from '../chat/changes.ts';
+import { git, type PlannedFile, plannedFiles, readPlannedBlobs } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
 import {
   type DesignRule,
@@ -24,7 +33,6 @@ import {
   readCssTokens,
   type SourceFile,
   scanFiles,
-  type TokenSet,
 } from './scan.ts';
 
 // The design check reads the thread's changed CSS, TSX and JSX files in its scratch copy and checks
@@ -134,7 +142,8 @@ export class DesignChecks {
         'CrewKite could not read the copy, so the check did not run.',
       );
     }
-    const scanned = scanFiles(files.read, saved.system.tokens, DesignFindingRuleSchema.options);
+    const tokens = matchedSets(saved.system);
+    const scanned = scanFiles(files.read, tokens, DesignFindingRuleSchema.options);
     // A file the scanner skips has no findings, which must not pass for a clean changed file.
     for (const path of scanned.skipped) if (files.checked.delete(path)) files.skipped.add(path);
     const found = scanned.findings.filter((finding) => files.checked.has(finding.file));
@@ -142,7 +151,7 @@ export class DesignChecks {
     // fails the run.
     const recorded = found.filter((finding) => FOUND.safeParse(finding.found).success);
     const unrecorded = found.length - recorded.length;
-    const merged = merge(store.designFindings(taskId), recorded, saved.system.tokens, {
+    const merged = merge(store.designFindings(taskId), recorded, tokens, {
       taskId,
       versionHash: record.versionHash,
       id: this.deps.id,
@@ -219,13 +228,14 @@ export class DesignChecks {
     const { store } = this.deps;
     const record = store.designSystem(projectId);
     if (!record) return;
-    const checked = new Map<string, TokenSet | null>([[versionHash, system.tokens]]);
+    const now = matchedSets(system);
+    const checked = new Map<string, readonly TokenSet[] | null>([[versionHash, now]]);
     const tokensOf = (hash: string) => {
       if (!checked.has(hash)) {
-        let tokens: TokenSet | null = null;
+        let tokens: readonly TokenSet[] | null = null;
         for (let version = record.version - 1; version > 0 && !tokens; version--) {
           const saved = store.designSystemVersion(projectId, version);
-          if (saved?.versionHash === hash) tokens = saved.system.tokens;
+          if (saved?.versionHash === hash) tokens = matchedSets(saved.system);
         }
         checked.set(hash, tokens);
       }
@@ -236,7 +246,7 @@ export class DesignChecks {
       if (task.projectId === projectId)
         for (const finding of store.designFindings(task.id)) {
           if (!waiting(finding)) continue;
-          const token = coveringToken(system.tokens, finding.rule, finding.found);
+          const token = coveringToken(now, finding.rule, finding.found);
           const before = tokensOf(finding.versionHash);
           if (!token || (before && coveringToken(before, finding.rule, finding.found))) continue;
           store.putDesignFinding(
@@ -308,6 +318,135 @@ export class DesignChecks {
   }
 }
 
+// The names a project gives a token's CSS variable: its path inside the group with dashes, bare or
+// after one of the group's words, the way the CSS import and common token builds write them.
+const VARIABLE_WORDS: Record<TokenGroup, string[]> = {
+  color: ['color', 'colour', 'colors'],
+  type: ['type', 'font', 'text', 'font-weight', 'leading'],
+  spacing: ['spacing', 'space'],
+  radius: ['radius', 'radii', 'border-radius', 'rounded'],
+  shadow: ['shadow', 'shadows', 'box-shadow', 'elevation'],
+  motion: ['motion', 'duration', 'ease'],
+};
+
+/** Git could not list or read the commit the scan reads. */
+export class ScanUnreadable extends Error {}
+
+/**
+ * Every value in the project's committed style files that goes around the system, one entry per
+ * rule and value, and how often the files read each token's CSS variable. It reads the commit at
+ * HEAD through Git, so the scan is the same whatever the working tree holds, and it writes nothing.
+ * The limits are the check's: 1 MiB a file and 16 MiB in all, files taken in path order. The
+ * project's CSS copy of its tokens passes where it declares them. A failed Git read throws
+ * ScanUnreadable.
+ */
+// shortcut: a read is a var() in a scanned file, so a Tailwind class that reads a theme variable
+// counts nothing. Upgrade: map the theme's utility classes to the variables they read.
+export function scanProject(
+  root: string,
+  system: DesignSystem,
+): Omit<DesignProjectScan, 'projectId' | 'versionHash'> {
+  let commit: string | null;
+  try {
+    const head = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+      .toString('utf8')
+      .trim();
+    commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ? head : null;
+  } catch {
+    // A project with no commit yet has nothing committed to scan.
+    commit = null;
+  }
+  const skipped: string[] = [];
+  const chosen: PlannedFile[] = [];
+  let blobs: Buffer[];
+  try {
+    if (commit) {
+      const style = plannedFiles(
+        root,
+        commit,
+        (path) => STYLE_FILE.test(path) && FILE_PATH.safeParse(path).success,
+      ).sort((left, right) => (left.path < right.path ? -1 : 1));
+      let budget = TOTAL_BYTES;
+      for (const file of style)
+        if (file.bytes > FILE_BYTES || file.bytes > budget) skipped.push(file.path);
+        else {
+          budget -= file.bytes;
+          chosen.push(file);
+        }
+    }
+    blobs = readPlannedBlobs(root, chosen);
+  } catch (failure) {
+    throw new ScanUnreadable('Git could not read the commit.', { cause: failure });
+  }
+  const files = chosen.map((file, index) => ({
+    path: file.path,
+    text: blobs[index]?.toString('utf8') ?? '',
+  }));
+  const scanned = scanFiles(files, matchedSets(system), DesignFindingRuleSchema.options, {
+    copies: true,
+  });
+  skipped.push(...scanned.skipped);
+
+  const values = new Map<string, DesignScanValue & { holding: Set<string> }>();
+  for (const finding of scanned.findings) {
+    if (!FOUND.safeParse(finding.found).success) continue;
+    const key = `${finding.rule}\n${finding.found.toLowerCase()}`;
+    const value = values.get(key) ?? {
+      rule: finding.rule,
+      found: finding.found,
+      nearestToken: finding.nearestToken,
+      files: 0,
+      lines: 0,
+      places: [],
+      holding: new Set<string>(),
+    };
+    values.set(key, value);
+    value.holding.add(finding.file);
+    value.lines++;
+    if (value.places.length < MAX_SCAN_PLACES)
+      value.places.push({ file: finding.file, line: finding.line });
+  }
+
+  const reads = new Map<string, number>();
+  for (const file of files)
+    for (const [, name = ''] of file.text.matchAll(/var\(\s*--([A-Za-z0-9_-]+)/g))
+      reads.set(name, (reads.get(name) ?? 0) + 1);
+  const usage = flattenTokens(system.tokens).map(({ group, path }) => {
+    const name = path.slice(group.length + 1).replaceAll('.', '-');
+    const names = new Set([name, ...VARIABLE_WORDS[group].map((word) => `${word}-${name}`)]);
+    const counted = [...names].map((variable) => [variable, reads.get(variable) ?? 0] as const);
+    // The canonical name wins a tie, so a token no file reads shows the name a build would write.
+    const canonical = `${group}-${name}`;
+    const most = counted.reduce((best, entry) => (entry[1] > best[1] ? entry : best), [
+      canonical,
+      reads.get(canonical) ?? 0,
+    ] as const);
+    return {
+      path,
+      variable: `--${most[0]}`,
+      reads: counted.reduce((sum, [, count]) => sum + count, 0),
+    };
+  });
+
+  const sorted = [...values.values()].sort(
+    (left, right) =>
+      right.lines - left.lines ||
+      (left.rule < right.rule ? -1 : left.rule > right.rule ? 1 : 0) ||
+      (left.found < right.found ? -1 : 1),
+  );
+  return {
+    commit,
+    files: files.length,
+    skipped: skipped.length,
+    skippedPaths: skipped.sort().slice(0, MAX_SCAN_PLACES),
+    values: sorted
+      .slice(0, MAX_DESIGN_FINDINGS)
+      .map(({ holding, ...value }) => ({ ...value, files: holding.size })),
+    total: values.size,
+    usage,
+  };
+}
+
 export function findingsCommand(checks: DesignChecks, command: FindingCommand): CommandResult {
   switch (command.command) {
     case 'RunDesignCheck':
@@ -359,7 +498,7 @@ export function designFixerBrief(findings: readonly DesignFinding[]): string {
 function merge(
   previous: readonly DesignFinding[],
   found: readonly Finding[],
-  tokens: TokenSet,
+  tokens: readonly TokenSet[],
   context: { taskId: string; versionHash: string; id: () => string; skipped: ReadonlySet<string> },
 ) {
   const { taskId, versionHash, skipped } = context;
@@ -483,8 +622,16 @@ function readBounded(path: string, limit: number): { text: string; bytes: number
 // smaller reader here: hex and rgb() colors by channel, other colors by text, px, rem and em
 // lengths by size, and shadows through readCssTokens. Upgrade: a matcher exported beside the
 // scanner's own readers.
-/** The token that holds the value a finding found, as a token path, or null. */
-function coveringToken(tokens: TokenSet, rule: DesignRule, found: string): string | null {
+/** The token that holds the value a finding found in any of `sets`, as a token path, or null. */
+function coveringToken(sets: readonly TokenSet[], rule: DesignRule, found: string): string | null {
+  for (const tokens of sets) {
+    const token = covering(tokens, rule, found);
+    if (token) return token;
+  }
+  return null;
+}
+
+function covering(tokens: TokenSet, rule: DesignRule, found: string): string | null {
   const first = (group: string, entries: [string, unknown][]) =>
     entries[0] ? `${group}.${entries[0][0]}` : null;
   if (rule === 'raw-color')
@@ -569,6 +716,15 @@ function color(text: string): string {
   ];
   if (!bytes.every((byte) => Number.isFinite(byte) && byte >= 0 && byte <= 255)) return value;
   return bytes.map((byte) => Math.round(byte).toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * What a found value is matched against. The default modes come first, so a near value names the
+ * token a reader uses there. Then every value the file writes, which covers every combination of
+ * modes for the cost of one pass over the file.
+ */
+function matchedSets(system: DesignSystem): readonly TokenSet[] {
+  return [resolveTokens(system), ...tokenLiterals(system)];
 }
 
 function readThread(store: Store, taskId: string): ChatThread {

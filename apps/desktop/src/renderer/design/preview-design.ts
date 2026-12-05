@@ -216,6 +216,7 @@ export function designPreview(state: string | null, projectId: string, taskId: s
           version: startVersion,
           versionHash: hash(startVersion),
           delivery: true,
+          enforcement: 'refuse',
           updatedAt: '2026-11-18T14:02:00.000Z',
         };
   let system: DesignSystem | null = record ? structuredClone(SAMPLE) : null;
@@ -407,6 +408,7 @@ export function designPreview(state: string | null, projectId: string, taskId: s
           version: current + 1,
           versionHash: hash(current + 1),
           delivery: record?.delivery ?? true,
+          enforcement: record?.enforcement ?? 'report',
           updatedAt: '2026-11-18T14:20:00.000Z',
         };
         system = structuredClone(payload.body as DesignSystem);
@@ -423,6 +425,14 @@ export function designPreview(state: string | null, projectId: string, taskId: s
         if (!record)
           return blocked('design-system-not-found', 'Save a design system for this project first.');
         record = { ...record, delivery: payload.enabled === true };
+        return { outcome: 'applied' } as CommandResult;
+      case 'SetDesignEnforcement':
+        if (!record)
+          return blocked('design-system-not-found', 'Save a design system for this project first.');
+        record = {
+          ...record,
+          enforcement: payload.enforcement as DesignSystemRecord['enforcement'],
+        };
         return { outcome: 'applied' } as CommandResult;
       case 'RunDesignCheck':
         if (!record)

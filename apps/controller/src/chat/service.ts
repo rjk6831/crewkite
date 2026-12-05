@@ -1495,7 +1495,12 @@ export class ChatService {
     };
     // The design check reads the changed style files of the copy as it stands and keeps its run
     // with the thread's checks. Values that go around the system refuse before any command runs.
-    const design = this.deps.designCheck?.(task.id);
+    // Only a project in refuse holds Accept: report showed its findings at the gate, and off runs
+    // no design check at all.
+    const design =
+      this.deps.store.designSystem(task.projectId)?.enforcement === 'refuse'
+        ? this.deps.designCheck?.(task.id)
+        : undefined;
     if (design && design.reason !== 'design-system-not-found') {
       const run = this.thread(task.id).checks?.runs.findLast(
         (value) => value.checkId === DESIGN_CHECK_ID,
@@ -5138,11 +5143,15 @@ export class ChatService {
     });
   }
 
-  /** A writing turn has a gate: an enabled check, or a saved design system to read the copy by. */
+  /**
+   * A writing turn has a gate: an enabled check, or a saved design system whose enforcement is not
+   * off to read the copy by.
+   */
   private hasGate(task: Task, thread: ChatThread): boolean {
+    const design = this.deps.store.designSystem(task.projectId);
     return (
       enabledChecks(thread).length > 0 ||
-      (!!this.deps.designCheck && !!this.deps.store.designSystem(task.projectId))
+      (!!this.deps.designCheck && !!design && design.enforcement !== 'off')
     );
   }
 
@@ -5436,7 +5445,8 @@ export class ChatService {
    * joins theirs. A failure goes to the fixer while fixes remain and the fixer has something to
    * work from: the failed commands' output, or design findings, which ride on the fix the way the
    * person's own sends do. An open finding with a reason is a draft the person is saving into the
-   * system, so it stays theirs.
+   * system, so it stays theirs. A project in report gets a line about its findings, and nothing
+   * fails or goes to the fixer on its own. Findings the person sent still start the fix step there.
    */
   private gateEnded(task: Task, next: ChatCrewChain, result: ChecksOutcome, effects: Effects) {
     const line = (text: string) =>
@@ -5450,20 +5460,28 @@ export class ChatService {
       line('The project checks did not run. The commands were not allowed.');
     const named = (status: 'passed' | 'failed') =>
       result.runs.filter((run) => run.status === status).map((run) => run.label);
-    const failed = [...named('failed'), ...(design?.failed ? [design.label] : [])];
-    const passed = [...named('passed'), ...(design && !design.failed ? [design.label] : [])];
+    const failed = [...named('failed'), ...(design?.status === 'failed' ? [design.label] : [])];
+    const passed = [...named('passed'), ...(design?.status === 'passed' ? [design.label] : [])];
     const verdict = failed.length
       ? 'failed'
-      : passed.length
+      : passed.length || design?.status === 'reported'
         ? 'passed'
         : result.outcome === 'denied'
           ? 'unknown'
           : null;
     if (verdict) this.gated(task.id, next, verdict);
+    if (design?.status === 'reported')
+      line(
+        `${design.label}: ${design.reason} Enforcement is Report, so the chain goes on and the findings wait in the thread's Design tab.`,
+      );
     if (failed.length) {
       const room = next.fixes < MAX_FIXES;
       const findings = this.deps.store.designFindings(task.id);
-      const sendable = findings.filter((value) => value.state === 'open' && value.reason === null);
+      // Only a failed design check sends its open findings. One the person sent rides either way.
+      const sendable =
+        design?.status === 'failed'
+          ? findings.filter((value) => value.state === 'open' && value.reason === null)
+          : [];
       const work =
         !!result.brief || !!sendable.length || findings.some((value) => value.state === 'sent');
       const said = `Checks failed: ${failed.join(', ')}.${
@@ -5493,24 +5511,54 @@ export class ChatService {
     } else {
       this.gateFails.delete(next.builderTurnId);
       if (passed.length) line(`Checks passed: ${passed.join(', ')}.`);
+      // Nothing fails in report, so a finding the person sent to the fixer starts the fix step
+      // itself, within the same bound on fixes.
+      if (
+        design?.status === 'reported' &&
+        this.deps.store.designFindings(task.id).some((value) => value.state === 'sent')
+      ) {
+        if (next.fixes >= MAX_FIXES)
+          line(
+            `${design.label}: The findings sent to the fixer are still there after ${next.fixes} ${next.fixes === 1 ? 'fix' : 'fixes'}, so the chain goes on.`,
+          );
+        else {
+          line(`${design.label}: The fixer runs on the findings sent to it.`);
+          return this.crewStep(
+            task,
+            this.thread(task.id),
+            { ...next, step: 'fix' },
+            effects,
+            undefined,
+            '',
+          );
+        }
+      }
     }
     return this.goOn(task, this.thread(task.id), next, effects);
   }
 
   /**
-   * The design check of a gate, when the project saved a design system. It runs in process and
-   * keeps its run with the thread's checks as a run after the write. A check that could not read
-   * the copy fails the gate.
+   * The design check of a gate, when the project saved a design system and its enforcement is not
+   * off. It runs in process and keeps its run with the thread's checks as a run after the write. In
+   * refuse, findings or a check that could not read the copy fail the gate. In report the same
+   * result is reported with its reason, and the gate does not fail.
    */
-  private gateDesign(task: Task): { label: string; failed: boolean } | null {
+  private gateDesign(
+    task: Task,
+  ): { label: string; status: 'passed' | 'failed' | 'reported'; reason: string } | null {
+    const enforcement = this.deps.store.designSystem(task.projectId)?.enforcement;
+    if (!enforcement || enforcement === 'off') return null;
     const result = this.deps.designCheck?.(task.id);
     if (!result || result.reason === 'design-system-not-found') return null;
     const run = this.thread(task.id).checks?.runs.findLast(
       (value) => value.checkId === DESIGN_CHECK_ID,
     );
-    if (result.outcome !== 'applied' || !run) return { label: 'Design system', failed: true };
-    this.recordCheckRun(task.id, { ...run, trigger: 'after-write' });
-    return { label: run.label, failed: run.status !== 'passed' };
+    const ran = result.outcome === 'applied' && run;
+    if (ran) this.recordCheckRun(task.id, { ...run, trigger: 'after-write' });
+    const label = ran ? run.label : 'Design system';
+    const reason = (ran ? run.reason : result.next) ?? 'The design check did not run.';
+    if (ran && run.status === 'passed') return { label, status: 'passed', reason };
+    return { label, status: enforcement === 'report' ? 'reported' : 'failed', reason };
   }
 
   /**

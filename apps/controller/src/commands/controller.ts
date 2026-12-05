@@ -3008,7 +3008,10 @@ export class Controller {
       case 'DraftDesignSystem':
       case 'SaveDesignSystem':
       case 'SetDesignSystemDelivery':
+      case 'SetDesignEnforcement':
       case 'SetDesignPreview':
+      case 'ReadProjectDesignFindings':
+      case 'ScanDesignProject':
         return designCommand(this.designSystems(), command);
       case 'ReadRecipes':
       case 'ReadRecipe':

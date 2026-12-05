@@ -6,11 +6,18 @@ import {
   type DesignSystem,
   DesignSystemSchema,
   type DesignSystemSourceSchema,
+  type DesignToken,
+  designSchemaFor,
+  GROUP_TYPES,
+  type GroupDesignToken,
+  groupTokenSchema,
   MAX_GROUP_TOKENS,
   type Token,
   type TokenGroup,
+  TokenGroupSchema,
   TokenNameSchema,
-  TokenSchema,
+  type TokenType,
+  tokenProblem,
 } from '@crewkite/contracts';
 import type { z } from 'zod';
 import { cssDeclarations } from './scan.ts';
@@ -18,7 +25,9 @@ import { cssDeclarations } from './scan.ts';
 // An import reads one project file into a draft and saves nothing. Each value either becomes one
 // token the contract accepts or counts as skipped, so the person sees how much the draft left
 // behind. Nothing here runs project code. A Tailwind config is read as text, and only the parts of
-// its theme that are plain literals are taken.
+// its theme that are plain literals are taken. A CSS custom property that reads another with var()
+// alone, and a tokens file alias, become a reference to that token. A reference whose target the
+// draft did not keep, or that loops, is skipped like any other value.
 
 type Source = z.infer<typeof DesignSystemSourceSchema>;
 export type Imported =
@@ -159,17 +168,14 @@ export function jsonIndex(text: string, target: readonly PropertyKey[] = []): nu
   return found;
 }
 
-const GROUP_TYPES: Record<TokenGroup, readonly Token['$type'][]> = {
-  color: ['color'],
-  type: ['fontFamily', 'fontWeight', 'dimension', 'number'],
-  spacing: ['dimension'],
-  radius: ['dimension'],
-  shadow: ['shadow'],
-  motion: ['duration', 'cubicBezier'],
-};
+const TOKEN_OF = Object.fromEntries(
+  TokenGroupSchema.options.map((group) => [group, groupTokenSchema(group)]),
+) as { [G in TokenGroup]: ReturnType<typeof groupTokenSchema<G>> };
+const holds = (group: TokenGroup, type: TokenType) =>
+  (GROUP_TYPES[group] as readonly TokenType[]).includes(type);
 
 export class Draft {
-  readonly tokens: Record<TokenGroup, Record<string, Token>> = {
+  readonly tokens: { [G in TokenGroup]: Record<string, GroupDesignToken<G>> } = {
     color: {},
     type: {},
     spacing: {},
@@ -185,20 +191,56 @@ export class Draft {
    * Keeps a token that fits its group. A second value under one name is skipped, so the first
    * definition wins, which in a stylesheet is the light theme's.
    */
-  token(group: TokenGroup, name: string, token: unknown) {
-    const parsed = TokenSchema.safeParse(token);
-    const tokens = this.tokens[group];
+  token(group: TokenGroup, name: string, token: unknown): boolean {
+    const parsed = TOKEN_OF[group].safeParse(token);
+    const tokens: Record<string, DesignToken> = this.tokens[group];
     if (
       !parsed.success ||
-      !GROUP_TYPES[group].includes(parsed.data.$type) ||
       !TokenNameSchema.safeParse(name).success ||
       Object.hasOwn(tokens, name) ||
       Object.keys(tokens).length >= MAX_GROUP_TOKENS
     ) {
       this.skipped++;
-      return;
+      return false;
     }
     tokens[name] = parsed.data;
+    return true;
+  }
+
+  /**
+   * Places references once every value is read, so one may name a token declared after it. A
+   * reference waits until its target is placed, and takes the group its name suggests when that
+   * group holds the target's type, else the target's group.
+   */
+  references<K>(
+    waiting: { key: K; target: K; name: string; type?: unknown; description: object }[],
+    placed: Map<K, { group: TokenGroup; name: string }>,
+  ) {
+    let left = waiting;
+    for (let progress = true; progress && left.length; ) {
+      progress = false;
+      left = left.filter((alias) => {
+        const target = placed.get(alias.target);
+        if (!target) return true;
+        progress = true;
+        const type = (this.tokens[target.group][target.name] as DesignToken).$type;
+        if (alias.type !== undefined && alias.type !== type) {
+          this.skip();
+          return false;
+        }
+        const suggested = groupOf(alias.name);
+        const group = suggested && holds(suggested, type) ? suggested : target.group;
+        const name = tokenName(group, alias.name);
+        const kept = this.token(group, name, {
+          $type: type,
+          $value: `{${target.group}.${target.name}}`,
+          ...alias.description,
+        });
+        if (kept) placed.set(alias.key, { group, name });
+        return false;
+      });
+    }
+    this.skipped += left.length;
   }
 
   component(value: unknown) {
@@ -215,12 +257,23 @@ export class Draft {
     else this.skipped++;
   }
 
-  skip() {
+  skip(): undefined {
     this.skipped++;
   }
 
+  /** The draft, with each reference that does not resolve skipped. */
   system() {
-    return { schema: 1, tokens: this.tokens, components: this.components, rules: this.rules };
+    for (let problem = tokenProblem(this); problem; problem = tokenProblem(this)) {
+      const dot = problem.path.indexOf('.');
+      delete this.tokens[problem.path.slice(0, dot) as TokenGroup][problem.path.slice(dot + 1)];
+      this.skipped++;
+    }
+    return {
+      schema: designSchemaFor(this),
+      tokens: this.tokens,
+      components: this.components,
+      rules: this.rules,
+    };
   }
 }
 
@@ -360,30 +413,39 @@ function typed(group: TokenGroup, name: string, value: string): Token | undefine
 // CSS custom properties. Tailwind 4's @theme block is read here too.
 
 function fromCss(draft: Draft, text: string) {
+  const placed = new Map<string, { group: TokenGroup; name: string }>();
+  const waiting: Parameters<Draft['references']>[0] = [];
+  const seen = new Set<string>();
   // Declarations are read rule by rule, so a selector with two dashes in it, such as a BEM
   // modifier, is never taken for a custom property.
   for (const declaration of cssDeclarations(text)) {
     if (!declaration.property.startsWith('--')) continue;
     const name = declaration.property.slice(2);
-    if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+    // The first declaration of a property wins, which in a stylesheet is the light theme's.
+    if (!/^[A-Za-z0-9_-]+$/.test(name) || seen.has(name)) {
       draft.skip();
       continue;
     }
+    seen.add(name);
     const value = declaration.value.trim();
-    // A reference or an expression is an alias. The contract keeps none.
+    const alias = /^var\(\s*--([A-Za-z0-9_-]+)\s*\)$/i.exec(value)?.[1];
+    if (alias) {
+      waiting.push({ key: name, target: alias, name, description: {} });
+      continue;
+    }
+    // A fallback or an expression computes its value. The contract keeps none.
     if (/\b(?:var|calc|env|color-mix)\(/i.test(value)) {
       draft.skip();
       continue;
     }
     const found = color(value);
-    if (found) {
-      draft.token('color', tokenName('color', name), { $type: 'color', $value: found });
-      continue;
-    }
-    const group = groupOf(name);
-    if (group) draft.token(group, tokenName(group, name), typed(group, name, value));
-    else draft.skip();
+    const group = found ? 'color' : groupOf(name);
+    const token = found ? { $type: 'color', $value: found } : group && typed(group, name, value);
+    if (!group) draft.skip();
+    else if (draft.token(group, tokenName(group, name), token))
+      placed.set(name, { group, name: tokenName(group, name) });
   }
+  draft.references(waiting, placed);
 }
 
 // W3C design tokens community format. Groups nest freely there and carry `$type` down.
@@ -393,18 +455,42 @@ export const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function fromTokensJson(draft: Draft, root: unknown) {
+  const placed = new Map<string, { group: TokenGroup; name: string }>();
+  const waiting: Parameters<Draft['references']>[0] = [];
   const walk = (node: unknown, path: string[], inherited: unknown) => {
     if (!isObject(node)) return;
     const type = node.$type ?? inherited;
     if ('$value' in node) {
-      w3cToken(draft, path.join('-'), type, node);
+      const key = path.join('.');
+      const value = node.$value;
+      // An alias keeps the type it states or inherits, and takes its target's otherwise.
+      if (typeof value === 'string' && /^\{[^{}]+\}$/.test(value.trim()))
+        waiting.push({
+          key,
+          target: value.trim().slice(1, -1),
+          name: path.join('-'),
+          type,
+          description: w3cDescription(node),
+        });
+      else {
+        const kept = w3cToken(draft, path.join('-'), type, node);
+        if (kept) placed.set(key, kept);
+      }
       return;
     }
     for (const [key, child] of Object.entries(node))
       if (!key.startsWith('$')) walk(child, [...path, key], type);
   };
   walk(root, [], undefined);
+  draft.references(waiting, placed);
 }
+
+const w3cDescription = (node: Json) =>
+  typeof node.$description === 'string' &&
+  /^[^\p{Cc}]{1,500}$/u.test(node.$description) &&
+  node.$description.isWellFormed()
+    ? { $description: node.$description }
+    : {};
 
 function w3cColor(value: unknown) {
   if (typeof value === 'string') return color(value);
@@ -440,18 +526,19 @@ function w3cShadow(value: unknown) {
   return Array.isArray(value) ? layers : layers[0];
 }
 
-function w3cToken(draft: Draft, name: string, type: unknown, node: Json) {
+/** Keeps one literal token, and says where it went. */
+function w3cToken(
+  draft: Draft,
+  name: string,
+  type: unknown,
+  node: Json,
+): { group: TokenGroup; name: string } | undefined {
   const value = node.$value;
-  // An alias names another token. The contract keeps none.
-  if (typeof value === 'string' && /^\{.+\}$/.test(value.trim())) return draft.skip();
-  const description =
-    typeof node.$description === 'string' &&
-    /^[^\p{Cc}]{1,500}$/u.test(node.$description) &&
-    node.$description.isWellFormed()
-      ? { $description: node.$description }
-      : {};
+  const description = w3cDescription(node);
   const put = (group: TokenGroup, token: Json | undefined) =>
-    draft.token(group, tokenName(group, name), token && { ...token, ...description });
+    draft.token(group, tokenName(group, name), token && { ...token, ...description })
+      ? { group, name: tokenName(group, name) }
+      : undefined;
   const group = groupOf(name);
   switch (type) {
     case 'color':
