@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   CLI_JSON_LINE_SHAPE,
+  CLI_JSON_LINE_VERSION,
   type CliJsonLine,
   CliJsonLineSchema,
   USAGE_STOP_OVERSHOOT,
@@ -234,6 +235,16 @@ test('print mode streams the reply, uses only a registered checkout and exits wi
   );
 });
 
+test('the published JSON line shape accepts only its own version', () => {
+  assert.equal(cliJsonLineShape(), CLI_JSON_LINE_SHAPE);
+  const line = { v: CLI_JSON_LINE_VERSION, kind: 'error', message: 'The controller ended.' };
+  assert.deepEqual(CliJsonLineSchema.parse(line), line);
+  assert.equal(
+    CliJsonLineSchema.safeParse({ ...line, v: CLI_JSON_LINE_VERSION - 1 }).success,
+    false,
+  );
+});
+
 test('thread commands with --json write only lines the published schema accepts', {
   timeout: 60_000,
 }, async (t) => {
@@ -259,8 +270,6 @@ test('thread commands with --json write only lines the published schema accepts'
   const projectId = JSON.parse(projectRun.io.out).result?.entity?.id;
   assert.ok(projectId, projectRun.io.out);
 
-  // `v` names one fixed shape: a change to any line or embedded chat shape moves this hash.
-  assert.equal(cliJsonLineShape(), CLI_JSON_LINE_SHAPE);
   const lines: CliJsonLine[] = [];
   const asked = Promise.withResolvers<{ taskId: string; requestId: string }>();
   const parse = (text: string) => {
