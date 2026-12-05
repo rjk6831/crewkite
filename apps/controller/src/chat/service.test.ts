@@ -10496,6 +10496,198 @@ test('Local slices keep planning, repair and review in the reported window', {
   }
 });
 
+test('Local planning corrects an oversized draft once before starting any worker', {
+  timeout: 30000,
+}, async (t) => {
+  const source = 'source.txt';
+  const filler = `${'Background context outside the requested edit. '.repeat(3)}\n`;
+  const original = `${filler.repeat(79)}waiting\n${filler.repeat(60)}`;
+  const request = 'Set the status line to ready.';
+  const fileRanges = [{ path: source, start: 79, end: 81 }];
+  const draft = (planId: string, scoped: boolean, reader = false) =>
+    '```json plan\n' +
+    JSON.stringify({
+      planId,
+      goal: request,
+      slices: [
+        {
+          id: 1,
+          title: 'Update the status line',
+          brief: 'Change waiting to ready in source.txt.',
+          files: [source],
+          ...(scoped ? { fileRanges } : {}),
+          depends: [],
+          difficulty: 'easy',
+          readOnly: false,
+        },
+        ...(reader
+          ? [
+              {
+                id: 2,
+                title: 'Read the entire source',
+                brief: 'Read source.txt for surrounding context.',
+                files: [source],
+                depends: [1],
+                difficulty: 'easy',
+                readOnly: true,
+              },
+            ]
+          : []),
+      ],
+    }) +
+    '\n```';
+
+  for (const row of [
+    { name: 'a fitting initial draft runs immediately', first: true, next: null, worker: true },
+    {
+      name: 'a corrected draft assigns its measured range',
+      first: false,
+      next: true,
+      worker: true,
+    },
+    { name: 'an oversized correction remains proposed', first: false, next: false, worker: false },
+    {
+      name: 'an unassigned reader holds the corrected plan',
+      first: false,
+      next: 'mixed',
+      worker: false,
+    },
+    {
+      name: 'an invalid correction keeps the original draft',
+      first: false,
+      next: 'invalid',
+      worker: false,
+    },
+  ] as const) {
+    await t.test(row.name, { timeout: 8000 }, async (t) => {
+      const now = createTestClock().now();
+      const { model, calls } = fakeModel(
+        [
+          { steps: [{ text: draft('first', row.first) }], stats: {} },
+          ...(row.next === null
+            ? []
+            : [
+                {
+                  steps: [
+                    {
+                      text:
+                        row.next === 'invalid'
+                          ? 'Unable to find the lines.'
+                          : draft('second', row.next !== false, row.next === 'mixed'),
+                    },
+                  ],
+                  stats: {},
+                },
+              ]),
+          ...(row.worker
+            ? [
+                { steps: [{ call: 'read_range', args: fileRanges[0] }], stats: {} },
+                {
+                  steps: [{ call: 'edit', args: { path: source, old: 'waiting', new: 'ready' } }],
+                  stats: {},
+                },
+                { steps: [{ text: 'Updated the status.' }], stats: {} },
+              ]
+            : []),
+        ],
+        { now: Date.parse(now) },
+        (text) => Math.ceil(Buffer.byteLength(text) / 3),
+      );
+      const local = localChatAdapter({
+        connect: async () => ({
+          model,
+          contextLength: 8192,
+          modelKey: 'local-model',
+          fellBack: false,
+          vision: false,
+          reasoningBudget: true,
+          files: { prepareImageBase64: async () => ({}) as never },
+          dispose: async () => {},
+        }),
+      });
+      const fixture = standalone(t, {
+        adapters: new Map([['local', local]]),
+        catalog: () => ({
+          families: [familyEntry('local', 90, null, now), familyEntry('openai', 90, null, now)],
+        }),
+        localContext: () => 8192,
+      });
+      const { store, service, taskId, root } = fixture;
+      writeFileSync(join(root, source), original);
+      git(root, ['add', '--', source]);
+      git(root, ['commit', '-qm', 'Add a source file.'], undefined, {
+        name: 'Fixture',
+        email: 'fixture@example.invalid',
+        at: now,
+      });
+      const choice = pick('local');
+      store.transaction(() =>
+        service.configure({
+          taskId,
+          autoHandoff: false,
+          flightMode: 'glide',
+          permissionPolicy: 'allow-all',
+          crew: {
+            name: 'Local crew',
+            members: [
+              { role: 'builder', selection: choice },
+              { role: 'orchestrator', selection: choice },
+            ],
+          },
+        }),
+      );
+      const handoff = store.transaction(() => service.configure({ taskId, autoHandoff: false }));
+      assert.equal(handoff.outcome, 'applied');
+      assert.equal(fixture.read().thread.autoHandoff, false);
+      const ended = next(
+        fixture,
+        (event) =>
+          event.type === 'conversation.entry' &&
+          /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+      );
+      assert.equal(fixture.send(request, choice).outcome, 'applied');
+      await ended;
+      const { thread, turns, messages } = fixture.read();
+      assert.equal(
+        turns.filter(({ role }) => role === 'orchestrator').length,
+        row.first ? 1 : 2,
+        messages.map(({ text }) => text).join('\n'),
+      );
+      const scratches = chatScratchDirectory(dirname(root), taskId);
+      assert.equal(
+        readFileSync(join(scratches, source), 'utf8'),
+        row.worker ? original.replace('waiting', 'ready') : original,
+      );
+      assert.deepEqual(
+        turns.map(({ role, selection }) => [role, selection.family]),
+        [
+          ['orchestrator', 'local'],
+          ...(row.first ? [] : [['orchestrator', 'local']]),
+          ...(row.worker ? [['assistant', 'local']] : []),
+        ],
+      );
+      assert.equal(thread.plan?.phase, row.worker ? 'finished' : 'proposed');
+      assert.equal(thread.plan?.planId, row.first || row.next === 'invalid' ? 'first' : 'second');
+      assert.equal(
+        thread.plan?.slices[0]?.assignment?.family ?? null,
+        row.worker || row.next === 'mixed' ? 'local' : null,
+      );
+      if (row.next === 'mixed') assert.equal(thread.plan?.slices[1]?.assignment, null);
+      if (!row.first) {
+        const correction = calls[1]?.chat.at(-1)?.content ?? '';
+        assert.match(
+          correction,
+          new RegExp(
+            `Slice 1 needs ${Math.ceil(Buffer.byteLength(original) / 3) * 3} estimated source bytes against a 11112-byte budget`,
+          ),
+        );
+        assert.match(correction, /"source\.txt".*fileRanges/s);
+        assert.ok(correction.includes(request));
+      }
+    });
+  }
+});
+
 // Claim: a side question to Local reads a brief sized to the window the model reported, so a
 // thread far past that window still gets an answer (ADR 0070). The handoff packet once sent 13,034
 // tokens to an 8,192 window and the model refused. Project notes that fill Local's estimate leave

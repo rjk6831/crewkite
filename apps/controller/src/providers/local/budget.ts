@@ -57,6 +57,10 @@ export function localSliceFileBytes(contextLength: number): number {
   );
 }
 
+/** Source charged by the planning estimate, including rounding at each file boundary. */
+export const localSliceSourceBytes = (files: readonly { bytes: number }[]) =>
+  files.reduce((sum, file) => sum + Math.ceil(file.bytes / BYTES_PER_TOKEN) * BYTES_PER_TOKEN, 0);
+
 /**
  * Whether a slice naming these files can run on Local: no image among them, and the files fit in
  * the prompt room once the outline and the summary have their share.
@@ -68,9 +72,5 @@ export function localSliceFits(
 ): boolean {
   if (hasImage || !Number.isFinite(contextLength) || contextLength <= 0) return false;
   const usable = localSliceFileBytes(contextLength);
-  const bytes = files.reduce(
-    (sum, file) => sum + Math.ceil(file.bytes / BYTES_PER_TOKEN) * BYTES_PER_TOKEN,
-    0,
-  );
-  return usable > 0 && bytes <= usable;
+  return usable > 0 && localSliceSourceBytes(files) <= usable;
 }

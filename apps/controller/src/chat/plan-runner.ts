@@ -68,6 +68,7 @@ import {
   doneWhenProblem,
   graphMissing,
   hasPlanBlock,
+  type PlanAssigned,
   type PlanFile,
   type PlanInputs,
   parsePlan,
@@ -1173,22 +1174,7 @@ export class PlanRunner {
       thread,
     );
     if ('error' in parsed) {
-      if (!correction && !sentMessage(thread) && !thread.activeTurnId) {
-        const again = this.host.begin(
-          task,
-          thread,
-          {
-            text: planRetryText(parsed.error, this.host.message(turn) ?? ''),
-            role: 'orchestrator',
-            selection: turn.selection,
-            attachments: [],
-            files: [],
-            by: 'crewkite',
-          },
-          effects,
-        );
-        if (again.outcome === 'applied') return;
-      }
+      if (this.correctDraft(task, thread, turn, parsed.error, effects)) return;
       const text = `Plan stopped: the plan did not pass validation. ${parsed.error}`;
       this.host.line(task, text);
       this.ended(task, 'failed', text);
@@ -1203,7 +1189,7 @@ export class PlanRunner {
         .filter((slice) => slice.fileRanges?.length)
         .map((slice) => [slice.id, scopedFileSizes(scratch, slice, files)] as const),
     );
-    const { rows, unassigned } = assignPlan(plan, {
+    const { rows, unassigned, scopeProblems } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
       now: Date.parse(this.host.now()),
@@ -1229,7 +1215,16 @@ export class PlanRunner {
     const recipe = this.savedRecipe(task.id);
     const crew = thread.crew ?? NO_CREW;
     const missing = graphMissing(recipe?.graph, crew);
-    const glides = thread.flightMode === 'glide' && !missing;
+    const localOnly =
+      !feature &&
+      !report &&
+      turn.selection.family === 'local' &&
+      !thread.autoHandoff &&
+      crew.members.every(({ selection }) => selection.family === 'local') &&
+      (crew.builders ?? []).every(({ selection }) => selection.family === 'local');
+    const needsScope = localOnly && scopeProblems.length > 0;
+    const held = needsScope || (localOnly && correction && rows.some((row) => !row.assignment));
+    const glides = thread.flightMode === 'glide' && !missing && !held;
     let state: ChatPlanState = {
       planId: plan.planId,
       orchestratorTurnId: turn.id,
@@ -1257,7 +1252,11 @@ export class PlanRunner {
     const unread =
       state.phase === 'running' ? this.recordRun(task, thread, state, queued, false) : null;
     if (unread) state = { ...state, phase: 'proposed', started: false };
-    this.host.putThread(task, { ...thread, plan: state });
+    const shown = { ...thread, plan: state };
+    this.host.putThread(task, shown);
+    // Keep the last validated draft in case the correction ends without a usable replacement.
+    if (needsScope && this.correctDraft(task, shown, turn, scopeCorrection(scopeProblems), effects))
+      return;
     if (unread)
       this.host.line(task, `The plan did not start. ${unread} Choose Run plan to try again.`);
     if (state.phase === 'running') this.started(thread, state);
@@ -1268,7 +1267,8 @@ export class PlanRunner {
       slices: slices.length,
       waits,
     });
-    this.observe(task, waits ? { kind: 'asked', question: 'plan' } : { kind: 'plan-started' });
+    if (!held)
+      this.observe(task, waits ? { kind: 'asked', question: 'plan' } : { kind: 'plan-started' });
     // The plan card shows each assignment and its reason, so only a slice with no model to run
     // on gets a line of its own.
     for (const slice of slices) {
@@ -1276,9 +1276,38 @@ export class PlanRunner {
       if (!slice.assignment && why) this.host.line(task, why);
     }
     if (missing) this.host.line(task, missing);
-    if (state.phase === 'running') this.pump(task, effects);
+    if (held) {
+      const text = 'Plan stopped. At least one slice has no Local worker. Ask for a narrower plan.';
+      this.host.line(task, text);
+      this.ended(task, 'failed', text);
+      this.host.notice('failed', task, text);
+    } else if (state.phase === 'running') this.pump(task, effects);
     // Balanced and Manual wait for Run plan. Each orchestrator turn proposes one plan.
     else this.host.notice('approval-needed', task, 'waiting for approval');
+  }
+
+  private correctDraft(
+    task: Task,
+    thread: ChatThread,
+    turn: ChatTurn,
+    reason: string,
+    effects: Effects,
+  ): boolean {
+    if (this.host.correction(turn) || sentMessage(thread) || thread.activeTurnId) return false;
+    const again = this.host.begin(
+      task,
+      thread,
+      {
+        text: planRetryText(reason, this.host.message(turn) ?? ''),
+        role: 'orchestrator',
+        selection: turn.selection,
+        attachments: [],
+        files: [],
+        by: 'crewkite',
+      },
+      effects,
+    );
+    return again.outcome === 'applied';
   }
 
   /**
@@ -3174,6 +3203,18 @@ function scopedFileSizes(
     return { path, bytes: ranges.get(path) ?? file.bytes, image: file.image };
   });
   return files.some((file) => file.image) ? null : files;
+}
+
+function scopeCorrection(problems: PlanAssigned['scopeProblems']): string {
+  const affected = problems.map(({ slice, bytes, budget, whole }) => {
+    const largest = whole.reduce((a, b) => (a.bytes >= b.bytes ? a : b));
+    const path = largest.path.length <= 80 ? largest.path : `...${largest.path.slice(-77)}`;
+    return `Slice ${slice} needs ${bytes} estimated source bytes against a ${budget}-byte budget. Largest whole file ${JSON.stringify(path)} (${largest.bytes} bytes).`;
+  });
+  return [
+    ...affected,
+    'Find the needed lines. Give bounded fileRanges or split the work. Keep the requested work and checks.',
+  ].join(' ');
 }
 
 function readFile(path: string, name: string): PlanFile {

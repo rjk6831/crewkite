@@ -19,7 +19,11 @@ import {
   planOrder,
   rankFamilies,
 } from '@crewkite/contracts';
-import { localPromptRoom, localSliceFileBytes } from '../providers/local/budget.ts';
+import {
+  localPromptRoom,
+  localSliceFileBytes,
+  localSliceSourceBytes,
+} from '../providers/local/budget.ts';
 import { familyName, oneLine } from './prompt.ts';
 
 // The orchestrator proposes a plan and the controller assigns it (ADR 0045). Everything here is a
@@ -273,8 +277,15 @@ export type PlanInputs = {
 
 export type PlanSliceRow = ChatPlanState['slices'][number];
 
-/** The card rows, and for each slice no model can take, the reason in words for the thread. */
-export type PlanAssigned = { rows: PlanSliceRow[]; unassigned: Record<number, string> };
+type SourceSize = { path: string; bytes: number };
+type ScopeProblem = { slice: number; bytes: number; budget: number; whole: SourceSize[] };
+
+/** The card rows and reasons. Repair reads measured scope only when no route took the slice. */
+export type PlanAssigned = {
+  rows: PlanSliceRow[];
+  unassigned: Record<number, string>;
+  scopeProblems: ScopeProblem[];
+};
 
 const modeName: Record<ChatHandoffMode, string> = {
   'most-left': 'Most allowance left',
@@ -300,13 +311,12 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
     }),
   );
   const unassigned: Record<number, string> = {};
+  const scopeProblems: ScopeProblem[] = [];
   const rows = plan.slices.map((slice): PlanSliceRow => {
-    const { assignment, candidates, missing } = assigned.get(slice.id) ?? {
-      assignment: null,
-      candidates: [],
-      missing: null,
-    };
+    const row = assigned.get(slice.id);
+    const { assignment = null, candidates = [], missing, scope } = row ?? {};
     if (!assignment && missing) unassigned[slice.id] = missing;
+    if (scope) scopeProblems.push(scope);
     return {
       id: slice.id,
       title: slice.title,
@@ -319,7 +329,7 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
       turnId: null,
     };
   });
-  return { rows, unassigned };
+  return { rows, unassigned, scopeProblems };
 }
 
 type Member = {
@@ -337,6 +347,7 @@ function assignSlice(
   assignment: ChatPlanAssignment | null;
   candidates: ChatPlanAssignment[];
   missing: string | null;
+  scope?: ScopeProblem;
 } {
   const { fixer, mode, now } = inputs;
   const builders = inputs.builders ?? [{ name: null, selection: inputs.builder }];
@@ -366,32 +377,36 @@ function assignSlice(
     `${familyName[selection.family]} (${label(selection)})`;
   const build: SliceRole = slice.readOnly ? 'ask' : 'assistant';
   const assigned = (member: Member) => inputs.assigned?.(member.selection.family, build) ?? null;
-  // Why a member's model cannot take the slice, or null when it can.
-  const blockedBy = (member: Member): string | null => {
+  // A measured source budget accompanies a fit rejection, so the repair never guesses from copy.
+  const blockedBy = (member: Member): { reason: string; budget?: number } | null => {
     const { selection } = member;
     const entry = inputs.families.find((value) => value.family === selection.family);
     const name = familyName[selection.family];
-    if (inputs.excluded.includes(selection.family)) return `your message rules out ${name}`;
+    if (inputs.excluded.includes(selection.family))
+      return { reason: `your message rules out ${name}` };
     const route = assigned(member);
     if (route) {
-      if (!route.ready) return `${name}'s assigned connection is not ready`;
+      if (!route.ready) return { reason: `${name}'s assigned connection is not ready` };
       if (selection.family !== 'local' || !slice.fileRanges?.length) return null;
     } else {
-      if (!entry?.connected) return `${name} is not connected`;
-      if (!ranked.includes(entry)) return `${name} has no allowance left`;
+      if (!entry?.connected) return { reason: `${name} is not connected` };
+      if (!ranked.includes(entry)) return { reason: `${name} has no allowance left` };
     }
     if (selection.family !== 'local') return null;
     const selectedContext = inputs.localContextFor
       ? inputs.localContextFor(selection.model)
       : context;
-    if (selectedContext === null) return 'Local reports no context length';
-    if (image) return 'Local takes no image file';
-    if (files === null) return 'Local could not read a complete declared file range';
-    return inputs.localSliceFits(files, selectedContext, false)
-      ? null
-      : slice.fileRanges?.length
-        ? `the scoped source does not fit Local's ${count(localSliceFileBytes(selectedContext))}-byte slice budget`
-        : `the files do not fit Local's ${count(localPromptRoom(selectedContext))} token room`;
+    if (selectedContext === null) return { reason: 'Local reports no context length' };
+    if (image) return { reason: 'Local takes no image file' };
+    if (files === null) return { reason: 'Local could not read a complete declared file range' };
+    if (inputs.localSliceFits(files, selectedContext, false)) return null;
+    const budget = localSliceFileBytes(selectedContext);
+    return {
+      budget,
+      reason: slice.fileRanges?.length
+        ? `the scoped source does not fit Local's ${count(budget)}-byte slice budget`
+        : `the files do not fit Local's ${count(localPromptRoom(selectedContext))} token room`,
+    };
   };
   const pick = (member: Member): ChatPlanAssignment => ({
     family: member.selection.family,
@@ -425,25 +440,42 @@ function assignSlice(
               ]
             : []),
         ];
-  const open = order.filter((member) => blockedBy(member) === null);
-  const first = order[0] as Member;
-  const firstWhy = blockedBy(first);
+  const rankedMembers = order.map((member) => ({ member, block: blockedBy(member) }));
+  const open = rankedMembers.filter(({ block }) => !block).map(({ member }) => member);
+  const [first] = rankedMembers;
   const chosen = open[0];
   if (chosen) {
     const why =
-      chosen === first ? chosen.why : `${chosen.name ?? chosen.role}, since ${firstWhy as string}`;
+      chosen === first?.member
+        ? chosen.why
+        : `${chosen.name ?? chosen.role}, since ${first?.block?.reason}`;
     const assignment = pick({ ...chosen, why });
     const candidates = open.map((member) => (member === chosen ? assignment : pick(member)));
     return { assignment, candidates, missing: null };
   }
   // No model of the crew can take it. The handoff rule may move it when the thread allows that.
-  const out = order.map((member) => blockedBy(member) as string).join(', and ');
-  if (!inputs.autoHandoff)
+  const out = rankedMembers.map(({ block }) => block?.reason).join(', and ');
+  if (!inputs.autoHandoff) {
+    const budget = Math.max(0, ...rankedMembers.map(({ block }) => block?.budget ?? 0));
+    const whole = files?.filter(
+      ({ path, bytes }) => bytes > 0 && !slice.fileRanges?.some((range) => range.path === path),
+    );
+    const scope =
+      !slice.readOnly && budget > 0 && files && whole?.length
+        ? {
+            slice: slice.id,
+            bytes: localSliceSourceBytes(files),
+            budget,
+            whole,
+          }
+        : undefined;
     return {
       assignment: null,
       candidates: [],
       missing: `Slice ${slice.id} (${slice.difficulty}) has no model in the crew to run on: ${out}. Continue on another provider is off.`,
+      ...(scope ? { scope } : {}),
     };
+  }
   // The handoff rule moves a slice for a limit or a missing provider, so it never lands where its
   // build, or its fix when the crew has no fixer, would run on API billing (ADR 0056).
   const away: SliceRole[] = fixer ? [build] : [build, 'fixer'];
