@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import {
   type AcceptanceAttempt,
@@ -182,7 +183,7 @@ import * as changeCommands from './change-commands.ts';
 import * as review from './change-review.ts';
 import {
   type DiscardOutcome,
-  deleteThreadBaseRef,
+  deleteThreadRefs,
   discardScratchPath,
   listChanges,
   listingDigest,
@@ -740,20 +741,23 @@ const WRITE_WORDS: Record<string, string> = {
  * and every plain push, shows under the heading `HELD_WRITES`. The ID closes the line for the
  * command line.
  */
-function holdingLine(holding: WorkHolding, current: string | null): string {
-  if (holding.kind === 'acceptance') return 'Wait for the Accept to end, then delete the thread.';
+function holdingLine(
+  holding: WorkHolding,
+  current: string | null,
+  then = 'delete the thread',
+): string {
+  if (holding.kind === 'acceptance') return `Wait for the Accept to end, then ${then}.`;
   const where =
     holding.kind === 'remote-write' && (holding.write === 'push' || holding.branch === current)
       ? 'under GitHub in Changes'
       : `under ${HELD_WRITES} in Changes`;
-  const check = `Choose Check on it ${where}, or settle it yourself if Check cannot. Then delete the thread.`;
+  const check = `Choose Check on it ${where}, or settle it yourself if Check cannot. Then ${then}.`;
   if (holding.kind === 'push')
     return `The push of ${holding.branch} to ${holding.remote} has no settled result. ${check} ID ${holding.id}.`;
   const name = `The ${WRITE_WORDS[holding.write] ?? 'GitHub write'}${holding.branch ? ` for ${holding.branch}` : ''}`;
   if (holding.state === 'confirmed')
-    return `${name} was confirmed and never sent. Cancel it ${where}, then delete the thread. ID ${holding.id}.`;
-  if (holding.state === 'sent')
-    return `${name} is being sent. Wait for it to end, then delete the thread.`;
+    return `${name} was confirmed and never sent. Cancel it ${where}, then ${then}. ID ${holding.id}.`;
+  if (holding.state === 'sent') return `${name} is being sent. Wait for it to end, then ${then}.`;
   return `${name} has no settled result. ${check} ID ${holding.id}.`;
 }
 
@@ -765,6 +769,8 @@ function holdingLine(holding: WorkHolding, current: string | null): string {
 export class ChatService {
   private readonly deps: ChatServiceDeps;
   private readonly live = new Map<string, LiveTurn>();
+  /** Thread folders still being removed after their delete answered. */
+  private readonly removing = new Set<Promise<void>>();
   /** The hash of the notes each open turn started with, for the session the turn leaves. */
   private readonly notesSent = new Map<string, string>();
   /** The open plan steps by turn, as their start was told, so the end can say the same. */
@@ -1131,7 +1137,7 @@ export class ChatService {
       text: setup.line,
     });
     const refuse = (result: CommandResult) => {
-      this.removeFromDisk(task);
+      this.removeFromDisk(task, { now: true });
       return result;
     };
     try {
@@ -1177,7 +1183,7 @@ export class ChatService {
       );
       return sent.outcome === 'applied' ? sent : refuse(sent);
     } catch (error) {
-      this.removeFromDisk(task);
+      this.removeFromDisk(task, { now: true });
       throw error;
     }
   }
@@ -2882,18 +2888,92 @@ export class ChatService {
   deleteThread(payload: Payload<'DeleteChatThread'>, effects: Effects): CommandResult {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
+    const removal = this.threadRemoval(task, 'delete the thread');
+    if ('outcome' in removal) return removal;
+    if (!this.removeThread(task, removal, effects))
+      return blocked(
+        'thread-has-runs',
+        'This task has runs outside the chat, so it stays. Only a chat thread can be deleted.',
+      );
+    return { outcome: 'applied', ...removal.said };
+  }
+
+  /**
+   * Remove a project and everything the controller keeps for it. Its folder is never read or
+   * written beyond one `git update-ref --stdin` that deletes CrewKite's own refs. Every refusal
+   * comes before anything of the project is removed, and the rest happens in the command's
+   * transaction, so a crash never leaves half a project. Each thread goes the way Delete takes it,
+   * journal row included, so startup finishes a folder removal a crash cut short.
+   */
+  removeProject(payload: Payload<'RemoveProject'>, effects: Effects): CommandResult {
+    const project = this.deps.store.get<Project>('project', payload.projectId);
+    if (!project) return blocked('project-not-found');
+    const { tasks, runTasks } = this.deps.store.projectTasks(project.id);
+    // A task from before chat may run in the person's own checkout, and its records are the only
+    // ones that name that writer. Removing them could hide a writer that still runs there.
+    if (runTasks)
+      return blocked(
+        'project-has-runs',
+        `${runTasks === 1 ? 'One task holds' : `${runTasks} tasks hold`} records of runs from before chat, so the project stays. Nothing was removed.`,
+      );
+    const removals: [Task, ThreadRemoval][] = [];
+    for (const task of tasks) {
+      const removal = this.threadRemoval(task, 'remove the project');
+      if ('outcome' in removal)
+        return { ...removal, next: `In "${task.title}": ${removal.next ?? ''}`.trim() };
+      removals.push([task, removal]);
+    }
+    // Losing a ref here is safe. If the transaction never commits, the next turn or Accept writes
+    // it again (ADR 0040). After commit the project has no path left to delete it from.
+    const root = this.deps.projectPath(project.id);
+    try {
+      if (root)
+        deleteThreadRefs(
+          root,
+          removals.map(([task]) => task.id),
+        );
+    } catch {
+      // A ref left behind keeps one commit alive and changes nothing else.
+    }
+    const later: (() => void)[] = [];
+    try {
+      this.deps.store.savepoint('remove_project', () => {
+        for (const [task, removal] of removals)
+          if (!this.removeThread(task, removal, later)) throw new ProjectStays();
+        if (!this.deps.store.removeProject(project.id)) throw new ProjectStays();
+      });
+    } catch (error) {
+      if (!(error instanceof ProjectStays)) throw error;
+      return blocked(
+        'project-has-runs',
+        'The project holds records of runs from before chat, so it stays. Nothing was removed.',
+      );
+    }
+    const unproven = [...new Set(removals.flatMap(([, removal]) => removal.unproven))];
+    effects.push(...later);
+    const taskIds = removals.map(([task]) => task.id);
+    this.deps.emit('project.removed', null, project.revision, { projectId: project.id });
+    return {
+      outcome: 'applied',
+      data: { kind: 'project-removed', projectId: project.id, taskIds },
+      ...(unproven.length ? { next: unprovenLine(unproven, 'project') } : {}),
+    };
+  }
+
+  /**
+   * What deleting a thread needs, or why it cannot go yet. A refusal writes nothing beyond
+   * settling a journal row recovery would settle anyway. `then` closes each refusal sentence.
+   */
+  private threadRemoval(task: Task, then: string): ThreadRemoval | CommandResult {
     const { thread, left } = this.checkedThread(task);
-    if (thread.activeTurnId)
-      return blocked('turn-running', 'Stop the reply, then delete the thread.');
+    if (thread.activeTurnId) return blocked('turn-running', `Stop the reply, then ${then}.`);
     // A side question runs beside the active turn and sets none. Deleting under it would drop its
     // row while its provider turn went on spending, where nothing could see it.
     if ([...this.live.values()].some((turn) => turn.taskId === task.id && !turn.finished))
       return blocked(
         'turn-running',
-        'A turn of this thread is still running. Stop it or wait for it, then delete the thread.',
+        `A turn of this thread is still running. Stop it or wait for it, then ${then}.`,
       );
-    // A process that outlived its turn may still write to the scratch copy.
-    if (left.length) return ownershipUnknown(left);
     // A check of this process still reads and may write the copy, and its record is still open.
     if (this.checks.live(task.id)) return changeCommands.checksRunning();
     // A row whose every recorded group is gone is one recovery would settle, so it settles here and
@@ -2901,19 +2981,35 @@ export class ChatService {
     const journal = new OperationStore(this.deps.store, this.deps.now);
     for (const record of journal.unresolved(task.id))
       journal.settleProven(record.id, this.deps.groupAbsent ?? groupAbsent);
-    // An operation that has not ended and that nothing here runs keeps its record, and the record
-    // keeps the thread, the way a hold does.
-    if (this.deps.store.unresolvedOperations(task.id))
-      return ownershipUnknown(this.checks.orphans(task.id));
+    // A provider process or a check CrewKite cannot prove gone could only still write inside the
+    // copy, and the copy goes with the thread. Deleting never signals it: its group number may
+    // belong to another program by now. The answer and the journal row name the groups.
+    const unproven = [
+      ...new Set([
+        ...left,
+        ...(this.deps.store.unresolvedOperations(task.id) ? this.checks.orphans(task.id) : []),
+      ]),
+    ];
     const holding = this.deps.store.workHolding(task.id);
     if (holding)
-      return blocked('work-in-flight', holdingLine(holding, thread.lastAcceptance?.branch ?? null));
+      return blocked(
+        'work-in-flight',
+        holdingLine(holding, thread.lastAcceptance?.branch ?? null, then),
+      );
     // A copy being prepared writes into the thread's folder and its record until it ends.
     if (this.deps.dependencies?.preparing(task.id))
       return blocked(
         'work-in-flight',
-        'Wait for the dependency preparation to finish, then delete the thread.',
+        `Wait for the dependency preparation to finish, then ${then}.`,
       );
+    return { unproven, said: unproven.length ? { next: unprovenLine(unproven) } : {} };
+  }
+
+  /**
+   * Delete a thread `threadRemoval` cleared, inside the command's transaction. False when the task
+   * has runs outside the chat, and then nothing of it is removed.
+   */
+  private removeThread(task: Task, removal: ThreadRemoval, effects: Effects): boolean {
     // A large event keeps its output in an artifact that only its activity row names. The rows go
     // with the task, and the artifacts go after commit.
     const outputs = this.deps.store.db
@@ -2931,11 +3027,8 @@ export class ChatService {
       .prepare('SELECT operation_id FROM task_operations WHERE task_id=?')
       .all(task.id)
       .map((row) => row.operation_id as string);
-    if (task.runId || !this.deps.store.removeTask(task.id))
-      return blocked(
-        'thread-has-runs',
-        'This task has runs outside the chat, so it stays. Only a chat thread can be deleted.',
-      );
+    if (task.runId || !this.deps.store.removeTask(task.id, { unprovenOperations: true }))
+      return false;
     const files = `chat-file:${task.id}:`;
     this.deps.store.db
       .prepare('DELETE FROM receipts WHERE substr(command_key,1,length(?))=?')
@@ -2947,7 +3040,7 @@ export class ChatService {
       `chat-deleted:${task.id}`,
       hashCanonical({ taskId: task.id }),
       'local-owner',
-      { outcome: 'applied', entity: task },
+      { outcome: 'applied', entity: task, ...removal.said },
     );
     effects.push(() => {
       this.removeOutputs(outputs);
@@ -2955,7 +3048,7 @@ export class ChatService {
       this.removeOperationFolders(operationIds);
       this.removeFromDisk(task);
     });
-    return { outcome: 'applied' };
+    return true;
   }
 
   /**
@@ -3669,10 +3762,13 @@ export class ChatService {
     }
     const lone = [...this.oneTurns];
     for (const turn of lone) this.call(() => turn.live.handle?.stop());
-    if (!running.length && !lone.length && !passes.length) return;
-    return Promise.allSettled([...[...running, ...lone].map((turn) => turn.done), ...passes]).then(
-      () => {},
-    );
+    const removals = [...this.removing];
+    if (!running.length && !lone.length && !passes.length && !removals.length) return;
+    return Promise.allSettled([
+      ...[...running, ...lone].map((turn) => turn.done),
+      ...passes,
+      ...removals,
+    ]).then(() => {});
   }
 
   /**
@@ -4401,9 +4497,10 @@ export class ChatService {
         const task = this.task(turn.taskId) as Task;
         this.deps.emit('agent.event', task.id, task.revision, event);
         if (event.type === 'permission.requested') this.setState(turn.id, 'waiting-permission');
-        if (event.type === 'permission.resolved' && !live.permissions.size)
+        // A turn that is ending moves straight to its end state, and its settle says it.
+        if (event.type === 'permission.resolved' && !live.permissions.size && !settling)
           this.setState(turn.id, 'running');
-        if (event.type === 'permission.resolved' && !this.asking(task.id))
+        if (event.type === 'permission.resolved' && !settling && !this.asking(task.id))
           this.observe(task.id, { kind: 'answered' });
         if (event.type === 'turn.stats') {
           const row = this.turn(turn.id);
@@ -4518,6 +4615,18 @@ export class ChatService {
     // The failure text can echo a server's argument or variable.
     const result = scrubSecrets(raw, live.secrets);
     const turn = this.turn(turnId);
+    // An ask still open when the turn ends goes with it, stopped, failed or moved on a limit.
+    const unanswered = live.permissions.size > 0;
+    // Nothing answered it, so the client never ran what it asked. The thread says so before the
+    // turn ends, and the outcome is never left to guess.
+    if (turn)
+      for (const requestId of [...live.permissions.keys()])
+        this.record(
+          turn,
+          live,
+          { type: 'permission.resolved', turnId, requestId, choice: 'cancelled' },
+          true,
+        );
     if (turn)
       this.record(
         turn,
@@ -4533,8 +4642,6 @@ export class ChatService {
       // A token left open fails its next call once the client is gone. The turn settles anyway.
     }
     let seen = false;
-    // An ask still open when the turn ends goes with it, stopped, failed or moved on a limit.
-    const unanswered = live.permissions.size > 0;
     // The turn's own lines from its end come after this entry. Lines it wrote as it started do not.
     const before = turn ? this.newestSequence(turn.taskId) : 0;
     try {
@@ -8249,19 +8356,33 @@ export class ChatService {
   /**
    * The base ref in the project, then the thread's whole folder: scratch copy, files and per-turn
    * work folders. The folder goes last, so a folder still present means the ref may be too.
+   * `now` removes the folder before it returns. A thread start that refuses needs that, since no
+   * journal row names its folder for startup to finish.
    */
-  private removeFromDisk(task: Task) {
+  private removeFromDisk(task: Task, { now = false } = {}) {
     const root = this.deps.projectPath(task.projectId);
     try {
-      if (root) deleteThreadBaseRef(root, task.id);
+      if (root) deleteThreadRefs(root, [task.id]);
     } catch {
       // A ref left behind keeps one commit alive and changes nothing else.
     }
-    try {
-      rmSync(join(this.deps.home, 'chat', task.id), { recursive: true, force: true });
-    } catch {
-      // Startup tries again while the folder is there.
+    const folder = join(this.deps.home, 'chat', task.id);
+    if (now) {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // A refused start still answers with its refusal. A folder left here holds no task.
+      }
+      return;
     }
+    // A copy with installed dependencies holds a hundred thousand files and takes seconds to
+    // remove. The delete has already answered, and the removal runs off the event loop, so no
+    // other command waits on it. A failure leaves the folder, and startup tries again while the
+    // delete's journal row names it.
+    const removal: Promise<void> = rm(folder, { recursive: true, force: true })
+      .catch(() => {})
+      .finally(() => this.removing.delete(removal));
+    this.removing.add(removal);
   }
 
   /** Finish a delete whose effect never ran because the controller stopped first. */
@@ -8506,12 +8627,13 @@ function turnEventPage(
   afterCursor: string,
 ): ChatTurnEventsRead | null {
   const after = BigInt(afterCursor);
+  // The text alias would sort "10" before "7", so order and filter on the integer column.
   const rows = store.db
     .prepare(
       `SELECT CAST(cursor AS TEXT) AS cursor,
       CASE WHEN length(CAST(body AS BLOB))<=? THEN body END AS body FROM events
-      WHERE task_id=? AND cursor>? AND json_extract(body,'$.type')='agent.event'
-      AND json_extract(body,'$.payload.turnId')=? ORDER BY cursor`,
+      WHERE task_id=? AND events.cursor>? AND json_extract(body,'$.type')='agent.event'
+      AND json_extract(body,'$.payload.turnId')=? ORDER BY events.cursor`,
     )
     .iterate(
       MAX_CHAT_TURN_EVENTS_BYTES + TURN_EVENT_ROW_MARGIN,
@@ -8826,6 +8948,26 @@ function ending(
  */
 function owned(groups: readonly number[]): number[] {
   return [...new Set(groups)].filter((group) => Number.isSafeInteger(group) && group > 1);
+}
+
+/** What a thread delete cleared to go: the groups it could not prove gone, and its answer. */
+type ThreadRemoval = { unproven: number[]; said: { next?: string } };
+
+/** A thread or project record SQLite would not let go of, so the project removal rolls back. */
+class ProjectStays extends Error {}
+
+/**
+ * What a delete or a project removal left running, said after it removed what it names. Group 0
+ * has no number.
+ */
+function unprovenLine(groups: readonly number[], removed: 'thread' | 'project' = 'thread'): string {
+  const named = groups.filter((group) => group > 0);
+  const what = named.length
+    ? `A process CrewKite started for ${removed === 'thread' ? 'this thread' : 'one of its threads'} may still run (${groupNames(named)}).`
+    : 'A check recorded no process identity, so CrewKite cannot confirm it ended.';
+  const gone =
+    removed === 'thread' ? 'The thread and its folder are' : 'The project and its threads are';
+  return `${what} ${gone} gone. CrewKite did not stop the process.`;
 }
 
 /** "group 41200" or "groups 41200, 41201". */

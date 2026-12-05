@@ -269,7 +269,7 @@ test('an idempotent retry returns the receipt without creating another task', as
   );
 });
 
-test('project validation refusals settle their exact receipt and allow another folder', async (t) => {
+test('project validation refusals settle their exact receipt, and a new project is announced once', async (t) => {
   const { controller, command, directory, source } = await setup(t);
   const plain = join(directory, 'plain-folder');
   const longName = join(directory, 'p'.repeat(201));
@@ -306,6 +306,14 @@ test('project validation refusals settle their exact receipt and allow another f
   assert.equal(committedRetry.outcome, 'already-applied');
   assert.deepEqual(committedRetry.entity, result.entity);
   assert.equal(controller.snapshot().projects.length, before.projects.length + 1);
+  // Every client hears a new project once, whoever added it, so an open window lists it at once.
+  const registered = controller.store
+    .eventsAfter(before.cursor)
+    .filter((event) => event.type === 'project.registered');
+  assert.deepEqual(
+    registered.map((event) => [event.taskId, event.payload]),
+    [[null, result.entity]],
+  );
 });
 
 test('task snapshots retain related evidence within the unchanged frame bound', async (t) => {

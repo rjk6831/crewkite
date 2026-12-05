@@ -629,9 +629,21 @@ export class Store {
          ORDER BY json_extract(body,'$.endedAt') DESC`,
       )
       .iterate(family, except ?? '');
+    let ended: string | null = null;
     for (const row of rows)
-      if (row.stage !== 'launch' && row.connection === null) return String(row.ended);
-    return null;
+      if (row.stage !== 'launch' && row.connection === null) {
+        ended = String(row.ended);
+        break;
+      }
+    // A deleted thread takes its turns with it, and its usage rows stay. A turn there that ended
+    // after every reading must still hold the next turn back, so the later of the two counts.
+    const kept = this.db
+      .prepare(
+        'SELECT MAX(ended_at) AS ended FROM turn_usage WHERE family=? AND turn_id<>? AND ended_at IS NOT NULL',
+      )
+      .get(family, except ?? '');
+    const usage = typeof kept?.ended === 'string' ? kept.ended : null;
+    return usage !== null && (ended === null || usage > ended) ? usage : ended;
   }
 
   /**
@@ -2365,13 +2377,22 @@ export class Store {
    * remote writes, the graphs its plans ran and operations with no process. Work in flight or an
    * operation that has not ended keeps the task, and so does anything else that still refers to
    * it, such as a run or an approval: the call changes nothing and returns false.
+   *
+   * `unprovenOperations` lets an operation that has not ended go with the task. A thread delete
+   * passes it: such an operation ran inside the scratch copy, which goes too, and the delete names
+   * its process group in what it answers.
    */
-  removeTask(taskId: string): boolean {
+  removeTask(taskId: string, { unprovenOperations = false } = {}): boolean {
     if (!this.transactionEvents) throw new Error('Task removal requires a transaction.');
     const referenced = this.db
       .prepare("SELECT 1 FROM entities WHERE kind!='task' AND json_extract(body,'$.taskId')=?")
       .get(taskId);
-    if (referenced || this.workInFlight(taskId) || this.unresolvedOperations(taskId)) return false;
+    if (
+      referenced ||
+      this.workInFlight(taskId) ||
+      (!unprovenOperations && this.unresolvedOperations(taskId))
+    )
+      return false;
     this.db.exec('SAVEPOINT remove_task');
     try {
       // Every record left here has settled, so it goes with the thread.
@@ -2405,6 +2426,83 @@ export class Store {
     }
     // Events this transaction wrote for the task are gone with it, so nobody hears them.
     this.transactionEvents = this.transactionEvents.filter((event) => event.taskId !== taskId);
+    this.workspaceDirty = true;
+    return true;
+  }
+
+  /**
+   * A project's tasks, split by kind. A task with a run, or one another record names, holds runs
+   * from before chat and only counts. The rest are chat threads.
+   */
+  projectTasks(projectId: string): { tasks: Task[]; runTasks: number } {
+    const rows = this.db
+      .prepare(
+        `SELECT t.body, json_extract(t.body,'$.runId') IS NOT NULL OR EXISTS (SELECT 1 FROM entities e
+          WHERE e.kind!='task' AND json_extract(e.body,'$.taskId')=t.id) AS runs
+        FROM entities t WHERE t.kind='task' AND json_extract(t.body,'$.projectId')=? ORDER BY t.id`,
+      )
+      .all(projectId);
+    const tasks = rows
+      .filter((row) => !row.runs)
+      .map((row) => JSON.parse(row.body as string) as Task);
+    return { tasks, runTasks: rows.length - tasks.length };
+  }
+
+  /**
+   * What removing a project takes, for its confirm. Threads are counted the way `projectTasks`
+   * splits them.
+   */
+  projectRemoval(projectId: string) {
+    const count = (sql: string) => Number(this.db.prepare(sql).get(projectId)?.n ?? 0);
+    const { tasks, runTasks } = this.projectTasks(projectId);
+    return {
+      threads: tasks.length,
+      runTasks,
+      recipes: count('SELECT count(*) AS n FROM recipes WHERE project_id=?'),
+      results: count(
+        'SELECT (SELECT count(*) FROM recipe_runs WHERE project_id=?1) + (SELECT count(*) FROM slice_results WHERE project_id=?1) AS n',
+      ),
+      notes: count('SELECT count(*) AS n FROM project_notes WHERE project_id=?'),
+      holding: tasks.filter((task) => this.workHolding(task.id) !== null).map((task) => task.id),
+    };
+  }
+
+  /**
+   * Drops every record the controller keeps for a project, once its threads are gone. False when
+   * a record from before chat still names it, and then nothing of it is removed.
+   */
+  removeProject(projectId: string): boolean {
+    this.recordWrite();
+    this.db.exec('SAVEPOINT remove_project_records');
+    try {
+      const recipes = 'SELECT id FROM recipes WHERE project_id=?';
+      for (const statement of [
+        // Schedules go with their recipes, so nothing fires on a project that is gone.
+        `DELETE FROM recipe_schedules WHERE recipe_id IN (${recipes})`,
+        `DELETE FROM recipe_versions WHERE recipe_id IN (${recipes})`,
+        'DELETE FROM recipe_runs WHERE project_id=?',
+        'DELETE FROM slice_results WHERE project_id=?',
+        'DELETE FROM recipes WHERE project_id=?',
+        'DELETE FROM recipe_folders WHERE project_id=?',
+        'DELETE FROM design_findings WHERE project_id=?',
+        'DELETE FROM design_system_versions WHERE project_id=?',
+        'DELETE FROM design_systems WHERE project_id=?',
+        'DELETE FROM repository_policies WHERE project_id=?',
+        'DELETE FROM project_notes WHERE project_id=?',
+        'DELETE FROM plan_graphs WHERE project_id=?',
+        // A forecast keeps a deleted thread's turns, but not a removed project's.
+        'DELETE FROM turn_usage WHERE project_id=?',
+        'DELETE FROM project_paths WHERE project_id=?',
+        "DELETE FROM entities WHERE kind='project' AND id=?",
+      ])
+        this.db.prepare(statement).run(projectId);
+      this.db.exec('RELEASE remove_project_records');
+    } catch (error) {
+      this.db.exec('ROLLBACK TO remove_project_records; RELEASE remove_project_records');
+      // Publications from before chat hold a foreign key to the project, so SQLite finds them.
+      if (error instanceof Error && error.message.includes('FOREIGN KEY')) return false;
+      throw error;
+    }
     this.workspaceDirty = true;
     return true;
   }

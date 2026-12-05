@@ -221,7 +221,8 @@ export function useWorkspace() {
   const [transportError, setTransportError] = useState<string | null>(null);
   const [offlineReason, setOfflineReason] = useState<string | null>(null);
   const [pending, setPending] = useState(0);
-  const [retryAvailable, setRetryAvailable] = useState(false);
+  // The first change the window holds with no answer, by command name, or null.
+  const [retryHeld, setRetryHeld] = useState<string | null>(null);
   const connectionState = useRef('connecting');
   // One read at a time. Each call gets the next read that starts after it.
   const read = useMemo(() => {
@@ -418,7 +419,8 @@ export function useWorkspace() {
       if (notice.kind === 'connection') {
         setOfflineReason(notice.state === 'offline' ? (notice.reason ?? null) : null);
         changedConnection(notice.state);
-      } else if (notice.kind === 'retry') setRetryAvailable(notice.available);
+      } else if (notice.kind === 'retry')
+        setRetryHeld(notice.available ? (notice.command ?? 'Change') : null);
       else if (notice.kind === 'history-gap')
         void refresh().catch(() => {
           if (active)
@@ -551,12 +553,17 @@ export function useWorkspace() {
       if (!source?.pickProject) throw new Error('Project selection is unavailable in this view.');
       return source.pickProject();
     });
+  // The banner says how a retry ended, so a refusal is not also raised as a page error.
   const retryCommand = (expected?: DesktopCommand) =>
     perform(async () => {
       if (!source?.retryCommand)
         throw new Error('Exact command retry is unavailable in this view.');
       return source.retryCommand(expected);
-    });
+    }, false);
+  const discardRetry = (command: string) => {
+    if (!source?.discardRetry) return Promise.reject(new Error('Discard is unavailable here.'));
+    return source.discardRetry(command);
+  };
   const reconnect = async () => {
     setTransportError(null);
     try {
@@ -600,7 +607,8 @@ export function useWorkspace() {
     canPickProject: !!source?.pickProject,
     reconnect,
     retryCommand,
-    retryAvailable,
+    discardRetry,
+    retryHeld,
   };
 }
 

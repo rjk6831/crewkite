@@ -386,6 +386,23 @@ kbd {
 .expanded {
   transform: rotate(90deg);
 }
+.project-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0 calc(var(--space-2) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-3);
+  color: inherit;
+  background: transparent;
+  flex-shrink: 0;
+}
+.project-toggle:hover {
+  background: var(--surface);
+}
 .count {
   margin-left: auto;
   font-size: 10px;
@@ -419,8 +436,7 @@ kbd {
   background: var(--surface);
 }
 .status-dot,
-.connection-dot,
-.notification-dot {
+.connection-dot {
   display: inline-block;
   width: 6px;
   height: 6px;
@@ -428,11 +444,10 @@ kbd {
   background: var(--text-dim);
   flex-shrink: 0;
 }
-.notification-dot {
-  margin-left: auto;
-  background: var(--amber);
-  width: 5px;
-  height: 5px;
+/* Something new in a thread the person has not opened rings its one status dot. */
+.status-dot.is-unseen {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
 }
 .status-dot.state-running,
 .status-dot.state-checking {

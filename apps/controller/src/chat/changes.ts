@@ -535,10 +535,33 @@ export function writeThreadBaseRef(repository: string, taskId: string, base: str
   git(repository, ['update-ref', '--no-deref', ref, base, current ?? '0'.repeat(base.length)]);
 }
 
-/** Remove the thread's base ref when the thread goes. A missing ref is already gone. */
-export function deleteThreadBaseRef(repository: string, taskId: string) {
-  const ref = threadBaseRef(taskId);
-  const current = refCommit(repository, ref);
-  if (current === null) return;
-  git(repository, ['update-ref', '--no-deref', '-d', ref, current]);
+/**
+ * Remove every ref CrewKite keeps for these threads in one repository: each base ref and each base
+ * a merge check fetched. One `update-ref --stdin` deletes them all, each against the value it was
+ * read at, so a ref a concurrent writer moved stops the whole batch and leaves every ref in place.
+ * A missing ref is already gone.
+ */
+export function deleteThreadRefs(repository: string, taskIds: readonly string[]) {
+  const names = new Set(
+    taskIds.flatMap((taskId) => {
+      const base = threadBaseRef(taskId);
+      return [base, `refs/crewkite/fetched/${taskId}`];
+    }),
+  );
+  const listed = git(repository, [
+    'for-each-ref',
+    '--format=%(objectname) %(refname)',
+    'refs/crewkite/threads/',
+    'refs/crewkite/fetched/',
+  ])
+    .toString('utf8')
+    .split('\n')
+    .map((line) => line.split(' '))
+    .filter(([value, ref]) => value && ref && names.has(ref));
+  if (!listed.length) return;
+  git(
+    repository,
+    ['update-ref', '--no-deref', '--stdin'],
+    listed.map(([value, ref]) => `delete ${ref} ${value}\n`).join(''),
+  );
 }

@@ -51,12 +51,19 @@ import {
 } from './palette/commands.tsx';
 import { focusSection } from './palette/focus-section.ts';
 import { selectedOption } from './palette/select.ts';
-import { DeleteThreadDialog, RailThread, useThreadAttention } from './rail.tsx';
+import {
+  DeleteThreadDialog,
+  RailMenu,
+  RailThread,
+  RemoveProjectDialog,
+  useThreadAttention,
+} from './rail.tsx';
 import { RailSearch } from './rail-search.tsx';
 import { onRecipeDraft, type ThreadDraft } from './recipes/draft-bus.ts';
 import { RecipesPage, type RecipesView } from './recipes/recipes-page.tsx';
 import { ResultsView } from './recipes/results-view.tsx';
 import { SchedulesView } from './recipes/schedules-view.tsx';
+import { RetryBanner } from './retry-banner.tsx';
 import { loadCrews } from './settings/crew-store.ts';
 import {
   onFamilyDefaults,
@@ -89,6 +96,22 @@ function writePreference(key: string, value: string) {
 }
 
 const LAST_THREAD_KEY = 'crewkite-last-thread-v1';
+
+// The projects whose thread lists the person folded away in the rail. A value that does not read
+// as a list of IDs counts as none folded.
+const FOLDED_PROJECTS_KEY = 'crewkite-collapsed-projects-v1';
+function readFoldedProjects(): ReadonlySet<string> {
+  try {
+    const value: unknown = JSON.parse(readPreference(FOLDED_PROJECTS_KEY) ?? '[]');
+    return new Set(
+      Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === 'string').slice(0, 500)
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
 
 // Light, Dark or System. System follows the operating system and is the default. The key is new
 // because the old one held a theme the app wrote on first launch, not a choice.
@@ -556,6 +579,9 @@ export function App() {
   // Threads deleted here leave the rail at once, before the workspace read catches up.
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set());
   const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  // What the controller said with a delete or a removal, such as a process it could not stop.
+  const [removalSaid, setRemovalSaid] = useState<string | null>(null);
   const railTasks = (projectId: string) =>
     (taskPages[projectId]?.tasks ?? []).filter(({ id }) => !removed.has(id));
   useEffect(() => {
@@ -587,6 +613,37 @@ export function App() {
   }, [projects, taskPages, workspace.loadTasks]);
   // Read once. After the first thread opens, an empty selection falls back to the first thread.
   const lastThread = useRef(parseLastThread(readPreference(LAST_THREAD_KEY)));
+  const [folded, setFolded] = useState(readFoldedProjects);
+  const foldProject = (projectId: string, fold: boolean) =>
+    setFolded((current) => {
+      if (current.has(projectId) === fold) return current;
+      const next = new Set(current);
+      if (fold) next.add(projectId);
+      else next.delete(projectId);
+      writePreference(FOLDED_PROJECTS_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  // A removed project leaves this window's memory too, whichever window or command removed it.
+  // Its threads leave the rail through their own task.removed events.
+  useEffect(
+    () =>
+      workspace.source?.subscribe((event) => {
+        const { type, payload } = event as { type?: string; payload?: { projectId?: string } };
+        const projectId = payload?.projectId;
+        if (type !== 'project.removed' || !projectId) return;
+        setFolded((current) => {
+          if (!current.has(projectId)) return current;
+          const next = new Set(current);
+          next.delete(projectId);
+          writePreference(FOLDED_PROJECTS_KEY, JSON.stringify([...next]));
+          return next;
+        });
+        if (lastThread.current?.projectId === projectId) lastThread.current = null;
+        if (parseLastThread(readPreference(LAST_THREAD_KEY))?.projectId === projectId)
+          writePreference(LAST_THREAD_KEY, '');
+      }),
+    [workspace.source],
+  );
   useEffect(() => {
     if (selected) return;
     const opening = openingThread({
@@ -619,6 +676,15 @@ export function App() {
   const newThreadButton = useRef<HTMLButtonElement>(null);
   const [about, setAbout] = useState(false);
   const task = newThread === null ? snapshot?.tasks.find(({ id }) => id === selected) : undefined;
+  // A thread opened from search or a notice shows in the rail, so its folded project opens. A
+  // fold the person makes while the thread stays open is left alone, and so is the thread a
+  // launch reopens, so a fold survives a restart.
+  const unfoldedFor = useRef<string | null>(lastThread.current?.taskId ?? null);
+  useEffect(() => {
+    if (!task || unfoldedFor.current === task.id) return;
+    unfoldedFor.current = task.id;
+    if (folded.has(task.projectId)) foldProject(task.projectId, false);
+  });
   const selectedProjectId = task?.projectId;
   // A thread just created opens on its first message while the workspace read catches up.
   const fresh =
@@ -978,75 +1044,108 @@ export function App() {
               </button>
             )}
           </div>
-          {projects.map((project) => (
-            <div key={project.id} className="project-group">
-              <div
-                className={
-                  project.id === (newThread ?? task?.projectId)
-                    ? 'project-name is-selected'
-                    : 'project-name'
-                }
-                aria-current={project.id === (newThread ?? task?.projectId) ? 'true' : undefined}
-              >
-                <ChevronRight size={12} className="expanded" />
-                <Folder size={15} />
-                <span className="project-title" title={project.name}>
-                  {project.name}
-                </span>
-                <span className="count">{project.taskCount}</span>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={`New thread in ${project.name}`}
-                  title={`New thread in ${project.name}`}
-                  onClick={() => startThread(project.id)}
+          {projects.map((project) => {
+            const open = !folded.has(project.id);
+            return (
+              <div key={project.id} className="project-group">
+                <div
+                  className={
+                    project.id === (newThread ?? task?.projectId)
+                      ? 'project-name is-selected'
+                      : 'project-name'
+                  }
+                  aria-current={project.id === (newThread ?? task?.projectId) ? 'true' : undefined}
                 >
-                  <Plus size={14} aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    className="project-toggle"
+                    aria-expanded={open}
+                    aria-controls={`project-threads-${project.id}`}
+                    aria-label={`${open ? 'Collapse' : 'Expand'} ${project.name}`}
+                    onClick={() => foldProject(project.id, open)}
+                  >
+                    <ChevronRight
+                      size={12}
+                      className={open ? 'expanded' : undefined}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <Folder size={15} />
+                  <span className="project-title" title={project.name}>
+                    {project.name}
+                  </span>
+                  <span className="count">{project.taskCount}</span>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`New thread in ${project.name}`}
+                    title={`New thread in ${project.name}`}
+                    onClick={() => startThread(project.id)}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                  </button>
+                  {threadSource && (
+                    <RailMenu
+                      label={`Actions for ${project.name}`}
+                      className="project-more"
+                      items={[
+                        {
+                          label: 'Remove project',
+                          danger: true,
+                          run: () => setRemoving({ id: project.id, name: project.name }),
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+                {/* Folded threads stay mounted, so a rename in progress keeps its draft. */}
+                <div id={`project-threads-${project.id}`} hidden={!open}>
+                  {railTasks(project.id).map((value) => {
+                    const current = page === 'tasks' && newThread === null && task?.id === value.id;
+                    return threadSource ? (
+                      <RailThread
+                        key={value.id}
+                        source={threadSource}
+                        taskId={value.id}
+                        title={value.title}
+                        activity={attention.activity(
+                          value.id,
+                          value.chatActivity,
+                          taskPages[project.id].cursor,
+                        )}
+                        unseen={attention.unseen.has(value.id)}
+                        current={current}
+                        onOpen={() => openThread(value.id)}
+                        onDelete={() => setDeleting({ id: value.id, title: value.title })}
+                        onError={workspace.setError}
+                      />
+                    ) : null;
+                  })}
+                  {project.taskCount === 0 && <p className="nav-empty">No threads yet</p>}
+                  {project.taskCount > 0 && !taskPages[project.id] && (
+                    <button
+                      type="button"
+                      className="task-link"
+                      disabled={workspace.navigationBusy}
+                      onClick={() => void workspace.loadTasks(project.id)}
+                    >
+                      Show threads
+                    </button>
+                  )}
+                  {taskPages[project.id] && !taskPages[project.id].complete && (
+                    <button
+                      type="button"
+                      className="task-link"
+                      disabled={workspace.navigationBusy}
+                      onClick={() => void workspace.loadTasks(project.id, true)}
+                    >
+                      Load more threads
+                    </button>
+                  )}
+                </div>
               </div>
-              {railTasks(project.id).map((value) => {
-                const current = page === 'tasks' && newThread === null && task?.id === value.id;
-                return threadSource ? (
-                  <RailThread
-                    key={value.id}
-                    source={threadSource}
-                    taskId={value.id}
-                    title={value.title}
-                    activity={attention.activity(
-                      value.id,
-                      value.chatActivity,
-                      taskPages[project.id].cursor,
-                    )}
-                    unseen={attention.unseen.has(value.id)}
-                    current={current}
-                    onOpen={() => openThread(value.id)}
-                    onDelete={() => setDeleting({ id: value.id, title: value.title })}
-                  />
-                ) : null;
-              })}
-              {project.taskCount === 0 && <p className="nav-empty">No threads yet</p>}
-              {project.taskCount > 0 && !taskPages[project.id] && (
-                <button
-                  type="button"
-                  className="task-link"
-                  disabled={workspace.navigationBusy}
-                  onClick={() => void workspace.loadTasks(project.id)}
-                >
-                  Show threads
-                </button>
-              )}
-              {taskPages[project.id] && !taskPages[project.id].complete && (
-                <button
-                  type="button"
-                  className="task-link"
-                  disabled={workspace.navigationBusy}
-                  onClick={() => void workspace.loadTasks(project.id, true)}
-                >
-                  Load more threads
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
           {workspace.navigationStale && (
             <p className="nav-empty" role="status">
               Navigation changed. Refresh to continue.{' '}
@@ -1164,25 +1263,29 @@ export function App() {
             <span>Interface preview. No worker, checks or provider calls run here.</span>
           </div>
         )}
-        {/* Only commands that keep a receipt raise this, such as candidate, source and publication
-            changes. Provider setup sends again with a new key and never shows it. */}
-        {workspace.retryAvailable && (
-          <div className="recovery-banner" role="status">
-            <AlertTriangle size={15} />
-            <span>
-              An action has an uncertain outcome. Retry its saved command before another change.
-            </span>
+        {/* Only changes that keep a receipt raise this. Provider setup, Stop and the answer to an
+            ask send again with a new key and never show it. */}
+        <RetryBanner
+          held={workspace.retryHeld}
+          disabled={workspace.pending || connection !== 'connected'}
+          retry={() => workspace.retryCommand()}
+          discard={workspace.discardRetry}
+        />
+        <CrashBanner source={workspace.source} taskId={task?.id} />
+        {removalSaid && (
+          <div className="error-banner" role="status">
+            <AlertTriangle size={16} />
+            <span>{removalSaid}</span>
             <button
               type="button"
-              className="button secondary"
-              disabled={workspace.pending || connection !== 'connected'}
-              onClick={() => void workspace.retryCommand().catch(() => {})}
+              className="icon-button"
+              onClick={() => setRemovalSaid(null)}
+              aria-label="Dismiss"
             >
-              Retry exact command
+              <X size={14} />
             </button>
           </div>
         )}
-        <CrashBanner source={workspace.source} taskId={task?.id} />
         {workspaceError && (
           <div className="error-banner" role="alert">
             <AlertTriangle size={16} />
@@ -1389,12 +1492,29 @@ export function App() {
         )}
       </div>
       {about && <About preview={preview} onClose={() => setAbout(false)} />}
+      {removing && threadSource && (
+        <RemoveProjectDialog
+          source={threadSource}
+          projectId={removing.id}
+          name={removing.name}
+          titleOf={(taskId) => titles.get(taskId) ?? 'A thread'}
+          onRemoved={(said) => {
+            if (said) setRemovalSaid(said);
+            setRemoving(null);
+          }}
+          onClose={() => setRemoving(null)}
+        />
+      )}
       {deleting && threadSource && (
         <DeleteThreadDialog
           source={threadSource}
           taskId={deleting.id}
           title={deleting.title}
-          onDeleted={() => threadDeleted(deleting.id)}
+          onDeleted={(said) => {
+            // A later removal with nothing to say leaves an earlier note until it is dismissed.
+            if (said) setRemovalSaid(said);
+            threadDeleted(deleting.id);
+          }}
           onClose={() => setDeleting(null)}
         />
       )}

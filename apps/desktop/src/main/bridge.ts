@@ -52,7 +52,15 @@ import {
   type SecretStorage,
 } from './local-token.ts';
 import { McpVault, supplyMcp } from './mcp-vault.ts';
-import { CommandReceipts, sendRetained, syncDirectory } from './receipts.ts';
+import {
+  CommandReceipts,
+  discardHeld,
+  dropRemoved,
+  REMOVALS,
+  removedBy,
+  sendRetained,
+  syncDirectory,
+} from './receipts.ts';
 import { saveResultsFile } from './results-save.ts';
 import { type DesktopController, desktopActor, offlineNotice } from './runtime.ts';
 import { saveTextFile } from './save-file.ts';
@@ -86,20 +94,32 @@ export async function installBridge(
   let droppedThrough = '0';
   const events: Event[] = [];
   let eventBytes = 0;
+  // The banner names the first held change, the one Retry and Discard act on.
+  const retryNotice = (): DesktopNotice => {
+    const first = receipts.commands[0];
+    return { kind: 'retry', available: !!first, ...(first ? { command: first.command } : {}) };
+  };
   function notice(value: DesktopNotice) {
     const parsed = DesktopNoticeSchema.parse(value);
     if (!window.isDestroyed() && window.webContents.getURL() === 'app://crewkite/index.html')
       window.webContents.send('crewkite:notice', parsed);
   }
+  // Keys of commands sent and not yet answered, counted, since a retry can send a key again.
+  const inFlight = new Map<string, number>();
   async function send(command: Command) {
     const active = client;
     if (!active || (connection.kind === 'connection' && connection.state !== 'connected'))
       throw new Error('The controller is offline. Reconnect before sending a command.');
     const dispatch = async () => CommandResultSchema.parse(await active.command(command));
-    if (!('expectedRevision' in command)) return dispatch();
-    return sendRetained(receipts, command, dispatch, (available) =>
-      notice({ kind: 'retry', available }),
-    );
+    inFlight.set(command.key, (inFlight.get(command.key) ?? 0) + 1);
+    try {
+      if (!('expectedRevision' in command)) return await dispatch();
+      return await sendRetained(receipts, command, dispatch, () => notice(retryNotice()));
+    } finally {
+      const left = (inFlight.get(command.key) ?? 1) - 1;
+      if (left) inFlight.set(command.key, left);
+      else inFlight.delete(command.key);
+    }
   }
   async function save(result: CommandResult, assertCurrent: () => void) {
     const parsed = ArtifactSchema.safeParse(result.entity);
@@ -191,6 +211,7 @@ export async function installBridge(
     'pick-project',
     'reconnect',
     'retry',
+    'discard-retry',
     'events',
     'verify-artifact',
     'cancel-artifact-verification',
@@ -316,10 +337,13 @@ export async function installBridge(
       activeCommand?.command === 'StartRun' &&
       activeCommand.payload.taskId === command.payload.taskId &&
       activeCommand.payload.runId === command.payload.runId;
-    // A chat turn runs on its own in the controller. Its stop, and a steer that stops it, have to
-    // get through while another desktop command holds the lock or waits for an exact retry, so
-    // they neither wait for a lock nor take one.
-    const stopTurn = command.command === 'StopChatTurn' || command.command === 'SteerChatMessage';
+    // A chat turn runs on its own in the controller. Its stop, a steer that stops it and the
+    // answer to one of its asks have to get through while another desktop command holds the lock
+    // or waits for an exact retry, so they neither wait for a lock nor take one.
+    const stopTurn =
+      command.command === 'StopChatTurn' ||
+      command.command === 'SteerChatMessage' ||
+      command.command === 'ResolveChatPermission';
     const cancellation = stopSetup || matchesStart || stopTurn;
     if (!stopTurn && (cancelling || (busy && !(matchesSetup || matchesStart))))
       throw new Error('Another change is still running. Try again when it finishes.');
@@ -327,7 +351,8 @@ export async function installBridge(
       receipts.commands.length &&
       'expectedRevision' in command &&
       command.command !== 'StopRun' &&
-      !cancellation
+      !cancellation &&
+      !REMOVALS.has(command.command)
     )
       throw new Error(
         'An earlier change may not have finished. Retry it before making another change.',
@@ -336,13 +361,6 @@ export async function installBridge(
       command.command === 'StopRun' &&
       receipts.commands.some(
         (item) => item.command === 'StopRun' && item.payload.taskId === command.payload.taskId,
-      )
-    )
-      throw new Error('An earlier stop may not have finished. Retry it before stopping again.');
-    if (
-      command.command === 'StopChatTurn' &&
-      receipts.commands.some(
-        (item) => item.command === 'StopChatTurn' && item.payload.turnId === command.payload.turnId,
       )
     )
       throw new Error('An earlier stop may not have finished. Retry it before stopping again.');
@@ -375,6 +393,11 @@ export async function installBridge(
           throw new Error('The setup operation changed. Read its current state before stopping.');
       }
       const result = await execute(command, () => assertSender(event, window));
+      const removed = removedBy(command, result);
+      if (removed) {
+        dropRemoved(receipts, removed);
+        notice(retryNotice());
+      }
       assertSender(event, window);
       return result;
     } finally {
@@ -453,6 +476,18 @@ export async function installBridge(
       busy = false;
       activeCommand = null;
     }
+  });
+  // Discard sends nothing and touches no controller record. It only stops the window holding a
+  // change whose answer never came, so it is allowed while another change runs, except while any
+  // send of that same change still waits for its answer.
+  ipcMain.handle('crewkite:discard-retry', (event, name: unknown) => {
+    assertSender(event, window);
+    if (typeof name !== 'string') throw new Error('The held change to discard is invalid.');
+    const first = receipts.commands[0];
+    if (first && inFlight.has(first.key))
+      throw new Error('This change is still on its way. Discard it once it answers.');
+    discardHeld(receipts, name);
+    notice(retryNotice());
   });
   ipcMain.handle('crewkite:open-link', (event, url: unknown) => {
     assertSender(event, window);
@@ -799,7 +834,7 @@ export async function installBridge(
     assertSender(event, window);
     listening = true;
     notice(connection);
-    notice({ kind: 'retry', available: receipts.commands.length > 0 });
+    notice(retryNotice());
     diagnostics.announce();
     if (droppedThrough !== '0') notice({ kind: 'history-gap', after: droppedThrough });
     for (const row of events) window.webContents.send('crewkite:event', row);

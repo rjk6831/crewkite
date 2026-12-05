@@ -1,6 +1,6 @@
-import type { ChatThreadActivity, WorkspaceState } from '@crewkite/contracts';
+import type { ChatThreadActivity, ProjectRemoval, WorkspaceState } from '@crewkite/contracts';
 import { Ellipsis } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Dialog } from './components.tsx';
 import {
   activityLabel,
@@ -14,7 +14,8 @@ import {
   threadNotices,
 } from './rail-activity.ts';
 import type { DesktopSource } from './source.ts';
-import { deleteThread } from './thread/commands.ts';
+import { deleteThread, readProjectRemoval, readThread, removeProject } from './thread/commands.ts';
+import { ThreadHolds } from './thread/github-section.tsx';
 import { TitleField } from './thread/thread-title.tsx';
 import './rail.css';
 
@@ -158,7 +159,10 @@ export function useThreadAttention({
   };
 }
 
-/** One thread in the rail: its state dot, its title and a menu with Rename and Delete. */
+/**
+ * One thread in the rail: one status dot and its title, and a menu with Rename and Delete. The row
+ * holds nothing else, so a refused rename reports through `onError`.
+ */
 export function RailThread({
   source,
   taskId,
@@ -168,6 +172,7 @@ export function RailThread({
   current,
   onOpen,
   onDelete,
+  onError,
 }: {
   source: DesktopSource;
   taskId: string;
@@ -177,33 +182,19 @@ export function RailThread({
   current: boolean;
   onOpen: () => void;
   onDelete: () => void;
+  onError: (message: string) => void;
 }) {
-  const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const menuId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const items = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    items.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    const away = (event: MouseEvent) => {
-      if (!items.current?.contains(event.target as Node) && event.target !== trigger.current)
-        setMenu(false);
-    };
-    document.addEventListener('mousedown', away);
-    return () => document.removeEventListener('mousedown', away);
-  }, [menu]);
-  const close = () => {
-    setMenu(false);
-    trigger.current?.focus();
-  };
   const label = unseen ? `${activityLabel[activity]}, new` : activityLabel[activity];
   return (
     <div className={`rail-thread${current ? ' active' : ''}`}>
       {renaming ? (
         <div className="rail-thread-edit">
-          <span className={`status-dot state-${activity}`} aria-hidden="true" />
+          <span
+            className={`status-dot state-${activity}${unseen ? ' is-unseen' : ''}`}
+            aria-hidden="true"
+          />
           <TitleField
             source={source}
             taskId={taskId}
@@ -211,7 +202,7 @@ export function RailThread({
             className="rail-title-field"
             onDone={(said) => {
               setRenaming(false);
-              setMessage(said);
+              if (said) onError(said);
               trigger.current?.focus();
             }}
           />
@@ -223,17 +214,66 @@ export function RailThread({
           aria-current={current ? 'page' : undefined}
           onClick={onOpen}
         >
-          <span className={`status-dot state-${activity}`} aria-hidden="true" />
+          <span
+            className={`status-dot state-${activity}${unseen ? ' is-unseen' : ''}`}
+            aria-hidden="true"
+          />
           <span>{title}</span>
           <span className="rail-sr">, {label}</span>
-          {unseen && <span className="notification-dot" aria-hidden="true" />}
         </button>
       )}
+      <RailMenu
+        trigger={trigger}
+        label={`Actions for ${title}`}
+        className="rail-thread-more"
+        items={[
+          { label: 'Rename', run: () => setRenaming(true) },
+          { label: 'Delete', run: onDelete, danger: true },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** A row's actions behind one button, in a menu that arrow keys move through. */
+export function RailMenu({
+  label,
+  items,
+  className,
+  trigger: given,
+}: {
+  label: string;
+  items: { label: string; run: () => void; danger?: boolean }[];
+  className: string;
+  /** The button, for a row that moves focus back to it itself. */
+  trigger?: RefObject<HTMLButtonElement | null>;
+}) {
+  const [menu, setMenu] = useState(false);
+  const menuId = useId();
+  const own = useRef<HTMLButtonElement>(null);
+  const trigger = given ?? own;
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    list.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    const away = (event: MouseEvent) => {
+      if (!list.current?.contains(event.target as Node) && event.target !== trigger.current)
+        setMenu(false);
+    };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [menu, trigger]);
+  const close = () => {
+    setMenu(false);
+    trigger.current?.focus();
+  };
+  return (
+    <>
       <button
         ref={trigger}
         type="button"
-        className="icon-button rail-thread-more"
-        aria-label={`Actions for ${title}`}
+        className={`icon-button ${className}`}
+        aria-label={label}
         aria-haspopup="menu"
         aria-expanded={menu}
         aria-controls={menu ? menuId : undefined}
@@ -243,14 +283,14 @@ export function RailThread({
       </button>
       {menu && (
         <div
-          ref={items}
+          ref={list}
           id={menuId}
           className="rail-menu"
           role="menu"
-          aria-label={`Actions for ${title}`}
+          aria-label={label}
           onKeyDown={(event) => {
             const options = [
-              ...(items.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []),
+              ...(list.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []),
             ];
             const index = options.indexOf(document.activeElement as HTMLButtonElement);
             if (event.key === 'Escape' || event.key === 'Tab') {
@@ -263,42 +303,36 @@ export function RailThread({
             }
           }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            onClick={() => {
-              setMenu(false);
-              setMessage(null);
-              setRenaming(true);
-            }}
-          >
-            Rename
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            className="rail-menu-danger"
-            onClick={() => {
-              setMenu(false);
-              onDelete();
-            }}
-          >
-            Delete
-          </button>
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className={item.danger ? 'rail-menu-danger' : undefined}
+              onClick={() => {
+                setMenu(false);
+                item.run();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       )}
-      {message && (
-        <p className="rail-thread-note" role="status">
-          {message}
-        </p>
-      )}
-    </div>
+    </>
   );
 }
 
-/** Asks before a delete and names what goes and what stays. */
+/** "group 4812" or "groups 4812, 4813". */
+const groupWords = (groups: readonly number[]) =>
+  `${groups.length === 1 ? 'group' : 'groups'} ${groups.join(', ')}`;
+
+/**
+ * Asks before a delete and names what goes and what stays. A write outside the copy with no
+ * settled result keeps the thread, so it is listed here with its own Check and Settle, and Delete
+ * waits until each one has one. A process CrewKite cannot prove gone is named and never stops it.
+ */
 export function DeleteThreadDialog({
   source,
   taskId,
@@ -309,17 +343,37 @@ export function DeleteThreadDialog({
   source: DesktopSource;
   taskId: string;
   title: string;
-  onDeleted: () => void;
+  /** Hears what the controller said with the delete, such as a process it could not stop. */
+  onDeleted: (said: string | null) => void;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [held, setHeld] = useState<number | null>(null);
+  const [groups, setGroups] = useState<readonly number[]>([]);
+  useEffect(() => {
+    let active = true;
+    readThread(source, taskId).then(
+      (read) =>
+        active &&
+        setGroups(
+          read.thread.ownershipUnknown
+            ? [...new Set(read.turns.flatMap((turn) => turn.groups ?? []))]
+            : [],
+        ),
+      // The controller names the groups in its answer as well.
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [source, taskId]);
   async function confirm() {
     setBusy(true);
     setMessage(null);
     try {
-      await deleteThread(source, taskId);
-      onDeleted();
+      const result = await deleteThread(source, taskId);
+      onDeleted(result.next ?? null);
     } catch (failure) {
       setMessage(failure instanceof Error ? failure.message : 'The thread was not deleted.');
       setBusy(false);
@@ -335,6 +389,16 @@ export function DeleteThreadDialog({
           Its scratch copy and attached files are removed. Branches you accepted from it stay in the
           repository.
         </p>
+        {groups.length > 0 && (
+          <p className="muted">
+            A process CrewKite started for this thread may still run ({groupWords(groups)}).
+            Deleting does not stop it.
+          </p>
+        )}
+        {!!held && (
+          <p className="muted">These writes have no result yet. Settle each one, then delete.</p>
+        )}
+        <ThreadHolds source={source} taskId={taskId} onCount={setHeld} />
         {message && (
           <p className="rail-delete-error" role="alert">
             {message}
@@ -348,10 +412,130 @@ export function DeleteThreadDialog({
         <button
           type="button"
           className="button stop"
-          disabled={busy}
+          disabled={busy || !!held}
           onClick={() => void confirm()}
         >
           {busy ? 'Deleting' : 'Delete thread'}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+const counted = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/**
+ * Asks before a project leaves CrewKite. It names what goes and says the folder stays. A task from
+ * before chat refuses the removal, and a thread's write with no settled result is listed with its
+ * own Check and Settle, so Remove waits until each one has one.
+ */
+export function RemoveProjectDialog({
+  source,
+  projectId,
+  name,
+  titleOf,
+  onRemoved,
+  onClose,
+}: {
+  source: DesktopSource;
+  projectId: string;
+  name: string;
+  titleOf: (taskId: string) => string;
+  /** Hears what the controller said with the removal, such as a process it could not stop. */
+  onRemoved: (said: string | null) => void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<ProjectRemoval | null>(null);
+  const [held, setHeld] = useState<ReadonlyMap<string, number | null>>(() => new Map());
+  useEffect(() => {
+    let active = true;
+    readProjectRemoval(source, projectId).then(
+      (read) => active && setRemoval(read),
+      (failure: unknown) =>
+        active &&
+        setMessage(failure instanceof Error ? failure.message : 'The project could not be read.'),
+    );
+    return () => {
+      active = false;
+    };
+  }, [source, projectId]);
+  const counter = useCallback(
+    (taskId: string) => (count: number | null) =>
+      setHeld((current) =>
+        current.get(taskId) === count ? current : new Map(current).set(taskId, count),
+      ),
+    [],
+  );
+  const holding = [...held.values()].some((count) => !!count);
+  async function confirm() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await removeProject(source, projectId);
+      onRemoved(result.next ?? null);
+    } catch (failure) {
+      setMessage(failure instanceof Error ? failure.message : 'The project was not removed.');
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog title="Remove project" onClose={onClose}>
+      <div className="rail-delete">
+        <p>
+          Remove <strong>{name}</strong> from CrewKite?
+        </p>
+        {removal ? (
+          <p className="muted">
+            This deletes{' '}
+            {counted(
+              removal.threads,
+              'thread and its scratch copy',
+              'threads and their scratch copies',
+            )}
+            , {counted(removal.recipes, 'recipe', 'recipes')},{' '}
+            {counted(removal.results, 'result', 'results')} and{' '}
+            {counted(removal.notes, 'note', 'notes')}. The folder{' '}
+            {removal.path ? <code>{removal.path}</code> : 'of the project'} stays on disk,
+            untouched, with its branches.
+          </p>
+        ) : (
+          !message && <p className="muted">Reading what the project holds.</p>
+        )}
+        {!!removal?.runTasks && (
+          <p className="rail-delete-error" role="alert">
+            {counted(removal.runTasks, 'task holds', 'tasks hold')} records of runs from before
+            chat, so the project stays.
+          </p>
+        )}
+        {holding && (
+          <p className="muted">These writes have no result yet. Settle each one, then remove.</p>
+        )}
+        {removal?.holding.map((taskId) => (
+          <div key={taskId} className="rail-remove-thread">
+            {!!held.get(taskId) && <h3>{titleOf(taskId)}</h3>}
+            <ThreadHolds source={source} taskId={taskId} onCount={counter(taskId)} />
+          </div>
+        ))}
+        {message && (
+          <p className="rail-delete-error" role="alert">
+            {message}
+          </p>
+        )}
+      </div>
+      <div className="dialog-footer">
+        <button type="button" className="button secondary" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="button stop"
+          disabled={busy || !removal || !!removal.runTasks || holding}
+          onClick={() => void confirm()}
+        >
+          {busy ? 'Removing' : 'Remove project'}
         </button>
       </div>
     </Dialog>

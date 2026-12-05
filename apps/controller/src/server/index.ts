@@ -162,6 +162,17 @@ export async function serve(
             queued++;
             const command = message.command;
             const received = performance.now();
+            // Stop and the answer to an ask act only on a running turn and never wait inside the
+            // controller. They skip this connection's line, so a slow command sent earlier never
+            // makes a stop late and leaves its outcome unknown.
+            if (command.command === 'StopChatTurn' || command.command === 'ResolveChatPermission') {
+              void respond(command, received)
+                .catch(() => socket.destroy())
+                .finally(() => {
+                  queued--;
+                });
+              continue;
+            }
             let detached = false;
             pending = pending
               .then(async () => {
