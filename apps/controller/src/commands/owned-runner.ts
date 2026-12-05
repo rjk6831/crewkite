@@ -26,6 +26,7 @@ export function createOwnedProjectCommandRunner(options: {
   schedule?: Schedule;
   now?: () => number;
   create?: (options: StreamingCommandOptions) => Owner;
+  observeOwnership?: StreamingCommandOptions['observeOwnership'];
 }): OwnedProjectCommandRunner {
   if (
     !Number.isSafeInteger(options.deadlineMs) ||
@@ -59,6 +60,7 @@ export function createOwnedProjectCommandRunner(options: {
         directory: request.cwd,
         environment: request.environment,
         lifecycle,
+        observeOwnership: options.observeOwnership,
       });
       if (!owner.stdoutStream || !owner.stderrStream)
         throw Error('Command streams are unavailable.');
