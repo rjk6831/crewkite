@@ -1,10 +1,10 @@
-import { assertBasisPoints, scaleMinor, sumMinor } from './money.mjs'
+import { assertBasisPoints, scaleMinor, sumMinor } from './money.mjs';
 
 export function cartTax(lines, taxBasisPoints) {
-  assertBasisPoints(taxBasisPoints, 'tax rate')
+  assertBasisPoints(taxBasisPoints, 'tax rate');
   return sumMinor(
     lines
       .filter((line) => line.taxable)
-      .map((line) => scaleMinor(line.subtotalMinor, taxBasisPoints))
-  )
+      .map((line) => scaleMinor(line.subtotalMinor, taxBasisPoints)),
+  );
 }

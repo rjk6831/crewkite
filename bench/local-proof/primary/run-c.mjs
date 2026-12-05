@@ -1,0 +1,228 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+const [candidateArg, trialArg, mode] = process.argv.slice(2);
+if (!candidateArg || !trialArg || (mode !== undefined && mode !== '--preflight')) {
+  console.error(
+    'Usage: node run-c.mjs /path/to/1.0-candidate /path/to/prepared/trial [--preflight]',
+  );
+  process.exit(2);
+}
+const candidate = resolve(candidateArg);
+const trial = resolve(trialArg);
+const checkout = join(trial, 'checkout');
+const home = join(trial, 'home');
+const packageJson = JSON.parse(
+  readFileSync(join(candidate, 'apps/controller/package.json'), 'utf8'),
+);
+const commit = execFileSync('git', ['rev-parse', 'HEAD'], {
+  cwd: candidate,
+  encoding: 'utf8',
+}).trim();
+if (packageJson.version !== '1.0.0') throw new Error('Use a versioned 1.0.0 candidate.');
+
+const from = (path) => import(pathToFileURL(join(candidate, path)).href);
+const { startController, chatScratchDirectory } = await from('apps/controller/src/main.ts');
+const { connectController, createCommandKey, readControllerEndpoint } = await from(
+  'packages/client/src/node.ts',
+);
+const { ChatThreadReadSchema, CommandSchema } = await from('packages/contracts/src/index.ts');
+const model = 'openai/gpt-oss-20b';
+const selection = { family: 'local', model, effort: 'low' };
+const endpoint = 'ws://127.0.0.1:1234';
+const { models } = await (await fetch('http://127.0.0.1:1234/api/v1/models')).json();
+const installed = models.find(({ key }) => key === model);
+const loaded = installed?.loaded_instances.find(({ id }) => id === model);
+if (installed?.quantization.name !== 'MXFP4' || loaded?.config.context_length !== 8192) {
+  throw new Error('Load the recorded MXFP4 model at an 8,192-token context before starting.');
+}
+
+const owner = { id: 'terminal', kind: 'cli' };
+const runtime = await startController({ home, nativeProfiles: () => [] });
+const transport = await connectController({ ...readControllerEndpoint(home), actor: owner });
+const ask = async (command, payload, expectedRevision = 0) => {
+  const result = await transport.command(
+    CommandSchema.parse({
+      protocol: 1,
+      key: createCommandKey(),
+      actor: owner,
+      command,
+      payload,
+      ...(!command.startsWith('Read') && { expectedRevision }),
+    }),
+  );
+  if (result.outcome !== 'applied' && result.outcome !== 'already-applied') {
+    throw new Error(`${command}: ${result.next ?? result.reason ?? result.outcome}`);
+  }
+  return result;
+};
+const until = async (probe, ready, milliseconds) => {
+  const stopAt = Date.now() + milliseconds;
+  let observation;
+  while (Date.now() < stopAt) {
+    observation = await probe();
+    if (ready(observation)) return observation;
+    await pause(200);
+  }
+  return observation;
+};
+const localRevision = async () => (await transport.snapshot()).localSetup?.revision ?? 0;
+const taskText = readFileSync(new URL('./task.md', import.meta.url), 'utf8').trimEnd();
+const smoke = readFileSync(new URL('./smoke-source.txt', import.meta.url), 'utf8');
+let taskId;
+let startedAt;
+let compactOutcome;
+const save = (name, content) =>
+  writeFileSync(join(trial, name), `${JSON.stringify(content, null, 2)}\n`);
+
+try {
+  await ask('ConfigureLocal', { endpoint, authMode: 'none' }, await localRevision());
+  await ask('BeginLocalConnectionInput', { consent: 'explicit' }, await localRevision());
+  await until(
+    async () => (await transport.snapshot()).localSetup,
+    (local) => local?.connected,
+    10_000,
+  );
+  await ask('RefreshLocalModels', { consent: 'explicit' }, await localRevision());
+  const setup = await until(
+    async () => (await transport.snapshot()).localSetup,
+    (local) =>
+      local?.connected &&
+      local.observation?.models.some(({ identity }) => identity.modelKey === model),
+    10_000,
+  );
+  const observation = setup?.observation;
+  const selected = observation?.models.find(({ identity }) => identity.modelKey === model);
+  if (!selected) throw new Error('The Local connection did not expose the loaded model.');
+  await ask(
+    'SelectLocalModel',
+    {
+      selectionId: selected.selectionId,
+      observationHash: observation.observationHash,
+    },
+    await localRevision(),
+  );
+  const { entity: project } = await ask('RegisterProject', { path: checkout });
+  const { entity: task } = await ask('CreateTask', {
+    projectId: project.id,
+    title: 'Filter bench tasks by tag',
+    outcome: taskText,
+    criteria: ['The request in this thread is addressed.'],
+  });
+  taskId = task.id;
+  const crew = {
+    name: 'Tandem',
+    members: ['orchestrator', 'builder', 'reviewer'].map((role) => ({ role, selection })),
+  };
+  await ask('ConfigureChatThread', {
+    taskId,
+    selection,
+    crew,
+    flightMode: 'balanced',
+    permissionPolicy: 'allow-edits',
+    autoHandoff: false,
+    checks: { add: 'node local-proof-smoke.mjs' },
+  });
+  const read = async () => {
+    const {
+      data: { kind, ...state },
+    } = await ask('ReadChatThread', { taskId, limit: 200 });
+    return ChatThreadReadSchema.parse(state);
+  };
+  const scratch = chatScratchDirectory(home, taskId);
+  save('runtime.json', {
+    commit,
+    version: packageJson.version,
+    graph: 'tandem',
+    recipe: null,
+    loaded,
+    taskId,
+    scratch,
+    preflight: mode === '--preflight',
+  });
+  if (mode === '--preflight') {
+    save('thread.json', await read());
+  } else {
+    startedAt = new Date().toISOString();
+    await ask('SendChatMessage', {
+      taskId,
+      text: taskText,
+      role: 'orchestrator',
+      selection,
+      files: [],
+    });
+    const planned = await until(
+      read,
+      ({ thread, turns }) =>
+        thread.plan?.phase === 'proposed' ||
+        (!thread.activeTurnId &&
+          turns.some(({ state }) => ['done', 'failed', 'stopped'].includes(state))),
+      180_000,
+    );
+    save('plan.json', planned);
+    if (planned?.thread.plan?.phase !== 'proposed') {
+      throw new Error('The Local orchestrator did not produce a runnable plan.');
+    }
+    const planId = planned.thread.plan.planId;
+    const compact = await transport.command(
+      CommandSchema.parse({
+        protocol: 1,
+        key: createCommandKey(),
+        actor: owner,
+        command: 'CompactChatThread',
+        payload: { taskId },
+        expectedRevision: 0,
+      }),
+    );
+    compactOutcome = { outcome: compact.outcome, reason: compact.reason };
+    if (compact.outcome !== 'applied' && compact.reason !== 'nothing-to-compact') {
+      throw new Error(`CompactChatThread: ${compact.next ?? compact.reason ?? compact.outcome}`);
+    }
+    await ask('SetChatPlanGraph', { taskId, planId, graphId: 'tandem' });
+    await ask('RunChatPlan', { taskId, planId, graphId: 'tandem' });
+    const granted = new Set();
+    const finished = await until(
+      async () => {
+        const state = await read();
+        const check = state.thread.checks?.ask;
+        const turnId = state.thread.activeTurnId ?? state.turns.at(-1)?.id;
+        if (check && turnId && !granted.has(check.requestId)) {
+          if (
+            check.changed.length ||
+            check.commands.length !== 1 ||
+            !check.commands[0].resolved.endsWith(' local-proof-smoke.mjs') ||
+            readFileSync(join(scratch, 'local-proof-smoke.mjs'), 'utf8') !== smoke
+          ) {
+            throw new Error('The requested check differs from the frozen syntax check.');
+          }
+          await ask('ResolveChatPermission', {
+            taskId,
+            turnId,
+            requestId: check.requestId,
+            choice: 'allow-thread',
+          });
+          granted.add(check.requestId);
+        }
+        return state;
+      },
+      ({ thread }) => ['finished', 'stopped'].includes(thread.plan?.phase),
+      900_000,
+    );
+    save('thread.json', finished);
+    if (finished?.thread.plan?.phase !== 'finished') {
+      throw new Error('The plan did not finish before the deadline.');
+    }
+  }
+} finally {
+  save('runtime-exit.json', {
+    startedAt,
+    exitedAt: new Date().toISOString(),
+    compactOutcome,
+    taskId,
+  });
+  transport.close();
+  await runtime.close();
+}
