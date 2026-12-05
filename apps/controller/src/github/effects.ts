@@ -31,7 +31,7 @@ import type {
 import { executablePin } from '../commands/task-operations.ts';
 import { EffectLedger } from '../effects/ledger.ts';
 import { git } from '../host/source.ts';
-import { groupAbsent, type OwnershipObservation } from '../host/worker.ts';
+import { groupAbsent } from '../host/worker.ts';
 import type { Store } from '../store/index.ts';
 import { attributionViolation, policyBlocked, repositoryPolicy } from './policy.ts';
 import {
@@ -126,7 +126,6 @@ export type RemoteEffectsDeps = {
     stderrCut: boolean;
     stderr: string;
   }) => void;
-  observePushOwnership?: (event: OwnershipObservation) => void;
 };
 
 const blocked = (reason: string, next: string): CommandResult => ({
@@ -1577,12 +1576,8 @@ export class RemoteEffects {
     let intended = false;
     let unlaunched = false;
     let execution: OwnedProjectCommandExecution;
-    const gitPush = tool === 'git' && argv[0] === 'push';
     try {
-      execution = createOwnedProjectCommandRunner({
-        deadlineMs,
-        observeOwnership: gitPush ? this.deps.observePushOwnership : undefined,
-      }).launch(
+      execution = createOwnedProjectCommandRunner({ deadlineMs }).launch(
         {
           operationId: `remote-${randomUUID()}`,
           executable: pin.path,
@@ -1627,7 +1622,7 @@ export class RemoteEffects {
     ]);
     this.running.delete(execution);
     const said = stderr.status === 'fulfilled' ? stderr.value.bytes.toString('utf8') : '';
-    if (gitPush && this.deps.observePushExit) {
+    if (tool === 'git' && argv[0] === 'push' && this.deps.observePushExit) {
       this.deps.observePushExit({
         terminal: terminal.status === 'fulfilled' ? terminal.value : null,
         stdoutBytes: stdout.status === 'fulfilled' ? stdout.value.bytes.length : null,

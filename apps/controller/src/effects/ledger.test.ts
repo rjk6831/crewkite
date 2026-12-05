@@ -4,7 +4,6 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -66,7 +65,7 @@ type Crash = 'before' | 'after' | 'journal' | 'running';
 function world(
   t: TestContext,
   chat = false,
-  diagnostic?: Pick<RemoteEffectsDeps, 'observePushExit' | 'observePushOwnership'>,
+  observePushExit?: RemoteEffectsDeps['observePushExit'],
 ) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ck-ledger-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -130,7 +129,7 @@ function world(
         HOME: directory,
         PATH: [...(crash ? [dying(crash)] : []), gh.bin, tools].join(delimiter),
       },
-      ...diagnostic,
+      observePushExit,
     });
     t.after(() => effects.close());
     return effects;
@@ -471,57 +470,18 @@ function sshRefusalShim(w: World) {
   git(w.root, 'remote', 'set-url', '--push', 'origin', `ssh://fakehost${w.github}`);
 }
 
-function procGroup(group: number) {
-  if (process.platform !== 'linux') return null;
-  const members: { pid: number; comm: string; state: string; ppid: number }[] = [];
-  for (const entry of readdirSync('/proc')) {
-    if (!/^\d+$/.test(entry)) continue;
-    try {
-      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
-      const match = /^(\d+) \((.*)\) (\S) (\d+) (\d+) (\d+) /s.exec(stat);
-      if (match && Number(match[5]) === group && Number(match[6]) === group) {
-        const [, pid, comm, state, ppid] = match;
-        members.push({ pid: Number(pid), comm, state, ppid: Number(ppid) });
-        if (members.length === 16) break;
-      }
-    } catch {
-      // A process can exit before its stat is opened.
-    }
-  }
-  return members;
-}
-
 if (process.env.CREWKITE_DIAGNOSE_SSH_REFUSAL === '1') {
   test('diagnose SSH push refusal', { timeout: 300_000 }, async (t) => {
     const refusalPort = Number(process.env.CREWKITE_SSH_REFUSAL_PORT);
     const shard = Number(process.env.CREWKITE_SSH_REFUSAL_SHARD ?? '1');
     assert.ok(Number.isSafeInteger(refusalPort) && refusalPort > 0 && refusalPort <= 65535);
     assert.ok(Number.isSafeInteger(shard) && shard >= 1 && shard <= 4);
-    t.diagnostic('Reading /proc after a failed group check adds time before cleanup.');
     const cases = ['shim-default', 'shim-ssh-variant', 'openssh-loopback'] as const;
     for (let attempt = shard; attempt <= 100; attempt += 4) {
       for (const variant of cases) {
         await t.test(`${variant} ${attempt}`, async (sample) => {
           const exits: Parameters<NonNullable<RemoteEffectsDeps['observePushExit']>>[0][] = [];
-          type Observation = Parameters<NonNullable<RemoteEffectsDeps['observePushOwnership']>>[0];
-          const ownership: (Observation & {
-            elapsedMs: number;
-            snapshotMs?: number;
-            members?: ReturnType<typeof procGroup>;
-          })[] = [];
-          const started = performance.now();
-          const w = world(sample, false, {
-            observePushExit: (exit) => exits.push(exit),
-            observePushOwnership: (event) => {
-              const now = performance.now();
-              const observed: (typeof ownership)[number] = { ...event, elapsedMs: now - started };
-              ownership.push(observed);
-              if (event.kind === 'group-present') {
-                observed.members = procGroup(event.group);
-                observed.snapshotMs = performance.now() - now;
-              }
-            },
-          });
+          const w = world(sample, false, (exit) => exits.push(exit));
           if (variant === 'openssh-loopback') {
             git(
               w.root,
@@ -550,7 +510,6 @@ if (process.env.CREWKITE_DIAGNOSE_SSH_REFUSAL === '1') {
               variant,
               attempt,
               exits,
-              ownership,
               outcome: result.outcome,
               reason: result.reason,
               state: write?.state,

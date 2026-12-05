@@ -104,21 +104,6 @@ export type OwnedCommandLifecycle = Readonly<{
   unlaunched?: () => void;
 }>;
 
-type OwnershipStep =
-  | { kind: 'group-present'; check: 'exit' | 'quiescence' }
-  | {
-      kind: 'signal';
-      signal: NodeJS.Signals;
-      outcome: 'absent-before-signal' | 'sent' | 'ESRCH' | 'error';
-    }
-  | { kind: 'lifecycle-failed'; step: 'post-spawn' | 'quiescent' | 'unlaunched' }
-  | { kind: 'quiescence-recorded' };
-export type OwnershipObservation = OwnershipStep & {
-  group: number;
-  failed: boolean;
-  ownershipUnknown: boolean;
-};
-
 function synchronous(callback: () => void) {
   const result: unknown = callback();
   if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
@@ -254,7 +239,6 @@ export type StreamingCommandOptions = Readonly<{
   environment: Readonly<Record<string, string>>;
   lifecycle: OwnedCommandLifecycle;
   input?: AsyncIterable<Uint8Array>;
-  observeOwnership?: (event: OwnershipObservation) => void;
 }>;
 export class OwnedWorker {
   readonly child: ChildProcessWithoutNullStreams;
@@ -400,8 +384,6 @@ export class OwnedCommand {
   private bytes = 0;
   private quiescenceRecorded = false;
   private readonly lifecycle?: OwnedCommandLifecycle;
-  private readonly observeOwnership?: StreamingCommandOptions['observeOwnership'];
-  private sawGroupPresent = false;
   // This authority exists only for the fresh child created by this instance. It is never restored
   // from a saved PID and retires only after positive process-group absence.
   private ownsGroup = false;
@@ -430,7 +412,6 @@ export class OwnedCommand {
       validateCommandLaunch(launch);
       synchronous(() => options.lifecycle.intent(launch as OwnedCommandLaunch));
       this.lifecycle = options.lifecycle;
-      this.observeOwnership = options.observeOwnership;
     } else {
       mkdirSync(options.environmentHome, { recursive: true, mode: 0o700 });
     }
@@ -477,11 +458,9 @@ export class OwnedCommand {
     // A spawn with no pid created no process. Node reports its error on a later tick.
     if (!this.group) this.recordUnlaunched();
     this.exited = new Promise((resolve) => {
-      this.child.once('exit', (code, signal) => {
-        const quiescent = this.group > 0 && groupAbsent(this.group);
-        if (this.group > 0 && !quiescent) this.recordPresentGroup('exit');
-        resolve({ code, signal, quiescent });
-      });
+      this.child.once('exit', (code, signal) =>
+        resolve({ code, signal, quiescent: this.group > 0 && groupAbsent(this.group) }),
+      );
       this.child.once('error', () => {
         this.failed = true;
         resolve({ code: null, signal: null, quiescent: this.group === 0 });
@@ -522,7 +501,6 @@ export class OwnedCommand {
           this.failed = true;
           this.ownershipUnknown = true;
           inputFailure = error;
-          this.recordOwnership({ kind: 'lifecycle-failed', step: 'post-spawn' });
           this.signalOwnedGroup('SIGKILL');
         }
       else options.onSpawn(this.group);
@@ -611,7 +589,6 @@ export class OwnedCommand {
     if (!(await closedWithin(this.closed, schedule))) return false;
     // A descendant can outlive the leader and finish before the streams close.
     const quiescent = this.group === 0 ? this.failed : groupAbsent(this.group);
-    if (this.group > 0 && !quiescent) this.recordPresentGroup('quiescence');
     if (quiescent && this.streaming) {
       this.ownsGroup = false;
       this.stopEscalation?.();
@@ -622,11 +599,9 @@ export class OwnedCommand {
       try {
         synchronous(() => lifecycle.quiescent(this.group));
         this.quiescenceRecorded = true;
-        this.recordOwnership({ kind: 'quiescence-recorded' });
       } catch {
         this.failed = true;
         this.ownershipUnknown = true;
-        this.recordOwnership({ kind: 'lifecycle-failed', step: 'quiescent' });
         return false;
       }
     return quiescent;
@@ -638,7 +613,6 @@ export class OwnedCommand {
     } catch {
       this.failed = true;
       this.ownershipUnknown = true;
-      this.recordOwnership({ kind: 'lifecycle-failed', step: 'unlaunched' });
     }
   }
   stop() {
@@ -673,41 +647,18 @@ export class OwnedCommand {
       this.ownsGroup = false;
       this.stopEscalation?.();
       this.stopEscalation = undefined;
-      this.recordOwnership({ kind: 'signal', signal, outcome: 'absent-before-signal' });
       return false;
     }
     try {
       process.kill(-this.group, signal);
-      this.recordOwnership({ kind: 'signal', signal, outcome: 'sent' });
       return true;
     } catch (error) {
-      const absent = (error as NodeJS.ErrnoException).code === 'ESRCH';
-      if (absent) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
         this.ownsGroup = false;
         this.stopEscalation?.();
         this.stopEscalation = undefined;
       } else this.failed = true;
-      this.recordOwnership({ kind: 'signal', signal, outcome: absent ? 'ESRCH' : 'error' });
       return false;
-    }
-  }
-
-  private recordPresentGroup(check: 'exit' | 'quiescence') {
-    if (!this.observeOwnership || this.sawGroupPresent) return;
-    this.sawGroupPresent = true;
-    this.recordOwnership({ kind: 'group-present', check });
-  }
-
-  private recordOwnership(step: OwnershipStep) {
-    try {
-      this.observeOwnership?.({
-        ...step,
-        group: this.group ?? 0,
-        failed: this.failed,
-        ownershipUnknown: this.ownershipUnknown,
-      });
-    } catch {
-      // The observation cannot decide whether to keep or signal a process group.
     }
   }
 }
