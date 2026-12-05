@@ -1633,14 +1633,19 @@ export class ChatService {
     const feature = this.deps.store.recipeRunOf(task.id)?.feature;
     if (feature && !feature.verified)
       return blocked('feature-unverified', 'Retry the feature before accepting it.');
-    if (
-      feature?.verified &&
-      (feature.verified.base !== base || feature.verified.tree !== treeDigest(candidates))
-    )
-      return blocked(
-        'feature-unverified',
-        'Accept needs the whole verified feature. Restore the verified copy if it changed.',
-      );
+    if (feature?.verified) {
+      const verified = feature.verified;
+      if (verified.base !== base || verified.tree !== treeDigest(listing.candidates))
+        return blocked(
+          'feature-unverified',
+          'This candidate changed after verification. Restore the verified candidate to accept it, or start a new thread for the amended request.',
+        );
+      if (partial.length && verified.tree !== treeDigest(candidates))
+        return blocked(
+          'feature-unverified',
+          'Accept all the changes in the verified candidate together.',
+        );
+    }
     const { plan } = listing;
     // The Changes tab count, so the system line matches what the person reviewed. A base link
     // the copy changed is listed there and comes from the base, so it is not counted.

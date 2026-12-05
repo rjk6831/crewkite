@@ -1505,12 +1505,25 @@ test('a feature loop retains its verified copy across restart and waits for a de
   assert.equal(h.schedule(record.id)?.note?.code, 'start-refused');
   assert.equal(h.runs(record.id).length, 1);
 
-  const revision = reopened.store.get<Task>('task', first.taskId)?.revision ?? 0;
-  const accepted = await h.run(
-    'AcceptChatChanges',
-    { taskId: first.taskId, branch: 'feat/first' },
-    revision,
-  );
+  const accept = () =>
+    h.run(
+      'AcceptChatChanges',
+      { taskId: first.taskId, branch: 'feat/first' },
+      reopened.store.get<Task>('task', first.taskId)?.revision ?? 0,
+    );
+  const file = join(chatScratchDirectory(reopened.home, first.taskId), 'net.mjs');
+  const verifiedBytes = readFileSync(file);
+  const amendment = 'export const net = 9;\n';
+  writeFileSync(file, amendment);
+  assert.deepEqual(await accept(), {
+    outcome: 'blocked',
+    reason: 'feature-unverified',
+    next: 'This candidate changed after verification. Restore the verified candidate to accept it, or start a new thread for the amended request.',
+  });
+  assert.equal(readFileSync(file, 'utf8'), amendment);
+  assert.deepEqual(h.runs(record.id), [first]);
+  writeFileSync(file, verifiedBytes);
+  const accepted = await accept();
   assert.equal(accepted.outcome, 'applied', JSON.stringify(accepted));
   await h.when(() => h.runs(record.id)[0]?.state === 'accepted');
   assert.equal(git(root, ['rev-parse', 'HEAD']).toString().trim(), head);
