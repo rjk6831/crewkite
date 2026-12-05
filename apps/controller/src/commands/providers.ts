@@ -676,6 +676,13 @@ export class ProviderCommands {
                     : null,
           });
           this.store.putGoogleAcpSetup(setup);
+          // A step that finds the sign-in gone, and a sign-in that just completed, may each mean
+          // another account, so what threads allowed on it is dropped with the setup that says so.
+          if (
+            outcome.reason === 'authentication' ||
+            (operation === 'authenticate' && setup.auth.status === 'authenticated')
+          )
+            this.chat().dropGrants('google');
         }
         result = {
           outcome: !known ? 'outcome-unknown' : revoked || outcome.reason ? 'blocked' : 'applied',
@@ -909,6 +916,9 @@ export class ProviderCommands {
       reason,
       evidenceId: evidence.id,
     };
+    // The client says Google lost its sign-in. The next one may be another account, so what
+    // threads allowed on it is dropped with the state that records it.
+    if (reason === 'authentication-required') this.chat().dropGrants('google');
     const next =
       reason === 'authentication-required'
         ? refreshed({
@@ -1230,6 +1240,10 @@ export class ProviderCommands {
       state = 'unknown';
     }
     if (state === 'signed-in') return this.connectLog.ok('anthropic');
+    // The client's own check says Anthropic is signed out. The next sign-in may be another
+    // account, so what threads allowed on it is dropped.
+    if (state === 'signed-out' && !this.closed)
+      this.store.transaction(() => this.chat().dropGrants('anthropic'));
     const refused = result && result.outcome !== 'applied' && result.outcome !== 'already-applied';
     this.connectLog.failed('anthropic', refused ? (result.reason ?? state) : state);
   }
@@ -1533,6 +1547,8 @@ export class ProviderCommands {
       this.connectLog.drop('local');
       this.localLaunch.resolve();
       this.store.forgetConnectedOnce('local');
+      // The next Local connection may be another server, so what threads allowed on it is dropped.
+      this.chat().dropGrants('local');
       this.revokeLocalSecret();
       control = this.saveLocal({
         ...control,
@@ -1609,6 +1625,9 @@ export class ProviderCommands {
       if (refusal) return { outcome: 'blocked', reason: 'local-token-needs-macos', next: refusal };
       if (control.endpoint === command.payload.endpoint && control.authMode === authMode)
         return applied();
+      // Another endpoint or auth mode may be another server, so what threads allowed on it is
+      // dropped.
+      this.chat().dropGrants('local');
       this.revokeLocalSecret();
       this.saveLocal({
         ...control,

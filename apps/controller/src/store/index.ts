@@ -587,8 +587,9 @@ export class Store {
   }
 
   /**
-   * Whether the person signed this provider out in Settings and has not connected it since. A
-   * provider nobody ever connected is not signed out, so the send path can tell the two apart.
+   * Whether CrewKite signed this provider out and it has not connected since: Sign out in
+   * Settings, or for OpenAI a model read that finds no account. A provider nobody ever connected
+   * is not signed out, so the send path can tell the two apart.
    */
   signedOut(provider: Route['family']): boolean {
     return !!this.db

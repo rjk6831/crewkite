@@ -133,7 +133,7 @@ test('a description runs one read-only orchestrator turn, and its answer becomes
   assert.equal(existsSync(request.scratch.directory), false);
 });
 
-test('an unreadable answer refuses, and a retried key runs no second turn', async (t) => {
+test('an unreadable answer refuses, a retried key runs no second turn, and a signed-out provider is never asked', async (t) => {
   const { controller, command, projectId, adapter } = await project(
     t,
     'A calm palette with one teal accent would suit this project.',
@@ -156,5 +156,15 @@ test('an unreadable answer refuses, and a retried key runs no second turn', asyn
   ]);
   assert.deepEqual(both, [refused, refused]);
   assert.deepEqual(await controller.execute(draft, 'local-owner'), refused);
+  assert.equal(adapter.requests.length, 1);
+
+  // A provider signed out in Settings is never asked.
+  controller.store.transaction(() => controller.store.markSignedOut('openai', controller.now()));
+  const again = command('DraftDesignSystem', { projectId, description: 'Calm, two accents.' }, 0);
+  assert.deepEqual(await controller.execute(again, 'local-owner'), {
+    outcome: 'blocked',
+    reason: 'design-draft-failed',
+    next: 'OpenAI is signed out of CrewKite. Press Connect on its card in Settings. Try again or start from a template.',
+  });
   assert.equal(adapter.requests.length, 1);
 });

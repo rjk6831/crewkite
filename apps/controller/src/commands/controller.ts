@@ -1008,6 +1008,7 @@ export class Controller {
             : this.signOutOpenAiConnection(connection),
       },
       stopTurns: (connectionId) => this.chat().stopConnectionTurns(connectionId),
+      dropGrants: (connectionId) => this.chat().dropGrants(connectionId),
     });
     return this.connectionsRuntime;
   }
@@ -1166,7 +1167,7 @@ export class Controller {
   }
 
   private chatRuntime?: ChatService;
-  private chat(): ChatService {
+  chat(): ChatService {
     this.chatRuntime ??= new ChatService({
       store: this.store,
       artifacts: this.artifacts,

@@ -138,6 +138,8 @@ export class Connections {
   private readonly client: ConnectionClient;
   /** Stops every open turn on a connection that just stopped being available. */
   private readonly stopTurns: (connectionId: string) => void;
+  /** Drops what every thread allowed on a connection, inside the caller's transaction. */
+  private readonly dropGrants: (connectionId: string) => void;
 
   constructor(deps: {
     store: Store;
@@ -145,12 +147,14 @@ export class Connections {
     id: () => string;
     client: ConnectionClient;
     stopTurns?: (connectionId: string) => void;
+    dropGrants?: (connectionId: string) => void;
   }) {
     this.store = deps.store;
     this.now = deps.now;
     this.id = deps.id;
     this.client = deps.client;
     this.stopTurns = deps.stopTurns ?? (() => {});
+    this.dropGrants = deps.dropGrants ?? (() => {});
   }
 
   /**
@@ -338,7 +342,8 @@ export class Connections {
   /**
    * Ends availability now. The record, its Keep connected choice and its assignments stay, so a
    * turn assigned to it is refused with a reason and never moves to another connection. A turn
-   * already running on it stops once the change commits.
+   * already running on it stops once the change commits. What threads allowed on it is dropped,
+   * since the next sign-in may be another account.
    */
   disconnect(connectionId: string, effects: (() => void)[] = []): Connection {
     const connection = this.put({
@@ -347,17 +352,19 @@ export class Connections {
       observedMode: null,
       observedAt: null,
     });
+    this.dropGrants(connectionId);
     effects.push(() => this.stopTurns(connectionId));
     return connection;
   }
 
   /**
-   * Removes the record and every assignment to it, stops a turn running on it, then signs the
-   * owned profile out.
+   * Removes the record, every assignment to it and what threads allowed on it, stops a turn
+   * running on it, then signs the owned profile out.
    */
   forget(connectionId: string, effects: (() => void)[]) {
     const connection = this.find(connectionId);
     this.store.deleteConnection(connectionId);
+    this.dropGrants(connectionId);
     effects.push(() => {
       this.stopTurns(connectionId);
       void this.client.signOut(connection).catch(() => {});
@@ -374,6 +381,9 @@ export class Connections {
   observe(connectionId: string, mode: BillingMode, reconnect = false): Connection {
     const connection = this.find(connectionId);
     if (connection.readiness === 'disconnected' && !reconnect) return connection;
+    // Another mode means another sign-in, maybe another account, so what threads allowed on the
+    // connection is dropped.
+    if (mode !== connection.billingMode) this.dropGrants(connectionId);
     return this.put({
       ...connection,
       proofGeneration: connection.proofGeneration + 1,

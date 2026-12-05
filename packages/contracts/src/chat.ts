@@ -507,6 +507,23 @@ export type ChatPlanSliceRecord = z.infer<typeof ChatPlanSliceRecordSchema>;
 export const ChatToolKindSchema = z.enum(['read', 'search', 'edit', 'command', 'other']);
 
 /**
+ * The sign-in a turn ran under: a family's own sign-in, or one API connection. A connection has
+ * its own profile and account, so it is a route of its own.
+ */
+export const ChatGrantRouteSchema = z.union([ChatFamilySchema, id('con')]);
+export type ChatGrantRoute = z.infer<typeof ChatGrantRouteSchema>;
+
+/**
+ * A tool kind the person allowed for the thread, on the route the asking turn ran under. Turns on
+ * another route ask again. `other` is never granted, since it says nothing about what a call does.
+ */
+export const ChatPermissionGrantSchema = z.strictObject({
+  kind: ChatToolKindSchema.exclude(['other']),
+  route: ChatGrantRouteSchema,
+});
+export type ChatPermissionGrant = z.infer<typeof ChatPermissionGrantSchema>;
+
+/**
  * Who answered a permission ask: the person, a kind the thread allowed, the Permissions policy,
  * the flight mode, or the rule that a read-only turn never changes anything.
  */
@@ -952,7 +969,17 @@ export const ChatThreadSchema = z.strictObject({
   flightMode: ChatFlightModeSchema.default('manual'),
   /** The chain after the last builder turn. Null when no chain has run in this thread. */
   crewChain: ChatCrewChainSchema.nullable().default(null),
-  /** Tool kinds the person allowed for the whole thread. Adapters answer these without asking. */
+  /**
+   * Tool kinds the person allowed for the thread, each on the route it was given under. A turn
+   * hands its adapter the grants of its own route only. Signing a route out drops its grants.
+   * The bound is every pair that can exist: 4 grantable kinds times 68 routes, the 4 families and
+   * MAX_CONNECTIONS (64) connections, is 272.
+   */
+  grants: z.array(ChatPermissionGrantSchema).max(272).optional(),
+  /**
+   * Grants written before they carried a route. Kept so those threads still parse. Nothing reads
+   * them, so each kind asks once more.
+   */
   permissionGrants: z.array(ChatToolKindSchema).max(8).optional(),
   /**
    * A provider process outlived its turn. No turn runs and nothing is accepted until a later

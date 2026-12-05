@@ -28,6 +28,7 @@ import {
   ChatFailureSchema,
   type ChatFamily,
   ChatFamilySchema,
+  type ChatGrantRoute,
   type ChatHandoffMode,
   type ChatInstructionsRead,
   type ChatMentionsRead,
@@ -36,6 +37,7 @@ import {
   type ChatOutputLimit,
   ChatOutputLimitSchema,
   type ChatPermissionAnswer,
+  type ChatPermissionGrant,
   type ChatPermissionOption,
   type ChatPermissionPolicy,
   type ChatQueuedMessage,
@@ -303,9 +305,9 @@ export type ChatServiceDeps = {
   /** True when the person acknowledged the current Google terms text (ADR 0002). */
   googleTermsAcknowledged: () => boolean;
   /**
-   * False for a family the person connected and then signed out of in Settings. A turn on it
+   * True for a family signed out from CrewKite and not connected since. A turn on its own sign-in
    * would start a client CrewKite no longer reads, so the send is refused until Connect runs.
-   * Left out, every family counts as connected.
+   * Left out, no family counts as signed out.
    */
   signedOut?: (family: ChatFamily) => boolean;
   /**
@@ -504,6 +506,13 @@ type Message = Pick<ChatQueuedMessage, 'text' | 'role' | 'selection' | 'attachme
 type LiveTurn = {
   taskId: string;
   role: ChatTurn['role'];
+  /** The sign-in the turn runs under. An Allow for this thread given here is kept for it. */
+  route: ChatGrantRoute;
+  /**
+   * That sign-in ended while the turn ran. A Connect since may be another account, so nothing
+   * answered in this turn is kept for the thread.
+   */
+  revoked: boolean;
   handle: ChatTurnHandle | null;
   stopRequested: boolean;
   /** Why CrewKite asked the turn to stop. Null for a turn the client stopped on its own. */
@@ -926,17 +935,22 @@ export class ChatService {
     const option = open?.options.find((entry) => entry.id === payload.choice);
     if (!open || !option)
       return blocked('permission-not-pending', 'Refresh the thread and answer the open request.');
+    // Allow for this thread covers the kind of tool the request was about, in later writing turns
+    // on the same sign-in. A request with no known kind, or one filed under other, could be
+    // anything, so the answer stays with this turn. So does one given to a reviewer or advisor,
+    // which never edits. The grant is saved first, so a save that fails leaves the ask open.
+    const kind = live.kinds.get(open.callId ?? '');
+    let choice = payload.choice;
+    // Once the turn's sign-in ended, the answer covers this one ask, whatever it was about. The
+    // adapter hears allow once, so it does not answer the same ask again for the rest of the turn.
+    // An ask with no allow-once option keeps the person's choice. Every adapter offers one today.
+    if (option.kind === 'allow-thread' && live.revoked)
+      choice = open.options.find((entry) => entry.kind === 'allow-once')?.id ?? choice;
+    else if (option.kind === 'allow-thread' && kind && kind !== 'other' && writesScratch(live.role))
+      this.grant(payload.taskId, { kind, route: live.route });
     live.permissions.delete(payload.requestId);
     live.answered.set(payload.requestId, 'person');
-    // Allow for this thread covers the kind of tool the request was about, in later assistant
-    // turns. A request with no known kind, or one filed under other, could be anything, so the
-    // answer stays with this turn. So does one given to a reviewer or advisor, which never edits.
-    const kind = live.kinds.get(open.callId ?? '');
-    if (option.kind === 'allow-thread' && kind && kind !== 'other' && writesScratch(live.role))
-      this.grant(payload.taskId, kind);
-    effects.push(() =>
-      this.call(() => live.handle?.respondPermission(payload.requestId, payload.choice)),
-    );
+    effects.push(() => this.call(() => live.handle?.respondPermission(payload.requestId, choice)));
     return { outcome: 'applied' };
   }
 
@@ -1031,8 +1045,8 @@ export class ChatService {
       ),
       selection,
       permissionPolicy: payload.permissionPolicy ?? thread.permissionPolicy,
-      // Choosing ask again takes back everything the thread allowed.
-      ...(payload.permissionPolicy === 'ask' ? { permissionGrants: [] } : {}),
+      // Choosing ask again takes back everything the thread allowed, on every route.
+      ...(payload.permissionPolicy === 'ask' ? { grants: [] } : {}),
       autoHandoff: entersGlide ? true : (payload.autoHandoff ?? thread.autoHandoff),
       handoffMode: payload.handoffMode ?? thread.handoffMode,
       crew,
@@ -1099,7 +1113,12 @@ export class ChatService {
     // with the line the thread would show, which names the provider, and then its next step.
     const orchestrator = setup.crew.members.find((member) => member.role === 'orchestrator');
     if (orchestrator) {
-      const selection = this.pick(task, this.thread(task.id), orchestrator.selection);
+      const selection = this.pick(
+        task,
+        this.thread(task.id),
+        orchestrator.selection,
+        'orchestrator',
+      );
       if ('outcome' in selection) return selection;
       const refused = this.refusal(task, selection, 'orchestrator', undefined);
       if (refused?.outcome === 'refused')
@@ -1175,7 +1194,7 @@ export class ChatService {
       if (live.taskId !== taskId || live.finished) continue;
       const applied = limitPolicy(
         { policy: live.policy, grants: live.grants },
-        launchPolicy(thread, live.role),
+        launchPolicy(thread, live.role, live.route),
       );
       if (
         applied.policy !== live.applied.policy ||
@@ -1409,6 +1428,16 @@ export class ChatService {
       return blocked(
         'google-terms-not-acknowledged',
         'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
+      );
+    // The thread's own turns run there next. One assigned to a connection answers to the
+    // connection's own state, and the launch checks it again.
+    const connection = this.route(task.id, 'assistant', selection.family);
+    const unready = connection && this.unready(connection);
+    if (unready) return blocked(unready.reason, `${unready.message} ${unready.next}`);
+    if (!connection && this.deps.signedOut?.(selection.family))
+      return blocked(
+        'provider-signed-out',
+        signedOutLine(selection.family, ', or pick another provider'),
       );
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
@@ -2727,7 +2756,7 @@ export class ChatService {
       return blocked('no-reply', 'This turn has no reply to regenerate. Retry runs it again.');
     if (this.findEntry(task.id, turn.userMessageId)?.kind !== 'user-message')
       return blocked('message-missing', 'Send the message again.');
-    const selection = this.pick(task, thread, payload.selection ?? turn.selection);
+    const selection = this.pick(task, thread, payload.selection ?? turn.selection, turn.role);
     if ('outcome' in selection) return selection;
     // A refusal still commits, so every check runs before the first write.
     const base = thread.base ?? this.head(task);
@@ -3676,6 +3705,8 @@ export class ChatService {
       return failed(
         'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
       );
+    // A one-off turn runs on the family's own sign-in, never on a connection.
+    if (this.deps.signedOut?.(selection.family)) return failed(signedOutLine(selection.family));
     if (this.closed) return stoppedResult;
     const turnId = this.deps.id('trn');
     const folder = join(this.deps.home, 'chat', 'one-turns', turnId);
@@ -3749,6 +3780,8 @@ export class ChatService {
     const live: LiveTurn = {
       taskId: turn.taskId,
       role: turn.role,
+      route: grantRoute(turn),
+      revoked: false,
       handle: null,
       stopRequested: false,
       stop: null,
@@ -3855,8 +3888,9 @@ export class ChatService {
     // posts the way a limit makes it, and every stop it causes carries the line that names it.
     const over = await this.overSchedule(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
-    // A usage stop can wait minutes for a reading. A sign-out or a connection change in that
-    // time holds as it would have at admission.
+    // Checked again after the last wait, so the request below and the adapter's start run with
+    // nothing in between. A usage stop can wait minutes for a reading, and a sign-out, a
+    // Disconnect, a Forget or another mode in that time fails the turn unsent.
     const still = this.ready(turn);
     if (still) return still;
     if (over) this.keptBack.set(turn.id, `${over.message} ${over.next}`);
@@ -3914,16 +3948,15 @@ export class ChatService {
   }
 
   /**
-   * Whether the turn may still reach its provider: it throws for a provider signed out of
-   * CrewKite, and answers a failed result for a connection that proves another mode, or null.
-   * The connection proves its mode again right before the adapter sends anything. A Disconnect,
-   * a Forget or another mode since admission fails the turn unsent.
+   * Whether the turn may still reach its provider: it throws for a turn on a family's own sign-in
+   * once the person signed that family out, and answers a failed result for a connection that
+   * proves another mode, or null. A turn on an API connection answers to the connection's own
+   * state, which the connection proves again right before the adapter sends anything. A
+   * Disconnect, a Forget or another mode since admission fails the turn unsent.
    */
   private ready(turn: ChatTurn): ChatTurnResult | null {
-    if (this.deps.signedOut?.(turn.selection.family))
-      throw Error(
-        `${familyName[turn.selection.family]} is signed out of CrewKite. Press Connect on its card in Settings.`,
-      );
+    if (!turn.connectionId && this.deps.signedOut?.(turn.selection.family))
+      throw Error(signedOutLine(turn.selection.family));
     const unready = this.unsent(turn);
     if (!unready) return null;
     return {
@@ -4142,7 +4175,11 @@ export class ChatService {
     const work = join(this.deps.home, 'chat', task.id, 'turns', turn.id);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     if (turn.handoffFrom) this.takeHandoff(task);
-    const { policy: permissionPolicy, grants: permissionGrants } = launchPolicy(thread, turn.role);
+    const { policy: permissionPolicy, grants: permissionGrants } = launchPolicy(
+      thread,
+      turn.role,
+      grantRoute(turn),
+    );
     const body = carries
       ? this.packet(turn, {
           from: turn.handoffFrom ?? (asked ? (this.answeredOn(task.id) ?? family) : family),
@@ -4340,6 +4377,10 @@ export class ChatService {
     // adapter put on the ask keeps a grant from depending on the order the client sends them.
     if (event.type === 'permission.requested' && event.kind && event.callId)
       if (!live.kinds.has(event.callId)) live.kinds.set(event.callId, event.kind);
+    if (event.type === 'permission.requested' && !event.reason) {
+      const reason = this.askedAgain(live, event.kind ?? live.kinds.get(event.callId ?? ''));
+      if (reason) event = { ...event, reason };
+    }
     // An adapter knows when it answered on its own. An answer CrewKite sent for the person or for
     // the thread comes back without the field, and the thread still shows who gave it.
     if (event.type === 'permission.resolved') {
@@ -4402,6 +4443,28 @@ export class ChatService {
         );
       }
     }
+  }
+
+  /**
+   * Why an ask of a kind the thread allowed on another route reaches the person, or null. Balanced
+   * hands no grant to any turn, so there it says nothing.
+   */
+  private askedAgain(live: LiveTurn, kind: ChatToolKind | undefined): string | null {
+    const thread = this.thread(live.taskId);
+    if (!kind || kind === 'other' || !writesScratch(live.role) || thread.flightMode === 'balanced')
+      return null;
+    const grants = (thread.grants ?? []).filter((grant) => grant.kind === kind);
+    if (!grants.length || grants.some((grant) => grant.route === live.route)) return null;
+    // One route is named, so the line stays short however many routes hold the kind.
+    const route = grants[0].route;
+    const connection = route.startsWith('con_') ? this.deps.store.connection(route) : undefined;
+    const where = connection
+      ? connection.label
+        ? `the connection ${connection.label}`
+        : `the ${familyName[connection.family]} API connection`
+      : familyName[route as ChatFamily];
+    if (!where) return null;
+    return `Asked because you allowed ${KIND_WORDS[kind]} on ${where}. Each provider and sign-in asks for itself.`;
   }
 
   /**
@@ -4557,9 +4620,9 @@ export class ChatService {
   private waitsOnFamily(
     task: Task,
     thread: ChatThread,
-    message: Pick<Message, 'selection'>,
+    message: Partial<Pick<Message, 'selection' | 'role'>>,
   ): ChatFamily | null {
-    const selection = this.pick(task, thread, message.selection);
+    const selection = this.pick(task, thread, message.selection, message.role);
     if ('outcome' in selection) return null;
     const busy = this.deps.store.db
       .prepare(
@@ -5904,17 +5967,20 @@ export class ChatService {
       }
       const where = { directory, scope, key };
       const stamp = this.gateStamp(task, ready, where);
-      // Another slice's turn may add a grant while these run. Only one taken away moves them.
-      const grants = this.thread(taskId).permissionGrants ?? [];
+      // Another slice's turn may add a grant while these run. Only a kind taken away moves them.
+      // The controller runs the checks, so a grant's route has no say here.
+      const kinds = (thread: ChatThread) =>
+        new Set((thread.grants ?? []).map((grant) => grant.kind));
+      const grants = kinds(this.thread(taskId));
       const only = stageChecks(this.thread(taskId), stage);
       const result = await this.checks.run(taskId, trigger, directory, entry, only);
       if (result.outcome === 'stopped' || result.runs.some((run) => run.status === 'unknown'))
         return result;
       const after = this.dependencyCopy(taskId, scope, key);
-      const kept = this.thread(taskId).permissionGrants ?? [];
+      const kept = kinds(this.thread(taskId));
       if (
         stamp === this.gateStamp(task, after, where) &&
-        grants.every((kind) => kept.includes(kind))
+        [...grants].every((kind) => kept.has(kind))
       )
         return result;
       return held(
@@ -6199,7 +6265,7 @@ export class ChatService {
     const copy = this.deps.store
       .dependencyPreparations(task.id)
       .find((record) => record.scope === scope && record.scopeKey === key);
-    const permissions = plan ? { ...thread, permissionGrants: [] } : thread;
+    const permissions = plan ? { ...thread, grants: [] } : thread;
     return hashCanonical({
       commands: commandsDigest(permissions, items, seen),
       dependencies: !ready ? null : ready.ok ? (copy ?? null) : ready.reason,
@@ -6343,7 +6409,7 @@ export class ChatService {
     builder?: string,
     step?: ChatTurn['step'],
   ): CommandResult {
-    const selection = this.pick(task, thread, input.selection);
+    const selection = this.pick(task, thread, input.selection, input.role);
     if ('outcome' in selection) return selection;
     const base = thread.base ?? this.head(task);
     if (!base)
@@ -6383,6 +6449,7 @@ export class ChatService {
     task: Task,
     thread: ChatThread,
     wanted: ChatModelSelection | undefined,
+    role: ChatRole = 'assistant',
   ): ChatModelSelection | CommandResult {
     const selection = wanted
       ? this.deps.resolveSelection(task.id, wanted)
@@ -6397,11 +6464,9 @@ export class ChatService {
         'google-terms-not-acknowledged',
         'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
       );
-    if (this.deps.signedOut?.(selection.family))
-      return blocked(
-        'provider-signed-out',
-        `${familyName[selection.family]} is signed out of CrewKite. Press Connect on its card in Settings, then send again.`,
-      );
+    // A role assigned to a connection answers to the connection's own state, which the launch reads.
+    if (!this.route(task.id, role, selection.family) && this.deps.signedOut?.(selection.family))
+      return blocked('provider-signed-out', signedOutLine(selection.family, ', then send again'));
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
     return selection;
@@ -6414,7 +6479,7 @@ export class ChatService {
    */
   private enqueue(task: Task, input: Message): CommandResult {
     const thread = this.thread(task.id);
-    const selection = this.pick(task, thread, input.selection);
+    const selection = this.pick(task, thread, input.selection, input.role);
     if ('outcome' in selection) return selection;
     const draft = this.draftEntry(task, userEntry(input));
     if (!draft) return blocked('message-too-large', 'Shorten the message or attach fewer paths.');
@@ -7521,7 +7586,7 @@ export class ChatService {
     const first = thread.queued[0];
     if (!first || this.queueHeld(task, thread)) return false;
     const message = this.plans.route(thread, first);
-    const selection = this.pick(task, thread, message.selection);
+    const selection = this.pick(task, thread, message.selection, message.role);
     if ('outcome' in selection) return false;
     return this.refusal(task, selection, message.role, undefined)?.outcome !== 'refused';
   }
@@ -8237,13 +8302,43 @@ export class ChatService {
     return value;
   }
 
-  /** Remember a tool kind the person allowed for the whole thread. Each kind is kept once. */
-  private grant(taskId: string, kind: ChatToolKind) {
+  /** Remember a tool kind the person allowed for the thread on one route. Each pair is kept once. */
+  private grant(taskId: string, grant: ChatPermissionGrant) {
     const task = this.task(taskId);
     const thread = this.thread(taskId);
-    const grants = thread.permissionGrants ?? [];
-    if (!task || grants.includes(kind)) return;
-    this.putThread(task, { ...thread, permissionGrants: [...grants, kind] });
+    const grants = thread.grants ?? [];
+    if (!task || grants.some((value) => value.kind === grant.kind && value.route === grant.route))
+      return;
+    this.putThread(task, { ...thread, grants: [...grants, grant] });
+  }
+
+  /**
+   * A route's sign-in ended or may have changed: a family signed out in Settings, OpenAI found
+   * signed out by a model read or signing in again, Anthropic found signed out by its check,
+   * Google found signed out by a setup step or model refresh or signed in again, Local
+   * disconnected or moved to another endpoint, or a connection disconnected, forgotten, or found
+   * signed out or in another mode. What threads allowed on it is dropped, so a
+   * sign-in after it, maybe to another account, asks again. A turn
+   * already launched on it is marked, so an answer given there later applies to that one ask. Runs
+   * inside the caller's transaction.
+   */
+  dropGrants(route: ChatGrantRoute) {
+    for (const live of this.live.values())
+      if (live.route === route && live.handle) live.revoked = true;
+    const rows = this.deps.store.db
+      .prepare(
+        "SELECT task_id FROM chat_threads WHERE EXISTS (SELECT 1 FROM json_each(body,'$.grants') WHERE json_extract(value,'$.route')=?)",
+      )
+      .all(route) as { task_id: string }[];
+    for (const row of rows) {
+      const task = this.task(row.task_id);
+      const thread = this.thread(row.task_id);
+      if (task)
+        this.putThread(task, {
+          ...thread,
+          grants: (thread.grants ?? []).filter((grant) => grant.route !== route),
+        });
+    }
   }
 
   private pendingHandoff(taskId: string): Handoff | null {
@@ -8516,10 +8611,35 @@ function statedFindings(text: string): number | null {
  * The policy a turn's adapter launches with. Balanced answers the safe asks in the controller, so
  * its adapter sends every ask here, and a reader never sees what the thread allowed.
  */
-function launchPolicy(thread: ChatThread, role: ChatTurn['role']): PolicyLimit {
+function launchPolicy(
+  thread: ChatThread,
+  role: ChatTurn['role'],
+  route: ChatGrantRoute,
+): PolicyLimit {
   return writesScratch(role) && thread.flightMode !== 'balanced'
-    ? { policy: thread.permissionPolicy, grants: thread.permissionGrants ?? [] }
+    ? { policy: thread.permissionPolicy, grants: routeGrants(thread, route) }
     : { policy: 'ask', grants: [] };
+}
+
+/** Every refusal on a signed-out family says the same thing. `then` adds the next step that fits. */
+const signedOutLine = (family: ChatFamily, then = '') =>
+  `${familyName[family]} is signed out of CrewKite. Press Connect on its card in Settings${then}.`;
+
+const KIND_WORDS: Record<Exclude<ChatToolKind, 'other'>, string> = {
+  read: 'reads',
+  search: 'searches',
+  edit: 'edits',
+  command: 'commands',
+};
+
+/** The sign-in a turn runs under: its connection, or its family's own sign-in. */
+function grantRoute(turn: Pick<ChatTurn, 'connectionId' | 'selection'>): ChatGrantRoute {
+  return turn.connectionId ?? turn.selection.family;
+}
+
+/** The kinds allowed on one route. What another route was allowed never reaches it. */
+function routeGrants(thread: ChatThread, route: ChatGrantRoute): ChatToolKind[] {
+  return (thread.grants ?? []).filter((grant) => grant.route === route).map((grant) => grant.kind);
 }
 
 /**
