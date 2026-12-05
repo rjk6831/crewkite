@@ -34,7 +34,7 @@ import {
   toolRunner,
 } from '../chat/git.ts';
 import { ChatService } from '../chat/service.ts';
-import { RemoteEffects } from '../github/effects.ts';
+import { RemoteEffects, type RemoteEffectsDeps } from '../github/effects.ts';
 import { WebhookNotifier } from '../notices/webhook.ts';
 import { type FakeGhAnswer, fakeGh, installedTools } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
@@ -62,7 +62,11 @@ type Crash = 'before' | 'after' | 'journal' | 'running';
 // that is plain git, and the write journal with its ledger on a real store. Nothing reaches the
 // network: gh is the fake one, and git reads only the temporary folder. `chat` leaves the thread
 // to a real thread service, whose one turn writes a file.
-function world(t: TestContext, chat = false) {
+function world(
+  t: TestContext,
+  chat = false,
+  observePushExit?: RemoteEffectsDeps['observePushExit'],
+) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'ck-ledger-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const project = createSyntheticRepository(join(directory, 'project'));
@@ -125,6 +129,7 @@ function world(t: TestContext, chat = false) {
         HOME: directory,
         PATH: [...(crash ? [dying(crash)] : []), gh.bin, tools].join(delimiter),
       },
+      observePushExit,
     });
     t.after(() => effects.close());
     return effects;
@@ -457,6 +462,72 @@ const hookScript = (path: string, body: string) => {
 const onlyRow = (w: World) =>
   String(w.store.db.prepare('SELECT id FROM effect_ledger ORDER BY rowid').get()?.id);
 
+const sshRefusalLine = 'ssh: connect to host fakehost port 22: Connection refused';
+function sshRefusalShim(w: World) {
+  const ssh = join(w.root, '..', 'ssh.sh');
+  hookScript(ssh, `echo '${sshRefusalLine}' >&2; exit 255`);
+  git(w.root, 'config', 'core.sshCommand', ssh);
+  git(w.root, 'remote', 'set-url', '--push', 'origin', `ssh://fakehost${w.github}`);
+}
+
+const refusalPort = Number(process.env.CREWKITE_SSH_REFUSAL_PORT);
+if (process.env.CREWKITE_DIAGNOSE_SSH_REFUSAL === '1') {
+  test('diagnose SSH push refusal', { timeout: 300_000 }, async (t) => {
+    assert.ok(Number.isSafeInteger(refusalPort) && refusalPort > 0 && refusalPort <= 65535);
+    const cases = ['shim-default', 'shim-ssh-variant', 'openssh-loopback'] as const;
+    for (let attempt = 1; attempt <= 20; attempt++) {
+      for (const variant of cases) {
+        await t.test(`${variant} ${attempt}`, async (sample) => {
+          const exits: Parameters<NonNullable<RemoteEffectsDeps['observePushExit']>>[0][] = [];
+          const w = world(sample, false, (exit) => exits.push(exit));
+          if (variant === 'openssh-loopback') {
+            git(
+              w.root,
+              'config',
+              'core.sshCommand',
+              '/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentityFile=none -o ConnectTimeout=3',
+            );
+            git(
+              w.root,
+              'remote',
+              'set-url',
+              '--push',
+              'origin',
+              `ssh://git@127.0.0.1:${refusalPort}${w.github}`,
+            );
+          } else {
+            sshRefusalShim(w);
+            if (variant === 'shim-ssh-variant') git(w.root, 'config', 'ssh.variant', 'ssh');
+          }
+          const effects = w.journal();
+          const result = await w.push(effects, 'origin');
+          const [write] = effects.list(w.taskId);
+          const ledger = w.states();
+          sample.diagnostic(
+            JSON.stringify({
+              variant,
+              attempt,
+              exits,
+              outcome: result.outcome,
+              reason: result.reason,
+              state: write?.state,
+              effectReason: write?.reason,
+              processRecorded: write ? w.store.remoteEffectProcess(write.id) !== null : null,
+              ledger,
+            }),
+          );
+          const expectedLine =
+            variant === 'openssh-loopback'
+              ? `ssh: connect to host 127.0.0.1 port ${refusalPort}: Connection refused`
+              : sshRefusalLine;
+          assert.deepEqual([write?.state, write?.reason], ['refused', expectedLine]);
+          assert.deepEqual(ledger, ['push refused']);
+        });
+      }
+    }
+  });
+}
+
 // Claim: when the controller dies just before or just after an effect lands, the next start and
 // the next try read the authority first. An effect the authority shows is never sent a second
 // time and reads verified, one it does not show is never called done, and a push whose git still
@@ -695,20 +766,11 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   rows.push({
     name: "a GitHub push whose ssh could not connect is refused with ssh's line",
     run: async (w) => {
-      const ssh = join(w.root, '..', 'ssh.sh');
-      hookScript(
-        ssh,
-        "echo 'ssh: connect to host fakehost port 22: Connection refused' >&2; exit 255",
-      );
-      git(w.root, 'config', 'core.sshCommand', ssh);
-      git(w.root, 'remote', 'set-url', '--push', 'origin', `ssh://fakehost${w.github}`);
+      sshRefusalShim(w);
       const effects = w.journal();
       await w.push(effects, 'origin');
       const [write] = effects.list(w.taskId);
-      assert.deepEqual(
-        [write?.state, write?.reason],
-        ['refused', 'ssh: connect to host fakehost port 22: Connection refused'],
-      );
+      assert.deepEqual([write?.state, write?.reason], ['refused', sshRefusalLine]);
       return { ledger: w.states(), sent: 1 };
     },
     expect: { ledger: ['push refused'], sent: 1 },

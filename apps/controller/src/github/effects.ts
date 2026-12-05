@@ -24,7 +24,10 @@ import {
   type Task,
 } from '@crewkite/contracts';
 import { createOwnedProjectCommandRunner } from '../commands/owned-runner.ts';
-import type { OwnedProjectCommandExecution } from '../commands/project-command.ts';
+import type {
+  OwnedProjectCommandExecution,
+  OwnedProjectCommandTerminal,
+} from '../commands/project-command.ts';
 import { executablePin } from '../commands/task-operations.ts';
 import { EffectLedger } from '../effects/ledger.ts';
 import { git } from '../host/source.ts';
@@ -115,6 +118,14 @@ export type RemoteEffectsDeps = {
   changed?: (taskId: string, change: RemoteEffectChange) => void;
   /** Where an ssh remote's name really connects. Tests pass their own ssh configuration. */
   sshHost?: SshHost;
+  /** A diagnostic fixture can inspect the evidence for its synthetic push. */
+  observePushExit?: (exit: {
+    terminal: OwnedProjectCommandTerminal | null;
+    stdoutBytes: number | null;
+    stderrBytes: number | null;
+    stderrCut: boolean;
+    stderr: string;
+  }) => void;
 };
 
 const blocked = (reason: string, next: string): CommandResult => ({
@@ -1611,6 +1622,15 @@ export class RemoteEffects {
     ]);
     this.running.delete(execution);
     const said = stderr.status === 'fulfilled' ? stderr.value.bytes.toString('utf8') : '';
+    if (tool === 'git' && argv[0] === 'push' && this.deps.observePushExit) {
+      this.deps.observePushExit({
+        terminal: terminal.status === 'fulfilled' ? terminal.value : null,
+        stdoutBytes: stdout.status === 'fulfilled' ? stdout.value.bytes.length : null,
+        stderrBytes: stderr.status === 'fulfilled' ? stderr.value.bytes.length : null,
+        stderrCut: stderr.status !== 'fulfilled' || stderr.value.exceeded,
+        stderr: Buffer.from(said).subarray(0, 512).toString('utf8'),
+      });
+    }
     if (unlaunched) return { kind: 'unlaunched' };
     if (
       terminal.status === 'rejected' ||

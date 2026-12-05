@@ -1,0 +1,63 @@
+name: SSH refusal diagnostic
+
+on:
+  push:
+    branches: [test/linux-ssh-refusal]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: SSH refusal (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          echo "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Compare synthetic push refusals
+        shell: bash
+        env:
+          CREWKITE_DIAGNOSE_SSH_REFUSAL: '1'
+        run: |
+          python3 - <<'PY' 2>&1 | tee "$RUNNER_TEMP/ssh-refusal.log"
+          import os
+          import socket
+          import subprocess
+
+          # The bound socket reserves the port throughout the test. No process listens on it.
+          with socket.socket() as endpoint:
+              endpoint.bind(("127.0.0.1", 0))
+              env = dict(os.environ, CREWKITE_SSH_REFUSAL_PORT=str(endpoint.getsockname()[1]))
+              result = subprocess.run([
+                  "node", "--test", "--test-reporter=tap", "--test-name-pattern=diagnose SSH push refusal",
+                  "apps/controller/src/effects/ledger.test.ts",
+              ], env=env, check=False)
+          raise SystemExit(result.returncode)
+          PY
+      - name: Keep all samples
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ssh-refusal-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ssh-refusal.log
+          if-no-files-found: warn
+          retention-days: 7
