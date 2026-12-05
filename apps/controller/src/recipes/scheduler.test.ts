@@ -19,6 +19,8 @@ import {
 } from '@crewkite/contracts';
 import { type ChatScriptStep, createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
 import { chatFailure } from '../chat/adapter.ts';
+import { laneCopy, laneFolder } from '../chat/plan-lanes.ts';
+import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import { Controller, type ControllerOptions } from '../commands/controller.ts';
 import { git } from '../host/source.ts';
 import { installedTools, setup } from '../store/controller-fixture.ts';
@@ -1604,4 +1606,84 @@ test('a merged check failure holds the feature until an explicit retry passes', 
   assert.equal(verified.state, 'ready', JSON.stringify(verified));
   assert.equal(verified.id, failed.id);
   assert(verified.feature?.verified);
+});
+
+test('a provider limit leaves its draft isolated through an explicit feature retry', {
+  timeout: 30000,
+}, async (t) => {
+  const partial = builds('export const net = 1;\n')[0];
+  const h = await open(t, [
+    plan,
+    [
+      partial,
+      {
+        kind: 'fail',
+        stopReason: 'limit',
+        failure: chatFailure({ stage: 'stream', kind: 'usage-limit', message: 'Limit reached.' }),
+      },
+    ],
+    builds('export const net = 2;\n'),
+  ]);
+  const root = h.source.directory;
+  const check = 'node feature-check.mjs';
+  writeFileSync(join(root, 'feature-check.mjs'), "import './net.mjs';\n");
+  git(root, ['add', 'feature-check.mjs']);
+  git(root, [
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '-m',
+    'Declare a feature check',
+  ]);
+  const recipe = h.recipeOf({ kind: 'interval', everyMinutes: 30 });
+  const record = await h.save({
+    ...recipe,
+    schema: 2,
+    run: { ...recipe.run, handoff: { auto: true, mode: 'most-left' } },
+    budget: {
+      maxRuns: 3,
+      maxUsedPercent: { openai: 80, anthropic: 80, google: 80 },
+      maxWaiting: 3,
+    },
+    checks: [{ command: check }],
+    work: {
+      kind: 'long-run',
+      features: [{ id: 'first', request: 'Update net.', checks: [check] }],
+    },
+  });
+  h.controller().clientsChanged(1);
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  const [held] = h.runs(record.id);
+  assert.equal(held.state, 'stopped', JSON.stringify(held));
+  assert.equal(held.feature?.verified, null);
+  assert.match(held.reason ?? '', /draft stays isolated/);
+  const { taskId } = held;
+  const store = h.controller().store;
+  const slice = store.chatThread(taskId)?.plan?.slices[0];
+  assert(slice?.turnId);
+  const folder = laneFolder(chatScratchDirectory(h.controller().home, taskId), 1);
+  assert.equal(readFileSync(join(laneCopy(folder), 'net.mjs'), 'utf8'), 'export const net = 1;\n');
+
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  assert.equal(h.runs(record.id).length, 1);
+  assert.equal(h.schedule(record.id)?.state, 'paused');
+
+  const revision = store.get<Task>('task', taskId)?.revision ?? 0;
+  const retry = await h.run(
+    'RunChatPlan',
+    { taskId, planId: 'p1', sliceId: 1, graphId: 'long-run' },
+    revision,
+  );
+  assert.equal(retry.outcome, 'applied', JSON.stringify(retry));
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  assert.equal(h.runs(record.id)[0].state, 'ready');
+  assert.equal(
+    readFileSync(join(laneCopy(`${folder}-${slice.turnId}`), 'net.mjs'), 'utf8'),
+    'export const net = 1;\n',
+  );
 });

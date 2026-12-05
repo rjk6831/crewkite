@@ -24,7 +24,7 @@ Graphs I can draw myself are not in this release.
 
 Choose Long run as the work of a recurring Glide loop. Give each feature an ID, a request and the recipe checks that verify it. The loop starts one feature at a time from project HEAD and keeps its progress across restarts. A feature is verified when its checks pass on the exact merged copy and that copy holds a change. The run then waits for Accept. A feature that depends on the previous one waits until that candidate is accepted and its verified files are at project HEAD.
 
-If checks fail, retry the feature in its thread or discard the failed attempt before resuming the loop. The loop uses the recipe's allowance and waiting limits. Each candidate stays isolated until I accept it. The loop leaves branch publication to me. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
+If checks fail, retry the feature in its thread or discard the failed attempt before resuming the loop. The loop uses the recipe's allowance and waiting limits. A builder that reaches a provider limit during work leaves its draft isolated and pauses the feature. Retry starts a fresh copy and keeps the earlier draft. Each candidate stays isolated until I accept it. The loop leaves branch publication to me. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
 
 ## What the CLI calls them
 

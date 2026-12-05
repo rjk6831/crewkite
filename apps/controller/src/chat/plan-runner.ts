@@ -1,4 +1,4 @@
-import { closeSync, existsSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   beforeRun,
@@ -667,6 +667,18 @@ export class PlanRunner {
     const folder = laneFolder(this.host.scratchDirectory(task.id), turn.slice);
     const root = this.host.projectPath(task);
     if (!root || !thread.base) throw Error('The project is no longer registered.');
+    if (own?.step === 'build' && this.host.feature?.(task.id) && existsSync(laneCopy(folder))) {
+      const prior = this.host
+        .turns(task.id)
+        .findLast(
+          (entry) =>
+            entry.sequence < turn.sequence &&
+            entry.slice === turn.slice &&
+            (entry.role === 'assistant' || entry.role === 'fixer'),
+        );
+      // A retry starts a fresh lane. Keep the stopped provider's draft with its turn.
+      if (prior?.stopReason === 'limit') renameSync(folder, `${folder}-${prior.id}`);
+    }
     if (own?.step === 'build' || !existsSync(laneCopy(folder)))
       prepareLaneCopy({
         root,
@@ -1273,6 +1285,19 @@ export class PlanRunner {
         (turn.state === 'failed' && turn.failure?.kind === 'usage-limit');
       // A step a schedule's limit kept back says so in the plan's own line.
       const kept = limited ? this.host.keptBack?.(turn.id) : undefined;
+      const feature = limited && !kept ? this.host.feature?.(task.id) : undefined;
+      if (feature) {
+        const effects = openEffectsLine(this.host.openEffects?.(task.id) ?? []);
+        if (effects) this.host.line(task, effects);
+        this.halt(
+          task,
+          `feature ${feature.id} reached a provider limit. The unverified draft stays isolated. Retry from the plan card starts a fresh copy`,
+          true,
+          'limit',
+          'stopped',
+        );
+        return false;
+      }
       this.halt(
         task,
         stopped

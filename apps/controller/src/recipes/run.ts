@@ -14,9 +14,8 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { commandWords } from '../chat/checks.ts';
-import { copyTree, treeDigest } from '../chat/plan-lanes.ts';
+import { treeDigest } from '../chat/plan-lanes.ts';
 import { familyName } from '../chat/prompt.ts';
-import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import type { RecipeThreadSetup } from '../chat/service.ts';
 import { git, scratchPlan } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
@@ -277,21 +276,8 @@ export class RecipeRuns {
       const key: string = hashCanonical([feature, feature.afterPrevious ? previousKey : null]);
       const last = store.recipeFeatureRun(recipeId, key);
       if (last?.feature?.verified && (last.state === 'ready' || last.state === 'accepted')) {
-        if (last.state === 'ready') {
-          const { base, tree } = last.feature.verified;
-          let current = '';
-          try {
-            if (store.chatThread(last.taskId)?.base === base)
-              current = copyTree(root, base, chatScratchDirectory(this.deps.home, last.taskId));
-          } catch {
-            // The controller cannot rely on a candidate it could not read.
-          }
-          if (current !== tree)
-            throw new RecipeRefused(
-              'feature-copy-moved',
-              `The verified copy of feature ${feature.id} changed. Discard the attempt before resuming the loop.`,
-            );
-        }
+        // This receipt is about the candidate when it passed. Accept rechecks its copy, and
+        // a dependent feature verifies its committed base before it starts.
         previous = last;
         previousKey = key;
         continue;

@@ -1,7 +1,7 @@
 import type { ChatPlanSliceRecord, ChatThread, PlanRecipeRun } from '@crewkite/contracts';
-import { listChanges } from '../chat/changes.ts';
+import { listChanges, STAMP_LISTING_MS } from '../chat/changes.ts';
 import { commandWords, enabledChecks } from '../chat/checks.ts';
-import { copyTree } from '../chat/plan-lanes.ts';
+import { treeDigest } from '../chat/plan-lanes.ts';
 import type { PlanChecks } from '../chat/plan-runner.ts';
 
 type Feature = NonNullable<PlanRecipeRun['feature']>;
@@ -29,9 +29,12 @@ export function verifiedFeature(
   try {
     const { project, directory, base } = copy;
     if (thread.flightMode === 'manual' || base !== record.base.commit) return null;
-    const tree = copyTree(project, base, directory);
-    if (tree !== record.base.tree) return null;
-    const paths = new Set(listChanges(project, directory, base).entries.map((entry) => entry.path));
+    const began = performance.now();
+    const late = () => performance.now() - began > STAMP_LISTING_MS;
+    const listing = listChanges(project, directory, base, late);
+    const tree = treeDigest(listing.candidates);
+    if (late() || tree !== record.base.tree) return null;
+    const paths = new Set(listing.entries.map((entry) => entry.path));
     if (!record.merged.paths.some((path) => paths.has(path))) return null;
     const runs: string[] = [];
     for (const check of checks) {
