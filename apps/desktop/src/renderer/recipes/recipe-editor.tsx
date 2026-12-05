@@ -201,7 +201,7 @@ function Runs({
                 <td data-label="By">{run.origin === 'manual' ? 'By you' : 'Loop'}</td>
                 <td data-label="State" className={`rc-run-state is-${run.state}`}>
                   {run.feature && run.state === 'ready'
-                    ? 'Verified. Ready for Accept'
+                    ? 'Verification recorded'
                     : runWords[run.state]}
                   {run.feature ? <small>Feature {run.feature.id}</small> : null}
                   {run.reason ? <small>{run.reason}</small> : null}

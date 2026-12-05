@@ -3672,7 +3672,7 @@ export class ChatService {
       sliceCap: (taskId) => this.deps.store.recipeSliceCap(taskId),
       recipe: (taskId) => this.recipeOf(taskId),
       feature: (taskId) => this.deps.store.recipeRunOf(taskId)?.feature,
-      recordFeatureVerification: (taskId, verified) => {
+      recordFeatureVerification: (taskId, verified, changedFiles) => {
         const run = this.deps.store.recipeRunOf(taskId);
         if (
           !run?.feature ||
@@ -3680,7 +3680,11 @@ export class ChatService {
           (run.state !== 'running' && run.state !== 'asked')
         )
           return false;
-        this.deps.store.updateRecipeRun({ ...run, feature: { ...run.feature, verified } });
+        this.deps.store.updateRecipeRun({
+          ...run,
+          feature: { ...run.feature, verified },
+          changedFiles,
+        });
         return true;
       },
       recordGraph: (task, plan) => {

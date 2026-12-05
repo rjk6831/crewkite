@@ -22,7 +22,7 @@ export function verifiedFeature(
   thread: ChatThread,
   record: ChatPlanSliceRecord | undefined,
   copy: { project: string; directory: string; base: string } | null,
-): Feature['verified'] {
+): { receipt: NonNullable<Feature['verified']>; changedFiles: number } | null {
   if (!copy || !record?.merged?.paths.length || result?.outcome !== 'passed') return null;
   const checks = featureCommands(feature, thread);
   if (!checks?.length) return null;
@@ -33,7 +33,7 @@ export function verifiedFeature(
     const late = () => performance.now() - began > STAMP_LISTING_MS;
     const listing = listChanges(project, directory, base, late);
     const tree = treeDigest(listing.candidates);
-    if (late() || tree !== record.base.tree) return null;
+    if (late() || !listing.files || tree !== record.base.tree) return null;
     const paths = new Set(listing.entries.map((entry) => entry.path));
     if (!record.merged.paths.some((path) => paths.has(path))) return null;
     const runs: string[] = [];
@@ -49,7 +49,7 @@ export function verifiedFeature(
         return null;
       runs.push(run.id);
     }
-    return { base, tree, runs };
+    return { receipt: { base, tree, runs }, changedFiles: listing.files };
   } catch {
     return null;
   }

@@ -1480,6 +1480,7 @@ test('a feature loop retains its verified copy across restart and waits for a de
   await h.when(() => !!h.runs(record.id)[0]?.endedAt);
   const [first] = h.runs(record.id);
   assert.equal(first.state, 'ready', JSON.stringify(first));
+  assert.equal(first.changedFiles, 1);
   assert(first.feature?.verified);
   const head = git(root, ['rev-parse', 'HEAD']).toString().trim();
   assert.equal(first.feature.verified.base, head);
@@ -1673,13 +1674,30 @@ test('a provider limit leaves its draft isolated through an explicit feature ret
   assert.equal(h.runs(record.id).length, 1);
   assert.equal(h.schedule(record.id)?.state, 'paused');
 
-  const revision = store.get<Task>('task', taskId)?.revision ?? 0;
-  const retry = await h.run(
-    'RunChatPlan',
-    { taskId, planId: 'p1', sliceId: 1, graphId: 'long-run' },
-    revision,
-  );
-  assert.equal(retry.outcome, 'applied', JSON.stringify(retry));
+  const retry = async () => {
+    const revision = store.get<Task>('task', taskId)?.revision ?? 0;
+    const result = await h.run(
+      'RunChatPlan',
+      { taskId, planId: 'p1', sliceId: 1, graphId: 'long-run' },
+      revision,
+    );
+    assert.equal(result.outcome, 'applied', JSON.stringify(result));
+  };
+  h.window.percent = null;
+  const release = h.gate();
+  try {
+    await retry();
+    await h.quiet();
+    await stopped(h, taskId);
+  } finally {
+    release();
+  }
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  assert.equal(h.runs(record.id)[0].state, 'stopped');
+  assert.equal(readFileSync(join(laneCopy(folder), 'net.mjs'), 'utf8'), 'export const net = 1;\n');
+  h.window.percent = 60;
+
+  await retry();
   await h.when(() => !!h.runs(record.id)[0]?.endedAt);
   assert.equal(h.runs(record.id)[0].state, 'ready');
   assert.equal(

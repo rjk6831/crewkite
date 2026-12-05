@@ -1,4 +1,13 @@
-import { closeSync, existsSync, lstatSync, openSync, readSync, renameSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import {
   beforeRun,
@@ -269,6 +278,7 @@ export type PlanHost = {
   recordFeatureVerification?: (
     taskId: string,
     verification: NonNullable<NonNullable<PlanRecipeRun['feature']>['verified']>,
+    changedFiles: number,
   ) => boolean;
   /** The saved recipe version a recipe run started the thread from, or null for any other thread. */
   recipe?: (taskId: string) => PlanRecipePart | null;
@@ -667,17 +677,18 @@ export class PlanRunner {
     const folder = laneFolder(this.host.scratchDirectory(task.id), turn.slice);
     const root = this.host.projectPath(task);
     if (!root || !thread.base) throw Error('The project is no longer registered.');
-    if (own?.step === 'build' && this.host.feature?.(task.id) && existsSync(laneCopy(folder))) {
-      const prior = this.host
-        .turns(task.id)
-        .findLast(
-          (entry) =>
-            entry.sequence < turn.sequence &&
-            entry.slice === turn.slice &&
-            (entry.role === 'assistant' || entry.role === 'fixer'),
-        );
-      // A retry starts a fresh lane. Keep the stopped provider's draft with its turn.
-      if (prior?.stopReason === 'limit') renameSync(folder, `${folder}-${prior.id}`);
+    const feature = this.host.feature?.(task.id);
+    const owner = join(folder, 'writer-turn');
+    if (own?.step === 'build' && feature && existsSync(laneCopy(folder))) {
+      const marker = lstatSync(owner, { throwIfNoEntry: false });
+      const prior =
+        marker?.isFile() && marker.size <= 30
+          ? this.host.turn(readFileSync(owner, 'utf8'))
+          : undefined;
+      // The folder records who owned this copy. A retry interrupted before launch never owned it.
+      if (!prior || prior.taskId !== task.id || prior.slice !== turn.slice)
+        renameSync(folder, `${folder}-${turn.id}`);
+      else if (prior.stopReason === 'limit') renameSync(folder, `${folder}-${prior.id}`);
     }
     if (own?.step === 'build' || !existsSync(laneCopy(folder)))
       prepareLaneCopy({
@@ -686,6 +697,8 @@ export class PlanRunner {
         threadScratch: this.host.scratchDirectory(task.id),
         folder,
       });
+    if (feature && (turn.role === 'assistant' || turn.role === 'fixer'))
+      writeFileSync(owner, turn.id, { mode: 0o600 });
     return laneCopy(folder);
   }
 
@@ -2563,7 +2576,10 @@ export class PlanRunner {
       const directory = this.host.scratchDirectory(task.id);
       const copy = project && thread.base ? { project, directory, base: thread.base } : null;
       const verified = verifiedFeature(feature, result, thread, record, copy);
-      if (!verified || !this.host.recordFeatureVerification?.(task.id, verified)) {
+      if (
+        !verified ||
+        !this.host.recordFeatureVerification?.(task.id, verified.receipt, verified.changedFiles)
+      ) {
         this.verdicts(task.id, plan, id, [], true);
         this.put(task, thread, plan, { [id]: { status: 'failed' } });
         return this.stopAt(

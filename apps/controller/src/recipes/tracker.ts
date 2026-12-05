@@ -235,7 +235,12 @@ export class RunTracker {
       event.kind === 'changes-discarded';
     return {
       shape: recipe?.shape ?? 'change',
-      changedFiles: counted ? this.changedFiles(run) : null,
+      changedFiles:
+        run.feature && event.kind === 'plan-ended'
+          ? run.changedFiles
+          : counted
+            ? this.changedFiles(run)
+            : null,
       readings: ENDING.has(event.kind) && run.endedAt === null ? this.readings(run, recipe) : [],
       phase: this.deps.store.chatThread(run.taskId)?.plan?.phase ?? null,
     };
