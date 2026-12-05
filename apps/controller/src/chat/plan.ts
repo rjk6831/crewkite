@@ -37,23 +37,28 @@ const LABELED_PLAN_FENCE = /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n\s*```j
 const JSON_FENCE = /^[ \t]*```json[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
 type PlanFormat = { local?: boolean; correction?: boolean };
+const LOCAL_PLAN_FRAME =
+  /^<\|channel\|>final[ \t]+<\|constrain\|>Plan<\|message\|>\s*(?=```json\b)/;
 
 /** Whether the orchestrator explicitly proposed a plan or was asked to correct one. */
 export function hasPlanBlock(reply: string, format: PlanFormat = {}): boolean {
   return (
     /^[ \t]*```json[ \t]+plan\b/m.test(reply) ||
     (format.local === true &&
-      (format.correction === true || LABELED_PLAN_FENCE.test(reply.trimStart())))
+      (format.correction === true ||
+        LABELED_PLAN_FENCE.test(reply.trimStart()) ||
+        LOCAL_PLAN_FRAME.test(reply.trimStart())))
   );
 }
 
 /** Read one complete JSON block without guessing which of several examples is the plan. */
 function localPlanBody(reply: string, format: PlanFormat): string | undefined {
   if (!format.local) return undefined;
-  const blocks = [...reply.matchAll(JSON_FENCE)];
+  const clean = reply.trim();
+  const blocks = [...clean.matchAll(JSON_FENCE)];
   if (blocks.length !== 1) return undefined;
   const [block] = blocks;
-  const whole = block[0].trim() === reply.trim();
+  const whole = block[0].trim() === clean;
   return whole || format.correction || LABELED_PLAN_FENCE.test(reply.trimStart())
     ? block[1]
     : undefined;
@@ -89,11 +94,19 @@ export function parsePlan(
   reply: string,
   format: PlanFormat = {},
 ): { plan: ChatPlan } | { error: string } {
-  const blocks = [...reply.matchAll(PLAN_FENCE)];
+  const leading = reply.trimStart();
+  if (format.local && leading.startsWith('<|') && !LOCAL_PLAN_FRAME.test(leading))
+    return { error: 'The Local planner returned an unrecognized runtime frame.' };
+  const clean = format.local ? leading.replace(LOCAL_PLAN_FRAME, '') : reply;
+  const blocks = [...clean.matchAll(PLAN_FENCE)];
   // A malformed canonical fence goes back for correction without trying another block.
-  const canonical = /^[ \t]*```json[ \t]+plan\b/m.test(reply);
-  const body = blocks.at(-1)?.[1] ?? (canonical ? undefined : localPlanBody(reply, format));
+  const canonical = /^[ \t]*```json[ \t]+plan\b/m.test(clean);
+  const body = blocks.at(-1)?.[1] ?? (canonical ? undefined : localPlanBody(clean, format));
   if (body === undefined) return { error: 'The reply has no fenced json block tagged plan.' };
+  return parsePlanJson(body, format.local);
+}
+
+function parsePlanJson(body: string, local = false): { plan: ChatPlan } | { error: string } {
   let value: unknown;
   try {
     value = JSON.parse(body);
@@ -103,13 +116,21 @@ export function parsePlan(
         `The plan block is not valid JSON. ${error instanceof Error ? error.message : ''}`.trim(),
     };
   }
+  return validatePlan(value, local);
+}
+
+/** Check the canonical plan after decoding it from a provider's own response format. */
+export function validatePlan(
+  value: unknown,
+  local = false,
+): { plan: ChatPlan } | { error: string } {
   const parsed = ChatPlanSchema.safeParse(value);
   if (parsed.success) return { plan: parsed.data };
   const issues = parsed.error.issues
     .slice(0, 8)
     .map(
       (issue) =>
-        (format.local && issue.code === 'custom' ? rangeProblem(value, issue.path) : undefined) ??
+        (local && issue.code === 'custom' ? rangeProblem(value, issue.path) : undefined) ??
         `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`,
     );
   return { error: `The plan does not match the schema. ${issues.join('; ')}` };

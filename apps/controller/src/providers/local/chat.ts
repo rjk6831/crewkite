@@ -15,10 +15,14 @@ import {
   type ChatFailure,
   type ChatOutputLimit,
   type ChatPermissionOption,
+  ChatPlanSchema,
   type ChatTurnStats,
   LOCAL_REPLY_MARGIN,
   localBudget,
   localReplyFloor,
+  MAX_PLAN_FILE_RANGE_LINES,
+  MAX_PLAN_FILE_RANGES,
+  MAX_PLAN_SLICES,
 } from '@crewkite/contracts';
 import type {
   ChatInput,
@@ -52,6 +56,7 @@ import {
   SEARCH_HITS,
   THREAD_TOOLS,
 } from '../../chat/local-tools.ts';
+import { validatePlan } from '../../chat/plan.ts';
 import {
   attachedLine,
   attachedSection,
@@ -89,6 +94,8 @@ export type LocalConnect = (request: ChatTurnRequest) => Promise<{
   contextLength: number;
   /** True when the runtime takes a reasoning budget for this model, not only a thinking toggle. */
   reasoningBudget?: boolean;
+  /** The native transport can request a JSON schema for a prediction with no tools. */
+  structuredOutput?: true;
   /** What the connect's probe found: true when the runtime took the turn with no token sent. */
   connectedWithoutToken?: boolean;
   modelKey: string;
@@ -372,11 +379,13 @@ async function buildPrompt(
   trim: boolean,
   warn: (message: string) => void,
   threads: boolean,
-  synthesis = false,
+  synthesis?: 'plain' | 'structured',
 ): Promise<Prompt> {
   const room = localPromptRoom(contextLength);
   const count = async (text: string) => (await model.countTokens(text)) + MESSAGE_TOKENS;
   let system = synthesis ? request.systemContext : systemPrompt(request, threads);
+  if (synthesis === 'structured')
+    system += `\n\nFor this prediction, return the corrected plan as one bare JSON object. Tools are unavailable. Omit Markdown and prose. In each file range give path, startLine and lineCount. Use 1 to ${MAX_PLAN_FILE_RANGE_LINES} lines observed in the file, counting the starting line.`;
   let left = room - (await count(system)) - (await count(message));
   if (left < 0) return { kind: 'too-large', tokens: room - left };
 
@@ -743,6 +752,64 @@ const TEXT_CALL_OPENERS = ['<tool_call>', '<function='];
 const HARMONY_START = '<|start|>assistant<|channel|>';
 const HARMONY_CALL =
   /^<\|start\|>assistant<\|channel\|>(?:analysis|commentary) to=functions\.[a-z_][\w-]*(?=\s|<\||$)/;
+// The grammar can cap a count. The shared schema checks the resulting inclusive range and
+// the relationships between slices.
+const planSlice = ChatPlanSchema.shape.slices.element;
+const planRange = planSlice.shape.fileRanges.unwrap().element;
+const correctionRange = planRange.omit({ start: true, end: true }).extend({
+  startLine: planRange.shape.start,
+  lineCount: z.number().int().min(1).max(MAX_PLAN_FILE_RANGE_LINES),
+});
+const correctionSchema = z.strictObject({
+  ...ChatPlanSchema.shape,
+  slices: z
+    .array(
+      planSlice.extend({
+        fileRanges: z.array(correctionRange).max(MAX_PLAN_FILE_RANGES).optional(),
+      }),
+    )
+    .min(1)
+    .max(MAX_PLAN_SLICES),
+});
+const { $schema: _planSchemaVersion, ...planJsonSchema } = z.toJSONSchema(correctionSchema, {
+  target: 'draft-7',
+});
+const CORRECTION_SCHEMA = { type: 'json' as const, jsonSchema: planJsonSchema };
+
+function correctedPlan(text: string) {
+  if (Buffer.byteLength(text) > 65_000 || !text.isWellFormed())
+    return { error: 'The Local planner returned a response outside the plan size limit.' };
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { error: 'The Local planner did not return one complete JSON object.' };
+  }
+  const parsed = correctionSchema.safeParse(value);
+  if (!parsed.success)
+    return { error: 'The Local planner returned JSON outside the correction schema.' };
+  return validatePlan(
+    {
+      ...parsed.data,
+      slices: parsed.data.slices.map(({ fileRanges, ...slice }) => ({
+        ...slice,
+        ...(fileRanges === undefined
+          ? {}
+          : {
+              fileRanges: fileRanges.map(({ path, startLine, lineCount }) => ({
+                path,
+                start: startLine,
+                end: startLine + lineCount - 1,
+              })),
+            }),
+      })),
+    },
+    true,
+  );
+}
+
+const READ_CORRECTION =
+  'Gather only the file facts needed to correct the plan. When you have them, reply Ready. A separate prediction will write the corrected plan.';
 const FINISH_PLAN =
   'Finish the reply now using the original request and the observations here. Tools are unavailable. Follow the original response format, including the complete fenced json plan whenever it was required.';
 
@@ -869,7 +936,7 @@ function startLocalTurn(
     text = null;
   };
   const say = (chunk: string) => {
-    if (!chunk) return;
+    if (!chunk || constrainedPlan) return;
     closeThinking();
     if (text && text.value.length + chunk.length > 65_536) closeText();
     text ??= { id: `${turnId}:item-${++items}`, value: '' };
@@ -893,6 +960,8 @@ function startLocalTurn(
   let lastRoundHasText = false;
   let incompleteToolReply = false;
   let finishingPlan = false;
+  let constrainedPlan = false;
+  let correctedJson = '';
   let exhaustedReads = false;
   let written: TextToolCall[] = [];
   const speak = (chunk: string) => {
@@ -1288,6 +1357,8 @@ function startLocalTurn(
     }
     if (ending) return ended();
     const { model, contextLength, modelKey, fellBack } = connection;
+    constrainedPlan =
+      planner && request.planCorrection === true && connection.structuredOutput === true;
     budgeted = connection.reasoningBudget === true;
     window = contextLength;
     if (connection.connectedWithoutToken !== undefined) {
@@ -1384,7 +1455,12 @@ function startLocalTurn(
     ]
       .filter(Boolean)
       .join('\n\n');
-    const build = (summary: Summary | null, trim: boolean, text = message, synthesis = false) =>
+    const build = (
+      summary: Summary | null,
+      trim: boolean,
+      text = message,
+      synthesis?: 'plain' | 'structured',
+    ) =>
       bounded(
         buildPrompt(
           request,
@@ -1401,7 +1477,11 @@ function startLocalTurn(
     let prompt: Prompt;
     try {
       const saved = scoped ? null : loadSummary(request);
-      prompt = await build(saved, false);
+      prompt = await build(
+        saved,
+        false,
+        constrainedPlan ? `${message}\n\n${READ_CORRECTION}` : message,
+      );
       // The whole conversation leaves less than the reply needs. Earlier turns fold into the
       // summary first, and the prompt is built again with the oldest turns dropping if needed.
       if (prompt.kind === 'over') {
@@ -1531,8 +1611,9 @@ function startLocalTurn(
     // The native loop can end on a raw tool frame after its last allowed read. Make one
     // fresh reply from the original request and actual read results, with no tools offered.
     const finishPlan = async (): Promise<boolean> => {
-      const baseMessage = `${message}\n\n${FINISH_PLAN}`;
-      const base = await build(null, true, baseMessage, true);
+      const mode = constrainedPlan ? 'structured' : 'plain';
+      const baseMessage = constrainedPlan ? message : `${message}\n\n${FINISH_PLAN}`;
+      const base = await build(null, true, baseMessage, mode);
       if (base.kind !== 'fits') return false;
       let next = base;
       let evidence = '';
@@ -1550,7 +1631,7 @@ function startLocalTurn(
             null,
             true,
             `${baseMessage}\n\nRead results [observation]:\n${section}`,
-            true,
+            mode,
           );
           if (candidate.kind !== 'fits' || candidate.tokens > room) continue;
           next = candidate;
@@ -1577,6 +1658,7 @@ function startLocalTurn(
           tokens += (await bounded(model.countTokens(entry.content ?? ''))) + MESSAGE_TOKENS;
         const next = localBudget(contextLength, tokens, budgeted);
         if (!next) {
+          if (constrainedPlan && !finishingPlan && (await finishPlan())) continue;
           if (await fold()) continue;
           starved = true;
           break;
@@ -1594,6 +1676,7 @@ function startLocalTurn(
               ? {}
               : { reasoningBudget: current.reasoningTokens }),
             contextOverflowPolicy: 'stopAtLimit',
+            ...(constrainedPlan && finishingPlan ? { structured: CORRECTION_SCHEMA } : {}),
             maxPredictionRounds: finishingPlan ? 1 : MAX_ROUNDS - rounds.length,
             signal: abort.signal,
             onPredictionFragment: (fragment) => {
@@ -1602,7 +1685,8 @@ function startLocalTurn(
               else counting.reasoning += fragment.tokensCount;
               if (ending || fragment.isStructural) return;
               if (fragment.reasoningType === 'reasoning') think(fragment.content);
-              else if (fragment.reasoningType === 'none') speak(fragment.content);
+              else if (fragment.reasoningType === 'none' && !(constrainedPlan && finishingPlan))
+                speak(fragment.content);
             },
             onMessage: (message) => {
               appended.push(plainMessage(message));
@@ -1613,6 +1697,8 @@ function startLocalTurn(
               closeThinking();
             },
             onPredictionCompleted: (result) => {
+              if (constrainedPlan && finishingPlan)
+                correctedJson = result.nonReasoningContent ?? '';
               rounds.push(result.stats);
               counted.push(counting);
               counting = { reasoning: 0, reply: 0 };
@@ -1634,7 +1720,12 @@ function startLocalTurn(
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
         if (finishingPlan) break;
-        if (planner && (incompleteToolReply || (exhaustedReads && !lastRoundHasText))) {
+        const readyToConstrain =
+          constrainedPlan && (full || limited || !written.length || rounds.length >= MAX_ROUNDS);
+        if (
+          readyToConstrain ||
+          (planner && (incompleteToolReply || (exhaustedReads && !lastRoundHasText)))
+        ) {
           if (await finishPlan()) continue;
           incompleteToolReply = true;
           break;
@@ -1662,7 +1753,9 @@ function startLocalTurn(
     const last = rounds.at(-1);
     if (
       incompleteToolReply ||
-      (finishingPlan && (!lastRoundHasText || last?.stopReason === 'maxPredictedTokensReached'))
+      (finishingPlan &&
+        ((!constrainedPlan && !lastRoundHasText) ||
+          last?.stopReason === 'maxPredictedTokensReached'))
     )
       return finish(
         'error',
@@ -1698,6 +1791,26 @@ function startLocalTurn(
             : 'The local server ended the turn without a reason CrewKite could read.',
         }),
       );
+    if (constrainedPlan) {
+      const parsed = correctedPlan(correctedJson);
+      if ('error' in parsed)
+        return finish(
+          'error',
+          chatFailure({
+            stage: 'finish',
+            kind: 'protocol',
+            message: parsed.error.slice(0, 2048).toWellFormed(),
+            nextAction: 'Retry the turn or pick another model.',
+          }),
+        );
+      const text = `\`\`\`json plan\n${JSON.stringify(parsed.plan)}\n\`\`\``;
+      // Publish only the canonical plan after the single structured prediction passes validation.
+      texts.push(text);
+      const itemId = `${turnId}:item-${++items}`;
+      emit({ type: 'text.delta', turnId, itemId, text });
+      emit({ type: 'text.completed', turnId, itemId, text });
+    }
+
     // The service turns these counts into the output limit line and offers Continue.
     if (last.stopReason === 'maxPredictedTokensReached') {
       const tokens = counted.at(-1) ?? counting;

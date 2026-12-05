@@ -435,6 +435,19 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
   }
   assert.ok('error' in parsePlan(example, localFormat));
   assert.deepEqual(parsePlan(example, correction), { plan });
+  const framed = `<|channel|>final <|constrain|>Plan<|message|>${fenced}`;
+  assert.equal(hasPlanBlock(framed, localFormat), true);
+  assert.deepEqual(parsePlan(framed, localFormat), { plan });
+  assert.ok('error' in parsePlan(`A quoted runtime example:\n${framed}`, localFormat));
+  assert.ok('error' in parsePlan(`<|channel|>analysis<|message|>Evidence\n${fenced}`, correction));
+  assert.ok(
+    'error' in
+      parsePlan(
+        `<|channel|>analysis<|message|>Evidence\n${block(JSON.stringify(plan))}`,
+        correction,
+      ),
+  );
+
   assert.ok('error' in parsePlan(`${fenced}\n\n${fenced}`, correction));
   const oversized = {
     ...plan,

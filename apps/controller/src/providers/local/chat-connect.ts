@@ -34,6 +34,7 @@ export async function connectLocalModel(input: {
     const base = await model.getBasePredictionConfig().catch(() => null);
     return {
       model,
+      structuredOutput: true as const,
       // Every Local budget is a function of the context this instance reports.
       contextLength: await model.getContextLength(),
       reasoningBudget: base?.reasoningBudget !== undefined,

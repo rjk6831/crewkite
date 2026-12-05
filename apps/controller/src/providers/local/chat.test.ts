@@ -60,6 +60,7 @@ function start(
     fellBack?: boolean;
     vision?: boolean;
     reasoningBudget?: boolean;
+    structuredOutput?: true;
   } = {},
 ) {
   const events: AgentEvent[] = [];
@@ -1064,6 +1065,89 @@ test('the Local planner can finish after an unparsed tool frame without running 
     const turn = start(model, 8192, request(0, { role: 'orchestrator', readOnly: true }));
     assert.equal((await turn.handle.result).assistantText, discussion);
     assert.equal(calls.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a trusted native Local correction reads first and returns one schema-checked plan', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    writeFileSync(join(scratch, 'src/f1.ts'), 'export const found = true;\n');
+    const plan = {
+      planId: 'p1',
+      goal: 'Inspect the file.',
+      slices: [
+        {
+          id: 1,
+          title: 'Inspect the file',
+          brief: 'Read the exported constant.',
+          files: ['src/f1.ts'],
+          fileRanges: [{ path: 'src/f1.ts', start: 1, end: 1 }],
+          depends: [],
+          difficulty: 'easy',
+          readOnly: true,
+          doneWhen: [],
+        },
+      ],
+    };
+    const corrected = (startLine: number, lineCount: number) =>
+      JSON.stringify({
+        ...plan,
+        slices: [
+          {
+            ...plan.slices[0],
+            fileRanges: [{ path: 'src/f1.ts', startLine, lineCount }],
+          },
+        ],
+      });
+    const canonical = `\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``;
+    for (const [raw, end] of [
+      [corrected(1, 1), 1],
+      [corrected(1, 120), 120],
+      [corrected(1, 121), null],
+      [corrected(10_000_000, 2), null],
+      [JSON.stringify(plan), null],
+      [canonical, null],
+    ] as const) {
+      const { model, calls } = fakeModel(
+        [
+          { steps: [readOf(1)], stats: {} },
+          { steps: [{ text: 'Ready' }], stats: {} },
+          { steps: [{ text: raw }], stats: {} },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, { role: 'orchestrator', readOnly: true, planCorrection: true }),
+        {
+          structuredOutput: true,
+        },
+      );
+      const result = await turn.handle.result;
+      assert.equal(result.stopReason, end === null ? 'error' : 'done');
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].structured, undefined);
+      assert.ok(calls[0].tools.length > 0);
+      assert.deepEqual(calls[1].tools, []);
+      assert.ok(
+        calls[1].structured && 'type' in calls[1].structured && calls[1].structured.type === 'json',
+      );
+      const jsonSchema = calls[1].structured.jsonSchema;
+      assert.ok(jsonSchema.required.includes('slices'));
+      const count =
+        jsonSchema.properties.slices.items.properties.fileRanges.items.properties.lineCount;
+      assert.deepEqual(count, { type: 'integer', minimum: 1, maximum: 120 });
+      assert.match(calls[1].chat.at(-1)?.content ?? '', /> .*export const found = true/);
+      if (end !== null) {
+        const decoded = JSON.parse(result.assistantText.split('\n')[1]);
+        assert.deepEqual(decoded.slices[0].fileRanges, [{ path: 'src/f1.ts', start: 1, end }]);
+      } else assert.equal(result.assistantText, '');
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

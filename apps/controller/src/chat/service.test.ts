@@ -10196,8 +10196,16 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
         textReply('Read the operation.'),
       ],
     });
+    const corrections: boolean[] = [];
+    const adapter: ChatAdapter = {
+      family: 'local',
+      startTurn(request, emit) {
+        corrections.push(request.planCorrection === true);
+        return local.startTurn(request, emit);
+      },
+    };
     const thread = standalone(t, {
-      adapters: new Map([['local', local]]),
+      adapters: new Map([['local', adapter]]),
       catalog: () => ({ families: [familyEntry('local', 90, null, createTestClock().now())] }),
       localContext: () => 8192,
     });
@@ -10231,6 +10239,7 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
     assert.equal(thread.send('Plan the investigation.', choice).outcome, 'applied');
     await proposed;
     assert.ok(local.requests.every((request) => request.role !== 'ask'));
+    assert.deepEqual(corrections, correction ? [false, false, true] : [false, false]);
     if (correction)
       assert.match(local.requests[2].prompt, /"net\.mjs": lines 1-121 cover 121 lines/);
     const finished = next(

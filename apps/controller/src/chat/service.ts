@@ -3575,14 +3575,7 @@ export class ChatService {
       turns: (taskId) => this.turns(taskId),
       reply: (turn) => text(turn.taskId, turn.assistantMessageId),
       message: (turn) => text(turn.taskId, turn.userMessageId),
-      correction: (turn) => {
-        const entry = this.findEntry(turn.taskId, turn.userMessageId);
-        return (
-          entry?.kind === 'user-message' &&
-          entry.by === 'crewkite' &&
-          entry.text.startsWith(PLAN_RETRY)
-        );
-      },
+      correction: (turn) => isPlanCorrection(this.findEntry(turn.taskId, turn.userMessageId)),
       begin: (task, thread, input, effects, say) => {
         const before = this.newestSequence(task.id);
         const started = this.begin(task, thread, input, effects);
@@ -4656,6 +4649,7 @@ export class ChatService {
           }
         : {}),
       prompt: turnNotes ? `${turnNotes}\n\n${body}` : body,
+      ...(planning && isPlanCorrection(message) ? { planCorrection: true as const } : {}),
       files,
       threadTools,
       systemContext,
@@ -9407,6 +9401,13 @@ function chatMessage(entry: ConversationEntry): ChatMessage | undefined {
   return entry.kind === 'chat-assistant' || entry.kind === 'chat-system'
     ? { ...common, author: entry.author, attachments: [], files: [] }
     : undefined;
+}
+
+/** A correction is a stored controller message, with the request and the validation failure. */
+function isPlanCorrection(entry: ConversationEntry | undefined): boolean {
+  return (
+    entry?.kind === 'user-message' && entry.by === 'crewkite' && entry.text.startsWith(PLAN_RETRY)
+  );
 }
 
 /** The role a turn runs CrewKite's brief as, or nothing when the person wrote its message. */

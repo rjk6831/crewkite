@@ -2,6 +2,7 @@ import type {
   ChatInput,
   ChatMessage,
   GuardToolCallController,
+  LLMActionOpts,
   LLMPredictionStats,
   PredictionResult,
   RawFunctionTool,
@@ -45,6 +46,7 @@ export function fakeModel(
     signal?: AbortSignal;
     maxTokens?: number | false;
     reasoningBudget?: number | false;
+    structured?: LLMActionOpts['structured'];
   }[] = [];
   let next = 0;
   let callId = 0;
@@ -57,6 +59,7 @@ export function fakeModel(
         signal: options.signal,
         maxTokens: options.maxTokens,
         reasoningBudget: options.reasoningBudget,
+        structured: options.structured,
       });
       if (!tools.length && !generateWithoutTools) {
         const stats = { stopReason: 'eosFound' };
@@ -69,12 +72,14 @@ export function fakeModel(
       for (let roundIndex = 0; next < rounds.length; roundIndex++) {
         const round = rounds[next++];
         let content = '';
+        let nonReasoningContent = '';
         let native = false;
         for (const step of round.steps) {
           options.signal?.throwIfAborted();
           if ('text' in step || 'reasoning' in step) {
             const fragment = 'text' in step ? step.text : step.reasoning;
             content += fragment;
+            if ('text' in step) nonReasoningContent += fragment;
             options.onPredictionFragment?.({
               roundIndex,
               content: fragment,
@@ -112,7 +117,7 @@ export function fakeModel(
         }
         clock.now += 1000;
         const stats = { stopReason: 'eosFound', ...round.stats };
-        options.onPredictionCompleted?.({ stats } as PredictionResult);
+        options.onPredictionCompleted?.({ stats, nonReasoningContent } as PredictionResult);
         options.onMessage?.({
           getRole: () => 'assistant',
           getText: () => content,
