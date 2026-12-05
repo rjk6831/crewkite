@@ -126,9 +126,17 @@ function head(text: string, budget: number): string {
 const clipped = (text: string, characters: number) =>
   text.length > characters ? text.slice(0, characters).toWellFormed() : text;
 
-// The input fields an edit names its files in, across the families. Google's client writes to
-// TargetFile.
-const EDIT_PATH_FIELDS = ['file_path', 'notebook_path', 'path', 'filePath', 'paths', 'TargetFile'];
+// The input fields an edit names its files in, across the families. Google's client uses both
+// TargetFile and Path.
+const EDIT_PATH_FIELDS = [
+  'file_path',
+  'notebook_path',
+  'path',
+  'filePath',
+  'paths',
+  'TargetFile',
+  'Path',
+];
 
 /**
  * What an edit's input holds in its path fields. A list gives its entries, and anything else that

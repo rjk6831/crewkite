@@ -1601,7 +1601,7 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
 // Like a real adapter it answers a kind its request grants on its own. It keeps every request.
 function editingAdapter(
   asks: readonly (ChatToolKind | null | { first: ChatToolKind })[],
-  input?: unknown,
+  inputSource?: unknown,
   family: ChatFamily = 'openai',
 ) {
   const requests: ChatTurnRequest[] = [];
@@ -1623,6 +1623,7 @@ function editingAdapter(
           role: request.role,
         });
         if (ask !== undefined) {
+          const input = typeof inputSource === 'function' ? inputSource(request) : inputSource;
           const choice = new Promise<string>((resolve) => {
             answer = resolve;
           });
@@ -4161,6 +4162,33 @@ test('a policy change acts on the running turn, and balanced answers only safe a
       policy: null,
       answered: true,
     },
+    {
+      kind: 'edit',
+      input: ({ scratch }: ChatTurnRequest) => ({
+        Path: join(scratch.directory, 'smoke-balanced.txt'),
+        Content: 'hello\n',
+      }),
+      mode: 'balanced',
+      policy: null,
+      answered: true,
+    },
+    {
+      kind: 'edit',
+      input: ({ scratch }: ChatTurnRequest) => ({
+        Path: join(dirname(scratch.directory), 'outside.mjs'),
+        Content: 'hello\n',
+      }),
+      mode: 'balanced',
+      policy: null,
+      answered: false,
+    },
+    {
+      kind: 'edit',
+      input: { path: 'net.mjs', Path: '../outside.mjs' },
+      mode: 'balanced',
+      policy: null,
+      answered: false,
+    },
     // A path field CrewKite cannot read could name any file, so it is judged outside.
     {
       kind: 'edit',
@@ -4199,7 +4227,6 @@ test('a policy change acts on the running turn, and balanced answers only safe a
     );
     if (row.mode === 'manual')
       store.transaction(() => service.configure({ taskId, permissionPolicy: 'ask' }));
-    const name = `${row.mode} ${row.policy} ${JSON.stringify(row.input)}`;
     const parked = turnReaches(thread, 'waiting-permission');
     const idle = settles(thread);
     // A balanced thread has a reviewer. Its review turn starts after the builder settles, so the
@@ -4215,6 +4242,8 @@ test('a policy change acts on the running turn, and balanced answers only safe a
         : null;
     thread.send('Go.');
     const turn = await parked;
+    const input = typeof row.input === 'function' ? row.input(adapter.requests[0]) : row.input;
+    const name = `${row.mode} ${row.policy} ${JSON.stringify(input)}`;
     assert.equal(adapter.requests[0].permissionPolicy, 'ask', name);
     if (row.policy) {
       const effects: (() => void)[] = [];
