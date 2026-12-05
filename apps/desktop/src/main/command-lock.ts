@@ -43,6 +43,7 @@ const SKIPS_BY_NAME = new Set<Command['command']>([
   'PrepareDependencies',
   // A draft saves nothing and can take three minutes, so it must not hold the window's lock.
   'DraftDesignSystem',
+  'DraftRecipeFromDescription',
   'ProposeRemoteEffect',
   'ConfirmRemoteEffect',
   'CancelRemoteEffect',

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type PlanRecipe, PlanRecipeSchema, type PlanSchedule } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
+import { addBuilder, removeBuilder } from '../settings/preferences.ts';
+import { editCrew, removeCheck, setCheckCommand } from './graph-model.ts';
 import {
   type AnswerPlan,
   changeWords,
@@ -69,9 +71,9 @@ test('the steps and the schedule strip say what a run of the recipe does', () =>
   for (const [name, recipe, keys] of [
     ['a builder alone', base, ['split', 'build', 'merge', 'resolve', 'end']],
     [
-      'checks gate the slice and the merge',
+      'checks gate the slice and the merge, and a failing gate asks for a fix',
       { ...base, checks: [{ command: 'pnpm test' }] },
-      ['split', 'build', 'check', 'merge', 'check-merge', 'resolve', 'end'],
+      ['split', 'build', 'check', 'fix', 'merge', 'check-merge', 'resolve', 'end'],
     ],
     [
       'a reviewer brings the fix, a challenger the challenge',
@@ -82,6 +84,17 @@ test('the steps and the schedule strip say what a run of the recipe does', () =>
       'a report only reads',
       withCrew(['challenger'], { shape: 'report' }),
       ['split', 'read', 'challenge', 'report', 'end-report'],
+    ],
+    [
+      'a graph with no review that challenges each slice and keeps checks off the gate',
+      withCrew(['reviewer', 'challenger'], {
+        checks: [{ command: 'pnpm test' }],
+        graph: {
+          steps: { review: { rounds: 0 }, challenge: { when: 'each-slice' } },
+          checks: { slice: [] },
+        },
+      }),
+      ['split', 'build', 'fix', 'challenge-slice', 'merge', 'check-merge', 'resolve', 'end'],
     ],
   ] as const)
     assert.deepEqual(
@@ -178,6 +191,25 @@ test('the review lists every field that differs, and a revert takes back one lin
     'run.maxSlices',
     'checks.pnpm test',
   ]);
+  // A builder a rule can name has lines of its own, which revert one at a time.
+  const named = {
+    ...base,
+    crew: {
+      ...base.crew,
+      members: base.crew.members.map((item) =>
+        item.role === 'builder' ? { ...item, name: 'Main' } : item,
+      ),
+      builders: [
+        { name: 'Desk', selection: { family: 'local', model: 'local-27b', effort: 'high' } },
+      ],
+    },
+  } as PlanRecipe;
+  assert.deepEqual(recipeChanges(base, named).map(changeWords), [
+    'Builder name: Main (new)',
+    'Builder Desk: Local local-27b, high effort (new)',
+  ]);
+  assert.deepEqual(paths(revertChange(base, named, 'crew.builders.Desk')), ['crew.builder.name']);
+  assert.deepEqual(paths(revertChange(base, named, 'crew.builder.name')), ['crew.builders.Desk']);
   const limits: PlanRecipe = {
     ...scheduled,
     budget: { maxRuns: 9, maxUsedPercent: { openai: 50, anthropic: 80 }, maxWaiting: 3 },
@@ -313,6 +345,30 @@ test('the review lists every field that differs, and a revert takes back one lin
     recipeChanges(paddedName, prepare(revertChange(paddedName, renamed, 'name'), false)),
     [],
   );
+  // A part of the graph reads as the value it runs with, and its Revert puts the saved part back.
+  const challenged = withCrew(['challenger']);
+  const each: PlanRecipe = {
+    ...challenged,
+    graph: { steps: { challenge: { when: 'each-slice' } }, checks: { accept: [] } },
+  };
+  assert.deepEqual(recipeChanges(challenged, each).map(changeWords), [
+    'Challenge: At the end (default) to Each slice',
+    'Accept checks: Every enabled check to None',
+  ]);
+  assert.deepEqual(revertChange(challenged, each, 'graph.challenge').graph, {
+    checks: { accept: [] },
+  });
+  assert.equal(
+    revertChange(each, challenged, 'graph.challenge').graph?.steps?.challenge?.when,
+    'each-slice',
+  );
+  // A new recipe lists only the parts its graph sets.
+  assert.deepEqual(
+    recipeChanges(null, each)
+      .filter((line) => line.path.startsWith('graph.'))
+      .map(changeWords),
+    ['Challenge: Each slice (new)', 'Accept checks: None (new)'],
+  );
   // A check the draft added with stray spaces goes on the Revert of its line.
   const addedPadded: PlanRecipe = { ...base, checks: [{ command: ' pnpm build ' }] };
   assert.deepEqual(revertChange(base, addedPadded, 'checks.pnpm build').checks, []);
@@ -410,6 +466,69 @@ test('a draft shows a problem line exactly when the contract refuses it', () => 
       'a checklist outside the project',
       { ...scheduled, work: { kind: 'checklist', path: '../TODO.md' } },
       ['A path inside the project.'],
+    ],
+    [
+      'a graph its crew can carry',
+      withCrew(['fixer'], {
+        checks: [{ command: 'pnpm test' }],
+        graph: {
+          assign: [{ when: { difficulty: 'hard' }, to: 'fixer' }],
+          checks: { slice: [], merge: ['pnpm test'] },
+        },
+      }),
+      [],
+    ],
+    [
+      'reviews with no reviewer',
+      { ...base, graph: { steps: { review: { rounds: 2 } } } },
+      ['Add a reviewer to the crew, or set reviews to 0.'],
+    ],
+    [
+      'a challenge of each slice in a report',
+      withCrew(['challenger'], {
+        shape: 'report',
+        graph: { steps: { challenge: { when: 'each-slice' } } },
+      }),
+      ['A report challenges its findings once, at the end.'],
+    ],
+    [
+      'a rule that sends slices to a fixer the crew lacks',
+      { ...base, graph: { assign: [{ when: {}, to: 'fixer' }] } },
+      ['The crew has no fixer.'],
+    ],
+    [
+      'a rule that sends hard slices to a Local builder with the fallback off',
+      {
+        ...base,
+        crew: {
+          name: 'Crew',
+          members: [base.crew.members[0], { ...base.crew.members[1], name: 'Main' }],
+          builders: [
+            { name: 'Desk', selection: { family: 'local', model: 'm', effort: 'default' } },
+          ],
+        },
+        graph: { local: { fallback: false }, assign: [{ when: { readOnly: false }, to: 'Desk' }] },
+      },
+      ['Hard slices go to Local only while the Local fallback is on.'],
+    ],
+    [
+      'a named builder with no model',
+      {
+        ...base,
+        crew: {
+          name: 'Crew',
+          members: [base.crew.members[0], { ...base.crew.members[1], name: 'Main' }],
+          builders: [
+            { name: 'Desk', selection: { family: 'openai', model: '', effort: 'default' } },
+          ],
+        },
+      },
+      ['Pick a model for the builder Desk.'],
+    ],
+    [
+      'a stage that names a check the recipe does not hold',
+      { ...base, checks: [{ command: 'pnpm test' }], graph: { checks: { merge: ['pnpm lint'] } } },
+      ['Not a check of this recipe: pnpm lint. Untick it.'],
     ],
   ] as const) {
     // The page checks the draft with stray spaces gone, and the save drops empty check rows.
@@ -509,6 +628,90 @@ test("a file's own version is saved as read, and only a form draft is tidied", (
     checks: [{ command: 'pnpm test' }],
   });
   assert.equal(saveBody({ ...draft, fresh: true }).crew.name, 'Build and review');
+});
+
+test('a recipe with no graph and no named builder saves on schema 1 with the hash it had', () => {
+  // Claim: every saved version and armed loop is named by the hash of the parsed recipe, so a form
+  // save of a recipe that uses neither a graph nor a named builder writes schema 1 and the hash it
+  // had. Either one takes schema 2, and a graph put back to its defaults, or a builder added and
+  // removed again, takes the recipe back.
+  const read = { file: 'current', recipe: base } as const;
+  const save = (draft: PlanRecipe) => saveBody({ draft, read, showsFile: false, fresh: false });
+  assert.equal(hashCanonical(save(structuredClone(base))), hashCanonical(base));
+  const undone = structuredClone(base);
+  editCrew(undone, (crew) => addBuilder(crew, crew.members[1].selection));
+  editCrew(undone, (crew) => removeBuilder(crew, 0));
+  assert.equal(hashCanonical(save(undone)), hashCanonical(base), 'a builder added and removed');
+  const [orchestrator, builder] = base.crew.members;
+  for (const [name, draft] of [
+    ['a graph', { ...base, graph: { local: { fallback: false } } }],
+    [
+      'a named builder',
+      { ...base, crew: { ...base.crew, members: [orchestrator, { ...builder, name: 'Main' }] } },
+    ],
+  ] as const) {
+    const saved = save(draft as PlanRecipe);
+    assert.equal(saved.schema, 2, name);
+    assert.equal(PlanRecipeSchema.safeParse(saved).success, true, name);
+  }
+  for (const [name, graph] of [
+    ['an empty graph', {}],
+    ['steps and checks that set nothing', { steps: {}, checks: {} }],
+    ['a rule list left empty', { assign: [] }],
+  ] as const)
+    assert.equal(
+      hashCanonical(save({ ...base, schema: 2, graph } as PlanRecipe)),
+      hashCanonical(base),
+      name,
+    );
+});
+
+test('a stage of the graph names its checks the way the checks save', () => {
+  // Claim: a stage names its checks by command, so the spaces a save drops from a command go from
+  // the stage too, and an empty row dropped from the checks leaves no empty entry in a stage. An
+  // empty stage stays, since it runs no check.
+  const draft: PlanRecipe = {
+    ...base,
+    checks: [{ command: ' pnpm test ' }, { command: '' }, { command: 'pnpm lint' }],
+    graph: {
+      checks: { slice: [' pnpm test ', ''], merge: [], accept: ['pnpm lint', 'pnpm test '] },
+    },
+  };
+  assert.deepEqual(tidy(draft).graph?.checks, {
+    slice: ['pnpm test', ''],
+    merge: [],
+    accept: ['pnpm lint', 'pnpm test'],
+  });
+  const saved = prepare(draft, false);
+  assert.deepEqual(saved.graph?.checks, {
+    slice: ['pnpm test'],
+    merge: [],
+    accept: ['pnpm lint', 'pnpm test'],
+  });
+  assert.equal(PlanRecipeSchema.safeParse(saved).success, true);
+  // A command edited in Hooks takes its stages along, and one removed leaves them.
+  const edited = structuredClone(saved);
+  setCheckCommand(edited, 0, 'pnpm test:unit');
+  removeCheck(edited, 1);
+  assert.deepEqual(edited.graph?.checks, {
+    slice: ['pnpm test:unit'],
+    merge: [],
+    accept: ['pnpm test:unit'],
+  });
+  assert.equal(PlanRecipeSchema.safeParse(prepare(edited, false)).success, true);
+  // A cleared field leaves its stages, and the stage says so until the command comes back.
+  const cleared = structuredClone(edited);
+  setCheckCommand(cleared, 0, '');
+  assert.deepEqual(cleared.graph?.checks, edited.graph?.checks);
+  assert.ok(
+    recipeProblems(tidy(cleared), ON).some(
+      (problem) =>
+        problem.field === 'graph.checks.slice' &&
+        problem.text === 'Not a check of this recipe: pnpm test:unit. Untick it.',
+    ),
+  );
+  setCheckCommand(cleared, 0, 'pnpm test:unit');
+  assert.deepEqual(cleared, edited);
 });
 
 test('the refresh rule decides an answer by what the editor holds when it lands', () => {

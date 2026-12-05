@@ -1,7 +1,10 @@
 import {
+  DraftRecipeFromDescriptionPayloadSchema,
   type PlanRecipe,
   type PlanRecipeChecks,
   PlanRecipeChecksSchema,
+  type PlanRecipeDescribed,
+  PlanRecipeDescribedSchema,
   type PlanRecipeRead,
   PlanRecipeReadSchema,
   type PlanRecipeRun,
@@ -124,5 +127,32 @@ export async function runRecipe(
   return {
     refused: result.reason ?? 'not-started',
     next: result.next ?? 'The run could not start.',
+  };
+}
+
+export type RecipeDescribed = { draft: PlanRecipeDescribed } | { refused: string; next: string };
+
+/** Asks the orchestrator for a recipe. A draft saves nothing; the editor opens it unsaved. */
+export async function describeRecipe(
+  source: ThreadSource,
+  projectId: string,
+  description: string,
+): Promise<RecipeDescribed> {
+  const parsed = DraftRecipeFromDescriptionPayloadSchema.safeParse({ projectId, description });
+  if (!parsed.success)
+    return { refused: 'recipe-invalid', next: 'Describe the recipe in up to 4000 characters.' };
+  const result = await dispatch(source, 'DraftRecipeFromDescription', parsed.data);
+  if (result.outcome === 'applied' || result.outcome === 'already-applied') {
+    const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
+    return { draft: PlanRecipeDescribedSchema.parse(rest) };
+  }
+  if (result.outcome === 'outcome-unknown')
+    return {
+      refused: 'outcome-unknown',
+      next: 'The controller did not answer. Describe it again once it is connected.',
+    };
+  return {
+    refused: result.reason ?? 'not-drafted',
+    next: result.next ?? 'The draft could not be made.',
   };
 }

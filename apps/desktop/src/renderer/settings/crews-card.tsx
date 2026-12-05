@@ -162,6 +162,7 @@ export function NamedBuilders<C extends BuilderCrew<ChatModelSelection | null>>(
   addClass,
   scope,
   status,
+  describedBy,
   onPending,
   onChange,
 }: {
@@ -176,8 +177,13 @@ export function NamedBuilders<C extends BuilderCrew<ChatModelSelection | null>>(
   addClass: string;
   /** Goes before each control's name for a screen reader, where several crews share a page. */
   scope?: string;
-  /** What a named builder does now, under its model. Only a thread's crew has one. */
+  /**
+   * A line under a named builder's model: what it does now on a thread's crew, or why it cannot
+   * take a turn on a recipe's.
+   */
   status?: (name: string) => ReactNode;
+  /** The ids of the lines under a named builder that describe it, such as its status. */
+  describedBy?: (name: string) => string | undefined;
   /** Hears whether any name field holds a refused name, so a form can hold its Save. */
   onPending?: (pending: boolean) => void;
   onChange: (edit: (crew: C) => C) => void;
@@ -244,6 +250,7 @@ export function NamedBuilders<C extends BuilderCrew<ChatModelSelection | null>>(
             key={index}
             className="crew-builder"
             aria-label={scoped(`Builder ${builder.name}`)}
+            aria-describedby={describedBy?.(builder.name)}
           >
             <BuilderName
               id={`${field}-name`}

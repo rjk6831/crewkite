@@ -30,7 +30,8 @@ import { slug } from './model.ts';
 // controller refuses one for a project it does not hold. A schedules read for one project lists
 // only that project's. For the Harness card, setup-full answers as recipes-schedules with a
 // file not saved yet, setup-partial as recipes-paused with a third recipe and a results read that
-// fails, and setup-empty with no recipe, loop or result.
+// fails, and setup-empty with no recipe, loop or result. Describe a recipe answers with one
+// drafted recipe, and recipes-not-ready refuses it with no orchestrator ready.
 
 const mint = (prefix: string, n: number) => `${prefix}_0${String(n).padStart(25, '0')}`;
 const hex = (digit: string) => digit.repeat(64);
@@ -634,6 +635,24 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
             approved: [],
           });
         }
+        case 'DraftRecipeFromDescription':
+          if (notReady)
+            return blocked(
+              'provider-not-connected',
+              'No orchestrator is ready to draft. Connect a provider in Settings, then describe it again.',
+            );
+          return applied({
+            kind: 'recipe-described',
+            recipe: {
+              ...BUILD,
+              schema: 2,
+              name: 'Nightly test sweep',
+              description: String(payload.description).slice(0, 1000),
+              graph: { steps: { challenge: { when: 'never' } }, checks: { accept: ['pnpm test'] } },
+            },
+            described: ['name', 'description', 'crew', 'checks', 'graph'],
+            defaults: ['shape', 'run', 'trigger', 'work', 'budget'],
+          });
         case 'RunRecipe':
           return applied({ kind: 'recipe-run', run: { ...runs[0], state: 'running' } });
         case 'SetRecipeSchedule':

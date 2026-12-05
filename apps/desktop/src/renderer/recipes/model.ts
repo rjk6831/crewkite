@@ -2,6 +2,7 @@ import {
   type ChatCatalogRead,
   type ChatCrewRole,
   type ChatFamily,
+  crewBuildersProblem,
   MAX_PLAN_SLICES,
   MeteredFamilySchema,
   type PlanRecipe,
@@ -12,6 +13,7 @@ import {
   type PlanRecipeTrigger,
   type PlanSchedule,
   type PlanScheduleState,
+  planRecipeSchemaFor,
   planScheduleLine,
   planScheduleMissedLine,
 } from '@crewkite/contracts';
@@ -22,6 +24,14 @@ import {
   handoffModes,
   permissionPolicies,
 } from '../settings/preferences.ts';
+import {
+  graphParts,
+  graphProblems,
+  pruneGraph,
+  revertGraph,
+  runPolicy,
+  STAGES,
+} from './graph-model.ts';
 
 // What the Recipes page works out from a recipe before it draws anything: the steps a run takes,
 // the lines that differ between two versions and the problems that keep a draft from saving. All
@@ -45,6 +55,12 @@ export const ROLE_ORDER: readonly ChatCrewRole[] = [
 
 export const member = (recipe: PlanRecipe, role: ChatCrewRole): Member | undefined =>
   recipe.crew.members.find((item) => item.role === role);
+
+/**
+ * A named builder's key beside its crew's roles, for its readiness line and its problem field. A
+ * name holds no colon, so it cannot meet a role.
+ */
+export const builderSeat = (name: string) => `builder:${name.toLowerCase()}`;
 
 export const shapeWords: Record<PlanRecipe['shape'], string> = {
   change: 'Changes files',
@@ -215,12 +231,24 @@ export type Step = {
 };
 
 /**
- * The steps a run of this recipe takes, in order. The plan runner fixes the order and who takes
- * each step, so this only leaves out the steps the recipe's crew and checks do not reach.
+ * The steps a run of this recipe takes, in order. The plan runner fixes the order. The graph, or
+ * the crew where the graph says nothing, decides which steps a slice reaches and who fixes, so
+ * this leaves out the steps a run of this recipe does not reach.
  */
 export function recipeSteps(recipe: PlanRecipe): Step[] {
   const has = (role: ChatCrewRole) => member(recipe, role) !== undefined;
-  const checks = recipe.checks.some((check) => check.command.trim());
+  const policy = runPolicy(recipe);
+  const runs = (list: readonly string[] | null) => (list?.length ?? 0) > 0;
+  const reviews = Math.min(policy.reviewRounds, policy.fixLimit + 1);
+  const challenged = policy.challenge === 'each-slice';
+  // A check that fails at the gate asks for a fix the way a review or a challenge does.
+  const finders = [
+    runs(policy.checks.slice) && 'the checks',
+    reviews > 0 && 'the review',
+    challenged && 'the challenge',
+  ].filter((finder) => finder !== false);
+  const found =
+    finders.length > 1 ? `${finders.slice(0, -1).join(', ')} or ${finders.at(-1)}` : finders[0];
   const slices = recipe.run.maxSlices;
   const rows: Omit<Step, 'id'>[] = [];
   const add = (
@@ -246,19 +274,28 @@ export function recipeSteps(recipe: PlanRecipe): Step[] {
     add('end-report', 'End with the report.', null, null);
   } else {
     add('build', 'Build each slice in its own copy.', 'Builder', 'builder', true);
-    if (checks) add('check', 'Run the checks on the slice.', null, null, true);
-    if (has('reviewer')) {
-      add('review', 'Review the slice.', 'Reviewer', 'reviewer', true);
+    if (runs(policy.checks.slice)) add('check', 'Run the checks on the slice.', null, null, true);
+    if (reviews > 0)
       add(
-        'fix',
-        'Fix what the review found, up to 2 rounds.',
-        has('fixer') ? 'Fixer' : "The slice's own model",
-        has('fixer') ? 'fixer' : 'builder',
+        'review',
+        reviews === 1 ? 'Review the slice once.' : `Review the slice, up to ${reviews} times.`,
+        'Reviewer',
+        'reviewer',
         true,
       );
-    }
+    if (finders.length > 0 && policy.fixLimit > 0)
+      add(
+        'fix',
+        `Fix what ${found} found, up to ${policy.fixLimit} ${policy.fixLimit === 1 ? 'round' : 'rounds'}.`,
+        policy.fixBy === 'fixer' ? 'Fixer' : "The slice's own model",
+        policy.fixBy === 'fixer' ? 'fixer' : 'builder',
+        true,
+      );
+    if (challenged)
+      add('challenge-slice', 'Challenge the slice.', 'Challenger', 'challenger', true);
     add('merge', "Merge the slice into the thread's copy.", null, null, true);
-    if (checks) add('check-merge', 'Run the checks on the merged copy.', null, null, true);
+    if (runs(policy.checks.merge))
+      add('check-merge', 'Run the checks on the merged copy.', null, null, true);
     add(
       'resolve',
       'Resolve a merge conflict when one comes up.',
@@ -266,7 +303,7 @@ export function recipeSteps(recipe: PlanRecipe): Step[] {
       'orchestrator',
       true,
     );
-    if (has('challenger'))
+    if (policy.challenge === 'end')
       add('challenge', 'Challenge the result once.', 'Challenger', 'challenger');
     add('end', 'Stop at ready for Accept.', null, null);
   }
@@ -334,6 +371,23 @@ export function recipeFields(
           ? 'Allowed'
           : 'Not allowed',
     );
+    if (found.name) add(`crew.${role}.name`, `${name} name`, found.name);
+  }
+  // A rule can send slices to a named builder, so the review shows each one the save keeps.
+  for (const named of recipe.crew.builders ?? []) {
+    const { family, model: id, effort } = named.selection;
+    const subagents =
+      named.allowSubagents === undefined
+        ? ''
+        : named.allowSubagents
+          ? ', subagents allowed'
+          : ', subagents not allowed';
+    add(
+      `crew.builders.${named.name}`,
+      `Builder ${named.name}`,
+      `${familyName(family)} ${model(family, id)}, ${effort} effort${subagents}`,
+      stable(named),
+    );
   }
   add('run.flightMode', 'Flight mode', label(flightModes, recipe.run.flightMode));
   add(
@@ -352,6 +406,9 @@ export function recipeFields(
     const command = check.command.trim();
     add(`checks.${command}`, 'Check', command);
   }
+  // A part the graph leaves out reads as the value it runs with, so its line names that value.
+  for (const part of graphParts(recipe))
+    add(part.path, part.label, part.value, part.raw === undefined ? 'default' : stable(part.raw));
   add('trigger', 'Starts', triggerWords(recipe.trigger, when), stable(recipe.trigger));
   if (recipe.work)
     add(
@@ -464,8 +521,11 @@ export function recipeChanges(
     : null;
   for (const row of after) {
     if (row.path === 'run.flightMode' && crewOrder) changes.push(crewOrder);
-    if (row.path === 'trigger' && checkOrder) changes.push(checkOrder);
+    // The graph's lines follow the checks, so the check order line goes before the first one.
+    if (row.path === 'graph.review' && checkOrder) changes.push(checkOrder);
     seen.add(row.path);
+    // A new recipe lists only the parts of its graph it sets, since the rest is what any run does.
+    if (!saved && row.path.startsWith('graph.') && row.stored === 'default') continue;
     const old = before.get(row.path);
     if (old?.stored !== row.stored)
       changes.push({
@@ -504,7 +564,16 @@ export function revertChange(saved: PlanRecipe, draft: PlanRecipe, path: string)
     next.crew.members = savedOrder(next.crew.members, roles(next), roles(saved));
   else if (head === 'check-order')
     next.checks = savedOrder(next.checks, commands(next), commands(saved));
-  else if (head === 'crew' && key) {
+  else if (head === 'graph') revertGraph(saved, next, path);
+  else if (head === 'crew' && key === 'builders' && leaf) {
+    // A builder's name holds no dot, so the path ends with the whole name.
+    const old = saved.crew.builders?.findIndex((builder) => builder.name === leaf) ?? -1;
+    const list = (next.crew.builders ?? []).filter((builder) => builder.name !== leaf);
+    const was = saved.crew.builders?.[old];
+    if (was) list.splice(Math.min(old, list.length), 0, structuredClone(was));
+    if (list.length > 0) next.crew.builders = list;
+    else delete next.crew.builders;
+  } else if (head === 'crew' && key) {
     const role = key as ChatCrewRole;
     const old = member(saved, role);
     const now = member(next, role);
@@ -517,7 +586,10 @@ export function revertChange(saved: PlanRecipe, draft: PlanRecipe, path: string)
         };
       else if (leaf === 'effort')
         now.selection = { ...now.selection, effort: old.selection.effort };
-      else if (old.allowSubagents === undefined) delete now.allowSubagents;
+      else if (leaf === 'name') {
+        if (old.name === undefined) delete now.name;
+        else now.name = old.name;
+      } else if (old.allowSubagents === undefined) delete now.allowSubagents;
       else now.allowSubagents = old.allowSubagents;
     } else if (old) {
       const at = savedPlace(roles(next), roles(saved), saved.crew.members.indexOf(old));
@@ -569,7 +641,9 @@ export function addMember(recipe: PlanRecipe, item: Member): void {
 /** The metered families a budget must set a limit for, in the order the form lists them. */
 export function limitFamilies(recipe: PlanRecipe): MeteredFamily[] {
   if (recipe.run.handoff.auto) return [...MeteredFamilySchema.options];
-  const named = new Set(recipe.crew.members.map((item) => item.selection.family));
+  const named = new Set(
+    [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map((item) => item.selection.family),
+  );
   return MeteredFamilySchema.options.filter((family) => named.has(family));
 }
 
@@ -622,11 +696,17 @@ export function recipeProblems(
     add('crew', 'A recipe needs an orchestrator and a builder.');
   for (const item of recipe.crew.members)
     if (!item.selection.model) add(`crew.${item.role}`, `Pick a model for the ${item.role}.`);
+  for (const item of recipe.crew.builders ?? [])
+    if (!item.selection.model)
+      add(`crew.${builderSeat(item.name)}`, `Pick a model for the builder ${item.name}.`);
   if (recipe.shape === 'report' && !member(recipe, 'challenger'))
     add('crew', 'A report needs a challenger.');
+  const builders = crewBuildersProblem(recipe.crew);
+  if (builders) add('crew', builders);
   const { maxSlices } = recipe.run;
   if (!(Number.isInteger(maxSlices) && maxSlices >= 1 && maxSlices <= MAX_PLAN_SLICES))
     add('run.maxSlices', `Between 1 and ${MAX_PLAN_SLICES}.`);
+  for (const problem of graphProblems(recipe)) add(problem.field, problem.text);
   const commands = new Set<string>();
   for (const [index, check] of recipe.checks.entries()) {
     if (!oneLine(check.command)) add(`checks.${index}`, 'A command is one line.');
@@ -701,24 +781,41 @@ export function blankRecipe(catalog: ChatCatalogRead | null): PlanRecipe {
 }
 
 /**
- * The draft with stray spaces gone from its name and each command. Rows left empty stay, so the
- * problems name the rows the form shows.
+ * The draft with stray spaces gone from its name and each command. A stage of the graph names its
+ * checks by command, so its entries lose the same spaces and still match their checks. Rows left
+ * empty stay, so the problems name the rows the form shows.
  */
 export function tidy(draft: PlanRecipe): PlanRecipe {
   const next = structuredClone(draft);
   next.name = next.name.trim();
   next.checks = next.checks.map((check) => ({ command: check.command.trim() }));
+  const stages = next.graph?.checks;
+  if (stages)
+    for (const stage of STAGES) {
+      const list = stages[stage];
+      if (list) stages[stage] = list.map((command) => command.trim());
+    }
   return next;
 }
 
 /**
- * A form draft as it saves: tidied, with check rows left empty dropped. A recipe that was never
- * saved takes its name as its crew's name.
+ * A form draft as it saves: tidied, with check rows left empty dropped from the checks and from
+ * each stage, and with the parts of the graph that set nothing gone. It takes schema 1 unless it
+ * holds a graph or names a builder, so a recipe that uses neither keeps its file and its hash. A
+ * recipe that was never saved takes its name as its crew's name.
  */
 export function prepare(draft: PlanRecipe, fresh: boolean): PlanRecipe {
   const next = tidy(draft);
   if (fresh) next.crew.name = next.name.slice(0, 60) || 'Crew';
   next.checks = next.checks.filter((check) => check.command);
+  const stages = next.graph?.checks;
+  if (stages)
+    for (const stage of STAGES) {
+      const list = stages[stage];
+      if (list) stages[stage] = list.filter(Boolean);
+    }
+  pruneGraph(next);
+  next.schema = planRecipeSchemaFor(next);
   return next;
 }
 
