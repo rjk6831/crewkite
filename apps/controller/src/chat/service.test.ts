@@ -1653,6 +1653,7 @@ function editingAdapter(
   asks: readonly (ChatToolKind | null | { first: ChatToolKind })[],
   inputSource?: unknown,
   family: ChatFamily = 'openai',
+  editTarget?: () => string | null,
 ) {
   const requests: ChatTurnRequest[] = [];
   const adapter: ChatAdapter = {
@@ -1686,24 +1687,27 @@ function editingAdapter(
               title: 'net',
               input,
             });
-          emit({
-            type: 'permission.requested',
-            turnId,
-            requestId: 'edit-1',
-            callId: ask ? 'call-1' : null,
-            ...(ask && typeof ask === 'object' ? { kind: ask.first } : {}),
-            question: 'Go ahead?',
-            detail: null,
-            ...((input as { deletes?: boolean } | undefined)?.deletes ? { deletes: true } : {}),
-            ...((input as { reason?: string } | undefined)?.reason
-              ? { reason: (input as { reason: string }).reason }
-              : {}),
-            options: [
-              { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
-              { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
-              { id: 'deny', label: 'Deny', kind: 'deny' },
-            ],
-          });
+          emit(
+            {
+              type: 'permission.requested',
+              turnId,
+              requestId: 'edit-1',
+              callId: ask ? 'call-1' : null,
+              ...(ask && typeof ask === 'object' ? { kind: ask.first } : {}),
+              question: 'Go ahead?',
+              detail: null,
+              ...((input as { deletes?: boolean } | undefined)?.deletes ? { deletes: true } : {}),
+              ...((input as { reason?: string } | undefined)?.reason
+                ? { reason: (input as { reason: string }).reason }
+                : {}),
+              options: [
+                { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
+                { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
+                { id: 'deny', label: 'Deny', kind: 'deny' },
+              ],
+            },
+            editTarget,
+          );
           const kind = typeof ask === 'string' ? ask : ask?.first;
           if (kind && request.permissionGrants?.includes(kind))
             emit({
@@ -4320,6 +4324,55 @@ test('a policy change acts on the running turn, and balanced answers only safe a
       resolved?.type === 'permission.resolved' && resolved.choice,
       row.answered ? 'allow-once' : 'deny',
       name,
+    );
+  }
+});
+
+test('balanced answers an edit using the adapter target at the ask', async (t) => {
+  const crew: ChatCrew = {
+    name: 'Pair',
+    members: [
+      { role: 'builder', selection },
+      { role: 'reviewer', selection },
+    ],
+  };
+  const cases = [
+    { input: {}, target: 'net.mjs', answered: true },
+    { input: { Path: 'net.mjs' }, target: null, answered: false },
+  ];
+  for (const { input, target, answered } of cases) {
+    const adapter = editingAdapter(['edit'], input, 'openai', () => target);
+    const thread = standalone(t, { adapters: new Map([['openai', adapter]]) });
+    const { store, service, taskId } = thread;
+    store.transaction(() => service.configure({ taskId, crew, flightMode: 'balanced' }));
+    const parked = turnReaches(thread, 'waiting-permission');
+    const idle = settles(thread);
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        (event.payload as { text: string }).text.startsWith('Crew '),
+    );
+    thread.send('Go.');
+    const turn = await parked;
+    await new Promise((resolve) => setImmediate(resolve));
+    const open = thread.read().turns[0].state === 'waiting-permission';
+    if (open) {
+      const effects: (() => void)[] = [];
+      store.transaction(() =>
+        service.resolvePermission(
+          { taskId, turnId: turn.id, requestId: 'edit-1', choice: 'deny' },
+          effects,
+        ),
+      );
+      for (const effect of effects) effect();
+    }
+    await idle;
+    await ended;
+    const resolved = agentEvents(thread).find((event) => event.type === 'permission.resolved');
+    assert.equal(
+      resolved?.type === 'permission.resolved' && resolved.choice,
+      answered ? 'allow-once' : 'deny',
     );
   }
 });

@@ -171,8 +171,13 @@ export interface ChatAdapter {
   /**
    * Start one turn. Emit events in order. Resolve `result` once the native process is
    * finished, whether it succeeded, was stopped or failed. Never throw after returning.
+   * An edit ask can carry a live target check. Null means the adapter cannot verify the target.
+   * Only the controller uses this check. It stays out of the event journal.
    */
-  startTurn(request: ChatTurnRequest, emit: (event: AgentEvent) => void): ChatTurnHandle;
+  startTurn(
+    request: ChatTurnRequest,
+    emit: (event: AgentEvent, editTarget?: () => string | null) => void,
+  ): ChatTurnHandle;
 }
 
 const POLICY_RANK: Record<ChatPermissionPolicy, number> = {

@@ -17,9 +17,11 @@ import {
   type ChatTurnResult,
   chatFailure,
 } from '../../chat/adapter.ts';
+import { scratchPath } from '../../chat/local-tools.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
 import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
 import { SubagentTracker } from '../../chat/subagents.ts';
+import { editPathValues } from '../../chat/thread-reader.ts';
 import type { ThreadToolsServer } from '../../chat/thread-tools/broker.ts';
 import { turnTools } from '../../chat/thread-tools/turn.ts';
 import { frameTrace } from '../../chat/trace.ts';
@@ -126,6 +128,37 @@ const diffContent = z.object({
   newText: z.string().catch(''),
 });
 const location = z.object({ path: z.string() });
+
+// One target can accumulate across frames. A conflict sticks for the life of the call.
+type EditTarget = string | null | undefined;
+
+function editTarget(
+  scratch: string,
+  update: ToolUpdate,
+  kind: ChatToolKind,
+  previous?: { kind: ChatToolKind; target: EditTarget },
+): EditTarget {
+  if (previous && previous.kind !== kind && (previous.kind === 'edit' || kind === 'edit'))
+    return null;
+  let target = previous?.target;
+  if (kind !== 'edit' || target === null) return target;
+  const paths = editPathValues(update.rawInput);
+  if (update.rawInput !== undefined && !paths.length) return null;
+  for (const entry of update.locations ?? []) paths.push(location.safeParse(entry).data?.path);
+  for (const entry of update.content ?? [])
+    if (fields(entry).type === 'diff') paths.push(diffContent.safeParse(entry).data?.path);
+  for (const path of paths) {
+    if (typeof path !== 'string') return null;
+    try {
+      const next = scratchPath(scratch, path).relative;
+      if (!next || (target !== undefined && target !== next)) return null;
+      target = next;
+    } catch {
+      return null;
+    }
+  }
+  return target;
+}
 const usageUpdate = z.object({ used: z.number().nonnegative(), size: z.number().nonnegative() });
 const planUpdate = z.object({
   entries: z.array(
@@ -608,6 +641,7 @@ type Call = {
   /** The agent's own wording, kept so a later permission request can name the tool. */
   title: string | null;
   rawInput: unknown;
+  target: EditTarget;
   denied: boolean;
   done: boolean;
   /** Paths inside the scratch copy, relative to it. */
@@ -641,8 +675,8 @@ export function googleChatAdapter(deps: {
       const scratch = resolve(request.scratch.directory);
       const groups: number[] = [];
       let closed = false;
-      const send = (event: AgentEvent) => {
-        if (!closed) emit(event);
+      const send = (event: AgentEvent, target?: () => string | null) => {
+        if (!closed) emit(event, target);
       };
 
       // The launch can fail before any process exists. The person still gets events and a result.
@@ -709,7 +743,10 @@ export function googleChatAdapter(deps: {
       const childCards = new Set<string>();
       // What each subagent session said about its calls, so its permission request is judged on
       // the same kind, title and paths a parent call would be. Bounded like the trace.
-      const childCalls = new Map<string, ToolUpdate>();
+      const childCalls = new Map<
+        string,
+        { update: ToolUpdate; kind: ChatToolKind; target: EditTarget; deletes: boolean }
+      >();
       function subagentFor(session: unknown): string | null {
         if (typeof session !== 'string' || session === '' || session === sessionId) return null;
         const known = childSessions.get(session);
@@ -864,21 +901,31 @@ export function googleChatAdapter(deps: {
           ...(call.truncated ? { truncated: true } : {}),
         });
       }
-      function upsert(update: ToolUpdate): Call {
+      function upsert(
+        observed: ToolUpdate,
+        prior?: { update: ToolUpdate; kind: ChatToolKind; target: EditTarget; deletes: boolean },
+      ): Call {
+        const update = prior
+          ? { ...prior.update, ...defined(observed), toolCallId: observed.toolCallId }
+          : observed;
         let call = calls.get(update.toolCallId);
         const fresh = !call;
+        const previous = call ?? prior;
+        const kind = update.kind ? toolKind(update.kind) : (previous?.kind ?? 'other');
+        const target = editTarget(scratch, observed, kind, previous);
         if (!call) {
           closeItem();
           call = {
             id: update.toolCallId,
-            kind: toolKind(update.kind),
+            kind,
             title: update.title?.trim() || null,
             rawInput: update.rawInput,
+            target,
             denied: false,
             done: false,
             paths: new Set(),
             outside: false,
-            deletes: deletingKinds.has(update.kind ?? ''),
+            deletes: prior?.deletes === true || deletingKinds.has(update.kind ?? ''),
             diffs: new Map(),
             seen: '',
             written: 0,
@@ -886,7 +933,8 @@ export function googleChatAdapter(deps: {
           };
           calls.set(call.id, call);
         } else {
-          if (update.kind) call.kind = toolKind(update.kind);
+          call.kind = kind;
+          call.target = target;
           if (deletingKinds.has(update.kind ?? '')) call.deletes = true;
           if (update.title?.trim()) call.title = update.title.trim();
           if (update.rawInput !== undefined) call.rawInput = update.rawInput;
@@ -1086,17 +1134,25 @@ export function googleChatAdapter(deps: {
         const parsed = toolUpdate.safeParse(raw);
         if (!parsed.success) return;
         const known = childCalls.get(parsed.data.toolCallId);
-        if (known || childCalls.size < 4096)
-          childCalls.set(parsed.data.toolCallId, {
-            ...known,
+        if (known || childCalls.size < 4096) {
+          const update = {
+            ...known?.update,
             ...defined(parsed.data),
             toolCallId: parsed.data.toolCallId,
+          };
+          const kind = toolKind(update.kind);
+          childCalls.set(parsed.data.toolCallId, {
+            update,
+            kind,
+            target: editTarget(scratch, parsed.data, kind, known),
+            deletes: known?.deletes === true || deletingKinds.has(update.kind ?? ''),
           });
+        }
         // A call the person was asked about has a card, and its result belongs on it.
         if (childCards.has(parsed.data.toolCallId)) tool(raw, false);
         else if (
           parsed.data.status === 'completed' &&
-          toolKind(childCalls.get(parsed.data.toolCallId)?.kind ?? parsed.data.kind) === 'edit' &&
+          (childCalls.get(parsed.data.toolCallId)?.kind ?? toolKind(parsed.data.kind)) === 'edit' &&
           !countedChildEdits.has(parsed.data.toolCallId)
         ) {
           countedChildEdits.add(parsed.data.toolCallId);
@@ -1208,15 +1264,7 @@ export function googleChatAdapter(deps: {
           return reply(live, id, declined);
         }
         const asked = parsed.data.toolCall;
-        const call = upsert(
-          child
-            ? {
-                ...childCalls.get(asked.toolCallId),
-                ...defined(asked),
-                toolCallId: asked.toolCallId,
-              }
-            : asked,
-        );
+        const call = upsert(asked, child ? childCalls.get(asked.toolCallId) : undefined);
         if (child) {
           childCards.add(call.id);
           if (call.title) subagents.update(child, child, { action: call.title });
@@ -1232,12 +1280,14 @@ export function googleChatAdapter(deps: {
         // Edits land only in the scratch copy, so allow-edits and allow-all answer an edit only when
         // it names paths and all of them are inside. allow-all answers every other kind.
         const policy = limit.policy;
+        const target = call.target;
+        const verifiedEdit = call.kind === 'edit' && !call.done && !!target;
         const permitted =
           allow &&
           (call.kind === 'edit'
             ? (policy === 'allow-edits' || policy === 'allow-all') &&
               call.paths.size > 0 &&
-              !call.outside
+              verifiedEdit
             : policy === 'allow-all')
             ? allow
             : undefined;
@@ -1246,41 +1296,56 @@ export function googleChatAdapter(deps: {
         // paths outside the scratch copy is still the person's call. A grant never covers
         // `other`, because that kind says nothing about what the call does.
         const granted =
-          call.kind !== 'other' && limit.grants.includes(call.kind) && !call.outside
+          call.kind !== 'other' &&
+          limit.grants.includes(call.kind) &&
+          (call.kind === 'edit' ? verifiedEdit : !call.outside)
             ? (options.find((option) => option.kind === 'allow-thread') ?? allow)
             : undefined;
-        const automatic = refuses ? reject : (granted ?? permitted);
+        const automatic = refuses ? reject : target === null ? undefined : (granted ?? permitted);
         const by = refuses ? 'read-only' : granted ? 'thread-grant' : 'policy';
         const requestId = `${turnId}:permission:${++permissionCount}`;
         const detail = permissionDetail(call.rawInput, call.paths, scratch);
+        const deletes = call.deletes;
+        const controllerTarget = () =>
+          verifiedEdit &&
+          call.kind === 'edit' &&
+          call.target === target &&
+          !call.done &&
+          call.deletes === deletes &&
+          editPathValues(call.rawInput).length > 0
+            ? (target ?? null)
+            : null;
         if (!automatic)
           pending.set(requestId, {
             rpc: id,
             callId: call.id,
             options: new Map(options.map((option) => [option.id, option.kind])),
           });
-        send({
-          type: 'permission.requested',
-          turnId,
-          requestId,
-          callId: call.id,
-          question: clip(
-            call.title
-              ? call.title.endsWith('?')
-                ? call.title
-                : `Allow ${call.title}?`
-              : 'Allow this action?',
-            4000,
-          ),
-          detail,
-          options,
-          ...(call.deletes ? { deletes: true as const } : {}),
-          kind: call.kind,
-          // A grant covers the scratch copy only, so the card says why this one asks.
-          ...(!automatic && call.outside && limit.grants.includes(call.kind)
-            ? { reason: 'Asked because it touches paths outside the scratch copy.' }
-            : {}),
-        });
+        send(
+          {
+            type: 'permission.requested',
+            turnId,
+            requestId,
+            callId: call.id,
+            question: clip(
+              call.title
+                ? call.title.endsWith('?')
+                  ? call.title
+                  : `Allow ${call.title}?`
+                : 'Allow this action?',
+              4000,
+            ),
+            detail,
+            options,
+            ...(call.deletes ? { deletes: true as const } : {}),
+            kind: call.kind,
+            // A grant covers the scratch copy only, so the card says why this one asks.
+            ...(!automatic && call.outside && limit.grants.includes(call.kind)
+              ? { reason: 'Asked because it touches paths outside the scratch copy.' }
+              : {}),
+          },
+          call.kind === 'edit' || target === null ? controllerTarget : undefined,
+        );
         if (automatic) {
           if (refuses) call.denied = true;
           else if (call.kind === 'edit') allowedEdit(automatic.kind, false);

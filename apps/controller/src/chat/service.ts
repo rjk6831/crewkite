@@ -553,6 +553,7 @@ type LiveTurn = {
       callId: string | null;
       question: string;
       deletes: boolean;
+      editTarget?: () => string | null;
     }
   >;
   /**
@@ -4289,8 +4290,8 @@ export class ChatService {
     this.usageOpened(turn);
     // A secret of a server this turn started never reaches the thread, the trace or a prompt card.
     const secrets = request.mcp?.secrets ?? [];
-    live.handle = adapter.startTurn(request, (event) =>
-      this.record(turn, live, scrubSecrets(event, secrets)),
+    live.handle = adapter.startTurn(request, (event, editTarget) =>
+      this.record(turn, live, scrubSecrets(event, secrets), false, editTarget),
     );
     try {
       this.deps.store.transaction(() => this.saveGroups(turn.id, live));
@@ -4707,7 +4708,13 @@ export class ChatService {
     }
   }
 
-  private record(turn: ChatTurn, live: LiveTurn, value: AgentEvent, settling = false) {
+  private record(
+    turn: ChatTurn,
+    live: LiveTurn,
+    value: AgentEvent,
+    settling = false,
+    editTarget?: () => string | null,
+  ) {
     if (live.finished) return;
     const parsed = AgentEventSchema.safeParse(value);
     let event: AgentEvent;
@@ -4765,6 +4772,7 @@ export class ChatService {
         callId: event.callId,
         question: event.question,
         deletes: event.deletes === true,
+        editTarget,
       });
     if (event.type === 'permission.resolved') live.permissions.delete(event.requestId);
     try {
@@ -4868,7 +4876,13 @@ export class ChatService {
     if (live.google || (live.mcp && (kind === undefined || kind === 'other'))) return null;
     const words = `${open.question}\n${call?.title ?? ''}`;
     if (/\bnetwork\b/i.test(words)) return null;
+    // An adapter that tracks edit targets through permission time supplies the live check.
+    // A changed kind or target leaves the ask with the person.
+    const target = open.editTarget?.();
+    if (open.editTarget && (kind !== 'edit' || !target)) return null;
     const scratch = live.scratch;
+    const editInside = () =>
+      target ? inScratch(scratch, target) : editsInside(call?.input, scratch);
     // Balanced and Glide run a read-only command inside the scratch copy without asking, on every
     // family and under every policy. Other commands follow the policy.
     const mode = { choice: allow.id, by: 'flight-mode' } as const;
@@ -4877,12 +4891,11 @@ export class ChatService {
       if (readOnlyCommand(call?.input, scratch)) return mode;
     if (balanced) {
       // A delete or move is marked by the adapter from the client's own change type.
-      if (kind === 'edit') return !open.deletes && editsInside(call?.input, scratch) ? mode : null;
+      if (kind === 'edit') return !open.deletes && editInside() ? mode : null;
       return null;
     }
     if (fresh && policy === live.applied.policy) return null;
-    if (kind === 'edit')
-      return policy !== 'ask' && editsInside(call?.input, scratch) ? policed : null;
+    if (kind === 'edit') return policy !== 'ask' && editInside() ? policed : null;
     return policy === 'allow-all' ? policed : null;
   }
 
