@@ -19,6 +19,9 @@ type Owner = Pick<
   | 'quiescent'
 > & { discardOutput: () => void };
 
+const groupPollMs = 25;
+const naturalGroupCleanupMs = 100;
+
 // The shared owner remains the only spawn and signal authority. These timers observe its
 // admitted deadline and bounded cleanup; they do not admit or schedule another operation.
 export function createOwnedProjectCommandRunner(options: {
@@ -73,14 +76,12 @@ export function createOwnedProjectCommandRunner(options: {
         owner.stop();
         cleanup();
       };
-      const cancelDeadline = schedule(
-        () => {
-          if (reason === 'exit') reason = 'deadline';
-          owner.stop();
-          cleanup();
-        },
-        Math.max(0, deadline - now()),
-      );
+      const expire = () => {
+        if (reason === 'exit') reason = 'deadline';
+        owner.stop();
+        cleanup();
+      };
+      const cancelDeadline = schedule(expire, Math.max(0, deadline - now()));
       const terminal = (async (): Promise<OwnedProjectCommandTerminal> => {
         let exit: Awaited<Owner['exited']> | undefined;
         void owner.exited.then((value) => {
@@ -98,9 +99,13 @@ export function createOwnedProjectCommandRunner(options: {
           boundary.promise.then(() => false),
         ]);
         if (closed) {
+          const naturalCleanupDeadline = Math.min(deadline, now() + naturalGroupCleanupMs);
           for (;;) {
             const unknownBefore = owner.ownershipUnknown;
-            if (await owner.quiescent(schedule)) {
+            const quiescent = await owner.quiescent(schedule);
+            const observedAt = now();
+            if (reason === 'exit' && observedAt >= deadline) expire();
+            if (quiescent) {
               cancelDeadline();
               cancelCleanup?.();
               return {
@@ -116,13 +121,28 @@ export function createOwnedProjectCommandRunner(options: {
             }
             // A failed durable closure callback is not retried by a polling observer.
             if (!unknownBefore && owner.ownershipUnknown) break;
-            if (reason === 'exit') reason = 'ownership';
-            owner.stop();
-            cleanup();
-            const again = await Promise.race([
-              new Promise<boolean>((resolve) => schedule(() => resolve(true), 25)),
-              boundary.promise.then(() => false),
-            ]);
+            // An exiting helper can still have a process group after its output pipes close.
+            const waitForGroup =
+              reason === 'exit' &&
+              exit?.code != null &&
+              exit.signal === null &&
+              !owner.failed &&
+              !owner.ownershipUnknown &&
+              observedAt < naturalCleanupDeadline;
+            if (!waitForGroup) {
+              if (reason === 'exit') reason = 'ownership';
+              owner.stop();
+              cleanup();
+            }
+            const poll = Promise.withResolvers<boolean>();
+            const cancelPoll = schedule(
+              () => poll.resolve(true),
+              waitForGroup
+                ? Math.min(groupPollMs, naturalCleanupDeadline - observedAt)
+                : groupPollMs,
+            );
+            const again = await Promise.race([poll.promise, boundary.promise.then(() => false)]);
+            cancelPoll();
             if (!again) break;
           }
         }

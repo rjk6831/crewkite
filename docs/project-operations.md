@@ -8,7 +8,7 @@ Register a Git repository, create a task and open Operations. Choose lint, test 
 
 Review the exact committed HEAD, executable hash, arguments, relative working directory, environment and finite deadline. Dirty tracked edits and untracked files are excluded. Acknowledge native-code trust and explicitly start the reviewed command. Start copies committed source into private scratch and consumes a fresh, one-use grant for that exact definition. It does not run in the original checkout. Native tools are not a sandbox and may access the account or network with their ordinary authority.
 
-Stop remains available while Start is pending. Completion requires retained output and observed process-group closure. An uncertain owner stays unknown; reopen never replays a command. Full stdout and stderr use the bounded artifact viewer. Operation history pages retain at most 20 summaries at a time.
+Stop remains available while Start is pending. Completion requires retained output, closed pipes and proof that the process group is gone. After a normal exit and pipe closure, the controller gives helpers up to 100 milliseconds within the command's deadline to leave the group on their own. If it has to stop a leftover group, the outcome stays unknown. An uncertain owner stays unknown. Reopen never replays a command. Full stdout and stderr use the bounded artifact viewer. Operation history pages retain at most 20 summaries at a time.
 
 These are exploratory commands against committed source. They do not qualify a final candidate or replace its configured trusted checks and review. This path still uses the existing 10,000-file and 64 MiB committed-source limits; large-source migration is separate.
 
