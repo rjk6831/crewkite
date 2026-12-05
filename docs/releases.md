@@ -4,6 +4,26 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory.
 
+## Version 0.4.0
+
+[Version 0.4.0](https://github.com/rjk6831/crewkite/releases/tag/v0.4.0) is tagged `v0.4.0` at `e8829aa0`, tree `5ebe985b`. Recipes can set their own graph, with named builders, assignment rules and checks at each stage. The plan card draws each step and its state. The Design page supports token references and modes, and imports and exports token files. This release also adds usage stops per provider and keeps permission grants with the provider and sign-in that received them. The [changelog](../CHANGELOG.md#040) lists the changes.
+
+The macOS arm64 app and DMG are signed with Developer ID and carry stapled notarization tickets. The DEB and RPM packages come from [Linux run 47561955511](https://github.com/rjk6831/crewkite/actions/runs/47561955511) on the same commit. Arm64 passed on attempt 1 and x64 passed on attempt 2. The package headers identify CrewKite 0.4.0 and each architecture. All four digests match the run's receipts.
+
+| Asset | Bytes | SHA-256 |
+|-------|-------|---------|
+| CrewKite-macOS-arm64.dmg | 225,335,796 | `124bb9c66f65da18b3e224ca326b1031a7070a06ff4203abc222f3b7b9515190` |
+| crewkite_amd64.deb | 153,783,368 | `f3d1d28a203a085915c271071356b9a37ea88917e213c0fa7bbc43042f68618c` |
+| crewkite_arm64.deb | 152,685,842 | `a72a53044985702bab1838397537f1cd7a68f7bbc9d2d6aba666bc6a645cf31b` |
+| crewkite.x86_64.rpm | 203,366,521 | `361ae03d9f8ccaa8782b173147a363b37e35096e8764a7f5abf1ed1de035e9f0` |
+| crewkite.aarch64.rpm | 203,139,022 | `ec278f04e05b54a02d24b1df7efbfffb2b4a04cd38cb1da5e16ea8e611fcc849` |
+
+I downloaded all six files through the public latest links. The downloaded `SHA256SUMS` matched the staged manifest, and all five binaries matched their digests. Gatekeeper accepted the downloaded DMG as Notarized Developer ID. Check for Updates in the signed macOS 0.3.0 app offered 0.4.0.
+
+I upgraded a copy of a 0.3.0 home with the signed macOS arm64 app. The database moved from schema 27 to 32 and wrote `state.sqlite.before-v27.sqlite` beside `state.sqlite`. All 183 recorded IDs survived, including 11 threads, 39 turns, 124 entries and the saved recipe. Both projects and the threads I checked were visible, and the recipe opened. The signed 0.3.0 app refused the upgraded home with "The database needs a newer controller." The upgraded database and its schema 27 backup kept their SHA-256 digests. Quit 0.3.0 before opening 0.4.0 on the same home. Scripts that read the CLI's `--json` lines need to accept `v` 19.
+
+On the upgraded copy I ran a Glide plan through Accept and checked the graph's live step states, the queued reply explanation, a Balanced Google edit, a Local side question and a refused push through the CLI. The Design page opened to its setup screen because the project had no design system. I canceled the OpenAI API key prompt after checking that its input stayed hidden.
+
 ## Version 0.3.0
 
 [Version 0.3.0](https://github.com/rjk6831/crewkite/releases/tag/v0.3.0) is tagged `v0.3.0` at `1f0bf5b0`, the squash of #163, tree `69ddef75`. It adds five parts of a project's setup: context, hooks, loops, graphs and results. Context is what every turn is given, which is the project notes, the writing rules you turn on and the project's design system. Hooks are the project's checks, which run after each writing turn and again at Accept. Loops are runs that start on their own inside the limits you set. A graph is a crew and the order its steps run in, and 0.3.0 runs one fixed graph shape: plan, build, review, fix, merge. Drawing your own graph comes next. Results keep one record per plan step on this device. A recipe is the file in the project that saves a graph with its hooks and its loop. The release also adds GitHub writes from the thread and API connections. It also fixes the Google hold that the [Google metadata hold](google-metadata-hold.md) page describes. The [changelog](../CHANGELOG.md) lists every change.
