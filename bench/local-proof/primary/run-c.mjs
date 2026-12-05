@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -18,10 +17,10 @@ const home = join(trial, 'home');
 const packageJson = JSON.parse(
   readFileSync(join(candidate, 'apps/controller/package.json'), 'utf8'),
 );
-const commit = execFileSync('git', ['rev-parse', 'HEAD'], {
-  cwd: candidate,
-  encoding: 'utf8',
-}).trim();
+const commit = process.env.LOCAL_PROOF_CANDIDATE_COMMIT;
+if (!commit || !/^[a-f0-9]{40}$/.test(commit)) {
+  throw new Error('Start this runner with launch-c.mjs so it pins the candidate before isolation.');
+}
 if (packageJson.version !== '1.0.0') throw new Error('Use a versioned 1.0.0 candidate.');
 
 const from = (path) => import(pathToFileURL(join(candidate, path)).href);
