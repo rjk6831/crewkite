@@ -212,7 +212,7 @@ import {
 import { searchHistory } from './history-search.ts';
 import type { McpRegistry } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
-import { graphMissing, type PlanInputs } from './plan.ts';
+import type { PlanInputs } from './plan.ts';
 import { type PlanChecks, PlanRunner, sentMessage } from './plan-runner.ts';
 import {
   adviceContext,
@@ -892,12 +892,15 @@ export class ChatService {
     }
     // A thread a recipe started runs every plan by the recipe's graph. A crew without an
     // orchestrator never plans, so the person may switch to Solo or Tandem freely. A crew that can
-    // plan, or the crew of a running plan, keeps each role and named builder the graph uses.
+    // plan, or the crew of a running plan, keeps each role and named builder the graph uses. A
+    // running plan keeps the graph the person picked for it. On a plan that is not running, Run
+    // refuses a pick the crew lacks a role for.
     const plans =
       payload.crew?.members.some((member) => member.role === 'orchestrator') ||
       thread.plan?.phase === 'running';
+    // Clearing the crew is a change too: a running plan keeps the roles its graph uses.
     const missing =
-      payload.crew && plans && graphMissing(this.recipeOf(task.id)?.graph, payload.crew);
+      payload.crew !== undefined && this.plans.crewLacks(thread, payload.crew, !!plans);
     if (missing) return blocked('crew-graph-needs', missing);
     // A thread with no crew is manual.
     const crew = payload.crew === undefined ? thread.crew : payload.crew;
@@ -926,7 +929,11 @@ export class ChatService {
       if (startAt) next.startAt = startAt;
       else delete next.startAt;
     }
-    this.putThread(task, next);
+    // The card of a plan that is not running follows the new crew, unless the person picked its
+    // graph.
+    const repicked = this.plans.repick(task, next);
+    if ('outcome' in repicked) return repicked;
+    this.putThread(task, repicked);
     if (payload.startAtReset !== undefined) {
       if (startAt) this.armStart(task.id, startAt.at);
       else this.cancelStart(task.id);
@@ -2794,6 +2801,11 @@ export class ChatService {
     return this.plans.run(payload, effects);
   }
 
+  /** Change the graph of a plan before the plan starts (ADR 0065). */
+  setPlanGraph(payload: Payload<'SetChatPlanGraph'>): CommandResult {
+    return this.plans.setGraph(payload);
+  }
+
   /** Cancel a proposed plan, or stop a running one. Unfinished slices show not run. */
   cancelPlan(payload: Payload<'CancelChatPlan'>, effects: Effects): CommandResult {
     return this.plans.cancel(payload, effects);
@@ -2908,6 +2920,17 @@ export class ChatService {
       localSliceFits: this.deps.localSliceFits ?? localSliceFits,
       sliceCap: (taskId) => this.deps.store.recipeSliceCap(taskId),
       recipe: (taskId) => this.recipeOf(taskId),
+      recordGraph: (task, plan) => {
+        if (plan.graph)
+          this.deps.store.putPlanGraph({
+            orchestratorTurnId: plan.orchestratorTurnId,
+            projectId: task.projectId,
+            taskId: task.id,
+            planId: plan.planId,
+            pick: plan.graph,
+            at: this.deps.now(),
+          });
+      },
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
     };

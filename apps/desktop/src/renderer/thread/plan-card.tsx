@@ -1,8 +1,14 @@
-import type { ChatFlightMode, ChatPlanState } from '@crewkite/contracts';
-import { useState } from 'react';
+import {
+  type ChatCrew,
+  type ChatFlightMode,
+  type ChatPlanState,
+  type GraphId,
+  GraphIdSchema,
+} from '@crewkite/contracts';
+import { useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { FamilyMark } from './family-mark.tsx';
-import { type PlanSliceView, planCard, planOverrides } from './plan-card.ts';
+import { graphChoices, type PlanSliceView, planCard, planOverrides } from './plan-card.ts';
 import './plan-card.css';
 import { Select } from '../select.tsx';
 
@@ -14,6 +20,8 @@ export type PlanHandlers = {
   }) => Promise<void>;
   onCancel: () => Promise<void>;
   onStop: () => Promise<void>;
+  /** Picks the plan's graph before Run. Null goes back to the graph the rules pick. */
+  onGraph: (graphId: GraphId | null) => Promise<void>;
 };
 
 const failure = (error: unknown) =>
@@ -106,8 +114,12 @@ export function PlanCard({
   onRun,
   onCancel,
   onStop,
-}: { plan: ChatPlanState; flight: ChatFlightMode } & PlanHandlers) {
+  onGraph,
+  crew,
+}: { plan: ChatPlanState; flight: ChatFlightMode; crew: ChatCrew | null } & PlanHandlers) {
   const view = planCard(plan, flight);
+  const graphLineId = useId();
+  const picking = useRef(false);
   const [picks, setPicks] = useState<Record<number, number>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -131,6 +143,36 @@ export function PlanCard({
       <p className="th-plan-goal" title={plan.goal}>
         {plan.goal}
       </p>
+      {view.graph && (
+        <p className="th-plan-reason" id={graphLineId}>
+          {view.graph}
+        </p>
+      )}
+      {view.pickGraph && (
+        <div className="th-plan-pick">
+          <Select
+            aria-label="Graph for this plan"
+            aria-describedby={view.graph ? graphLineId : undefined}
+            value={plan.graph?.rule === 'person' ? (plan.graph.graphId ?? '') : ''}
+            onChange={(event) => {
+              // The control keeps focus while the controller answers, and a second pick waits.
+              if (picking.current) return;
+              picking.current = true;
+              const graphId = GraphIdSchema.safeParse(event.target.value).data ?? null;
+              void act(() => onGraph(graphId)).finally(() => {
+                picking.current = false;
+              });
+            }}
+          >
+            <option value="">By rule</option>
+            {graphChoices(crew).map((choice) => (
+              <option key={choice.id} value={choice.id} disabled={choice.disabled}>
+                {choice.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+      )}
       <ol className="th-plan-slices">
         {view.rows.map((row) => (
           <SliceRow

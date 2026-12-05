@@ -101,17 +101,22 @@ export function ruledOut(message: string): ChatFamily[] {
 }
 
 /**
- * Why `crew` cannot run a recipe's graph, or null: the first role or rule target the graph uses
- * that the crew lacks, as one line for the person. The runner never skips a field it was given
+ * Why `crew` cannot run a graph, or null: the first role or rule target the graph uses that the
+ * crew lacks, as one line for the person. `owner` names the graph in that line: a recipe's, or a
+ * catalog graph picked before Run (ADR 0065). The runner never skips a field it was given
  * (ADR 0062), so a plan does not start without them.
  */
-export function graphMissing(graph: PlanRecipe['graph'], crew: ChatCrew): string | null {
+export function graphMissing(
+  graph: PlanRecipe['graph'],
+  crew: ChatCrew,
+  owner = "The recipe's graph",
+): string | null {
   const { steps, rules } = graphGaps(graph, crew);
   const role = steps[0] ?? (rules.includes('fixer') ? 'fixer' : undefined);
-  if (role) return `The recipe's graph uses the ${role}. Keep a ${role} in the crew.`;
+  if (role) return `${owner} uses the ${role}. Keep a ${role} in the crew.`;
   const builder = rules[0];
   return builder
-    ? `The recipe's graph sends slices to the builder ${builder}. Keep ${builder} in the crew.`
+    ? `${owner} sends slices to the builder ${builder}. Keep ${builder} in the crew.`
     : null;
 }
 

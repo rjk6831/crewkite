@@ -42,6 +42,8 @@ import {
   type Event,
   EventSchema,
   GoogleAcpSetupSchema,
+  type GraphPick,
+  GraphPickSchema,
   HashSchema,
   MAX_FRAME_BYTES,
   type PlanRecipe,
@@ -1910,6 +1912,39 @@ export class Store {
     );
   }
 
+  /**
+   * Records the graph a plan runs, the rule that picked it and why (ADR 0065). A later pick before
+   * Run replaces the one before it. Deleting the thread for good deletes its rows.
+   */
+  putPlanGraph(row: {
+    orchestratorTurnId: string;
+    projectId: string;
+    taskId: string;
+    planId: string;
+    pick: GraphPick;
+    at: string;
+  }) {
+    this.recordWrite();
+    const pick = GraphPickSchema.parse(row.pick);
+    this.db
+      .prepare(
+        `INSERT INTO plan_graphs(orchestrator_turn_id,project_id,task_id,plan_id,graph_id,rule,reason,picked_at)
+        VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(orchestrator_turn_id) DO UPDATE SET plan_id=excluded.plan_id,
+        graph_id=excluded.graph_id,rule=excluded.rule,reason=excluded.reason,picked_at=excluded.picked_at`,
+      )
+      .run(
+        row.orchestratorTurnId,
+        row.projectId,
+        row.taskId,
+        row.planId,
+        pick.graphId,
+        pick.rule,
+        pick.reason,
+        TimestampSchema.parse(row.at),
+      );
+  }
+
   /** Records one step of a plan. The row outlives the thread and the recipe's record. */
   insertSliceResult(record: SliceResult) {
     this.recordWrite();
@@ -2180,9 +2215,9 @@ export class Store {
   /**
    * Remove a task with its conversation, chat rows and events, and with the records only a thread
    * holds: dependency preparations, acceptance attempts, connection assignments, design findings,
-   * remote writes and operations with no process. Work in flight or an operation that has not
-   * ended keeps the task, and so does anything else that still refers to it, such as a run or an
-   * approval: the call changes nothing and returns false.
+   * remote writes, the graphs its plans ran and operations with no process. Work in flight or an
+   * operation that has not ended keeps the task, and so does anything else that still refers to
+   * it, such as a run or an approval: the call changes nothing and returns false.
    */
   removeTask(taskId: string): boolean {
     if (!this.transactionEvents) throw new Error('Task removal requires a transaction.');
@@ -2207,6 +2242,7 @@ export class Store {
         'DELETE FROM chat_turns WHERE task_id=?',
         'DELETE FROM chat_hunk_decisions WHERE task_id=?',
         'DELETE FROM chat_threads WHERE task_id=?',
+        'DELETE FROM plan_graphs WHERE task_id=?',
         "DELETE FROM entities WHERE kind='task' AND id=?",
       ])
         this.db.prepare(statement).run(taskId);

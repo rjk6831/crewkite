@@ -1,6 +1,7 @@
 import { closeSync, existsSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  beforeRun,
   type ChatCatalogRead,
   type ChatCrew,
   type ChatCrewChain,
@@ -15,9 +16,13 @@ import {
   type ChatTurn,
   type Command,
   type CommandResult,
+  GRAPH_CATALOG,
+  type GraphPick,
   type GraphPolicy,
+  graphName,
   type PlanRecipe,
   resolveGraphPolicy,
+  selectGraph,
   type Task,
   type WebhookEventKind,
   writesScratch,
@@ -197,6 +202,8 @@ export type PlanHost = {
   sliceCap?: (taskId: string) => number | undefined;
   /** The saved recipe version a recipe run started the thread from, or null for any other thread. */
   recipe?: (taskId: string) => PlanRecipePart | null;
+  /** Record the graph a plan runs and why, on the plan's own row. */
+  recordGraph: (task: Task, plan: ChatPlanState) => void;
   /**
    * Whether a report recipe's run started the thread, whatever the run's state, or null. Every
    * plan on such a thread is a report plan. The one answer every report rule reads.
@@ -257,8 +264,30 @@ const blocked = (reason: string, next?: string): CommandResult => ({
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 const OPEN = new Set<ChatTurn['state']>(['queued', 'running', 'waiting-permission']);
 
-/** What a plan reads of its recipe: the graph, and the checks the recipe holds by command. */
-type PlanRecipePart = Pick<PlanRecipe, 'graph' | 'checks'>;
+/**
+ * What a plan reads of its recipe: the name, the graph, and the checks the recipe holds by command.
+ * A catalog graph a person picked before Run reads the same way, with no checks of its own.
+ */
+type PlanRecipePart = Pick<PlanRecipe, 'name' | 'graph' | 'checks'> & { catalog?: true };
+
+/**
+ * The catalog graph a person picked on the plan's card, as the plan reads it, or null. A graph the
+ * rules picked is left to the crew: for a plan with no recipe it resolves to the crew's own policy
+ * (ADR 0065), and the crew is read live, so a step follows a crew change as it always has.
+ */
+function chosenGraph(plan: Pick<ChatPlanState, 'graph'> | null | undefined): PlanRecipePart | null {
+  const pick = plan?.graph;
+  if (pick?.rule !== 'person' || pick.graphId === null) return null;
+  const entry = GRAPH_CATALOG[pick.graphId];
+  return { name: entry.name, graph: entry.graph, checks: [], catalog: true };
+}
+
+/** The refusal when the plan's graph pick cannot be written to its row. */
+const notRecorded = () => blocked('graph-not-recorded', 'The graph pick could not be recorded.');
+
+/** Why the crew cannot run the graph the plan reads, or null. */
+const graphNeeds = (part: PlanRecipePart | null, crew: ChatCrew) =>
+  graphMissing(part?.graph, crew, part?.catalog ? `The ${part.name} graph` : undefined);
 
 /**
  * The graph a plan runs (ADR 0062) with the thread's crew as it stands, and the crew members the
@@ -342,19 +371,74 @@ export class PlanRunner {
   }
 
   /**
-   * The recipe of the thread's running plan as it started, or for any other thread the one a plan
-   * would start with now.
+   * The recipe of the thread's running plan as it started, or for any other thread the one its
+   * plan runs with now: the recipe run's, else the catalog graph a person picked for the thread's
+   * current plan.
    */
   private recipe(thread: ChatThread): PlanRecipePart | null {
     const kept = this.recipes.get(thread.taskId);
     if (kept && thread.plan?.phase === 'running' && kept.planId === thread.plan.planId)
       return kept.recipe;
-    return this.host.recipe?.(thread.taskId) ?? null;
+    return this.host.recipe?.(thread.taskId) ?? chosenGraph(thread.plan);
   }
 
-  /** The plan `planId` starts on the thread: it keeps the recipe it starts with until it ends. */
-  private started(thread: ChatThread, planId: string) {
-    this.recipes.set(thread.taskId, { planId, recipe: this.host.recipe?.(thread.taskId) ?? null });
+  /** `plan` starts on the thread: it keeps the recipe it starts with until it ends. */
+  private started(thread: ChatThread, plan: ChatPlanState) {
+    this.recipes.set(thread.taskId, {
+      planId: plan.planId,
+      recipe: this.host.recipe?.(thread.taskId) ?? chosenGraph(plan),
+    });
+  }
+
+  /**
+   * Why the thread cannot switch to `crew`, or null, which clears it. A running plan keeps the
+   * graph it started with, a recipe's or the person's, even once the recipe is forgotten.
+   * Otherwise, when `plans` says the crew can plan, the recipe run's graph binds it. A person's
+   * pick on a plan that is not running binds nothing: Run refuses with the role the pick needs.
+   */
+  crewLacks(thread: ChatThread, crew: ChatCrew | null, plans: boolean): string | null {
+    if (thread.plan?.phase === 'running') return graphNeeds(this.recipe(thread), crew ?? NO_CREW);
+    if (!plans || !crew) return null;
+    return graphNeeds(this.host.recipe?.(thread.taskId) ?? null, crew);
+  }
+
+  /**
+   * The graph the plan runs if it starts now: the person's pick, or the rules' pick for the
+   * thread's crew as it stands.
+   */
+  private pickFor(thread: ChatThread, plan: ChatPlanState): GraphPick {
+    if (plan.graph?.rule === 'person') return plan.graph;
+    return selectGraph({
+      recipe: this.host.recipe?.(thread.taskId) ?? null,
+      crew: thread.crew ?? null,
+    });
+  }
+
+  /**
+   * The thread with the pick of a plan that is waiting or stopped brought up to date, after a
+   * change such as a new crew, so the card shows what the next Run starts. A pick the rules made is
+   * made again, on the card and on the plan's row. A person's pick stays, and a finished plan keeps
+   * the graph it ran. Refused when the row cannot be written.
+   */
+  repick(task: Task, thread: ChatThread): ChatThread | CommandResult {
+    const plan = thread.plan;
+    if (!plan?.graph || plan.graph.rule === 'person') return thread;
+    if (plan.phase === 'running' || plan.phase === 'finished') return thread;
+    const pick = this.pickFor(thread, plan);
+    if (JSON.stringify(pick) === JSON.stringify(plan.graph)) return thread;
+    const next = { ...plan, graph: pick };
+    if (!this.record(task, next)) return notRecorded();
+    return { ...thread, plan: next };
+  }
+
+  /** Write the plan's graph pick to its row. False when the store refused it. */
+  private record(task: Task, plan: ChatPlanState): boolean {
+    try {
+      this.host.recordGraph(task, plan);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -461,8 +545,11 @@ export class PlanRunner {
     if (!plan || plan.phase === 'running' || turn?.role !== 'orchestrator') return;
     // A continuation answers a message of its own, so the plan names that one from now on.
     const report = { messageId: turn.userMessageId };
-    this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'running', report } });
-    this.started(thread, plan.planId);
+    this.host.putThread(task, {
+      ...thread,
+      plan: { ...plan, phase: 'running', started: true, report },
+    });
+    this.started(thread, plan);
     this.observe(task, { kind: 'plan-started' });
     this.reportStep(task, plan, turn);
     // The report closes the plan, so nothing may start the challenge again meanwhile.
@@ -611,8 +698,25 @@ export class PlanRunner {
       return blocked('plan-finished', 'Every slice of this plan is done.');
     // The runner never skips a step or rule the graph names, so a plan whose crew lacks the role
     // or builder does not start.
-    const missing = graphMissing(this.recipe(thread)?.graph, thread.crew ?? NO_CREW);
+    const missing = graphNeeds(this.recipe(thread), thread.crew ?? NO_CREW);
     if (missing) return blocked('crew-graph-needs', missing);
+    // The graph a plan starts with is the one the card showed, so Run never starts another. A
+    // card whose pick moved shows the new one from now on, so the next Run starts it. Two picks
+    // with no catalog graph differ by their rule.
+    const graph = this.pickFor(thread, plan);
+    const moved =
+      !!plan.graph && (plan.graph.rule !== graph.rule || plan.graph.graphId !== graph.graphId);
+    if (payload.graphId !== undefined && (moved || payload.graphId !== graph.graphId)) {
+      if (moved) {
+        const shown = { ...plan, graph };
+        if (!this.record(task, shown)) return notRecorded();
+        this.host.putThread(task, { ...thread, plan: shown });
+      }
+      return blocked(
+        'graph-changed',
+        `The graph changed to ${graphName(graph)}. Check the plan card and press Run again.`,
+      );
+    }
     const changes: Record<number, Partial<Slice>> = {};
     const picked: string[] = [];
     for (const override of payload.overrides ?? []) {
@@ -631,6 +735,8 @@ export class PlanRunner {
       changes[slice.id] = { assignment: { ...candidate, reason } };
       picked.push(reason);
     }
+    // The card and the row hold the graph each Run starts. A refusal here leaves nothing behind.
+    if (!this.record(task, { ...plan, graph })) return notRecorded();
     if (retry && one) {
       changes[one.id] = { assignment: retry.assignment };
       this.retried.set(`${task.id}:${one.id}`, retry.selection);
@@ -651,11 +757,41 @@ export class PlanRunner {
     // Every plan on a thread that reports is a report plan, a card stored without the mark too. It
     // names no report message until it writes a new one.
     const report = reporting ? { report: { messageId: null } } : {};
-    this.put(task, thread, { ...plan, ...report, phase: 'running' }, changes);
-    this.started(thread, plan.planId);
+    this.put(task, thread, { ...plan, ...report, graph, started: true, phase: 'running' }, changes);
+    this.started(thread, plan);
     this.observe(task, { kind: 'plan-started' });
     for (const reason of picked) this.host.line(task, reason);
     this.pump(task, effects);
+    return { outcome: 'applied' };
+  }
+
+  /**
+   * Change the graph of a plan before the plan starts: a catalog graph the runner can run and the
+   * crew has the roles for, or with null the graph the rules pick. A recipe run keeps its recipe's
+   * graph, and a plan that has started keeps the graph it started with.
+   */
+  setGraph(payload: Payload<'SetChatPlanGraph'>): CommandResult {
+    const task = this.host.task(payload.taskId);
+    if (!task) return blocked('task-not-found');
+    const thread = this.host.thread(task.id);
+    const plan = thread.plan;
+    if (!plan || plan.planId !== payload.planId)
+      return blocked('plan-not-found', 'Refresh the thread and use the plan card shown.');
+    if (!beforeRun(plan)) return blocked('plan-started', 'A plan keeps its graph once it starts.');
+    if (this.host.recipe?.(task.id))
+      return blocked('recipe-graph', 'A recipe run keeps the graph its saved version sets.');
+    const crew = thread.crew ?? NO_CREW;
+    let pick: GraphPick = selectGraph({ recipe: null, crew: thread.crew ?? null });
+    if (payload.graphId !== null) {
+      const entry = GRAPH_CATALOG[payload.graphId];
+      if (entry.unsupported) return blocked('graph-unsupported', entry.unsupported.reason);
+      const missing = graphMissing(entry.graph, crew, `The ${entry.name} graph`);
+      if (missing) return blocked('crew-graph-needs', missing);
+      pick = { graphId: entry.id, rule: 'person', reason: 'Picked before Run.' };
+    }
+    const next = { ...plan, graph: pick };
+    if (!this.record(task, next)) return notRecorded();
+    this.host.putThread(task, { ...thread, plan: next });
     return { outcome: 'applied' };
   }
 
@@ -695,7 +831,9 @@ export class PlanRunner {
   /** Read the orchestrator's plan: send a bad one back once, then assign and show the card. */
   private propose(task: Task, thread: ChatThread, turn: ChatTurn, effects: Effects) {
     if (turn.state !== 'done') return;
-    const policy = this.policy(thread);
+    // The card the thread still shows belongs to an earlier plan, and its pick binds that plan
+    // alone.
+    const policy = this.policy({ ...thread, plan: null });
     const builder = policy.builders[0]?.selection;
     if (!builder) return;
     const reply = this.host.reply(turn) ?? '';
@@ -761,18 +899,32 @@ export class PlanRunner {
     });
     // The person may switch to a smaller crew while the orchestrator plans, or before a rerun of
     // its turn. A crew that lacks a role or builder the graph uses leaves the card waiting, and Run
-    // refuses with the same line until the crew has it again.
-    const missing = graphMissing(this.recipe(thread)?.graph, thread.crew ?? NO_CREW);
+    // refuses with the same line until the crew has it again. A new plan starts with no pick of
+    // the person's, so only a recipe's graph can be missing a role here.
+    const recipe = this.host.recipe?.(task.id) ?? null;
+    const crew = thread.crew ?? NO_CREW;
+    const missing = graphMissing(recipe?.graph, crew);
+    const glides = thread.flightMode === 'glide' && !missing;
     const state: ChatPlanState = {
       planId: plan.planId,
       orchestratorTurnId: turn.id,
       goal: plan.goal,
-      phase: thread.flightMode === 'glide' && !missing ? 'running' : 'proposed',
+      phase: glides ? 'running' : 'proposed',
+      ...(glides ? { started: true } : {}),
       slices,
       ...(report ? { report: { messageId: null } } : {}),
+      graph: selectGraph({ recipe, crew: thread.crew ?? null }),
     };
+    // A plan whose graph has no record would run with nothing to say what it ran, so it stops.
+    if (!this.record(task, state)) {
+      const text = 'Plan stopped: the graph the plan runs could not be recorded.';
+      this.host.line(task, text);
+      this.ended(task, 'failed', text);
+      this.host.notice('failed', task, text);
+      return;
+    }
     this.host.putThread(task, { ...thread, plan: state });
-    if (state.phase === 'running') this.started(thread, state.planId);
+    if (state.phase === 'running') this.started(thread, state);
     const waits = state.phase === 'proposed';
     this.observe(task, {
       kind: 'plan-proposed',

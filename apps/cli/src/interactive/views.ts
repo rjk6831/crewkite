@@ -538,6 +538,7 @@ export function PlanCardView({
     { flexDirection: 'column', borderStyle: 'round', borderColor: colors.border, paddingX: 1 },
     h(Text, { bold: true }, `Plan: ${safeText(plan.goal.split('\n')[0])}`),
     h(Text, { color: colors.muted }, card.summary),
+    card.graph ? h(Text, { color: colors.muted }, safeText(card.graph)) : null,
     ...card.rows.map((row) =>
       h(
         Box,

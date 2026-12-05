@@ -136,6 +136,7 @@ import {
   ScanDesignProjectPayloadSchema,
   SearchChatHistoryPayloadSchema,
   SendChatMessagePayloadSchema,
+  SetChatPlanGraphPayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetDefaultCrewPayloadSchema,
   SetDesignEnforcementPayloadSchema,
@@ -525,6 +526,8 @@ export type RunPlanInput = {
   sliceId?: number;
   /** The provider picked per slice in Balanced, where it differs from the assignment. */
   overrides?: { sliceId: number; family: string; model: string }[];
+  /** The graph the plan card shows. The controller refuses Run when it has changed since. */
+  graphId?: string | null;
 };
 export const runPlan = (source: ThreadSource, input: RunPlanInput) =>
   run(source, 'RunChatPlan', {
@@ -532,6 +535,15 @@ export const runPlan = (source: ThreadSource, input: RunPlanInput) =>
     taskId: nonEmpty(input.taskId, 'The thread'),
     planId: nonEmpty(input.planId, 'The plan'),
   });
+/** Pick the graph of a plan before the plan starts, or with null the one the rules pick. */
+export const setPlanGraph = (
+  source: ThreadSource,
+  input: Input<typeof SetChatPlanGraphPayloadSchema>,
+) => {
+  const payload = SetChatPlanGraphPayloadSchema.safeParse(input);
+  if (!payload.success) throw new Error('Pick a graph the plan card lists.');
+  return run(source, 'SetChatPlanGraph', payload.data);
+};
 export const cancelPlan = (source: ThreadSource, input: { taskId: string; planId: string }) =>
   run(source, 'CancelChatPlan', {
     taskId: nonEmpty(input.taskId, 'The thread'),

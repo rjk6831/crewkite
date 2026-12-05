@@ -52,6 +52,7 @@ import {
   RunChatPlanPayloadSchema,
   RunChatTestsPayloadSchema,
   SendChatMessagePayloadSchema,
+  SetChatPlanGraphPayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetFamilyModelPayloadSchema,
   SteerChatMessagePayloadSchema,
@@ -2839,6 +2840,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('AskChatFamily', AskChatFamilyPayloadSchema),
   mutate('RunChatPlan', RunChatPlanPayloadSchema),
   mutate('CancelChatPlan', CancelChatPlanPayloadSchema),
+  mutate('SetChatPlanGraph', SetChatPlanGraphPayloadSchema),
   read('ReadExtensions', ReadExtensionsPayloadSchema),
   mutate('ConfigureExtension', ConfigureExtensionPayloadSchema),
   mutate('RunExtensionCommand', RunExtensionCommandPayloadSchema),
@@ -4346,6 +4348,7 @@ export * from './export.ts';
 export * from './extensions.ts';
 export * from './github-effects.ts';
 export * from './google-terms.ts';
+export * from './graph-catalog.ts';
 export * from './graph-policy.ts';
 export * from './history-search.ts';
 export * from './mcp.ts';
