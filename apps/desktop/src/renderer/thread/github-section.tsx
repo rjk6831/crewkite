@@ -27,6 +27,7 @@ import {
   readMergeReadiness,
   readRemoteEffects,
   readReviewComments,
+  readThread,
   readWritePreview,
   sendCommentsToFixer,
   sendJobToFixer,
@@ -96,9 +97,12 @@ function remember(answer: WriteStep) {
     notes.set(answer.effect.id, answer.message);
 }
 
+const NO_EFFECTS: readonly RemoteEffect[] = [];
+
 /** The thread's GitHub writes, read again whenever the controller says one changed. */
 export function useRemoteWrites(source: ThreadSource, taskId: string) {
-  const [effects, setEffects] = useState<readonly RemoteEffect[]>([]);
+  // Null until the first read answers.
+  const [effects, setEffects] = useState<readonly RemoteEffect[] | null>(null);
   const [reads, setReads] = useState(0);
   const reread = useCallback(() => setReads((count) => count + 1), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reads asks for a new read
@@ -121,7 +125,7 @@ export function useRemoteWrites(source: ThreadSource, taskId: string) {
       unsubscribe();
     };
   }, [source, taskId, reread]);
-  return { effects, reread };
+  return { effects: effects ?? NO_EFFECTS, loaded: effects !== null, reread };
 }
 
 /**
@@ -544,12 +548,66 @@ function writeName(effect: RemoteEffect): string {
 
 const HELD = new Set<RemoteEffect['state']>(['confirmed', 'sent', 'unknown']);
 
+const heldWrites = (effects: readonly RemoteEffect[], branch: string | null) =>
+  effects.filter(
+    (effect) =>
+      HELD.has(effect.state) &&
+      (branch === null || (effect.kind !== 'push' && effect.target.branch !== branch)),
+  );
+
+/**
+ * A thread's writes with no settled result, for a delete or remove confirm. Each row keeps its own
+ * Check, Settle and Cancel, so no hold the controller refuses on is out of reach there. `onCount`
+ * hears how many rows are left after every read.
+ */
+export function ThreadHolds({
+  source,
+  taskId,
+  onCount,
+}: {
+  source: ThreadSource;
+  taskId: string;
+  /** Hears null until both reads have answered. */
+  onCount: (count: number | null) => void;
+}) {
+  const { effects, loaded, reread } = useRemoteWrites(source, taskId);
+  const [thread, setThread] = useState<ChatThread | null>(null);
+  const [reads, setReads] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads asks for a new read
+  useEffect(() => {
+    let active = true;
+    readThread(source, taskId).then(
+      (read) => active && setThread(read.thread),
+      // A failed read keeps the last thread. The next change event reads again.
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [source, taskId, reads]);
+  useEffect(() => {
+    const unsubscribe = source.subscribe((event) => {
+      if (event.type === 'chat.thread' && event.taskId === taskId) setReads((count) => count + 1);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [source, taskId]);
+  const count =
+    thread && loaded ? (thread.openPushes?.length ?? 0) + heldWrites(effects, null).length : null;
+  useEffect(() => onCount(count), [count, onCount]);
+  return (
+    <HeldWrites source={source} thread={thread} branch={null} effects={effects} reread={reread} />
+  );
+}
+
 /**
  * Every write that keeps the thread and that the branch's own steps do not show: each plain push
  * with no settled result, and each GitHub write of another branch that is confirmed, sent or
  * unknown. A GitHub push shows where Push is, whatever its branch, so it is left out here. The
  * thread's delete refusal names this heading. Each row shows what its own last step said. When a
- * row ends, focus moves to the heading and the section says what happened.
+ * row ends, focus moves to the heading and the section says what happened. With no branch, as in
+ * a delete or remove confirm, no steps show beside it, so every held write is listed.
  */
 function HeldWrites({
   source,
@@ -560,7 +618,7 @@ function HeldWrites({
 }: {
   source: ThreadSource;
   thread: ChatThread | null;
-  branch: string;
+  branch: string | null;
   effects: readonly RemoteEffect[];
   reread: () => void;
 }) {
@@ -569,9 +627,7 @@ function HeldWrites({
   const titleId = useId();
   const [said, setSaid] = useState('');
   const pushes = thread?.openPushes ?? [];
-  const writes = effects.filter(
-    (effect) => HELD.has(effect.state) && effect.kind !== 'push' && effect.target.branch !== branch,
-  );
+  const writes = heldWrites(effects, branch);
   const ended = (text: string) => {
     setSaid(text);
     heading.current?.focus();

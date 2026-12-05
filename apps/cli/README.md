@@ -215,6 +215,15 @@ pnpm crewkite task create <project-id> --title "Repair the total" --outcome "Ret
 
 `health` prints `ready`, or `degraded` followed by one line for each blocker. A computer where git is not on the path, or where it fails to run, is degraded with `git was not found` or `git failed to run`, and a refused `project add` names the same cause. Use the project ID returned by registration. Repeating registration for the same checkout returns the existing project. Task creation requires a title, an outcome and at least one `--criterion`. It creates a draft with no run or provider work. Preparation and Start remain separate actions.
 
+Remove a project from CrewKite:
+
+```sh
+pnpm crewkite project remove <project-id>
+pnpm crewkite project remove <project-id> --confirm
+```
+
+Without `--confirm` it says how many threads, recipes, results and notes go, names the folder that stays and changes nothing, with exit status 2. With it, the controller deletes the project's threads with their scratch copies, recipes, results, notes, design system and policy, and the refs CrewKite kept in the repository. The folder and its branches stay on disk. It refuses while a thread has a reply, a check or a write with no result, and while the project holds tasks from before chat, and it names which.
+
 Task commands use IDs returned by the controller:
 
 | Command | Behavior |

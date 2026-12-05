@@ -57,6 +57,7 @@ import { assertSameSchema, connectChat } from './chat/connect.ts';
 import { runConnectionsCommand } from './chat/connections.ts';
 import { runExportCommand } from './chat/export.ts';
 import { runNotesCommand } from './chat/notes.ts';
+import { runProjectRemove } from './chat/project.ts';
 import { runRecipeCommand } from './chat/recipes.ts';
 import { runResultsCommand } from './chat/results.ts';
 import { runScheduleCommand } from './chat/schedules.ts';
@@ -91,6 +92,7 @@ const help = `Usage: crewkite                     interactive mode in a terminal
        crewkite notes <list|add|remove> <project-id> [text|note-id] [--json] (crewkite notes --help)
        crewkite export <task-id> [--markdown path] [--html path] [--home path]
        crewkite project add <path> [--json] [--home path]
+       crewkite project remove <project-id> --confirm [--json] [--home path]
        crewkite task create <project-id> --title text --outcome text --criterion text [--criterion text ...] [--json] [--home path]
        crewkite task <list|show|watch|start|pause|stop|resume|switch|approve|deny> [id] [--json] [--home path]
        crewkite artifact <read|verify|save> <artifact-id> [--output new-file] [--json] [--home path]
@@ -178,6 +180,8 @@ export async function runCli(
   if (args[0] === 'usage' && (args[1] === 'thread' || args[1] === 'project'))
     return runUsageAnalytics(args.slice(1), output, connect);
   if (args[0] === 'export') return runExportCommand(args.slice(1), output, connect);
+  if (args[0] === 'project' && args[1] === 'remove')
+    return runProjectRemove(args.slice(2), output, connect);
   if (printRequested(args)) return runPrint(args, output, connect);
   let client: ControllerClient | undefined;
   const streamWrite = async (text: string) => {

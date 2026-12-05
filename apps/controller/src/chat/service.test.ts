@@ -84,7 +84,7 @@ import {
   type ChatTurnResult,
   chatFailure,
 } from './adapter.ts';
-import { deleteThreadBaseRef, threadBaseRef } from './changes.ts';
+import { deleteThreadRefs, threadBaseRef } from './changes.ts';
 import { Connections } from './connections.ts';
 import { detectType } from './files.ts';
 import { McpRegistry } from './mcp-servers.ts';
@@ -269,6 +269,47 @@ test('stop ends the turn as stopped, keeps the text already streamed and says th
   );
   assert.equal(thread.thread.activeTurnId, null);
   assert.equal((await run('StopChatTurn', { turnId }, 0)).reason, 'no-active-turn');
+});
+
+// Claim: an ask still open when Stop ends the turn was never sent an answer, so the client never
+// ran it. The thread records it as not run before the turn ends, and nothing is left uncertain.
+test('stop settles each unanswered permission request as not run', {
+  timeout: 30000,
+}, async (t) => {
+  const { controller, run, send } = await chat(t, [
+    [
+      {
+        kind: 'permission',
+        requestId: 'run-1',
+        question: 'Run this command?',
+        toolKind: 'command',
+      },
+      { kind: 'tool', callId: 'tests', toolKind: 'command', title: 'npm test' },
+    ],
+  ]);
+  const parked = turnReaches(controller, 'waiting-permission');
+  await send('Run the tests.');
+  const turn = await parked;
+  const stopped = turnReaches(controller, 'stopped');
+  assert.equal((await run('StopChatTurn', { turnId: turn.id }, 0)).outcome, 'applied');
+  await stopped;
+
+  const tail = agentEvents(controller)
+    .filter((event) => event.type === 'permission.resolved' || event.type === 'turn.completed')
+    .map((event) =>
+      event.type === 'permission.resolved' ? [event.requestId, event.choice] : event.type,
+    );
+  assert.deepEqual(tail, [['run-1', 'cancelled'], 'turn.completed']);
+  assert.equal(
+    (
+      await run(
+        'ResolveChatPermission',
+        { turnId: turn.id, requestId: 'run-1', choice: 'allow-once' },
+        0,
+      )
+    ).reason,
+    'no-active-turn',
+  );
 });
 
 test('a failed turn keeps its failure and tells the person the next action', {
@@ -2091,7 +2132,7 @@ test('accept commits the scratch edit on the base as a new branch and leaves the
   assert.equal(pinned(), stacked);
   assert.equal(last.messages.at(-1)?.text, `Accepted 1 file to branch feat/second. ${note}`);
   // Thread delete removes the ref and nothing else.
-  deleteThreadBaseRef(source.directory, task.id);
+  deleteThreadRefs(source.directory, [task.id]);
   assert.equal(repo('for-each-ref', 'refs/crewkite/'), '');
   assert.deepEqual(checkout(), moved);
 });
@@ -5040,10 +5081,9 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
   const prepared = await preparing;
   assert.equal(prepared && prepared !== 'busy' && prepared.state, 'prepared');
 
-  // A thread that ran checks deletes with their records, and an unresolved check keeps it. The
-  // settled check's row, launch identity, receipt and artifacts go with the thread, and so does a
-  // command that was prepared and never started. A check left at intent refuses with the hold's
-  // sentence until the person releases it.
+  // A thread that ran checks deletes with their records. The settled check's row, launch
+  // identity, receipt and artifacts go with the thread, and so does a command that was prepared
+  // and never started. A check this process still runs refuses the delete until it ends.
   const identity: LaunchIdentity = {
     boot: { source: 'darwin-boot-session-v1', digest: '1'.repeat(64) },
     machine: null,
@@ -5078,14 +5118,6 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
     { state: 'unknown', reason: 'operation-ownership-unknown', next: null },
     { outcome: 'blocked', reason: 'operation-ownership-unknown' },
   );
-  const unresolved = remove();
-  assert.deepEqual(
-    [unresolved.reason, unresolved.next],
-    [
-      'ownership-unknown',
-      'A check recorded no process identity, so CrewKite cannot confirm it ended. Other threads still work. Export diagnostics from Settings, under General, before taking further action.',
-    ],
-  );
   const released = act(store, (effects) =>
     service.releaseCheck({ taskId, confirm: 'explicit', note: 'Nothing was running.' }, effects),
   );
@@ -5107,7 +5139,7 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
     { state: 'failed', reason: 'operation-failed', next: null },
     { outcome: 'blocked', reason: 'operation-failed' },
   );
-  // A check left a child in its group and ended unknown, so the thread is held while it runs.
+  // A check left a child in its group and ended unknown.
   const child = 4242;
   present.add(child);
   const orphan = journaledCheck(store, clock.now, taskId, 5, child);
@@ -5116,19 +5148,7 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
     { state: 'unknown', reason: 'operation-ownership-unknown', next: null },
     { outcome: 'blocked', reason: 'operation-ownership-unknown' },
   );
-  store.db
-    .prepare(
-      "UPDATE chat_threads SET body=json_set(body,'$.ownershipUnknown',json('true')) WHERE task_id=?",
-    )
-    .run(taskId);
-  assert.equal(remove().reason, 'ownership-unknown');
-  // With no hold on the thread, the presence check the delete settles by still finds the child,
-  // so the record stays and the delete refuses.
-  store.db
-    .prepare("UPDATE chat_threads SET body=json_remove(body,'$.ownershipUnknown') WHERE task_id=?")
-    .run(taskId);
-  assert.equal(remove().reason, 'ownership-unknown');
-  // The child exits. The hold lifts, and the delete settles the record as recovery would.
+  // The child exits, and the delete settles the record as recovery would.
   present.delete(child);
   // The settled check ran in a folder of its own, and another record names its output's bytes.
   const workFolder = join(dirname(root), 'operations', ran);
@@ -5140,6 +5160,8 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
   const folder = dirname(scripted.requests[0].scratch.directory);
   const ref = `refs/crewkite/threads/${taskId}`;
   git(root, ['update-ref', ref, scripted.requests[0].scratch.base]);
+  // A merge check leaves the base it fetched under a ref of its own, which goes with the thread too.
+  git(root, ['update-ref', `refs/crewkite/fetched/${taskId}`, scripted.requests[0].scratch.base]);
   const afterCommit: (() => void)[] = [];
   assert.equal(
     store.transaction(() => service.deleteThread({ taskId }, afterCommit)).outcome,
@@ -5154,8 +5176,11 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
   assert.ok(existsSync(join(folder, 'files')));
   const restarted = start();
   restarted.recover();
+  // The folder goes off the event loop, so the step that starts it returns before it is gone.
+  assert.ok(existsSync(folder));
+  await restarted.close();
   assert.equal(existsSync(folder), false);
-  assert.equal(git(root, ['for-each-ref', ref]).toString(), '');
+  assert.equal(git(root, ['for-each-ref', 'refs/crewkite/']).toString(), '');
   assert.equal(store.get('task', taskId), undefined);
   assert.deepEqual(
     [...outputs, kept].map((artifact) => store.get('artifact', artifact.id) !== undefined),
@@ -5863,8 +5888,8 @@ const RELEASED_LINE =
 
 // Claim: a check journaled at intent never recorded its process group, so nothing can prove its
 // process gone. A restart holds the thread, and only the person's release lets it go. The record
-// fails with their note, the run says they released it, the thread gets one line, the message
-// that waited starts and the thread can be deleted. Nothing reads a process table for it.
+// fails with their note, the run says they released it, and the thread gets one line. The message
+// that waited runs, its check passes, and the thread can be deleted.
 test('a check that crashed before its process was recorded holds the thread until a person releases it', {
   timeout: 30000,
 }, async (t) => {
@@ -5873,7 +5898,7 @@ test('a check that crashed before its process was recorded holds the thread unti
     turns: [textReply('Built.'), textReply('Went on.')],
     deps: { groupAbsent: () => assert.fail('No process table is read for this release.') },
   });
-  const { store, taskId, clock, configure } = thread;
+  const { store, taskId, clock, configure, scratch } = thread;
   configure({ checks: { add: 'node --version' } });
   const operation = journaledCheck(store, clock.now, taskId, 1);
   // The old controller had saved the run as running before it stopped.
@@ -5907,9 +5932,6 @@ test('a check that crashed before its process was recorded holds the thread unti
     restarted.accept({ taskId, branch: 'crewkite/held' }, identity),
   );
   assert.deepEqual([accept.outcome, accept.reason], ['blocked', 'ownership-unknown']);
-  const remove = () => act(store, (effects) => restarted.deleteThread({ taskId }, effects));
-  const held = remove();
-  assert.deepEqual([held.outcome, held.reason], ['blocked', 'ownership-unknown']);
 
   const started = turnReaches(thread, 'done');
   const checksPassed = next(
@@ -5943,8 +5965,11 @@ test('a check that crashed before its process was recorded holds the thread unti
   assert.equal((await started).state, 'done');
   assert.equal(thread.read(restarted).turns.length, 2);
   await checksPassed;
-  assert.deepEqual(remove(), { outcome: 'applied' });
+  const removed = act(store, (effects) => restarted.deleteThread({ taskId }, effects));
+  assert.deepEqual(removed, { outcome: 'applied' });
   assert.equal(store.get('task', taskId), undefined);
+  await restarted.close();
+  assert.equal(existsSync(scratch), false);
 });
 
 // Claim: the hold reads every check that has not ended, so no number of later checks lifts it.
@@ -5983,8 +6008,6 @@ test('a hold outlasts any number of later checks, and Run tests refuses on a hel
     ['blocked', 'ownership-unknown', sentence],
   );
   assert.equal(count(), before);
-  const removed = act(store, (effects) => restarted.deleteThread({ taskId }, effects));
-  assert.deepEqual([removed.reason, removed.next], ['ownership-unknown', sentence]);
   assert.equal(thread.read(restarted).thread.ownershipUnknown, true);
   // The oldest check of all recorded a group that is still present.
   journaledCheck(store, clock.now, taskId, 0, group);
@@ -5992,6 +6015,215 @@ test('a hold outlasts any number of later checks, and Run tests refuses on a hel
     restarted.releaseCheck({ taskId, confirm: 'explicit', note: 'I looked.' }, effects),
   );
   assert.deepEqual([release.outcome, release.reason], ['blocked', 'check-process-recorded']);
+});
+
+// Claim: a provider process or a check CrewKite cannot prove ended could only still write inside
+// the scratch copy, and the copy goes with the thread. So delete goes ahead, says which group may
+// still run, removes the folder and signals nothing, since the number may belong to another
+// program by now.
+test('delete removes a thread whose copy held a process CrewKite cannot confirm ended, and signals nothing', {
+  timeout: 30000,
+}, async (t) => {
+  const group = 4812;
+  const rows: {
+    name: string;
+    hold: (thread: Awaited<ReturnType<typeof checkCopy>>) => void;
+    said: string;
+  }[] = [
+    {
+      name: 'a provider group a settled turn left',
+      hold: ({ store, taskId }) => {
+        store.db
+          .prepare(
+            `UPDATE chat_turns SET body=json_set(body,'$.groups',json('[${group}]')) WHERE task_id=?`,
+          )
+          .run(taskId);
+        store.db
+          .prepare(
+            "UPDATE chat_threads SET body=json_set(body,'$.ownershipUnknown',json('true')) WHERE task_id=?",
+          )
+          .run(taskId);
+      },
+      said: `A process CrewKite started for this thread may still run (group ${group}).`,
+    },
+    {
+      name: 'a check that ended unknown with a child in its group',
+      hold: ({ store, clock, taskId }) => {
+        const check = journaledCheck(store, clock.now, taskId, 1, group);
+        new OperationStore(store, clock.now).finish(
+          check,
+          { state: 'unknown', reason: 'operation-ownership-unknown', next: null },
+          { outcome: 'blocked', reason: 'operation-ownership-unknown' },
+        );
+      },
+      said: `A process CrewKite started for this thread may still run (group ${group}).`,
+    },
+    {
+      name: 'a check left at intent, with no group recorded',
+      hold: ({ store, clock, taskId }) => {
+        journaledCheck(store, clock.now, taskId, 1);
+      },
+      said: 'A check recorded no process identity, so CrewKite cannot confirm it ended.',
+    },
+  ];
+  const signals: unknown[] = [];
+  t.mock.method(process, 'kill', (...args: unknown[]) => {
+    signals.push(args);
+    return true;
+  });
+  for (const row of rows) {
+    const thread = await checkCopy(t, {
+      deps: { groupAbsent: (value) => value !== group },
+    });
+    const { store, taskId, scratch } = thread;
+    row.hold(thread);
+    const restarted = thread.start();
+    restarted.recover();
+    const removed = act(store, (effects) => restarted.deleteThread({ taskId }, effects));
+    assert.deepEqual(
+      [removed.outcome, removed.next],
+      [
+        'applied',
+        `${row.said} The thread and its folder are gone. CrewKite did not stop the process.`,
+      ],
+      row.name,
+    );
+    assert.equal(store.get('task', taskId), undefined, row.name);
+    await restarted.close();
+    assert.equal(existsSync(scratch), false, row.name);
+  }
+  assert.deepEqual(signals, []);
+});
+
+// Claim: Remove project takes every record the controller keeps for the project and the base refs
+// CrewKite wrote in its repository, and leaves the person's folder as it was. A process CrewKite
+// cannot prove gone never blocks it. A task from before chat keeps the whole project, and a crash
+// after commit leaves nothing that startup does not finish.
+test('remove project deletes its threads, records and base refs and leaves its folder', {
+  timeout: 30000,
+}, async (t) => {
+  const group = 4812;
+  const thread = await checkCopy(t, { deps: { groupAbsent: (value) => value !== group } });
+  const { store, taskId, scratch, root, clock } = thread;
+  const task = store.get('task', taskId) as Task;
+  const projectId = task.projectId;
+  store.db
+    .prepare(
+      `UPDATE chat_turns SET body=json_set(body,'$.groups',json('[${group}]')) WHERE task_id=?`,
+    )
+    .run(taskId);
+  store.db
+    .prepare(
+      "UPDATE chat_threads SET body=json_set(body,'$.ownershipUnknown',json('true')) WHERE task_id=?",
+    )
+    .run(taskId);
+  const recipeId = recipeRun(store, taskId, clock.now(), {
+    crew: {
+      name: 'Planned',
+      members: [
+        { role: 'builder', selection },
+        { role: 'orchestrator', selection },
+      ],
+    },
+  });
+  store.transaction(() => {
+    store.db
+      .prepare('INSERT INTO project_paths(project_id,path) VALUES (?,?)')
+      .run(projectId, root);
+    store.db
+      .prepare('INSERT INTO project_notes(id,project_id,text,created_at) VALUES (?,?,?,?)')
+      .run('note_1', projectId, 'Ship on Fridays.', clock.now());
+    store.db
+      .prepare(
+        "INSERT INTO recipe_schedules(recipe_id,state,next_at,body,updated_at) VALUES (?,'active',?,'{}',?)",
+      )
+      .run(recipeId, clock.now(), clock.now());
+    store.db
+      .prepare(
+        "INSERT INTO slice_results(id,project_id,task_id,anchor_turn_id,step,body,started_at) VALUES ('sr_1',?,?,'trn_1','build','{}',?)",
+      )
+      .run(projectId, taskId, clock.now());
+    store.db
+      .prepare(
+        "INSERT INTO turn_usage(turn_id,project_id,task_id,family,model,effort,flight,unit,anchor,account,pair,body,started_at) VALUES ('trn_1',?,?,'openai','m','default','glide','send','trn_1','openai:1','open','{}',?)",
+      )
+      .run(projectId, taskId, clock.now());
+  });
+  const repo = (...args: string[]) => git(root, args).toString();
+  assert.match(repo('for-each-ref', 'refs/crewkite'), /threads/);
+  repo('update-ref', `refs/crewkite/fetched/${taskId}`, 'HEAD');
+  const folder = () => ({
+    head: repo('rev-parse', 'HEAD'),
+    branches: repo('for-each-ref', 'refs/heads'),
+    status: repo('status', '--porcelain', '--ignored'),
+    files: readdirSync(root, { recursive: true })
+      .map(String)
+      .filter((path) => path !== '.git' && !path.startsWith(`.git${'/'}`))
+      .sort()
+      .map((path) => {
+        const file = join(root, path);
+        return statSync(file).isFile()
+          ? `${path} ${createHash('sha256').update(readFileSync(file)).digest('hex')}`
+          : path;
+      }),
+  });
+  const before = folder();
+  const service = thread.start();
+  service.recover();
+  // A task with a run from before chat keeps the whole project.
+  const legacy = { ...task, id: `tsk_0${'2'.repeat(25)}`, runId: `run_0${'2'.repeat(25)}` };
+  store.transaction(() => store.put('task', legacy.id, 0, legacy));
+  const kept = act(store, (effects) =>
+    service.removeProject({ projectId, confirm: 'explicit' }, effects),
+  );
+  assert.deepEqual(
+    [kept.outcome, kept.reason, kept.next],
+    [
+      'blocked',
+      'project-has-runs',
+      'One task holds records of runs from before chat, so the project stays. Nothing was removed.',
+    ],
+  );
+  assert.ok(store.get('task', taskId));
+  store.transaction(() =>
+    store.db.prepare("DELETE FROM entities WHERE kind='task' AND id=?").run(legacy.id),
+  );
+  // The controller stops after commit and before the folder goes, so no effect runs.
+  const removed = store.transaction(() =>
+    service.removeProject({ projectId, confirm: 'explicit' }, []),
+  );
+  assert.deepEqual(removed, {
+    outcome: 'applied',
+    data: { kind: 'project-removed', projectId, taskIds: [taskId] },
+    next: `A process CrewKite started for one of its threads may still run (group ${group}). The project and its threads are gone. CrewKite did not stop the process.`,
+  });
+  // Every table that names a project, so a table a later migration adds is checked too.
+  const naming = store.db
+    .prepare(
+      "SELECT m.name AS name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type='table' AND c.name='project_id'",
+    )
+    .all()
+    .map((row) => String(row.name))
+    .filter((table) =>
+      store.db.prepare(`SELECT 1 FROM ${table} WHERE project_id=?`).get(projectId),
+    );
+  assert.deepEqual(naming, []);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM recipe_schedules').get()?.n, 0);
+  assert.equal(
+    store.db.prepare('SELECT 1 FROM entities WHERE id IN (?,?)').get(projectId, taskId),
+    undefined,
+  );
+  assert.ok(
+    store.db
+      .prepare("SELECT 1 FROM events WHERE json_extract(body,'$.type')='project.removed'")
+      .get(),
+  );
+  assert.equal(repo('for-each-ref', 'refs/crewkite'), '');
+  assert.deepEqual(folder(), before);
+  const restarted = thread.start();
+  restarted.recover();
+  await restarted.close();
+  assert.equal(existsSync(scratch), false);
 });
 
 // Claim: a release is a thread command like the others. A retried key answers from its receipt

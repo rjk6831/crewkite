@@ -87,6 +87,8 @@ import {
   ProjectDesignFindingsSchema,
   type ProjectNotesRead,
   ProjectNotesReadSchema,
+  type ProjectRemoval,
+  ProjectRemovalSchema,
   ProposeRemoteEffectPayloadSchema,
   ProveConnectionPayloadSchema,
   PushChatBranchPayloadSchema,
@@ -1041,6 +1043,15 @@ export const renameThread = (source: ThreadSource, taskId: string, title: string
   run(source, 'RenameChatThread', RenameChatThreadPayloadSchema.parse({ taskId, title }));
 export const deleteThread = (source: ThreadSource, taskId: string) =>
   run(source, 'DeleteChatThread', DeleteChatThreadPayloadSchema.parse({ taskId }));
+/** What removing a project takes, for its confirm. */
+export const readProjectRemoval = (
+  source: ThreadSource,
+  projectId: string,
+): Promise<ProjectRemoval> =>
+  read(source, 'ReadProjectRemoval', { projectId }, ProjectRemovalSchema);
+// A project's revision never moves, so the zero every chat command sends is its revision too.
+export const removeProject = (source: ThreadSource, projectId: string) =>
+  run(source, 'RemoveProject', { projectId, confirm: 'explicit' });
 
 // The controller events the thread view folds. A conversation entry also reaches the workspace,
 // which still reads it. The other three are streamed output and thread state. They change many

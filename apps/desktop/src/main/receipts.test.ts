@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type Command, CommandSchema } from '@crewkite/contracts';
-import { sendRetained } from './receipts.ts';
+import { discardHeld, dropRemoved, removedBy, sendRetained } from './receipts.ts';
 
 // A change that keeps its receipt for exact retry.
 const command: Command = CommandSchema.parse({
@@ -67,21 +67,104 @@ test('an unknown outcome or a lost answer keeps the receipt and announces the re
   assert.deepEqual(announced, [true, true]);
 });
 
-test('a Local connect with a lost answer leaves no receipt and raises no retry', async () => {
+// A command that is safe to send again keeps no receipt, so a late answer never holds every other
+// change. Stop and a permission answer are refused harmlessly on a repeat, like Local setup.
+test('a Local connect, a Stop or a permission answer with a lost answer leaves no receipt', async () => {
+  const turn = { taskId: `tsk_${'0'.repeat(25)}1`, turnId: `trn_${'0'.repeat(25)}1` };
+  const rows = [
+    { command: 'BeginLocalConnectionInput', payload: { consent: 'explicit' } },
+    { command: 'StopChatTurn', payload: turn },
+    {
+      command: 'ResolveChatPermission',
+      payload: { ...turn, requestId: 'run-1', choice: 'allow-once' },
+    },
+  ];
+  for (const row of rows) {
+    const receipts = memoryReceipts();
+    const announced: boolean[] = [];
+    const result = await sendRetained(
+      receipts,
+      CommandSchema.parse({ ...command, ...row }),
+      async () => ({ outcome: 'outcome-unknown', reason: 'response-timeout' }),
+      (available) => announced.push(available),
+    );
+    assert.equal(result.outcome, 'outcome-unknown', row.command);
+    assert.deepEqual(receipts.commands, [], row.command);
+    assert.deepEqual(announced, [], row.command);
+  }
+});
+
+// Claim: Discard drops only the held change the person saw, sends nothing, and refuses when the
+// first held change is another one, so a confirm never discards a change it did not name.
+test('discard drops the named first held change and sends nothing', () => {
   const receipts = memoryReceipts();
-  const announced: boolean[] = [];
-  const connect = CommandSchema.parse({
+  const rename = CommandSchema.parse({
     ...command,
-    command: 'BeginLocalConnectionInput',
-    payload: { consent: 'explicit' },
+    key: `cmd_${'0'.repeat(25)}2`,
+    command: 'RenameChatThread',
+    payload: { taskId: `tsk_${'0'.repeat(25)}1`, title: 'Checkout' },
   });
-  const result = await sendRetained(
-    receipts,
-    connect,
-    async () => ({ outcome: 'outcome-unknown', reason: 'response-timeout' }),
-    (available) => announced.push(available),
-  );
-  assert.equal(result.outcome, 'outcome-unknown');
+  receipts.commands = [command, rename];
+  assert.throws(() => discardHeld(receipts, 'RenameChatThread'), /moved/);
+  assert.deepEqual(receipts.commands, [command, rename]);
+  discardHeld(receipts, 'RegisterProject');
+  assert.deepEqual(receipts.commands, [rename]);
+  discardHeld(receipts, 'RenameChatThread');
   assert.deepEqual(receipts.commands, []);
-  assert.deepEqual(announced, []);
+});
+
+// Claim: a thread delete or a project removal that took something away drops every held change
+// naming it, so a change lost on its way to a thread never holds the window after the thread is
+// gone. A delete that finds no thread took it earlier. A refusal drops nothing.
+test('a delete or a project removal drops the held changes of what it removed', () => {
+  const task = (n: number) => `tsk_${'0'.repeat(25)}${n}`;
+  const project = `prj_${'0'.repeat(25)}1`;
+  const held = (n: number, name: string, payload: object) =>
+    CommandSchema.parse({
+      ...command,
+      key: `cmd_${'0'.repeat(24)}${String(n).padStart(2, '0')}`,
+      command: name,
+      payload,
+    });
+  const renameOne = held(10, 'RenameChatThread', { taskId: task(1), title: 'One' });
+  const renameTwo = held(11, 'RenameChatThread', { taskId: task(2), title: 'Two' });
+  const thread = held(12, 'CreateTask', {
+    projectId: project,
+    title: 'New',
+    outcome: 'It works.',
+    criteria: ['It runs.'],
+  });
+  const remove = held(20, 'RemoveProject', { projectId: project, confirm: 'explicit' });
+  const removal: Parameters<typeof removedBy>[1] = {
+    outcome: 'applied',
+    data: { kind: 'project-removed', projectId: project, taskIds: [task(2)] },
+  };
+  const rows: [string, Command, Parameters<typeof removedBy>[1], Command[]][] = [
+    [
+      'applied delete',
+      held(21, 'DeleteChatThread', { taskId: task(1) }),
+      { outcome: 'applied' },
+      [renameTwo, thread],
+    ],
+    [
+      'delete of a thread already gone',
+      held(22, 'DeleteChatThread', { taskId: task(1) }),
+      { outcome: 'blocked', reason: 'task-not-found' },
+      [renameTwo, thread],
+    ],
+    [
+      'refused delete',
+      held(23, 'DeleteChatThread', { taskId: task(1) }),
+      { outcome: 'blocked', reason: 'turn-running' },
+      [renameOne, renameTwo, thread],
+    ],
+    ['applied project removal', remove, removal, [renameOne]],
+  ];
+  for (const [name, sent, result, kept] of rows) {
+    const receipts = memoryReceipts();
+    receipts.commands = [renameOne, renameTwo, thread];
+    const removed = removedBy(sent, result);
+    if (removed) dropRemoved(receipts, removed);
+    assert.deepEqual(receipts.commands, kept, name);
+  }
 });

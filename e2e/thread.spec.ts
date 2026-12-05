@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { _electron, expect as base, test } from '@playwright/test';
@@ -25,6 +34,7 @@ const internal =
     ? dirname(realpathSync(join(root, 'internal/tools')))
     : join(root, 'internal'));
 const node = process.execPath;
+const fixtureIdentity = { name: 'CrewKite fixture', email: 'fixture@example.invalid' };
 const edit = {
   path: 'net.mjs',
   content: 'export function netMinor(a, b) {\n  return Math.max(0, a - b);\n}\n',
@@ -164,8 +174,157 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     await expect(files.first()).toContainText('net.mjs');
     // The edit lives in the scratch copy. The person's checkout stays as it was.
     assert.equal(git(source, ['status', '--porcelain=v1', '-z']).toString(), checkoutBefore);
+
+    const stopped = 'Stop at the ask';
+    const banner = page.locator('.recovery-banner');
+    await test.step('stop with an open ask settles it as not run and holds nothing', async () => {
+      await page.getByLabel('New thread', { exact: true }).click();
+      await message.fill(stopped);
+      await send.click();
+      await expect(permission.getByText('Edit net.mjs?')).toBeVisible();
+      await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      await expect(permission.getByText('Not run. The turn ended before an answer.')).toBeVisible();
+      await expect(permission.getByRole('button')).toHaveCount(0);
+      await expect(banner).toHaveCount(0);
+    });
+
+    const errorBanner = page.locator('.error-banner');
+    // The controller is paused past the 5 second answer window, so the rename's outcome is unknown
+    // and the window holds it. Resuming lets the held rename land before the person settles it.
+    async function lateRename(from: string, to: string) {
+      await page.getByRole('button', { name: `Actions for ${from}`, exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+      const field = page.locator('.rail-title-field');
+      await field.fill(to);
+      controller.kill('SIGSTOP');
+      try {
+        await field.press('Enter');
+        await expect(banner).toContainText(
+          'Renaming the thread got no answer from the controller.',
+        );
+      } finally {
+        controller.kill('SIGCONT');
+      }
+      await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
+    }
+    const renamed = 'Clamp netMinor';
+    await test.step('a late rename is held, named, and Retry says it went through', async () => {
+      await lateRename(stopped, renamed);
+      // The refusal reads in the workspace banner. The rail row keeps only the status and name.
+      await expect(errorBanner).toBeVisible();
+      const row = page.locator('.rail-thread').filter({ hasText: stopped });
+      await expect(row.locator('p')).toHaveCount(0);
+      await errorBanner.getByRole('button', { name: 'Dismiss error' }).click();
+      await banner.getByRole('button', { name: 'Retry exact command', exact: true }).click();
+      await expect(banner).toContainText('Renaming the thread went through.');
+      await expect(banner.getByRole('button', { name: 'Retry exact command' })).toHaveCount(0);
+      await expect(
+        page.getByRole('button', { name: `Actions for ${renamed}`, exact: true }),
+      ).toBeVisible();
+      await banner.getByRole('button', { name: 'Dismiss', exact: true }).click();
+      await expect(banner).toHaveCount(0);
+    });
+
+    await test.step('discard drops a held change after a confirm that names it', async () => {
+      await lateRename(renamed, 'Clamp netMinor at zero');
+      await banner.getByRole('button', { name: 'Discard', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: 'Discard held change' });
+      await expect(confirm.getByText('Discard renaming the thread?')).toBeVisible();
+      await confirm.getByRole('button', { name: 'Discard change', exact: true }).click();
+      await expect(confirm).toHaveCount(0);
+      await expect(banner).toContainText(
+        'Renaming the thread was discarded. CrewKite will not send it again.',
+      );
+      await expect(banner.getByRole('button', { name: 'Discard' })).toHaveCount(0);
+    });
+
+    await test.step('a folded project stays folded across a reload', async () => {
+      const first = page.getByRole('button', { name: `Actions for ${title}`, exact: true });
+      await page.getByRole('button', { name: 'Collapse demo-shop', exact: true }).click();
+      await expect(first).toBeHidden();
+      await page.reload();
+      await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Expand demo-shop', exact: true }),
+      ).toBeVisible();
+      await expect(first).toBeHidden();
+      await page.getByRole('button', { name: 'Expand demo-shop', exact: true }).click();
+      await expect(first).toBeVisible();
+    });
+
+    // A project folder with one commit, as a person would add one.
+    const folder = (name: string) => {
+      const path = join(home, name);
+      mkdirSync(path);
+      writeFileSync(join(path, 'README.md'), `# ${name}\n`);
+      git(path, ['init', '--quiet', '--initial-branch=main']);
+      git(path, ['add', 'README.md']);
+      const at = '2026-01-01T00:00:00Z';
+      git(path, ['commit', '--quiet', '-m', 'first'], undefined, { ...fixtureIdentity, at });
+      return path;
+    };
+    await test.step('a project added here or by another client shows at once', async () => {
+      const picked = folder('picked-shop');
+      await application?.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+      }, picked);
+      await page.getByRole('button', { name: 'Add project', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Collapse picked-shop' })).toBeVisible();
+      const added = spawn(
+        node,
+        [join(root, 'apps/cli/src/main.ts'), 'project', 'add', folder('cli-shop')],
+        {
+          cwd: root,
+          env: environment,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      const [code] = await once(added, 'exit');
+      assert.equal(code, 0);
+      await expect(page.getByRole('button', { name: 'Collapse cli-shop' })).toBeVisible();
+    });
+
+    const threadFolders = () =>
+      readdirSync(join(home, 'chat')).filter((name) => name.startsWith('tsk_')).length;
+    await test.step('delete goes through a held change and takes the hold with it', async () => {
+      // The discard above left the rename it dropped on the controller, so either name may show.
+      const actions = page.getByRole('button', { name: /^Actions for (Clamp netMinor|Hold me)/ });
+      const name = ((await actions.getAttribute('aria-label')) ?? '').slice('Actions for '.length);
+      const folders = threadFolders();
+      await lateRename(name, 'Hold me');
+      const retry = banner.getByRole('button', { name: 'Retry exact command', exact: true });
+      await expect(retry).toBeVisible();
+      await actions.click();
+      await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: 'Delete thread' });
+      await confirm.getByRole('button', { name: 'Delete thread', exact: true }).click();
+      await expect(confirm).toHaveCount(0);
+      await expect(actions).toHaveCount(0);
+      await expect(retry).toHaveCount(0);
+      await expect.poll(threadFolders).toBe(folders - 1);
+    });
+
+    await test.step('remove project takes its threads and leaves its folder as it was', async () => {
+      // The project's menu button takes no room until its row is hovered.
+      await page.locator('.project-name').filter({ hasText: 'demo-shop' }).hover();
+      await page.getByRole('button', { name: 'Actions for demo-shop', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Remove project', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: 'Remove project' });
+      await expect(
+        confirm.getByText(/^This deletes 1 thread and its scratch copy, 0 recipes/),
+      ).toBeVisible();
+      await expect(confirm.locator('code')).toContainText('demo-shop');
+      await confirm.getByRole('button', { name: 'Remove project', exact: true }).click();
+      await expect(confirm).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Collapse demo-shop' })).toHaveCount(0);
+      await expect(threadRow).toHaveCount(0);
+      await expect.poll(threadFolders).toBe(0);
+      assert.equal(git(source, ['for-each-ref', 'refs/crewkite']).toString(), '');
+      assert.equal(git(source, ['status', '--porcelain=v1', '-z']).toString(), checkoutBefore);
+    });
   } finally {
     await application?.close();
+    if (controller.exitCode === null && controller.signalCode === null) controller.kill('SIGCONT');
     await stop(controller);
   }
 });

@@ -1777,7 +1777,15 @@ export const DesktopNoticeSchema = z.discriminatedUnion('kind', [
     reason: z.string().min(1).max(200).optional(),
   }),
   z.strictObject({ kind: z.literal('history-gap'), after: CursorSchema }),
-  z.strictObject({ kind: z.literal('retry'), available: z.boolean() }),
+  /** `command` names the first held change, so the window can say which one has no answer. */
+  z.strictObject({
+    kind: z.literal('retry'),
+    available: z.boolean(),
+    command: z
+      .string()
+      .regex(/^[A-Z][A-Za-z]{1,63}$/)
+      .optional(),
+  }),
   z.strictObject({
     kind: z.literal('export'),
     artifactId: ArtifactIdSchema,
@@ -1990,6 +1998,21 @@ export const SnapshotScopeSchema = z.union([
   z.strictObject({ approvalId: ApprovalIdSchema }),
 ]);
 export type SnapshotScope = z.infer<typeof SnapshotScopeSchema>;
+
+/** What RemoveProject would take, read for its confirm. */
+export const ProjectRemovalSchema = z.strictObject({
+  projectId: ProjectIdSchema,
+  path: z.string().max(4096).nullable(),
+  threads: z.number().int().nonnegative(),
+  /** Tasks with records of runs from before chat. Any one refuses the removal. */
+  runTasks: z.number().int().nonnegative(),
+  recipes: z.number().int().nonnegative(),
+  results: z.number().int().nonnegative(),
+  notes: z.number().int().nonnegative(),
+  /** Threads with an effect outside their copy that has no settled result. Each refuses it. */
+  holding: z.array(TaskIdSchema).max(10_000),
+});
+export type ProjectRemoval = z.infer<typeof ProjectRemovalSchema>;
 
 export const WorkspaceStampSchema = z.strictObject({
   epoch: z.string().regex(/^[a-f0-9]{32}$/),
@@ -2874,6 +2897,11 @@ export const CommandSchema = z.discriminatedUnion('command', [
     z.strictObject({ taskId: TaskIdSchema, beforeCursor: CursorSchema.optional() }),
   ),
   mutate('RegisterProject', z.strictObject({ path: text })),
+  // Removes the project and everything CrewKite keeps for it. Its folder on disk is never touched.
+  mutate(
+    'RemoveProject',
+    z.strictObject({ projectId: ProjectIdSchema, confirm: z.literal('explicit') }),
+  ),
   mutate(
     'CheckNativeConnection',
     z.strictObject({ family: z.literal('anthropic'), consent: z.literal('explicit') }),
@@ -2946,6 +2974,8 @@ export const CommandSchema = z.discriminatedUnion('command', [
     }),
   ),
   read('InspectSource', z.strictObject({ projectId: ProjectIdSchema })),
+  // What RemoveProject would take, for its confirm. Changes nothing.
+  read('ReadProjectRemoval', z.strictObject({ projectId: ProjectIdSchema })),
   mutate(
     'CreateTask',
     z.strictObject({
@@ -4064,6 +4094,12 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
     commit: z.string().regex(/^[a-f0-9]{40}$/),
     fileCount: z.number().int().nonnegative(),
   }),
+  ProjectRemovalSchema.extend({ kind: z.literal('project-removal') }),
+  z.strictObject({
+    kind: z.literal('project-removed'),
+    projectId: ProjectIdSchema,
+    taskIds: z.array(TaskIdSchema).max(10_000),
+  }),
   z.strictObject({
     kind: z.literal('chat-check-released'),
     taskId: TaskIdSchema,
@@ -4207,6 +4243,9 @@ export const EventSchema = z.discriminatedUnion('type', [
   event('task.updated', TaskSchema),
   // A deleted thread's task is gone. Views drop it from the rail.
   event('task.removed', z.strictObject({ taskId: TaskIdSchema })),
+  // A project added or removed by any client. Views read their project list again.
+  event('project.registered', ProjectSchema),
+  event('project.removed', z.strictObject({ projectId: ProjectIdSchema })),
   event('run.prepared', RunSchema),
   event('run.admitted', RunSchema),
   event('attempt.launched', AttemptSchema),

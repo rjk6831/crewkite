@@ -111,6 +111,8 @@ export interface DesktopSource {
   pickProject?(): Promise<CommandResult | null>;
   reconnect?(): Promise<void>;
   retryCommand?(expected?: DesktopCommand): Promise<CommandResult | null>;
+  /** Drop the first held change without sending it. `command` names the one the person saw. */
+  discardRetry?(command: string): Promise<void>;
   onNotice?(listener: (notice: DesktopNotice) => void): () => void;
   /** Set the dock badge and post at most one system notification for a thread. */
   threadAttention?(input: ThreadAttentionInput): Promise<void>;

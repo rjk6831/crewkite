@@ -2921,6 +2921,15 @@ export class Controller {
         return { outcome: 'blocked', reason: 'task-not-found', next: 'Choose a registered task.' };
       return;
     }
+    // A removal answered project-not-found tells the window the project is already gone.
+    if (command.command === 'RemoveProject') {
+      const project = this.store.get<Project>('project', command.payload.projectId);
+      if (!project)
+        return { outcome: 'blocked', reason: 'project-not-found', next: 'The project is gone.' };
+      if (project.revision !== command.expectedRevision)
+        return { outcome: 'stale-revision', entity: project, revision: project.revision };
+      return;
+    }
     if (
       command.command === 'RegisterProject' ||
       command.command === 'CreateTask' ||
@@ -3430,7 +3439,34 @@ export class Controller {
         this.store.db
           .prepare('INSERT INTO project_paths(project_id,path) VALUES (?,?)')
           .run(project.id, path);
+        // Every window reads the workspace again on this, the one whose picker added it included,
+        // so the sidebar never waits on that window's own refresh.
+        this.event('project.registered', null, project.revision, project);
         return { outcome: 'applied', entity: project, revision: 0 };
+      }
+      case 'RemoveProject': {
+        // A schedule's timer lives in the scheduler. Each one disarms once the removal commits.
+        const recipes = this.store.db
+          .prepare('SELECT id FROM recipes WHERE project_id=?')
+          .all(command.payload.projectId)
+          .map((row) => row.id as string);
+        const removed = this.chat().removeProject(command.payload, effects);
+        if (removed.outcome === 'applied')
+          for (const recipeId of recipes) this.scheduler().forgotten(recipeId);
+        return removed;
+      }
+      case 'ReadProjectRemoval': {
+        if (!this.store.get('project', command.payload.projectId))
+          return { outcome: 'blocked', reason: 'project-not-found' };
+        return {
+          outcome: 'applied',
+          data: {
+            kind: 'project-removal',
+            projectId: command.payload.projectId,
+            path: this.projectPath(command.payload.projectId) ?? null,
+            ...this.store.projectRemoval(command.payload.projectId),
+          },
+        };
       }
       case 'InspectSource': {
         const path = this.projectPath(command.payload.projectId);

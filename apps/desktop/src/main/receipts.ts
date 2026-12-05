@@ -13,7 +13,13 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createCommandKey } from '@crewkite/client/node';
-import { type Command, CommandSchema, canonicalJson, MAX_FRAME_BYTES } from '@crewkite/contracts';
+import {
+  type Command,
+  type CommandResult,
+  CommandSchema,
+  canonicalJson,
+  MAX_FRAME_BYTES,
+} from '@crewkite/contracts';
 import { desktopActor } from './runtime.ts';
 
 export { syncDirectory } from '../../../../scripts/demo-state.ts';
@@ -36,9 +42,58 @@ const PROVIDER_SETUP: ReadonlySet<string> = new Set([
   'SignOutProvider',
 ]);
 
-/** Whether a command keeps a receipt for exact retry: every change except provider setup. */
+// Stop and a permission answer act on a running turn. Sent again, the controller refuses them as
+// no-active-turn or permission-not-pending and changes nothing, and the thread's own events show
+// what happened. A receipt here held every other change on a stop whose answer came late.
+const TURN_ANSWERS: ReadonlySet<string> = new Set(['StopChatTurn', 'ResolveChatPermission']);
+
+// Deleting a thread or removing a project ends every change held for what it removes, so both get
+// past the hold. Otherwise a change lost on its way to a thread would keep that thread forever.
+export const REMOVALS: ReadonlySet<string> = new Set(['DeleteChatThread', 'RemoveProject']);
+
+/**
+ * What an answered removal took away: the thread a delete names, or a removed project and its
+ * threads. A delete that finds no thread means an earlier delete already took it. A refusal took
+ * nothing.
+ */
+export function removedBy(
+  command: Command,
+  result: CommandResult,
+): { taskIds: readonly string[]; projectId: string | null } | null {
+  const done = result.outcome === 'applied' || result.outcome === 'already-applied';
+  if (command.command === 'DeleteChatThread')
+    return done || result.reason === 'task-not-found'
+      ? { taskIds: [command.payload.taskId], projectId: null }
+      : null;
+  if (command.command !== 'RemoveProject') return null;
+  if (done && result.data?.kind === 'project-removed')
+    return { taskIds: result.data.taskIds, projectId: result.data.projectId };
+  return result.reason === 'project-not-found'
+    ? { taskIds: [], projectId: command.payload.projectId }
+    : null;
+}
+
+/** Drops every held change whose payload names a removed thread or project. Sends nothing. */
+export function dropRemoved(
+  receipts: Pick<CommandReceipts, 'commands' | 'retain'>,
+  removed: { taskIds: readonly string[]; projectId: string | null },
+): void {
+  const tasks = new Set(removed.taskIds);
+  for (const command of [...receipts.commands]) {
+    const payload = command.payload as Record<string, unknown>;
+    if (
+      (typeof payload.taskId === 'string' && tasks.has(payload.taskId)) ||
+      (removed.projectId !== null && payload.projectId === removed.projectId)
+    )
+      receipts.retain(command, false);
+  }
+}
+
+/** Whether a command keeps a receipt for exact retry: every change except the two sets above. */
 export const exactRetry = (command: Command) =>
-  'expectedRevision' in command && !PROVIDER_SETUP.has(command.command);
+  'expectedRevision' in command &&
+  !PROVIDER_SETUP.has(command.command) &&
+  !TURN_ANSWERS.has(command.command);
 
 export class CommandReceipts {
   readonly path: string;
@@ -120,10 +175,7 @@ export class CommandReceipts {
     const next = this.commands.filter((item) => item.key !== command.key);
     if (pending) next.push(command);
     const content = next.map((item) => JSON.stringify(item)).join('\n');
-    const stop =
-      command.command === 'StopRun' ||
-      command.command === 'StopGoogleAcpSetup' ||
-      command.command === 'StopChatTurn';
+    const stop = command.command === 'StopRun' || command.command === 'StopGoogleAcpSetup';
     if (
       pending &&
       (next.length > (stop ? 33 : 32) ||
@@ -180,4 +232,18 @@ export async function sendRetained<T extends { outcome: string }>(
   } finally {
     announce(receipts.commands.length > 0);
   }
+}
+
+/**
+ * Drops the first held change without sending it, after the person confirmed the one the window
+ * named. A first change that is another one refuses, so a confirm never drops what it did not name.
+ */
+export function discardHeld(
+  receipts: Pick<CommandReceipts, 'commands' | 'retain'>,
+  name: string,
+): void {
+  const first = receipts.commands[0];
+  if (!first || first.command !== name)
+    throw new Error('The held change moved. Read the banner again before you discard.');
+  receipts.retain(first, false);
 }

@@ -125,7 +125,7 @@ test('workspace reads hash each client once per file identity and never leave a 
 
 // Claim: a dependency copy and a design draft can each take minutes, so the controller answers them
 // on their own. A read the window sends after either one is answered while it still runs.
-test('a dependency copy or a design draft holds no command sent after it', async (t) => {
+test('a dependency copy or a design draft holds no command sent after it, and a stop waits on nothing', async (t) => {
   const root = mkdtempSync(join(realpathSync(checkOwner()?.stateRoot ?? tmpdir()), 'ck-line-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
@@ -208,6 +208,18 @@ test('a dependency copy or a design draft holds no command sent after it', async
   assert.equal((await send('GetWorkspaceState', {})).outcome, 'applied');
   assert.equal(adapter.requests.length, 1);
   assert(!answered.includes('DraftDesignSystem'));
+
+  // A stop and an answer to an ask go ahead of an attachment still copying, which an ordinary
+  // command waits behind, so a slow command never makes a stop late.
+  const large = join(root, 'large.bin');
+  writeFileSync(large, randomBytes(32 * 1024 * 1024));
+  answered.length = 0;
+  const importing = send('ImportChatAttachment', { taskId: task.id, source: { path: large } }, 0);
+  const turn = { taskId: task.id, turnId: `trn_${'0'.repeat(25)}1` };
+  await send('StopChatTurn', turn, 0);
+  await send('ResolveChatPermission', { ...turn, requestId: 'run-1', choice: 'deny' }, 0);
+  assert.deepEqual(answered, ['StopChatTurn', 'ResolveChatPermission']);
+  assert.equal((await importing).outcome, 'applied');
 });
 
 // Claim: a Google start waits on a usage read before it commits, and a stop for that run is

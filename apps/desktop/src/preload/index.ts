@@ -213,6 +213,9 @@ const bridge: DesktopSource = {
     await invoke('crewkite:reconnect');
   },
   retryCommand: (expected) => result('crewkite:retry', expected),
+  discardRetry: async (command) => {
+    await invoke('crewkite:discard-retry', String(command));
+  },
   threadAttention: async (input) => {
     const attention = threadAttention(input);
     if (!attention) throw new Error('The thread notice is invalid.');
