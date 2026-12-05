@@ -51,6 +51,18 @@ The first run exercised the new controller retry. The model returned an untagged
 
 I also ran the existing assignment calculation against the exact proposed file scopes and original fixture bytes in memory. The four C.2 slices fit the 11,112-byte Local slice budget. Three of the six C.3 slices would remain unassigned because their unscoped files exceed it. These are assignment diagnostics. Neither experimental draft was submitted for execution.
 
+## Explicit JSON and admission rerun
+
+I repeated C on 1.0.0 candidate fc6e45f60c779cd7cf36e0b6d766ee667c77925c after the explicit JSON and admission feedback changes. The runner waited for the latest orchestrator and a card from its completed turn. The same fixture, model, 8,192-token window, Tandem roles and grader applied. This candidate passed zero of three.
+
+| Trial | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| C.1 | 7/9 | 110.751 | 20 | 100,960 | 2,832 | 6,502 | The retry replaced an oversized range with two ranges on the same file. The schema refused the duplicate path. |
+| C.2 | 7/9 | 76.252 | 14 | 76,297 | 1,741 | 6,706 | A raw final-channel marker preceded the JSON. No plan or retry followed. |
+| C.3 | 7/9 | 137.763 | 24 | 135,519 | 3,620 | 6,786 | The retry left four ranges of 200 to 201 lines. The controller reported each range and stopped. |
+
+All three trials stopped at planning. The first and third exercised the precise retry feedback. The first named two disjoint ranges in the same CLI file, while the third kept oversized ranges after the feedback. The second returned raw model framing before the JSON. An offline schema read of that body also found four range violations. No trial started a builder or ran the declared syntax check.
+
 ## Runner diagnostics
 
 | Setup | Scored? | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Observed issue |

@@ -1340,6 +1340,459 @@
         "exitStatus": 1
       },
       "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
+    },
+    {
+      "trial": "fc6e C.1",
+      "commit": "fc6e45f60c779cd7cf36e0b6d766ee667c77925c",
+      "startedAt": "2026-12-05T22:08:33.238Z",
+      "finishedAt": "2026-12-05T22:10:23.989Z",
+      "wallMs": 110751,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 6
+      },
+      "checks": [],
+      "callsSubmitted": 20,
+      "completeTaskRequests": 8,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796508519935,
+          "tokensIn": 3031,
+          "tokensOut": 57,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508521654,
+          "tokensIn": 3245,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508524204,
+          "tokensIn": 4228,
+          "tokensOut": 36,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508525661,
+          "tokensIn": 4346,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508528790,
+          "tokensIn": 5752,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508530852,
+          "tokensIn": 6067,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508532690,
+          "tokensIn": 6144,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508565015,
+          "tokensIn": 6228,
+          "tokensOut": 1001,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508568703,
+          "tokensIn": 3121,
+          "tokensOut": 84,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508569992,
+          "tokensIn": 3232,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508573125,
+          "tokensIn": 4062,
+          "tokensOut": 62,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508574713,
+          "tokensIn": 4153,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508579793,
+          "tokensIn": 4797,
+          "tokensOut": 132,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508581732,
+          "tokensIn": 5034,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508585986,
+          "tokensIn": 6028,
+          "tokensOut": 84,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508587675,
+          "tokensIn": 6127,
+          "tokensOut": 35,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508589960,
+          "tokensIn": 6200,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508591928,
+          "tokensIn": 6287,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508595196,
+          "tokensIn": 6376,
+          "tokensOut": 85,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508623885,
+          "tokensIn": 6502,
+          "tokensOut": 875,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The retry replaced an oversized range with two ranges on the same file. The schema refused the duplicate path.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
+    },
+    {
+      "trial": "fc6e C.2",
+      "commit": "fc6e45f60c779cd7cf36e0b6d766ee667c77925c",
+      "startedAt": "2026-12-05T22:11:06.020Z",
+      "finishedAt": "2026-12-05T22:12:22.272Z",
+      "wallMs": 76252,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 6,
+        "Tool limit of 12 calls reached.": 1
+      },
+      "checks": [],
+      "callsSubmitted": 14,
+      "completeTaskRequests": 14,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796508672254,
+          "tokensIn": 3032,
+          "tokensOut": 96,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508674056,
+          "tokensIn": 3142,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508675455,
+          "tokensIn": 3265,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508678796,
+          "tokensIn": 4671,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508686519,
+          "tokensIn": 5409,
+          "tokensOut": 204,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508688105,
+          "tokensIn": 5643,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508690237,
+          "tokensIn": 6093,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508692207,
+          "tokensIn": 6172,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508694133,
+          "tokensIn": 6250,
+          "tokensOut": 50,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508698128,
+          "tokensIn": 6342,
+          "tokensOut": 109,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508701918,
+          "tokensIn": 6489,
+          "tokensOut": 97,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508703731,
+          "tokensIn": 6624,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508708039,
+          "tokensIn": 6706,
+          "tokensOut": 114,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508742068,
+          "tokensIn": 6459,
+          "tokensOut": 813,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "A raw final-channel marker preceded the JSON. No plan or retry followed.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
+    },
+    {
+      "trial": "fc6e C.3",
+      "commit": "fc6e45f60c779cd7cf36e0b6d766ee667c77925c",
+      "startedAt": "2026-12-05T22:12:40.339Z",
+      "finishedAt": "2026-12-05T22:14:58.102Z",
+      "wallMs": 137763,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 13
+      },
+      "checks": [],
+      "callsSubmitted": 24,
+      "completeTaskRequests": 13,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796508765839,
+          "tokensIn": 3032,
+          "tokensOut": 58,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508767562,
+          "tokensIn": 3247,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508770909,
+          "tokensIn": 4512,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508772445,
+          "tokensIn": 4617,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508781859,
+          "tokensIn": 5261,
+          "tokensOut": 265,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508788800,
+          "tokensIn": 6008,
+          "tokensOut": 177,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508790885,
+          "tokensIn": 6226,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508792845,
+          "tokensIn": 6306,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508794800,
+          "tokensIn": 6391,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508797142,
+          "tokensIn": 6475,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508800299,
+          "tokensIn": 6566,
+          "tokensOut": 85,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508802586,
+          "tokensIn": 6694,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508833916,
+          "tokensIn": 6786,
+          "tokensOut": 965,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508838327,
+          "tokensIn": 3122,
+          "tokensOut": 104,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508841832,
+          "tokensIn": 4600,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508849766,
+          "tokensIn": 5343,
+          "tokensOut": 208,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508852579,
+          "tokensIn": 5982,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508854967,
+          "tokensIn": 6044,
+          "tokensOut": 61,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508857061,
+          "tokensIn": 6145,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508859567,
+          "tokensIn": 6234,
+          "tokensOut": 67,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508861572,
+          "tokensIn": 6343,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508863692,
+          "tokensIn": 6430,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508866651,
+          "tokensIn": 6515,
+          "tokensOut": 82,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796508897886,
+          "tokensIn": 6640,
+          "tokensOut": 977,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The retry left four ranges of 200 to 201 lines. The controller reported each range and stopped.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
     }
   ]
 }
