@@ -2899,6 +2899,7 @@ export class Controller {
         'RunChatTests',
         'ReleaseChatCheck',
         'HandoffChatThread',
+        'CompactChatThread',
         'AcceptChatChanges',
         'SteerChatMessage',
         'ImportChatAttachment',
@@ -3097,6 +3098,8 @@ export class Controller {
         return this.chat().releaseCheck(command.payload, effects);
       case 'HandoffChatThread':
         return this.chat().handoff(command.payload, effects);
+      case 'CompactChatThread':
+        return this.chat().compact(command.payload);
       case 'SteerChatMessage':
         return this.chat().steer(command.payload, effects);
       case 'ImportChatAttachment':

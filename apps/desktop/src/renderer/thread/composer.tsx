@@ -44,6 +44,7 @@ import { flightModes, preferredSelection } from '../settings/preferences.ts';
 import { useCrewBilling } from './api-billing.tsx';
 import { type ChipFile, chipOf, FileChips, keepThumbnail } from './attach.tsx';
 import {
+  compactThread,
   completeMention,
   configureThread,
   importAttachment,
@@ -436,7 +437,8 @@ export function Composer({
     });
   }
   // A slash command moves around the app or fills the box. It never sends a message, and accept,
-  // push and pull request stay behind their own confirmation in Changes.
+  // push and pull request stay behind their own confirmation in Changes. /i-compact is the one that
+  // calls the controller, and it starts no turn.
   // The command palette runs the same function. It leaves the draft in the box, since the person
   // did not type the command into it.
   async function runSlash(
@@ -480,6 +482,16 @@ export function Composer({
       const why = roles.why('ask');
       if (why) setNote(why);
       else if (roles.role !== 'ask') roles.toggle('ask');
+      return;
+    }
+    // The thread shows the line the controller writes, so a success needs no note of its own.
+    if (action === 'compact') {
+      if (clearsDraft(action, keepDraft)) clearBox();
+      try {
+        if (taskId) await compactThread(source, taskId);
+      } catch (failure) {
+        setNote(failureText(failure, 'The thread was not compacted.'));
+      }
       return;
     }
     // A command the view cannot run, and /help, leave the box as it is.

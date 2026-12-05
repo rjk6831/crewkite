@@ -475,6 +475,21 @@ export function App(props: AppProps) {
         setNotice(`The next message goes to ${familyNames[family.data]} with the handoff packet.`);
         break;
       }
+      case 'i-compact': {
+        const id = needThread();
+        await client.compact(id);
+        // Only a provider that held a session takes the compact brief. Local never holds one.
+        const family = thread?.selection?.family;
+        const held = !!family && !!thread?.sessions.some((session) => session.family === family);
+        const brief =
+          'from a brief of this thread that leaves out replies that may no longer match the copy';
+        setNotice(
+          family && held
+            ? `The next message starts a new ${familyNames[family]} session ${brief}.`
+            : `Dropped the saved provider sessions. Each of those providers starts its next turn here ${brief}.`,
+        );
+        break;
+      }
       case 'ask': {
         const id = needThread();
         if (!argument) throw new Error('Use /ask followed by the question.');

@@ -13,6 +13,7 @@ import {
   type ChatChecksState,
   type ChatThread,
   type CheckStage,
+  type CopyStamp,
   canonicalJson,
   stageChecks as checksAtStage,
   commandWords,
@@ -40,6 +41,7 @@ import {
 import { defaultSchedule, type Schedule } from '../host/worker.ts';
 import { createIds } from '../store/ids.ts';
 import type { LaunchIdentity, Store } from '../store/index.ts';
+import { treeDigest } from './plan-lanes.ts';
 import { redact } from './thread-reader.ts';
 
 // Project checks in the loop (ADR 0038 chain, ADR 0002 authority). The controller detects the
@@ -437,16 +439,18 @@ function differences(
  * returns reads the copy again: null when it holds what it held before, otherwise the changed
  * paths. A copy left with something it cannot hold, such as a link or a .git folder, counts as
  * changed with no paths. The files stay for the person to review. Throws when the copy cannot be
- * read at the start.
+ * read at the start. `tree` is the digest of the first read, the copy the command runs on
+ * (ADR 0068).
  */
 export function watchCopy(
   repository: string,
   base: string,
   copy: string,
-): () => Pick<ChatCheckRun, 'changedPaths' | 'changedCount'> | null {
+): (() => Pick<ChatCheckRun, 'changedPaths' | 'changedCount'> | null) & { tree: string } {
   const plan = scratchPlan(repository, base);
-  const before = publishable(repository, copy, plan);
-  return () => {
+  const files = hashCandidateFiles(copy, repository, plan);
+  const before = new Map(files.map((file) => [file.path, `${file.mode} ${file.oid}`]));
+  const after = () => {
     let changed: string[];
     try {
       changed = differences(before, publishable(repository, copy, plan));
@@ -459,6 +463,7 @@ export function watchCopy(
       changedCount: changed.length,
     };
   };
+  return Object.assign(after, { tree: treeDigest(files) });
 }
 
 const RECIPE: Record<ChatCheck['kind'], ProjectCommandRecipeName> = {
@@ -1045,6 +1050,9 @@ export class ThreadChecks {
       stderr: null,
       ...(entry.slice === undefined ? {} : { slice: entry.slice }),
     };
+    // The files the command runs on, from the read that watches the copy, set as it launches
+    // (ADR 0068). A run that never launched has none.
+    let copy: CopyStamp | null = null;
     this.save(task.id, run, entry);
     const began = performance.now();
     const over = trigger === 'combined' ? MERGE_OVER : GATE_OVER;
@@ -1058,6 +1066,7 @@ export class ThreadChecks {
       const output = readable(kept.toString('utf8'));
       const done: ChatCheckRun = {
         ...run,
+        ...(copy ? { copy } : {}),
         durationMs: Math.round(performance.now() - began),
         tail: clip(output, CHECK_TAIL_CHARACTERS),
         ...patch,
@@ -1088,7 +1097,7 @@ export class ThreadChecks {
     } catch {
       return end({
         status: 'failed',
-        reason: 'CrewKite could not read the copy, so the check did not run.',
+        reason: 'CrewKite could not read the copy.',
       });
     }
 
@@ -1151,6 +1160,9 @@ export class ThreadChecks {
 
     this.ops.add(operationId);
     liveOperations.add(operationId);
+    copy = { base: thread.base, tree: changes.tree };
+    // Saved now as well, so a run a restart cuts short still names the copy it ran on.
+    this.save(task.id, { ...run, copy }, entry);
     const named = (hash: string | undefined) =>
       artifacts.find((value) => value.hash === hash) ?? null;
     const brief = (artifact: Artifact | null) =>
@@ -1282,6 +1294,7 @@ export class ThreadChecks {
           exitCode: result.code,
           ...saved,
         });
+      if (result.reason === 'launch') copy = null;
       return end({
         status: 'failed',
         reason: reasons[result.reason] ?? 'The command failed.',

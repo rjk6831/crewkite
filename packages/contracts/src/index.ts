@@ -35,6 +35,7 @@ import {
   ChatTurnIdSchema,
   ChatTurnSchema,
   CheckChatMergePayloadSchema,
+  CompactChatThreadPayloadSchema,
   ConfigureChatThreadPayloadSchema,
   DeleteChatThreadPayloadSchema,
   HandoffChatThreadPayloadSchema,
@@ -2376,6 +2377,9 @@ export const ConversationEntrySchema = z
       attachments: z.array(z.string().min(1).max(4096)).max(32).optional(),
       // Optional like attachments, so planning messages that share this kind keep their shape.
       files: z.array(ChatAttachmentSchema).max(32).optional(),
+      // Set on a brief CrewKite wrote for a crew step or a plan slice, so a later brief never passes
+      // it off as the person's request (ADR 0068). Messages from before 1.0.0 have none.
+      by: z.literal('crewkite').optional(),
     }),
     z.strictObject({
       ...conversationEntryFields,
@@ -2821,6 +2825,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('RunChatTests', RunChatTestsPayloadSchema),
   mutate('ReleaseChatCheck', ReleaseChatCheckPayloadSchema),
   mutate('HandoffChatThread', HandoffChatThreadPayloadSchema),
+  mutate('CompactChatThread', CompactChatThreadPayloadSchema),
   mutate('AcceptChatChanges', AcceptChatChangesPayloadSchema),
   read('ReadChatThread', ReadChatThreadPayloadSchema),
   read('ReadChatChanges', ReadChatChangesPayloadSchema),

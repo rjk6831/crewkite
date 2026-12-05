@@ -23,6 +23,11 @@ test('slash commands parse, and the box edits lines, recalls history and complet
     ['/accept cli/clamp', { name: 'accept', argument: 'cli/clamp' }],
     ['/model fixture-model:high', { name: 'model', argument: 'fixture-model:high' }],
     ['/prompt review area="the parser"', { name: 'prompt', argument: 'review area="the parser"' }],
+    ['/i-compact', { name: 'i-compact', argument: '' }],
+    ['/i-compact now', null],
+    ['/new-endpoint returns 500', null],
+    ['/-compact', null],
+    ['/i-', null],
     ['/unknown thing', null],
     ['/usr/local/bin is on the path', null],
     ['Use /help later', null],
@@ -33,6 +38,10 @@ test('slash commands parse, and the box edits lines, recalls history and complet
     ['provider', 'plan', 'push', 'pr', 'prompt'],
   );
   assert.deepEqual(completeSlash('/ask why'), []);
+  assert.deepEqual(
+    completeSlash('/i-').map((command) => command.name),
+    ['i-compact'],
+  );
 
   // Typing a slash offers the list; Tab takes the highlighted entry and leaves room for its argument.
   let box = insert(emptyComposer(), '/ac');

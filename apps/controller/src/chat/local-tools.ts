@@ -830,7 +830,7 @@ async function readThread(name: string, args: Record<string, unknown>, threads: 
         await threads.turn(ThreadTurnArgsSchema.parse(args)),
       );
       return [
-        `Turn ${turn.id}${turn.truncated ? ' (reply cut at 32 KiB)' : ''}`,
+        `Turn ${turn.id} [conclusion; ${turn.copy}]${turn.truncated ? ' (reply cut at 32 KiB)' : ''}`,
         'Reply:',
         turn.reply || '(empty)',
         'Actions:',

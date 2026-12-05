@@ -131,15 +131,16 @@ async function accepted(
     return settled ?? first;
   };
 
+  /** Send a message from the person. */
+  const send = (text: string, role: ChatTurn['role']) => {
+    const effects: (() => void)[] = [];
+    store.transaction(() =>
+      service.sendMessage({ taskId, text, selection, role, attachments: [], files: [] }, effects),
+    );
+    for (const effect of effects) effect();
+  };
   const built = ended('assistant');
-  const effects: (() => void)[] = [];
-  store.transaction(() =>
-    service.sendMessage(
-      { taskId, text: 'Return a value.', selection, role: 'assistant', attachments: [], files: [] },
-      effects,
-    ),
-  );
-  for (const effect of effects) effect();
+  send('Return a value.', 'assistant');
   await built;
   assert.equal(accept('feat/net').outcome, 'applied');
   const commit = git(root, 'rev-parse', 'refs/heads/feat/net');
@@ -155,7 +156,7 @@ async function accepted(
   };
   const check = (): Promise<CommandResult> =>
     service.checkMerge({ taskId, remote: 'origin', base: 'main' });
-  return { root, adapter, commit, upstream, check, ended, thread, accept, store, taskId };
+  return { root, adapter, commit, upstream, check, ended, thread, accept, send, store, taskId };
 }
 
 test('a clean merge onto the fetched base reports clean and starts no turn', async (t) => {
@@ -186,6 +187,7 @@ test('a conflicting file reaches one fixer turn with its three sides and accepts
       [
         write('net.mjs', net("  return 'thread';")),
         [{ kind: 'text', itemId: 'r', chunks: ['Kept both.'] }],
+        [{ kind: 'text', itemId: 'a', chunks: ['Both hold.'] }],
       ],
       { ...DEFAULT_REPOSITORY_POLICY, mergeMethod: row.method },
     );
@@ -202,6 +204,12 @@ test('a conflicting file reaches one fixer turn with its three sides and accepts
     assert.equal(project.adapter.requests.length, 2);
     const [, fixer] = project.adapter.requests;
     assert.equal(fixer.role, 'fixer');
+    // The fixer resumes its session, and the delta heads the brief as CrewKite's.
+    assert.ok(
+      fixer.prompt.includes("CrewKite's brief to the fixer:\nResolve these conflicts"),
+      row.method,
+    );
+    assert.ok(!fixer.prompt.includes('New message from the person:'), row.method);
     for (const part of [
       "Resolve these conflicts so both changes hold. Keep the thread's intent. Do not change files that do not conflict.",
       'Conflicting files: net.mjs.',
@@ -238,6 +246,15 @@ test('a conflicting file reaches one fixer turn with its three sides and accepts
     const after = project.thread();
     assert.equal(after.thread.lastAcceptance?.commit, merged);
     assert.equal(after.messages.at(-1)?.text, row.line);
+    if (row.method === 'rebase') continue;
+    // A later brief quotes the resolution brief as CrewKite's, never as the person's request.
+    const asked = project.ended('ask');
+    project.send('Is it right?', 'ask');
+    await asked;
+    const prompt = project.adapter.requests[2]?.prompt ?? '';
+    const lead = 'Resolve these conflicts so both changes hold.';
+    assert.ok(prompt.includes(`CrewKite's brief to the fixer:\n> ${lead}`));
+    assert.ok(!prompt.includes(`Person [instruction]:\n${lead}`));
   }
 });
 

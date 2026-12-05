@@ -9,6 +9,7 @@ export type SlashAction =
   | 'open-settings'
   | 'ask'
   | 'prompt'
+  | 'compact'
   | 'none';
 
 /** What this view can do. A hook the parent did not give is false. */
@@ -47,6 +48,10 @@ export function slashEffect(
             note: 'Pick a model from another provider, then use Move thread to hand it over.',
           }
         : none(needsThread('There is nothing to hand off yet.'));
+    case 'i-compact':
+      return context.thread
+        ? { action: 'compact', note: null }
+        : none(needsThread('There is nothing to compact yet.'));
     case 'crew':
       return context.thread && context.crew
         ? { action: 'open-crew', note: null }

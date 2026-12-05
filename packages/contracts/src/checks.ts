@@ -7,6 +7,16 @@ import { z } from 'zod';
 const timestamp = z.iso.datetime();
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 
+/**
+ * The files a copy held at one moment: the thread's base commit and a digest of every file by
+ * path, mode and blob oid (ADR 0068). Two stamps with the same tree saw the same files.
+ */
+export const CopyStampSchema = z.strictObject({
+  base: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  tree: hash,
+});
+export type CopyStamp = z.infer<typeof CopyStampSchema>;
+
 export const ChatCheckKindSchema = z.enum(['test', 'lint', 'typecheck', 'custom']);
 export const ChatCheckSourceSchema = z.enum([
   'package.json',
@@ -88,6 +98,8 @@ export const ChatCheckRunSchema = z.strictObject({
   tail: z.string().max(CHECK_TAIL_CHARACTERS),
   stdout: ChatCheckOutputSchema.nullable(),
   stderr: ChatCheckOutputSchema.nullable(),
+  /** The copy the run checked, taken as it started. Absent on runs from before 1.0.0. */
+  copy: CopyStampSchema.optional(),
 });
 export type ChatCheckRun = z.infer<typeof ChatCheckRunSchema>;
 

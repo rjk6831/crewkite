@@ -163,6 +163,7 @@ test('thread tools read through the reader, are cut to the Local room and fail w
         id: 'trn_01J00000000000000000000001',
         reply: long,
         truncated: false,
+        copy: 'the copy is unchanged since',
         trace: [],
         files: ['a.ts'],
       }),

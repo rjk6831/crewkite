@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { ChatCheckSchema, ChatChecksEditSchema, ChatChecksStateSchema } from './checks.ts';
+import {
+  ChatCheckSchema,
+  ChatChecksEditSchema,
+  ChatChecksStateSchema,
+  CopyStampSchema,
+} from './checks.ts';
 import { ClientVersionStatusSchema } from './client-versions.ts';
 import { ChatPlanConflictsSchema, chatPlanLaneSchema } from './plan-lanes.ts';
 import { AllowSubagentsSchema, subagentActivityFields } from './subagents.ts';
@@ -854,6 +859,11 @@ export const ChatTurnSchema = z.strictObject({
    * the family's own route: its subscription sign-in, or Local.
    */
   connectionId: id('con').optional(),
+  /**
+   * The copy the turn's reply describes, taken when the turn settled (ADR 0068). A brief compares
+   * it with the copy now before it calls the reply current. Absent on turns from before 1.0.0.
+   */
+  copy: CopyStampSchema.optional(),
 });
 export type ChatTurn = z.infer<typeof ChatTurnSchema>;
 
@@ -1317,6 +1327,21 @@ export const HandoffChatThreadPayloadSchema = z.strictObject({
   selection: ChatModelSelectionSchema,
   reason: z.enum(['manual', 'limit']).default('manual'),
 });
+/** Drop the thread's saved provider sessions, so the next turn starts from a brief (ADR 0068). */
+export const CompactChatThreadPayloadSchema = z.strictObject({ taskId: id('tsk') });
+
+/** How the compact line starts. The controller reads the provider names back from it. */
+export const COMPACT_HEAD = 'Dropped the saved ';
+
+/**
+ * The line /i-compact writes in the thread, given the display name of each provider whose session
+ * it dropped. Only those providers take the compact brief until they finish a turn again.
+ */
+export function compactLine(names: readonly string[]): string {
+  const many = names.length > 1;
+  const list = many ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return `${COMPACT_HEAD}${list} session${many ? 's. Their next turns start' : '. Its next turn starts'} from a brief that leaves out replies that may no longer match the copy.`;
+}
 // OpenAI and Anthropic list models from a separate read of the client. Google refreshes its list
 // through its own setup command, and Local through its own.
 export const RefreshChatModelsPayloadSchema = z.strictObject({
@@ -1541,6 +1566,8 @@ export const ThreadTurnResultSchema = z.strictObject({
   /** At most 32 KiB. `truncated` says the reply was cut. */
   reply: bytes(32_768),
   truncated: z.boolean(),
+  /** Where the copy stands against this reply now, in the words a brief heads it with. */
+  copy: z.string().min(1).max(300),
   trace: z.array(traceEntry).max(200),
   files: z.array(z.string().min(1).max(4096)).max(200),
 });

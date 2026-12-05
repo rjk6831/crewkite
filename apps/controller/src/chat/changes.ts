@@ -42,6 +42,7 @@ import {
   renderPatch,
   textLines,
 } from './hunks.ts';
+import { oneLine } from './prompt.ts';
 
 type FileDiff = Pick<ChatChangeEntry, 'path' | 'additions' | 'deletions' | 'patch'>;
 
@@ -97,11 +98,23 @@ export type ChangeListing = {
   files: number;
 };
 
-export function listChanges(repository: string, scratch: string, base: string): ChangeListing {
+/**
+ * How long a listing made only to date a reply or a check may hold the event loop (ADR 0068).
+ * Listing 50,000 files took seconds, and the controller answers nothing meanwhile.
+ */
+export const STAMP_LISTING_MS = 250;
+
+/** `late`, when given, can end the listing between files: see `hashCandidateFiles`. */
+export function listChanges(
+  repository: string,
+  scratch: string,
+  base: string,
+  late?: () => boolean,
+): ChangeListing {
   const plan = scratchPlan(repository, base);
   // Committed ignore rules keep generated files such as installed packages out of the diff.
   // Skipped entries always come from the base, so they never show as changes.
-  const candidates = hashCandidateFiles(scratch, repository, plan);
+  const candidates = hashCandidateFiles(scratch, repository, plan, late);
   const changed = changedPaths(plan, candidates);
   const byPath = new Map<string, ListedChange>(changed.map((entry) => [entry.path, entry]));
   // Accept takes held links from the base too. One the copy changed shows, so the person sees
@@ -268,15 +281,16 @@ export function changesPage(
 
 /**
  * The whole list in one read, for the prompts and the thread tools, which keep their own limits.
- * Patches stop at the read limits; later files keep their counts with no patch.
+ * Patches stop at the read limits; later files keep their counts with no patch. A caller that
+ * already listed the copy passes its listing, so the copy is read once.
  */
 export function scratchChanges(
   repository: string,
   scratch: string,
   base: string,
   patches = true,
+  listing = listChanges(repository, scratch, base),
 ): FileDiff[] {
-  const listing = listChanges(repository, scratch, base);
   const files: FileDiff[] = [];
   let budget = patches ? TOTAL_PATCH_BYTES : 0;
   let read = 0;
@@ -366,7 +380,8 @@ function linkChange(scratch: string, link: LinkEntry): LinkChange | null {
 }
 
 function linkDiff(link: LinkEntry, change: LinkChange): FileDiff {
-  const kept = `Accept takes ${link.path} -> ${link.target} from the base commit.`;
+  // A link's path and target come from the repository, so neither may break the line.
+  const kept = `Accept takes ${oneLine(link.path)} -> ${oneLine(link.target)} from the base commit.`;
   const body =
     change === 'removed'
       ? `${kept} Discard puts the link back.`
