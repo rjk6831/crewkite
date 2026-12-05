@@ -273,6 +273,41 @@ test('thread tools read through the reader, are cut to the Local room and fail w
   }
 });
 
+test('a bounded file read returns complete numbered lines and the next start', async () => {
+  const { root, scratch, context } = fixture();
+  try {
+    writeFileSync(
+      join(scratch, 'notes.txt'),
+      ['one', 'tŵo', 'three', 'four', 'five', 'six', ''].join('\n'),
+    );
+    const first = 'notes.txt lines 2-3 of 6\n2: tŵo\n3: three\nNext start: 4';
+    for (const limit of [
+      { readBytes: Buffer.byteLength(first) },
+      {
+        fitsRange: async (text: string) =>
+          Buffer.byteLength(JSON.stringify(text)) <= Buffer.byteLength(JSON.stringify(first)),
+      },
+    ]) {
+      const page = await runTool(
+        'read_range',
+        { path: 'notes.txt', start: 2, end: 6 },
+        { ...context, ...limit },
+      );
+      assert.equal(page.output, first);
+      const next = await runTool('read_range', { path: 'notes.txt', start: 4, end: 6 }, context);
+      assert.equal(next.output, 'notes.txt lines 4-6 of 6\n4: four\n5: five\n6: six');
+    }
+    const tiny = await runTool(
+      'read_range',
+      { path: 'notes.txt', start: 2, end: 6 },
+      { ...context, readBytes: 5 },
+    );
+    assert.equal(tiny.output, '');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('read_range reads lines of a file past the whole-file limit and gives the same answer as a small one', async () => {
   const { root, scratch, context } = fixture();
   try {

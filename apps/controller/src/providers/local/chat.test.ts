@@ -970,6 +970,90 @@ test('a slice that reads past an 8,192 context folds its reads into the summary 
   }
 });
 
+test('a context-denied Local planner folds once when it has evidence and no plan', async () => {
+  const { root, scratch, clock, request } = fixture();
+  const proposal = [
+    '```json plan',
+    JSON.stringify({
+      planId: 'p1',
+      goal: 'Update the order total.',
+      slices: [
+        {
+          id: 1,
+          title: 'Update the total',
+          brief: 'Read the total and apply the change.',
+          files: ['src/f2.ts'],
+          depends: [],
+          difficulty: 'easy',
+          readOnly: false,
+        },
+      ],
+    }),
+    '```',
+  ].join('\n');
+  const prose = 'I need more source before I can finish.';
+  try {
+    writeFileSync(join(scratch, 'src/f1.ts'), largeFile('initial_'));
+    writeFileSync(join(scratch, 'src/f2.ts'), largeFile('remaining_'));
+    for (const { first, resumed, initial } of [
+      { first: prose, resumed: proposal, initial: 1 },
+      { first: prose, resumed: 'The source explains how the total is calculated.', initial: 1 },
+      { first: proposal, resumed: null, initial: 1 },
+      { first: prose, resumed: null, initial: 3 },
+    ]) {
+      const { model, calls } = fakeModel(
+        [
+          { steps: [readOf(initial)], stats: {} },
+          {
+            steps: [{ reasoning: 'Inspect the relevant file.', tokens: 6000 }, readOf(2)],
+            stats: {},
+          },
+          { steps: [{ text: first }], stats: { promptTokensCount: 6500 } },
+          ...(resumed
+            ? [
+                { steps: [readOf(2)], stats: {} },
+                { steps: [{ text: resumed }], stats: {} },
+              ]
+            : []),
+        ],
+        clock,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, {
+          role: 'orchestrator',
+          readOnly: true,
+          prompt: 'Inspect how the order total works.',
+        }),
+        { reasoningBudget: true },
+      );
+      const result = await turn.handle.result;
+      assert.equal(result.stopReason, 'done');
+      assert.equal(result.assistantText, resumed ?? first);
+      assert.deepEqual(
+        calls.map(({ tools }) => tools.length > 0),
+        resumed ? [true, false, true] : [true],
+      );
+      if (resumed) assert.ok(calls[1].chat.at(-1)?.content?.includes('Read src/f1.ts'));
+      assert.ok(
+        turn.events.some(
+          (event) =>
+            event.type === 'tool.completed' &&
+            event.status === 'denied' &&
+            event.summary?.includes('context is full'),
+        ),
+      );
+      assert.equal(
+        turn.events.filter((event) => event.type === 'context.compacted').length,
+        resumed ? 1 : 0,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('the Local planner can finish after an unparsed tool frame without running that call', async () => {
   const { root, scratch, clock, request } = fixture();
   try {
@@ -1251,7 +1335,10 @@ test('without a reasoning budget a read gets only the room above the reply floor
           stats: { promptTokensCount: 900, predictedTokensCount: 320 },
         },
         { steps: [readOf(2)], stats: { promptTokensCount: 4300, predictedTokensCount: 20 } },
-        { steps: [readOf(3)], stats: { promptTokensCount: 5400, predictedTokensCount: 20 } },
+        {
+          steps: [{ reasoning: 'Look for the next rows.', tokens: 200 }, readOf(3)],
+          stats: { promptTokensCount: 5400, predictedTokensCount: 220 },
+        },
         {
           steps: [{ text: 'f1 holds the first rows and f2 starts the second set.', tokens: 20 }],
           stats: { promptTokensCount: 5450, predictedTokensCount: 20 },
@@ -1268,16 +1355,24 @@ test('without a reasoning budget a read gets only the room above the reply floor
     assert.equal(calls.length, 1);
     assert.equal(calls[0].reasoningBudget, undefined);
     const outputs = events.flatMap((event) => (event.type === 'tool.output' ? [event.chunk] : []));
-    // The first read fits whole, the second is cut to the room left, and the third never runs.
+    // The first read fits whole, the second ends at a line boundary, and the third never runs.
     assert.equal(outputs.length, 2);
     assert.ok(outputs[0].endsWith(`export const f1_119 = '${'x'.repeat(60)}';`));
-    assert.ok(outputs[1].endsWith('\n[cut to fit the Local context; ask for less]'));
+    const page = /^src\/f2\.ts lines 1-(\d+) of 120\n/.exec(outputs[1]);
+    assert.ok(page);
+    const last = Number(page[1]);
+    assert.ok(last > 0 && last < 120);
+    assert.ok(
+      outputs[1].endsWith(
+        `\n${last}: export const f2_${last - 1} = '${'x'.repeat(60)}';\nNext start: ${last + 1}`,
+      ),
+    );
     const completed = events.flatMap((event) => (event.type === 'tool.completed' ? [event] : []));
     assert.deepEqual(
       completed.map((event) => [event.status, event.summary]),
       [
         ['ok', 'src/f1.ts lines 1-120 of 120'],
-        ['ok', 'src/f2.ts lines 1-120 of 120'],
+        ['ok', `src/f2.ts lines 1-${last} of 120`],
         ['denied', 'The context is full. The model answers now.'],
       ],
     );

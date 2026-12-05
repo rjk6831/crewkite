@@ -57,7 +57,7 @@ import {
   SEARCH_HITS,
   THREAD_TOOLS,
 } from '../../chat/local-tools.ts';
-import { validatePlan } from '../../chat/plan.ts';
+import { parsePlan, validatePlan } from '../../chat/plan.ts';
 import {
   attachedLine,
   attachedSection,
@@ -292,7 +292,7 @@ function systemPrompt(request: ChatTurnRequest, threads: boolean) {
     // Some chat templates have no native tool calls. The loop reads this form from the reply.
     `Call one tool at a time: ${names.slice(0, -1).join(', ')} or ${names.at(-1)}. If you have no native tool calling, write the call as ${TEXT_CALL_EXAMPLE} and end your reply there.`,
     `Tool results are bounded: read_range returns at most ${READ_LINES} lines, search at most ${SEARCH_HITS} hits, and run the last ${RUN_TAIL_LINES} lines of output within ${RUN_SECONDS} seconds.`,
-    'Read narrow ranges. The context window is small and every result stays in it until the turn ends.',
+    'Read narrow ranges. A partial range gives the next start. Every result takes room in the context.',
     ...(threads
       ? [
           'The thread tools only read earlier turns, diffs and checks of this thread. Ask for one turn or one diff page at a time.',
@@ -938,6 +938,7 @@ function startLocalTurn(
   // What the tool calls returned since the last fold, as the summary call reads them.
   const results: string[] = [];
   const correctionReads: string[] = [];
+  let hasReadEvidence = false;
   let connecting: ReturnType<LocalConnect> | null = null;
   let items = 0;
   let permissions = 0;
@@ -961,8 +962,15 @@ function startLocalTurn(
     }
     text = null;
   };
+  let deniedForRoom = false;
+  let triedRoomFold = false;
+  const pendingAfterDenial: string[] = [];
   const say = (chunk: string) => {
     if (!chunk || constrainedPlan) return;
+    if (planner && deniedForRoom && !triedRoomFold && hasReadEvidence && !finishingPlan) {
+      pendingAfterDenial.push(chunk);
+      return;
+    }
     closeThinking();
     if (text && text.value.length + chunk.length > 65_536) closeText();
     text ??= { id: `${turnId}:item-${++items}`, value: '' };
@@ -1138,18 +1146,16 @@ function startLocalTurn(
         : room === null
           ? undefined
           : room * TEXT_BYTES_PER_RESULT;
+    const fitsPage = async (text: string) => {
+      const model = (await connecting)?.model;
+      return model !== undefined && (await resultTokens(model, text)) <= resultRoom();
+    };
     // A per-call context: `permitted` turns true only after the person allows a command.
     const context = {
       ...(threads ? { threads, threadBytes } : {}),
       ...(readBytes === undefined ? {} : { readBytes }),
-      ...(name === 'thread_diff' && scoped && budgeted
-        ? {
-            fitsDiff: async (text: string) => {
-              const model = (await connecting)?.model;
-              return model !== undefined && (await resultTokens(model, text)) <= resultRoom();
-            },
-          }
-        : {}),
+      ...(name === 'thread_diff' && scoped && budgeted ? { fitsDiff: fitsPage } : {}),
+      ...(name === 'read_range' && scoped && budgeted ? { fitsRange: fitsPage } : {}),
       scratch: request.scratch.directory,
       environment,
       signal: abort.signal,
@@ -1184,6 +1190,7 @@ function startLocalTurn(
       );
     }
     if (readBytes === 0 && READING_TOOLS.has(tool.name)) {
+      deniedForRoom = true;
       exhaustedReads = true;
       return refuse('denied', 'The context is full. The model answers now.', ROOM_FULL);
     }
@@ -1233,7 +1240,11 @@ function startLocalTurn(
       // Tool calls and their wrappers need space too. Keep the full result in the tool card.
       const room = resultRoom();
       let tokens = await resultTokens(model, output);
-      if (tokens > room && tool.name !== 'thread_diff') {
+      if (tokens > room && tool.name === 'read_range') {
+        // A line page already fit its text and cursor together. A tighter room must not cut it.
+        output = '';
+        tokens = 0;
+      } else if (tokens > room && tool.name !== 'thread_diff') {
         output = `${fitBytes(output, room * TEXT_BYTES_PER_RESULT - Buffer.byteLength(TOOL_RESULT_CUT))}${TOOL_RESULT_CUT}`;
         tokens = await resultTokens(model, output);
         while (tokens > room && output !== TOOL_RESULT_CUT) {
@@ -1249,8 +1260,10 @@ function startLocalTurn(
     } else spent += Math.ceil(Buffer.byteLength(output) / TEXT_BYTES_PER_RESULT) + MESSAGE_TOKENS;
     const result = `${tool.title}:\n${output}`;
     results.push(result);
-    if (constrainedPlan && tool.kind === 'read' && outcome.status === 'ok' && output)
-      correctionReads.push(result);
+    if (tool.kind === 'read' && outcome.status === 'ok' && output) {
+      if (output !== TOOL_RESULT_CUT) hasReadEvidence = true;
+      if (constrainedPlan) correctionReads.push(result);
+    }
     emit({
       type: 'tool.completed',
       turnId,
@@ -1625,6 +1638,7 @@ function startLocalTurn(
         !scoped,
       );
       results.length = 0;
+      hasReadEvidence = false;
       emit({
         type: 'context.compacted',
         turnId,
@@ -1756,6 +1770,28 @@ function startLocalTurn(
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
         if (finishingPlan) break;
+        const recoverRead =
+          planner && !constrainedPlan && deniedForRoom && !triedRoomFold && hasReadEvidence;
+        if (recoverRead) {
+          triedRoomFold = true;
+          const draft = [...texts, pendingAfterDenial.join('')].filter(Boolean).join('\n\n');
+          // An explicit guard denial need not fill the native call's context. Preserve a
+          // complete plan or ordinary prose if the tighter prompt cannot be built.
+          if (
+            'error' in parsePlan(draft, { local: true }) &&
+            toolCalls < MAX_TOOL_CALLS &&
+            (await fold())
+          ) {
+            pendingAfterDenial.length = 0;
+            exhaustedReads = false;
+            continue;
+          }
+          if (pendingAfterDenial.length) {
+            for (const chunk of pendingAfterDenial) say(chunk);
+            pendingAfterDenial.length = 0;
+            closeText();
+          }
+        }
         const readyToConstrain =
           constrainedPlan && (full || limited || !written.length || rounds.length >= MAX_ROUNDS);
         if (
@@ -1766,7 +1802,7 @@ function startLocalTurn(
           incompleteToolReply = true;
           break;
         }
-        if ((full || limited) && (await fold())) continue;
+        if (!recoverRead && (full || limited) && (await fold())) continue;
         if (ending || full || !written.length) break;
         if (rounds.length >= MAX_ROUNDS) {
           notice(

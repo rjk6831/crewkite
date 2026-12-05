@@ -86,6 +86,8 @@ export type ToolContext = Readonly<{
   readBytes?: number;
   /** The selected model's token check for a diff page and its cursor together. */
   fitsDiff?: (text: string) => Promise<boolean>;
+  /** The selected model's token check for a numbered file page and its next line. */
+  fitsRange?: (text: string) => Promise<boolean>;
   scratch: string;
   environment: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -540,6 +542,44 @@ function rangeOutput(
     return `${start + index}: ${text}`;
   });
   return [`${path} lines ${start}-${start + rows.length - 1} of ${total}`, ...shown].join('\n');
+}
+
+async function rangePage(
+  path: string,
+  start: number,
+  requestedEnd: number,
+  total: number,
+  rows: readonly string[],
+  shortened: readonly boolean[] | undefined,
+  roomBytes: number,
+  fitsRange?: (text: string) => Promise<boolean>,
+): Promise<Pick<ToolOutcome, 'status' | 'output'>> {
+  const cap = Math.min(OUTPUT_BYTES, roomBytes);
+  const fits = async (text: string) =>
+    Buffer.byteLength(text) <= cap && (!fitsRange || (await fitsRange(text)));
+  const page = (count: number) => {
+    const body = rangeOutput(path, start, total, rows.slice(0, count), shortened);
+    const next = start + count;
+    return next <= Math.min(requestedEnd, total) ? `${body}\nNext start: ${next}` : body;
+  };
+
+  const full = page(rows.length);
+  if (await fits(full)) return { status: 'ok', output: full };
+  // Every retained row and its continuation must fit as one result.
+  let low = 1;
+  let high = rows.length - 1;
+  let best = '';
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2);
+    const candidate = page(count);
+    if (await fits(candidate)) {
+      best = candidate;
+      low = count + 1;
+    } else high = count - 1;
+  }
+  if (best) return { status: 'ok', output: best };
+  const empty = `No whole line fits in the Local context. Next start: ${start}`;
+  return { status: 'error', output: (await fits(empty)) ? empty : '' };
 }
 
 type FileSpan = Pick<ChatPlanFileRange, 'start' | 'end'>;
@@ -1003,7 +1043,8 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
         const call = ArgumentSchemas.read_range.parse(args);
         const file = scratchPath(context.scratch, call.path);
         return ready(null, async () => {
-          const wanted = Math.min(Math.max(call.start, call.end), call.start + READ_LINES - 1);
+          const requestedEnd = Math.max(call.start, call.end);
+          const wanted = Math.min(requestedEnd, call.start + READ_LINES - 1);
           const size = lstatSync(file.full, { throwIfNoEntry: false })?.size ?? 0;
           // A file past the whole-file read limit is read in steps, so only the asked lines load.
           const large = size > READ_BYTES ? await readLargeRange(file, call.start, wanted) : null;
@@ -1012,8 +1053,16 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
           if (call.start > total) throw new ToolError(`${file.relative} has ${total} lines.`);
           const end = Math.min(wanted, total);
           const picked = large ? large.rows : (all as string[]).slice(call.start - 1, end);
-          const output = rangeOutput(file.relative, call.start, total, picked, large?.cut);
-          return { status: 'ok', output: cutToRoom(bound(output), roomBytes) };
+          return rangePage(
+            file.relative,
+            call.start,
+            requestedEnd,
+            total,
+            picked,
+            large?.cut,
+            roomBytes,
+            context.fitsRange,
+          );
         });
       }
       case 'search': {
