@@ -68,6 +68,11 @@ const until = async (probe, ready, milliseconds) => {
   }
   return observation;
 };
+const settledOrchestrator = ({ thread, turns }) => {
+  if (thread.activeTurnId) return null;
+  const latest = turns.findLast(({ role }) => role === 'orchestrator');
+  return latest && ['done', 'failed', 'stopped'].includes(latest.state) ? latest : null;
+};
 const localRevision = async () => (await transport.snapshot()).localSetup?.revision ?? 0;
 const taskText = readFileSync(new URL('./task.md', import.meta.url), 'utf8').trimEnd();
 const smoke = readFileSync(new URL('./smoke-source.txt', import.meta.url), 'utf8');
@@ -156,17 +161,20 @@ try {
     });
     const planned = await until(
       readThread,
-      ({ thread, turns }) =>
-        thread.plan?.phase === 'proposed' ||
-        (!thread.activeTurnId &&
-          turns.some(({ state }) => ['done', 'failed', 'stopped'].includes(state))),
+      (state) => settledOrchestrator(state) !== null,
       180_000,
     );
     save('plan.json', planned);
-    if (planned?.thread.plan?.phase !== 'proposed') {
+    const planner = planned && settledOrchestrator(planned);
+    const plan = planned?.thread.plan;
+    if (
+      planner?.state !== 'done' ||
+      plan?.phase !== 'proposed' ||
+      plan.orchestratorTurnId !== planner.id
+    ) {
       throw new Error('The Local orchestrator did not produce a runnable plan.');
     }
-    const planId = planned.thread.plan.planId;
+    const planId = plan.planId;
     const compact = await transport.command(
       CommandSchema.parse({
         protocol: 1,
