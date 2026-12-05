@@ -123,7 +123,7 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
   // Claim: the chart shows exactly the steps and loops the resolved policy runs, a step the policy
   // leaves out is not drawn, a full chart keeps a count line on each step that runs per slice, and
   // every count and Local line agrees with dryRunGraph.
-  const runnable = catalogGraphs().filter((entry) => !entry.unsupported);
+  const runnable = catalogGraphs().filter((entry) => !entry.unsupported && !entry.featureLoopOnly);
   assert.deepEqual(
     runnable.map((entry) => entry.id),
     ['solo', 'tandem', 'balanced'],

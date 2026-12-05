@@ -1020,3 +1020,26 @@
     margin-left: var(--space-3);
   }
 }
+
+.rc-features,
+.rc-feature {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.rc-features {
+  grid-column: 1 / -1;
+}
+.rc-feature > label:not(:has(input[type="checkbox"])),
+.rc-feature > fieldset label {
+  display: grid;
+  gap: 4px;
+}
+.rc-feature > fieldset label {
+  grid-template-columns: auto minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.rc-features > .button,
+.rc-feature > .button {
+  justify-self: start;
+}

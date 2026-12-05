@@ -416,7 +416,11 @@ export function recipeFields(
     add(
       'work',
       'Work',
-      recipe.work.kind === 'request' ? recipe.work.text : `Checklist ${recipe.work.path}`,
+      recipe.work.kind === 'long-run'
+        ? `Long run: ${recipe.work.features.map((feature) => feature.id).join(', ')}`
+        : recipe.work.kind === 'request'
+          ? recipe.work.text
+          : `Checklist ${recipe.work.path}`,
       stable(recipe.work),
     );
   if (recipe.budget) {
@@ -728,6 +732,29 @@ export function recipeProblems(
   else if (recipe.work.kind === 'request') {
     if (!recipe.work.text.trim()) add('work', 'A loop needs its work.');
     else if (!prose(recipe.work.text)) add('work', 'A request cannot hold control characters.');
+  } else if (recipe.work.kind === 'long-run') {
+    if (
+      recipe.shape !== 'change' ||
+      recipe.run.flightMode !== 'glide' ||
+      recipe.trigger.kind === 'once' ||
+      recipe.graph !== undefined
+    )
+      add('work', 'Long run needs a recurring Glide loop with the built-in graph.');
+    const features = recipe.work.features;
+    if (
+      !features.length ||
+      features[0]?.afterPrevious ||
+      new Set(features.map(({ id }) => id)).size !== features.length ||
+      features.some(
+        ({ id, request, checks }) =>
+          !/^[a-z][a-z0-9-]{0,39}$/.test(id) ||
+          !request.trim() ||
+          !prose(request) ||
+          !checks.length ||
+          checks.some((check) => !commands.has(check)),
+      )
+    )
+      add('work', 'Give each feature a unique ID, a request and at least one declared check.');
   } else if (recipe.shape === 'report') add('work', 'A report run takes a fixed request.');
   else if (off.work) add('work', off.work);
   else if (!recipe.work.path) add('work', 'A loop needs its work.');
@@ -791,6 +818,9 @@ export function tidy(draft: PlanRecipe): PlanRecipe {
   const next = structuredClone(draft);
   next.name = next.name.trim();
   next.checks = next.checks.map((check) => ({ command: check.command.trim() }));
+  if (next.work?.kind === 'long-run')
+    for (const feature of next.work.features)
+      feature.checks = feature.checks.map((command) => command.trim());
   const stages = next.graph?.checks;
   if (stages)
     for (const stage of STAGES) {

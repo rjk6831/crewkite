@@ -10895,7 +10895,7 @@ test('a plan records its graph pick, and the person can change it only before Ru
       {
         outcome: 'blocked',
         reason: 'graph-unsupported',
-        next: 'The run record holds no feature list. The runner cannot keep one, take the next failing feature on each run or mark a feature passing only when its checks pass.',
+        next: 'Long run starts from a saved feature loop.',
       },
     ],
   ] as const)

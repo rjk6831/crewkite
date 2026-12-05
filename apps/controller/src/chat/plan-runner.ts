@@ -24,6 +24,7 @@ import {
   type GraphPolicy,
   graphName,
   type PlanRecipe,
+  type PlanRecipeRun,
   resolveGraphPolicy,
   selectGraph,
   type Task,
@@ -40,6 +41,7 @@ import {
   type PlanEventBody,
   stepTurn,
 } from '../recipes/events.ts';
+import { featureCommands, verifiedFeature } from '../recipes/feature-checks.ts';
 import { listChanges } from './changes.ts';
 import {
   type CheckStage,
@@ -140,6 +142,23 @@ function declares(parsed: ReturnType<typeof parsePlan>, thread: ChatThread) {
     thread.flightMode !== 'manual',
   );
   return problem ? { error: problem } : parsed;
+}
+
+/** A feature runs one writing slice, with the checks its saved declaration names. */
+function featurePlan(
+  parsed: ReturnType<typeof parsePlan>,
+  thread: ChatThread,
+  feature: NonNullable<PlanRecipeRun['feature']>,
+): ReturnType<typeof parsePlan> {
+  if ('error' in parsed) return parsed;
+  const [slice] = parsed.plan.slices;
+  if (!slice || slice.readOnly || parsed.plan.slices.length !== 1)
+    return { error: 'A feature needs one writing slice.' };
+  const checks = featureCommands(feature, thread);
+  if (!checks) return { error: 'Enable every check declared for this feature.' };
+  return {
+    plan: { ...parsed.plan, slices: [{ ...slice, doneWhen: checks.map((check) => check.id) }] },
+  };
 }
 
 /** Why a thread that reports refuses a slice that writes, while its run is going and after. */
@@ -246,6 +265,11 @@ export type PlanHost = {
   assigned?: (taskId: string, family: ChatFamily, role: SliceRole) => AssignedRoute;
   /** The most slices a plan on this thread may hold, when a recipe run set one. */
   sliceCap?: (taskId: string) => number | undefined;
+  feature?: (taskId: string) => NonNullable<PlanRecipeRun['feature']> | undefined;
+  recordFeatureVerification?: (
+    taskId: string,
+    verification: NonNullable<NonNullable<PlanRecipeRun['feature']>['verified']>,
+  ) => boolean;
   /** The saved recipe version a recipe run started the thread from, or null for any other thread. */
   recipe?: (taskId: string) => PlanRecipePart | null;
   /** Record the graph a plan runs and why, on the plan's own row. */
@@ -347,7 +371,10 @@ const OPEN = new Set<ChatTurn['state']>(['queued', 'running', 'waiting-permissio
  * What a plan reads of its recipe: the name, the graph, and the checks the recipe holds by command.
  * A catalog graph a person picked before Run reads the same way, with no checks of its own.
  */
-type PlanRecipePart = Pick<PlanRecipe, 'name' | 'graph' | 'checks'> & { catalog?: true };
+type PlanRecipePart = Pick<PlanRecipe, 'name' | 'graph' | 'checks'> & {
+  catalog?: true;
+  feature?: string;
+};
 
 /**
  * The catalog graph a person picked on the plan's card, as the plan reads it, or null. A graph the
@@ -468,7 +495,20 @@ export class PlanRunner {
     const kept = this.recipes.get(thread.taskId);
     if (kept && thread.plan?.phase === 'running' && kept.planId === thread.plan.planId)
       return kept.recipe;
-    return this.host.recipe?.(thread.taskId) ?? chosenGraph(thread.plan);
+    return this.savedRecipe(thread.taskId) ?? chosenGraph(thread.plan);
+  }
+
+  private savedRecipe(taskId: string): PlanRecipePart | null {
+    const recipe = this.host.recipe?.(taskId) ?? null;
+    const feature = this.host.feature?.(taskId);
+    return feature
+      ? {
+          name: recipe?.name ?? 'Long run',
+          feature: feature.id,
+          graph: GRAPH_CATALOG['long-run'].graph,
+          checks: feature.checks.map((command) => ({ command })),
+        }
+      : recipe;
   }
 
   /**
@@ -513,7 +553,7 @@ export class PlanRunner {
     this.forgetStops(thread.taskId);
     this.recipes.set(thread.taskId, {
       planId: plan.planId,
-      recipe: this.host.recipe?.(thread.taskId) ?? chosenGraph(plan),
+      recipe: this.savedRecipe(thread.taskId) ?? chosenGraph(plan),
     });
   }
 
@@ -556,7 +596,7 @@ export class PlanRunner {
   crewLacks(thread: ChatThread, crew: ChatCrew | null, plans: boolean): string | null {
     if (thread.plan?.phase === 'running') return graphNeeds(this.recipe(thread), crew ?? NO_CREW);
     if (!plans || !crew) return null;
-    return graphNeeds(this.host.recipe?.(thread.taskId) ?? null, crew);
+    return graphNeeds(this.savedRecipe(thread.taskId), crew);
   }
 
   /**
@@ -566,7 +606,7 @@ export class PlanRunner {
   private pickFor(thread: ChatThread, plan: ChatPlanState): GraphPick {
     if (plan.graph?.rule === 'person') return plan.graph;
     return selectGraph({
-      recipe: this.host.recipe?.(thread.taskId) ?? null,
+      recipe: this.savedRecipe(thread.taskId),
       crew: thread.crew ?? null,
     });
   }
@@ -1000,13 +1040,15 @@ export class PlanRunner {
     if (!plan || plan.planId !== payload.planId)
       return blocked('plan-not-found', 'Refresh the thread and use the plan card shown.');
     if (!beforeRun(plan)) return blocked('plan-started', 'A plan keeps its graph once it starts.');
-    if (this.host.recipe?.(task.id))
+    if (this.savedRecipe(task.id))
       return blocked('recipe-graph', 'A recipe run keeps the graph its saved version sets.');
     const crew = thread.crew ?? NO_CREW;
     let pick: GraphPick = selectGraph({ recipe: null, crew: thread.crew ?? null });
     if (payload.graphId !== null) {
       const entry = GRAPH_CATALOG[payload.graphId];
       if (entry.unsupported) return blocked('graph-unsupported', entry.unsupported.reason);
+      if (entry.featureLoopOnly)
+        return blocked('graph-unsupported', 'Long run starts from a saved feature loop.');
       const missing = graphMissing(entry.graph, crew, `The ${entry.name} graph`);
       if (missing) return blocked('crew-graph-needs', missing);
       pick = { graphId: entry.id, rule: 'person', reason: 'Picked before Run.' };
@@ -1062,6 +1104,7 @@ export class PlanRunner {
     // A thread that reports always plans, so a reply with no plan block goes back like a refused
     // plan.
     const report = this.host.reportThread?.(task.id) ?? null;
+    const feature = this.host.feature?.(task.id);
     // A turn can end done with nothing written, as when the person denied a read it asked for.
     // That answers nothing. Regenerate runs a done turn with no reply again, so the line names it.
     if (!report && !reply.trim()) {
@@ -1074,12 +1117,17 @@ export class PlanRunner {
     }
     // A reply with no plan block answered the person directly, as the brief asks for a question
     // or a request that changes no file. Nothing more runs, so that reply ends the work.
-    if (!report && !hasPlanBlock(reply)) {
+    if (!report && !feature && !hasPlanBlock(reply)) {
       this.ended(task, 'finished', '');
       return this.host.notice('finished', task, '');
     }
     const parsed = declares(
-      onlyReads(withinCap(parsePlan(reply), this.host.sliceCap?.(task.id)), report),
+      onlyReads(
+        feature
+          ? featurePlan(parsePlan(reply), thread, feature)
+          : withinCap(parsePlan(reply), this.host.sliceCap?.(task.id)),
+        report,
+      ),
       thread,
     );
     if ('error' in parsed) {
@@ -1129,7 +1177,7 @@ export class PlanRunner {
     // its turn. A crew that lacks a role or builder the graph uses leaves the card waiting, and Run
     // refuses with the same line until the crew has it again. A new plan starts with no pick of
     // the person's, so only a recipe's graph can be missing a role here.
-    const recipe = this.host.recipe?.(task.id) ?? null;
+    const recipe = this.savedRecipe(task.id);
     const crew = thread.crew ?? NO_CREW;
     const missing = graphMissing(recipe?.graph, crew);
     const glides = thread.flightMode === 'glide' && !missing;
@@ -2128,6 +2176,13 @@ export class PlanRunner {
    */
   private close(task: Task, thread: ChatThread, plan: ChatPlanState, effects: Effects) {
     if (this.host.reportThread?.(task.id)) return this.challengeReport(task, thread, plan, effects);
+    if (this.host.feature?.(task.id))
+      return this.stopAt(
+        task,
+        'at the feature gate',
+        'the feature produced no verified change',
+        true,
+      );
     const last = plan.slices.findLast((slice) => {
       const turn = slice.turnId ? this.host.turn(slice.turnId) : undefined;
       return turn && writesScratch(turn.role);
@@ -2430,7 +2485,12 @@ export class PlanRunner {
     this.combining.set(taskId, mark);
     // After a resolve turn the slice's declared checks run here, on what merged.
     const merging = this.checkStage(thread, 'merge');
-    const stage = resolved ? this.withDeclared(thread, merging, id) : merging;
+    const feature = this.host.feature?.(taskId);
+    const stage = feature
+      ? { ...merging, commands: feature.checks }
+      : resolved
+        ? this.withDeclared(thread, merging, id)
+        : merging;
     const current = () =>
       this.combining.get(taskId) === mark && this.host.thread(taskId).plan?.phase === 'running';
     this.queue(taskId, async () => {
@@ -2462,6 +2522,32 @@ export class PlanRunner {
   ) {
     let thread = this.host.thread(task.id);
     const where = `after slice ${id} merged`;
+    const feature = this.host.feature?.(task.id);
+    if (feature) {
+      const plan = thread.plan as ChatPlanState;
+      const record = this.sliceRecord(task.id, plan, id);
+      const project = this.host.projectPath(task);
+      const directory = this.host.scratchDirectory(task.id);
+      const copy = project && thread.base ? { project, directory, base: thread.base } : null;
+      const verified = verifiedFeature(feature, result, thread, record, copy);
+      if (!verified || !this.host.recordFeatureVerification?.(task.id, verified)) {
+        this.verdicts(task.id, plan, id, [], true);
+        this.put(task, thread, plan, { [id]: { status: 'failed' } });
+        return this.stopAt(
+          task,
+          where,
+          'the declared checks did not verify the merged feature',
+          true,
+        );
+      }
+      this.verdicts(task.id, plan, id, result?.runs ?? [], true);
+      this.host.line(
+        task,
+        `Feature ${feature.id} verified in its copy. Review the candidate to accept it.`,
+      );
+      this.finish(task, this.host.thread(task.id), this.host.thread(task.id).plan as ChatPlanState);
+      return;
+    }
     // `failed` also covers a check whose process may still run.
     if (result?.outcome === 'failed')
       thread = this.put(task, thread, thread.plan as ChatPlanState, { [id]: { status: 'failed' } });

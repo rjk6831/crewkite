@@ -457,6 +457,7 @@ export type RecipeThreadSetup = {
   line: string;
   /** The first message. */
   request: string;
+  expectedBase?: string;
 };
 type CheckAnswer = 'allow' | 'allow-thread' | 'deny' | 'stop';
 /** How a screenshot pass ended. Only a captured pass gives the reviewer images. */
@@ -1146,6 +1147,11 @@ export class ChatService {
     const base = this.head(task);
     if (!root || !base)
       return blocked('project-head-unavailable', 'Commit once in this project, then send again.');
+    if (setup.expectedBase && base !== setup.expectedBase)
+      return blocked(
+        'feature-base-moved',
+        'Project HEAD moved before the feature started. Resume the loop to try again.',
+      );
     // Only the task exists so far, and the run removes it on a refusal. A credits refusal answers
     // with the line the thread would show, which names the provider, and then its next step.
     const orchestrator = setup.crew.members.find((member) => member.role === 'orchestrator');
@@ -1624,6 +1630,15 @@ export class ChatService {
         `The scratch copy could not be compared. ${plain(error)}`,
       );
     }
+    const feature = this.deps.store.recipeRunOf(task.id)?.feature;
+    if (
+      feature &&
+      (feature.verified?.base !== base || feature.verified.tree !== treeDigest(candidates))
+    )
+      return blocked(
+        'feature-unverified',
+        'Accept needs the whole verified feature. Retry its checks if the candidate changed.',
+      );
     const { plan } = listing;
     // The Changes tab count, so the system line matches what the person reviewed. A base link
     // the copy changed is listed there and comes from the base, so it is not counted.
@@ -3654,6 +3669,18 @@ export class ChatService {
       localSliceFits: this.deps.localSliceFits ?? localSliceFits,
       sliceCap: (taskId) => this.deps.store.recipeSliceCap(taskId),
       recipe: (taskId) => this.recipeOf(taskId),
+      feature: (taskId) => this.deps.store.recipeRunOf(taskId)?.feature,
+      recordFeatureVerification: (taskId, verified) => {
+        const run = this.deps.store.recipeRunOf(taskId);
+        if (
+          !run?.feature ||
+          run.feature.verified ||
+          (run.state !== 'running' && run.state !== 'asked')
+        )
+          return false;
+        this.deps.store.updateRecipeRun({ ...run, feature: { ...run.feature, verified } });
+        return true;
+      },
       recordGraph: (task, plan) => {
         if (plan.graph)
           this.deps.store.putPlanGraph({

@@ -3,6 +3,7 @@ import {
   type ChatCatalogEntry,
   type ChatCrew,
   type CommandResult,
+  GRAPH_CATALOG,
   type PlanRecipe,
   type PlanRecipeGraph,
   type PlanRecipeRecord,
@@ -11,9 +12,13 @@ import {
   resolveGraphPolicy,
   type Task,
 } from '@crewkite/contracts';
+import { hashCanonical } from '@crewkite/contracts/hash';
 import { commandWords } from '../chat/checks.ts';
+import { copyTree, treeDigest } from '../chat/plan-lanes.ts';
 import { familyName } from '../chat/prompt.ts';
+import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import type { RecipeThreadSetup } from '../chat/service.ts';
+import { git, scratchPlan } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
 import {
   checkCommandProblem,
@@ -167,7 +172,9 @@ export class RecipeRuns {
     this.refuseCrew(saved.crew);
     const root = this.deps.projectPath(record.projectId);
     if (!root) throw new RecipeRefused('project-not-found', 'Choose a registered project.');
-    const commands = saved.checks.map((check) => check.command);
+    const feature = saved.work?.kind === 'long-run' ? this.feature(saved.work, input, root) : null;
+    const request = feature?.request ?? input.request;
+    const commands = feature?.checks ?? saved.checks.map((check) => check.command);
     for (const command of commands) {
       const problem = checkCommandProblem(command, root);
       if (problem) throw new RecipeRefused('recipe-check-refused', problem);
@@ -186,7 +193,7 @@ export class RecipeRuns {
 
     // Read before anything is written, so nothing after the thread exists can throw on it.
     const start = this.readings(saved);
-    const first = input.request.split('\n').find((line) => line.trim() !== '') ?? input.request;
+    const first = request.split('\n').find((line) => line.trim() !== '') ?? input.request;
     const task = this.deps.createTask({
       projectId: record.projectId,
       title:
@@ -194,7 +201,7 @@ export class RecipeRuns {
           .replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
           .trim()
           .slice(0, 80) || 'New thread',
-      outcome: input.request.slice(0, 4096) || 'New thread',
+      outcome: request.slice(0, 4096) || 'New thread',
       criteria: ['The request in this thread is addressed.'],
     });
     const started = this.deps.startThread(
@@ -206,7 +213,8 @@ export class RecipeRuns {
         handoff: saved.run.handoff,
         checks: commands,
         line: `Run of ${saved.name}, version ${record.version}${input.origin === 'schedule' ? ', started by its loop' : ''}.`,
-        request: input.request,
+        request,
+        ...(feature ? { expectedBase: feature.base } : {}),
       },
       effects,
       input.approved && commands.length
@@ -231,7 +239,10 @@ export class RecipeRuns {
       shape: saved.shape,
       policy: ranPolicy(saved),
       origin: input.origin,
-      item: input.item,
+      item: feature?.id ?? input.item,
+      ...(feature
+        ? { feature: { id: feature.id, key: feature.key, checks: feature.checks, verified: null } }
+        : {}),
       state: 'running',
       findings: null,
       changedFiles: null,
@@ -243,6 +254,79 @@ export class RecipeRuns {
     store.putRecipeRun(run);
     this.deps.changed(record.projectId, record.id);
     return run;
+  }
+
+  /** Selects work in the same transaction that creates and records the isolated thread. */
+  private feature(
+    work: Extract<NonNullable<PlanRecipe['work']>, { kind: 'long-run' }>,
+    input: RunInput,
+    root: string,
+  ) {
+    const { store } = this.deps;
+    const recipeId = input.record.id;
+    if (input.origin !== 'schedule')
+      throw new RecipeRefused(
+        'feature-loop-only',
+        'Resume the saved loop to run its next feature.',
+      );
+    if (store.recipeRunning(recipeId))
+      throw new RecipeRefused('feature-in-progress', 'Finish the feature already in progress.');
+    let previous: PlanRecipeRun | undefined;
+    let previousKey: string | null = null;
+    for (const feature of work.features) {
+      const key: string = hashCanonical([feature, feature.afterPrevious ? previousKey : null]);
+      const last = store.recipeFeatureRun(recipeId, key);
+      if (last?.feature?.verified && (last.state === 'ready' || last.state === 'accepted')) {
+        if (last.state === 'ready') {
+          const { base, tree } = last.feature.verified;
+          let current = '';
+          try {
+            if (store.chatThread(last.taskId)?.base === base)
+              current = copyTree(root, base, chatScratchDirectory(this.deps.home, last.taskId));
+          } catch {
+            // The controller cannot rely on a candidate it could not read.
+          }
+          if (current !== tree)
+            throw new RecipeRefused(
+              'feature-copy-moved',
+              `The verified copy of feature ${feature.id} changed. Discard the attempt before resuming the loop.`,
+            );
+        }
+        previous = last;
+        previousKey = key;
+        continue;
+      }
+      if (last && last.state !== 'discarded')
+        throw new RecipeRefused(
+          'feature-needs-retry',
+          `Retry feature ${feature.id} in its thread, or delete that attempt before resuming the loop.`,
+        );
+      const base = projectHead(root);
+      if (!base)
+        throw new RecipeRefused(
+          'project-head-unavailable',
+          'Commit once in this project, then send again.',
+        );
+      if (feature.afterPrevious) {
+        const verified = previous?.feature?.verified;
+        if (
+          previous?.state !== 'accepted' ||
+          !verified ||
+          treeDigest(scratchPlan(root, base).files) !== verified.tree
+        )
+          throw new RecipeRefused(
+            'feature-base-missing',
+            `Accept feature ${previous?.feature?.id} and commit its verified tree at project HEAD, then resume the loop.`,
+          );
+      }
+      return {
+        ...feature,
+        key,
+        base,
+        request: `Feature ${feature.id}\n\nWork on this feature in one writing slice based on the committed project files in this copy.\n\n${feature.request}`,
+      };
+    }
+    throw new RecipeRefused('features-verified', 'Every feature has a verified candidate.');
   }
 
   /** The first crew member that cannot take a turn, named by provider and role. */
@@ -284,7 +368,9 @@ export class RecipeRuns {
  * every enabled check stays out, the way a recipe says so.
  */
 function ranPolicy(recipe: PlanRecipe): PlanRecipeGraph {
-  const policy = resolveGraphPolicy(recipe, recipe.crew);
+  const source =
+    recipe.work?.kind === 'long-run' ? { graph: GRAPH_CATALOG['long-run'].graph } : recipe;
+  const policy = resolveGraphPolicy(source, recipe.crew);
   const { slice, merge, accept } = policy.checks;
   return {
     steps: {
@@ -314,6 +400,17 @@ function approvalHolds(
     const digest = resolveCheck(command, directory).digest;
     return match !== undefined && digest !== null && digest === match.digest;
   });
+}
+
+function projectHead(root: string): string | null {
+  try {
+    const value = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+      .toString()
+      .trim();
+    return /^[a-f0-9]{40}$/.test(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 const notFound = () => new RecipeRefused('recipe-not-found', 'That recipe is not saved here.');

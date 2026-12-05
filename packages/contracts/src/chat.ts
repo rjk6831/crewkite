@@ -377,7 +377,7 @@ export type GraphId = z.infer<typeof GraphIdSchema>;
  * whose roles are the crew's. crew-steps: no catalog graph has the crew's roles, so each role the
  * crew has runs its step. person: picked on the plan card before Run.
  */
-export const GraphRuleSchema = z.enum(['recipe', 'crew', 'crew-steps', 'person']);
+export const GraphRuleSchema = z.enum(['recipe', 'crew', 'crew-steps', 'person', 'feature-loop']);
 export type GraphRule = z.infer<typeof GraphRuleSchema>;
 /**
  * The graph a plan runs, the rule that picked it and why, in words for the person. `graphId` is
@@ -392,6 +392,10 @@ export const GraphPickSchema = z
   .refine(
     (pick) => (pick.graphId === null) === (pick.rule === 'recipe' || pick.rule === 'crew-steps'),
     'A recipe and the crew steps name no catalog graph, and the other rules name one.',
+  )
+  .refine(
+    (pick) => (pick.graphId === 'long-run') === (pick.rule === 'feature-loop'),
+    'Long run belongs to a saved feature loop.',
   );
 export type GraphPick = z.infer<typeof GraphPickSchema>;
 

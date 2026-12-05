@@ -155,7 +155,16 @@ export function recipeShowText(read: PlanRecipeRead): string {
       : []),
     ...(body.work
       ? [
-          `Work       ${body.work.kind === 'request' ? (body.work.text.split('\n')[0] ?? '') : `checklist ${body.work.path}`}`,
+          ...(body.work.kind === 'long-run'
+            ? [
+                'Work       Long run',
+                ...body.work.features.map(
+                  (feature) => `  ${feature.id}  ${feature.checks.join(', ')}`,
+                ),
+              ]
+            : [
+                `Work       ${body.work.kind === 'request' ? (body.work.text.split('\n')[0] ?? '') : `checklist ${body.work.path}`}`,
+              ]),
         ]
       : []),
     ...(entry.schedule ? [`Loop       ${scheduleText(entry)}`] : []),

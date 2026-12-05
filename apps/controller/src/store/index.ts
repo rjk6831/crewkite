@@ -2001,6 +2001,16 @@ export class Store {
       .run(value.state, canonicalJson(value), value.endedAt, value.id);
   }
 
+  /** The newest attempt for one unchanged feature declaration. */
+  recipeFeatureRun(recipeId: string, key: string): PlanRecipeRun | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT body FROM recipe_runs WHERE recipe_id=? AND json_extract(body,'$.feature.key')=? ORDER BY started_at DESC,id DESC LIMIT 1",
+      )
+      .get(recipeId, key);
+    return row ? PlanRecipeRunSchema.parse(JSON.parse(row.body as string)) : undefined;
+  }
+
   /** The run a thread belongs to, if it is a recipe run. */
   recipeRunOf(taskId: string): PlanRecipeRun | undefined {
     const row = this.db.prepare('SELECT body FROM recipe_runs WHERE task_id=?').get(taskId);

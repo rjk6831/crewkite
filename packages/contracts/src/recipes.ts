@@ -143,9 +143,22 @@ export type PlanRecipeBudget = z.infer<typeof PlanRecipeBudgetSchema>;
  * item over. Accept moves no HEAD, so an accepted item reads unchecked there until the change is
  * committed. An item edited after a run took it is a new item.
  */
+export const PlanRecipeFeatureSchema = z.strictObject({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
+  request: prose(1, 1000).refine((value) => Boolean(value.trim()), 'A feature needs a request.'),
+  checks: z.array(line(500)).min(1).max(MAX_PLAN_RECIPE_CHECKS),
+  /** Wait for the preceding candidate to be accepted and present at project HEAD. */
+  afterPrevious: z.boolean().optional(),
+});
+export type PlanRecipeFeature = z.infer<typeof PlanRecipeFeatureSchema>;
+
 export const PlanRecipeWorkSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('request'), text: prose(1, 8000) }),
   z.strictObject({ kind: z.literal('checklist'), path: projectPath }),
+  z.strictObject({
+    kind: z.literal('long-run'),
+    features: z.array(PlanRecipeFeatureSchema).min(1).max(24),
+  }),
 ]);
 export type PlanRecipeWork = z.infer<typeof PlanRecipeWorkSchema>;
 
@@ -234,9 +247,11 @@ const ruleTarget = (crew: ChatCrew, to: PlanAssignRule['to']) =>
  */
 export const planRecipeSchemaFor = (recipe: {
   graph?: unknown;
+  work?: { kind: string } | null;
   crew: { members: readonly { name?: string }[]; builders?: readonly unknown[] };
 }): 1 | 2 =>
   recipe.graph !== undefined ||
+  recipe.work?.kind === 'long-run' ||
   recipe.crew.builders !== undefined ||
   recipe.crew.members.some((member) => member.name !== undefined)
     ? 2
@@ -383,6 +398,25 @@ export const PlanRecipeSchema = z
     'A rule sends hard slices to Local only while the Local fallback is on.',
   )
   .refine((recipe) => {
+    if (recipe.work?.kind !== 'long-run') return true;
+    const commands = new Set(recipe.checks.map((check) => check.command));
+    const ids = new Set(recipe.work.features.map((feature) => feature.id));
+    return (
+      recipe.schema === 2 &&
+      recipe.shape === 'change' &&
+      recipe.run.flightMode === 'glide' &&
+      (recipe.trigger.kind === 'interval' || recipe.trigger.kind === 'reset') &&
+      recipe.graph === undefined &&
+      ids.size === recipe.work.features.length &&
+      recipe.work.features.every(
+        (feature, index) =>
+          !(index === 0 && feature.afterPrevious) &&
+          new Set(feature.checks).size === feature.checks.length &&
+          feature.checks.every((check) => commands.has(check)),
+      )
+    );
+  }, 'Long run needs a recurring Glide change recipe with unique features and declared recipe checks.')
+  .refine((recipe) => {
     const commands = recipe.checks.map((check) => check.command);
     return Object.values(recipe.graph?.checks ?? {}).every(
       (stage = []) =>
@@ -450,6 +484,7 @@ export const PlanScheduleNoteSchema = z.discriminatedUnion('code', [
   z.strictObject({ code: z.literal('dry-runs'), at: timestamp }),
   z.strictObject({ code: z.literal('once-done'), at: timestamp }),
   z.strictObject({ code: z.literal('checklist-done'), at: timestamp, path: projectPath }),
+  z.strictObject({ code: z.literal('features-verified'), at: timestamp }),
   z.strictObject({ code: z.literal('by-person'), at: timestamp }),
   z.strictObject({
     code: z.literal('waiting-limit'),
@@ -510,6 +545,8 @@ export function planScheduleLine(note: PlanScheduleNote): string {
       return 'Stopped. Two runs in a row changed nothing and found nothing.';
     case 'once-done':
       return 'Done. It ran once.';
+    case 'features-verified':
+      return 'Stopped. Every feature has a verified candidate.';
     case 'checklist-done':
       return `Stopped. Every item in ${note.path} is checked.`;
     case 'by-person':
@@ -604,6 +641,23 @@ export const PlanRecipeRunSchema = z.strictObject({
    * 500 characters.
    */
   item: line(500).nullable(),
+  feature: z
+    .strictObject({
+      id: PlanRecipeFeatureSchema.shape.id,
+      key: hash,
+      checks: PlanRecipeFeatureSchema.shape.checks,
+      verified: z
+        .strictObject({
+          base: z.string().regex(/^[a-f0-9]{40}$/),
+          tree: hash,
+          runs: z
+            .array(z.string().regex(/^chk_[0-9a-f]{32}$/))
+            .min(1)
+            .max(MAX_PLAN_RECIPE_CHECKS),
+        })
+        .nullable(),
+    })
+    .optional(),
   state: PlanRecipeRunStateSchema,
   /** Findings the reviews stated, or the findings a report kept. Null while unknown. */
   findings: count.nullable(),

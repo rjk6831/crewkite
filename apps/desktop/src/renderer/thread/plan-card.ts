@@ -128,7 +128,11 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
     summary,
     graph: plan.graph ? graphLine(plan.graph) : null,
     pickGraph:
-      beforeRun(plan) && flight !== 'glide' && !!plan.graph && plan.graph.rule !== 'recipe',
+      beforeRun(plan) &&
+      flight !== 'glide' &&
+      !!plan.graph &&
+      plan.graph.rule !== 'recipe' &&
+      plan.graph.rule !== 'feature-loop',
     runPlan:
       !running &&
       unfinished &&
@@ -147,7 +151,7 @@ export function graphChoices(
   crew: ChatCrew | null,
 ): { id: GraphId; label: string; disabled: boolean }[] {
   return catalogGraphs()
-    .filter((entry) => !entry.unsupported)
+    .filter((entry) => !entry.unsupported && !entry.featureLoopOnly)
     .map((entry) => {
       const role = graphGaps(entry.graph, crew ?? { name: 'None', members: [] }).steps[0];
       return {
