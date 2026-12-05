@@ -1,5 +1,6 @@
 import {
   BUILT_IN_DEFAULT_CREW,
+  ChatBuilderNameSchema,
   type ChatCatalogEntry,
   type ChatCatalogRead,
   type ChatCrew,
@@ -19,12 +20,16 @@ import {
   type SavedCrew as ContractSavedCrew,
   type CrewChoiceId,
   CrewChoiceIdSchema,
+  crewBuilders,
+  crewBuildersProblem,
   crewNameTaken,
   currentCrewChoice,
   currentPresetName,
+  MAX_CREW_BUILDERS,
   orderedCrew,
   rankFamilies,
   SAVED_CREWS_MAX,
+  SavedCrewMemberSchema,
   SavedCrewSchema,
   type SavedCrewsRead,
 } from '@crewkite/contracts';
@@ -402,6 +407,9 @@ const presetKey = 'crewkite-crew-presets-v1';
 // The subagent switch of each role the person set, saved apart so the pin file keeps its shape
 // for the CLI. A role left out takes its family's default.
 const subagentsKey = 'crewkite-crew-subagents-v1';
+// The builder's name and the named builders of each preset, saved apart for the same reason. The
+// CLI never reads this key, so its presets keep one builder.
+const buildersKey = 'crewkite-crew-builders-v1';
 
 export const crewRoleNames: Record<ChatCrewRole, string> = {
   builder: 'Builder',
@@ -438,12 +446,39 @@ export const crewPresetHints: Record<CrewPresetName, string> = {
  */
 export type CrewMemberPin = {
   role: ChatCrewRole;
+  /** Only on the builder. */
+  name?: string;
   selection: ChatModelSelection | null;
   allowSubagents?: boolean;
 };
-/** What crewFromPreset builds a thread's crew from: a built-in preset or a saved crew. */
-export type CrewTemplate = { name: string; members: CrewMemberPin[] };
+/**
+ * What crewFromPreset builds a thread's crew from: a built-in preset or a saved crew. A null
+ * selection on a named builder picks another connected family when a thread starts.
+ */
+export type CrewTemplate = {
+  name: string;
+  members: CrewMemberPin[];
+  builders?: NamedBuilder<ChatModelSelection | null>[];
+};
 export type CrewPreset = CrewTemplate & { name: CrewPresetName };
+
+/**
+ * A preset with the builder names saved for it. A saved entry that breaks the crew rules is left
+ * out whole, so the preset still starts with its one builder.
+ */
+function withSavedBuilders(preset: CrewPreset, saved: Record<string, unknown> | undefined) {
+  const name = SavedCrewMemberSchema.shape.name.safeParse(saved?.name);
+  const builders = SavedCrewSchema.shape.builders.safeParse(saved?.builders);
+  if (!name.success || !builders.success) return preset;
+  const next: CrewPreset = {
+    ...preset,
+    members: preset.members.map((member) =>
+      member.role === 'builder' && name.data ? { ...member, name: name.data } : member,
+    ),
+    ...(builders.data ? { builders: builders.data } : {}),
+  };
+  return crewBuildersProblem(next) ? preset : next;
+}
 
 export function readCrewPresets(store: Store | null = browserStore()): CrewPreset[] {
   const read = (key: string): Record<string, Record<string, unknown> | undefined> | null => {
@@ -460,18 +495,24 @@ export function readCrewPresets(store: Store | null = browserStore()): CrewPrese
     Object.entries(saved ?? {}).find(([key]) => currentPresetName(key) === name)?.[1];
   const saved = read(presetKey);
   const switches = read(subagentsKey);
-  return crewPresetNames.map((name) => ({
-    name,
-    members: presetRoles[name].map((role) => {
-      const pinned = ChatModelSelectionSchema.safeParse(pinsOf(saved, name)?.[role]);
-      const allow = pinsOf(switches, name)?.[role];
-      return {
-        role,
-        selection: pinned.success ? pinned.data : null,
-        ...(typeof allow === 'boolean' ? { allowSubagents: allow } : {}),
-      };
-    }),
-  }));
+  const named = read(buildersKey);
+  return crewPresetNames.map((name) =>
+    withSavedBuilders(
+      {
+        name,
+        members: presetRoles[name].map((role) => {
+          const pinned = ChatModelSelectionSchema.safeParse(pinsOf(saved, name)?.[role]);
+          const allow = pinsOf(switches, name)?.[role];
+          return {
+            role,
+            selection: pinned.success ? pinned.data : null,
+            ...(typeof allow === 'boolean' ? { allowSubagents: allow } : {}),
+          };
+        }),
+      },
+      named?.[name],
+    ),
+  );
 }
 
 export function writeCrewPresets(presets: CrewPreset[], store: Store | null = browserStore()) {
@@ -493,9 +534,26 @@ export function writeCrewPresets(presets: CrewPreset[], store: Store | null = br
       ),
     ]),
   );
+  const named = Object.fromEntries(
+    presets.flatMap((preset) => {
+      const name = preset.members.find((member) => member.role === 'builder')?.name;
+      return name || preset.builders
+        ? [
+            [
+              preset.name,
+              {
+                ...(name ? { name } : {}),
+                ...(preset.builders ? { builders: preset.builders } : {}),
+              },
+            ],
+          ]
+        : [];
+    }),
+  );
   try {
     store?.setItem(presetKey, JSON.stringify(pins));
     store?.setItem(subagentsKey, JSON.stringify(switches));
+    store?.setItem(buildersKey, JSON.stringify(named));
   } catch {}
 }
 
@@ -518,13 +576,28 @@ const onDefault = (entry: ChatCatalogEntry, store: Store | null): ChatModelSelec
   return model ? { family: entry.family, model: model.model, effort: model.defaultEffort } : null;
 };
 
+/** The default model of the best ranked connected family outside `exclude`, or null. */
+function bestFamily(
+  catalog: ChatCatalogRead,
+  exclude: readonly ChatFamily[],
+  mode: ChatHandoffMode,
+  now: number,
+  store: Store | null,
+): ChatModelSelection | null {
+  const usable = catalog.families.filter((entry) => entry.connected && entry.models.length > 0);
+  const [entry] = rankFamilies(usable, exclude, (value) => familyModel(value, store), mode, now);
+  return entry ? onDefault(entry, store) : null;
+}
+
 /**
  * The crew a thread gets from a preset. A pinned model applies while its family is connected and
  * lists it, with the pinned effort while the model offers it. The builder is otherwise the thread's
  * own selection, else the first connected family. The reviewer and the challenger go to the best
  * ranked other families under the thread's mode, so a second look comes from another model. With
  * one family connected they share it. The fixer is the builder again, and so is the orchestrator
- * unless a model is pinned for it. Null when no family is connected.
+ * unless a model is pinned for it. A named builder with no pin takes the best ranked family no
+ * other builder holds, so the builders can work at once, else the builder's model. Null when no
+ * family is connected.
  */
 export function crewFromPreset(
   preset: CrewTemplate,
@@ -552,19 +625,15 @@ function crewAround(
   now: number = Date.now(),
   store: Store | null = browserStore(),
 ): ChatCrew {
-  const usable = catalog.families.filter((entry) => entry.connected && entry.models.length > 0);
   const pinned = (role: ChatCrewRole) => {
     const selection = preset.members.find((member) => member.role === role)?.selection ?? null;
     return listed(catalog, selection);
   };
-  const best = (exclude: ChatFamily[]) => {
-    const [entry] = rankFamilies(usable, exclude, (value) => familyModel(value, store), mode, now);
-    return entry ? onDefault(entry, store) : null;
-  };
+  const best = (exclude: ChatFamily[]) => bestFamily(catalog, exclude, mode, now, store);
   // The challenger takes a family the reviewer left free when there is one.
   const taken: ChatFamily[] = [builder.family];
   const members: ChatCrew['members'] = [];
-  for (const { role, allowSubagents } of preset.members) {
+  for (const { role, name, allowSubagents } of preset.members) {
     const selection =
       role === 'builder'
         ? builder
@@ -575,11 +644,159 @@ function crewAround(
     if (role !== 'fixer' && role !== 'orchestrator') taken.push(selection.family);
     members.push({
       role,
+      ...(role === 'builder' && name ? { name } : {}),
       selection,
       ...(typeof allowSubagents === 'boolean' ? { allowSubagents } : {}),
     });
   }
-  return { name: preset.name, members };
+  // An automatic builder steers clear of every pinned one, wherever the pin sits in the list.
+  const pins = (preset.builders ?? []).map(({ selection }) => listed(catalog, selection));
+  const building = [builder.family, ...pins.flatMap((pin) => (pin ? [pin.family] : []))];
+  const builders = (preset.builders ?? []).map(({ name, allowSubagents }, at) => {
+    const picked = pins[at] ?? best(building) ?? builder;
+    building.push(picked.family);
+    return {
+      name,
+      selection: picked,
+      ...(typeof allowSubagents === 'boolean' ? { allowSubagents } : {}),
+    };
+  });
+  return { name: preset.name, members, ...(builders.length > 0 ? { builders } : {}) };
+}
+
+/**
+ * The model a builder added to a thread's crew starts on: the best ranked connected family no
+ * builder holds yet, else the builder's own model.
+ */
+export function builderSelection(
+  crew: ChatCrew,
+  catalog: ChatCatalogRead | null,
+  mode: ChatHandoffMode = 'most-left',
+  now: number = Date.now(),
+  store: Store | null = browserStore(),
+): ChatModelSelection | null {
+  const builders = crewBuilders(crew);
+  const taken = builders.map(({ selection }) => selection.family);
+  return (
+    (catalog && bestFamily(catalog, taken, mode, now, store)) ?? builders[0]?.selection ?? null
+  );
+}
+
+// Named builders stand beside a crew's builder member (ADR 0062). A thread's crew, a saved crew,
+// a preset and a recipe's crew hold them the same way, so every crew editor makes its edits with
+// these and the contract's rules decide what holds.
+
+/** A builder beside the crew's builder member. */
+export type NamedBuilder<S> = { name: string; selection: S; allowSubagents?: boolean };
+/** The part of any crew the builder edits touch. */
+export type BuilderCrew<S> = {
+  members: { role: ChatCrewRole; name?: string; selection: S; allowSubagents?: boolean }[];
+  builders?: NamedBuilder<S>[];
+};
+/** Which builder a name edit is for: the builder member, or a named builder by its place. */
+export type BuilderSlot = 'member' | number;
+/** The selection a crew's members take: a model, or on a saved crew or preset, maybe none. */
+export type SelectionOf<C extends BuilderCrew<unknown>> = C['members'][number]['selection'];
+
+// The contract's list holds one to two entries, so an empty list leaves the key out.
+function withBuilders<C extends BuilderCrew<unknown>>(
+  crew: C,
+  builders: readonly NamedBuilder<unknown>[],
+): C {
+  const { builders: _old, ...rest } = crew;
+  return (builders.length > 0 ? { ...rest, builders } : rest) as C;
+}
+
+/**
+ * The crew with one more named builder on `selection`. Every builder needs a name once there are
+ * two, so an unnamed builder member takes the first free default name and the new builder the
+ * next. A crew that holds MAX_CREW_BUILDERS already comes back as it was.
+ */
+export function addBuilder<C extends BuilderCrew<unknown>>(crew: C, selection: SelectionOf<C>): C {
+  const builders = crewBuilders(crew);
+  if (builders.length >= MAX_CREW_BUILDERS) return crew;
+  const taken = new Set(builders.flatMap(({ name }) => (name ? [name.toLowerCase()] : [])));
+  const fresh = () => {
+    let at = 1;
+    while (taken.has(`builder ${at}`)) at += 1;
+    taken.add(`builder ${at}`);
+    return `Builder ${at}`;
+  };
+  const members = crew.members.map((member) =>
+    member.role === 'builder' && !member.name ? { ...member, name: fresh() } : member,
+  );
+  return withBuilders({ ...crew, members }, [
+    ...(crew.builders ?? []),
+    { name: fresh(), selection },
+  ]);
+}
+
+/**
+ * Where the named builder a row showed sits in a crew that moved on since the row was drawn. A
+ * builder removed above it moves it up, and a rename on its way gives it a name the row does not
+ * show yet. -1 once it is gone, so an edit on it changes nothing.
+ */
+export function builderPlace(
+  shown: readonly string[],
+  index: number,
+  crew: BuilderCrew<unknown>,
+): number {
+  const names = (crew.builders ?? []).map((value) => value.name);
+  const moved = names.indexOf(shown[index]);
+  if (moved >= 0) return moved;
+  return index < names.length && !shown.includes(names[index]) ? index : -1;
+}
+
+/** The crew without the named builder at `index`. The builder member keeps its name. */
+export const removeBuilder = <C extends BuilderCrew<unknown>>(crew: C, index: number): C =>
+  withBuilders(
+    crew,
+    (crew.builders ?? []).filter((_, at) => at !== index),
+  );
+
+/** The crew with the named builder at `index` on another model or subagent switch. */
+export const changeBuilder = <C extends BuilderCrew<unknown>>(
+  crew: C,
+  index: number,
+  change: Partial<Omit<NamedBuilder<SelectionOf<C>>, 'name'>>,
+): C =>
+  withBuilders(
+    crew,
+    (crew.builders ?? []).map((builder, at) =>
+      at === index ? { ...builder, ...change } : builder,
+    ),
+  );
+
+/**
+ * The crew with one builder renamed, and the contract's refusal of the name or of the crew, else
+ * null. Blank space at either end is dropped. A blank name takes the builder member's name away,
+ * which holds only while it builds alone.
+ */
+export function renameBuilder<C extends BuilderCrew<unknown>>(
+  crew: C,
+  slot: BuilderSlot,
+  typed: string,
+): { crew: C; problem: string | null } {
+  const name = typed.trim();
+  const next =
+    slot === 'member'
+      ? {
+          ...crew,
+          members: crew.members.map(({ name: _old, ...member }) =>
+            member.role === 'builder' && name ? { ...member, name } : member,
+          ),
+        }
+      : withBuilders(
+          crew,
+          (crew.builders ?? []).map((builder, at) =>
+            at === slot ? { ...builder, name } : builder,
+          ),
+        );
+  const refused =
+    name || slot !== 'member'
+      ? (ChatBuilderNameSchema.safeParse(name).error?.issues[0]?.message ?? null)
+      : null;
+  return { crew: next, problem: refused ?? crewBuildersProblem(next) };
 }
 
 // Crews the person builds in Settings > App > Crews, and the crew new threads start with.
@@ -691,10 +908,14 @@ export function crewNameProblem(
 export const savedCrewId = () =>
   `crew-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-const summary = (crew: SavedCrew) =>
-  `${crew.members.map(({ role }) => crewRoleNames[role]).join(', ')}. ${
-    flightModes.find(({ id }) => id === crew.flightMode)?.label ?? 'Manual'
-  }.`;
+const summary = (crew: SavedCrew) => {
+  const builders = 1 + (crew.builders?.length ?? 0);
+  return `${crew.members
+    .map(({ role }) =>
+      role === 'builder' && builders > 1 ? `${builders} builders` : crewRoleNames[role],
+    )
+    .join(', ')}. ${flightModes.find(({ id }) => id === crew.flightMode)?.label ?? 'Manual'}.`;
+};
 
 /** Built-in presets first, then saved crews in the order they were made. */
 export function crewChoices(

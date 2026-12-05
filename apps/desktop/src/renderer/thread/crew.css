@@ -126,6 +126,58 @@
   color: var(--amber);
 }
 
+/* The builder's name and the named builders beside it sit under the builder's own model, in the
+   Crew tab, the crew dialog and each preset row. */
+.crew-builders {
+  display: grid;
+  grid-column: 2;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.crew-builder {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.crew-builder-name input {
+  max-width: 240px;
+}
+.crew-builder-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.crew-builder-pick .ck-select {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.crew-builder-pick .ck-select.effort-select {
+  flex: 0 1 auto;
+}
+.crew-builder-problem {
+  color: var(--red);
+  font-size: 11px;
+}
+.crew-builders-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+.crew-builders-hint {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+/* A named builder's model while the catalog loads, and what a role does while a plan runs. */
+.th-crew-more,
+.th-crew-roles > li > .crew-now {
+  grid-column: 2;
+  min-width: 0;
+}
+
 /* The crew pill names the API connections in use. A long name is cut here and read in full in the
    pill's title and in the Crew tab. */
 .th-flight-billing {

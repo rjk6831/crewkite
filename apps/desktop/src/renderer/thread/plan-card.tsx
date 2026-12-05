@@ -83,6 +83,7 @@ function SliceRow({
         assigned && (
           <p className="th-plan-where">
             <FamilyMark family={assigned.family} />
+            {assigned.builder && `${assigned.builder} · `}
             {familyName(assigned.family)} · {assigned.model}
           </p>
         )

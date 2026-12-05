@@ -1,12 +1,15 @@
 import {
   type AcceptanceAttempt,
   type ChatCheckRun,
+  type ChatCrewRole,
+  type ChatFamily,
   type ChatPlanLaneStep,
   type ChatPlanSliceStatus,
   type ChatPlanState,
   type ChatThread,
   type ChatTurn,
   type CommandResult,
+  crewBuilders,
   DEPENDENCIES_NEED_PREPARATION,
   type DependencyPreparation,
   planOrder,
@@ -14,6 +17,7 @@ import {
   type RemoteEffect,
   type RemoteEffectKind,
 } from '@crewkite/contracts';
+import { familyName } from '../family-name.ts';
 import { formatSize } from '../format-size.ts';
 import { sliceStatusLabel } from './plan-card.ts';
 
@@ -147,6 +151,152 @@ export function workRows(plan: ChatPlanState, runs: readonly ChatCheckRun[]): Wo
     checks: evidence(runs.filter((run) => run.slice === slice.id && run.trigger === 'after-write')),
     merged: evidence(runs.filter((run) => run.slice === slice.id && run.trigger === 'combined')),
     depth: depth.get(slice.id) ?? 0,
+  }));
+}
+
+/** What one crew member does now while a plan runs. */
+export type MemberActivity = {
+  role: ChatCrewRole;
+  /** The builder's name, on a crew that names its builders. */
+  name: string | null;
+  family: ChatFamily;
+  /** One line per slice it holds, or one line, Idle, when it holds none. */
+  lines: string[];
+  /**
+   * running while its model works on a slice, waiting while each step it runs waits on its
+   * provider, held while its slices are with another member, idle when it holds none.
+   */
+  tone: 'running' | 'waiting' | 'held' | 'idle';
+};
+
+type Busy = Exclude<MemberActivity['tone'], 'idle'>;
+type Slot = MemberActivity & { slices: Set<number> };
+
+const rank: Record<MemberActivity['tone'], number> = { idle: 0, held: 1, waiting: 2, running: 3 };
+// A slice at a step another member runs, as its builder reads it. Its builder's model is idle.
+const heldWords: Record<ChatPlanLaneStep, string> = {
+  build: 'building',
+  review: 'in review',
+  fix: 'with the fixer',
+  challenge: 'with the challenger',
+  merge: 'merging',
+  resolve: 'with the orchestrator',
+};
+
+/**
+ * What each builder and each role of the crew does now, or null while no plan runs. A slice names
+ * its builder. One that names none belongs to the crew's builder, or to the fixer when it runs on
+ * the fixer's own model, as the runner assigns without named builders. The member that runs a
+ * slice's lane step reads as that step, or Waiting on its provider while the step waits for the
+ * family. The slice's builder reads the slice's state while another member has it. A builder that
+ * holds nothing while its next slice could start waits on its provider. After the last slice the
+ * crew chain runs on the plan, and its step goes to its role. A member with none of these is Idle.
+ */
+export function crewActivity(
+  thread: Pick<ChatThread, 'crew' | 'plan' | 'crewChain'>,
+): MemberActivity[] | null {
+  const { crew, plan } = thread;
+  if (!crew || plan?.phase !== 'running') return null;
+  const slot = (role: ChatCrewRole, name: string | null, family: ChatFamily): Slot => ({
+    role,
+    name,
+    family,
+    lines: [],
+    tone: 'idle',
+    slices: new Set(),
+  });
+  const builders = crewBuilders(crew).map(({ name, selection }) =>
+    slot('builder', name, selection.family),
+  );
+  const roles = crew.members
+    .filter((member) => member.role !== 'builder')
+    .map((member) => slot(member.role, null, member.selection.family));
+  const role = (wanted: ChatCrewRole) => roles.find((value) => value.role === wanted);
+  const builder = crew.members.find((member) => member.role === 'builder')?.selection;
+  const fixer = crew.members.find((member) => member.role === 'fixer')?.selection;
+  const same = (a: { family: string; model: string }, b?: { family: string; model: string }) =>
+    !!b && a.family === b.family && a.model === b.model;
+  const owner = (slice: Slice | undefined): Slot => {
+    const assignment = slice?.assignment;
+    const named = assignment?.builder?.toLowerCase();
+    if (assignment && named) {
+      const found = builders.find((value) => value.name?.toLowerCase() === named);
+      if (found) return found;
+      // A builder renamed or removed while its slice runs keeps the name the slice ran under.
+      const gone = slot('builder', assignment.builder ?? null, assignment.family);
+      builders.push(gone);
+      return gone;
+    }
+    if (assignment && same(assignment, fixer) && !same(assignment, builder))
+      return role('fixer') ?? builders[0];
+    return builders[0];
+  };
+  const doer: Record<ChatPlanLaneStep, (slice: Slice | undefined) => Slot | undefined> = {
+    build: owner,
+    review: () => role('reviewer'),
+    fix: (slice) => role('fixer') ?? owner(slice),
+    challenge: () => role('challenger'),
+    // The controller merges. The slice stays its builder's until then.
+    merge: () => undefined,
+    resolve: () => role('orchestrator'),
+  };
+  const say = (target: Slot | undefined, line: string, tone: Busy) => {
+    if (!target) return;
+    target.lines.push(line);
+    if (rank[tone] > rank[target.tone]) target.tone = tone;
+  };
+  const note = (target: Slot | undefined, slice: number, line: string, tone: Busy) => {
+    if (!target || target.slices.has(slice)) return;
+    target.slices.add(slice);
+    say(target, line, tone);
+  };
+  const waitsOn = (family: ChatFamily, slice: number) =>
+    `Waiting on ${familyName(family)} for slice ${slice}`;
+  const at = (slice: Slice, step: ChatPlanLaneStep, pending: boolean) => {
+    const mine = owner(slice);
+    const doing = doer[step](slice);
+    // A step the slice's own builder runs goes to the family the slice was assigned.
+    const family = doing === mine ? (slice.assignment?.family ?? mine.family) : doing?.family;
+    if (doing && family)
+      note(
+        doing,
+        slice.id,
+        pending ? waitsOn(family, slice.id) : `${stepWords[step]} slice ${slice.id}`,
+        pending ? 'waiting' : 'running',
+      );
+    note(mine, slice.id, `Slice ${slice.id} ${heldWords[step]}`, 'held');
+  };
+  // A slice blocked by a merge conflict keeps its lane while the orchestrator resolves it, and the
+  // runner counts it as moving.
+  const moving = plan.slices.filter(
+    (slice) => slice.status === 'running' || (slice.status === 'blocked' && slice.lane),
+  );
+  for (const slice of moving) {
+    if (slice.lane) at(slice, slice.lane.step, slice.lane.pending);
+    else note(owner(slice), slice.id, `Running slice ${slice.id}`, 'running');
+  }
+  // After the last slice the plan runs the crew chain on the last slice that wrote. A failed write
+  // can leave an older chain mid-step, so only a chain anchored on this plan's turns counts.
+  const chain = thread.crewChain;
+  if (moving.length === 0 && chain && chain.step !== 'finished' && chain.step !== 'stopped') {
+    const last = plan.slices.find((slice) => slice.turnId === chain.builderTurnId);
+    if (last) at(last, chain.step, false);
+    else if (chain.builderTurnId === plan.orchestratorTurnId)
+      say(doer[chain.step](undefined), stepWords[chain.step], 'running');
+  }
+  // A slice whose dependencies are done starts once its family is free. The runner starts none
+  // while a slice is blocked.
+  const done = new Set(plan.slices.flatMap((slice) => (slice.status === 'done' ? [slice.id] : [])));
+  if (!plan.slices.some((slice) => slice.status === 'blocked'))
+    for (const slice of plan.slices) {
+      const ready = slice.status === 'queued' && slice.depends.every((id) => done.has(id));
+      const mine = ready && slice.assignment ? owner(slice) : null;
+      if (mine && slice.assignment && mine.lines.length === 0)
+        note(mine, slice.id, waitsOn(slice.assignment.family, slice.id), 'waiting');
+    }
+  return [...builders, ...roles].map(({ slices: _slices, lines, ...member }) => ({
+    ...member,
+    lines: lines.length > 0 ? lines : ['Idle'],
   }));
 }
 

@@ -38,7 +38,7 @@ import {
   connectionAttention,
   connectionName,
   isApiConnection,
-  roleFamily,
+  roleFamilies,
 } from '../../../desktop/src/renderer/settings/connection-view.ts';
 import { pausedQueueLine } from '../../../desktop/src/renderer/thread/thread-state.ts';
 import { preparationResultLine } from '../../../desktop/src/renderer/thread/work-view.ts';
@@ -1066,18 +1066,24 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
           throw new UsageError(
             `${name} is not ready: ${attention.replace(/\.$/, '')}. Run crewkite connections check ${connectionId} first.`,
           );
-        // An assignment on another family never reaches the role, so it is refused here.
-        const family = roleFamily(read.thread, role.data);
-        if (role.data !== 'thread' && !family)
+        // An assignment on another family never reaches the role, so it is refused here. The
+        // builder runs on the family of each builder the crew names, and on its fixer's.
+        const families = roleFamilies(read.thread, role.data);
+        if (role.data !== 'thread' && families.length === 0)
           throw new UsageError(`This thread's crew has no ${role.data}.`);
-        if (family && family !== connection.family)
+        if (role.data !== 'thread' && !families.includes(connection.family)) {
+          const names = families.map((family) => familyNames[family]);
           throw new UsageError(
-            `The ${role.data} runs on ${familyNames[family]}, and ${name} bills ${familyNames[connection.family]}. Pick a connection for ${familyNames[family]}.`,
+            `The ${role.data} runs on ${new Intl.ListFormat('en').format(names)}, and ${name} bills ${familyNames[connection.family]}. Pick a connection for ${new Intl.ListFormat('en', { type: 'disjunction' }).format(names)}.`,
           );
+        }
+        // A role on several families bills here only for its turns on this one, so it says which.
         const runs =
           role.data === 'thread'
             ? `this thread's ${familyNames[connection.family]} turns`
-            : `the ${role.data}'s turns`;
+            : families.length > 1
+              ? `the ${role.data}'s ${familyNames[connection.family]} turns`
+              : `the ${role.data}'s turns`;
         if (!values.confirm)
           throw new UsageError(
             `This runs ${runs} on ${name}. ${CHARGES_APPLY} Run it again with --confirm to use it.`,

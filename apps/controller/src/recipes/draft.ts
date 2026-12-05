@@ -45,7 +45,8 @@ export function draftRecipe(store: Store, taskId: string): PlanRecipeDraft {
   const name = title(task.title);
   if (!name) defaults.push('Name: Recipe');
   const recipe = PlanRecipeSchema.parse({
-    schema: 1,
+    // A crew that names its builders needs schema 2. Any other stays on schema 1.
+    schema: crew.builders || crew.members.some((member) => member.name !== undefined) ? 2 : 1,
     name: name || 'Recipe',
     description: '',
     shape: 'change',

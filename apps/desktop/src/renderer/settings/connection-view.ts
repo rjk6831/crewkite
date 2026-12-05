@@ -1,5 +1,6 @@
 import {
   type BillingMode,
+  ChatCrewRoleSchema,
   type ChatFamily,
   type ChatRole,
   type ChatThread,
@@ -8,6 +9,7 @@ import {
   type ConnectionAssignment,
   type ConnectionRole,
   type ConnectionsRead,
+  crewBuilders,
   routeFor,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
@@ -92,16 +94,43 @@ export function billingSummary(
 }
 
 /**
- * The family a role's turns run on in this thread, or null for the whole thread or a role the
- * crew does not name. A builder turn is the thread's own selection when there is no crew, and the
- * fixer is the builder again unless the crew names its own.
+ * The families a role's turns run on in this thread, none for the whole thread or a role the crew
+ * does not name. Builder turns run on every builder of the crew, the named builders included, and
+ * on the thread's own selection when there is no crew. A crew's own fixer builds too: a plan sends
+ * it hard slices and the slices a rule gives the fixer, and those build turns read the builder's
+ * slot. The fixer is the builders again unless the crew names its own, since each slice's builder
+ * then runs its fixes.
  */
-export function roleFamily(thread: ChatThread, role: ConnectionRole): ChatFamily | null {
-  if (role === 'thread') return null;
-  const member = (name: ConnectionRole) =>
-    thread.crew?.members.find((value) => value.role === name)?.selection.family ?? null;
-  const builder = member('builder') ?? thread.selection?.family ?? null;
-  if (role === 'builder') return builder;
-  if (role === 'fixer') return member('fixer') ?? (thread.crew ? builder : null);
-  return member(role);
+export function roleFamilies(
+  thread: Pick<ChatThread, 'crew' | 'selection'>,
+  role: ConnectionRole,
+): ChatFamily[] {
+  if (role === 'thread') return [];
+  const { crew } = thread;
+  const own = crew?.members.find((value) => value.role === role)?.selection.family;
+  const builders = [
+    ...new Set(
+      crew
+        ? crewBuilders(crew).map(({ selection }) => selection.family)
+        : thread.selection
+          ? [thread.selection.family]
+          : [],
+    ),
+  ];
+  const fixer = crew?.members.find((value) => value.role === 'fixer')?.selection.family;
+  if (role === 'builder')
+    return fixer && !builders.includes(fixer) ? [...builders, fixer] : builders;
+  if (role === 'fixer') return own ? [own] : crew ? builders : [];
+  return own ? [own] : [];
 }
+
+/**
+ * Each role that takes turns in this thread with each family it runs on, the way billingSummary
+ * reads them. A builder turn is the assistant role.
+ */
+export const turnRoutes = (thread: Pick<ChatThread, 'crew' | 'selection'>) =>
+  ChatCrewRoleSchema.options.flatMap((role) =>
+    roleFamilies(thread, role).map(
+      (family) => [role === 'builder' ? 'assistant' : role, family] as const,
+    ),
+  );

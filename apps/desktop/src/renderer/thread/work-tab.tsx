@@ -1,8 +1,10 @@
 import type { AcceptanceAttempt, ChatThread, ChatTurn } from '@crewkite/contracts';
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { coalescedRead } from '../coalesced-read.ts';
+import { familyName } from '../family-name.ts';
 import { shortTime } from '../format-time.ts';
 import { openRecipeDraft } from '../recipes/draft-bus.ts';
+import { crewRoleNames } from '../settings/preferences.ts';
 import { draftRecipe, readAcceptance, releaseCheck, type ThreadSource } from './commands.ts';
 import { FamilyMark } from './family-mark.tsx';
 import { useRemoteWrites } from './github-section.tsx';
@@ -11,7 +13,14 @@ import { type ModelLabel, useModelLabel } from './model-labels.ts';
 import { planCard } from './plan-card.ts';
 import { PrepareButton, PrepareStatus, type ThreadCopy } from './prepare-dependencies.tsx';
 import { useProjectNotes } from './project-notes.tsx';
-import { type CheckEvidence, holds, type WorkRow, workRows } from './work-view.ts';
+import {
+  type CheckEvidence,
+  crewActivity,
+  holds,
+  type MemberActivity,
+  type WorkRow,
+  workRows,
+} from './work-view.ts';
 import './work-tab.css';
 
 /**
@@ -48,8 +57,11 @@ const evidenceLine = (name: string, evidence: CheckEvidence) =>
     evidence.result === 'failed' && evidence.failed.length ? `: ${evidence.failed.join(', ')}` : ''
   }`;
 
+// A slice the controller gave to a named builder leads with the builder's name.
 const ownerLine = (row: WorkRow, label: ModelLabel) =>
-  row.owner ? modelLine(row.owner, label) : 'Not assigned yet';
+  row.owner
+    ? `${row.owner.builder ? `${row.owner.builder} · ` : ''}${modelLine(row.owner, label)}`
+    : 'Not assigned yet';
 
 // A row is one button, so it reads as one sentence in the order the row shows it.
 const rowLabel = (row: WorkRow, label: ModelLabel) =>
@@ -64,6 +76,11 @@ const rowLabel = (row: WorkRow, label: ModelLabel) =>
   ]
     .filter(Boolean)
     .join('. ');
+
+/** What one builder or role does now while a plan runs, in the Work tab and the Crew tab. */
+export function CrewNow({ member }: { member: MemberActivity }) {
+  return <span className={`crew-now is-${member.tone}`}>{member.lines.join(', ')}</span>;
+}
 
 const NODE = 9;
 const COLUMN = 44;
@@ -350,8 +367,9 @@ function SaveAsRecipe({ source, taskId }: { source: ThreadSource; taskId: string
 }
 
 /**
- * The Work tab: what holds the thread now, each with the step that clears it, then the plan's
- * slices with their owner, standing, dependencies and check results.
+ * The Work tab: what holds the thread now, each with the step that clears it, what each builder
+ * and role does while a plan runs, then the plan's slices with their owner, standing,
+ * dependencies and check results.
  */
 export function WorkTab({
   source,
@@ -376,6 +394,7 @@ export function WorkTab({
   const lines = thread ? holds({ thread, turns, accept, effects, preparations, lines: said }) : [];
   const plan = thread?.plan ?? null;
   const rows = plan ? workRows(plan, thread?.checks?.runs ?? []) : [];
+  const crew = thread ? crewActivity(thread) : null;
   return (
     // The tab takes focus after a release when nothing in it can.
     <div className="th-work" tabIndex={-1}>
@@ -402,6 +421,27 @@ export function WorkTab({
           <p className="th-muted">Nothing blocks this thread now.</p>
           <PrepareStatus preparing={preparing} />
         </>
+      )}
+      {crew && (
+        <section aria-labelledby={`${ids}-crew`}>
+          <h3 id={`${ids}-crew`}>Crew now</h3>
+          <ul className="th-work-crew" aria-labelledby={`${ids}-crew`}>
+            {crew.map((member) => (
+              <li key={`${member.role} ${member.name}`}>
+                <span className="th-session">
+                  <FamilyMark family={member.family} />
+                  {member.name ?? crewRoleNames[member.role]}
+                  {member.name && (
+                    <span className="th-work-role">{crewRoleNames[member.role]}</span>
+                  )}
+                  {/* The mark is drawn for sight only, so a screen reader hears the provider. */}
+                  <span className="th-sr">, {familyName(member.family)}, </span>
+                </span>
+                <CrewNow member={member} />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <section className="th-work-plan" aria-labelledby={`${ids}-plan`}>
         <h3 id={`${ids}-plan`}>Plan</h3>
