@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 're
 import { moveTabFocus } from '../components.tsx';
 import { useDesignSystems } from '../design/context.ts';
 import { DesignSystemCard } from '../design/system-card.tsx';
+import { GraphsCard, useRecipeGraphs } from '../graphs/graphs-card.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
 import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
@@ -86,6 +87,8 @@ export function SettingsPage({
   onTheme,
   onShowWelcome,
   threadId,
+  openPlanOf,
+  onOpenedPlan,
   onClose,
   onOpenThread,
   onOpenRecipes,
@@ -97,6 +100,9 @@ export function SettingsPage({
   onShowWelcome?: () => void;
   /** The open thread, whose last events the diagnostics export carries. */
   threadId?: string;
+  /** A thread whose plan graph the Graphs card opens full size once. */
+  openPlanOf?: string | null;
+  onOpenedPlan?: () => void;
   /** Leaves Settings for the thread that was open. */
   onClose?: () => void;
   onOpenThread?: (taskId: string) => void;
@@ -181,6 +187,8 @@ export function SettingsPage({
   const { projects } = workspace;
   const [chosen, setChosen] = useState(() => readSettingsProject());
   const projectId = settingsProject(projects, chosen);
+  // The Harness row and the Graphs card count and draw the same recipe graphs from one read.
+  const recipeGraphs = useRecipeGraphs(workspace.source ?? null, projectId);
   return (
     <main ref={page} className="settings-page" aria-labelledby="settings-title">
       <div className="st-column">
@@ -323,8 +331,22 @@ export function SettingsPage({
                 workspace={workspace}
                 projectId={projectId}
                 contextChanged={contextSaves + designSaves}
+                recipeGraphs={recipeGraphs}
                 onOpenThread={onOpenThread}
                 onOpenRecipes={onOpenRecipes}
+              />
+            )}
+            {workspace.source && projects.length > 0 && (
+              <GraphsCard
+                key={projectId}
+                source={workspace.source}
+                workspace={workspace}
+                projectId={projectId}
+                threadId={threadId}
+                recipes={recipeGraphs}
+                openPlanOf={openPlanOf}
+                onOpenedPlan={onOpenedPlan}
+                onOpenThread={onOpenThread}
               />
             )}
           </Panel>

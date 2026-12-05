@@ -108,24 +108,26 @@ export const fileWords: Record<PlanRecipeFile, string | null> = {
   invalid: 'Does not read',
   unrecorded: 'Not saved here',
 };
-type RecipePart = 'Graph' | 'Hooks' | 'Loop';
+type RecipePart = 'Hooks' | 'Loop';
 /** One line each for the parts of a project's setup, shared by the Recipes page and Settings. */
 export const termLines = {
   hooks: 'Checks that run on their own after a write, after a merge and at Accept.',
   loops: 'Recipes that start on a trigger, inside a budget.',
-  graphs: 'Recipes: a crew and the fixed order its steps run in.',
+  recipes: 'A crew, its graph, hooks and loop, saved as one file in the project.',
+  graphs:
+    'The order a plan runs its steps in and who runs each. Six are built in, and a recipe can set its own.',
 } as const;
 /**
- * The parts a recipe in the list has, in the words docs/terms.md uses. Every recipe that reads has
- * a Graph, since a recipe needs a crew with an orchestrator. Its checks are its Hooks. A trigger
- * other than manual is its Loop, and so is an armed loop whose file was edited to manual, since
- * that loop keeps running the saved version. A file that reads in no version shows none.
+ * The parts a recipe in the list has, in the words docs/terms.md uses. Its checks are its Hooks.
+ * A trigger other than manual is its Loop, and so is an armed loop whose file was edited to
+ * manual, since that loop keeps running the saved version. A file that reads in no version shows
+ * none. The list does not say whether a recipe sets a graph of its own, so no row claims one.
  */
 export function recipeParts(
   entry: Pick<PlanRecipeEntry, 'trigger' | 'checks' | 'schedule'>,
 ): RecipePart[] {
   if (entry.checks === null || entry.trigger === null) return [];
-  const parts: RecipePart[] = ['Graph'];
+  const parts: RecipePart[] = [];
   if (entry.checks > 0) parts.push('Hooks');
   if (entry.trigger.kind !== 'manual' || entry.schedule !== null) parts.push('Loop');
   return parts;

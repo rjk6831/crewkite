@@ -51,6 +51,10 @@ export const readRecipeRuns = (
 ): Promise<PlanRecipeRunsRead> =>
   read(source, 'ReadRecipeRuns', { recipeId, limit: 20 }, PlanRecipeRunsReadSchema);
 
+/** The run a thread belongs to, or no run for a thread that is no recipe run. */
+export const readThreadRun = (source: ThreadSource, taskId: string): Promise<PlanRecipeRunsRead> =>
+  read(source, 'ReadRecipeRuns', { taskId, limit: 1 }, PlanRecipeRunsReadSchema);
+
 export const readSchedules = (
   source: ThreadSource,
   projectId?: string,

@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { familyName } from '../components.tsx';
 import { ExtensionThreadActions } from '../extension-slots.tsx';
+import { PlanGraph } from '../graphs/graph-chart.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
@@ -142,6 +143,7 @@ function ThreadBody({
   first,
   onNewThread,
   onOpenSettings,
+  onOpenGraph,
 }: {
   source: ThreadSource;
   task: ThreadTask;
@@ -157,6 +159,8 @@ function ThreadBody({
   find?: HistoryFind | null;
   onNewThread?: () => void;
   onOpenSettings?: () => void;
+  /** Shows the plan's graph full size in Settings, with its live state. */
+  onOpenGraph?: () => void;
 }) {
   const {
     reach,
@@ -398,29 +402,42 @@ function ThreadBody({
   // the plan's new state on its chat.thread event.
   const plan = thread?.plan ?? null;
   const planned = plan && thread && (
-    <PlanCard
-      plan={plan}
-      flight={thread.flightMode}
-      crew={thread.crew ?? null}
-      onRun={async (input) => {
-        // Run names the graph the card shows, so the controller never starts another.
-        const graph = plan.graph ? { graphId: plan.graph.graphId } : {};
-        await runPlan(source, { taskId: task.id, planId: plan.planId, ...graph, ...input });
-        setNotice(null);
-      }}
-      onCancel={async () => {
-        await cancelPlan(source, { taskId: task.id, planId: plan.planId });
-        setNotice(null);
-      }}
-      onGraph={async (graphId) => {
-        await setPlanGraph(source, { taskId: task.id, planId: plan.planId, graphId });
-        setNotice(null);
-      }}
-      onStop={async () => {
-        if (activeTurn) await stop();
-        else await cancelPlan(source, { taskId: task.id, planId: plan.planId });
-      }}
-    />
+    <>
+      <PlanCard
+        plan={plan}
+        flight={thread.flightMode}
+        crew={thread.crew ?? null}
+        onRun={async (input) => {
+          // Run names the graph the card shows, so the controller never starts another.
+          const graph = plan.graph ? { graphId: plan.graph.graphId } : {};
+          await runPlan(source, { taskId: task.id, planId: plan.planId, ...graph, ...input });
+          setNotice(null);
+        }}
+        onCancel={async () => {
+          await cancelPlan(source, { taskId: task.id, planId: plan.planId });
+          setNotice(null);
+        }}
+        onGraph={async (graphId) => {
+          await setPlanGraph(source, { taskId: task.id, planId: plan.planId, graphId });
+          setNotice(null);
+        }}
+        onStop={async () => {
+          if (activeTurn) await stop();
+          else await cancelPlan(source, { taskId: task.id, planId: plan.planId });
+        }}
+      />
+      {thread.crew && (
+        <PlanGraph
+          source={source}
+          taskId={task.id}
+          thread={{ ...thread, plan, crew: thread.crew }}
+          turns={turns}
+          onOpenTurn={openTurn}
+          onOpenWork={() => setInspector({ open: true, tab: 'work', focus: null })}
+          onOpenFull={onOpenGraph}
+        />
+      )}
+    </>
   );
   const copyLine = useMemo(() => copyNeed(copy.preparations, copy.lines), [copy]);
   const checked = thread?.checks &&

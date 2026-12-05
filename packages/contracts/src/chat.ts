@@ -716,6 +716,14 @@ export const ChatTurnSchema = z.strictObject({
   slice: ChatPlanSliceIdSchema.optional(),
   /** The named builder whose turn this is. Absent when the crew names no builders. */
   builder: ChatBuilderNameSchema.optional(),
+  /**
+   * The plan step a turn runs when its role alone does not say. `resolve` marks the turn that
+   * resolves a slice's merge conflict: it runs as a fixer, so without the mark a client cannot
+   * tell it from the slice's fixes. `end-challenge` marks the challenger turn that closes a plan's
+   * slices. A report run closes with the orchestrator's report turn after it. A person can send a
+   * challenger turn of their own with no slice, and it reads the same.
+   */
+  step: z.enum(['resolve', 'end-challenge']).optional(),
   /** The writing rules the turn received. Null for a turn that received none or ran before them. */
   rules: WritingRuleSetSchema.nullable().default(null),
   /** The design system version the turn received. */

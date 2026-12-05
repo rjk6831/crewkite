@@ -31,7 +31,8 @@ import { slug } from './model.ts';
 // only that project's. For the Harness card, setup-full answers as recipes-schedules with a
 // file not saved yet, setup-partial as recipes-paused with a third recipe and a results read that
 // fails, and setup-empty with no recipe, loop or result. Describe a recipe answers with one
-// drafted recipe, and recipes-not-ready refuses it with no orchestrator ready.
+// drafted recipe, and recipes-not-ready refuses it with no orchestrator ready. graphs-running
+// answers as recipes-clean with a recipe whose saved version sets a graph, for the Graphs card.
 
 const mint = (prefix: string, n: number) => `${prefix}_0${String(n).padStart(25, '0')}`;
 const hex = (digit: string) => digit.repeat(64);
@@ -91,6 +92,36 @@ const REPORT: PlanRecipe = {
     ],
   } as PlanRecipe['crew'],
   checks: [],
+};
+
+// A schema 2 recipe for the Graphs card: two named builders beside the builder, rules that send
+// hard slices to one and small easy ones to Local, a review, one fix by the builder that took the
+// slice, and checks named per stage.
+const GRAPHED: PlanRecipe = {
+  ...BUILD,
+  schema: 2,
+  name: 'Split by difficulty',
+  description: 'Easy slices go to Local and hard ones to the deep builder.',
+  crew: {
+    name: 'Split by difficulty',
+    members: [
+      member('orchestrator', 'anthropic', 'large-2', 'high'),
+      { ...member('builder', 'openai', 'large-1'), name: 'Main' },
+      member('reviewer', 'anthropic', 'large-2'),
+    ],
+    builders: [
+      { name: 'Deep', selection: { family: 'anthropic', model: 'large-2', effort: 'high' } },
+      { name: 'Quick', selection: { family: 'local', model: 'local-27b', effort: 'default' } },
+    ],
+  } as PlanRecipe['crew'],
+  graph: {
+    steps: { review: { rounds: 1 }, fix: { by: 'builder', fixes: 1 } },
+    assign: [
+      { when: { difficulty: 'hard' }, to: 'Deep' },
+      { when: { difficulty: 'easy', fitsLocal: true }, to: 'Quick' },
+    ],
+    checks: { slice: ['pnpm lint'], merge: ['pnpm test'], accept: ['pnpm test', 'pnpm lint'] },
+  },
 };
 
 // Fixed counts for the Results view: a recipe with allowance on several windows, one the person
@@ -218,13 +249,15 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
   const state =
     named === 'work-finished'
       ? 'recipes-clean'
-      : setup === 'setup-full'
-        ? 'recipes-schedules'
-        : setup === 'setup-partial'
-          ? 'recipes-paused'
-          : setup === 'setup-empty'
-            ? 'recipes-empty'
-            : named;
+      : named?.startsWith('graphs-')
+        ? 'recipes-graphs'
+        : setup === 'setup-full'
+          ? 'recipes-schedules'
+          : setup === 'setup-partial'
+            ? 'recipes-paused'
+            : setup === 'setup-empty'
+              ? 'recipes-empty'
+              : named;
   if (!state?.startsWith('recipes-')) return { command: () => null };
   const applied = (data: unknown) => ({ outcome: 'applied', data }) as unknown as CommandResult;
   const blocked = (reason: string, next: string) =>
@@ -247,7 +280,9 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
             ),
           },
         }
-      : BUILD;
+      : state === 'recipes-graphs'
+        ? GRAPHED
+        : BUILD;
   let version = 4;
   let file: PlanRecipeEntry['file'] =
     state === 'recipes-changed'

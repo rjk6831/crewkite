@@ -258,7 +258,7 @@ export const newRule = (target: RuleTarget): PlanAssignRule => ({
   to: target.to,
 });
 
-const stageList = (list: readonly string[] | null) =>
+export const stageList = (list: readonly string[] | null) =>
   list === null ? 'Every enabled check' : list.length === 0 ? 'None' : list.join(', ');
 
 /**
@@ -392,7 +392,8 @@ export function graphProblems(recipe: PlanRecipe): { field: string; text: string
 
 /** Slice counts run 1 to 8, and of those only 8 reads with "an". */
 const run = (slices: number) => `${slices === 8 ? 'an' : 'a'} ${slices}-slice run`;
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+export const plural = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
 
 export type GraphCosts = Record<
   'review' | 'fix' | 'challenge' | 'assign' | 'local' | Stage,
@@ -500,6 +501,22 @@ export function graphTurns(
     challenge: challenged ? slices : policy.challenge === 'end' ? 1 : 0,
   };
 }
+
+/** Every kind of slice a plan can hold, so the dry run answers for each one a policy can meet. */
+export const KINDS: readonly GraphSlice[] = (['easy', 'medium', 'hard'] as const).flatMap(
+  (difficulty) =>
+    [false, true].flatMap((readOnly) =>
+      [false, true].map((fitsLocal) => ({ difficulty, readOnly, fitsLocal })),
+    ),
+);
+
+/**
+ * Who builds a slice again once its Local build outgrew the window, or null when no slice can be
+ * handed on: the policy sends none to Local, turns the fallback off, or its builder member is on
+ * Local too. It asks `dryRunGraph`, so every line that mentions the fallback agrees with the count.
+ */
+export const localHandOn = (policy: GraphPolicy): GraphTaker | null =>
+  dryRunGraph(policy, KINDS).slices.find((row) => row.local.fallback)?.local.fallback ?? null;
 
 /**
  * The sample plan the dry run reads: five slices of mixed difficulty. One only reads and one fits

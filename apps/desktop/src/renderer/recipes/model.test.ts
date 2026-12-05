@@ -749,7 +749,7 @@ test('the refresh rule decides an answer by what the editor holds when it lands'
   assert.equal(walked, 256);
 });
 
-test('a recipe row names its Graph, its Hooks only with a check, and its Loop only with a trigger or an armed loop', () => {
+test('a recipe row names its Hooks only with a check and its Loop only with a trigger or an armed loop, and never a graph it cannot see', () => {
   const once = { kind: 'once', at: '2026-11-30T09:00:00.000Z' } as const;
   const reset = { kind: 'reset', family: 'openai' } as const;
   const manual = { kind: 'manual' } as const;
@@ -757,13 +757,13 @@ test('a recipe row names its Graph, its Hooks only with a check, and its Loop on
   const armed = { state: 'paused' } as PlanSchedule;
   const cases = [
     { trigger: null, checks: null, schedule: null, parts: [] },
-    { trigger: manual, checks: 0, schedule: null, parts: ['Graph'] },
-    { trigger: manual, checks: 2, schedule: null, parts: ['Graph', 'Hooks'] },
-    { trigger: interval, checks: 0, schedule: null, parts: ['Graph', 'Loop'] },
-    { trigger: once, checks: 1, schedule: null, parts: ['Graph', 'Hooks', 'Loop'] },
-    { trigger: reset, checks: 3, schedule: armed, parts: ['Graph', 'Hooks', 'Loop'] },
+    { trigger: manual, checks: 0, schedule: null, parts: [] },
+    { trigger: manual, checks: 2, schedule: null, parts: ['Hooks'] },
+    { trigger: interval, checks: 0, schedule: null, parts: ['Loop'] },
+    { trigger: once, checks: 1, schedule: null, parts: ['Hooks', 'Loop'] },
+    { trigger: reset, checks: 3, schedule: armed, parts: ['Hooks', 'Loop'] },
     // A file edited to manual while its saved version's loop is still armed.
-    { trigger: manual, checks: 0, schedule: armed, parts: ['Graph', 'Loop'] },
+    { trigger: manual, checks: 0, schedule: armed, parts: ['Loop'] },
   ];
   for (const { trigger, checks, schedule, parts } of cases)
     assert.deepEqual(

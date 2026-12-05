@@ -182,7 +182,7 @@ export function loopsLine(read: PlanSchedulesRead, when: (iso: string) => string
  * every saved recipe before any such file, so the entries past its bound are files once the list
  * reaches one, and saved recipes while it holds none.
  */
-export function graphsLine(read: PlanRecipesRead): SetupLine {
+export function recipesLine(read: PlanRecipesRead): SetupLine {
   const listedSaved = read.recipes.filter((entry) => entry.record !== null).length;
   const filesListed = read.recipes.length > listedSaved;
   // Saved recipes are listed first. Once a file shows, everything past the bound is a file. With
@@ -208,6 +208,36 @@ export function graphsLine(read: PlanRecipesRead): SetupLine {
         ),
     ]),
     set: saved > 0,
+  };
+}
+
+/**
+ * How many graphs a plan of the project can follow: the built-in ones, how many of those the runner
+ * runs, and the saved recipes that set their own. The built-in graphs are always there, so the row
+ * is set up. A recipe whose read failed is not counted, and the row says how many.
+ */
+export function graphsLine(
+  builtIn: { total: number; runnable: number },
+  recipes: { graphs: number; unread: number },
+): SetupLine {
+  return {
+    line: lines([
+      `${builtIn.total} built in, ${builtIn.runnable} of them run in this release.`,
+      recipes.graphs === 0
+        ? 'No recipe sets its own.'
+        : count(
+            recipes.graphs,
+            '1 recipe sets its own.',
+            `${recipes.graphs} recipes set their own.`,
+          ),
+      recipes.unread > 0 &&
+        count(
+          recipes.unread,
+          '1 recipe could not be read.',
+          `${recipes.unread} recipes could not be read.`,
+        ),
+    ]),
+    set: true,
   };
 }
 

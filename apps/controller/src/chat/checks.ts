@@ -12,7 +12,10 @@ import {
   type ChatChecksEdit,
   type ChatChecksState,
   type ChatThread,
+  type CheckStage,
   canonicalJson,
+  stageChecks as checksAtStage,
+  commandWords,
   ProjectCommandPreviewSchema,
   type Task,
 } from '@crewkite/contracts';
@@ -67,8 +70,6 @@ const MERGE_OVER =
 // The newest output kept in memory for the fix message. The card keeps less.
 const KEPT_BYTES = 12 * 1024;
 const BRIEF_CHARACTERS = 12_000;
-const PLAIN_WORD = /^[A-Za-z0-9._/=:,+@%-]+$/;
-const SHELLS = new Set(['bash', 'cmd', 'dash', 'fish', 'ksh', 'powershell', 'pwsh', 'sh', 'zsh']);
 // Programs that start another program, fetch code or hand the line to a shell.
 const WRAPPERS = new Set([
   'env',
@@ -258,18 +259,8 @@ export function detectChecks(directory: string): DetectedCheck[] {
   return found;
 }
 
-/** The words of a command, or null when it needs a shell to mean what it says. */
-export function commandWords(command: string): string[] | null {
-  const words = command.trim().split(/\s+/);
-  if (
-    !words[0] ||
-    words.length > 32 ||
-    words.some((word) => !PLAIN_WORD.test(word) || word.length > 200) ||
-    SHELLS.has(basename(words[0]).toLowerCase())
-  )
-    return null;
-  return words;
-}
+// The renderer reads the same words when it draws a plan's gates, so the rule lives in contracts.
+export { type CheckStage, commandWords };
 
 /**
  * Why a command a person added is refused, or null. Wrappers and interpreters with inline code
@@ -485,25 +476,9 @@ export function commandsAllowed(thread: ChatThread): boolean {
 export const enabledChecks = (thread: ChatThread): ChatCheck[] =>
   (thread.checks?.items ?? []).filter((item) => item.enabled);
 
-/**
- * One stage of a recipe's plan: the slice gate, the merge or Accept. `commands` are the recipe's
- * checks the stage runs, or null for all of them. `own` are every check the recipe holds.
- */
-export type CheckStage = { commands: readonly string[] | null; own: readonly string[] };
-
-/**
- * The enabled checks one stage runs. A stage list narrows only the recipe's own checks, compared
- * by command the way the thread holds them. A check the person switched on in the thread is no
- * recipe check, so it runs at every stage, Accept included.
- */
-export function stageChecks(thread: ChatThread, stage: CheckStage): ChatCheck[] {
-  const enabled = enabledChecks(thread);
-  if (stage.commands === null) return enabled;
-  const normal = (command: string) => commandWords(command)?.join(' ') ?? command;
-  const named = new Set(stage.commands.map(normal));
-  const own = new Set(stage.own.map(normal));
-  return enabled.filter((item) => named.has(item.command) || !own.has(item.command));
-}
+/** The enabled checks one stage of the thread's plan runs, by the rule in contracts. */
+export const stageChecks = (thread: ChatThread, stage: CheckStage): ChatCheck[] =>
+  checksAtStage(thread.checks?.items ?? [], stage);
 
 export type ChecksOutcome = Readonly<{
   /** none: nothing is switched on. denied: the person did not allow the commands. */

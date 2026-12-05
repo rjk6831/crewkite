@@ -165,8 +165,11 @@ export type PlanHost = {
   beginLane: (
     task: Task,
     thread: ChatThread,
-    /** `builder` names the builder whose turn it is, on a crew that names its builders. */
-    input: Message & { slice: number; builder?: string },
+    /**
+     * `builder` names the builder whose turn it is, on a crew that names its builders. `step`
+     * marks the turn that resolves a merge conflict.
+     */
+    input: Message & { slice: number; builder?: string; step?: 'resolve' },
     effects: Effects,
     line?: string,
   ) => string | CommandResult;
@@ -1322,6 +1325,7 @@ export class PlanRunner {
         files: [],
         slice: id,
         ...(builder === undefined ? {} : { builder }),
+        ...(lane.step === 'resolve' ? { step: 'resolve' as const } : {}),
       },
       effects,
       lane.step === 'build'

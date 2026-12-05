@@ -2372,6 +2372,11 @@ export class ChatService {
           files: [],
         },
         effects,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        turn.step,
       );
       if (started.outcome === 'applied') this.plans.reportRerun(task, turn, effects);
       return started;
@@ -2398,10 +2403,11 @@ export class ChatService {
         author: { kind: 'system', turnId: null },
         text: 'Regenerated',
       });
+    // A retried end challenge is still the plan's end challenge.
     const admission = this.openTurn(
       task,
       this.thread(task.id),
-      { selection, role: turn.role, messageId: turn.userMessageId, base },
+      { selection, role: turn.role, messageId: turn.userMessageId, base, step: turn.step },
       effects,
     );
     if (admission.outcome !== 'refused') this.plans.reportRerun(task, turn, effects);
@@ -2853,12 +2859,23 @@ export class ChatService {
         return started;
       },
       beginLane: (task, thread, input, effects, line) => {
-        const { builder, slice, ...message } = input;
-        const started = this.begin(task, thread, message, effects, undefined, slice, line, builder);
+        const { builder, slice, step, ...message } = input;
+        const started = this.begin(
+          task,
+          thread,
+          message,
+          effects,
+          undefined,
+          slice,
+          line,
+          builder,
+          step,
+        );
         return started.outcome === 'applied' ? (this.newestTurn(task.id)?.id ?? started) : started;
       },
+      // The runner opens a chain only for the challenge that closes its slices.
       crewStep: (task, thread, chain, effects, brief) =>
-        this.crewStep(task, thread, chain, effects, undefined, brief),
+        this.crewStep(task, thread, chain, effects, undefined, brief, undefined, 'end-challenge'),
       findings: (review) => statedFindings(review),
       reviewBrief: CREW_REVIEW,
       challengeBrief: CREW_CHALLENGE,
@@ -4437,7 +4454,13 @@ export class ChatService {
     const admission = this.openTurn(
       task,
       thread,
-      { selection, role: turn.role, messageId: turn.userMessageId, base: thread.base },
+      {
+        selection,
+        role: turn.role,
+        messageId: turn.userMessageId,
+        base: thread.base,
+        step: turn.step,
+      },
       effects,
     );
     if (admission.outcome === 'refused') throw Error(admission.message);
@@ -4612,6 +4635,7 @@ export class ChatService {
     review?: string,
     brief?: string,
     shots?: { text: string; files: ChatAttachment[] },
+    mark?: ChatTurn['step'],
   ) {
     const step = chain.step as CrewStep;
     const members = thread.crew?.members ?? [];
@@ -4638,11 +4662,18 @@ export class ChatService {
         : step === 'fix'
           ? [brief ?? fixerBrief(review ?? ''), design].filter(Boolean).join('\n\n')
           : (brief ?? CREW_CHALLENGE);
+    // Only the plan runner passes a mark, for the challenge that closes its slices. A thread
+    // chain and a challenger turn the person sends open unmarked.
     const started = this.begin(
       task,
       saved,
       { text, role: CREW_ROLES[step], selection, attachments: [], files: shots?.files ?? [] },
       effects,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      mark,
     );
     if (started.outcome !== 'applied')
       this.stopCrew(
@@ -5793,7 +5824,13 @@ export class ChatService {
     const admission = this.openTurn(
       task,
       thread,
-      { selection: thread.selection, role: stopped.role, messageId: message.id, base: thread.base },
+      {
+        selection: thread.selection,
+        role: stopped.role,
+        messageId: message.id,
+        base: thread.base,
+        step: stopped.step,
+      },
       effects,
     );
     if (admission.outcome !== 'refused') this.plans.reportRerun(task, stopped, effects);
@@ -5810,6 +5847,7 @@ export class ChatService {
     slice?: number,
     line?: string,
     builder?: string,
+    step?: ChatTurn['step'],
   ): CommandResult {
     const selection = this.pick(task, thread, input.selection);
     if ('outcome' in selection) return selection;
@@ -5841,7 +5879,7 @@ export class ChatService {
     const admission = this.openTurn(
       task,
       thread,
-      { selection, role: input.role, messageId: message.id, base, slice, builder },
+      { selection, role: input.role, messageId: message.id, base, slice, builder, step },
       effects,
     );
     return { ...admitted(admission), revision: task.revision };
@@ -6019,10 +6057,12 @@ export class ChatService {
       slice?: number;
       /** The named builder whose turn it is. */
       builder?: string | undefined;
+      /** Marks the turn that resolves a slice's merge conflict, or the plan's end challenge. */
+      step?: ChatTurn['step'];
     },
     effects: Effects,
   ): ChatAdmission {
-    const { selection, role, messageId, base, slice, builder: named } = input;
+    const { selection, role, messageId, base, slice, builder: named, step } = input;
     const reports = this.reportRefusal(task.id, role);
     if (reports) {
       this.appendEntry(task, {
@@ -6129,6 +6169,7 @@ export class ChatService {
       handoffFrom,
       ...(slice === undefined ? {} : { slice }),
       ...(named === undefined ? {} : { builder: named }),
+      ...(step === undefined ? {} : { step }),
       // An API turn counts as unreported from the start, so a crash or a silent client never
       // leaves it reading as free.
       ...(connection

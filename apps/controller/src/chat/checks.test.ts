@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import type { ChatCheck } from '@crewkite/contracts';
 import { addedProblem, commandWords, describe, detectChecks, testsLine } from './checks.ts';
 
-// Claim: the controller reads the declared checks from the project files and nothing else. A
-// command is plain words, never a shell line. The table is the whole detection contract.
+// Claim: the controller reads the declared checks from the project files and nothing else, and a
+// command a person adds cannot start a shell or leave the copy. The table is the whole detection
+// contract. Contracts covers how a command splits into words.
 test('detection reads package scripts, python tools, pytest, make targets, cargo and go', (t) => {
   const rows: {
     name: string;
@@ -173,15 +174,6 @@ test('detection reads package scripts, python tools, pytest, make targets, cargo
     assert.ok(words, line);
     assert.equal(addedProblem(words, scratch) !== null, refused, line);
   }
-  // A command that needs a shell to mean what it says is refused.
-  for (const bad of ['sh -c x', 'npm test | cat', 'echo $HOME', 'node "a b"', 'a;b', ''])
-    assert.equal(commandWords(bad), null, bad);
-  assert.deepEqual(commandWords('  python3 -m   pytest tests/ '), [
-    'python3',
-    '-m',
-    'pytest',
-    'tests/',
-  ]);
 });
 
 // Claim: the Run tests line names the command that failed with its own exit status, however many

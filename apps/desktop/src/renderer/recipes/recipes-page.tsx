@@ -45,12 +45,12 @@ const VIEWS: { id: RecipesView; label: string }[] = [
 const keyOf = (entry: PlanRecipeEntry) => entry.record?.id ?? entry.path;
 
 // One line per word, for a person who meets the words here first. The setup card's rows count
-// recipes, so its Graphs and Loops lines are plural and only the Hooks line is shared.
+// recipes, so its Loops line is plural and the Graph and Hooks lines are shared.
 function Terms() {
   return (
     <dl className="rc-terms">
       <dt>Graph</dt>
-      <dd>A crew and the fixed order its steps run in.</dd>
+      <dd>{termLines.graphs}</dd>
       <dt>Hooks</dt>
       <dd>{termLines.hooks}</dd>
       <dt>Loop</dt>

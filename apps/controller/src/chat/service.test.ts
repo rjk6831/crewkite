@@ -2187,6 +2187,54 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
       card: ['finished', 'done', 'done'],
     },
     {
+      name: 'an end challenge keeps its mark through a handoff, Regenerate and Continue',
+      plan: [planReply(twoSlices)],
+      builds: [reply('Built part 1.'), reply('Built part 2.')],
+      reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
+      challenges: [limited],
+      again: true,
+      autoHandoff: undefined,
+      turns: [
+        ['orchestrator', 'openai'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['challenger', 'google'],
+        ['challenger', 'local'],
+      ],
+      line: 'Crew finished: 2 slices, 2 reviews, 0 fixes.',
+      chain: { step: 'finished', reviewRounds: 0, fixes: 0, reason: null },
+      builderAt: 3,
+      card: ['finished', 'done', 'done'],
+    },
+    {
+      name: 'an end challenge stopped at its limit keeps its mark when Continue moves it',
+      plan: [planReply(twoSlices)],
+      builds: [reply('Built part 1.'), reply('Built part 2.')],
+      reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
+      challenges: [limited],
+      moved: true,
+      autoHandoff: false,
+      turns: [
+        ['orchestrator', 'openai'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['challenger', 'google'],
+      ],
+      line: 'Crew stopped: Google reached its usage limit.',
+      chain: {
+        step: 'stopped',
+        reviewRounds: 0,
+        fixes: 0,
+        reason: 'Google reached its usage limit.',
+      },
+      builderAt: 3,
+      card: ['stopped', 'done', 'done'],
+    },
+    {
       name: 'a read-only slice runs as an ask with no review, and the challenge follows the last write',
       plan: [
         planReply({
@@ -2325,7 +2373,10 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
           'google',
           createScriptedChatAdapter({
             family: 'google',
-            turns: [reply('It holds.'), reply('One part waits on the other.')],
+            turns:
+              'challenges' in row
+                ? row.challenges
+                : [reply('It holds.'), reply('One part waits on the other.')],
           }),
         ],
         [
@@ -2487,6 +2538,15 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         row.turns,
         row.name,
       );
+      // The challenge after a plan's last slice carries the end challenge mark, and a chain
+      // outside a plan marks no turn.
+      assert.deepEqual(
+        read.turns.flatMap((turn) => turn.step ?? []),
+        planned
+          ? read.turns.filter((turn) => turn.role === 'challenger').map(() => 'end-challenge')
+          : [],
+        row.name,
+      );
       assert.equal(read.messages.at(-1)?.text, row.line, row.name);
       if (row.chain === null) assert.equal(read.thread.crewChain, null, row.name);
       else {
@@ -2505,6 +2565,31 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
           row.card,
           row.name,
         );
+        // Each new run of the end challenge is still the end challenge the chart reads.
+        if ('again' in row)
+          for (const mode of ['regenerate', 'continue'] as const) {
+            const done = turnReaches(thread, 'done');
+            const turnId = thread.read().turns.at(-1)?.id as string;
+            assert.equal(
+              act(store, (effects) => service.retryTurn({ taskId, turnId, mode }, effects)).outcome,
+              'applied',
+              row.name,
+            );
+            const turn = await done;
+            assert.deepEqual([turn.role, turn.step], ['challenger', 'end-challenge'], row.name);
+          }
+        if ('moved' in row) {
+          const done = turnReaches(thread, 'done');
+          assert.equal(
+            act(store, (effects) =>
+              service.handoff({ taskId, selection: pick('local'), reason: 'limit' }, effects),
+            ).outcome,
+            'applied',
+            row.name,
+          );
+          const turn = await done;
+          assert.deepEqual([turn.role, turn.step], ['challenger', 'end-challenge'], row.name);
+        }
         if ('retry' in row) {
           const failed = read.turns.find((turn) => turn.slice === 1);
           const finished = next(
@@ -2722,11 +2807,12 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       slices: [slice(1, 'medium'), slice(2, 'hard')],
       openai: [[write('net.mjs', 'one\n')], [write('net.mjs', 'one\ntwo\n'), reply('Merged.')]],
       // The clean c.txt merges only after the resolve turn ends done.
-      local: [[write('net.mjs', 'two\n'), write('c.txt', 'clean\n')]],
-      line: 'Crew finished: 2 slices, 0 reviews, 1 fix.',
+      local: [[write('net.mjs', 'two\n'), write('c.txt', 'clean\n')], [reply('Fixed the totals.')]],
+      line: 'Crew finished: 2 slices, 3 reviews, 2 fixes.',
       card: ['finished', 'done', 'done'],
       files: { 'net.mjs': 'one\ntwo\n', 'c.txt': 'clean\n' },
       conflict: true,
+      reviewed: true,
     },
     {
       // No part of the blocked slice reaches the thread copy, its clean c.txt included.
@@ -2780,6 +2866,20 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       createScriptedChatAdapter({ family, turns });
     const openai = scripted('openai', [planned(row.slices), ...row.openai]);
     const local = scripted('local', row.local);
+    // The review finds one problem in slice 2 alone, so its lane runs a fix before the conflict.
+    const clean = scripted('anthropic', [[reply('Clean.\nFindings: 0')]]);
+    const found = scripted('anthropic', [
+      [reply('Totals skip tax.\nFindings: 1')],
+      [reply('Clean.\nFindings: 0')],
+    ]);
+    const reviewer = {
+      ...clean,
+      startTurn: (request: ScriptedChatRequest, emit: (event: AgentEvent) => void) =>
+        (request.scratch.directory.endsWith(join('slices', '2', 'copy')) ? found : clean).startTurn(
+          request,
+          emit,
+        ),
+    };
     // What each slice's copy held when its turn started.
     const held: Record<string, boolean> = {};
     const watch = (adapter: typeof openai) => ({
@@ -2793,10 +2893,15 @@ test('plan slices run side by side in their own copies, merge in plan order and 
         return adapter.startTurn(request, emit);
       },
     });
-    const families = [familyEntry('openai', 10, null, now), familyEntry('local', 90, null, now)];
+    const families = [
+      familyEntry('openai', 10, null, now),
+      familyEntry('anthropic', 50, null, now),
+      familyEntry('local', 90, null, now),
+    ];
     const thread = standalone(t, {
       adapters: new Map([
         ['openai', watch(openai)],
+        ['anthropic', reviewer],
         ...('unplugged' in row ? [] : [['local', watch(local)] as const]),
       ]),
       catalog: () => ({ families }),
@@ -2827,6 +2932,7 @@ test('plan slices run side by side in their own copies, merge in plan order and 
         { role: 'builder', selection: pick('openai') },
         { role: 'fixer', selection: pick('local') },
         { role: 'orchestrator', selection: pick('openai') },
+        ...('reviewed' in row ? [{ role: 'reviewer', selection: pick('anthropic') } as const] : []),
       ],
     };
     store.transaction(() => service.configure({ taskId, crew, flightMode: 'glide' }));
@@ -3017,6 +3123,12 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       assert.equal(resolve?.role, 'fixer', row.name);
       assert.equal(resolve?.scratch.directory, scratch, row.name);
       assert.match(resolve?.prompt ?? '', /^net\.mjs, as the slice left it:\n\n```\ntwo\n```$/m);
+      // Only the resolve turn carries the mark, so a client can keep it apart from slice 2's fix.
+      assert.deepEqual(
+        read.turns.filter((turn) => turn.step === 'resolve').map((turn) => [turn.role, turn.slice]),
+        [['fixer', 2]],
+        row.name,
+      );
     }
     if ('stop' in row) {
       const stopped = read.turns.find((turn) => turn.slice === 1);

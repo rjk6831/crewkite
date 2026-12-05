@@ -65,6 +65,7 @@ export const SETTINGS_SECTIONS: readonly { id: string; label: string }[] = [
   { id: 'settings-extensions', label: 'Extensions' },
   { id: 'settings-prompts', label: 'Prompts' },
   { id: 'settings-harness', label: 'Harness' },
+  { id: 'settings-graphs', label: 'Graphs' },
 ];
 
 // A new slash command fails to compile here until it has a name the palette can show.
