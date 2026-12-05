@@ -633,6 +633,8 @@ test('an API connection turn runs in its own configuration folder and its report
     estimated: null,
     unreportedTurns: 0,
   });
+  // The result frame's usage covers the whole turn, so it is the turn's tokens (ADR 0069).
+  assert.deepEqual(result.tokens, { input: 2400, output: 80, cacheRead: null, cacheWrite: null });
   // The family's own route keeps the default folder and carries no spend, even when priced.
   const own = run(['read', { out: init() }, { out: priced }, { exit: 0 }]);
   t.after(own.cleanup);

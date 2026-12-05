@@ -24,6 +24,7 @@ import {
   type ChatMentionsRead,
   ChatMentionsReadSchema,
   type ChatMergeCheck,
+  type ChatModelSelection,
   type ChatSearchResult,
   ChatSearchResultSchema,
   type ChatThreadRead,
@@ -110,6 +111,7 @@ import {
   ReadRepositoryPolicyPayloadSchema,
   ReadReviewCommentsPayloadSchema,
   ReadSavedCrewsPayloadSchema,
+  ReadUsageForecastPayloadSchema,
   ReadWritingRulesPayloadSchema,
   ReleaseChatCheckPayloadSchema,
   type RemoteEffect,
@@ -148,6 +150,8 @@ import {
   SteerChatMessagePayloadSchema,
   StopChatTurnPayloadSchema,
   UnassignConnectionPayloadSchema,
+  type UsageForecast,
+  UsageForecastSchema,
   type WritingRulesExport,
   WritingRulesExportSchema,
   type WritingRulesRead,
@@ -508,6 +512,32 @@ export const configureThread = (
   source: ThreadSource,
   input: Input<typeof ConfigureChatThreadPayloadSchema>,
 ) => run(source, 'ConfigureChatThread', ConfigureChatThreadPayloadSchema.parse(input));
+/** Set or clear one usage stop: the thread's, or one crew role's or named builder's. */
+export const setUsageStop = (
+  source: ThreadSource,
+  taskId: string,
+  usageStop: NonNullable<Input<typeof ConfigureChatThreadPayloadSchema>['usageStop']>,
+) => configureThread(source, { taskId, usageStop });
+/**
+ * The next send's usage forecast on `selection` when given, or with `plan` the forecast of the
+ * slices a plan has not run.
+ */
+export const readUsageForecast = (
+  source: ThreadSource,
+  taskId: string,
+  plan?: boolean,
+  selection?: ChatModelSelection | null,
+): Promise<UsageForecast> =>
+  read(
+    source,
+    'ReadUsageForecast',
+    ReadUsageForecastPayloadSchema.parse({
+      taskId,
+      ...(plan ? { plan } : {}),
+      ...(selection ? { selection } : {}),
+    }),
+    UsageForecastSchema,
+  );
 export const handoffThread = (
   source: ThreadSource,
   input: Input<typeof HandoffChatThreadPayloadSchema>,

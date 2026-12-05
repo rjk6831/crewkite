@@ -4,14 +4,13 @@ import {
   ChatCrewRoleSchema,
   ChatEffortSchema,
   ChatFamilySchema,
+  ChatFlightModeSchema,
+  ChatRoleSchema,
   ChatTurnIdSchema,
+  GraphIdSchema,
 } from './chat.ts';
-import {
-  MeteredFamilySchema,
-  PlanRecipeIdSchema,
-  PlanRecipeRunIdSchema,
-  PlanRecipeRunSchema,
-} from './recipes.ts';
+import { PlanRecipeIdSchema, PlanRecipeRunIdSchema, PlanRecipeRunSchema } from './recipes.ts';
+import { ChatTurnTokensSchema, MeteredFamilySchema } from './usage-stop.ts';
 
 // What each step of a plan produced, written by the controller as the step settles. The records
 // stay on this device. They are the base for comparing setups later, so a value the controller
@@ -200,13 +199,69 @@ export const ResultsReadSchema = z.strictObject({
 export type ResultsRead = z.infer<typeof ResultsReadSchema>;
 
 /**
+ * The graph a slice or a send ran under, so a forecast compares like with like (ADR 0069). A
+ * catalog graph by its ID. A recipe's graph by the first 16 hex digits of the digest of its
+ * resolved policy, so recipe versions that keep the graph share their history. crew-steps where no
+ * catalog graph has the crew's roles, and turn for a thread with no crew.
+ */
+export const GraphKindSchema = z.union([
+  GraphIdSchema,
+  z.literal('crew-steps'),
+  z.literal('turn'),
+  z.string().regex(/^recipe:[a-f0-9]{16}$/),
+]);
+export type GraphKind = z.infer<typeof GraphKindSchema>;
+
+/** One reading of the window a turn's usage is a percent of: percent left, when, and its reset. */
+export const TurnUsageReadingSchema = z.strictObject({
+  value: z.number().min(0).max(100),
+  at: timestamp,
+  resetsAt: timestamp.nullable(),
+});
+
+/**
+ * One turn on a metered provider that reached its provider: who ran it, under which graph and
+ * flight mode, the readings on each side of it and the tokens its client reported (ADR 0069).
+ * `unit` says what the turn belongs to: a plan slice, everything one send runs, or other work such
+ * as a plan's own turn or a side question, which no forecast samples. `anchor` is the first turn
+ * of that slice or send. `pair` stands only when a reading just before and one just after bracket
+ * the turn alone, as the results' allowance does. The account is the provider's sign-in in
+ * CrewKite. `outcome` is how the turn ended, null while it runs.
+ */
+export const TurnUsageSchema = z.strictObject({
+  turnId: ChatTurnIdSchema,
+  projectId: id('prj'),
+  taskId: id('tsk'),
+  family: MeteredFamilySchema,
+  model: z.string().min(1).max(200),
+  effort: ChatEffortSchema,
+  role: ChatRoleSchema,
+  graph: GraphKindSchema.nullable(),
+  flight: ChatFlightModeSchema,
+  unit: z.enum(['slice', 'send', 'other']),
+  anchor: ChatTurnIdSchema,
+  recipeId: PlanRecipeIdSchema.nullable(),
+  recipeHash: hash.nullable(),
+  account: z.string().min(1).max(120),
+  window: z.string().min(1).max(60).nullable(),
+  before: TurnUsageReadingSchema.nullable(),
+  after: TurnUsageReadingSchema.nullable(),
+  pair: z.enum(['open', 'stands', 'lost']),
+  tokens: ChatTurnTokensSchema.nullable(),
+  outcome: z.enum(['done', 'failed', 'stopped']).nullable(),
+  startedAt: timestamp,
+  endedAt: timestamp.nullable(),
+});
+export type TurnUsage = z.infer<typeof TurnUsageSchema>;
+
+/**
  * One page of the stored records or of the runs, newest first. A client pages with `next` until
  * it is null and writes one file. Nothing leaves the device unless the person saves that file.
  */
 export const ExportResultsPayloadSchema = z.strictObject({
   projectId: id('prj'),
   recipeId: PlanRecipeIdSchema.optional(),
-  part: z.enum(['records', 'runs']),
+  part: z.enum(['records', 'runs', 'usage']),
   /** The `next` of the page before. Left out for the newest page. */
   before: z.string().min(1).max(200).optional(),
 });
@@ -214,14 +269,21 @@ export const ResultsExportSchema = z
   .strictObject({
     schema: z.literal(1),
     projectId: id('prj'),
-    part: z.enum(['records', 'runs']),
+    part: z.enum(['records', 'runs', 'usage']),
     records: z.array(SliceResultSchema).max(MAX_RESULT_RECORDS),
     runs: z.array(PlanRecipeRunSchema).max(MAX_RESULT_RUNS),
+    /** Turn usage rows. Absent on a page of records or runs. */
+    usage: z.array(TurnUsageSchema).max(MAX_RESULT_RECORDS).optional(),
     /** Pass as `before` for the next older page. Null on the last page. */
     next: z.string().min(1).max(200).nullable(),
   })
   .refine(
-    (page) => (page.part === 'records' ? page.runs.length === 0 : page.records.length === 0),
-    'A page holds records or runs, never both.',
+    (page) =>
+      [page.records.length, page.runs.length, page.usage?.length ?? 0].filter((size) => size > 0)
+        .length <= 1 &&
+      (page.part === 'records' || page.records.length === 0) &&
+      (page.part === 'runs' || page.runs.length === 0) &&
+      (page.part === 'usage' || !page.usage?.length),
+    'A page holds one part.',
   );
 export type ResultsExport = z.infer<typeof ResultsExportSchema>;

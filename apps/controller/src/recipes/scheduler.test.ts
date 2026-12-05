@@ -132,6 +132,8 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
     connected: true,
     /** OpenAI reports its credits used up with spending off, so a turn there is refused. */
     creditsOut: false,
+    /** When OpenAI's five-hour window was observed, or null while it reports none. */
+    fiveHour: null as string | null,
   };
   let reads = 0;
   const stub = (target: Controller) =>
@@ -159,6 +161,17 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
                 resetsAt: window.resetsAt,
                 observedAt: window.observedAt,
               },
+              ...(window.fiveHour
+                ? [
+                    {
+                      windowId: 'five-hour',
+                      label: '5 hours',
+                      percent: 90,
+                      resetsAt: null,
+                      observedAt: window.fiveHour,
+                    },
+                  ]
+                : []),
             ],
             accepts: null,
             ...(window.creditsOut
@@ -533,11 +546,14 @@ test('a schedule pauses at the waiting limit and resumes when a run is accepted'
 // minutes later, and a once schedule stops with the skip as its reason and posts it. A reading
 // over the limit is passed over the same way, and the next fresh reading under it starts. A reset
 // schedule whose provider reports no reset time has no next start and starts nothing, however
-// long it waits: it only reads again every 15 minutes, and starts once at a reset it is told.
+// long it waits: it only reads again every 15 minutes, and starts once at a reset it is told. A
+// run's turn that ends right after its start's read makes no read of its own, and one whose
+// reading is older than 30 seconds or from before the turn ended reads again. A reading counts as
+// fresh only when every window it shows is (ADR 0069).
 test('a schedule refuses on an unknown or stale reading and tries again', {
   timeout: 60000,
 }, async (t) => {
-  const h = await open(t, [fails, fails]);
+  const h = await open(t, [fails, fails, fails, fails, fails]);
   const armed = h.clock.now();
   const unknown = 'Did not start. CrewKite has no current allowance reading for OpenAI.';
   h.controller().clientsChanged(1);
@@ -545,7 +561,12 @@ test('a schedule refuses on an unknown or stale reading and tries again', {
   // The usage read does not land, so the reading stays twenty minutes old.
   h.window.lost = true;
   h.window.observedAt = h.at(armed, -20);
-  const interval = await h.save(h.recipeOf({ kind: 'interval', everyMinutes: 30 }));
+  const interval = await h.save(
+    h.recipeOf(
+      { kind: 'interval', everyMinutes: 30 },
+      { budget: { maxRuns: 5, maxUsedPercent: { openai: 80 }, maxWaiting: 3 } },
+    ),
+  );
   h.clock.advance(30 * MINUTE);
   await h.fire(h.pending()[0]);
   const stale = h.schedule(interval.id);
@@ -573,6 +594,51 @@ test('a schedule refuses on an unknown or stale reading and tries again', {
   h.clock.advance(30 * MINUTE);
   await h.fire(h.pending()[0]);
   assert.deepEqual([h.runs(interval.id).length, h.schedule(interval.id)?.note], [1, null]);
+  // The run's turn ends at once. The start's own read is the one usage read: its reading came
+  // after the turn ended and is seconds old, so the turn's end uses it.
+  await h.when(() => h.runs(interval.id)[0]?.state === 'failed');
+  await h.quiet();
+  assert.equal(h.reads(), 3);
+  // No read lands now. A reading 31 seconds old, and one 10 seconds old from before the turn
+  // ended, are both current enough to start the run, and the turn's end reads again after each.
+  h.window.lost = true;
+  for (const seconds of [31, 10]) {
+    h.clock.advance(30 * MINUTE);
+    h.window.observedAt = new Date(Date.parse(h.clock.now()) - seconds * 1000).toISOString();
+    const before = h.reads();
+    await h.fire(h.pending()[0]);
+    await h.when(() => h.runs(interval.id).at(-1)?.state === 'failed');
+    await h.quiet();
+    assert.deepEqual([h.runs(interval.id).length, h.reads() - before], [seconds === 31 ? 2 : 3, 2]);
+  }
+  h.window.lost = false;
+  // The person sends two messages on the last run's thread. The first turn's end reads.
+  const taskId = h.runs(interval.id).at(-1)?.taskId as string;
+  const endedTurns = () =>
+    Number(
+      h
+        .controller()
+        .store.db.prepare(
+          "SELECT count(*) AS n FROM chat_turns WHERE task_id=? AND json_extract(body,'$.endedAt') IS NOT NULL",
+        )
+        .get(taskId)?.n,
+    );
+  const sendOne = async () => {
+    const count = endedTurns();
+    const revision = h.controller().store.get<Task>('task', taskId)?.revision ?? 0;
+    const sent = await h.run('SendChatMessage', { taskId, text: 'Tidy it again.' }, revision);
+    assert.equal(sent.outcome, 'applied', JSON.stringify(sent));
+    await h.when(() => endedTurns() > count);
+    await h.quiet();
+  };
+  await sendOne();
+  // A five-hour window read twenty minutes ago makes the reading stale, though the weekly one is
+  // seconds old, so the next turn's end reads again.
+  h.window.fiveHour = h.at(h.clock.now(), -20);
+  const reads = h.reads();
+  await sendOne();
+  assert.equal(h.reads() - reads, 1);
+  h.window.fiveHour = null;
   const pause = await h.run('SetRecipeSchedule', { recipeId: interval.id, action: 'pause' });
   assert.equal(pause.outcome, 'applied');
 

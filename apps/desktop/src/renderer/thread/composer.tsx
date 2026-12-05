@@ -19,6 +19,7 @@ import {
   type ChatThread,
   crewBuilders,
   type LocalSetup,
+  usageStopLine,
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { ArrowUp, Paperclip, Square } from 'lucide-react';
@@ -66,6 +67,7 @@ import {
   useRoleRun,
 } from './role-row.tsx';
 import { clearsDraft, slashEffect } from './slash-actions.ts';
+import { forecastLines, stopsNote, threadStops, useUsageForecast } from './usage-stops.tsx';
 
 /**
  * A file in the composer. In a saved thread the controller stores it as soon as it is added, so
@@ -291,6 +293,21 @@ export function Composer({
   // The crew pill names any API connection a role bills through, so nobody sends on one unseen.
   // The Crew tab it opens changes the same assignments.
   const billed = useCrewBilling(source, thread, taskId === null, draftBilling).summary;
+  // The pill names the thread's stops after its billing. While the box holds text, the next send's
+  // forecast for the model and effort it goes to shows under the box as plain text, read again
+  // when a turn ends, a stop changes or another model or effort is picked.
+  const stops = threadStops(thread);
+  const stopWords = stopsNote(stops);
+  const forecast = useUsageForecast(
+    source,
+    taskId,
+    false,
+    text.trim() === ''
+      ? null
+      : JSON.stringify([thread?.activeTurnId ?? null, stops, chosen ?? null]),
+    chosen ?? null,
+  );
+  const forecastLine = (chosen && forecastLines(forecast, chosen.family)[0]) ?? null;
   const roles = useRoleRun({
     source,
     taskId,
@@ -681,6 +698,7 @@ export function Composer({
           value={text}
           placeholder="Ask about this project or describe a change"
           aria-label="Message"
+          aria-describedby={forecastLine ? 'th-forecast' : undefined}
           onChange={(event) => {
             setText(event.target.value);
             setCaret(event.target.selectionStart);
@@ -760,7 +778,7 @@ export function Composer({
               type="button"
               className="th-pill th-flight"
               data-mode={flight.id}
-              title={`${flight.title}${billed ? ` ${billed}.` : ''} Open Crew to change it.`}
+              title={`${flight.title}${billed ? ` ${billed}.` : ''}${stops.map((stop) => ` ${usageStopLine(stop)}`).join('')} Open Crew to change it.`}
               onClick={onOpenCrew}
             >
               {thread.crew
@@ -772,6 +790,7 @@ export function Composer({
                   <span className="th-sr">. {CHARGES_APPLY}</span>
                 </>
               )}
+              {stopWords && <span className="th-flight-stops">· {stopWords}</span>}
             </button>
           )}
           <div className="th-bar-end">
@@ -829,6 +848,11 @@ export function Composer({
           </div>
         </div>
       </form>
+      {forecastLine && (
+        <p id="th-forecast" className="th-note">
+          {forecastLine}
+        </p>
+      )}
       {(blocked ?? notice ?? note) && (
         <p className="th-note th-note-lines" role="status">
           {blocked ?? notice ?? note}

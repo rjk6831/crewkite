@@ -17,6 +17,7 @@ import {
   type PlanScheduleNote,
   type PlanScheduleRecord,
   planScheduleLine,
+  type UsageStop,
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import { type ChatScriptStep, createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
@@ -1236,6 +1237,8 @@ function turnRun(
     refresh?: boolean;
     read?: Promise<void>;
     shape?: PlanRecipe['shape'];
+    /** A usage stop the thread holds from its start (ADR 0069). */
+    stop?: UsageStop;
     settled?: (
       family: ChatFamily,
       left: Record<'openai' | 'anthropic' | 'google', [number, string]>,
@@ -1415,6 +1418,11 @@ function turnRun(
       },
       effects,
     );
+    if (options.stop) {
+      const { family, ...stop } = options.stop;
+      const set = chat.configure({ taskId: task.id, usageStop: { family, stop } }, effects);
+      assert.equal(set.outcome, 'applied', JSON.stringify(set));
+    }
     store.putRecipeRun({
       id: `rrn_${ids('msg').slice(4)}`,
       recipeId,
@@ -1518,8 +1526,9 @@ const ended = (state: string) => ['failed', 'ready', 'no-change', 'stopped'].inc
 // review, a fix, the plan's retry, the challenge and the report are held the same way, and a
 // report that moves to another provider still ends the plan once. A reading too old to judge is
 // read once more, and a fresh one under the limit lets the step start. A Stop during that read
-// stops the step before it starts. A message the person sends, Local and a run started by hand
-// are never checked.
+// stops the step before it starts. Where a usage stop would hold the step back too, the loop's
+// line is the one written. A message the person sends, Local and a run started by hand are never
+// checked.
 test('a scheduled turn does not start above its limit, and a manual run is never checked', {
   timeout: 60000,
 }, async (t) => {
@@ -1547,6 +1556,15 @@ test('a scheduled turn does not start above its limit, and a manual run is never
       line: `Slice 1 did not start. ${over}`,
     },
   ]);
+  // A usage stop on the thread would keep the plan back too. The loop's line wins.
+  const both = turnRun(
+    t,
+    'schedule',
+    { anthropic: [], openai: [onePlan] },
+    { stop: { family: 'anthropic', left: 20, action: 'pause' } },
+  );
+  await both.until(() => both.turns()[0]?.state === 'failed');
+  assert.equal(both.turns()[0]?.line, `The plan did not start. ${over}`);
   const lines = scheduled.lines();
   assert(lines.includes(`The plan did not start. ${over}`), lines.join('\n'));
   assert(lines.includes(`Slice 1 did not start. ${over}`), lines.join('\n'));

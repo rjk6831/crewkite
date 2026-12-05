@@ -7,6 +7,8 @@ import type {
   ChatThreadRead,
   ChatTurn,
   CommandResult,
+  ConfigureChatThreadPayloadSchema,
+  UsageStops,
 } from '@crewkite/contracts';
 import {
   BASE,
@@ -39,6 +41,15 @@ const pieces = (text: string, size: number) =>
 let sequence = 0;
 const mint = (prefix: string) => `${prefix}_0${String(++sequence).padStart(25, '0')}`;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+type StopEdit = NonNullable<
+  (typeof ConfigureChatThreadPayloadSchema)['_zod']['output']['usageStop']
+>;
+// Like the controller: one edit sets or clears one provider's stop, and an empty list is no stop.
+const withStop = (stops: UsageStops | undefined, edit: StopEdit): UsageStops => [
+  ...(stops ?? []).filter((stop) => stop.family !== edit.family),
+  ...(edit.stop ? [{ family: edit.family, ...edit.stop }] : []),
+];
 
 export function createThreadScript(bus: PreviewBus, taskId: string, seeded: boolean) {
   const failedTurn = mint('trn');
@@ -432,15 +443,38 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
           dequeue,
           // The preview has no project files to read, so a checks edit changes nothing.
           checks: _checks,
+          usageStop,
           ...patch
         } = payload as Partial<ChatThread> & {
           taskId: string;
           dequeue?: string;
           checks?: unknown;
+          usageStop?: StopEdit;
         };
         const queued = thread.queued.filter((message) => message.id !== dequeue);
         // Like the controller: no crew means manual, and entering glide turns automatic handoff on.
-        const crew = patch.crew === undefined ? thread.crew : patch.crew;
+        let crew = patch.crew === undefined ? thread.crew : patch.crew;
+        let usageStops = thread.usageStops;
+        // A stop edit names the thread, one role or one named builder.
+        if (usageStop?.role)
+          crew = crew && {
+            ...crew,
+            members: crew.members.map((member) =>
+              member.role === usageStop.role
+                ? { ...member, usageStops: withStop(member.usageStops, usageStop) }
+                : member,
+            ),
+          };
+        else if (usageStop?.builder)
+          crew = crew && {
+            ...crew,
+            builders: crew.builders?.map((builder) =>
+              builder.name === usageStop.builder
+                ? { ...builder, usageStops: withStop(builder.usageStops, usageStop) }
+                : builder,
+            ),
+          };
+        else if (usageStop) usageStops = withStop(usageStops, usageStop);
         if (!crew && patch.flightMode && patch.flightMode !== 'manual')
           return {
             outcome: 'blocked',
@@ -452,6 +486,7 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
         setThread({
           ...patch,
           crew,
+          usageStops,
           flightMode,
           autoHandoff: glides ? true : (patch.autoHandoff ?? thread.autoHandoff),
           queued,

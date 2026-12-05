@@ -3,6 +3,7 @@ import { ChatCheckSchema, ChatChecksEditSchema, ChatChecksStateSchema } from './
 import { ClientVersionStatusSchema } from './client-versions.ts';
 import { ChatPlanConflictsSchema, chatPlanLaneSchema } from './plan-lanes.ts';
 import { AllowSubagentsSchema, subagentActivityFields } from './subagents.ts';
+import { ChatTurnTokensSchema, MeteredFamilySchema, UsageStopsSchema } from './usage-stop.ts';
 import { WritingRuleSetSchema } from './writing-rules.ts';
 
 // Shared shape of a chat thread, its turns and the live agent stream.
@@ -84,6 +85,18 @@ export const ChatModelSelectionSchema = z.strictObject({
 export type ChatModelSelection = z.infer<typeof ChatModelSelectionSchema>;
 
 /**
+ * The next send's usage forecast, or with `plan` the forecast of the slices a plan has not run
+ * (ADR 0069). `selection` is the model the next send goes to when the person picked one that the
+ * thread does not hold yet.
+ */
+export const ReadUsageForecastPayloadSchema = z.strictObject({
+  taskId: z.string().regex(/^tsk_[0-7][0-9A-HJKMNP-TV-Z]{25}$/),
+  plan: z.boolean().optional(),
+  selection: ChatModelSelectionSchema.optional(),
+});
+export type ReadUsageForecastPayload = z.infer<typeof ReadUsageForecastPayloadSchema>;
+
+/**
  * Who runs each step of the chain after a builder turn. The builder answers the person, the
  * reviewer reads the changes, the fixer is the builder again with the findings, and the challenger
  * argues against the assumptions. An orchestrator, when the crew has one, proposes a plan in place
@@ -151,6 +164,8 @@ export const crewBuilderSchema = <S extends z.ZodType>(selection: S) =>
     name: ChatBuilderNameSchema,
     selection,
     allowSubagents: AllowSubagentsSchema,
+    /** This builder's usage stops. They replace the thread's stop for the same provider. */
+    usageStops: UsageStopsSchema.optional(),
   });
 
 /**
@@ -168,6 +183,11 @@ export const ChatCrewSchema = z
           name: ChatBuilderNameSchema.optional(),
           selection: ChatModelSelectionSchema,
           allowSubagents: AllowSubagentsSchema,
+          /**
+           * This role's usage stops (ADR 0069). Each replaces the thread's stop for the same
+           * provider on this role's turns.
+           */
+          usageStops: UsageStopsSchema.optional(),
         }),
       )
       .min(1)
@@ -780,6 +800,8 @@ export const ChatTurnSchema = z.strictObject({
   outputLimit: ChatOutputLimitSchema.optional(),
   /** The plan slice whose lane opened the turn. It runs in that slice's own scratch copy. */
   slice: ChatPlanSliceIdSchema.optional(),
+  /** The tokens the turn spent, as its client reported them. Absent where it reported none. */
+  tokens: ChatTurnTokensSchema.optional(),
   /** The named builder whose turn this is. Absent when the crew names no builders. */
   builder: ChatBuilderNameSchema.optional(),
   /**
@@ -922,6 +944,11 @@ export const ChatThreadSchema = z.strictObject({
     .optional(),
   /** The crew the thread runs and how far it runs on its own. A thread with no crew is manual. */
   crew: ChatCrewSchema.nullable().default(null),
+  /**
+   * The thread's usage stops (ADR 0069), one per metered provider at most. A crew role's own stop
+   * replaces the thread's for that provider. Absent means none.
+   */
+  usageStops: UsageStopsSchema.optional(),
   flightMode: ChatFlightModeSchema.default('manual'),
   /** The chain after the last builder turn. Null when no chain has run in this thread. */
   crewChain: ChatCrewChainSchema.nullable().default(null),
@@ -1081,6 +1108,27 @@ export const ConfigureChatThreadPayloadSchema = z.strictObject({
   flightMode: ChatFlightModeSchema.optional(),
   /** One edit to the thread's project checks. */
   checks: ChatChecksEditSchema.optional(),
+  /**
+   * Set or clear one usage stop: the thread's, or with `role` or `builder` that crew role's or
+   * named builder's. A null stop clears it.
+   */
+  usageStop: z
+    .strictObject({
+      family: MeteredFamilySchema,
+      role: ChatCrewRoleSchema.optional(),
+      builder: ChatBuilderNameSchema.optional(),
+      stop: z
+        .strictObject({
+          left: z.number().int().min(1).max(99),
+          action: z.enum(['pause', 'handoff', 'stop']),
+        })
+        .nullable(),
+    })
+    .refine(
+      (edit) => !(edit.role && edit.builder),
+      'A stop belongs to the thread, one role or one named builder.',
+    )
+    .optional(),
 });
 /** Stop the running turn cleanly and start a queued message now, with the stopped turn's packet. */
 export const SteerChatMessagePayloadSchema = z.strictObject({

@@ -11,6 +11,7 @@ import {
   type RemoteEffect,
   type Task,
   type TaskPageRequest,
+  type UsageForecastEntry,
   type WorkspaceStamp,
   webhookUrl,
 } from '@crewkite/contracts';
@@ -368,6 +369,7 @@ export function createPreviewSource(): DesktopSource {
   const accept = acceptPreview(named, fixtures.task.id);
   const rules = rulesPreview(named);
   const setup = setupThread(named);
+  const usage = usageStopsPreview(named, fixtures.task.id);
   function chatCommand(name: string, payload: Record<string, unknown>): CommandResult | null {
     if (!chatCommands.has(name)) return null;
     // The catalog read has no task, and the scripted thread answers it for the demo task.
@@ -398,6 +400,7 @@ export function createPreviewSource(): DesktopSource {
       if (taskId === fixtures.task.id && accept.thread) script.patch(accept.thread);
       if (taskId === fixtures.task.id && connections.thread) script.patch(connections.thread);
       if (taskId === fixtures.task.id && setup) script.patch(setup);
+      if (taskId === fixtures.task.id && usage.thread) script.patch(usage.thread);
     }
     return script.command(name, payload);
   }
@@ -443,6 +446,8 @@ export function createPreviewSource(): DesktopSource {
     if (workAnswer) return workAnswer;
     const name = (input as { command: string }).command;
     const payload = input.payload as Record<string, unknown>;
+    const forecast = usage.command(name, payload);
+    if (forecast) return forecast;
     if (name === 'ReadChatAnalytics' && payload.scope === 'project') {
       const project = state.projects.find(({ id }) => id === payload.projectId);
       const thread = state.tasks.find(({ projectId }) => projectId === project?.id);
@@ -706,5 +711,83 @@ function apiSpendPreview(): ConnectionsRead {
         },
       },
     ],
+  };
+}
+
+// ?preview=1&state=usage-stops starts the demo thread on a proposed plan with a stop on the thread
+// and one on the reviewer, and answers the usage forecast for the next send and for the plan. The
+// lines cover each kind the controller sends: a range from token counts, a range from the
+// whole-percent readings, and a provider with too little history.
+function usageStopsPreview(
+  named: string | null,
+  taskId: string,
+): {
+  thread: Partial<ChatThread> | null;
+  command: (name: string, payload: Record<string, unknown>) => CommandResult | null;
+} {
+  const queued = named === 'usage-stops' ? workPreview('work-queued', taskId).thread : null;
+  if (!queued?.crew) return { thread: null, command: () => null };
+  const threadStop = { family: 'anthropic', left: 5, action: 'pause' } as const;
+  const crew = {
+    ...queued.crew,
+    members: queued.crew.members.map((member) =>
+      member.role === 'reviewer'
+        ? { ...member, usageStops: [{ family: 'anthropic', left: 10, action: 'handoff' } as const] }
+        : member,
+    ),
+  };
+  const send: UsageForecastEntry[] = [
+    {
+      family: 'google',
+      unit: 'send',
+      planned: 1,
+      window: 'daily',
+      stop: null,
+      forecast: { kind: 'no-history', samples: 3 },
+    },
+    {
+      family: 'openai',
+      unit: 'send',
+      planned: 1,
+      window: '5-hour',
+      stop: null,
+      forecast: { kind: 'range', low: 1.2, high: 2.6, samples: 12, basis: 'tokens' },
+    },
+    {
+      family: 'anthropic',
+      unit: 'send',
+      planned: 1,
+      window: '5-hour',
+      stop: threadStop,
+      forecast: { kind: 'range', low: 2, high: 4.4, samples: 7, basis: 'readings' },
+    },
+  ];
+  const plan: UsageForecastEntry[] = [
+    {
+      family: 'google',
+      unit: 'slice',
+      planned: 2,
+      window: 'daily',
+      stop: null,
+      forecast: { kind: 'range', low: 4, high: 9, samples: 6, basis: 'readings' },
+    },
+    {
+      family: 'openai',
+      unit: 'slice',
+      planned: 2,
+      window: '5-hour',
+      stop: null,
+      forecast: { kind: 'range', low: 6.5, high: 13.2, samples: 9, basis: 'tokens' },
+    },
+  ];
+  return {
+    thread: { ...queued, crew, usageStops: [threadStop] },
+    command: (name, payload) =>
+      name === 'ReadUsageForecast'
+        ? ({
+            outcome: 'applied',
+            data: { kind: 'usage-forecast', taskId, entries: payload.plan ? plan : send },
+          } as CommandResult)
+        : null,
   };
 }

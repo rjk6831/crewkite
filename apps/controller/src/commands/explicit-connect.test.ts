@@ -147,6 +147,8 @@ test('a provider connected once reconnects at every later launch with no command
   );
   assert.equal(signedOut.outcome, 'applied');
   assert.equal(controller.store.hasConnectedOnce('openai'), false);
+  // The next sign-in may be another account, so the usage account moves on (ADR 0069).
+  assert.equal(controller.store.usageEpoch('openai'), 1);
 });
 
 test('a launch reconnect writes one connect line with its time, for the provider connected once only', async (t) => {
@@ -269,8 +271,10 @@ test('only a client that answers with no account signs OpenAI out on Refresh mod
     assert.deepEqual([result.outcome, result.reason], ['blocked', 'model-read-failed'], name);
     assert.match(result.next ?? '', row.line, name);
     if (row.recorded) assert.equal(lastRead()?.accountAnswer, row.recorded, name);
-    // Sign out leaves the same state: the card and the rail offer Connect again.
+    // Sign out leaves the same state: the card and the rail offer Connect again. The next sign-in
+    // may be another account, so the usage epoch moves on as well (ADR 0069).
     assert.equal(controller.store.hasConnectedOnce('openai'), !row.signsOut, name);
+    assert.equal(controller.store.usageEpoch('openai'), row.signsOut ? 1 : 0, name);
     if ('race' in row) {
       // The read that spanned the Connect, then the one that follows it. A catalog read would start
       // one of its own, so the count comes first.

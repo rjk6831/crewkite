@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import {
   type Artifact,
   type Attempt,
+  type ChatFamily,
   ChatFamilySchema,
   type Command,
   type CommandResult,
@@ -328,11 +329,13 @@ export class UsageCommands {
    * A model read found that CrewKite's own client home has no OpenAI sign-in. OpenAI's connection
    * ends where Sign out leaves it, so the card and the rail offer Connect, and the launch reads
    * stop until the person connects again. `alongside` saves the read in the same transaction. A
-   * refused account on the quota read keeps the connection and its timed reads.
+   * refused account on the quota read keeps the connection and its timed reads. The next sign-in
+   * may be another account, so the usage epoch moves on as a sign-out moves it.
    */
   openAiSignInEnded(this: Controller, alongside: () => void) {
     this.store.transaction(() => {
       this.store.forgetConnectedOnce('openai');
+      this.store.signedOutUsage('openai', this.now());
       alongside();
     });
     this.openAiAccountChanged();
@@ -446,7 +449,10 @@ export class UsageCommands {
       waiting.handle?.stop();
     }
     this.openAiSignIn = undefined;
-    this.store.transaction(() => this.store.forgetConnectedOnce('openai'));
+    this.store.transaction(() => {
+      this.store.forgetConnectedOnce('openai');
+      this.store.signedOutUsage('openai', this.now());
+    });
     let profile: NativeProfileResolution | undefined;
     try {
       profile = this.options.openAiUsageClient?.();
@@ -501,7 +507,7 @@ export class UsageCommands {
       };
     this.store.transaction(() => {
       this.store.forgetConnectedOnce(family);
-      this.store.markSignedOut(family);
+      this.store.markSignedOut(family, this.now());
     });
     return { outcome: 'applied' };
   }
@@ -535,7 +541,9 @@ export class UsageCommands {
 
   refreshOpenAiUsage(
     this: Controller,
-    trigger: 'start' | 'connect' | 'interval' | 'retry' | 'manual',
+    // turn: a turn on the family settled. It keeps the 60 second cooldown, without the interval's
+    // longer wait, so a usage stop reads what the turn spent (ADR 0069).
+    trigger: 'start' | 'connect' | 'interval' | 'retry' | 'manual' | 'turn',
     commandId?: string,
   ): Promise<void> | undefined {
     try {
@@ -802,6 +810,17 @@ export class UsageCommands {
     }
   }
 
+  /**
+   * The read after a turn on the family settled, or the read already running, or undefined when
+   * none starts: inside the cooldown, signed out, or Local. A usage stop waits on it (ADR 0069).
+   */
+  readAfterTurn(this: Controller, family: ChatFamily): Promise<unknown> | undefined {
+    if (family === 'anthropic') return this.anthropicUsage().refreshWhenDue(this.id('cmd'));
+    if (family === 'openai') return this.refreshOpenAiUsage('turn');
+    if (family === 'google') return this.refreshGoogleUsage('turn');
+    return undefined;
+  }
+
   /** Google is connected once its setup is ready: installed, signed in and discovered. */
   googleConnected(this: Controller): boolean {
     return this.store.googleAcpSetup().state === 'ready';
@@ -809,7 +828,7 @@ export class UsageCommands {
 
   refreshGoogleUsage(
     this: Controller,
-    trigger: 'start' | 'connect' | 'interval',
+    trigger: 'start' | 'connect' | 'interval' | 'turn',
   ): Promise<CommandResult> | undefined {
     try {
       if (this.closed || this.acpStart || !this.store.hasConnectedOnce('google')) return;

@@ -53,6 +53,7 @@ import {
   type ChatTurnEventsRead,
   ChatTurnEventsReadSchema,
   ChatTurnSchema,
+  ChatTurnTokensSchema,
   type Command,
   type CommandResult,
   type Connection,
@@ -66,17 +67,23 @@ import {
   type Event,
   MAX_CHAT_ENTRY_BYTES,
   MAX_CHAT_TURN_EVENTS_BYTES,
+  type MeteredFamily,
+  MeteredFamilySchema,
   OPEN_EFFECT_STATES,
   type PlanRecipe,
   type Project,
+  RemoteEffectKindSchema,
   rankFamilies,
   routeFor,
   SpendSchema,
   scrubSecrets,
+  selectGraph,
   suggestedSubject,
   type Task,
   TaskSchema,
   tightestAllowance,
+  type UsageForecast,
+  type UsageForecastEntry,
   type WebhookEventKind,
   writesScratch,
 } from '@crewkite/contracts';
@@ -139,6 +146,8 @@ import { localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
 import type { LaunchIdentity, Store, WorkHolding } from '../store/index.ts';
+import { combine, type ForecastPart, forecastOf } from '../usage/forecast.ts';
+import type { TurnUsageFacts, TurnUsageLog } from '../usage/turn-usage.ts';
 import {
   attemptFolders,
   checkStatus,
@@ -256,6 +265,25 @@ import { chatScratchDirectory, claimScratchDirectory } from './scratch-folder.ts
 import { turnAllowsSubagents } from './subagents.ts';
 import { createThreadReader, editPathValues, type ThreadReads } from './thread-reader.ts';
 import { THREAD_TOOLS_ABSENT } from './thread-tools/turn.ts';
+import {
+  ACCEPTING_WHY,
+  editStops,
+  keepStops,
+  NO_TAKER,
+  openEffectsLine,
+  pauseLine,
+  STOP_READ_MS,
+  STOP_TICK_MS,
+  type StopFacts,
+  type StopKept,
+  sideReading,
+  stopFacts,
+  stopFor,
+  stoppedLine,
+  stopVerdict,
+  stopWhy,
+  waitingLine,
+} from './usage-stop.ts';
 
 export type ChatServiceDeps = {
   store: Store;
@@ -285,6 +313,24 @@ export type ChatServiceDeps = {
    * reset calls it before it runs anything. Without it the catalog's last reading decides.
    */
   refreshUsage?: (family: ChatFamily) => Promise<void>;
+  /**
+   * The family's first usage read since launch while it runs, or undefined. A turn under a usage
+   * stop waits for it (ADR 0069).
+   */
+  launchRead?: (family: ChatFamily) => Promise<unknown> | undefined;
+  /**
+   * Ask for the read a settled turn asks for, inside its cooldown a no-op, and hand back the read
+   * while it runs. A turn under a usage stop asks again while it waits for a reading.
+   */
+  readUsage?: (family: ChatFamily) => Promise<unknown> | undefined;
+  /**
+   * Why the base a plan slice recorded no longer holds, or null when it does. A usage stop's
+   * handoff checks it before the next provider takes the slice. Absent, the plan's own record
+   * decides.
+   */
+  sliceBaseMoved?: (taskId: string, sliceId: number) => string | null;
+  /** The turn usage log the forecast reads (ADR 0069). Absent records and forecasts nothing. */
+  turnUsage?: Pick<TurnUsageLog, 'opened' | 'settled' | 'samples' | 'rate'>;
   /** The person's default model for a family from Settings, or null. */
   familyModel?: (family: ChatFamily) => { model: string; effort?: string } | null;
   projectPath: (projectId: string) => string | undefined;
@@ -431,6 +477,8 @@ type Ending = {
    * Absent keeps what the turn already holds, which is unreported until a report arrives.
    */
   spend?: ChatTurn['spend'];
+  /** The tokens the client reported for the turn. */
+  tokens?: ChatTurn['tokens'];
 };
 /** Why a turn stopped, and the line the thread writes for it. The first cause asked for wins. */
 type Stop = { cause: ChatStopCause; line: string };
@@ -513,6 +561,8 @@ type LiveTurn = {
    */
   gone: Set<number>;
   done: Promise<void>;
+  /** Resolves when CrewKite asks the turn to stop, so a wait before launch ends at once. */
+  halted: PromiseWithResolvers<void>;
 };
 
 const HandoffSchema = z.strictObject({
@@ -520,9 +570,17 @@ const HandoffSchema = z.strictObject({
   // steer: Send now stopped the last reply, so the next message carries what it left behind.
   // model: another model of the same family was picked in the composer.
   // schedule: the loop's limit for `from` held a step back before `from` received it.
-  reason: z.enum(['manual', 'limit', 'schedule', 'steer', 'model']),
+  // stop: the usage stop for `from` held a step back, at `left` percent left (ADR 0069).
+  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model']),
+  left: z.number().int().min(1).max(99).optional(),
+  // The writes with no settled result when a stop moved the thread. The packet names them so the
+  // next provider does not start them again.
+  effects: z.array(z.string().min(1).max(40)).max(16).optional(),
 });
 type Handoff = z.infer<typeof HandoffSchema>;
+/** The handoff fields a usage stop's move adds: its line and the writes still open. */
+const stopHandoff = (stop?: { left: number; effects: string[] }) =>
+  stop ? { left: stop.left, ...(stop.effects.length ? { effects: stop.effects } : {}) } : {};
 
 const HISTORY_LIMIT = 60;
 const TURN_DEADLINE_MS = 30 * 60_000;
@@ -721,6 +779,11 @@ export class ChatService {
    * end has moved everything that follows it.
    */
   private readonly keptBack = new Map<string, string>();
+  /**
+   * Turns a usage stop kept back before they were sent, with what the stop says to do next (ADR
+   * 0069). Each also has its line in `keptBack`. An entry goes with the turn's `keptBack` entry.
+   */
+  private readonly stopKept = new Map<string, StopKept>();
   /** The question each thread waits on before its checks run, with what to do with the answer. */
   private readonly checkAsk = new Map<
     string,
@@ -946,8 +1009,15 @@ export class ChatService {
     const missing =
       payload.crew !== undefined && this.plans.crewLacks(thread, payload.crew, !!plans);
     if (missing) return blocked('crew-graph-needs', missing);
-    // A thread with no crew is manual.
-    const crew = payload.crew === undefined ? thread.crew : payload.crew;
+    // A thread with no crew is manual. A crew sent whole keeps the usage stops of the roles and
+    // named builders it keeps, so an edit made from an older copy of the crew cannot drop a stop.
+    const stopped = editStops(
+      keepStops(payload.crew === undefined ? thread.crew : payload.crew, thread.crew),
+      thread.usageStops,
+      payload.usageStop,
+    );
+    if ('error' in stopped) return blocked('usage-stop-invalid', stopped.error);
+    const crew = stopped.crew;
     if (!crew && payload.flightMode && payload.flightMode !== 'manual')
       return blocked('crew-missing', 'Pick a crew, then choose a flight mode.');
     const flightMode = crew ? (payload.flightMode ?? thread.flightMode) : 'manual';
@@ -969,6 +1039,8 @@ export class ChatService {
       flightMode,
       ...(checks ? { checks } : {}),
     };
+    if (stopped.thread?.length) next.usageStops = stopped.thread;
+    else delete next.usageStops;
     if (payload.startAtReset !== undefined) {
       if (startAt) next.startAt = startAt;
       else delete next.startAt;
@@ -981,6 +1053,14 @@ export class ChatService {
     if (payload.startAtReset !== undefined) {
       if (startAt) this.armStart(task.id, startAt.at);
       else this.cancelStart(task.id);
+    }
+    // A changed or cleared stop frees what it held in the running plan, which judges each step
+    // again as it opens. A crew carries its members' own stops, so a new crew can change them.
+    if (payload.usageStop || payload.crew !== undefined) {
+      this.plans.stopsChanged(task.id);
+      const wake = () => this.plans.wake();
+      if (effects) effects.push(wake);
+      else queueMicrotask(wake);
     }
     const running = [...this.live.values()].some((live) => live.taskId === task.id);
     if ((payload.permissionPolicy || payload.flightMode) && running) {
@@ -1307,6 +1387,7 @@ export class ChatService {
     payload: Payload<'HandoffChatThread'>,
     effects?: Effects,
     held?: ChatFamily,
+    stop?: { left: number; effects: string[] },
   ): CommandResult {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
@@ -1332,13 +1413,13 @@ export class ChatService {
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
     this.putThread(task, { ...thread, selection });
-    const reason = held ? 'schedule' : payload.reason;
-    this.setHandoff(task.id, { from, reason });
+    const reason = stop ? 'stop' : held ? 'schedule' : payload.reason;
+    this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     if (thread.selection?.family !== selection.family)
       this.appendEntry(task, {
         kind: 'chat-system',
         author: { kind: 'system', turnId: null },
-        text: `Continued on ${familyName[selection.family]} from ${familyName[from]}. Reason: ${handoffReason(reason, from)}.`,
+        text: `Continued on ${familyName[selection.family]} from ${familyName[from]}. Reason: ${handoffReason(reason, from, stop?.left)}.`,
       });
     const resent = stopped && effects ? this.resend(task, stopped, effects) : undefined;
     return resent ? admitted(resent) : { outcome: 'applied' };
@@ -2921,12 +3002,14 @@ export class ChatService {
   }
 
   /**
-   * A read-only question to one family. It starts at once beside whatever the thread runs, in a
-   * fresh session of its own, and never waits in the queue (ADR 0050). The thread's active turn
-   * stays the builder's, so Stop, Send now, a handoff and the plan never see the question. It
-   * reads only and holds no session the thread resumes, so the one turn per family rule that
-   * keeps threads from competing does not hold it back. One side question runs per thread at a
-   * time. The reply posts as a turn with the ask role, and the thread keeps its own pick.
+   * A read-only question to one family. It starts beside whatever the thread runs, in a fresh
+   * session of its own, and never waits in the queue (ADR 0050). Under a usage stop on its family
+   * it first waits for a current reading, four minutes at most, and never for the turns running
+   * there (ADR 0069). The thread's active turn stays the builder's, so Stop, Send now, a handoff
+   * and the plan never see the question. It reads only and holds no session the thread resumes,
+   * so the one turn per family rule that keeps threads from competing does not hold it back. One
+   * side question runs per thread at a time. The reply posts as a turn with the ask role, and the
+   * thread keeps its own pick.
    */
   ask(payload: Payload<'AskChatFamily'>, effects: Effects): CommandResult {
     const task = this.task(payload.taskId);
@@ -3139,7 +3222,7 @@ export class ChatService {
       reviewBrief: CREW_REVIEW,
       challengeBrief: CREW_CHALLENGE,
       creditsPaused: (taskId, selection, role) => this.creditsPausedOn(taskId, selection, role),
-      nextFamily: (taskId, from, role) => this.nextFamily(taskId, from, [role]),
+      nextFamily: (taskId, from, role, facts) => this.nextFamily(taskId, from, [role], facts),
       assigned: (taskId, family, role) => {
         const connection = this.route(taskId, role, family);
         return connection
@@ -3211,6 +3294,13 @@ export class ChatService {
       },
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
+      usageStop: (taskId, selection, role, builder, slice) =>
+        this.stopNow(taskId, selection, role, builder, slice),
+      stopScope: (taskId, family, role, facts) =>
+        stopFor(this.thread(taskId), { role, ...facts }, family)?.scope ?? null,
+      stoppedBy: (turnId) => this.stopKept.get(turnId),
+      stopHandoffBlocked: (taskId, slice) => this.stopHandoffBlocked(taskId, slice),
+      openEffects: (taskId) => this.openEffectNames(taskId),
     };
   }
 
@@ -3681,6 +3771,7 @@ export class ChatService {
       reported: 0,
       gone: new Set(),
       done: Promise.resolve(),
+      halted: Promise.withResolvers<void>(),
     };
     const early = this.stoppedEarly.get(turn.id);
     this.stoppedEarly.delete(turn.id);
@@ -3756,30 +3847,18 @@ export class ChatService {
       throw Error(
         'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
       );
-    if (this.deps.signedOut?.(turn.selection.family))
-      throw Error(
-        `${familyName[turn.selection.family]} is signed out of CrewKite. Press Connect on its card in Settings.`,
-      );
+    const ready = this.ready(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
-    // The connection proves its mode again right before the adapter sends anything. A Disconnect,
-    // a Forget or another mode since admission fails the turn unsent.
-    const unready = this.unsent(turn);
-    if (unready)
-      return {
-        ...stoppedResult,
-        stopReason: 'error',
-        failure: chatFailure({
-          stage: 'launch',
-          kind: 'signed-out',
-          message: unready.message,
-          nextAction: unready.next,
-        }),
-      };
+    if (ready) return ready;
     // A step of a scheduled run starts only under the loop's limit for its family (ADR
     // 0058). One that would not ends unsent on a usage limit, so its step stops, moves on or
     // posts the way a limit makes it, and every stop it causes carries the line that names it.
     const over = await this.overSchedule(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
+    // A usage stop can wait minutes for a reading. A sign-out or a connection change in that
+    // time holds as it would have at admission.
+    const still = this.ready(turn);
+    if (still) return still;
     if (over) this.keptBack.set(turn.id, `${over.message} ${over.next}`);
     if (over)
       return {
@@ -3819,6 +3898,7 @@ export class ChatService {
         message,
         trace: true,
       });
+    this.usageOpened(turn);
     // A secret of a server this turn started never reaches the thread, the trace or a prompt card.
     const secrets = request.mcp?.secrets ?? [];
     live.handle = adapter.startTurn(request, (event) =>
@@ -3831,6 +3911,31 @@ export class ChatService {
     }
     if (this.closed || live.stopRequested) live.handle.stop();
     return live.handle.result;
+  }
+
+  /**
+   * Whether the turn may still reach its provider: it throws for a provider signed out of
+   * CrewKite, and answers a failed result for a connection that proves another mode, or null.
+   * The connection proves its mode again right before the adapter sends anything. A Disconnect,
+   * a Forget or another mode since admission fails the turn unsent.
+   */
+  private ready(turn: ChatTurn): ChatTurnResult | null {
+    if (this.deps.signedOut?.(turn.selection.family))
+      throw Error(
+        `${familyName[turn.selection.family]} is signed out of CrewKite. Press Connect on its card in Settings.`,
+      );
+    const unready = this.unsent(turn);
+    if (!unready) return null;
+    return {
+      ...stoppedResult,
+      stopReason: 'error',
+      failure: chatFailure({
+        stage: 'launch',
+        kind: 'signed-out',
+        message: unready.message,
+        nextAction: unready.next,
+      }),
+    };
   }
 
   /** Why a turn's connection can no longer run it, or null for one that can or has none. */
@@ -4007,6 +4112,7 @@ export class ChatService {
             turn.handoffFrom ? reason : null,
             threadTools,
             turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
+            pending,
           )
         : null;
     if (delta === 'over') {
@@ -4050,6 +4156,7 @@ export class ChatService {
           directory,
           plan: planning && thread.plan ? planSummary(thread.plan) : null,
           reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
+          stop: pending,
         })
       : (caught?.prompt ?? prompt);
     const entry = this.deps
@@ -4266,6 +4373,7 @@ export class ChatService {
     } catch {
       // An adapter never sees controller failures. The turn result still settles the row.
     }
+    if (event.type === 'permission.requested') this.readAtPermission(turn.id);
     // The thread is read at ask time, so a mode or policy changed during the turn applies to this
     // ask. Adapters register an ask before they emit it, so this answer finds it.
     if (event.type === 'permission.requested') {
@@ -4374,6 +4482,7 @@ export class ChatService {
           // A turn the adapter never received cost nothing. One it did keeps its report, or else
           // stays unreported.
           spend: live.handle ? reportedSpend(result) : null,
+          ...reportedTokens(result),
         };
         if (end.state === 'stopped')
           end.stop = live.stop ?? (this.closed ? STOPS.restart : clientStop(result.failure));
@@ -4398,9 +4507,11 @@ export class ChatService {
     } catch {
       // The row stays open. Startup recovery fails it with a visible reason.
       this.keptBack.delete(turnId);
+      this.stopKept.delete(turnId);
       return;
     }
     if (turn && seen) this.markSeen(turn);
+    if (turn) this.deps.turnUsage?.settled(turnId);
     if (turn && !this.closed)
       try {
         this.deps.onTurnSettled?.(turn.selection.family, turn.taskId);
@@ -4423,6 +4534,7 @@ export class ChatService {
     if (turn && !this.closed && live.steered) this.continueQueue(turn.taskId, true);
     if (turn && !this.closed) this.wakeQueues();
     this.keptBack.delete(turnId);
+    this.stopKept.delete(turnId);
   }
 
   /**
@@ -4490,6 +4602,7 @@ export class ChatService {
           ...(end.stop ? { stopCause: end.stop.cause } : {}),
           ...(end.outputLimit ? { outputLimit: end.outputLimit } : {}),
           ...(turn.spend && end.spend !== undefined ? { spend: end.spend } : {}),
+          ...(end.tokens ? { tokens: end.tokens } : {}),
         },
         end.groups,
       ),
@@ -4611,6 +4724,8 @@ export class ChatService {
       const own = writesScratch(turn.role) && thread.selection?.family === turn.selection.family;
       // The report turn is the plan's closing step, so it reruns like the challenge does.
       const step = (crewRole(thread) === turn.role && !own) || this.plans.isReportTurn(turn);
+      const stop = this.stopKept.get(turn.id);
+      if (stop) return this.continueOnStop(task, turn, stop, step);
       // A person who already moved the thread has made the choice. A side question moves nothing.
       if (
         turn.role === 'ask' ||
@@ -4654,6 +4769,111 @@ export class ChatService {
       // The limit line stands and the card in the thread still offers the switch.
       return false;
     }
+  }
+
+  /**
+   * What a usage stop does after it kept a turn back in a thread (ADR 0069). Pause and stop
+   * pause the queue, so nothing else starts on its own, and write their line. The kept-back line
+   * on the turn already says where the provider stands. A crew chain ends on the kept-back step
+   * the way a limit ends it, and Retry runs the step again through the same stop. Handoff moves
+   * the step or the thread to the provider automatic handoff would pick, whether or not automatic
+   * handoff is on, since the person chose it on the stop. It does not move with no taker or a
+   * second time for one message: each of those pauses and says why. A thread the person already
+   * moved stays where they put it. A stop with no reading pauses whatever its action. A side
+   * question only writes its kept-back line. The move names the writes that have no settled
+   * result and never settles one: only the person checks or settles them.
+   */
+  private continueOnStop(task: Task, turn: ChatTurn, stop: StopKept, step: boolean): boolean {
+    if (turn.role === 'ask') return false;
+    const pause = (text: string) =>
+      this.deps.store.transaction(() => {
+        const thread = this.thread(task.id);
+        if (thread.queued.length && !thread.queuePaused)
+          this.putThread(task, { ...thread, queuePaused: true });
+        this.appendEntry(task, {
+          kind: 'chat-system',
+          author: { kind: 'system', turnId: turn.id },
+          text,
+        });
+      });
+    if (stop.unknown || stop.action === 'pause') {
+      pause(pauseLine(stop.family));
+      return false;
+    }
+    if (stop.action === 'stop') {
+      pause(stoppedLine(stop));
+      return false;
+    }
+    // A person who already moved the thread has made the choice.
+    if (!step && this.thread(task.id).selection?.family !== turn.selection.family) return false;
+    if (this.movedOnLimit(turn, step)) {
+      pause('Paused. A stop already moved this message once. Pick a provider to continue.');
+      return false;
+    }
+    const selection = this.nextFamily(
+      task.id,
+      turn.selection.family,
+      step ? [turn.role] : [turn.role, 'assistant'],
+      stopFacts(turn),
+    );
+    if (!selection) {
+      pause(NO_TAKER);
+      return false;
+    }
+    const open = this.openEffectNames(task.id);
+    const moved = { left: stop.left, effects: open };
+    const effects: Effects = [];
+    try {
+      this.deps.store.transaction(() => {
+        if (step) this.rerunStep(task, turn, selection, effects, true, moved);
+        else {
+          const result = this.handoff(
+            { taskId: task.id, selection, reason: 'limit' },
+            effects,
+            stop.family,
+            moved,
+          );
+          if (result.outcome !== 'applied' || effects.length === 0)
+            throw Error('The thread could not move on.');
+        }
+        if (open.length)
+          this.appendEntry(task, {
+            kind: 'chat-system',
+            author: { kind: 'system', turnId: null },
+            text: openEffectsLine(open),
+          });
+      });
+    } catch {
+      pause(NO_TAKER);
+      return false;
+    }
+    for (const effect of effects) this.call(effect);
+    return true;
+  }
+
+  /**
+   * The kinds of the thread's pushes and GitHub writes that have no settled result: in flight, or
+   * sent with an outcome nobody has read yet. A usage stop's handoff names them and leaves them
+   * alone, and Changes checks them. An Accept refuses the send while it runs, and a start after a
+   * crash settles one. A webhook post is never sent again and Changes has nothing to check on it.
+   */
+  private openEffectNames(taskId: string): string[] {
+    const open = new Set<string>();
+    const { ledger } = this.deps.remoteEffects;
+    for (const kind of RemoteEffectKindSchema.options)
+      if (ledger.openOf(kind, taskId).length) open.add(kind);
+    return [...open].sort();
+  }
+
+  /**
+   * Whether a stop's handoff may move a plan slice now, as the sentence why it may not, or null. Accept
+   * holds the thread copy, and a slice whose base moved would build on what it never planned.
+   */
+  private stopHandoffBlocked(taskId: string, sliceId: number): string | null {
+    if (this.accepting(taskId)) return ACCEPTING_WHY;
+    if (this.deps.sliceBaseMoved) return this.deps.sliceBaseMoved(taskId, sliceId);
+    const task = this.deps.store.get<Task>('task', taskId);
+    return task ? this.plans.baseMoved(task, this.thread(taskId), sliceId) : null;
   }
 
   /**
@@ -4711,17 +4931,18 @@ export class ChatService {
     selection: ChatModelSelection,
     effects: Effects,
     held: boolean,
+    stop?: { left: number; effects: string[] },
   ) {
     const thread = this.thread(task.id);
     if (thread.activeTurnId || !thread.base) throw Error('The step could not move on.');
     const from = turn.selection.family;
-    const reason = held ? 'schedule' : 'limit';
+    const reason = stop ? 'stop' : held ? 'schedule' : 'limit';
     // A fixer on another family starts cold, so it gets the packet with the limit as the reason.
-    if (writesScratch(turn.role)) this.setHandoff(task.id, { from, reason });
+    if (writesScratch(turn.role)) this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     this.appendEntry(task, {
       kind: 'chat-system',
       author: { kind: 'system', turnId: null },
-      text: `Continued on ${familyName[selection.family]} from ${familyName[from]}. Reason: ${handoffReason(reason, from)}.`,
+      text: `Continued on ${familyName[selection.family]} from ${familyName[from]}. Reason: ${handoffReason(reason, from, stop?.left)}.`,
     });
     // Throwing rolls back the move, so a refused step leaves the limit line standing.
     const admission = this.openTurn(
@@ -6527,12 +6748,15 @@ export class ChatService {
    * the client's own default. The family that stopped, any family at zero, any family whose
    * credits are paused and any family where one of `roles` would run on an API connection never
    * qualify: a limit never moves work onto API billing (ADR 0056). A move that changes the
-   * thread's pick names the builder's role too, since the builder runs there next.
+   * thread's pick names the builder's role too, since the builder runs there next. `facts` are
+   * the slice and the named builder of the turn that moves, so a family past the stop that turn
+   * would run under is passed over (ADR 0069).
    */
   private nextFamily(
     taskId: string,
     stopped: ChatFamily,
     roles: readonly ChatRole[],
+    facts: StopFacts = {},
   ): ChatModelSelection | null {
     const turns = [...this.turns(taskId)].reverse();
     const pick = (entry: ChatCatalogRead['families'][number]) => {
@@ -6566,7 +6790,8 @@ export class ChatService {
       if (
         !model ||
         creditsPaused(entry, model) ||
-        this.scheduleVerdict(taskId, entry.family, model)
+        this.scheduleVerdict(taskId, entry.family, model) ||
+        this.pastStop(taskId, roles, entry.family, model, facts)
       )
         continue;
       const effort =
@@ -6583,6 +6808,58 @@ export class ChatService {
       if (selection) return selection;
     }
     return null;
+  }
+
+  /**
+   * Whether the family's current reading is known at or below the stop that one of `roles` would
+   * run under there, with the moving turn's own slice and builder, so a handoff passes it over. An
+   * unknown reading does not count: the turn's own launch waits for one and judges it.
+   */
+  private pastStop(
+    taskId: string,
+    roles: readonly ChatRole[],
+    family: ChatFamily,
+    model: string,
+    facts: StopFacts,
+  ) {
+    const thread = this.thread(taskId);
+    return roles.some((role) => {
+      const setting = stopFor(thread, { role, ...facts }, family);
+      return (
+        !!setting &&
+        stopVerdict(setting, model, this.families(taskId), this.deps.now()).kind === 'over'
+      );
+    });
+  }
+
+  /**
+   * A usage stop's answer for a plan step about to open on `selection`, from the current
+   * reading: the stop's action and why when the reading is known at or below the line, or null.
+   * An unknown reading opens the step, and its launch waits for a reading and judges it.
+   */
+  private stopNow(
+    taskId: string,
+    selection: ChatModelSelection,
+    role: ChatRole,
+    builder: string | undefined,
+    slice: number,
+  ): (StopKept & { family: MeteredFamily }) | null {
+    const setting = stopFor(
+      this.thread(taskId),
+      { role, slice, ...(builder ? { builder } : {}) },
+      selection.family,
+    );
+    if (!setting) return null;
+    const verdict = stopVerdict(setting, selection.model, this.families(taskId), this.deps.now());
+    if (verdict.kind !== 'over') return null;
+    return {
+      family: setting.stop.family,
+      left: setting.stop.left,
+      action: setting.stop.action,
+      scope: setting.scope,
+      unknown: false,
+      why: stopWhy(verdict, setting),
+    };
   }
 
   /**
@@ -6621,14 +6898,315 @@ export class ChatService {
    */
   private async overSchedule(turn: ChatTurn): Promise<{ message: string; next: string } | null> {
     const step = this.scheduleStep(turn);
-    if (!step) return null;
+    if (!step) return this.overStop(turn);
     const { taskId, selection } = turn;
     let verdict = this.scheduleVerdict(taskId, selection.family, selection.model);
     if (verdict?.kind === 'unknown' && this.deps.refreshUsage) {
       await this.deps.refreshUsage(selection.family).catch(() => {});
       verdict = this.scheduleVerdict(taskId, selection.family, selection.model);
     }
-    return verdict ? turnRefusal(step, verdict) : null;
+    // The loop's limit is checked first, so its line wins when both would hold the step back.
+    return verdict ? turnRefusal(step, verdict) : this.overStop(turn, step);
+  }
+
+  /**
+   * Why a turn may not start under the usage stop that applies to it, or null (ADR 0069). A
+   * thread or role with no stop on the family skips all of this. Otherwise the turn waits for the
+   * family's first read since launch, up to STOP_READ_MS, then for every turn on the family
+   * admitted before it, each up to its own deadline, then for a reading observed after the newest
+   * turn on the family ended anywhere in CrewKite and after its last sign-out, asking for one
+   * every STOP_TICK_MS for STOP_READ_MS at most. The stop is read again after the waits, so a stop
+   * changed or cleared meanwhile is the one that holds. So usage passes the line by one turn of this thread at most. The thread
+   * says it waits as soon as any of those waits starts. A reading at or below the line keeps the
+   * turn back, and so does no reading after the wait: unknown never lets a turn through. A side
+   * question reads beside the thread, so it skips the wait for running turns and judges the
+   * newest reading after the last turn that ended, and its line says the running turns are not in
+   * it. A turn on an assigned connection spends that connection's own allowance, which the
+   * family's window does not show, so no stop applies.
+   */
+  private async overStop(
+    turn: ChatTurn,
+    step = this.scheduleStep(turn) ?? 'The turn',
+  ): Promise<{ message: string; next: string } | null> {
+    const family = MeteredFamilySchema.safeParse(turn.selection.family);
+    if (!family.success || turn.connectionId) return null;
+    const setting = stopFor(this.thread(turn.taskId), turn, family.data);
+    if (!setting) return null;
+    const live = this.live.get(turn.id);
+    // A sign-out or a connection change ends the wait at once, and start() reports it.
+    const gone = () =>
+      this.closed ||
+      !live ||
+      live.stopRequested ||
+      !!this.deps.signedOut?.(turn.selection.family) ||
+      this.unsent(turn) !== null;
+    const schedule = this.deps.schedule ?? defaultSchedule;
+    const wait = (ms: number, work?: Promise<unknown>) =>
+      new Promise<void>((resolve) => {
+        const cancel = schedule(resolve, ms);
+        const end = () => {
+          cancel();
+          resolve();
+        };
+        void live?.halted.promise.then(end);
+        void work?.then(end, end);
+      });
+    const side = turn.role === 'ask' && turn.slice === undefined;
+    let said = false;
+    const waiting = () => {
+      if (!said) this.line(turn.taskId, waitingLine(family.data, side), turn.id);
+      said = true;
+    };
+    const launch = this.deps.launchRead?.(family.data);
+    if (launch) {
+      waiting();
+      await wait(STOP_READ_MS, launch);
+    }
+    // The live turns on the family admitted before this one, in the order they were admitted. A
+    // turn never waits for one admitted after it, which may be waiting for it.
+    const running = () => {
+      const before: LiveTurn[] = [];
+      for (const [id, other] of this.live) {
+        if (id === turn.id) break;
+        if (!other.finished && this.turn(id)?.selection.family === family.data) before.push(other);
+      }
+      return before;
+    };
+    if (!side)
+      for (const other of running()) {
+        if (gone()) break;
+        waiting();
+        await Promise.race([other.done, live?.halted.promise]);
+      }
+    // The stop is read again at each judgement, so one the person changed or cleared during the
+    // waits is the one that holds.
+    let current = setting;
+    const judged = () => {
+      const now = stopFor(this.thread(turn.taskId), turn, family.data);
+      if (!now) return null;
+      current = now;
+      return stopVerdict(
+        now,
+        turn.selection.model,
+        this.families(turn.taskId),
+        this.deps.now(),
+        this.deps.store.readingFloor(family.data, turn.id),
+      );
+    };
+    let verdict = judged();
+    for (let tick = 0; verdict?.kind === 'unknown' && tick < STOP_READ_MS / STOP_TICK_MS; tick++) {
+      if (gone()) return null;
+      waiting();
+      await wait(STOP_TICK_MS, this.deps.readUsage?.(family.data));
+      verdict = judged();
+    }
+    if (gone() || !verdict || verdict.kind === 'ok' || verdict.kind === 'no-limit') return null;
+    this.stopKept.set(turn.id, {
+      family: family.data,
+      left: current.stop.left,
+      action: current.stop.action,
+      scope: current.scope,
+      unknown: verdict.kind === 'unknown',
+      why: stopWhy(verdict, current),
+    });
+    const refusal = turnRefusal(step, verdict);
+    return side && running().length
+      ? { ...refusal, next: `${refusal.next} ${sideReading(family.data)}` }
+      : refusal;
+  }
+
+  /**
+   * Ask for a usage read while a turn under a usage stop waits on its permission card (ADR 0069),
+   * so the person sees where the provider stands before the next turn. The read after each turn
+   * covers its end. The controller skips a read while the family's reading is fresh.
+   */
+  private readAtPermission(turnId: string) {
+    try {
+      const turn = this.turn(turnId);
+      if (!turn || turn.connectionId) return;
+      if (!stopFor(this.thread(turn.taskId), turn, turn.selection.family)) return;
+      void this.deps.readUsage?.(turn.selection.family)?.catch(() => {});
+    } catch {
+      // A read that cannot start leaves the stop to judge what the catalog holds.
+    }
+  }
+
+  /** Record a turn that is about to reach its provider in the turn usage log. Never throws. */
+  private usageOpened(turn: ChatTurn) {
+    try {
+      const task = this.task(turn.taskId);
+      if (task) this.deps.turnUsage?.opened(turn, task.projectId, this.usageFacts(turn));
+    } catch {
+      // A turn runs whether or not its usage is recorded.
+    }
+  }
+
+  /**
+   * What a turn belongs to, for the forecast. A plan slice's turns, every role of them, are one
+   * slice anchored on its build. A builder's turn and the crew steps that follow it are one send
+   * anchored on the builder's turn. A plan's own turn, its report, a side question and an
+   * advisor's turn belong to no sample.
+   */
+  private usageFacts(turn: ChatTurn): TurnUsageFacts {
+    const thread = this.thread(turn.taskId);
+    const run = this.deps.store.recipeRunOf(turn.taskId);
+    const recipe =
+      run && run.endedAt === null
+        ? { recipeId: run.recipeId, recipeHash: run.versionHash }
+        : { recipeId: null, recipeHash: null };
+    if (turn.slice !== undefined) {
+      const lane = thread.plan?.slices.find((value) => value.id === turn.slice)?.lane;
+      return {
+        graph: this.graphKind(thread, true),
+        flight: thread.flightMode,
+        unit: 'slice',
+        anchor: lane?.build ?? turn.id,
+        ...recipe,
+      };
+    }
+    if (turn.role === 'ask' || turn.role === 'advisor' || turn.role === 'orchestrator')
+      return { graph: null, flight: thread.flightMode, unit: 'other', anchor: turn.id, ...recipe };
+    const chain = thread.crewChain;
+    const step = turn.role !== 'assistant' && chain && crewRole(thread) === turn.role;
+    return {
+      graph: this.graphKind(thread, false),
+      flight: thread.flightMode,
+      unit: 'send',
+      anchor: step ? chain.builderTurnId : turn.id,
+      ...recipe,
+    };
+  }
+
+  /**
+   * The graph a forecast compares on. A plan runs the graph it picked, and a recipe's graph is
+   * named by its own digest, so the recipe's versions that keep the graph share their history. A
+   * send runs what the thread's crew would pick, and a thread with no crew runs one turn.
+   */
+  private graphKind(thread: ChatThread, plan: boolean): NonNullable<TurnUsageFacts['graph']> {
+    const pick = plan ? thread.plan?.graph : undefined;
+    if (pick?.rule === 'recipe') {
+      const graph = this.recipeOf(thread.taskId)?.graph ?? null;
+      return `recipe:${hashCanonical(graph).slice(0, 16)}`;
+    }
+    if (pick) return pick.graphId ?? 'crew-steps';
+    if (!thread.crew) return 'turn';
+    return selectGraph({ recipe: null, crew: thread.crew }).graphId ?? 'crew-steps';
+  }
+
+  /**
+   * The usage forecast of the next send, or with `plan` of the slices the thread's plan has not
+   * run (ADR 0069). One entry per metered provider the work runs on, with the stop the builder's
+   * turns there run under. Each model and effort is forecast from its own samples on the same
+   * graph, and the provider's entry adds them up on one window, which it names as the rail does.
+   * A send goes to `selection` when the person picked one. It only reads.
+   */
+  readUsageForecast(
+    taskId: string,
+    plan = false,
+    selection?: ChatModelSelection,
+  ): UsageForecast | null {
+    const task = this.task(taskId);
+    const log = this.deps.turnUsage;
+    if (!task) return null;
+    const thread = this.thread(task.id);
+    const unit = plan ? 'slice' : 'send';
+    // A send is one unit on each model it runs, which the forecast names as slice 0.
+    const planned: { selection: ChatModelSelection; slices: number[] }[] = [];
+    if (plan) planned.push(...this.plans.plannedSelections(task.id));
+    else
+      for (const value of this.sendSelections(thread, selection))
+        planned.push({ selection: value, slices: [0] });
+    const graph = this.graphKind(thread, plan);
+    const families = this.families(task.id);
+    const label = (family: MeteredFamily, window: string | null) =>
+      window === null
+        ? null
+        : (families
+            .find((entry) => entry.family === family)
+            ?.remaining.find((value) => value.windowId === window)?.label ?? window);
+    const byFamily = new Map<MeteredFamily, ForecastPart[]>();
+    for (const { selection: each, slices } of planned) {
+      const family = MeteredFamilySchema.safeParse(each.family);
+      if (!family.success) continue;
+      const fit = log?.rate(family.data, each.model) ?? { rate: null, window: null };
+      const past = log?.samples({
+        family: family.data,
+        model: each.model,
+        effort: each.effort,
+        graph,
+        flight: thread.flightMode,
+        unit,
+      }) ?? { samples: [], window: null };
+      const forecast = forecastOf(past.samples, slices.length, fit.rate);
+      const window =
+        forecast.kind === 'range' && forecast.basis === 'tokens' ? fit.window : past.window;
+      byFamily.set(family.data, [
+        ...(byFamily.get(family.data) ?? []),
+        { forecast, window: label(family.data, window) },
+      ]);
+    }
+    const entries: UsageForecastEntry[] = [...byFamily].map(([family, parts]) => {
+      const { forecast, window } = combine(parts);
+      return {
+        family,
+        unit,
+        // Every slice with a step on the provider, whichever of its models run them.
+        planned: Math.min(
+          64,
+          Math.max(
+            1,
+            new Set(
+              planned
+                .filter((value) => value.selection.family === family)
+                .flatMap((value) => value.slices),
+            ).size,
+          ),
+        ),
+        window: window?.slice(0, 60) ?? null,
+        stop: stopFor(thread, { role: 'assistant' }, family)?.stop ?? null,
+        forecast,
+      };
+    });
+    return { taskId: task.id, entries: entries.slice(0, 12) };
+  }
+
+  /**
+   * The models one send runs: the builder's, or the one the person picked for it, then in a crew
+   * that runs on its own the models of the steps after it. Each counts once.
+   */
+  private sendSelections(thread: ChatThread, chosen?: ChatModelSelection): ChatModelSelection[] {
+    const builder = chosen ?? thread.selection;
+    const steps =
+      thread.crew && thread.flightMode !== 'manual'
+        ? thread.crew.members
+            .filter((member) => ['reviewer', 'fixer', 'challenger'].includes(member.role))
+            .map((member) => member.selection)
+        : [];
+    const seen = new Set<string>();
+    return [...(builder ? [builder] : []), ...steps].filter((selection) => {
+      const key = `${selection.family} ${selection.model} ${selection.effort}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  /** The catalog's families, or none when the catalog cannot be read: no reading holds then. */
+  private families(taskId: string): ChatCatalogRead['families'] {
+    try {
+      return this.deps.catalog(taskId).families;
+    } catch {
+      return [];
+    }
+  }
+
+  /** One system line in the thread, in its own transaction. */
+  private line(taskId: string, text: string, turnId: string | null = null) {
+    const task = this.task(taskId);
+    if (task)
+      this.deps.store.transaction(() =>
+        this.appendEntry(task, { kind: 'chat-system', author: { kind: 'system', turnId }, text }),
+      );
   }
 
   /**
@@ -6712,6 +7290,7 @@ export class ChatService {
   private requestStop(live: LiveTurn, stop: Stop) {
     live.stopRequested = true;
     live.stop ??= stop;
+    live.halted.resolve();
   }
 
   /** Provider calls run after commit. A throwing adapter must not undo a committed command. */
@@ -7082,6 +7661,8 @@ export class ChatService {
       plan?: string | null;
       /** Bytes the block in front of the packet takes, which come off the cap. */
       reserve?: number;
+      /** The handoff a usage stop made: its line and the writes still open. */
+      stop?: Pick<Handoff, 'left' | 'effects'> | null;
     },
   ): string {
     const cap = PACKET_BYTES - (input.reserve ?? 0);
@@ -7103,6 +7684,8 @@ export class ChatService {
         prompt: input.prompt,
         threadTools: input.threadTools,
         plan: input.plan ?? null,
+        ...(input.stop?.left === undefined ? {} : { left: input.stop.left }),
+        ...(input.stop?.effects ? { effects: input.stop.effects } : {}),
         instructions: presentInstructions(input.directory),
         earlier: input.files.flatMap((file) =>
           file.earlier
@@ -7296,6 +7879,7 @@ export class ChatService {
     threadTools: boolean,
     /** Bytes the turn's notes block takes in front of the packet. */
     reserve: number,
+    stop: Pick<Handoff, 'left' | 'effects'> | null = null,
   ):
     | { prompt: string; files: NonNullable<ChatTurnRequest['files']>; history: ChatHistoryEntry[] }
     | 'over'
@@ -7378,6 +7962,8 @@ export class ChatService {
         prompt,
         clip,
         threadTools,
+        ...(stop?.left === undefined ? {} : { left: stop.left }),
+        ...(stop?.effects ? { effects: stop.effects } : {}),
       });
     const cap = PACKET_BYTES - reserve;
     for (const clip of [undefined, PACKET_ENTRY_CHARACTERS]) {
@@ -8067,6 +8653,12 @@ function clientStop(failure: unknown): Stop {
 function reportedSpend(result: ChatTurnResult): ChatTurn['spend'] | undefined {
   const parsed = SpendSchema.safeParse(result.spend);
   return parsed.success ? parsed.data : undefined;
+}
+
+/** The tokens a turn's client reported, when they pass the contract. */
+function reportedTokens(result: ChatTurnResult): { tokens?: ChatTurn['tokens'] } {
+  const parsed = ChatTurnTokensSchema.safeParse(result.tokens);
+  return parsed.success ? { tokens: parsed.data } : {};
 }
 
 function ending(

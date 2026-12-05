@@ -4,6 +4,7 @@ import {
   type ChatPlanState,
   type GraphId,
   GraphIdSchema,
+  type UsageForecastEntry,
 } from '@crewkite/contracts';
 import { useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
@@ -11,6 +12,7 @@ import { FamilyMark } from './family-mark.tsx';
 import { graphChoices, type PlanSliceView, planCard, planOverrides } from './plan-card.ts';
 import './plan-card.css';
 import { Select } from '../select.tsx';
+import { allForecastLines } from './usage-stops.tsx';
 
 export type PlanHandlers = {
   /** Runs the whole plan, or one slice. `overrides` are the families picked in Balanced. */
@@ -118,8 +120,16 @@ export function PlanCard({
   onStop,
   onGraph,
   crew,
-}: { plan: ChatPlanState; flight: ChatFlightMode; crew: ChatCrew | null } & PlanHandlers) {
+  forecast = [],
+}: {
+  plan: ChatPlanState;
+  flight: ChatFlightMode;
+  crew: ChatCrew | null;
+  /** The usage forecast of the slices the plan has not run, per provider. */
+  forecast?: readonly UsageForecastEntry[];
+} & PlanHandlers) {
   const view = planCard(plan, flight);
+  const forecastLines = view.runPlan ? allForecastLines(forecast) : [];
   const graphLineId = useId();
   const picking = useRef(false);
   const [picks, setPicks] = useState<Record<number, number>>({});
@@ -187,6 +197,13 @@ export function PlanCard({
           />
         ))}
       </ol>
+      {forecastLines.length > 0 && (
+        <ul className="th-plan-forecast" aria-label="Usage forecast">
+          {forecastLines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
       {(view.runPlan || view.cancel || view.stop) && (
         <div className="th-plan-actions">
           {view.runPlan && (

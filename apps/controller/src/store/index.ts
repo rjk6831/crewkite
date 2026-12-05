@@ -596,8 +596,9 @@ export class Store {
       .get(`signed-out:${provider}`);
   }
 
-  markSignedOut(provider: Route['family']) {
+  markSignedOut(provider: Route['family'], at: string) {
     if (!this.transactionEvents) throw new Error('Receipt writes require a transaction.');
+    if (provider !== 'local') this.signedOutUsage(provider, at);
     const key = `signed-out:${provider}`;
     this.db
       .prepare(
@@ -609,6 +610,60 @@ export class Store {
         'local-owner',
         canonicalJson({ outcome: 'applied' }),
       );
+  }
+
+  /**
+   * When the newest turn on the family that reached its provider ended, anywhere in CrewKite, or
+   * null. A turn kept back at launch spent nothing, and one on an assigned connection spent that
+   * connection's allowance, so neither counts. The index migration 027 adds serves the search.
+   */
+  lastTurnEnd(family: string, except: string | null = null): string | null {
+    const rows = this.db
+      .prepare(
+        `SELECT json_extract(body,'$.endedAt') AS ended, json_extract(body,'$.failure.stage') AS stage,
+           json_extract(body,'$.connectionId') AS connection
+         FROM chat_turns
+         WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt') IS NOT NULL
+           AND id<>?
+         ORDER BY json_extract(body,'$.endedAt') DESC`,
+      )
+      .iterate(family, except ?? '');
+    for (const row of rows)
+      if (row.stage !== 'launch' && row.connection === null) return String(row.ended);
+    return null;
+  }
+
+  /**
+   * The time a reading of the family must be observed at or after to judge a usage stop or to be
+   * reused: the newest turn end there, or the last sign-out, whichever is later. A reading from
+   * before a sign-out may belong to the account signed out. Null when there is neither.
+   */
+  readingFloor(family: string, except: string | null = null): string | null {
+    const ended = this.lastTurnEnd(family, except);
+    const row = this.db.prepare('SELECT changed_at FROM usage_accounts WHERE family=?').get(family);
+    const changed = row ? String(row.changed_at) : null;
+    if (ended === null || changed === null) return ended ?? changed;
+    return Date.parse(changed) > Date.parse(ended) ? changed : ended;
+  }
+
+  /**
+   * Start the provider's next sign-in epoch. The next sign-in may be another account, so a
+   * percent per token fitted before never stands for it (ADR 0069). Every sign-out calls it.
+   */
+  signedOutUsage(provider: 'openai' | 'anthropic' | 'google', at: string) {
+    if (!this.transactionEvents) throw new Error('Sign-out writes require a transaction.');
+    this.db
+      .prepare(
+        `INSERT INTO usage_accounts(family,epoch,changed_at) VALUES (?,1,?)
+         ON CONFLICT(family) DO UPDATE SET epoch=epoch+1, changed_at=excluded.changed_at`,
+      )
+      .run(provider, at);
+  }
+
+  /** The provider's sign-in epoch in CrewKite: how many times the person signed it out. */
+  usageEpoch(provider: 'openai' | 'anthropic' | 'google'): number {
+    const row = this.db.prepare('SELECT epoch FROM usage_accounts WHERE family=?').get(provider);
+    return Number(row?.epoch ?? 0);
   }
 
   markConnectedOnce(provider: Route['family']) {

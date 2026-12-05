@@ -207,6 +207,14 @@ const scripts = {
     ['item/completed', { ...ids(), item: message('message-1', 'Hello.') }],
     done(),
   ],
+  // Two model requests, the first one's frame sent twice. The totals run on from earlier turns.
+  tokens: () => [
+    ['thread/tokenUsage/updated', { ...ids(), tokenUsage: { total: { totalTokens: 900, inputTokens: 600, outputTokens: 300 }, last: { totalTokens: 300, inputTokens: 200, outputTokens: 100 } } }],
+    ['thread/tokenUsage/updated', { ...ids(), tokenUsage: { total: { totalTokens: 900, inputTokens: 600, outputTokens: 300 }, last: { totalTokens: 300, inputTokens: 200, outputTokens: 100 } } }],
+    ['thread/tokenUsage/updated', { ...ids(), tokenUsage: { total: { totalTokens: 1250, inputTokens: 900, outputTokens: 350 }, last: { totalTokens: 350, inputTokens: 300, outputTokens: 50 } } }],
+    ['item/completed', { ...ids(), item: message('message-1', 'Hello.') }],
+    done(),
+  ],
   // A turn that ends on the turn value given, whatever its status or shape.
   ending: () => [['item/completed', { ...ids(), item: message('message-1', 'Hello.') }], ['turn/completed', { threadId, turn: given.turn }]],
   // A server request CrewKite has no answer for, then the client's own stop on its denial limit.
@@ -1774,4 +1782,12 @@ test('a reported cost becomes the turn spend, and a sign-in that changes mid-tur
     [keyed.stopReason, keyed.failure?.kind, keyed.failure?.message],
     ['error', 'signed-out', 'The ChatGPT sign-in changed during the turn, so it stopped.'],
   );
+  // The turn's tokens are how far the thread's totals moved during it, so a frame sent twice
+  // counts once (ADR 0069).
+  assert.deepEqual((await turn('tokens').settled()).tokens, {
+    input: 500,
+    output: 150,
+    cacheRead: null,
+    cacheWrite: null,
+  });
 });
