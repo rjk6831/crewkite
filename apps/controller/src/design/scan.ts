@@ -148,7 +148,7 @@ const GENERIC_FAMILIES = new Set(
 const FONT_SIZES = new Set(
   'xx-small x-small small medium large x-large xx-large xxx-large larger smaller math'.split(' '),
 );
-const NAMED_COLORS = new Map(
+export const NAMED_COLORS = new Map(
   `aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc
   bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a
   burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50

@@ -13,6 +13,14 @@ export const IMPORT_SOURCES: readonly { id: ImportSource; label: string; example
   { id: 'tokens-json', label: 'Tokens JSON', example: 'tokens.json' },
   { id: 'design-md', label: 'DESIGN.md', example: 'DESIGN.md' },
   { id: 'design-system', label: 'Design system file', example: 'design-system.json' },
+  { id: 'w3c-tokens', label: 'W3C tokens', example: 'design.tokens.json' },
+  { id: 'css-tokens', label: 'CSS tokens', example: 'tokens.css' },
+  { id: 'tailwind-theme', label: 'Tailwind theme', example: 'theme.css' },
+  { id: 'figma-variables', label: 'Figma variables', example: 'default.tokens.json' },
+  { id: 'tokens-studio', label: 'Tokens Studio', example: 'tokens/$metadata.json' },
+  { id: 'style-dictionary', label: 'Style Dictionary', example: 'tokens.json' },
+  { id: 'shadcn-theme', label: 'shadcn theme', example: 'app/globals.css' },
+  { id: 'sass-variables', label: 'Sass variables', example: '_tokens.scss' },
 ];
 export const sourceLabel = (id: ImportSource) =>
   IMPORT_SOURCES.find((source) => source.id === id)?.label ?? id;
@@ -39,7 +47,22 @@ export const IMPORT_PROBES: readonly { source: ImportSource; path: string }[] = 
   { source: 'css-variables', path: 'app/globals.css' },
   { source: 'design-md', path: 'DESIGN.md' },
   { source: 'design-md', path: 'docs/DESIGN.md' },
+  { source: 'w3c-tokens', path: 'design.tokens.json' },
+  { source: 'css-tokens', path: 'tokens.css' },
+  { source: 'tailwind-theme', path: 'theme.css' },
+  { source: 'tailwind-theme', path: 'src/theme.css' },
+  { source: 'figma-variables', path: 'default.tokens.json' },
+  { source: 'tokens-studio', path: 'tokens/$metadata.json' },
+  { source: 'sass-variables', path: '_tokens.scss' },
+  { source: 'sass-variables', path: 'src/styles/_tokens.scss' },
 ];
+
+/**
+ * Sources with no file name of their own. Style Dictionary keeps tokens.json, which the Tokens
+ * JSON probe already asks for, and a shadcn theme lives in the globals.css the CSS probe reads.
+ * The person names their path in the import list.
+ */
+export const UNPROBED_SOURCES: readonly ImportSource[] = ['style-dictionary', 'shadcn-theme'];
 
 export type ImportAnswer = { draft: DesignSystemDraft } | { refused: string; next: string };
 export type Probe =

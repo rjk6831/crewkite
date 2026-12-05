@@ -283,14 +283,14 @@ const COLOR =
   /^(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\))$/i;
 const color = (value: string) => (COLOR.test(value.trim()) ? value.trim() : undefined);
 
-function dimension(value: string) {
-  const match = /^(-?(?:\d+\.?\d*|\.\d+))(px|rem)?$/.exec(value.trim());
+export function dimension(value: string) {
+  const match = /^(-?(?:\d+(?:\.\d*)?|\.\d+))(px|rem)?$/.exec(value.trim());
   if (!match || (!match[2] && Number(match[1]) !== 0)) return undefined;
   return { value: Number(match[1]), unit: (match[2] ?? 'px') as 'px' | 'rem' };
 }
 
-function duration(value: string) {
-  const match = /^(\d+\.?\d*|\.\d+)(ms|s)$/.exec(value.trim());
+export function duration(value: string) {
+  const match = /^(\d+(?:\.\d*)?|\.\d+)(ms|s)$/.exec(value.trim());
   return match ? { value: Number(match[1]), unit: match[2] as 'ms' | 's' } : undefined;
 }
 
@@ -301,7 +301,7 @@ const EASINGS: Record<string, number[]> = {
   'ease-out': [0, 0, 0.58, 1],
   'ease-in-out': [0.42, 0, 0.58, 1],
 };
-function bezier(value: string) {
+export function bezier(value: string) {
   const trimmed = value.trim();
   if (Object.hasOwn(EASINGS, trimmed)) return EASINGS[trimmed];
   const points = /^cubic-bezier\(([^()]*)\)$/.exec(trimmed)?.[1]?.split(',').map(Number);
@@ -309,7 +309,7 @@ function bezier(value: string) {
 }
 
 /** Splits at commas, or at whitespace, outside parentheses and quotes. */
-function split(text: string, at: ',' | 'space'): string[] {
+export function split(text: string, at: ',' | 'space'): string[] {
   const parts: string[] = [];
   let depth = 0;
   let quote = '';
@@ -317,7 +317,8 @@ function split(text: string, at: ',' | 'space'): string[] {
   for (let index = 0; index < text.length; index++) {
     const char = text[index] as string;
     if (quote) {
-      if (char === quote) quote = '';
+      if (char === '\\') index++;
+      else if (char === quote) quote = '';
     } else if (char === '"' || char === "'") quote = char;
     else if (char === '(') depth++;
     else if (char === ')') depth--;
@@ -330,12 +331,24 @@ function split(text: string, at: ',' | 'space'): string[] {
   return parts.map((part) => part.trim()).filter(Boolean);
 }
 
-function families(value: string) {
-  const names = split(value, ',').map((name) => name.replace(/^(['"])(.*)\1$/, '$2'));
+/** A CSS string's text with its escapes read: a code point in hex, or the character after. */
+function unquote(name: string) {
+  const quoted = /^(['"])(.*)\1$/s.exec(name);
+  if (!quoted) return name;
+  return (quoted[2] as string).replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gis, (_, hex, char) => {
+    if (!hex) return char;
+    const code = Number.parseInt(hex, 16);
+    const valid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+    return valid ? String.fromCodePoint(code) : '\uFFFD';
+  });
+}
+
+export function families(value: string) {
+  const names = split(value, ',').map(unquote);
   return names.length === 1 ? names[0] : names;
 }
 
-function shadow(value: string) {
+export function shadow(value: string) {
   const zero = { value: 0, unit: 'px' as const };
   const layers = split(value, ',').map((layer) => {
     const parts = split(layer, 'space');
@@ -569,8 +582,8 @@ function w3cToken(
 // Tailwind config, read as text. A value that is not a plain literal is skipped where it stands,
 // and the reader moves to the next property. Nothing is evaluated.
 
-const UNREAD = Symbol('unread');
-type Literal =
+export const UNREAD = Symbol('unread');
+export type Literal =
   | string
   | number
   | boolean
@@ -579,7 +592,7 @@ type Literal =
   | Literal[]
   | { [key: string]: Literal };
 
-class LiteralReader {
+export class LiteralReader {
   at = 0;
   /** Object entries that were not `key: value`: spreads, shorthands, methods, computed keys. */
   unread = 0;
@@ -786,7 +799,7 @@ function fromTailwind(draft: Draft, text: string): boolean {
   return true;
 }
 
-const isLiteralObject = (value: Literal | undefined): value is Record<string, Literal> =>
+export const isLiteralObject = (value: Literal | undefined): value is Record<string, Literal> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Nested color scales flatten to `blue-500`. Arrays are values in their own right. */

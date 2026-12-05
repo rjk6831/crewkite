@@ -323,20 +323,77 @@ export const DesignSystemReadSchema = z.strictObject({
 });
 export type DesignSystemRead = z.infer<typeof DesignSystemReadSchema>;
 
-/** What an import reads. design-system adopts a canonical design system file as it stands. */
+/**
+ * The token formats CrewKite converts a design system to and from. The first eight read and write.
+ * TypeScript, Swift and Android are written only, since their projects take tokens authored
+ * elsewhere.
+ */
+export const DesignFormatSchema = z.enum([
+  'w3c-tokens',
+  'css-tokens',
+  'tailwind-theme',
+  'figma-variables',
+  'tokens-studio',
+  'style-dictionary',
+  'shadcn-theme',
+  'sass-variables',
+  'typescript',
+  'swift',
+  'android',
+]);
+export type DesignFormat = z.infer<typeof DesignFormatSchema>;
+/** The formats an import reads. */
+export const DESIGN_READ_FORMATS = [
+  'w3c-tokens',
+  'css-tokens',
+  'tailwind-theme',
+  'figma-variables',
+  'tokens-studio',
+  'style-dictionary',
+  'shadcn-theme',
+  'sass-variables',
+] as const satisfies readonly DesignFormat[];
+
+/**
+ * What an import reads. design-system adopts a canonical design system file as it stands. The
+ * first four guess a token from each value they can read. A token format refuses what it cannot
+ * hold and says why.
+ */
 export const DesignSystemSourceSchema = z.enum([
   'css-variables',
   'tailwind-config',
   'tokens-json',
   'design-md',
   'design-system',
+  ...DESIGN_READ_FORMATS,
 ]);
+/**
+ * The most files one import reads, the first included. An export of twelve brands and every mode
+ * writes up to 22, and an import reads back what an export writes.
+ */
+export const MAX_IMPORT_FILES = 32;
+/** The most notes a draft carries. */
+export const MAX_IMPORT_NOTES = 200;
 /** Reads a project file into a draft. It saves nothing. */
-export const ImportDesignSystemPayloadSchema = z.strictObject({
-  projectId: id('prj'),
-  source: DesignSystemSourceSchema,
-  path: projectPath,
-});
+export const ImportDesignSystemPayloadSchema = z
+  .strictObject({
+    projectId: id('prj'),
+    source: DesignSystemSourceSchema,
+    path: projectPath,
+    /**
+     * More files read with the first, such as the other modes of a Figma export. A resolver or a
+     * Tokens Studio metadata file names its own files, and the import reads those without this.
+     */
+    also: z
+      .array(projectPath)
+      .max(MAX_IMPORT_FILES - 1)
+      .optional(),
+  })
+  .refine(
+    (payload) =>
+      !payload.also?.length || (DESIGN_READ_FORMATS as readonly string[]).includes(payload.source),
+    { message: 'Only a token format reads more than one file.', path: ['also'] },
+  );
 /**
  * Asks for a draft from a description in the person's words. It saves nothing. It is a mutation,
  * so a retried key answers from its receipt and does not ask a model twice.
@@ -354,12 +411,37 @@ export const DesignSystemDraftSchema = z
     system: DesignSystemSchema,
     /** Values the draft could not map to a token. */
     skipped: z.number().int().nonnegative(),
+    /** Why a token format skipped or repaired a value, by where the file holds it. */
+    notes: z
+      .array(z.strictObject({ path: line(400), reason: line(500) }))
+      .max(MAX_IMPORT_NOTES)
+      .optional(),
   })
   .refine(
     (draft) => (draft.source === 'description') === (draft.path === null),
     'An imported draft names its file, and a described one names none.',
   );
 export type DesignSystemDraft = z.infer<typeof DesignSystemDraftSchema>;
+
+/** The most files one export writes. Its bytes are bounded where the answer meets the frame. */
+export const MAX_EXPORT_FILES = 32;
+/** Writes the saved version in a token format. It writes nothing to disk. */
+export const ExportDesignSystemPayloadSchema = z.strictObject({
+  projectId: id('prj'),
+  format: DesignFormatSchema,
+});
+/** The files of an export, by the path each would take. The person chooses where to save them. */
+export const DesignSystemExportSchema = z.strictObject({
+  projectId: id('prj'),
+  format: DesignFormatSchema,
+  /** The saved version the files hold. */
+  version: z.number().int().min(1),
+  files: z
+    .array(z.strictObject({ path: projectPath, text: z.string() }))
+    .min(1)
+    .max(MAX_EXPORT_FILES),
+});
+export type DesignSystemExport = z.infer<typeof DesignSystemExportSchema>;
 
 export const SetDesignSystemDeliveryPayloadSchema = z.strictObject({
   projectId: id('prj'),
