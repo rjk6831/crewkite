@@ -647,7 +647,7 @@ export function orchestratorContext(
     '- files: at most 40 paths the slice reads or changes, relative to the root of the scratch copy, with forward slashes, no leading slash and no `..`. Name a file the slice creates by the path it will have.',
     ...(localWorker
       ? [
-          `- fileRanges is optional. Give up to ${MAX_PLAN_FILE_RANGES} entries with path, start and end. Use one range per path in files. Use observed line numbers and keep end - start + 1 at or below ${MAX_PLAN_FILE_RANGE_LINES}. Split work across slices if it needs a wider range. Leave a file unscoped when the slice needs it whole.`,
+          `- fileRanges is optional. Give up to ${MAX_PLAN_FILE_RANGES} entries with path, start and end. A path in files can have disjoint ranges. Use observed lines and keep end - start + 1 at or below ${MAX_PLAN_FILE_RANGE_LINES}. All ranges and whole files share the slice budget. Omit ranges for a file the slice needs whole.`,
         ]
       : []),
     '- depends: ids of the slices that must finish first. No cycles.',
@@ -686,8 +686,11 @@ type BriefFiles = { files: readonly string[]; fileRanges?: readonly ChatPlanFile
 function sliceFiles({ files, fileRanges }: BriefFiles): string {
   return files
     .map((path) => {
-      const scope = fileRanges?.find((range) => range.path === path);
-      return scope ? `${path} lines ${scope.start}-${scope.end}` : path;
+      const spans = fileRanges?.filter((range) => range.path === path) ?? [];
+      const lines = spans
+        .sort((a, b) => a.start - b.start)
+        .map(({ start, end }) => `${start}-${end}`);
+      return lines.length ? `${path} lines ${lines.join(', ')}` : path;
     })
     .join('\n');
 }

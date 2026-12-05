@@ -338,20 +338,29 @@ export const ChatPlanSchema = z
   })
   .superRefine((plan, context) => {
     for (const [index, slice] of plan.slices.entries()) {
-      const paths = new Set<string>();
+      const ranges = new Map<string, ChatPlanFileRange[]>();
       for (const [offset, range] of (slice.fileRanges ?? []).entries()) {
+        const issuePath = ['slices', index, 'fileRanges', offset];
         if (
           !slice.files.includes(range.path) ||
-          paths.has(range.path) ||
           range.start > range.end ||
           range.end - range.start >= MAX_PLAN_FILE_RANGE_LINES
-        )
+        ) {
           context.addIssue({
             code: 'custom',
-            path: ['slices', index, 'fileRanges', offset],
-            message: `Use one inclusive range of up to ${MAX_PLAN_FILE_RANGE_LINES} lines per named file.`,
+            path: issuePath,
+            message: `Use an inclusive range of up to ${MAX_PLAN_FILE_RANGE_LINES} lines in a named file.`,
           });
-        paths.add(range.path);
+          continue;
+        }
+        const earlier = ranges.get(range.path) ?? [];
+        if (earlier.some(({ start, end }) => start <= range.end && range.start <= end))
+          context.addIssue({
+            code: 'custom',
+            path: issuePath,
+            message: 'Ranges in the same file must not overlap.',
+          });
+        ranges.set(range.path, [...earlier, range]);
       }
     }
     if (new Set(plan.slices.map((slice) => slice.id)).size !== plan.slices.length)

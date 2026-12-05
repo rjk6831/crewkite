@@ -542,23 +542,31 @@ function rangeOutput(
   return [`${path} lines ${start}-${start + rows.length - 1} of ${total}`, ...shown].join('\n');
 }
 
-/** The full bytes of an existing range the Local tool can read without cutting any line. */
-export function localFileRangeBytes(scratch: string, range: ChatPlanFileRange): number | null {
+/** Read the named file once so every validated range is measured on the same bytes. */
+export function localFileRangesBytes(
+  scratch: string,
+  path: string,
+  ranges: readonly Pick<ChatPlanFileRange, 'start' | 'end'>[],
+): number | null {
   try {
     // Admission runs in the controller transaction. Eight ranges per slice keep this scan
     // bounded before the adapter gets its token and tool budgets.
-    const file = scratchPath(scratch, range.path);
+    const file = scratchPath(scratch, path);
     const text = readText(file, 64 * 1024);
     const all = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-    const raw = all.slice(range.start - 1, range.end);
-    const rows = raw.map((row) => row.replace(/\r?\n$/, ''));
-    if (
-      rows.length !== range.end - range.start + 1 ||
-      rows.some((row) => row.includes('\0') || row.length > LINE_CHARS) ||
-      Buffer.byteLength(rangeOutput(file.relative, range.start, all.length, rows)) > OUTPUT_BYTES
-    )
-      return null;
-    return Buffer.byteLength(raw.join(''));
+    let bytes = 0;
+    for (const { start, end } of ranges) {
+      const raw = all.slice(start - 1, end);
+      const rows = raw.map((row) => row.replace(/\r?\n$/, ''));
+      if (
+        rows.length !== end - start + 1 ||
+        rows.some((row) => row.includes('\0') || row.length > LINE_CHARS) ||
+        Buffer.byteLength(rangeOutput(file.relative, start, all.length, rows)) > OUTPUT_BYTES
+      )
+        return null;
+      bytes += Buffer.byteLength(raw.join(''));
+    }
+    return bytes;
   } catch {
     return null;
   }

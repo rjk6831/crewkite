@@ -61,7 +61,7 @@ import {
   stageChecks,
 } from './checks.ts';
 import { detectType } from './files.ts';
-import { localFileRangeBytes } from './local-tools.ts';
+import { localFileRangesBytes } from './local-tools.ts';
 import {
   type AssignedRoute,
   assignPlan,
@@ -3193,12 +3193,12 @@ function scopedFileSizes(
   known?: Readonly<Record<string, PlanFile>>,
 ) {
   const ranges = new Map<string, number>();
-  for (const range of slice.fileRanges ?? []) {
-    const bytes = localFileRangeBytes(scratch, range);
+  for (const [path, spans] of Map.groupBy(slice.fileRanges ?? [], (range) => range.path)) {
+    const bytes = localFileRangesBytes(scratch, path, spans);
     if (bytes === null) return null;
-    ranges.set(range.path, bytes);
+    ranges.set(path, bytes);
   }
-  const files = slice.files.map((path) => {
+  const files = [...new Set(slice.files)].map((path) => {
     const file = known?.[path] ?? readFile(join(scratch, path), path);
     return { path, bytes: ranges.get(path) ?? file.bytes, image: file.image };
   });

@@ -81,7 +81,7 @@ function rangeProblem(value: unknown, path: readonly PropertyKey[]): string | un
     return undefined;
   const count = range.end - range.start + 1;
   if (count <= MAX_PLAN_FILE_RANGE_LINES) return undefined;
-  return `Slice ${slice.id}, ${JSON.stringify(oneLine(range.path))}: lines ${range.start}-${range.end} cover ${count} lines. Use at most ${MAX_PLAN_FILE_RANGE_LINES} lines from your reads for this file, or split the work across slices.`;
+  return `Slice ${slice.id}, ${JSON.stringify(oneLine(range.path))}: lines ${range.start}-${range.end} cover ${count} lines. Use disjoint ranges of at most ${MAX_PLAN_FILE_RANGE_LINES} lines from your reads, or split the work across slices.`;
 }
 
 /** The reply proposes a plan. Only the shared schema can validate it. */

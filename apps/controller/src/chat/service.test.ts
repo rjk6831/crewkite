@@ -10259,7 +10259,7 @@ test('Local slices keep planning, repair and review in the reported window', {
   ] as const;
   for (const { window, planner, scoped, stale } of rows) {
     const name = stale
-      ? 'a range that becomes unreadable before Run holds the Local worker'
+      ? 'ranges that grow over the combined budget before Run hold the Local worker'
       : `${window} with ${planner} planning${scoped ? ' and a scoped large file' : ''}`;
     await t.test(name, { timeout: 10000 }, async (t) => {
       const now = createTestClock().now();
@@ -10269,6 +10269,7 @@ test('Local slices keep planning, repair and review in the reported window', {
       const padding = `${'A line in the file that is unrelated to the status. '.repeat(2)}\n`;
       const original = `${padding.repeat(line - 1)}waiting\n${padding.repeat(100)}`;
       const scope = { path, start: line - 1, end: line + 1 };
+      const support = { path, start: 110, end: 149 };
       const plan = {
         planId: 'p1',
         goal: task,
@@ -10278,7 +10279,7 @@ test('Local slices keep planning, repair and review in the reported window', {
             title: 'Write the status',
             brief: scoped ? 'Read the status line and update it.' : 'Write state.txt.',
             files: [path],
-            ...(scoped ? { fileRanges: [scope] } : {}),
+            ...(scoped ? { fileRanges: [support, scope] } : {}),
             depends: [],
             difficulty: 'easy',
             readOnly: false,
@@ -10291,7 +10292,9 @@ test('Local slices keep planning, repair and review in the reported window', {
       const { model, calls } = fakeModel(
         [
           ...(planner === 'local' ? [{ steps: [{ text: answer }], stats: {} }] : []),
-          ...(scoped ? [{ steps: [{ call: 'read_range', args: scope }], stats: {} }] : []),
+          ...(scoped
+            ? [scope, support].map((args) => ({ steps: [{ call: 'read_range', args }], stats: {} }))
+            : []),
           {
             steps: [
               scoped
@@ -10419,7 +10422,14 @@ test('Local slices keep planning, repair and review in the reported window', {
         await planned;
         assert.equal(fixture.read().thread.plan?.slices[0].assignment?.family, 'local');
         const scratch = chatScratchDirectory(dirname(root), taskId);
-        writeFileSync(join(scratch, path), original.replace('waiting', 'x'.repeat(501)));
+        const rows = original.split('\n');
+        rows.fill('x'.repeat(275), support.start - 1, support.end);
+        const scopedBytes = (range: typeof scope) =>
+          Buffer.byteLength(rows.slice(range.start - 1, range.end).join('\n')) + 1;
+        assert.ok(scopedBytes(scope) <= localSliceFileBytes(window));
+        assert.ok(scopedBytes(support) <= localSliceFileBytes(window));
+        assert.ok(scopedBytes(scope) + scopedBytes(support) > localSliceFileBytes(window));
+        writeFileSync(join(scratch, path), rows.join('\n'));
         const failure = turnReaches(fixture, 'failed');
         assert.equal(
           act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects)).outcome,
@@ -10467,12 +10477,12 @@ test('Local slices keep planning, repair and review in the reported window', {
       assert.ok(!building.chat.some((message) => message.content?.includes(prior)));
       if (scoped) {
         assert.match(system ?? '', /read its lines.*fileRanges/s);
-        assert.match(building.chat.at(-1)?.content ?? '', /state\.txt lines 79-81/);
-        assert.ok(
-          agentEvents(fixture).some(
-            (event) => event.type === 'tool.output' && event.chunk.includes('80: waiting'),
-          ),
+        assert.match(building.chat.at(-1)?.content ?? '', /state\.txt lines 79-81, 110-149/);
+        const results = agentEvents(fixture).flatMap((event) =>
+          event.type === 'tool.output' ? [event.chunk] : [],
         );
+        assert.ok(results.some((text) => text.includes('80: waiting')));
+        assert.ok(results.some((text) => text.includes('state.txt lines 110-149')));
       }
       assert.match(
         repairing.chat.at(-1)?.content ?? '',

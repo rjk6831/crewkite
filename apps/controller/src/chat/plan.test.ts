@@ -452,7 +452,7 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
   assert.ok('error' in range);
   assert.match(
     range.error,
-    /Slice 1, "src\/a.ts": lines 20-140 cover 121 lines\. Use at most 120 lines/,
+    /Slice 1, "src\/a.ts": lines 20-140 cover 121 lines\. Use disjoint ranges of at most 120 lines/,
   );
   assert.equal(hasPlanBlock(block('{')), true);
   assert.equal(hasPlanBlock('```json plan\n{"planId": "p1"'), true);
@@ -506,7 +506,7 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     assert.equal(doneWhenProblem(slices, enabled, needsOne), problem, name);
 });
 
-test('a plan range names an existing file entry once and has inclusive bounds', () => {
+test('a plan can name disjoint bounded ranges in an existing file entry', () => {
   const parse = (fileRanges: unknown) =>
     parsePlan(
       `\`\`\`json plan
@@ -529,18 +529,30 @@ ${JSON.stringify({
 \`\`\``,
     );
   const range = { path: 'src/code.ts', start: 10, end: 129 };
-  assert.ok('plan' in parse([range]));
+  const adjacent = { ...range, start: 130, end: 229 };
+  assert.ok('plan' in parse([adjacent, range]));
   assert.ok('plan' in parse([]));
   for (const invalid of [
     [{ ...range, path: 'src/other.ts' }],
-    [range, range],
     [{ ...range, end: 130 }],
     [{ ...range, end: 9 }],
   ])
     assert.match(
       (parse(invalid) as { error: string }).error,
-      /one inclusive range of up to 120 lines per named file/,
+      /an inclusive range of up to 120 lines in a named file/,
     );
+  for (const invalid of [
+    [range, range],
+    [range, { ...adjacent, start: 129 }],
+    [{ ...adjacent, start: 129 }, range],
+  ])
+    assert.match((parse(invalid) as { error: string }).error, /must not overlap/);
+  const tooMany = Array.from({ length: 9 }, (_, index) => ({
+    ...range,
+    start: index + 1,
+    end: index + 1,
+  }));
+  assert.match((parse(tooMany) as { error: string }).error, /fileRanges.*8/);
 });
 
 test('a matching rule picks the named builder or fixer, an unmatched slice goes to the builder member, and the fit check and ranking still apply', () => {

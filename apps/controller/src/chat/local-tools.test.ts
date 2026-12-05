@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { localFileRangeBytes, runTool } from './local-tools.ts';
+import { localFileRangesBytes, runTool } from './local-tools.ts';
 import type { ThreadReads } from './thread-reader.ts';
 
 function fixture() {
@@ -28,19 +28,34 @@ function fixture() {
 test('Local range sizing counts complete source and refuses unreadable sections', () => {
   const { root, scratch, outside } = fixture();
   try {
-    const utf8 = 'é\r\nnext\n';
+    const utf8 = 'é\r\nleave this gap out\nnext';
     writeFileSync(join(scratch, 'utf8.txt'), utf8);
     writeFileSync(join(scratch, 'long-line.txt'), 'a'.repeat(501));
     writeFileSync(join(scratch, 'too-large.txt'), 'abcd\n'.repeat(14_000));
     const wide = `${'é'.repeat(45)}${'x'.repeat(455)}\n`.repeat(120);
     writeFileSync(join(scratch, 'wide.txt'), wide);
     symlinkSync(outside, join(scratch, 'outside'));
-    const range = (path: string, end = 1) => localFileRangeBytes(scratch, { path, start: 1, end });
+    const range = (path: string, end = 1) =>
+      localFileRangesBytes(scratch, path, [{ start: 1, end }]);
     assert.equal(range('utf8.txt'), Buffer.byteLength('é\r\n'));
-    assert.equal(range('utf8.txt', 2), Buffer.byteLength(utf8));
+    assert.equal(range('utf8.txt', 3), Buffer.byteLength(utf8));
+    assert.equal(
+      localFileRangesBytes(scratch, 'utf8.txt', [
+        { start: 3, end: 3 },
+        { start: 1, end: 1 },
+      ]),
+      Buffer.byteLength('é\r\nnext'),
+    );
+    assert.equal(
+      localFileRangesBytes(scratch, 'utf8.txt', [
+        { start: 1, end: 1 },
+        { start: 4, end: 4 },
+      ]),
+      null,
+    );
     for (const file of ['long-line.txt', 'too-large.txt', 'outside/secret.txt', 'new.txt'])
       assert.equal(range(file), null, file);
-    assert.equal(range('utf8.txt', 3), null);
+    assert.equal(range('utf8.txt', 4), null);
     assert.ok(Buffer.byteLength(wide) < 64 * 1024);
     assert.equal(range('wide.txt', 120), null);
   } finally {
