@@ -2,82 +2,88 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createOwnedProjectCommandRunner } from './owned-runner.ts';
 
+const fixture = (deadlineMs = 900000) => {
+  const timers: Array<{ ms: number; at: number; active: boolean; work: () => void }> = [];
+  let now = 0;
+  const exited = Promise.withResolvers<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    quiescent: boolean;
+  }>();
+  const closed = Promise.withResolvers<void>();
+  let absent = false;
+  let stops = 0;
+  let discarded = 0;
+  const owner = {
+    stdoutStream: (async function* () {})(),
+    stderrStream: (async function* () {})(),
+    inputCompleted: Promise.resolve({ bytes: 0 }),
+    exited: exited.promise,
+    closed: closed.promise,
+    failed: false,
+    ownershipUnknown: false,
+    stop: () => {
+      stops++;
+    },
+    quiescent: async () => absent,
+    discardOutput: () => {
+      discarded++;
+    },
+  };
+  const runner = createOwnedProjectCommandRunner({
+    deadlineMs,
+    now: () => now,
+    schedule: (work, ms) => {
+      const timer = { work, ms, at: now + ms, active: true };
+      timers.push(timer);
+      return () => {
+        timer.active = false;
+      };
+    },
+    create: () => owner,
+  });
+  const execution = runner.launch(
+    {
+      operationId: 'cmd_test',
+      executable: '/test/tool',
+      executableIdentity: 'verified-prelaunch-sha256',
+      executableSha256: 'a'.repeat(64),
+      argv: [],
+      cwd: '/scratch',
+      environment: {},
+      shell: false,
+    },
+    { intent() {}, owned() {}, quiescent() {} },
+  );
+  const fire = (ms: number) => {
+    const timer = timers.find((value) => value.active && value.ms === ms);
+    assert(timer);
+    timer.active = false;
+    now = Math.max(now, timer.at);
+    timer.work();
+  };
+  return {
+    execution,
+    owner,
+    exited,
+    closed,
+    fire,
+    jumpTo: (time: number) => {
+      now = time;
+    },
+    timers,
+    absent: () => {
+      absent = true;
+    },
+    stops: () => stops,
+    discarded: () => discarded,
+  };
+};
+const flush = async () => {
+  for (let index = 0; index < 8; index++) await Promise.resolve();
+};
+
 test('the shared command adapter keeps deadlines through pipe closure and reports only positive ownership proof', async () => {
-  const fixture = () => {
-    const timers: Array<{ ms: number; active: boolean; work: () => void }> = [];
-    const exited = Promise.withResolvers<{
-      code: number | null;
-      signal: NodeJS.Signals | null;
-      quiescent: boolean;
-    }>();
-    const closed = Promise.withResolvers<void>();
-    let absent = false;
-    let stops = 0;
-    let discarded = 0;
-    const owner = {
-      stdoutStream: (async function* () {})(),
-      stderrStream: (async function* () {})(),
-      inputCompleted: Promise.resolve({ bytes: 0 }),
-      exited: exited.promise,
-      closed: closed.promise,
-      failed: false,
-      ownershipUnknown: false,
-      stop: () => {
-        stops++;
-      },
-      quiescent: async () => absent,
-      discardOutput: () => {
-        discarded++;
-      },
-    };
-    const runner = createOwnedProjectCommandRunner({
-      deadlineMs: 900000,
-      now: () => 0,
-      schedule: (work, ms) => {
-        const timer = { work, ms, active: true };
-        timers.push(timer);
-        return () => {
-          timer.active = false;
-        };
-      },
-      create: () => owner,
-    });
-    const execution = runner.launch(
-      {
-        operationId: 'cmd_test',
-        executable: '/test/tool',
-        executableIdentity: 'verified-prelaunch-sha256',
-        executableSha256: 'a'.repeat(64),
-        argv: [],
-        cwd: '/scratch',
-        environment: {},
-        shell: false,
-      },
-      { intent() {}, owned() {}, quiescent() {} },
-    );
-    const fire = (ms: number) => {
-      const timer = timers.find((value) => value.active && value.ms === ms);
-      assert(timer);
-      timer.active = false;
-      timer.work();
-    };
-    return {
-      execution,
-      owner,
-      exited,
-      closed,
-      fire,
-      timers,
-      absent: () => {
-        absent = true;
-      },
-      stops: () => stops,
-      discarded: () => discarded,
-    };
-  };
-  const flush = async () => {
-    for (let index = 0; index < 8; index++) await Promise.resolve();
-  };
   const held = fixture();
   held.exited.resolve({ code: 0, signal: null, quiescent: false });
   let settled = false;
@@ -100,7 +106,12 @@ test('the shared command adapter keeps deadlines through pipe closure and report
   descendant.exited.resolve({ code: 0, signal: null, quiescent: false });
   descendant.closed.resolve();
   await flush();
-  assert.equal(descendant.stops(), 1, 'Closed pipes do not prove same-group descendants absent.');
+  for (let elapsed = 0; elapsed < 100; elapsed += 25) {
+    assert.equal(descendant.stops(), 0);
+    descendant.fire(25);
+    await flush();
+  }
+  assert.equal(descendant.stops(), 1, 'A group that outlives the grace is stopped.');
   descendant.absent();
   descendant.fire(25);
   const cleaned = await descendant.execution.terminal;
@@ -155,4 +166,48 @@ test('the shared command adapter keeps deadlines through pipe closure and report
   });
   assert.equal(clean.stops(), 0);
   assert.equal(clean.timers.filter((value) => value.active).length, 0);
+});
+
+test('a group that disappears during natural cleanup preserves the leader exit', async () => {
+  const refused = fixture();
+  refused.exited.resolve({ code: 128, signal: null, quiescent: false });
+  refused.closed.resolve();
+  await flush();
+  refused.fire(25);
+  await flush();
+  assert.equal(refused.stops(), 0);
+
+  refused.absent();
+  refused.fire(25);
+  assert.deepEqual(await refused.execution.terminal, {
+    code: 128,
+    signal: null,
+    quiescent: true,
+    reason: 'exit',
+  });
+  assert.equal(refused.stops(), 0);
+  assert.equal(refused.timers.filter((value) => value.active).length, 0);
+});
+
+test('stop and deadline keep their outcome when the group disappears during natural cleanup', async () => {
+  for (const reason of ['stopped', 'deadline'] as const) {
+    const command = fixture(40);
+    command.exited.resolve({ code: 128, signal: null, quiescent: false });
+    command.closed.resolve();
+    await flush();
+    assert.equal(command.stops(), 0);
+    if (reason === 'stopped') command.execution.stop();
+    else command.jumpTo(40);
+
+    command.absent();
+    command.fire(25);
+    assert.deepEqual(await command.execution.terminal, {
+      code: 128,
+      signal: null,
+      quiescent: true,
+      reason,
+    });
+    assert.equal(command.stops(), 1);
+    assert.equal(command.timers.filter((value) => value.active).length, 0);
+  }
 });
