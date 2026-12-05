@@ -1,0 +1,8 @@
+The checkout source is included with this message. You have no editing tools. Return the complete replacement text of every changed or added file. Begin each file with a line containing FILE followed by its relative path, then put the complete text in a fenced code block. Include each path once. For example:
+
+FILE src/example.mjs
+```js
+export const example = 1
+```
+
+The runner will apply those complete files and execute the tests.
