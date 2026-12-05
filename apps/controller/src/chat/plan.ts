@@ -32,13 +32,13 @@ import { familyName, oneLine } from './prompt.ts';
 /** The fence the orchestrator writes its plan in: a `json` block tagged `plan`. */
 const PLAN_FENCE = /^[ \t]*```json[ \t]+plan[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
-/** Local may render the heading outside the fence. */
-const LABELED_PLAN_FENCE = /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n\s*```json[ \t]*\r?\n/i;
+/** Local may identify the plan with a leading heading or its runtime frame. */
+const LABELED_PLAN_FRAME = /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n\s*(?=\{|```json\b)/i;
 const JSON_FENCE = /^[ \t]*```json[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
 type PlanFormat = { local?: boolean; correction?: boolean };
-const LOCAL_PLAN_FRAME =
-  /^<\|channel\|>final[ \t]+<\|constrain\|>Plan<\|message\|>\s*(?=```json\b)/;
+const LOCAL_PLAN_FRAME = /^<\|channel\|>final[ \t]+<\|constrain\|>Plan<\|message\|>\s*/;
+const FRAMED_JSON_FENCE = /^```json(?:[ \t]+plan)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/;
 
 /** Whether the orchestrator explicitly proposed a plan or was asked to correct one. */
 export function hasPlanBlock(reply: string, format: PlanFormat = {}): boolean {
@@ -46,7 +46,7 @@ export function hasPlanBlock(reply: string, format: PlanFormat = {}): boolean {
     /^[ \t]*```json[ \t]+plan\b/m.test(reply) ||
     (format.local === true &&
       (format.correction === true ||
-        LABELED_PLAN_FENCE.test(reply.trimStart()) ||
+        LABELED_PLAN_FRAME.test(reply.trimStart()) ||
         LOCAL_PLAN_FRAME.test(reply.trimStart())))
   );
 }
@@ -59,9 +59,7 @@ function localPlanBody(reply: string, format: PlanFormat): string | undefined {
   if (blocks.length !== 1) return undefined;
   const [block] = blocks;
   const whole = block[0].trim() === clean;
-  return whole || format.correction || LABELED_PLAN_FENCE.test(reply.trimStart())
-    ? block[1]
-    : undefined;
+  return whole || format.correction ? block[1] : undefined;
 }
 
 /** An oversized range gets named by file and slice so the planner can find it in the draft. */
@@ -95,13 +93,19 @@ export function parsePlan(
   format: PlanFormat = {},
 ): { plan: ChatPlan } | { error: string } {
   const leading = reply.trimStart();
-  if (format.local && leading.startsWith('<|') && !LOCAL_PLAN_FRAME.test(leading))
-    return { error: 'The Local planner returned an unrecognized runtime frame.' };
-  const clean = format.local ? leading.replace(LOCAL_PLAN_FRAME, '') : reply;
-  const blocks = [...clean.matchAll(PLAN_FENCE)];
+  if (format.local) {
+    const frame = LOCAL_PLAN_FRAME.exec(leading) ?? LABELED_PLAN_FRAME.exec(leading);
+    if (frame) {
+      const payload = leading.slice(frame[0].length).trim();
+      return parsePlanJson(FRAMED_JSON_FENCE.exec(payload)?.[1] ?? payload, true);
+    }
+    if (leading.startsWith('<|'))
+      return { error: 'The Local planner returned an unrecognized runtime frame.' };
+  }
+  const blocks = [...reply.matchAll(PLAN_FENCE)];
   // A malformed canonical fence goes back for correction without trying another block.
-  const canonical = /^[ \t]*```json[ \t]+plan\b/m.test(clean);
-  const body = blocks.at(-1)?.[1] ?? (canonical ? undefined : localPlanBody(clean, format));
+  const canonical = /^[ \t]*```json[ \t]+plan\b/m.test(reply);
+  const body = blocks.at(-1)?.[1] ?? (canonical ? undefined : localPlanBody(reply, format));
   if (body === undefined) return { error: 'The reply has no fenced json block tagged plan.' };
   return parsePlanJson(body, format.local);
 }

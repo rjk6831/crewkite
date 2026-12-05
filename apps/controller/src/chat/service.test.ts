@@ -10189,7 +10189,7 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
         textReply(json(plan)),
         ...(correction
           ? [
-              textReply(`**Plan**\n\n${json(tooWide)}`),
+              textReply(`<|channel|>final <|constrain|>Plan<|message|>${JSON.stringify(tooWide)}`),
               textReply(`Here is the revision.\n\n${json(plan)}`),
             ]
           : [textReply(json(plan))]),

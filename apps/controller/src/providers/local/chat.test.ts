@@ -974,8 +974,10 @@ test('the Local planner can finish after an unparsed tool frame without running 
   const { root, scratch, clock, request } = fixture();
   try {
     writeFileSync(join(scratch, 'src/f1.ts'), 'export const ready = true;\n');
-    const frame =
+    const analysisFrame =
       '<|start|>assistant<|channel|>analysis to=functions.write<|channel|>commentary json<|message|>';
+    const assistantFrame =
+      '<|start|>assistant to=functions.write<|channel|>commentary json<|message|>';
     const args = '{"path":"unexpected.txt","content":"must not be written"}';
     const plan = {
       planId: 'p1',
@@ -994,7 +996,12 @@ test('the Local planner can finish after an unparsed tool frame without running 
       ],
     };
     const final = `\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``;
-    for (const recovery of ['plan', 'frame', 'truncated'] as const) {
+    for (const [frame, recovery] of [
+      [analysisFrame, 'plan'],
+      [assistantFrame, 'plan'],
+      [assistantFrame, 'frame'],
+      [analysisFrame, 'truncated'],
+    ] as const) {
       const { model, calls } = fakeModel(
         [
           { steps: [readOf(1)], stats: {} },
@@ -1060,7 +1067,7 @@ test('the Local planner can finish after an unparsed tool frame without running 
       ),
     );
 
-    const discussion = `The protocol example starts with \`${frame}\`.`;
+    const discussion = `The protocol example starts with \`${analysisFrame}\`.`;
     const { model, calls } = fakeModel([{ steps: [{ text: discussion }], stats: {} }], clock);
     const turn = start(model, 8192, request(0, { role: 'orchestrator', readOnly: true }));
     assert.equal((await turn.handle.result).assistantText, discussion);

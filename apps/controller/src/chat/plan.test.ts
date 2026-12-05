@@ -435,10 +435,37 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
   }
   assert.ok('error' in parsePlan(example, localFormat));
   assert.deepEqual(parsePlan(example, correction), { plan });
-  const framed = `<|channel|>final <|constrain|>Plan<|message|>${fenced}`;
-  assert.equal(hasPlanBlock(framed, localFormat), true);
-  assert.deepEqual(parsePlan(framed, localFormat), { plan });
-  assert.ok('error' in parsePlan(`A quoted runtime example:\n${framed}`, localFormat));
+  const frame = '<|channel|>final <|constrain|>Plan<|message|>';
+  for (const heading of [frame, '**Plan**\n\n', '## Plan\n\n']) {
+    for (const payload of [
+      JSON.stringify(plan),
+      fenced,
+      fenced.replace(/^```json/, '```json plan'),
+    ]) {
+      const framed = heading + payload;
+      assert.equal(hasPlanBlock(framed, localFormat), true);
+      assert.deepEqual(parsePlan(framed, localFormat), { plan });
+      const quoted = framed
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n');
+      assert.ok('error' in parsePlan(`A quoted runtime example:\n${quoted}`, localFormat));
+    }
+  }
+  assert.ok(
+    'error' in parsePlan(`A runtime example:\n${frame}${JSON.stringify(plan)}`, localFormat),
+  );
+  assert.deepEqual(
+    parsePlan(`The plan follows:\n${fenced.replace(/^```json/, '```json plan')}`, localFormat),
+    { plan },
+  );
+  assert.equal(hasPlanBlock('**Plan**\n\nA plan is a sequence of decisions.', localFormat), false);
+  assert.equal(hasPlanBlock('**Plan**\n\n{', localFormat), true);
+  assert.ok('error' in parsePlan('**Plan**\n\n{', localFormat));
+  assert.equal(hasPlanBlock(`${frame}{`, localFormat), true);
+  assert.ok('error' in parsePlan(`${frame}{`, localFormat));
+  assert.ok('error' in parsePlan(`${frame + fenced}\n${fenced}`, correction));
+  assert.ok('error' in parsePlan(`${frame + JSON.stringify(plan)}\nHere is why.`, localFormat));
   assert.ok('error' in parsePlan(`<|channel|>analysis<|message|>Evidence\n${fenced}`, correction));
   assert.ok(
     'error' in
@@ -463,6 +490,7 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     localFormat,
   );
   assert.ok('error' in range);
+  assert.deepEqual(parsePlan(frame + JSON.stringify(oversized), localFormat), range);
   assert.match(
     range.error,
     /Slice 1, "src\/a.ts": lines 20-140 cover 121 lines\. Use disjoint ranges of at most 120 lines/,

@@ -749,9 +749,9 @@ export function parseTextToolCalls(text: string, tools: readonly LocalTool[] = L
 }
 
 const TEXT_CALL_OPENERS = ['<tool_call>', '<function='];
-const HARMONY_START = '<|start|>assistant<|channel|>';
+const HARMONY_START = '<|start|>assistant';
 const HARMONY_CALL =
-  /^<\|start\|>assistant<\|channel\|>(?:analysis|commentary) to=functions\.[a-z_][\w-]*(?=\s|<\||$)/;
+  /^<\|start\|>assistant(?:<\|channel\|>(?:analysis|commentary))? to=functions\.[a-z_][\w-]*(?=\s|<\||$)/;
 // The grammar can cap a count. The shared schema checks the resulting inclusive range and
 // the relationships between slices.
 const planSlice = ChatPlanSchema.shape.slices.element;
