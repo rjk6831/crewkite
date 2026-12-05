@@ -5431,6 +5431,13 @@ test('a check that crashed before its process was recorded holds the thread unti
   assert.deepEqual([held.outcome, held.reason], ['blocked', 'ownership-unknown']);
 
   const started = turnReaches(thread, 'done');
+  const checksPassed = next(
+    thread,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      event.taskId === taskId &&
+      event.payload.text === 'Checks passed: node --version.',
+  );
   const note = 'No test or build process was left in Activity Monitor.';
   const released = act(store, (effects) =>
     restarted.releaseCheck({ taskId, confirm: 'explicit', note }, effects),
@@ -5454,8 +5461,9 @@ test('a check that crashed before its process was recorded holds the thread unti
   assert.deepEqual(after.messages.filter((message) => message.text === RELEASED_LINE).length, 1);
   assert.equal((await started).state, 'done');
   assert.equal(thread.read(restarted).turns.length, 2);
-  // The hold no longer refuses the delete.
-  assert.notEqual(remove().reason, 'ownership-unknown');
+  await checksPassed;
+  assert.deepEqual(remove(), { outcome: 'applied' });
+  assert.equal(store.get('task', taskId), undefined);
 });
 
 // Claim: the hold reads every check that has not ended, so no number of later checks lifts it.
