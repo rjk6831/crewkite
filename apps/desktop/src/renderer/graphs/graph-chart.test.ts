@@ -385,8 +385,8 @@ test('catalog previews draw fixed gates, parallel reviews and a feature loop', (
     ],
   };
   for (const entry of catalogGraphs()) {
-    if (!entry.unsupported) continue;
-    const { needs } = entry.unsupported;
+    const needs = entry.featureLoopOnly ? 'feature-list' : entry.unsupported?.needs;
+    if (!needs) continue;
     for (const size of ['full', 'compact'] as const) {
       const chart = catalogPreview(needs, size);
       assert.deepEqual(
@@ -599,6 +599,39 @@ test('merge checks include the declared checks after the current attempt resolve
   const heldStates = getStates(kept, held);
   assert.equal(heldStates?.['merge-checks'].state, 'failed');
   assert.equal(heldStates?.['slice-checks'].state, 'passed');
+});
+
+test('a running feature uses Long run steps and needs a verified merge', () => {
+  const declared = CHECKED[0];
+  assert.ok(declared);
+  const doneWhen = [{ checkId: declared.id, label: declared.label, status: 'passed' as const }];
+  const live: ChatPlanState = {
+    ...plan('running', [slice(1, 'done', { doneWhen })]),
+    graph: {
+      rule: 'feature-loop',
+      graphId: 'long-run',
+      reason: 'The saved loop selected a feature.',
+    },
+  };
+  const policy = stagePolicy(chartPolicy(live, full, null), CHECKED, [], live.slices);
+  const steps = graphSteps(policy);
+  assert.equal(ids(policy), 'plan build slice-checks fix merge merge-checks accept-checks');
+  assert.equal(policy.fixBy, 'builder');
+  assert.equal(steps[0]?.detail, 'The orchestrator plans one writing slice for the feature.');
+  const held: ChatPlanState = {
+    ...live,
+    phase: 'stopped',
+    slices: [slice(1, 'failed', { doneWhen })],
+  };
+  const states = planStates(steps, {
+    plan: held,
+    policy,
+    turns: [orch, t(10, 'assistant', 1)],
+    runs: [run('after-write', 'passed', 11, 1), run('combined', 'passed', 12, 1)],
+    manual: false,
+  });
+  assert.equal(states?.['slice-checks'].state, 'passed');
+  assert.equal(states?.['merge-checks'].state, 'failed');
 });
 
 test("each step's state comes from the plan card and the newest attempt at each slice", () => {

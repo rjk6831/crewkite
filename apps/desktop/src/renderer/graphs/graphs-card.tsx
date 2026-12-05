@@ -51,25 +51,34 @@ type Listed = {
 const roleList = (roles: readonly string[]) =>
   listWords(roles.map((role) => `${role === 'orchestrator' ? 'an' : 'a'} ${role}`));
 
-const catalogItem = (entry: CatalogGraph): Listed =>
-  entry.unsupported
-    ? {
-        key: `catalog:${entry.id}`,
-        name: entry.name,
-        notes: [],
-        policy: null,
-        preview: entry.unsupported.needs,
-        gap: `Catalog preview. Execution unavailable in this release. ${entry.unsupported.reason}`,
-      }
-    : {
-        key: `catalog:${entry.id}`,
-        name: entry.name,
-        notes: [
-          [catalogWords[entry.id], `Needs ${roleList(entry.roles)}.`].filter(Boolean).join(' '),
-        ],
-        policy: catalogPolicy(entry),
-        gap: null,
-      };
+function catalogItem(entry: CatalogGraph): Listed {
+  const key = `catalog:${entry.id}`;
+  if (entry.unsupported)
+    return {
+      key,
+      name: entry.name,
+      notes: [],
+      policy: null,
+      preview: entry.unsupported.needs,
+      gap: `Catalog preview. Execution unavailable in this release. ${entry.unsupported.reason}`,
+    };
+  if (entry.featureLoopOnly)
+    return {
+      key,
+      name: entry.name,
+      notes: ['Starts from a saved feature loop.'],
+      policy: null,
+      preview: 'feature-list',
+      gap: null,
+    };
+  return {
+    key,
+    name: entry.name,
+    notes: [[catalogWords[entry.id], `Needs ${roleList(entry.roles)}.`].filter(Boolean).join(' ')],
+    policy: catalogPolicy(entry),
+    gap: null,
+  };
+}
 
 function listedLayout(item: Listed, size: GraphLayout['size']): GraphLayout<string> | null {
   if (item.preview) return catalogPreview(item.preview, size);
@@ -213,7 +222,7 @@ function Graphs({
   const turns = useMemo(() => Object.values(turnMeta ?? {}), [turnMeta]);
   const plan = planned(live?.state ?? null);
   const catalog = useMemo(() => catalogGraphs().map(catalogItem), []);
-  const runnable = catalogGraphs().filter((entry) => !entry.unsupported);
+  const runnable = catalog.filter((item) => item.policy);
   const openId = (key: string) => `graph-open-${key.replace(/[^a-z0-9-]/gi, '-')}`;
   const fromThread = !!openPlanOf && openPlanOf === threadId;
   const [opened, setOpened] = useState<string | null>(fromThread ? 'live' : null);
@@ -401,15 +410,15 @@ function Graphs({
         <h2 id="settings-graphs">Graphs</h2>
       </header>
       <p className="st-note">
-        A graph is the order a plan's steps run in and who runs each one. The controller gives each
-        plan{' '}
+        A graph is the order a plan's steps run in and who runs each one. Outside a recipe run, the
+        controller picks{' '}
         {listWords(
           runnable.map((entry) => entry.name),
           'or',
-        )}
-        , the one whose roles the crew has, and a person can pick another of them on the plan card
-        before Run. A crew none of them fits runs a step for each role it has, and a recipe run
-        follows its recipe's graph.
+        )}{' '}
+        by the crew's roles. You can change the pick on the plan card before Run. A crew none of
+        them fits runs a step for each role it has. A recipe run follows its saved graph or feature
+        loop.
       </p>
       {body}
     </section>

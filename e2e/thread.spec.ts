@@ -22,6 +22,7 @@ import {
 } from '../apps/controller/src/host/check-ownership.ts';
 import { git } from '../apps/controller/src/host/source.ts';
 import { CHAT_MESSAGE_TEXT_MAX } from '../packages/contracts/src/chat.ts';
+import { GRAPH_CATALOG } from '../packages/contracts/src/graph-catalog.ts';
 import type { ChatScriptStep } from '../packages/testkit/src/chat-adapter.ts';
 
 // The controller runs the demo fixtures with a scripted chat provider, so no provider client
@@ -168,7 +169,10 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
           });
           await expect(diagram).toBeVisible();
           if (preview) {
-            await expect(graphs.getByText(/Execution unavailable in this release/)).toBeVisible();
+            if (name === 'Long run' && GRAPH_CATALOG['long-run'].featureLoopOnly)
+              await expect(graphs.getByText('Starts from a saved feature loop.')).toBeVisible();
+            else
+              await expect(graphs.getByText(/Execution unavailable in this release/)).toBeVisible();
             await expect(diagram.getByRole('button')).toHaveCount(0);
             await expect(graphs.getByText(/^Up to \d+ turns? for each slice/)).toHaveCount(0);
           }

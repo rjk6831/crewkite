@@ -101,7 +101,7 @@ function mergeCheckDetail(policy: GraphPolicy | StagedPolicy): string {
  * drawn: no review with no rounds, no fix when nothing can ask for one, no check stage with an
  * empty list. The review and fix counts come from `graphTurns`, as on the Recipes page.
  */
-export function graphSteps(policy: GraphPolicy | StagedPolicy): GraphStep[] {
+export function graphSteps(policy: ChartPolicy | StagedPolicy): GraphStep[] {
   const { review: reviews, fix: fixes } = graphTurns(policy, 1);
   const steps: (GraphStep | null)[] = [
     {
@@ -109,7 +109,9 @@ export function graphSteps(policy: GraphPolicy | StagedPolicy): GraphStep[] {
       kind: 'turn',
       title: 'Plan',
       short: 'Plan',
-      detail: `The orchestrator splits the request into up to ${MAX_PLAN_SLICES} slices.`,
+      detail: policy.featureLoop
+        ? 'The orchestrator plans one writing slice for the feature.'
+        : `The orchestrator splits the request into up to ${MAX_PLAN_SLICES} slices.`,
       perSlice: false,
     },
     {
@@ -296,7 +298,7 @@ const LABEL_ROOM = 180;
  * step that repeats per slice for how many slices are past it.
  */
 export function graphLayout(
-  policy: GraphPolicy | StagedPolicy,
+  policy: ChartPolicy | StagedPolicy,
   size: 'full' | 'compact',
   counts = false,
 ): GraphLayout {
@@ -421,19 +423,24 @@ export const catalogWords: Partial<Record<GraphId, string>> = {
   balanced: 'A builder, a reviewer and a fixer on each slice, and one challenge at the end.',
 };
 
+type ChartPolicy = GraphPolicy & { featureLoop?: true };
+
 /**
- * The policy to draw for a plan, the way the plan runner resolves it: a catalog graph the person
- * picked, a recipe run's graph, or the crew's own steps for a pick the rules made, which ADR 0065
- * makes the same policy. The runner reads the crew live, so the chart does too, except for a
- * finished plan: it ran the catalog graph that matched the crew then. `recipe` is the recipe
- * run's graph, or null while it is not read.
+ * A catalog pick or recipe uses its own graph. A crew pick uses the same steps the crew would run
+ * without a catalog pick (ADR 0065). The runner reads the crew live, and a finished crew pick
+ * keeps the catalog graph it matched when it ran.
  */
 export function chartPolicy(
   plan: Pick<ChatPlanState, 'graph' | 'phase'>,
   crew: ChatCrew,
   recipe: PlanRecipeGraph | null,
-): GraphPolicy {
+): ChartPolicy {
   const pick = plan.graph;
+  if (pick?.rule === 'feature-loop')
+    return {
+      ...resolveGraphPolicy({ graph: GRAPH_CATALOG['long-run'].graph }, crew),
+      featureLoop: true,
+    };
   if (pick?.rule === 'person' && pick.graphId)
     return resolveGraphPolicy({ graph: GRAPH_CATALOG[pick.graphId].graph }, crew);
   if (pick?.rule === 'recipe' && recipe) return resolveGraphPolicy({ graph: recipe }, crew);
@@ -445,7 +452,7 @@ export function chartPolicy(
 type SliceStage = 'slice' | 'merge';
 type BySlice = { base: string[]; bySlice: ReadonlyMap<number, string[]> };
 
-export type StagedPolicy = GraphPolicy & {
+export type StagedPolicy = ChartPolicy & {
   checks: Record<keyof GraphPolicy['checks'], string[]>;
   /** A live chart draws the union. Each slice's verdict uses only its own commands. */
   sliceGates: Partial<Record<SliceStage, BySlice>>;
@@ -463,7 +470,7 @@ function commandsForSlice(policy: StagedPolicy, stage: SliceStage, id: number): 
  * of the recipe the run follows, or none outside a recipe run.
  */
 export function stagePolicy(
-  policy: GraphPolicy,
+  policy: ChartPolicy,
   items: readonly ChatCheck[],
   own: readonly string[],
   slices: readonly Pick<Slice, 'id' | 'readOnly' | 'doneWhen'>[] = [],
@@ -712,15 +719,16 @@ function sliceMarks(
     );
     // A change in settings can hold a run that passed. The current gate takes its verdict from
     // the slice, since the held run verified nothing. A later review or merge leaves the older
-    // slice gate's verdict alone.
+    // slice gate's verdict alone. A feature also needs a verification receipt for its merge.
+    const featureGate = id === 'merge-checks' && records.plan.graph?.rule === 'feature-loop';
     if (
       state === 'passed' &&
       slice.status === 'failed' &&
-      slice.doneWhen?.some((check) => check.status !== 'passed')
+      (featureGate || slice.doneWhen?.some((check) => check.status !== 'passed'))
     ) {
       const current =
         id === 'merge-checks'
-          ? resolve?.state === 'done'
+          ? featureGate || resolve?.state === 'done'
           : !resolve &&
             !checked.some((run) => run.trigger === 'combined') &&
             !attempt.some(

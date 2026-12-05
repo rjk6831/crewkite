@@ -108,7 +108,8 @@ const PREVIEWS: Record<GraphGap, Preview> = {
           title: 'Record features',
           short: 'Features',
           kind: 'effect',
-          detail: 'The controller keeps the feature list and its progress on the run record.',
+          detail:
+            'The saved loop defines the feature list. The controller records each attempt and its verification.',
         },
       ],
       [
@@ -118,7 +119,7 @@ const PREVIEWS: Record<GraphGap, Preview> = {
           short: 'Next feature',
           kind: 'effect',
           detail:
-            'Take the next feature that has yet to pass. The run is complete when all features pass.',
+            'Take the next feature without a verified candidate. A dependency waits for acceptance at project HEAD.',
         },
       ],
       [
@@ -136,7 +137,8 @@ const PREVIEWS: Record<GraphGap, Preview> = {
           title: 'Check the feature',
           short: 'Checks',
           kind: 'check',
-          detail: 'Run the feature’s declared checks.',
+          detail:
+            "Run the feature's declared checks on the slice and on what merged into the thread copy.",
         },
       ],
       [
@@ -145,7 +147,8 @@ const PREVIEWS: Record<GraphGap, Preview> = {
           title: 'Record progress',
           short: 'Progress',
           kind: 'effect',
-          detail: 'A feature changes to passing only when its checks pass.',
+          detail:
+            'The candidate is verified only when its declared checks pass on the merged tree.',
         },
       ],
     ],
