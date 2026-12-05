@@ -14,7 +14,7 @@ import {
 import { Controller } from '../commands/controller.ts';
 import { type FakeGhAnswer, fakeGh, installedTools, setup } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
-import { RemoteEffects } from './effects.ts';
+import { pullRequestMarker, RemoteEffects } from './effects.ts';
 
 // The fake gh answers with the recorded GitHub responses in fixtures/remote-writes.json.
 const recorded = JSON.parse(
@@ -278,9 +278,10 @@ test('nothing reaches the remote before the person confirms, and a confirmed pul
       '/repos/crew-kite/demo-shop/pulls',
     ],
   );
+  // The body the person read, then the hidden line a reconcile finds the pull request by.
   assert.deepEqual(call?.input, {
     title: 'feat: chart monthly sales',
-    body,
+    body: `${body}\n\n<!-- crewkite-effect ${proposed.id} -->`,
     head: branch,
     base: 'main',
     draft: false,
@@ -309,6 +310,84 @@ test('nothing reaches the remote before the person confirms, and a confirmed pul
   );
   assert.equal(again.outcome, 'applied', JSON.stringify(again));
   assert.deepEqual(w.effect(again).observed?.created, { pr: 42 });
+});
+
+// Claim: a pull request GitHub opened while CrewKite lost the answer is found by the hidden marker
+// that ends its body and is not opened a second time. It is adopted only when it is the one open
+// or merged pull request with the marker as its last line, from the confirmed branch onto the
+// confirmed base, whatever its head is now; two such pull requests, or a marked one onto another
+// base, leave the write unknown, and a marked one closed without a merge refuses it. The ledger
+// row goes from unresolved to verified or refused.
+test('reconcile finds a pull request opened before a crash by its marker', async (t) => {
+  const w = world(t);
+  const ledger = () =>
+    w.store.db
+      .prepare('SELECT kind,state FROM effect_ledger ORDER BY rowid')
+      .all()
+      .map((row) => `${row.kind} ${row.state}`);
+  const listing =
+    'GET /repos/crew-kite/demo-shop/pulls?head=crew-kite%3Afeat%2Fsales-chart&state=all&per_page=30';
+  const lost = async () => {
+    w.answer({ 'POST /repos/crew-kite/demo-shop/pulls': { die: true } });
+    const proposed = w.propose(
+      { branch, pr: null, headSha: w.commit, baseRef: 'main' },
+      { kind: 'pr-open', title: 'feat: chart monthly sales', body: 'Charts sales.', draft: false },
+    );
+    assert.equal(w.effect(await w.confirm(proposed.id)).state, 'unknown');
+    return { id: proposed.id, marker: pullRequestMarker(proposed.id) };
+  };
+  const { id, marker } = await lost();
+  assert.equal(marker, `<!-- crewkite-effect ${id} -->`);
+  assert.deepEqual(
+    w.calls().map((call) => (call.input as { body?: string } | null)?.body),
+    [`Charts sales.\n\n${marker}`],
+  );
+  assert.deepEqual(ledger(), ['pr-open unresolved']);
+
+  // GitHub turned the line endings into CRLF. #44 is this write at the pushed head. #43 quotes the
+  // marker above its last line.
+  const [opened, closed] = recorded['pulls-from-branch'];
+  const ours = {
+    ...opened,
+    number: 44,
+    head: { ...opened.head, sha: w.commit },
+    body: `Charts sales.\r\n\r\n${marker}\r\n`,
+  };
+  const quoting = { ...ours, number: 43, body: `${marker}\nThe line above is quoted.` };
+  for (const [name, listed, state] of [
+    ['two open pull requests end with the marker', [ours, { ...ours, number: 45 }], 'unknown'],
+    [
+      'the marked one goes onto another base',
+      [{ ...ours, base: { ...ours.base, ref: 'release' } }, quoting],
+      'unknown',
+    ],
+    // Someone pushed to the branch since: the head moved, and the marker still names the write.
+    [
+      'the marked one has a newer head',
+      [{ ...ours, head: opened.head }, quoting, { ...closed, body: marker }],
+      'applied',
+    ],
+  ] as const) {
+    w.answer({ [listing]: { json: listed } });
+    const read = await w.effects.reconcile({ effectId: id });
+    assert.equal(w.effect(read).state, state, name);
+  }
+  assert.deepEqual(w.effect(await w.effects.reconcile({ effectId: id })).observed?.created, {
+    pr: 44,
+  });
+  assert.equal((await w.confirm(id)).outcome, 'already-applied');
+  assert.equal(
+    w.calls().filter((call) => call.argv.includes('POST')).length,
+    1,
+    'The pull request is opened once.',
+  );
+
+  // A second open whose marked pull request was closed without a merge is refused.
+  const second = await lost();
+  w.answer({ [listing]: { json: [{ ...closed, body: second.marker }] } });
+  const refused = await w.effects.reconcile({ effectId: second.id });
+  assert.equal(w.effect(refused).state, 'refused');
+  assert.deepEqual(ledger(), ['pr-open verified', 'pr-open refused']);
 });
 
 // Claim: a merge reads branch protection, the branch rules and the head's checks first and

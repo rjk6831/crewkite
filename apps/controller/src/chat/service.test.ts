@@ -4644,21 +4644,53 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
   const held = remove();
   assert.deepEqual(
     [held.reason, held.next],
-    [
-      'work-in-flight',
-      'Wait for the push, pull request or acceptance to settle, or reconcile it, then delete the thread.',
-    ],
+    ['work-in-flight', 'Wait for the Accept to end, then delete the thread.'],
   );
   store.transaction(() =>
     store.putAcceptanceAttempt({ ...checking, state: 'refused', refusal: 'check-failed' }, stamp),
   );
-  assert.equal(remove().reason, 'work-in-flight');
+  assert.deepEqual(
+    [remove().reason, remove().next],
+    [
+      'work-in-flight',
+      `The GitHub push for feat/sales-chart has no settled result. Choose Check on it under GitHub in Changes, or settle it yourself if Check cannot. Then delete the thread. ID ${unknownPush.id}.`,
+    ],
+  );
+  // A write a restart left confirmed was never sent, so Cancel is what ends it.
+  store.transaction(() => store.putRemoteEffect({ ...unknownPush, state: 'confirmed' }, stamp));
+  assert.equal(
+    remove().next,
+    `The GitHub push for feat/sales-chart was confirmed and never sent. Cancel it under GitHub in Changes, then delete the thread. ID ${unknownPush.id}.`,
+  );
   store.transaction(() =>
     store.putRemoteEffect(
       {
         ...unknownPush,
         state: 'applied',
         observed: { at: stamp, result: 'applied', created: { sha: 'd'.repeat(40) } },
+      },
+      stamp,
+    ),
+  );
+  // A write of a branch whose steps the tab no longer shows is listed apart from them.
+  const readyElsewhere: RemoteEffect = {
+    ...unknownPush,
+    id: 'rfx_01JB7Q0V2N8W3X4Y5Z6A7B8C9E',
+    kind: 'pr-ready',
+    target: { ...unknownPush.target, branch: 'feat/older-chart', pr: 7 },
+    request: { kind: 'pr-ready' },
+  };
+  store.transaction(() => store.putRemoteEffect(readyElsewhere, stamp));
+  assert.equal(
+    remove().next,
+    `The ready for review change for feat/older-chart has no settled result. Choose Check on it under Writes with no result in Changes, or settle it yourself if Check cannot. Then delete the thread. ID ${readyElsewhere.id}.`,
+  );
+  store.transaction(() =>
+    store.putRemoteEffect(
+      {
+        ...readyElsewhere,
+        state: 'applied',
+        observed: { at: stamp, result: 'applied', created: null },
       },
       stamp,
     ),
@@ -7168,8 +7200,16 @@ async function acceptCopy(
   });
   const { taskId, root } = thread;
   const identity = { name: 'Fixture owner', email: 'owner@example.invalid' };
-  const accept = (branch: string, on = thread.service) =>
-    act(thread.store, (effects) => on.accept({ taskId, branch }, identity, effects));
+  // Accept with no checks answers through its callback once the branch is written.
+  const accept = (branch: string, on = thread.service) => {
+    let later: CommandResult | undefined;
+    const first = act(thread.store, (effects) =>
+      on.accept({ taskId, branch }, identity, effects, (result) => {
+        later = result;
+      }),
+    );
+    return later ?? first;
+  };
   const acceptance = (on = thread.service) => {
     const read = on.readAcceptance({ taskId });
     assert(read.data?.kind === 'acceptance');

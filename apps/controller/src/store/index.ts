@@ -69,6 +69,7 @@ import {
   type WritingRulePreference,
   WritingRulePreferenceSchema,
 } from '@crewkite/contracts';
+import { LEDGER_COLUMNS, parseLedgerRow, unparsedLine } from '../effects/row.ts';
 import { assertSchemaCompatibility } from './schema-compatibility.ts';
 
 export type EntityKind =
@@ -234,6 +235,18 @@ export function nativePhaseSequence(
       phases.every((phase, index) => phase === sequence[index]),
   );
 }
+
+/** The first record that keeps a thread from being deleted, with what its refusal names. */
+export type WorkHolding =
+  | { kind: 'acceptance'; id: string }
+  | {
+      kind: 'remote-write';
+      id: string;
+      state: 'confirmed' | 'sent' | 'unknown';
+      write: string;
+      branch: string;
+    }
+  | { kind: 'push'; id: string; branch: string; remote: string };
 
 export class Store {
   readonly db: DatabaseSync;
@@ -2151,18 +2164,55 @@ export class Store {
   }
 
   /**
-   * Whether the thread has an Accept that has not ended or a GitHub write that is confirmed, sent
-   * or unknown. Those records are the only proof of what may have reached a branch or a remote,
-   * so the thread stays until they settle.
+   * The first record that keeps the thread: an Accept that has not ended, a GitHub write that is
+   * confirmed, sent or unknown, or a push to a plain remote that nothing settled. Those records
+   * are the only proof of what may have reached a branch or a remote, so the thread stays until
+   * they settle. A push row that does not parse is logged and keeps nothing, the same as every
+   * other read of the ledger.
    */
-  workInFlight(taskId: string): boolean {
-    return !!this.db
+  workHolding(taskId: string): WorkHolding | null {
+    const held = this.db
       .prepare(
-        `SELECT 1 FROM acceptance_attempts WHERE task_id=? AND state IN ('reserved','checking','publishing')
-        UNION ALL SELECT 1 FROM remote_effects WHERE task_id=? AND state IN ('confirmed','sent','unknown')
+        `SELECT 'acceptance' AS kind,id,state,NULL AS write,NULL AS branch FROM acceptance_attempts
+          WHERE task_id=? AND state IN ('reserved','checking','publishing')
+        UNION ALL SELECT 'remote-write',id,state,kind,json_extract(body,'$.target.branch')
+          FROM remote_effects WHERE task_id=? AND state IN ('confirmed','sent','unknown')
         LIMIT 1`,
       )
       .get(taskId, taskId);
+    if (held?.kind === 'acceptance') return { kind: 'acceptance', id: String(held.id) };
+    if (held)
+      return {
+        kind: 'remote-write',
+        id: String(held.id),
+        state: held.state as 'confirmed' | 'sent' | 'unknown',
+        write: String(held.write),
+        branch: String(held.branch ?? ''),
+      };
+    const pushes = this.db
+      .prepare(
+        `SELECT ${LEDGER_COLUMNS} FROM effect_ledger WHERE task_id=? AND kind='push'
+          AND state IN ('requested','dispatched','unresolved') ORDER BY created_at,id LIMIT 64`,
+      )
+      .all(taskId);
+    for (const value of pushes)
+      try {
+        const { id, authority } = parseLedgerRow(value);
+        if (authority.read === 'remote-ref')
+          return {
+            kind: 'push',
+            id,
+            branch: authority.ref.slice('refs/heads/'.length),
+            remote: authority.remote,
+          };
+      } catch {
+        process.stderr.write(`${unparsedLine(value.id)}\n`);
+      }
+    return null;
+  }
+
+  workInFlight(taskId: string): boolean {
+    return this.workHolding(taskId) !== null;
   }
 
   /**
@@ -2235,6 +2285,8 @@ export class Store {
       this.deleteRemoteEffects(taskId);
       this.deleteOperations(taskId);
       for (const statement of [
+        // No retry can come from a thread that is gone, so its ledger rows go with it.
+        'DELETE FROM effect_ledger WHERE task_id=?',
         'DELETE FROM activity_output WHERE cursor IN (SELECT cursor FROM events WHERE task_id=?)',
         'DELETE FROM events WHERE task_id=?',
         'DELETE FROM conversation_entries WHERE task_id=?',

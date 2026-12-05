@@ -1,10 +1,13 @@
 import { type WebhookBody, type WebhookEventKind, webhookUrl } from '@crewkite/contracts';
 import { redactDiagnosticText } from '../diagnostics/redact.ts';
+import type { EffectLedger } from '../effects/ledger.ts';
 import type { Store } from '../store/index.ts';
 
 // One outbound webhook. The controller posts a small JSON event to the address the person saved and
 // nothing comes back in. The code that decides an ending hands it over after the commit, and the
-// post is scheduled and never waited on.
+// post is scheduled and never waited on. Each post has an effect ledger row. Its receipt is the
+// receiver's answer, which nothing can read again later, so a post without one is never repeated
+// after a restart.
 
 const POST_TIMEOUT_MS = 5000;
 const MAX_TITLE = 200;
@@ -21,6 +24,8 @@ const SAID: Partial<Record<WebhookEventKind, string>> = {
 
 export type WebhookNotice = {
   kind: WebhookEventKind;
+  /** The thread the event belongs to. A schedule event has none. */
+  taskId?: string;
   /** The thread title. A schedule event has none. */
   title?: string | null;
   line: string;
@@ -33,6 +38,8 @@ export type WebhookDeps = {
   fetch: typeof fetch;
   now: () => Date;
   log: (line: string) => void;
+  /** Every post has a row here before it goes out. */
+  ledger: Pick<EffectLedger, 'id' | 'record' | 'advance'>;
 };
 
 /**
@@ -63,6 +70,8 @@ export function webhookBody(notice: WebhookNotice, now: Date): WebhookBody {
 export class WebhookNotifier {
   private readonly abort = new AbortController();
   private readonly deps: WebhookDeps;
+  /** Set once a ledger failure was logged. A broken database logs one line until a row works. */
+  private held = false;
 
   constructor(deps: WebhookDeps) {
     this.deps = deps;
@@ -78,7 +87,9 @@ export class WebhookNotifier {
       return;
     }
     if (!url) return;
-    void this.post(url, JSON.stringify(webhookBody(notice, this.deps.now())));
+    const effectId = this.record(notice);
+    if (effectId)
+      void this.post(url, JSON.stringify(webhookBody(notice, this.deps.now())), effectId);
   }
 
   /** Pending posts are aborted. Close never waits on the network. */
@@ -87,30 +98,73 @@ export class WebhookNotifier {
   }
 
   /**
-   * Posts once and, when that fails, once more. A person's endpoint that is down gets two tries and
-   * then the event is dropped with a log line. Redirects are refused so the address the person
-   * saved is the only place the event goes.
+   * The post's ledger row, written as dispatched since the post starts in this same tick. A post
+   * the ledger cannot hold is not sent: nothing could say later whether it went out.
    */
-  private async post(url: string, body: string) {
+  private record(notice: WebhookNotice): string | null {
+    const { ledger } = this.deps;
+    try {
+      const id = ledger.id();
+      ledger.record({
+        id,
+        kind: 'webhook',
+        taskId: notice.taskId ?? null,
+        subject: `event ${notice.kind}`,
+        authority: { read: 'receipt' },
+        state: 'dispatched',
+      });
+      this.held = false;
+      return id;
+    } catch {
+      if (!this.held)
+        this.deps.log('Webhook posts are held: the effect ledger could not record them.');
+      this.held = true;
+      return null;
+    }
+  }
+
+  private settle(
+    effectId: string,
+    state: 'acknowledged' | 'refused' | 'unresolved',
+    line: string | null,
+  ) {
+    try {
+      this.deps.ledger.advance(effectId, state, line);
+    } catch {}
+  }
+
+  /**
+   * Posts once and, when that fails, once more. A person's endpoint that is down gets two tries and
+   * then the event is dropped with a log line. A 4xx answer other than 408 or 429 is the
+   * receiver's refusal and ends the post. Redirects are refused so the address the person saved
+   * is the only place the event goes. Both tries carry the ledger ID as the idempotency key, so a
+   * receiver that got the first one can drop the second.
+   */
+  private async post(url: string, body: string, effectId: string) {
+    let line: string | null = null;
     for (let attempt = 1; attempt <= 2 && !this.abort.signal.aborted; attempt++) {
       try {
         const response = await this.deps.fetch(url, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'idempotency-key': effectId },
           body,
           redirect: 'error',
           signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(POST_TIMEOUT_MS)]),
         });
-        if (response.ok) return;
-        this.deps.log(`Webhook answered ${response.status} on try ${attempt}.`);
+        if (response.ok) return this.settle(effectId, 'acknowledged', null);
+        line = `Webhook answered ${response.status} on try ${attempt}.`;
+        this.deps.log(line);
+        const { status } = response;
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429)
+          return this.settle(effectId, 'refused', line);
       } catch (failure) {
-        // Close aborts the post on purpose, so there is nothing to log.
+        // Close aborts the post on purpose, so there is nothing to log. Startup settles its row.
         if (this.abort.signal.aborted) return;
-        this.deps.log(
-          `Webhook post failed on try ${attempt}: ${failure instanceof Error ? failure.name : 'error'}.`,
-        );
+        line = `Webhook post failed on try ${attempt}: ${failure instanceof Error ? failure.name : 'error'}.`;
+        this.deps.log(line);
       }
     }
+    this.settle(effectId, 'unresolved', line);
   }
 }
 
@@ -128,6 +182,7 @@ export function postThreadNotice(
   const title = webhookTitle(store.get<{ title?: string }>('task', event.taskId)?.title);
   notifier.notify({
     kind: event.kind,
+    taskId: event.taskId,
     title,
     line: `${title}: ${event.line || SAID[event.kind] || ''}`,
   });

@@ -1,12 +1,14 @@
 import { foldersOf, rankMentions } from '@crewkite/client';
 import {
   type ChatCatalogRead,
+  type ChatThread,
   type CommandResult,
   type ConnectionsRead,
   canonicalJson,
   type Event,
   PROJECT_NOTES_BYTES,
   type ProjectPageRequest,
+  type RemoteEffect,
   type Task,
   type TaskPageRequest,
   type WorkspaceStamp,
@@ -227,14 +229,129 @@ export function createPreviewSource(): DesktopSource {
   const scripts = new Map<string, ReturnType<typeof createThreadScript>>();
   // A gh- state, such as ?preview=1&state=gh-open, starts the demo thread accepted and pushed and
   // answers the GitHub writes, CI and review comments of the Changes tab.
-  const github = githubPreview(
-    new URLSearchParams(window.location.search).get('state'),
-    fixtures.task.id,
-    {
-      publish: (type, payload) => emit(type, payload, fixtures.task),
-      patch: (thread) => scripts.get(fixtures.task.id)?.patch(thread),
-    },
-  );
+  // Two states start from an existing one and add rows of their own below.
+  const base: Record<string, string> = {
+    'gh-plain-pushes': 'gh-plain',
+    'gh-held-elsewhere': 'gh-open',
+  };
+  const github = githubPreview((named && base[named]) ?? named, fixtures.task.id, {
+    publish: (type, payload) => emit(type, payload, fixtures.task),
+    patch: (thread) => scripts.get(fixtures.task.id)?.patch(thread),
+  });
+  // gh-plain-pushes is gh-plain with two pushes that have no settled result: one whose git is gone
+  // and one whose git may still run after a restart. Check and Settle answer the way the controller
+  // answers them, and a settled push leaves the thread.
+  let openPushes: NonNullable<ChatThread['openPushes']> =
+    named === 'gh-plain-pushes'
+      ? [
+          {
+            id: `rfx_0${'1'.repeat(24)}A`,
+            branch: 'feat/net-minor-totals',
+            remote: 'origin',
+            commit: '9d3c7a1e5f2b8460c1d7e3a9b5f0c2d4e6a8b1f3',
+            ended: true,
+            line: 'feat/net-minor-totals on origin holds 5a0e2d9c71b8 and this push sent 9d3c7a1e5f2b. A later push may have moved it. Choose Check to read origin again, or settle it yourself.',
+          },
+          {
+            id: `rfx_0${'1'.repeat(24)}B`,
+            branch: 'feat/net-minor-rounding',
+            remote: 'origin',
+            commit: '2b7e4f9a0c3d6581e2f7a4c9b0d3e6f1a5c8b2d7',
+            ended: false,
+            line: 'CrewKite stopped while this push ran, and its git may still be running. Choose Check to read origin again.',
+          },
+        ]
+      : [];
+  // gh-held-elsewhere is gh-open with a pull request open for an earlier branch whose result is
+  // unknown. It shows under Writes with no result, away from the current branch's steps.
+  let elsewhere: RemoteEffect | null =
+    named === 'gh-held-elsewhere'
+      ? {
+          id: `rfx_0${'2'.repeat(24)}A`,
+          taskId: fixtures.task.id,
+          kind: 'pr-open',
+          state: 'unknown',
+          target: {
+            repo: { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' },
+            branch: 'feat/net-minor-totals',
+            pr: null,
+            headSha: '9d3c7a1e5f2b8460c1d7e3a9b5f0c2d4e6a8b1f3',
+            baseRef: 'main',
+          },
+          request: {
+            kind: 'pr-open',
+            title: 'feat: total net amounts per order',
+            body: 'Totals netMinor across an order.',
+            draft: false,
+          },
+          confirmation: { at: DEMO_TIME, by: 'person' },
+          observed: null,
+          reason: null,
+        }
+      : null;
+  async function elsewhereCommand(
+    name: string,
+    payload: Record<string, unknown>,
+  ): Promise<CommandResult | null> {
+    if (!elsewhere) return null;
+    if (name === 'ReadRemoteEffects') {
+      const read = await github.command(name, payload);
+      if (read?.data?.kind === 'remote-effects')
+        read.data.effects = [...read.data.effects, structuredClone(elsewhere)];
+      return read;
+    }
+    if (payload.effectId !== elsewhere.id) return null;
+    const data = {
+      kind: 'remote-effect' as const,
+      effect: elsewhere,
+      preview: 'Open a pull request.',
+    };
+    if (name === 'ReconcileRemoteEffect')
+      return {
+        outcome: 'blocked',
+        reason: 'remote-unreadable',
+        next: 'The remote could not be read, so the write stays unknown. error connecting to api.github.com',
+        data,
+      };
+    if (name !== 'SettleRemoteEffect') return null;
+    const done = payload.outcome === 'applied';
+    elsewhere = {
+      ...elsewhere,
+      state: done ? 'applied' : 'refused',
+      reason: done
+        ? 'You checked GitHub and marked this as done.'
+        : 'You checked GitHub and marked this as not sent.',
+      settled: { at: DEMO_TIME, by: 'person', note: String(payload.note) },
+    };
+    const { id, kind, state, reason } = elsewhere;
+    emit('remote-effect.updated', { id, kind, state, reason }, fixtures.task);
+    return { outcome: 'applied', data: { ...data, effect: elsewhere } };
+  }
+  // A second Check of a push reads the same remote and finds nothing new.
+  const checkedPushes = new Set<string>();
+  function pushCommand(name: string, payload: Record<string, unknown>): CommandResult | null {
+    const push = openPushes.find(({ id }) => id === payload.effectId);
+    if (!push) return null;
+    if (name === 'ReconcileRemoteEffect') {
+      if (checkedPushes.has(push.id))
+        return {
+          outcome: 'blocked',
+          reason: 'push-unchanged',
+          next: `CrewKite checked ${push.remote} again. Nothing changed.`,
+        };
+      checkedPushes.add(push.id);
+      if (push.ended)
+        return { outcome: 'blocked', reason: 'push-unresolved', next: push.line ?? undefined };
+      const line = `${push.branch} is not on ${push.remote} now. Its git may still be running. Choose Check to read ${push.remote} again, or settle it yourself.`;
+      openPushes = openPushes.map((open) => (open.id === push.id ? { ...open, line } : open));
+      scripts.get(fixtures.task.id)?.patch({ openPushes });
+      return { outcome: 'blocked', reason: 'push-running', next: line };
+    }
+    if (name !== 'SettleRemoteEffect') return null;
+    openPushes = openPushes.filter(({ id }) => id !== push.id);
+    scripts.get(fixtures.task.id)?.patch({ openPushes });
+    return { outcome: 'applied' };
+  }
   // A recipes- state, such as ?preview=1&state=recipes-schedule, answers the Recipes page.
   const recipes = recipesPreview(
     new URLSearchParams(window.location.search).get('state'),
@@ -275,6 +392,7 @@ export function createPreviewSource(): DesktopSource {
       );
       scripts.set(taskId, script);
       if (taskId === fixtures.task.id && github.thread) script.patch(github.thread);
+      if (taskId === fixtures.task.id && openPushes.length) script.patch({ openPushes });
       if (taskId === fixtures.task.id && work.thread) script.patch(work.thread);
       if (taskId === fixtures.task.id) script.addTurns(work.turns);
       if (taskId === fixtures.task.id && accept.thread) script.patch(accept.thread);
@@ -303,6 +421,16 @@ export function createPreviewSource(): DesktopSource {
       input.payload as Record<string, unknown>,
     );
     if (recipe) return recipe;
+    const elsewhereAnswer = await elsewhereCommand(
+      (input as { command: string }).command,
+      input.payload as Record<string, unknown>,
+    );
+    if (elsewhereAnswer) return elsewhereAnswer;
+    const pushAnswer = pushCommand(
+      (input as { command: string }).command,
+      input.payload as Record<string, unknown>,
+    );
+    if (pushAnswer) return pushAnswer;
     const githubAnswer = github.command(
       (input as { command: string }).command,
       input.payload as Record<string, unknown>,

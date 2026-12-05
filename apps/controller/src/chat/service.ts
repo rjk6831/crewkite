@@ -66,6 +66,7 @@ import {
   type Event,
   MAX_CHAT_ENTRY_BYTES,
   MAX_CHAT_TURN_EVENTS_BYTES,
+  OPEN_EFFECT_STATES,
   type PlanRecipe,
   type Project,
   rankFamilies,
@@ -93,6 +94,7 @@ import {
   playwrightCapture,
   screenshotBrief,
 } from '../design/screenshots.ts';
+import { localRefHolds } from '../effects/ledger.ts';
 import {
   acceptedMessage,
   clearMerge,
@@ -136,7 +138,7 @@ import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
 import { localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
-import type { LaunchIdentity, Store } from '../store/index.ts';
+import type { LaunchIdentity, Store, WorkHolding } from '../store/index.ts';
 import {
   attemptFolders,
   checkStatus,
@@ -204,9 +206,12 @@ import {
 } from './files.ts';
 import {
   type ChatGitHost,
+  HELD_WRITES,
   openChatPullRequest,
   pushChatBranch,
+  pushGone,
   readChatBranchStatus,
+  reconcilePush,
   toolRunner,
 } from './git.ts';
 import { searchHistory } from './history-search.ts';
@@ -650,6 +655,41 @@ const stoppedResult: ChatTurnResult = {
   changedPaths: [],
 };
 
+const WRITE_WORDS: Record<string, string> = {
+  push: 'GitHub push',
+  'pr-open': 'pull request',
+  'pr-update': 'pull request update',
+  'pr-ready': 'ready for review change',
+  'pr-draft': 'draft change',
+  'review-reply': 'review reply',
+  rerun: 'CI rerun',
+  merge: 'merge',
+};
+
+/**
+ * What keeps a thread from being deleted, named the way the Changes tab shows it, with the control
+ * that ends it and where that control is. A GitHub push, whatever its branch, and any GitHub write
+ * of the branch the thread accepted last show in the steps under GitHub. Every other held write,
+ * and every plain push, shows under the heading `HELD_WRITES`. The ID closes the line for the
+ * command line.
+ */
+function holdingLine(holding: WorkHolding, current: string | null): string {
+  if (holding.kind === 'acceptance') return 'Wait for the Accept to end, then delete the thread.';
+  const where =
+    holding.kind === 'remote-write' && (holding.write === 'push' || holding.branch === current)
+      ? 'under GitHub in Changes'
+      : `under ${HELD_WRITES} in Changes`;
+  const check = `Choose Check on it ${where}, or settle it yourself if Check cannot. Then delete the thread.`;
+  if (holding.kind === 'push')
+    return `The push of ${holding.branch} to ${holding.remote} has no settled result. ${check} ID ${holding.id}.`;
+  const name = `The ${WRITE_WORDS[holding.write] ?? 'GitHub write'}${holding.branch ? ` for ${holding.branch}` : ''}`;
+  if (holding.state === 'confirmed')
+    return `${name} was confirmed and never sent. Cancel it ${where}, then delete the thread. ID ${holding.id}.`;
+  if (holding.state === 'sent')
+    return `${name} is being sent. Wait for it to end, then delete the thread.`;
+  return `${name} has no settled result. ${check} ID ${holding.id}.`;
+}
+
 /**
  * The controller side of a chat thread. Command methods run inside the controller's
  * command transaction and push provider calls to `effects`, which run after commit.
@@ -704,6 +744,10 @@ export class ChatService {
   private readonly merging = new Set<string>();
   /** Accept attempts whose checks run in this process, by attempt, with their open run. */
   private readonly accepts = new Map<string, { entry?: ReturnType<ThreadChecks['reserve']> }>();
+  /** Plain push rows a reconcile in this controller read and could not settle. */
+  private readonly unprovenPushes = new Set<string>();
+  /** Plain push rows a Check is reading now. */
+  private readonly checkingPushes = new Set<string>();
   private closed = false;
   /** The timers of starts that wait for a window to reset, by thread. */
   private readonly startTimers = new Map<string, () => void>();
@@ -1311,13 +1355,16 @@ export class ChatService {
    * base. Nothing is accepted while a conflict marker the merge wrote is left.
    *
    * Every Accept that builds a candidate is recorded as an attempt. With no check switched on it
-   * publishes at once. Otherwise it reserves the thread, runs the checks on a copy of the frozen
-   * tree and publishes later (acceptance.ts), so the result names the attempt.
+   * answers outcome-unknown and publishes in an effect right after the command commits its ledger
+   * row. `settled` gets the result inside the transaction that wrote the branch, so the controller
+   * can put it in the command's receipt. Otherwise it reserves the thread, runs the checks on a
+   * copy of the frozen tree and publishes later (acceptance.ts), so the result names the attempt.
    */
   accept(
     payload: Payload<'AcceptChatChanges'>,
     identity: GitIdentitySource | undefined,
     effects: Effects = [],
+    settled?: (result: CommandResult) => void,
   ): CommandResult {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
@@ -1529,9 +1576,39 @@ export class ChatService {
       }
     }
     if (!items.length) {
-      const result = this.publishAttempt(task, frozen);
-      rmSync(repository, { recursive: true, force: true });
-      return result;
+      // The row and the attempt commit with this command, and the branch is written after, in a
+      // transaction of its own, the same order the checked path keeps.
+      this.putAttempt({ ...frozen.attempt, state: 'publishing' });
+      this.recordAccept(frozen);
+      effects.push(() => {
+        try {
+          this.deps.store.transaction(() => {
+            const current = this.task(task.id);
+            const result = current
+              ? this.publishAttempt(current, frozen)
+              : blocked('task-not-found');
+            settled?.(result);
+          });
+        } catch {
+          // The attempt must not hold the thread until a restart. It reads unknown.
+          try {
+            this.deps.store.transaction(() => {
+              const attempt = this.deps.store.acceptanceAttempt(id);
+              if (attempt && holds(attempt))
+                this.endAttempt(task, { ...attempt, state: 'unknown' });
+            });
+          } catch {}
+        } finally {
+          rmSync(repository, { recursive: true, force: true });
+          this.freed();
+        }
+      });
+      return {
+        outcome: 'outcome-unknown',
+        reason: 'acceptance-publishing',
+        next: 'The branch write was asked for. Read the acceptance for the result.',
+        data: { kind: 'acceptance', ...readAcceptance(this.deps.store, task.id) },
+      };
     }
     // A link or submodule of the base goes into the tree as the base holds it, which a plain copy
     // cannot reproduce, so the checks would run on something other than what publishes.
@@ -1818,6 +1895,7 @@ export class ChatService {
       if (this.choiceChanged(task, frozen, attempt, prepared))
         return this.endAttempt(task, { ...attempt, state: 'refused', refusal: 'choice-changed' });
       this.putAttempt({ ...attempt, state: 'publishing' });
+      this.recordAccept(frozen);
       publish = true;
     });
     if (publish)
@@ -1864,14 +1942,32 @@ export class ChatService {
   }
 
   /**
+   * The ledger row of an attempt's branch write. It commits with the attempt's move to publishing,
+   * before the transaction that writes the branch, so a crash between the two is read on the
+   * branch at start.
+   */
+  private recordAccept(frozen: Frozen, state: 'requested' | 'dispatched' = 'requested') {
+    this.deps.remoteEffects.ledger.record({
+      id: frozen.attempt.id,
+      kind: 'accept',
+      taskId: frozen.attempt.taskId,
+      subject: frozen.ref,
+      authority: { read: 'local-ref', ref: frozen.ref, commit: frozen.prepared.commitOid },
+      state,
+    });
+  }
+
+  /**
    * Write the frozen commit to the branch with compare-and-create, then move the thread on. Runs
    * in a transaction. A refusal names the branch that moved. Any other failure leaves the attempt
    * unknown, since the branch cannot be read as proof either way.
    */
   private publishAttempt(task: Task, frozen: Frozen): CommandResult {
     const { root, prepared } = frozen;
-    // The row carries what the checks wrote. Accept with no check publishes before it has a row.
+    // The row carries what the checks wrote.
     const attempt = this.deps.store.acceptanceAttempt(frozen.attempt.id) ?? frozen.attempt;
+    const { ledger } = this.deps.remoteEffects;
+    this.recordAccept(frozen, 'dispatched');
     try {
       applyPublication({
         source: root,
@@ -1885,6 +1981,7 @@ export class ChatService {
       });
     } catch (error) {
       const conflict = /already exists|moved since/.test((error as Error).message);
+      ledger.advance(attempt.id, conflict ? 'refused' : 'unresolved', plain(error));
       this.endAttempt(
         task,
         conflict
@@ -1899,35 +1996,8 @@ export class ChatService {
       );
     }
     const commit = prepared.commitOid;
-    const base = attempt.baseCommit;
-    this.putAttempt({ ...attempt, state: 'published', commit });
-    // The new tree is the copy's files plus the base entries it left out, so the copy matches
-    // the new base and Changes starts empty, apart from the hunks Accept left in the copy.
-    this.pinBase(task, root, commit);
-    review.clearDecisions(this.deps.store.db, task.id);
-    if (frozen.merge) clearMerge(join(this.deps.home, 'chat', task.id));
-    // Any Accept ends a waiting merge: it commits the merge, or it starts a branch without it.
-    const { pendingMerge: _merged, ...rest } = this.thread(task.id);
-    this.putThread(task, {
-      ...rest,
-      base: commit,
-      lastAcceptance: {
-        branch: attempt.branch,
-        at: frozen.at,
-        fileCount: frozen.fileCount,
-        commit,
-      },
-    });
-    const note =
-      frozen.expected || this.head(task) === base
-        ? null
-        : `The branch starts at this thread's base commit ${base.slice(0, 7)}. HEAD stays where it is.`;
-    this.appendEntry(task, {
-      kind: 'chat-system',
-      author: { kind: 'system', turnId: null },
-      text: `${frozen.line}${note ? ` ${note}` : ''}`,
-    });
-    this.observe(task.id, { kind: 'accepted' });
+    ledger.advance(attempt.id, 'committed');
+    const note = this.published(task, attempt, commit, frozen);
     return {
       outcome: 'applied',
       data: {
@@ -1938,6 +2008,97 @@ export class ChatService {
       },
       ...(note ? { next: note } : {}),
     };
+  }
+
+  /**
+   * Moves the thread onto the commit Accept wrote to the attempt's branch, inside the caller's
+   * transaction: the attempt is published, the base and the last acceptance move, and the thread
+   * gets its line. Returns the note about HEAD, if any. A finished Accept and a start that finds
+   * the branch written both end here.
+   */
+  private published(
+    task: Task,
+    attempt: AcceptanceAttempt,
+    commit: string,
+    done: Pick<Frozen, 'root' | 'at' | 'fileCount' | 'line' | 'merge' | 'expected'>,
+  ): string | null {
+    const base = attempt.baseCommit;
+    this.putAttempt({ ...attempt, state: 'published', commit });
+    // The new tree is the copy's files plus the base entries it left out, so the copy matches
+    // the new base and Changes starts empty, apart from the hunks Accept left in the copy.
+    this.pinBase(task, done.root, commit);
+    review.clearDecisions(this.deps.store.db, task.id);
+    if (done.merge) clearMerge(join(this.deps.home, 'chat', task.id));
+    // Any Accept ends a waiting merge: it commits the merge, or it starts a branch without it.
+    const { pendingMerge: _merged, ...rest } = this.thread(task.id);
+    this.putThread(task, {
+      ...rest,
+      base: commit,
+      lastAcceptance: { branch: attempt.branch, at: done.at, fileCount: done.fileCount, commit },
+    });
+    const note =
+      done.expected || this.head(task) === base
+        ? null
+        : `The branch starts at this thread's base commit ${base.slice(0, 7)}. HEAD stays where it is.`;
+    this.appendEntry(task, {
+      kind: 'chat-system',
+      author: { kind: 'system', turnId: null },
+      text: `${done.line}${note ? ` ${note}` : ''}`,
+    });
+    this.observe(task.id, { kind: 'accepted' });
+    return note;
+  }
+
+  /**
+   * An unknown attempt whose branch already holds the commit it wrote. The write landed and only
+   * the transaction after it was lost, so the thread moves on as Accept would have moved it.
+   * Anything else stays unknown for the ledger to settle.
+   */
+  private recoverPublished(attempt: AcceptanceAttempt) {
+    const { ledger } = this.deps.remoteEffects;
+    const row = ledger.get(attempt.id);
+    const task = this.task(attempt.taskId);
+    const root = task && this.deps.projectPath(task.projectId);
+    if (row?.authority.read !== 'local-ref' || !task || !root) return;
+    const { ref, commit } = row.authority;
+    const holds = localRefHolds(root, ref, commit);
+    if (holds === false) {
+      ledger.advance(attempt.id, 'refused', `${ref} does not hold ${commit.slice(0, 12)}.`);
+      this.appendEntry(task, {
+        kind: 'chat-system',
+        author: { kind: 'system', turnId: null },
+        text: `Accept to ${attempt.branch} did not publish. CrewKite stopped before it wrote the branch. Accept again.`,
+      });
+      return;
+    }
+    // A thread that moved on since, with a later Accept, keeps where it is.
+    if (holds !== true || this.thread(task.id).base !== attempt.baseCommit) return;
+    let fileCount = 0;
+    try {
+      fileCount = git(root, ['diff', '--name-only', '-z', attempt.baseCommit, commit])
+        .toString('utf8')
+        .split('\0')
+        .filter(Boolean).length;
+    } catch {}
+    // The kind of Accept is read from the merge the thread was waiting on, as Accept read it.
+    const merge = this.thread(task.id).pendingMerge;
+    const onto = merge?.target === attempt.branch ? merge : null;
+    const rebase = repositoryPolicy(this.deps.store, task.projectId).mergeMethod === 'rebase';
+    const line = !onto
+      ? `Accepted ${fileCount} ${fileCount === 1 ? 'file' : 'files'} to branch ${attempt.branch}.`
+      : rebase
+        ? `Rebased ${attempt.branch} onto ${onto.remote}/${onto.branch} as one commit.`
+        : `Merged ${onto.remote}/${onto.branch} into ${attempt.branch}.`;
+    ledger.advance(attempt.id, 'verified');
+    this.published(task, attempt, commit, {
+      root,
+      at: this.deps.now(),
+      fileCount,
+      line: `${line} CrewKite stopped before it recorded this and found the branch written at start.`,
+      merge: Boolean(merge),
+      // A merge Accept writes onto the branch it accepted before, so HEAD needs no note.
+      expected: onto ? commit : undefined,
+    });
   }
 
   /**
@@ -1987,6 +2148,99 @@ export class ChatService {
 
   pushBranch(payload: Payload<'PushChatBranch'>): Promise<CommandResult> {
     return pushChatBranch(this.gitHost(), payload);
+  }
+
+  /** Reconcile for a plain push row: a read of the remote, which sends nothing. */
+  async reconcilePush(payload: Payload<'ReconcileRemoteEffect'>): Promise<CommandResult> {
+    // One read of a row at a time, as a GitHub write's Check runs, so two answers never race.
+    if (this.checkingPushes.has(payload.effectId))
+      return blocked('push-checking', 'CrewKite is still checking this push. Wait for it to end.');
+    this.checkingPushes.add(payload.effectId);
+    try {
+      const { result, open } = await reconcilePush(this.gitHost(), payload.effectId);
+      if (open) this.unprovenPushes.add(payload.effectId);
+      else this.unprovenPushes.delete(payload.effectId);
+      return result;
+    } finally {
+      this.checkingPushes.delete(payload.effectId);
+    }
+  }
+
+  /**
+   * Settles an open plain push row on the person's word, once a reconcile in this controller read
+   * the remote and could not settle it. Call it inside the command's transaction.
+   */
+  settlePush(payload: Payload<'SettleRemoteEffect'>): CommandResult {
+    const { ledger } = this.deps.remoteEffects;
+    const row = ledger.get(payload.effectId);
+    if (row?.kind !== 'push' || row.authority.read !== 'remote-ref')
+      return blocked('remote-effect-not-found', 'Read the thread again.');
+    if (!OPEN_EFFECT_STATES.includes(row.state))
+      return blocked(
+        'remote-write-not-unknown',
+        'Only a push with no result can be settled by hand.',
+      );
+    if (!this.unprovenPushes.has(row.id))
+      return blocked(
+        'remote-write-not-checked',
+        'Choose Check first. CrewKite reads the remote before you settle a push yourself.',
+      );
+    // The settle goes ahead while git runs, as a GitHub write's does, and its line says so.
+    const running = pushGone(row.processGroup) ? '' : ' Its git was still running and may land it.';
+    ledger.advance(
+      row.id,
+      'settled',
+      `You checked the remote and marked this push as ${payload.outcome === 'applied' ? 'done' : 'not sent'}.${running} ${payload.note.trim()}`,
+    );
+    this.unprovenPushes.delete(row.id);
+    if (row.taskId) this.showPushes(row.taskId);
+    return { outcome: 'applied' };
+  }
+
+  /**
+   * Copies the thread's open plain pushes onto the thread when they changed, so the Changes tab
+   * shows each with Check and Settle. The ledger stays the record.
+   */
+  private showPushes(taskId: string) {
+    const { store } = this.deps;
+    const show = () => {
+      const task = this.task(taskId);
+      if (!task) return;
+      const thread = this.thread(taskId);
+      const open = this.deps.remoteEffects.ledger.openOf('push', taskId).flatMap((row) =>
+        row.authority.read === 'remote-ref'
+          ? [
+              {
+                id: row.id,
+                branch: row.authority.ref.slice('refs/heads/'.length),
+                remote: row.authority.remote,
+                commit: row.authority.commit,
+                ended: pushGone(row.processGroup),
+                line: row.lastError,
+              },
+            ]
+          : [],
+      );
+      if (canonicalJson(open) === canonicalJson(thread.openPushes ?? [])) return;
+      this.putThread(task, { ...thread, openPushes: open });
+    };
+    // A settle runs inside its command's transaction. Every other caller has none open.
+    if (store.inTransaction) show();
+    else store.transaction(show);
+  }
+
+  /** At start, after the ledger's own recovery: each thread shows its open pushes as they are. */
+  showOpenPushes() {
+    const tasks = this.deps.store.db
+      .prepare(
+        `SELECT DISTINCT task_id FROM effect_ledger WHERE kind='push' AND task_id IS NOT NULL
+          AND state IN ('requested','dispatched','unresolved') LIMIT 1000`,
+      )
+      .all();
+    const shown = this.deps.store.db
+      .prepare("SELECT task_id FROM chat_threads WHERE json_array_length(body,'$.openPushes')>0")
+      .all();
+    for (const row of [...tasks, ...shown]) this.showPushes(String(row.task_id));
   }
 
   openPullRequest(payload: Payload<'OpenChatPullRequest'>): Promise<CommandResult> {
@@ -2536,11 +2790,9 @@ export class ChatService {
     // keeps the thread, the way a hold does.
     if (this.deps.store.unresolvedOperations(task.id))
       return ownershipUnknown(this.checks.orphans(task.id));
-    if (this.deps.store.workInFlight(task.id))
-      return blocked(
-        'work-in-flight',
-        'Wait for the push, pull request or acceptance to settle, or reconcile it, then delete the thread.',
-      );
+    const holding = this.deps.store.workHolding(task.id);
+    if (holding)
+      return blocked('work-in-flight', holdingLine(holding, thread.lastAcceptance?.branch ?? null));
     // A copy being prepared writes into the thread's folder and its record until it ends.
     if (this.deps.dependencies?.preparing(task.id))
       return blocked(
@@ -2799,6 +3051,8 @@ export class ChatService {
       },
       now: this.deps.now,
       effects: this.deps.remoteEffects,
+      showPushes: (taskId) => this.showPushes(taskId),
+      title: (taskId) => this.task(taskId)?.title,
     };
   }
 
@@ -3118,10 +3372,17 @@ export class ChatService {
     this.sweepOneTurns();
     // A check still marked running belonged to the process that is gone.
     this.checks.recover();
-    // So did an Accept that held a thread. It never publishes on its own (acceptance.ts).
-    const unknown = this.deps.store.transaction(() =>
-      recoverAttempts(this.deps.store, this.deps.now()),
-    );
+    // So did an Accept that held a thread. It never publishes on its own (acceptance.ts). An
+    // unknown one whose ledger row is open and whose branch holds its commit had written it, and
+    // the thread moves on.
+    const unknown = this.deps.store.transaction(() => {
+      const left = recoverAttempts(this.deps.store, this.deps.now());
+      for (const row of this.deps.remoteEffects.ledger.startupRows()) {
+        const attempt = row.kind === 'accept' && this.deps.store.acceptanceAttempt(row.id);
+        if (attempt && attempt.state === 'unknown') this.recoverPublished(attempt);
+      }
+      return left;
+    });
     for (const attempt of unknown)
       dropAttemptFolders(attemptFolders(this.deps.home, attempt.taskId, attempt.id), false);
     const rows = this.deps.store.db

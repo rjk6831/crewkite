@@ -9,20 +9,37 @@ import {
   type ChatThread,
   type Command,
   type CommandResult,
+  OPEN_EFFECT_STATES,
   type RemoteEffect,
 } from '@crewkite/contracts';
 import { z } from 'zod';
+import { type LedgerRow, LINE_CHARS, pushGone } from '../effects/ledger.ts';
 import { type RemoteEffects, remoteWritePreview } from '../github/effects.ts';
-import { gitAndGhEnvironment, notGitHubLine } from '../github/remote.ts';
+import {
+  answerLine,
+  gitAndGhEnvironment,
+  listedTip,
+  notGitHubLine,
+  readTarget,
+  rejectedBranch,
+  rewrittenRead,
+  stoppedBeforeSending,
+} from '../github/remote.ts';
+
+export { pushGone } from '../effects/ledger.ts';
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 
 export type ToolRun = { code: number | null; stdout: string; stderr: string };
-/** Runs git or gh in a directory. Null means the tool is not on the search path. */
+/**
+ * Runs git or gh in a directory. Null means the tool is not on the search path. `started` gets the
+ * process group as soon as the tool is spawned.
+ */
 export type ToolRunner = (
   tool: 'git' | 'gh',
   args: string[],
   cwd: string,
+  started?: (group: number) => void,
 ) => Promise<ToolRun | null>;
 
 /** What the git steps after Accept need from the chat service. */
@@ -45,7 +62,14 @@ export type ChatGitHost = {
    * confirms its preview.
    */
   effects: RemoteEffects;
+  /** Puts the thread's open plain pushes on the thread, so its Changes tab shows them. */
+  showPushes?: (taskId: string) => void;
+  /** The thread's title, to name another thread in a line. */
+  title?: (taskId: string) => string | undefined;
 };
+
+/** The heading of the Changes section that lists every held write off the current branch. */
+export const HELD_WRITES = 'Writes with no result';
 
 // These reads talk to the remote too. Two minutes is long enough over a slow link and short
 // enough that a hung credential helper does not hold the Changes tab forever.
@@ -69,6 +93,9 @@ export function toolRunner(environment: NodeJS.ProcessEnv = process.env): ToolRu
     ...gitAndGhEnvironment(environment),
     ...(environment.HOME ? { HOME: environment.HOME } : {}),
     ...(environment.LANG ? { LANG: environment.LANG } : {}),
+    // git's answers are read by their English words, whatever language the person reads.
+    LC_MESSAGES: 'C',
+    LANGUAGE: 'C',
     PATH: directories.join(delimiter),
     GIT_TERMINAL_PROMPT: '0',
     GH_PROMPT_DISABLED: '1',
@@ -83,13 +110,52 @@ export function toolRunner(environment: NodeJS.ProcessEnv = process.env): ToolRu
       } catch {}
     return null;
   };
-  return (tool, args, cwd) => {
+  return (tool, args, cwd, started) => {
     const executable = find(tool);
-    return executable ? runTool(executable, args, cwd, env) : Promise.resolve(null);
+    return executable ? runTool(executable, args, cwd, env, started) : Promise.resolve(null);
   };
 }
 
-function runTool(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+/**
+ * Keeps the last OUTPUT_CHARS of a tool's output. A cut drops the line it lands in, and the rest
+ * of that line as it arrives, since part of a line could read as something git never said.
+ */
+function outputTail() {
+  let text = '';
+  let dropping = false;
+  return {
+    add(chunk: string) {
+      let more = chunk;
+      if (dropping) {
+        const end = more.indexOf('\n');
+        if (end < 0) return;
+        more = more.slice(end + 1);
+        dropping = false;
+      }
+      text += more;
+      if (text.length <= OUTPUT_CHARS) return;
+      const cut = text.length - OUTPUT_CHARS;
+      if (text[cut - 1] === '\n') {
+        text = text.slice(cut);
+        return;
+      }
+      const end = text.indexOf('\n', cut);
+      dropping = end < 0;
+      text = dropping ? '' : text.slice(end + 1);
+    },
+    get text() {
+      return text;
+    },
+  };
+}
+
+function runTool(
+  executable: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  started?: (group: number) => void,
+) {
   return new Promise<ToolRun>((settle) => {
     // Its own session has no terminal, so ssh and credential helpers fail fast where they would
     // otherwise wait for a password nobody can type.
@@ -99,8 +165,12 @@ function runTool(executable: string, args: string[], cwd: string, env: NodeJS.Pr
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
+    // Detached, the child leads its own group. A caller that cannot record it keeps what it had.
+    try {
+      if (child.pid) started?.(child.pid);
+    } catch {}
+    const stdout = outputTail();
+    const stderr = outputTail();
     let code: number | null = null;
     let done = false;
     const finish = (extra?: string) => {
@@ -109,7 +179,11 @@ function runTool(executable: string, args: string[], cwd: string, env: NodeJS.Pr
       clearTimeout(limit);
       child.stdout.destroy();
       child.stderr.destroy();
-      settle({ code, stdout, stderr: extra ? `${stderr}\n${extra}` : stderr });
+      settle({
+        code,
+        stdout: stdout.text,
+        stderr: extra ? `${stderr.text}\n${extra}` : stderr.text,
+      });
     };
     const limit = setTimeout(() => {
       try {
@@ -119,12 +193,8 @@ function runTool(executable: string, args: string[], cwd: string, env: NodeJS.Pr
       finish(`${executable.split('/').at(-1)} did not finish within two minutes.`);
     }, RUN_MS);
     limit.unref();
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout = (stdout + chunk.toString('utf8')).slice(-OUTPUT_CHARS);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString('utf8')).slice(-OUTPUT_CHARS);
-    });
+    child.stdout.on('data', (chunk: Buffer) => stdout.add(chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => stderr.add(chunk.toString('utf8')));
     child.once('error', (error) => finish(error.message));
     child.once('exit', (status) => {
       code = status;
@@ -135,6 +205,253 @@ function runTool(executable: string, args: string[], cwd: string, env: NodeJS.Pr
   });
 }
 
+/**
+ * A push of the thread that a read found on the remote becomes the thread's lease for that branch,
+ * and its last push too when `last` says it is the push being tried again.
+ */
+function journalLanded(host: ChatGitHost, row: LedgerRow, sent: string, last: boolean) {
+  const { authority } = row;
+  if (!row.taskId || authority.read !== 'remote-ref') return;
+  const branch = authority.ref.slice('refs/heads/'.length);
+  const remote = authority.remote;
+  host.journal(
+    row.taskId,
+    (current) => ({
+      ...current,
+      ...(last
+        ? { lastPush: { branch, remote, commit: sent, at: host.now(), pullRequestUrl: null } }
+        : {}),
+      pushes: [
+        { branch, remote, commit: sent },
+        ...(current.pushes ?? []).filter(
+          (entry) => entry.branch !== branch || entry.remote !== remote,
+        ),
+      ].slice(0, 64),
+    }),
+    `${remote} shows the earlier push of ${branch}.`,
+  );
+}
+
+/** What a read left an open push row waiting on. */
+type PushLeft = 'running' | 'unreadable' | 'moved';
+
+/** The commit the thread last pushed to that branch of that remote, which its next push leases on. */
+function leaseOf(host: ChatGitHost, row: LedgerRow): string | null {
+  const { authority } = row;
+  if (!row.taskId || authority.read !== 'remote-ref') return null;
+  const thread = host.thread(row.taskId);
+  const branch = authority.ref.slice('refs/heads/'.length);
+  const same = (entry: { branch: string; remote: string }) =>
+    entry.branch === branch && entry.remote === authority.remote;
+  const last = thread?.lastPush;
+  return thread?.pushes?.find(same)?.commit ?? (last && same(last) ? last.commit : null);
+}
+
+/**
+ * Whether `tip` holds `commit`, read in the project alone. Nothing is fetched, so a tip the project
+ * does not have answers null.
+ */
+async function holds(run: ToolRunner, root: string, commit: string, tip: string) {
+  if (tip === commit) return true;
+  const ran = await run('git', ['merge-base', '--is-ancestor', commit, tip], root);
+  return ran?.code === 0 ? true : ran?.code === 1 ? false : null;
+}
+
+/** The push URLs of `remote` as git lists them now, or null when git cannot list them. */
+async function pushUrls(run: ToolRunner, root: string, remote: string) {
+  const listed = await run('git', ['remote', 'get-url', '--push', '--all', remote], root);
+  if (listed?.code !== 0) return null;
+  const urls = listed.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return urls.length ? urls : null;
+}
+
+const sameUrls = (one: readonly string[] | null, other: readonly string[]) =>
+  one?.length === other.length && one.every((url, n) => url === other[n]);
+
+/** One push URL's read: the URL git actually read, and the tip of the ref there, or ''. */
+type UrlRead = { read: string; tip: string } | null;
+
+/**
+ * Reads `ref` at one push URL, once for a push or a Check however many rows name it. git applies
+ * insteadOf to the URL it is given, so the read can go somewhere else, and the line says where.
+ */
+async function readUrl(
+  run: ToolRunner,
+  root: string,
+  url: string,
+  ref: string,
+  cache: Map<string, UrlRead>,
+): Promise<UrlRead> {
+  const key = `${url}\n${ref}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const target = await run('git', ['ls-remote', '--get-url', url], root);
+  const read = target ? readTarget(target.code, target.stdout) : null;
+  // A read whose URL git cannot name proves nothing, so it counts as a read that failed.
+  const listed = read === null ? null : await run('git', ['ls-remote', url, ref], root);
+  const value =
+    read !== null && listed?.code === 0 ? { read, tip: listedTip(listed.stdout, ref) } : null;
+  cache.set(key, value);
+  return value;
+}
+
+/**
+ * Reads the remote for each open plain push row, at the push URLs the row's push went to. A read
+ * only verifies a row, when every one of those URLs holds its commit at the tip or below later
+ * commits, or leaves it unresolved with a line that says what the read showed. It never refuses
+ * one, since only git's own answer to a push it ran can. A URL git rewrites with insteadOf is
+ * read somewhere else, so that read proves nothing about the URL. `landed` hears each row the
+ * read moved to verified. It answers, by row, what each row still open waits on.
+ */
+async function readPushes(
+  host: ChatGitHost,
+  rows: LedgerRow[],
+  root: string,
+  run: ToolRunner,
+  landed: (row: LedgerRow, sent: string) => void,
+  cache: Map<string, UrlRead>,
+): Promise<Map<string, PushLeft>> {
+  const { ledger } = host.effects;
+  const left = new Map<string, PushLeft>();
+  for (const row of rows) {
+    const { authority } = row;
+    if (authority.read !== 'remote-ref') continue;
+    const { remote, urls } = authority;
+    // Sampled before the read. A git that ends during it may land the push after the read.
+    const running = !pushGone(row.processGroup);
+    // A group seen gone is cleared, so the proof outlives the next start.
+    if (!running && row.processGroup !== null) ledger.setProcess(row.id, null);
+    const reads: UrlRead[] = [];
+    for (const url of urls) reads.push(await readUrl(run, root, url, authority.ref, cache));
+    const sent = authority.commit;
+    const each: (boolean | null)[] = [];
+    for (const [n, read] of reads.entries())
+      each.push(
+        read?.read === urls[n] ? (read.tip ? await holds(run, root, sent, read.tip) : false) : null,
+      );
+    if (each.every((one) => one === true)) {
+      if (ledger.advance(row.id, 'verified')) {
+        if (row.taskId) host.showPushes?.(row.taskId);
+        landed(row, sent);
+      }
+      continue;
+    }
+    const branch = authority.ref.slice('refs/heads/'.length);
+    const at = `${branch} on ${remote}`;
+    const said: string[] = [];
+    // A remote git no longer lists has no URLs to compare, and the read says it could not read it.
+    const current = await pushUrls(run, root, remote);
+    if (current && !sameUrls(current, urls))
+      said.push(
+        `The push URLs of ${remote} changed since this push, so CrewKite read the ones it pushed to.`,
+      );
+    const rewritten = reads.findIndex((read, n) => read && read.read !== urls[n]);
+    const tip = reads[0]?.tip ?? '';
+    let again = `Choose Check to read ${remote} again, or settle it yourself.`;
+    if (reads.includes(null)) {
+      said.push(`CrewKite could not read ${remote}.`);
+      left.set(row.id, 'unreadable');
+    } else if (rewritten >= 0) {
+      // insteadOf sends every read of that URL elsewhere, so another Check cannot settle it.
+      said.push(rewrittenRead(reads[rewritten]?.read ?? '', urls[rewritten] ?? ''));
+      again = '';
+    } else if (urls.length > 1)
+      said.push(
+        `${remote} has ${urls.length} push URLs, and not every one holds ${sent.slice(0, 12)} on ${branch}.`,
+      );
+    else if (!tip) said.push(`${branch} is not on ${remote} now.`);
+    // The push leased on this commit. The read cannot tell a push that never landed from one
+    // someone set back since, so it says only what the branch holds now.
+    else if (tip === leaseOf(host, row))
+      said.push(
+        `${at} does not hold ${sent.slice(0, 12)} now. It is at ${tip.slice(0, 12)}, where this thread last pushed it.`,
+      );
+    else if (each[0] === null) {
+      said.push(
+        `${at} holds ${tip.slice(0, 12)}, which this project does not have. Fetch it, then choose Check again.`,
+      );
+      again = '';
+    } else
+      said.push(
+        `${at} holds ${tip.slice(0, 12)} and this push sent ${sent.slice(0, 12)}. A later push may have moved it.`,
+      );
+    if (running) said.push('Its git may still be running.');
+    if (again) said.push(again);
+    if (running) left.set(row.id, 'running');
+    else if (!left.has(row.id)) left.set(row.id, 'moved');
+    ledger.advance(row.id, 'unresolved', said.join(' '));
+    if (row.taskId) host.showPushes?.(row.taskId);
+  }
+  return left;
+}
+
+/**
+ * Check for one plain push row: a read of the remote, which sends nothing. Returns whether the row
+ * is still open, for a settle by hand that may follow.
+ */
+export async function reconcilePush(
+  host: ChatGitHost,
+  effectId: string,
+): Promise<{ result: CommandResult; open: boolean }> {
+  const { ledger } = host.effects;
+  const row = ledger.get(effectId);
+  if (row?.kind !== 'push' || row.authority.read !== 'remote-ref' || !row.taskId)
+    return { result: blocked('remote-effect-not-found', 'Read the thread again.'), open: false };
+  const { remote } = row.authority;
+  const branch = row.authority.ref.slice('refs/heads/'.length);
+  // Nothing was read here, so nothing arms a settle by hand.
+  const root = host.projectRoot(row.taskId);
+  if (!root)
+    return {
+      result: blocked('project-not-found', 'Add the project again, then choose Check.'),
+      open: false,
+    };
+  if (OPEN_EFFECT_STATES.includes(row.state)) {
+    const run = host.run ?? toolRunner();
+    // The thread's next push goes to the URLs git lists now, so only a push to those becomes its
+    // lease.
+    const current = await pushUrls(run, root, remote);
+    await readPushes(
+      host,
+      [row],
+      root,
+      run,
+      (landed, sent) => {
+        if (landed.authority.read !== 'remote-ref' || !sameUrls(current, landed.authority.urls))
+          return;
+        // The thread's latest accepted commit on its branch becomes its last push too, so
+        // Changes stops offering Push for a commit the remote shows.
+        const accepted = landed.taskId ? host.thread(landed.taskId)?.lastAcceptance : null;
+        journalLanded(host, landed, sent, accepted?.commit === sent && accepted.branch === branch);
+      },
+      new Map(),
+    );
+  }
+  host.showPushes?.(row.taskId);
+  const now = ledger.get(effectId) ?? row;
+  if (now.state === 'verified' || now.state === 'committed')
+    return {
+      result: { outcome: 'applied', next: `${remote} shows the push of ${branch}.` },
+      open: false,
+    };
+  if (!OPEN_EFFECT_STATES.includes(now.state))
+    return {
+      result: blocked('push-settled', now.lastError ?? `This push ended ${now.state}.`),
+      open: false,
+    };
+  const line = now.lastError ?? `CrewKite cannot tell whether ${remote} took this push.`;
+  return {
+    result:
+      now.state === row.state && now.lastError === row.lastError
+        ? blocked('push-unchanged', `CrewKite checked ${remote} again. Nothing changed.`)
+        : blocked(pushGone(now.processGroup) ? 'push-unresolved' : 'push-running', line),
+    open: true,
+  };
+}
+
 const lastLine = (text: string) =>
   text
     .split(/\r?\n/)
@@ -142,6 +459,18 @@ const lastLine = (text: string) =>
     .filter(Boolean)
     .at(-1)
     ?.slice(0, REASON_CHARS);
+
+/**
+ * git's answer line, whole, as a ledger row's line, or `otherwise` when it is too long to keep
+ * whole. A cut line could read as something git never said.
+ */
+const rowLine = (stderr: string, otherwise: string) => {
+  const line = answerLine(stderr);
+  return line && line.length <= LINE_CHARS ? line : otherwise;
+};
+
+/** The most push URLs one row records. */
+const MOST_URLS = 16;
 
 const blocked = (reason: string, next: string): CommandResult => ({
   outcome: 'blocked',
@@ -158,8 +487,48 @@ export async function pushChatBranch(
   host: ChatGitHost,
   payload: Payload<'PushChatBranch'>,
 ): Promise<CommandResult> {
-  const thread = host.thread(payload.taskId);
-  if (!thread) return blocked('task-not-found', 'Open the thread again.');
+  try {
+    return await pushBranch(host, payload);
+  } finally {
+    host.showPushes?.(payload.taskId);
+  }
+}
+
+async function pushBranch(
+  host: ChatGitHost,
+  payload: Payload<'PushChatBranch'>,
+): Promise<CommandResult> {
+  const found = host.thread(payload.taskId);
+  if (!found) return blocked('task-not-found', 'Open the thread again.');
+  const root = host.projectRoot(payload.taskId);
+  if (!root) return blocked('project-not-found', 'Add the project again, then push.');
+  const run = host.run ?? toolRunner();
+  // Every open push of this thread is read first, whatever branch it names. Each Accept writes a
+  // new branch, so a push left open on an earlier one would otherwise never be read again.
+  const pushing = `${payload.remote} refs/heads/${payload.branch}`;
+  // Both reads of this push share what they read, so each push URL is read once.
+  const cache = new Map<string, UrlRead>();
+  const mine = host.effects.ledger.openOf('push', payload.taskId);
+  // A push becomes the thread's lease only when it went to the URLs git pushes to now.
+  const current = new Map<string, string[] | null>();
+  for (const row of mine)
+    if (row.authority.read === 'remote-ref' && !current.has(row.authority.remote))
+      current.set(row.authority.remote, await pushUrls(run, root, row.authority.remote));
+  await readPushes(
+    host,
+    mine,
+    root,
+    run,
+    (row, sent) => {
+      if (
+        row.authority.read === 'remote-ref' &&
+        sameUrls(current.get(row.authority.remote) ?? null, row.authority.urls)
+      )
+        journalLanded(host, row, sent, row.subject === pushing);
+    },
+    cache,
+  );
+  const thread = host.thread(payload.taskId) ?? found;
   const accepted = thread.lastAcceptance;
   if (accepted?.branch !== payload.branch || !accepted.commit)
     return blocked('branch-not-accepted', 'Accept the changes to this branch, then push.');
@@ -178,7 +547,7 @@ export async function pushChatBranch(
   };
   const same = (entry: { branch: string; remote: string }) =>
     entry.branch === payload.branch && entry.remote === payload.remote;
-  const journal = (plain = false) =>
+  const journal = (plain = false, sent = commit) =>
     host.journal(
       payload.taskId,
       (current) => ({
@@ -186,14 +555,14 @@ export async function pushChatBranch(
         lastPush: {
           branch: payload.branch,
           remote: payload.remote,
-          commit,
+          commit: sent,
           at: host.now(),
           pullRequestUrl: null,
         },
         ...(plain
           ? {
               pushes: [
-                { branch: payload.branch, remote: payload.remote, commit },
+                { branch: payload.branch, remote: payload.remote, commit: sent },
                 ...(current.pushes ?? []).filter((entry) => !same(entry)),
               ].slice(0, 64),
             }
@@ -224,9 +593,6 @@ export async function pushChatBranch(
     journal();
     return { outcome: 'already-applied', data: result };
   }
-  const root = host.projectRoot(payload.taskId);
-  if (!root) return blocked('project-not-found', 'Add the project again, then push.');
-  const run = host.run ?? toolRunner();
   // The push sends the journaled object, so a local branch that moved after Accept changes
   // nothing. The object has to exist here.
   const known = await run('git', ['cat-file', '-e', `${commit}^{commit}`], root);
@@ -247,25 +613,160 @@ export async function pushChatBranch(
   if (read.kind !== 'github') {
     // Plain git with a lease works for any remote git can reach. Only the GitHub parts need a
     // GitHub repository.
-    const expected = thread.pushes?.find(same)?.commit ?? legacy;
+    let expected = thread.pushes?.find(same)?.commit ?? legacy;
     const ref = `refs/heads/${payload.branch}`;
+    const { ledger } = host.effects;
+    const subject = `${payload.remote} ${ref}`;
+    const already = { outcome: 'already-applied' as const, data: result };
+    // A push of this thread that landed becomes the lease, also one a crash kept from the journal.
+    // Without it the next push names an older commit and is refused.
+    const adopt = (sent: string) => {
+      if (sent !== expected) journal(true, sent);
+      expected = sent;
+      return sent === commit;
+    };
+    // The row keeps the URLs this push goes to, so a later read goes where the push went.
+    const urls = await pushUrls(run, root, payload.remote);
+    if (!urls)
+      return blocked(
+        'remote-unreadable',
+        `git lists no push URL for ${payload.remote}. Check the remote, then push again.`,
+      );
+    if (urls.length > MOST_URLS)
+      return blocked(
+        'remote-too-many-urls',
+        `${payload.remote} has ${urls.length} push URLs. CrewKite pushes to at most ${MOST_URLS}.`,
+      );
+    const landed = ledger.lastDone('push', subject, payload.taskId)?.authority;
+    if (
+      landed?.read === 'remote-ref' &&
+      sameUrls(landed.urls, urls) &&
+      landed.commit !== expected &&
+      adopt(landed.commit)
+    )
+      return already;
+    const authority = { read: 'remote-ref' as const, remote: payload.remote, ref, commit, urls };
+    // A push of this branch from any thread of this project that has no result is read on the
+    // remote before anything is sent again. One that is not there may still land while its git
+    // runs.
+    const earlier = ledger.open('push', subject, payload.taskId);
+    if (earlier.length) {
+      // The thread's own rows were read above with the same cache, so none of them lands here.
+      const left = await readPushes(host, earlier, root, run, () => {}, cache);
+      // A row whose remote could not be read holds this push only where the two share a URL.
+      const unread = earlier.find(
+        (row) =>
+          left.get(row.id) === 'unreadable' &&
+          row.authority.read === 'remote-ref' &&
+          row.authority.urls.some((url) => urls.includes(url)),
+      );
+      if (unread) {
+        const owner =
+          unread.taskId === payload.taskId
+            ? 'this thread'
+            : `the thread ${host.title?.(unread.taskId ?? '') ?? unread.taskId}`;
+        return blocked(
+          'remote-unreadable',
+          `A push of ${payload.branch} from ${owner} has no result, and ${payload.remote} could not be read to settle it. Choose Check on it or settle it under ${HELD_WRITES} in Changes, then push again.`,
+        );
+      }
+      if (earlier.some((row) => left.get(row.id) === 'running'))
+        return blocked(
+          'push-running',
+          `A push of this branch is still running. Wait for it to end, or choose Check on it or settle it under ${HELD_WRITES} in Changes. Then push again.`,
+        );
+      // Only a read of the push URL itself shows the commit there. Otherwise git is asked, and it
+      // answers up to date when the commit is there.
+      if (
+        urls.every((url) => {
+          const shown = cache.get(`${url}\n${ref}`);
+          return shown?.read === url && shown.tip === commit;
+        })
+      ) {
+        // The remote has the commit and no row of this thread says so. The row keeps the lease
+        // from moving back to an older push.
+        ledger.record({
+          id: ledger.id(),
+          kind: 'push',
+          taskId: payload.taskId,
+          subject,
+          authority,
+          state: 'verified',
+        });
+        journal(true);
+        return already;
+      }
+    }
+    const effectId = ledger.id();
+    ledger.record({
+      id: effectId,
+      kind: 'push',
+      taskId: payload.taskId,
+      subject,
+      authority,
+      state: 'requested',
+    });
     const sent = await run(
       'git',
       ['push', payload.remote, `${commit}:${ref}`, `--force-with-lease=${ref}:${expected ?? ''}`],
       root,
+      (group) => ledger.setProcess(effectId, group),
     );
-    if (!sent) return blocked('git-missing', 'Install Git, then push again.');
+    // git has exited, or never started.
+    ledger.setProcess(effectId, null);
+    if (!sent) {
+      ledger.advance(effectId, 'refused', 'Git could not start, so nothing was sent.');
+      return blocked('git-missing', 'Install Git, then push again.');
+    }
     if (sent.code === 0) {
+      ledger.advance(effectId, 'committed');
       journal(true);
+      // The branch now holds this commit at the same URLs, and with it every earlier push of the
+      // thread it builds on.
+      for (const row of ledger.open('push', subject, payload.taskId))
+        if (
+          row.taskId === payload.taskId &&
+          row.authority.read === 'remote-ref' &&
+          sameUrls(row.authority.urls, urls) &&
+          (await holds(run, root, row.authority.commit, commit))
+        )
+          ledger.advance(row.id, 'verified');
       return { outcome: 'applied', data: result };
     }
-    if (/stale info|\[rejected\]|\[remote rejected\]|non-fast-forward/i.test(sent.stderr))
-      return blocked(
-        `${payload.branch} changed on ${payload.remote} since you last saw it.`,
-        'Fetch it, check what is there, then push again from a terminal.',
+    // Only git's own answer refuses a push, and only with one push URL: git pushes to each in
+    // turn, so with more than one a failure may follow a push that landed. A null code is a git
+    // this controller killed, which may have sent everything first.
+    const final = sent.code !== null && urls.length === 1;
+    const why = answerLine(sent.stderr);
+    const rejected = rejectedBranch(sent.stderr, payload.branch, commit);
+    if (rejected) {
+      ledger.advance(
+        effectId,
+        final ? 'refused' : 'unresolved',
+        rowLine(
+          sent.stderr,
+          rejected === 'declined'
+            ? `${payload.remote} declined the push.`
+            : 'git refused the push because the branch moved.',
+        ),
       );
+      return rejected === 'declined'
+        ? blocked(
+            `${payload.remote} declined the push of ${payload.branch}.`,
+            'Read what it said, then push again.',
+          )
+        : blocked(
+            `${payload.branch} changed on ${payload.remote} since you last saw it.`,
+            'Fetch it, check what is there, then push again from a terminal.',
+          );
+    }
+    ledger.advance(
+      effectId,
+      final && stoppedBeforeSending(sent.stderr) ? 'refused' : 'unresolved',
+      rowLine(sent.stderr, 'git push ended without a result.'),
+    );
     return blocked(
-      lastLine(sent.stderr) ?? 'git push failed.',
+      why?.slice(0, REASON_CHARS) ?? 'git push failed.',
       'Check the remote and your git credentials, then push again.',
     );
   }
@@ -544,7 +1045,10 @@ export async function readChatBranchStatus(
     pushUrl?.code === 0
       ? await run('git', ['ls-remote', pushUrl.stdout.trim(), `refs/heads/${payload.branch}`], root)
       : pushUrl;
-  const tipSha = tip?.code === 0 ? tip.stdout.trim().split(/\s+/)[0] : undefined;
+  const tipSha =
+    tip?.code === 0
+      ? listedTip(tip.stdout, `refs/heads/${payload.branch}`) || undefined
+      : undefined;
   let reason: string | null = null;
   if (tipSha && tipSha !== commit)
     reason = 'The branch now points at a newer commit than the one you accepted.';

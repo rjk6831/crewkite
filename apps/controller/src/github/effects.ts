@@ -8,6 +8,7 @@ import {
   type Command,
   type CommandResult,
   canonicalJson,
+  type EffectState,
   type GitHubRepository,
   MAX_MERGE_CHECKS,
   MAX_REVIEW_COMMENTS,
@@ -25,6 +26,7 @@ import {
 import { createOwnedProjectCommandRunner } from '../commands/owned-runner.ts';
 import type { OwnedProjectCommandExecution } from '../commands/project-command.ts';
 import { executablePin } from '../commands/task-operations.ts';
+import { EffectLedger } from '../effects/ledger.ts';
 import { git } from '../host/source.ts';
 import { groupAbsent } from '../host/worker.ts';
 import type { Store } from '../store/index.ts';
@@ -39,18 +41,26 @@ import {
   reviewCommentsByFile,
 } from './read.ts';
 import {
+  answerLine,
   gitAndGhEnvironment,
   githubHosts,
+  listedTip,
   type RemoteRead,
   readRemote,
+  readTarget,
+  rejectedBranch,
+  rewrittenRead,
   type SshHost,
   sshHost,
+  stoppedBeforeSending,
+  withoutUserinfo,
 } from './remote.ts';
 
 // Every write CrewKite makes to a GitHub remote goes through here and the remote_effects table.
 // A write is a proposal until the person confirms it. It is journaled as sent before its process
 // starts. A write whose result CrewKite cannot trust stays unknown until a read of the remote
-// settles it, and nothing sends it again on a guess.
+// settles it, and nothing sends it again on a guess. Each confirmed write also has a row of the
+// same ID in the effect ledger, which moves with this record in the same transaction.
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 type Tool = 'git' | 'gh';
@@ -76,7 +86,8 @@ const greenConclusions = new Set(['success', 'neutral', 'skipped']);
 /** What one process did. Only a quiescent exit with a code is evidence of a result. */
 type Ran =
   | { kind: 'unlaunched' }
-  | { kind: 'exited'; code: number; stdout: string; stderr: string }
+  /** `cut` says stderr went past its bound, so its end is missing. */
+  | { kind: 'exited'; code: number; stdout: string; stderr: string; cut: boolean }
   | { kind: 'lost'; stderr: string };
 /** What a read of the remote showed about one write. */
 type Seen =
@@ -144,6 +155,46 @@ function clipBytes(text: string, bytes: number) {
 }
 
 const repositoryName = (repo: GitHubRepository) => `${repo.host}/${repo.owner}/${repo.name}`;
+
+/**
+ * The hidden line that ends the body of every pull request CrewKite opens. GitHub renders an HTML
+ * comment as nothing. A reconcile looks for it before it reads anything else, so a pull request
+ * opened before a crash is adopted and not opened again.
+ */
+export const pullRequestMarker = (effectId: string) => `<!-- crewkite-effect ${effectId} -->`;
+const markedBody = (body: string, effectId: string) =>
+  body ? `${body}\n\n${pullRequestMarker(effectId)}` : pullRequestMarker(effectId);
+/** Whether the marker is the body's last line. A quote of it further up proves nothing. */
+const endsWithMarker = (body: unknown, marker: string) =>
+  typeof body === 'string' &&
+  body.replace(/\r\n/g, '\n').trimEnd().split('\n').at(-1)?.trim() === marker;
+
+/** What one write acts on, as the effect ledger names it. */
+function ledgerSubject({ target, request }: Pick<RemoteEffect, 'target' | 'request'>): string {
+  const repo = repositoryName(target.repo);
+  switch (request.kind) {
+    case 'push':
+      return `${request.remote} refs/heads/${target.branch}`;
+    case 'pr-open':
+      return `${repo} refs/heads/${target.branch}`;
+    case 'rerun':
+      return `${repo} run ${request.runId}`;
+    case 'review-reply':
+      return `${repo}#${target.pr} comment ${request.commentId}`;
+    default:
+      return `${repo}#${target.pr}`;
+  }
+}
+
+/** The ledger state of each record state. A proposal has no ledger row: nothing may go out yet. */
+const ledgerStates: Record<Exclude<RemoteEffect['state'], 'proposed'>, EffectState> = {
+  confirmed: 'requested',
+  sent: 'dispatched',
+  applied: 'committed',
+  unknown: 'unresolved',
+  refused: 'refused',
+  cancelled: 'cancelled',
+};
 const sameRepository = (left: GitHubRepository, right: GitHubRepository) =>
   left.host === right.host &&
   left.owner.toLowerCase() === right.owner.toLowerCase() &&
@@ -154,7 +205,7 @@ const sameRepository = (left: GitHubRepository, right: GitHubRepository) =>
  * the exact command lines the preview shows.
  */
 export function remoteWriteCommand(
-  effect: Pick<RemoteEffect, 'target' | 'request'>,
+  effect: Pick<RemoteEffect, 'id' | 'target' | 'request'>,
   input: string,
 ): { tool: Tool; argv: string[]; body: Json | null } {
   const { target, request } = effect;
@@ -182,7 +233,7 @@ export function remoteWriteCommand(
     case 'pr-open':
       return api('POST', `${repo}/pulls`, {
         title: request.title,
-        body: request.body,
+        body: markedBody(request.body, effect.id),
         head: target.branch,
         base: target.baseRef,
         draft: request.draft,
@@ -230,7 +281,9 @@ export function remoteWriteCommand(
 const quoted = (word: string) => (/^[A-Za-z0-9_./:=@%+-]+$/.test(word) ? word : `'${word}'`);
 
 /** The exact write in words, as the confirmation shows it. */
-export function remoteWritePreview(effect: Pick<RemoteEffect, 'target' | 'request'>): string {
+export function remoteWritePreview(
+  effect: Pick<RemoteEffect, 'id' | 'target' | 'request'>,
+): string {
   const { target, request } = effect;
   const where = repositoryName(target.repo);
   const pr = `pull request #${target.pr} on ${where}`;
@@ -250,6 +303,7 @@ export function remoteWritePreview(effect: Pick<RemoteEffect, 'target' | 'reques
         `Title: ${request.title}`,
         'Body:',
         request.body || '(empty)',
+        `The body ends with ${pullRequestMarker(effect.id)}, which GitHub does not show. CrewKite finds this pull request by it after a restart.`,
       );
       break;
     case 'pr-update':
@@ -309,19 +363,24 @@ function githubSaid(stdout: string, stderr: string): string {
 
 /**
  * The remote's own refusal in a failed command, or null when the output does not prove the write
- * was turned away. A refused write applied nothing. Anything else may have landed.
+ * was turned away. A refused write applied nothing. Anything else may have landed. A push follows
+ * the rules of a push to any other remote (ADR 0064): only git's own answer counts, and only with
+ * one push URL, since git pushes to each in turn.
  */
-function refusal(effect: RemoteEffect, stdout: string, stderr: string): string | null {
-  const line = lastLine(stderr) ?? '';
+function refusal(
+  effect: RemoteEffect,
+  stdout: string,
+  stderr: string,
+  pushUrls: number,
+): string | null {
   if (effect.request.kind === 'push') {
-    if (/stale info|\[rejected\]|\[remote rejected\]|non-fast-forward/i.test(stderr))
-      return `${effect.target.branch} changed on ${effect.request.remote} since you last saw it.`;
-    // Each of these stops git before it sends anything.
-    return /permission denied|authentication failed|could not read (?:username|password)|repository not found|does not appear to be a git repository|src refspec/i.test(
-      stderr,
-    )
-      ? line
-      : null;
+    if (pushUrls !== 1) return null;
+    const { remote } = effect.request;
+    const branch = effect.target.branch ?? '';
+    const rejected = rejectedBranch(stderr, branch, effect.request.commit);
+    if (rejected === 'declined') return `${remote} declined the push of ${branch}.`;
+    if (rejected) return `${branch} changed on ${remote} since you last saw it.`;
+    return stoppedBeforeSending(stderr) ? (answerLine(stderr) ?? null) : null;
   }
   return /\(HTTP 4\d\d\)|^GraphQL:|gh auth login|authentication required|"status":\s*"4\d\d"/im.test(
     `${stdout}\n${stderr}`,
@@ -416,6 +475,8 @@ function checkState(name: string, head: string, runs: unknown, statuses: unknown
 }
 
 export class RemoteEffects {
+  /** The effect ledger. A chat thread's Accept, a plain push and a webhook post write to it too. */
+  readonly ledger: EffectLedger;
   private readonly deps: RemoteEffectsDeps;
   /** Writes and reads running in this controller, by effect. A second action on one waits. */
   private readonly active = new Map<string, Promise<CommandResult>>();
@@ -429,6 +490,7 @@ export class RemoteEffects {
 
   constructor(deps: RemoteEffectsDeps) {
     this.deps = deps;
+    this.ledger = new EffectLedger(deps);
   }
 
   /** The thread's writes, oldest first. A thread with more than the cap shows its newest. */
@@ -554,9 +616,22 @@ export class RemoteEffects {
     if (!parsed.success)
       return blocked('invalid-remote-write', 'The write does not name its target.');
     this.clearLeftover({ id: '', taskId: payload.taskId, kind: payload.request.kind });
-    const held = this.deps.store
+    let held = this.deps.store
       .remoteEffects(payload.taskId)
       .find((effect) => effect.kind === payload.request.kind && inFlight.includes(effect.state));
+    // A click again after a write that went out reads the remote before anything is sent. The
+    // same write the remote already shows answers as done and goes out no second time.
+    if (held && held.state !== 'confirmed') {
+      await this.reconcile({ effectId: held.id });
+      held = this.deps.store.remoteEffect(held.id);
+      if (
+        held?.state === 'applied' &&
+        canonicalJson([held.target, held.request]) ===
+          canonicalJson([parsed.data.target, parsed.data.request])
+      )
+        return { ...this.answer(held), outcome: 'already-applied' };
+      if (held && !inFlight.includes(held.state)) held = undefined;
+    }
     if (held)
       return {
         ...this.answer(held),
@@ -658,6 +733,18 @@ export class RemoteEffects {
             : 'The remote shows nothing yet, and the process that sent this write still runs. Reconcile again once it has ended.',
         };
       }
+      // A read never refuses a push (ADR 0064). A branch that is missing or holds another commit
+      // may have taken this one and moved on, so the write stays unknown for Check or Settle.
+      if (seen.result === 'absent' && effect.kind === 'push') {
+        if (effect.state === 'sent') this.save({ ...effect, state: 'unknown' });
+        this.unproven.add(effect.id);
+        return {
+          ...this.answer({ ...effect, state: 'unknown' }),
+          outcome: 'blocked',
+          reason: 'remote-write-unproven',
+          next: clip(`${seen.reason} Choose Check to read it again, or settle it yourself.`),
+        };
+      }
       const settled: RemoteEffect =
         seen.result === 'applied'
           ? {
@@ -672,7 +759,8 @@ export class RemoteEffects {
               observed: { at: now, result: 'absent', created: null },
               reason: clip(seen.reason),
             };
-      this.save(settled);
+      // A read of the remote showed it, so the ledger holds it as verified.
+      this.save(settled, settled.state === 'applied' ? 'verified' : undefined);
       this.unproven.delete(effect.id);
       return this.answer(settled);
     });
@@ -712,7 +800,8 @@ export class RemoteEffects {
         : 'You checked GitHub and marked this as not sent.',
       settled: { at: this.deps.now(), by: 'person', note: payload.note.trim() },
     };
-    this.put(settled);
+    // The ledger keeps the person's word apart from a result CrewKite saw.
+    this.put(settled, 'settled', settled.reason);
     this.unproven.delete(effect.id);
     // The settle itself applied, whichever way the person settled the write.
     return {
@@ -955,6 +1044,24 @@ export class RemoteEffects {
         });
   }
 
+  /**
+   * How many push URLs a push's remote has now, or 0 when git cannot list them. git reads them
+   * with the person's own config, as the push did.
+   */
+  private async pushUrls(effect: RemoteEffect): Promise<number> {
+    const root = this.root(effect.taskId);
+    if (effect.request.kind !== 'push' || !root) return 0;
+    const listed = await this.run(
+      'git',
+      ['remote', 'get-url', '--push', '--all', effect.request.remote],
+      realpathSync(root),
+      effect.target.repo,
+      READ_MS,
+    );
+    if (listed.kind !== 'exited' || listed.code !== 0) return 0;
+    return listed.stdout.split('\n').filter((line) => line.trim()).length;
+  }
+
   /** Whether the write's process is gone: none is recorded, or its group no longer exists. */
   private ended(effectId: string): boolean {
     const group = this.deps.store.remoteEffectProcess(effectId);
@@ -1057,7 +1164,11 @@ export class RemoteEffects {
                 'GitHub says a pull request from this branch is open, and it could not be read.',
             });
       }
-      const refused = refusal(effect, ran.stdout, ran.stderr);
+      // git's last word is past the cut, so a push whose stderr was cut is never refused.
+      const refused =
+        effect.request.kind === 'push' && ran.cut
+          ? null
+          : refusal(effect, ran.stdout, ran.stderr, await this.pushUrls(effect));
       if (refused)
         return end({
           state: 'refused',
@@ -1065,7 +1176,12 @@ export class RemoteEffects {
           reason: clip(refused),
         });
     }
-    const said = lastLine(ran.stderr);
+    const said =
+      effect.request.kind !== 'push'
+        ? lastLine(ran.stderr)
+        : ran.kind === 'exited' && !ran.cut
+          ? answerLine(ran.stderr)
+          : undefined;
     return end({
       state: 'unknown',
       reason: clip(
@@ -1219,15 +1335,32 @@ export class RemoteEffects {
     const applied = (created: Created | null = null): Seen => ({ result: 'applied', created });
     switch (request.kind) {
       case 'push': {
-        // The push went to the push URL, so that is where it is read back.
+        // The push went to the push URL, so that is where it is read back, with the person's own
+        // config as the push had it.
         const root = this.root(effect.taskId);
-        let url: string;
-        try {
-          if (!root) throw Error('missing');
-          url = git(root, ['remote', 'get-url', '--push', request.remote]).toString('utf8').trim();
-        } catch {
-          return { unreadable: `${request.remote} is no longer a remote of the project.` };
-        }
+        const gone = { unreadable: `${request.remote} is no longer a remote of the project.` };
+        if (!root) return gone;
+        const listed = await this.run(
+          'git',
+          ['remote', 'get-url', '--push', request.remote],
+          realpathSync(root),
+          target.repo,
+          READ_MS,
+        );
+        const url = listed.kind === 'exited' && listed.code === 0 ? listed.stdout.trim() : '';
+        if (!url) return gone;
+        // insteadOf can send the read elsewhere, and a read of another URL proves nothing here.
+        const where = await this.run(
+          'git',
+          ['ls-remote', '--get-url', url],
+          realpathSync(root),
+          target.repo,
+          READ_MS,
+        );
+        const read = where.kind === 'exited' ? readTarget(where.code, where.stdout) : null;
+        if (read === null)
+          return { unreadable: withoutUserinfo(`git could not say where it reads ${url}.`) };
+        if (read !== url) return { unreadable: rewrittenRead(read, url) };
         const ran = await this.run(
           'git',
           ['ls-remote', url, `refs/heads/${target.branch}`],
@@ -1237,10 +1370,11 @@ export class RemoteEffects {
         );
         if (ran.kind !== 'exited' || ran.code !== 0)
           return {
-            unreadable:
+            unreadable: withoutUserinfo(
               (ran.kind === 'unlaunched' ? '' : lastLine(ran.stderr)) || 'git ls-remote failed.',
+            ),
           };
-        const sha = ran.stdout.trim().split(/\s+/)[0] ?? '';
+        const sha = listedTip(ran.stdout, `refs/heads/${target.branch}`);
         if (sha === request.commit) return applied();
         return absent(
           sha
@@ -1254,13 +1388,42 @@ export class RemoteEffects {
         if (!read.ok) return { unreadable: read.reason };
         if (!Array.isArray(read.body))
           return { unreadable: 'GitHub answered in a form CrewKite cannot read.' };
-        // An open pull request at the pushed head, or one GitHub opened after the person
-        // confirmed that is still open or was merged. One closed without a merge is never
-        // adopted, even when it is new: the thread could not go on with it. An older one from the
-        // same branch name is not this write.
+        // A pull request whose body ends with this write's marker is this write. It is adopted
+        // when it is the only one from the confirmed branch onto the confirmed base that is open
+        // or merged; its head may have moved since. One closed without a merge was not merged, so
+        // the write reads absent. Anything else that carries the marker is left for the person to
+        // check. With no marker, the read falls back to an open pull request at the pushed head,
+        // or one GitHub opened after the person confirmed that is still open or was merged. One
+        // closed without a merge is never adopted then, even when it is new: the thread could not
+        // go on with it. An older one from the same branch name is not this write.
         const since = Date.parse(effect.confirmation?.at ?? '') - CLOCK_SKEW_MS;
-        const found = read.body
-          .map(object)
+        const marker = pullRequestMarker(effect.id);
+        const pulls = read.body.map(object);
+        const marked = pulls.filter(
+          (pull) =>
+            endsWithMarker(pull?.body, marker) &&
+            object(pull?.head)?.ref === target.branch &&
+            object(pull?.base)?.ref === target.baseRef &&
+            typeof pull?.number === 'number' &&
+            Number.isSafeInteger(pull.number) &&
+            pull.number > 0,
+        );
+        const live = marked.filter(
+          (pull) => pull?.state === 'open' || typeof pull?.merged_at === 'string',
+        );
+        if (live.length === 1) return applied({ pr: live[0]?.number as number });
+        if (live.length > 1)
+          return {
+            unreadable: `${live.length} open or merged pull requests carry this write's marker. Check GitHub yourself.`,
+          };
+        if (marked.length)
+          return absent(`Pull request #${marked[0]?.number} was closed without a merge.`);
+        if (pulls.some((pull) => endsWithMarker(pull?.body, marker)))
+          return {
+            unreadable:
+              "A pull request carries this write's marker from another branch or base. Check GitHub yourself.",
+          };
+        const found = pulls
           .filter((pull): pull is Json => {
             const head = object(pull?.head);
             const live = pull?.state === 'open' || typeof pull?.merged_at === 'string';
@@ -1463,6 +1626,7 @@ export class RemoteEffects {
       code: terminal.value.code,
       stdout: stdout.value.bytes.toString('utf8'),
       stderr: said,
+      cut: stderr.status !== 'fulfilled' || stderr.value.exceeded,
     };
   }
 
@@ -1506,14 +1670,28 @@ export class RemoteEffects {
     return realpathSync(folder);
   }
 
-  private save(effect: RemoteEffect) {
-    this.deps.store.transaction(() => this.put(effect));
+  private save(effect: RemoteEffect, ledger?: EffectState) {
+    this.deps.store.transaction(() => this.put(effect, ledger));
   }
 
-  /** Writes the record and tells the thread, inside the caller's transaction. */
-  private put(effect: RemoteEffect) {
+  /**
+   * Writes the record, moves its ledger row and tells the thread, inside the caller's transaction.
+   * The ledger row is written with the confirmation, so it exists before anything is sent.
+   */
+  private put(effect: RemoteEffect, ledger?: EffectState, note?: string | null) {
     this.deps.store.putRemoteEffect(effect, this.deps.now());
     const { id, kind, state, reason } = effect;
+    if (state === 'cancelled') this.ledger.advance(id, 'cancelled', reason);
+    else if (state !== 'proposed')
+      this.ledger.record({
+        id,
+        kind,
+        taskId: effect.taskId,
+        subject: ledgerSubject(effect),
+        authority: { read: 'remote-effect' },
+        state: ledger ?? ledgerStates[state],
+        error: note ?? (state === 'unknown' || state === 'refused' ? reason : null),
+      });
     this.deps.changed?.(effect.taskId, { id, kind, state, reason });
   }
 
