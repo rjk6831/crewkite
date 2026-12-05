@@ -12,6 +12,7 @@ import {
   type ChatPlanState,
   type GraphBuilder,
   graphGaps,
+  MAX_PLAN_FILE_RANGE_LINES,
   type PlanAssignRule,
   type PlanRecipe,
   pickByRules,
@@ -19,7 +20,7 @@ import {
   rankFamilies,
 } from '@crewkite/contracts';
 import { localPromptRoom, localSliceFileBytes } from '../providers/local/budget.ts';
-import { familyName } from './prompt.ts';
+import { familyName, oneLine } from './prompt.ts';
 
 // The orchestrator proposes a plan and the controller assigns it (ADR 0045). Everything here is a
 // pure function of what it is given, so an assignment replays from the recorded inputs.
@@ -27,29 +28,67 @@ import { familyName } from './prompt.ts';
 /** The fence the orchestrator writes its plan in: a `json` block tagged `plan`. */
 const PLAN_FENCE = /^[ \t]*```json[ \t]+plan[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
-/** A clearly labeled Local plan draft with the wrong fence may get a retry. */
-const UNTYPED_PLAN_FENCE =
-  /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n[\s]*```json[ \t]*\r?\n\s*\{\s*"planId"\s*:/i;
+/** Local may render the heading outside the fence. */
+const LABELED_PLAN_FENCE = /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n\s*```json[ \t]*\r?\n/i;
+const JSON_FENCE = /^[ \t]*```json[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
-/**
- * Whether the orchestrator proposed a plan. A Local draft with an untyped fence still goes
- * through validation, which requires the canonical fence before the plan can run.
- */
-export function hasPlanBlock(reply: string, local = false): boolean {
+type PlanFormat = { local?: boolean; correction?: boolean };
+
+/** Whether the orchestrator explicitly proposed a plan or was asked to correct one. */
+export function hasPlanBlock(reply: string, format: PlanFormat = {}): boolean {
   return (
-    [...reply.matchAll(PLAN_FENCE)].length > 0 ||
     /^[ \t]*```json[ \t]+plan\b/m.test(reply) ||
-    (local && UNTYPED_PLAN_FENCE.test(reply.trimStart()))
+    (format.local === true &&
+      (format.correction === true || LABELED_PLAN_FENCE.test(reply.trimStart())))
   );
 }
 
-/**
- * The plan in the orchestrator's reply, or the reason it cannot be used, in words the orchestrator
- * reads on its second try. The last plan block counts, so a reply that corrects itself works.
- */
-export function parsePlan(reply: string): { plan: ChatPlan } | { error: string } {
+/** Read one complete JSON block without guessing which of several examples is the plan. */
+function localPlanBody(reply: string, format: PlanFormat): string | undefined {
+  if (!format.local) return undefined;
+  const blocks = [...reply.matchAll(JSON_FENCE)];
+  if (blocks.length !== 1) return undefined;
+  const [block] = blocks;
+  const whole = block[0].trim() === reply.trim();
+  return whole || format.correction || LABELED_PLAN_FENCE.test(reply.trimStart())
+    ? block[1]
+    : undefined;
+}
+
+/** An oversized range gets named by file and slice so the planner can find it in the draft. */
+function rangeProblem(value: unknown, path: readonly PropertyKey[]): string | undefined {
+  const [root, index, type, offset] = path;
+  if (
+    root !== 'slices' ||
+    typeof index !== 'number' ||
+    type !== 'fileRanges' ||
+    typeof offset !== 'number' ||
+    path.length !== 4
+  )
+    return undefined;
+  const slice = (value as Partial<ChatPlan> | null)?.slices?.[index];
+  const range = slice?.fileRanges?.[offset];
+  if (
+    !range ||
+    typeof range.path !== 'string' ||
+    !Number.isInteger(range.start) ||
+    !Number.isInteger(range.end)
+  )
+    return undefined;
+  const count = range.end - range.start + 1;
+  if (count <= MAX_PLAN_FILE_RANGE_LINES) return undefined;
+  return `Slice ${slice.id}, ${JSON.stringify(oneLine(range.path))}: lines ${range.start}-${range.end} cover ${count} lines. Use at most ${MAX_PLAN_FILE_RANGE_LINES} lines from your reads for this file, or split the work across slices.`;
+}
+
+/** The reply proposes a plan. Only the shared schema can validate it. */
+export function parsePlan(
+  reply: string,
+  format: PlanFormat = {},
+): { plan: ChatPlan } | { error: string } {
   const blocks = [...reply.matchAll(PLAN_FENCE)];
-  const body = blocks.at(-1)?.[1];
+  // A malformed canonical fence goes back for correction without trying another block.
+  const canonical = /^[ \t]*```json[ \t]+plan\b/m.test(reply);
+  const body = blocks.at(-1)?.[1] ?? (canonical ? undefined : localPlanBody(reply, format));
   if (body === undefined) return { error: 'The reply has no fenced json block tagged plan.' };
   let value: unknown;
   try {
@@ -64,7 +103,11 @@ export function parsePlan(reply: string): { plan: ChatPlan } | { error: string }
   if (parsed.success) return { plan: parsed.data };
   const issues = parsed.error.issues
     .slice(0, 8)
-    .map((issue) => `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`);
+    .map(
+      (issue) =>
+        (format.local && issue.code === 'custom' ? rangeProblem(value, issue.path) : undefined) ??
+        `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`,
+    );
   return { error: `The plan does not match the schema. ${issues.join('; ')}` };
 }
 

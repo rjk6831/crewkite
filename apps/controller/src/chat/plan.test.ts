@@ -419,13 +419,41 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     assert.deepEqual(ruledOut(message), families, message);
   // A reply with no plan block answered the person; one with a broken block goes back.
   assert.equal(hasPlanBlock('Halloween 2027 falls on a Sunday.'), false);
-  const untyped = '**Plan**\n\n```json\n{"planId":"p1", "goal":"Read source", "slices":[]}\n```';
-  assert.equal(hasPlanBlock(untyped, true), true);
-  assert.equal(hasPlanBlock(untyped), false);
-  assert.equal(hasPlanBlock(`The example would read:\n\n${untyped}`, true), false);
-  assert.deepEqual(parsePlan(untyped), {
-    error: 'The reply has no fenced json block tagged plan.',
+  const localFormat = { local: true };
+  const correction = { local: true, correction: true };
+  const fenced = `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``;
+  const labeled = `**Plan**\n\n${fenced}`;
+  const reordered = JSON.stringify({ goal: plan.goal, slices: plan.slices, planId: plan.planId });
+  assert.deepEqual(parsePlan(`**Plan**\n\n\`\`\`json\n${reordered}\n\`\`\``, localFormat), {
+    plan,
   });
+  const example = `The example would read:\n\n${fenced}`;
+  assert.equal(hasPlanBlock(labeled, localFormat), true);
+  for (const draft of [fenced, labeled]) {
+    assert.deepEqual(parsePlan(draft, localFormat), { plan });
+    assert.ok('error' in parsePlan(draft));
+  }
+  assert.ok('error' in parsePlan(example, localFormat));
+  assert.deepEqual(parsePlan(example, correction), { plan });
+  assert.ok('error' in parsePlan(`${fenced}\n\n${fenced}`, correction));
+  const oversized = {
+    ...plan,
+    slices: [
+      {
+        ...slice(1, 'easy', ['src/a.ts']),
+        fileRanges: [{ path: 'src/a.ts', start: 20, end: 140 }],
+      },
+    ],
+  };
+  const range = parsePlan(
+    `**Plan**\n\n\`\`\`json\n${JSON.stringify(oversized)}\n\`\`\``,
+    localFormat,
+  );
+  assert.ok('error' in range);
+  assert.match(
+    range.error,
+    /Slice 1, "src\/a.ts": lines 20-140 cover 121 lines\. Use at most 120 lines/,
+  );
   assert.equal(hasPlanBlock(block('{')), true);
   assert.equal(hasPlanBlock('```json plan\n{"planId": "p1"'), true);
   assert.deepEqual(parsePlan('No block.'), {

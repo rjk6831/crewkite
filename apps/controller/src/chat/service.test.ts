@@ -10156,6 +10156,97 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
   }
 });
 
+test('a Local JSON proposal waits for Run plan and keeps its source after correction', {
+  timeout: 20000,
+}, async (t) => {
+  const choice = pick('local');
+  const plan = {
+    planId: 'p1',
+    goal: 'Inspect the total.',
+    slices: [
+      {
+        id: 1,
+        title: 'Inspect the total',
+        brief: 'Read and explain the operation used for the total.',
+        files: ['net.mjs'],
+        fileRanges: [{ path: 'net.mjs', start: 1, end: 1 }],
+        depends: [],
+        difficulty: 'easy',
+        readOnly: true,
+        doneWhen: [],
+      },
+    ],
+  };
+  const json = (value: unknown) => `\`\`\`json\n${JSON.stringify(value)}\n\`\`\``;
+  const tooWide = {
+    ...plan,
+    slices: [{ ...plan.slices[0], fileRanges: [{ path: 'net.mjs', start: 1, end: 121 }] }],
+  };
+  for (const correction of [false, true]) {
+    const local = createScriptedChatAdapter({
+      family: 'local',
+      turns: [
+        textReply(json(plan)),
+        ...(correction
+          ? [
+              textReply(`**Plan**\n\n${json(tooWide)}`),
+              textReply(`Here is the revision.\n\n${json(plan)}`),
+            ]
+          : [textReply(json(plan))]),
+        textReply('Read the operation.'),
+      ],
+    });
+    const thread = standalone(t, {
+      adapters: new Map([['local', local]]),
+      catalog: () => ({ families: [familyEntry('local', 90, null, createTestClock().now())] }),
+      localContext: () => 8192,
+    });
+    const { store, service, taskId } = thread;
+    const configure = (flightMode: 'manual' | 'balanced') =>
+      store.transaction(() =>
+        service.configure({
+          taskId,
+          flightMode,
+          crew: {
+            name: 'Solo',
+            members: [
+              { role: 'orchestrator', selection: choice },
+              { role: 'builder', selection: choice },
+            ],
+          },
+        }),
+      );
+    assert.equal(configure('manual').outcome, 'applied');
+    const ordinary = settles(thread);
+    assert.equal(thread.send('Show a JSON example.', choice).outcome, 'applied');
+    await ordinary;
+    assert.equal(thread.read().thread.plan ?? null, null);
+
+    assert.equal(configure('balanced').outcome, 'applied');
+    const proposed = next(
+      thread,
+      (event) =>
+        event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'proposed',
+    );
+    assert.equal(thread.send('Plan the investigation.', choice).outcome, 'applied');
+    await proposed;
+    assert.ok(local.requests.every((request) => request.role !== 'ask'));
+    if (correction)
+      assert.match(local.requests[2].prompt, /"net\.mjs": lines 1-121 cover 121 lines/);
+    const finished = next(
+      thread,
+      (event) =>
+        event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'finished',
+    );
+    assert.equal(
+      act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects)).outcome,
+      'applied',
+    );
+    await finished;
+    assert.match(local.requests.at(-1)?.prompt ?? '', /Read and explain the operation/);
+  }
+});
+
 test('Local slices keep planning, repair and review in the reported window', {
   timeout: 30000,
 }, async (t) => {

@@ -92,7 +92,6 @@ import {
   fixerBrief,
   handoffReason,
   localSliceBrief,
-  PLAN_RETRY,
   planRetryText,
   reportBrief,
   reportChallengeBrief,
@@ -217,6 +216,7 @@ export type PlanHost = {
   /** The text of a turn's reply, and of the message it answered. */
   reply: (turn: ChatTurn) => string | undefined;
   message: (turn: ChatTurn) => string | undefined;
+  correction: (turn: ChatTurn) => boolean;
   /** Send a message. With `say`, a refusal that wrote no line of its own writes `next` as one. */
   begin: (
     task: Task,
@@ -1140,6 +1140,8 @@ export class PlanRunner {
     const builder = policy.builders[0]?.selection;
     if (!builder) return;
     const reply = this.host.reply(turn) ?? '';
+    const correction = this.host.correction(turn);
+    const format = { local: turn.selection.family === 'local', correction };
     // A thread that reports always plans, so a reply with no plan block goes back like a refused
     // plan.
     const report = this.host.reportThread?.(task.id) ?? null;
@@ -1156,22 +1158,22 @@ export class PlanRunner {
     }
     // A reply with no plan block answered the person directly, as the brief asks for a question
     // or a request that changes no file. Nothing more runs, so that reply ends the work.
-    if (!report && !feature && !hasPlanBlock(reply, turn.selection.family === 'local')) {
+    const proposed = parsePlan(reply, format);
+    if (!report && !feature && 'error' in proposed && !hasPlanBlock(reply, format)) {
       this.ended(task, 'finished', '');
       return this.host.notice('finished', task, '');
     }
     const parsed = declares(
       onlyReads(
         feature
-          ? featurePlan(parsePlan(reply), thread, feature)
-          : withinCap(parsePlan(reply), this.host.sliceCap?.(task.id)),
+          ? featurePlan(proposed, thread, feature)
+          : withinCap(proposed, this.host.sliceCap?.(task.id)),
         report,
       ),
       thread,
     );
     if ('error' in parsed) {
-      const retried = this.host.message(turn)?.startsWith(PLAN_RETRY);
-      if (!retried && !sentMessage(thread) && !thread.activeTurnId) {
+      if (!correction && !sentMessage(thread) && !thread.activeTurnId) {
         const again = this.host.begin(
           task,
           thread,
@@ -2942,7 +2944,13 @@ export class PlanRunner {
   /** The plan as the orchestrator wrote it. The card leaves the briefs in its reply. */
   private source(taskId: string, plan: ChatPlanState): ChatPlan | null {
     const turn = this.host.turn(plan.orchestratorTurnId);
-    const parsed = turn?.taskId === taskId ? parsePlan(this.host.reply(turn) ?? '') : null;
+    const parsed =
+      turn?.taskId === taskId
+        ? parsePlan(this.host.reply(turn) ?? '', {
+            local: turn.selection.family === 'local',
+            correction: this.host.correction(turn),
+          })
+        : null;
     return parsed && 'plan' in parsed && parsed.plan.planId === plan.planId ? parsed.plan : null;
   }
 

@@ -3575,6 +3575,14 @@ export class ChatService {
       turns: (taskId) => this.turns(taskId),
       reply: (turn) => text(turn.taskId, turn.assistantMessageId),
       message: (turn) => text(turn.taskId, turn.userMessageId),
+      correction: (turn) => {
+        const entry = this.findEntry(turn.taskId, turn.userMessageId);
+        return (
+          entry?.kind === 'user-message' &&
+          entry.by === 'crewkite' &&
+          entry.text.startsWith(PLAN_RETRY)
+        );
+      },
       begin: (task, thread, input, effects, say) => {
         const before = this.newestSequence(task.id);
         const started = this.begin(task, thread, input, effects);

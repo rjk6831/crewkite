@@ -636,7 +636,7 @@ export function orchestratorContext(
         ]
       : []),
     local
-      ? 'Summarize the slices briefly. End with one fenced code block opened by ```json plan and containing one JSON object:'
+      ? 'End with one plan. Use a ```json plan fence, or put a **Plan** heading immediately before a single ```json fence. The fence holds this JSON object:'
       : 'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
     planExample(listed[0]?.id, !!localWorker, local),
     'Rules:',
@@ -647,7 +647,7 @@ export function orchestratorContext(
     '- files: at most 40 paths the slice reads or changes, relative to the root of the scratch copy, with forward slashes, no leading slash and no `..`. Name a file the slice creates by the path it will have.',
     ...(localWorker
       ? [
-          `- fileRanges is optional. Give up to ${MAX_PLAN_FILE_RANGES} entries with path, start and end. Use one range per path in files, up to ${MAX_PLAN_FILE_RANGE_LINES} inclusive lines from your reads. Leave a file unscoped when the slice needs it whole.`,
+          `- fileRanges is optional. Give up to ${MAX_PLAN_FILE_RANGES} entries with path, start and end. Use one range per path in files. Use observed line numbers and keep end - start + 1 at or below ${MAX_PLAN_FILE_RANGE_LINES}. Split work across slices if it needs a wider range. Leave a file unscoped when the slice needs it whole.`,
         ]
       : []),
     '- depends: ids of the slices that must finish first. No cycles.',
