@@ -56,7 +56,8 @@ const scriptedProfile = {
 
 export async function startDemoController(
   home: string,
-  options: { chatScript?: readonly ChatScriptStep[] } = {},
+  // Turn N of the scripted family plays turn N of the script, and later turns play the last one.
+  options: { chatScript?: readonly (readonly ChatScriptStep[])[] } = {},
 ) {
   const directory = resolve(home);
   const root = fileURLToPath(new URL('..', import.meta.url));
@@ -138,7 +139,7 @@ export async function startDemoController(
       chatAdapters: new Map([
         [
           'anthropic',
-          createScriptedChatAdapter({ family: 'anthropic', turns: [options.chatScript] }),
+          createScriptedChatAdapter({ family: 'anthropic', turns: options.chatScript }),
         ],
       ]),
     }),
@@ -180,11 +181,12 @@ export async function startDemoController(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (!process.env.CREWKITE_HOME) throw new Error('Choose an explicit demo home.');
-    // The desktop journey passes its script as JSON. It is test input, not a command.
+    // The desktop journey passes its script as JSON, one list of steps per turn. It is test
+    // input, not a command.
     const script = process.env.CREWKITE_DEMO_CHAT_SCRIPT;
     const runtime = await startDemoController(
       process.env.CREWKITE_HOME,
-      script ? { chatScript: JSON.parse(script) as ChatScriptStep[] } : {},
+      script ? { chatScript: JSON.parse(script) as ChatScriptStep[][] } : {},
     );
     console.log('CREWKITE_CONTROLLER_READY');
     let closing = false;

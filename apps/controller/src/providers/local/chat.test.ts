@@ -1018,19 +1018,19 @@ test('without a reasoning budget a read gets only the room above the reply floor
   }
 });
 
-test('a Local slice that cannot fit fails with the counts, and an ordinary turn still gets the line', async () => {
+test('a Local slice or side question that cannot fit fails with the counts, and an ordinary turn still gets the line', async () => {
   const { root, scratch, clock, request } = fixture();
   try {
     for (const file of [1, 2, 3, 4])
       writeFileSync(join(scratch, `src/f${file}.ts`), largeFile(`f${file}_`));
     // The brief alone leaves less than the reply floor.
     const huge = (text: string) => (text.startsWith('Goal:') ? 7000 : Math.ceil(text.length / 4));
-    for (const slice of [3, undefined]) {
+    for (const more of [{ slice: 3 }, { role: 'ask' as const }, {}]) {
       const { model, calls } = fakeModel([], clock, huge);
-      const turn = start(model, 8192, request(0, { prompt: BRIEF, slice }));
+      const turn = start(model, 8192, request(0, { prompt: BRIEF, ...more }));
       const result = await turn.handle.result;
       assert.equal(calls.length, 0);
-      if (slice === undefined) {
+      if (Object.keys(more).length === 0) {
         assert.equal(result.stopReason, 'done');
         assert.match(result.assistantText, /Send a smaller first step/);
         continue;

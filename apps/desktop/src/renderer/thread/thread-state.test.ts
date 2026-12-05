@@ -40,11 +40,13 @@ import {
   queuedWait,
   reduceThread,
   retryRead,
+  storedHistory,
   THREAD_PAGE_SIZE,
   type ThreadEvent,
   type ThreadItem,
   TRY_AGAIN_AFTER_MS,
   threadItems,
+  triedFamilies,
   waitLine,
 } from './thread-state.ts';
 import {
@@ -245,6 +247,156 @@ test('a turn sits right after the user message that started it', () => {
     ),
     [id('msg', 10), `failure:${first}`, id('msg', 12), `turn:${second}`],
   );
+});
+
+test('a side question stays where it was asked as the thread goes on', () => {
+  // The builder still runs on message 10 when the question goes in at 12. A new main message at
+  // 14 starts the next turn, and the question is then retried on another family.
+  const [builder, next, refused, retried] = [
+    id('trn', 2),
+    id('trn', 3),
+    id('trn', 4),
+    id('trn', 5),
+  ];
+  const record = (turnId: string, sequence: number, asked: number, more: Partial<ChatTurn>) =>
+    ({
+      id: turnId,
+      taskId: task,
+      sequence,
+      role: 'assistant',
+      selection: { family: 'openai', model: 'large-1', effort: 'default' },
+      userMessageId: id('msg', asked),
+      assistantMessageId: null,
+      state: 'done',
+      startedAt: stamp,
+      endedAt: stamp,
+      failure: null,
+      handoffFrom: null,
+      rules: null,
+      designSystem: null,
+      spend: null,
+      ...more,
+    }) satisfies ChatTurn;
+  const local = { family: 'local', model: 'local-27b', effort: 'default' } as const;
+  const later = new Date(Date.parse(stamp) + 60_000).toISOString();
+  const answer: ChatMessage = {
+    ...(user(16, 'It clamps at zero.').payload as ChatMessage),
+    at: later,
+    author: { kind: 'assistant', turnId: retried, family: 'anthropic', model: 'm', role: 'ask' },
+  };
+  const state = reduceThread(initialThreadState(task), {
+    type: 'loaded',
+    read: {
+      thread: {
+        taskId: task,
+        scratchReady: true,
+        base: null,
+        selection: null,
+        permissionPolicy: 'ask',
+        sessions: [],
+        activeTurnId: next,
+        autoHandoff: false,
+        handoffMode: 'most-left',
+        crew: null,
+        flightMode: 'manual',
+        crewChain: null,
+        queued: [],
+      },
+      turns: [
+        record(builder, 0, 10, {}),
+        record(refused, 1, 12, {
+          role: 'ask',
+          selection: local,
+          state: 'failed',
+          failure: {
+            stage: 'prompt',
+            kind: 'protocol',
+            message: 'This request takes 9,120 tokens.',
+            providerMessage: null,
+            method: null,
+            code: null,
+            resetsAt: null,
+            nextAction: 'Shorten it.',
+          },
+        }),
+        record(next, 2, 14, { state: 'running', endedAt: null }),
+        record(retried, 3, 12, {
+          role: 'ask',
+          selection: { family: 'anthropic', model: 'm', effort: 'default' },
+          assistantMessageId: answer.id,
+          startedAt: later,
+          endedAt: later,
+        }),
+      ],
+      messages: [
+        user(10, 'Implement netMinor').payload as ChatMessage,
+        user(12, 'Where is netMinor used?').payload as ChatMessage,
+        user(14, 'Add a test').payload as ChatMessage,
+        answer,
+      ],
+      liveEvents: [],
+      cursor: '700',
+    },
+  });
+  const items = threadItems(state);
+  assert.deepEqual(
+    items.map((item) => item.key),
+    [id('msg', 10), `turn:${builder}`, `side:${id('msg', 12)}`, id('msg', 14), `turn:${next}`],
+  );
+  const side = items[2];
+  assert.ok(side.kind === 'side');
+  assert.equal(side.question, 'Where is netMinor used?');
+  assert.deepEqual(
+    side.attempts.map((attempt) => attempt.id),
+    [refused, retried],
+  );
+  // Retry and the queue read the main thread, so the newest turn is the builder's.
+  assert.equal(newestTurnId(state), next);
+  // Deleted, every attempt keeps its row for usage and the thread draws none of them, even while
+  // the question's message is still loaded.
+  const turnMeta = { ...state.turnMeta };
+  for (const attempt of [refused, retried])
+    turnMeta[attempt] = { ...turnMeta[attempt], removedAt: later };
+  assert.deepEqual(
+    threadItems({ ...state, turnMeta }).map((item) => item.key),
+    [id('msg', 10), `turn:${builder}`, id('msg', 14), `turn:${next}`],
+  );
+  // The composer's meter stops counting its question and answer at once.
+  assert.deepEqual(
+    storedHistory({ ...state, turnMeta }).map((entry) => entry.text),
+    ['Implement netMinor', 'Add a test'],
+  );
+  // Try with offers only the families this question has not run on.
+  assert.deepEqual(triedFamilies(state, retried), ['local', 'anthropic']);
+  // The live region says the answer this view watched run, and nothing for the older refusal.
+  const watching: LiveSignals = {
+    known: new Set([builder, refused, next, retried]),
+    live: new Set([next, retried]),
+    newest: next,
+    finished: new Map(),
+    requests: new Map(),
+  };
+  assert.deepEqual(announcements(watching, liveSignals(items)), ['Side question answered.']);
+  // An ask the side question waits on is said once, like the builder's.
+  const ask: Block = {
+    kind: 'permission',
+    id: 'permission:p9',
+    requestId: 'p9',
+    callId: null,
+    question: 'Read package.json?',
+    detail: null,
+    options: [{ id: 'once', label: 'Allow once', kind: 'allow-once' }],
+    choice: null,
+  };
+  const waiting: ThreadItem = {
+    ...side,
+    attempts: [
+      { ...blankTurn(retried), ended: false, status: 'waiting-permission', blocks: [ask] },
+    ],
+  };
+  assert.deepEqual(announcements(liveSignals(items), liveSignals([waiting])), [
+    'Permission requested: Read package.json?',
+  ]);
 });
 
 test('text deltas accumulate into one assistant message that the completed text replaces', () => {
@@ -715,6 +867,9 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
   // A stored stop reason decides before the failure kind. Turns without one keep the fallback above.
   assert.equal(reopened([stored(1, 'failed', 'client-exit', 'limit')])?.family, 'anthropic');
   assert.equal(reopened([stored(1, 'failed', 'usage-limit', 'error')]), null);
+  // A side question asked after the limit runs beside the thread and leaves the offer standing.
+  const aside = { ...stored(2, 'done', 'usage-limit'), role: 'ask' as const };
+  assert.equal(reopened([first, aside])?.turnId, first.id);
 });
 
 test('finished reads and searches in a row fold into one line, and anything to act on stands alone', () => {

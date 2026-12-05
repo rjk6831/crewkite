@@ -864,6 +864,11 @@ export const ChatTurnSchema = z.strictObject({
    * it with the copy now before it calls the reply current. Absent on turns from before 1.0.0.
    */
   copy: CopyStampSchema.optional(),
+  /**
+   * When the person deleted this side question. Its question and answer are gone from the thread;
+   * the record stays so usage still counts the turn.
+   */
+  removedAt: timestamp.optional(),
 });
 export type ChatTurn = z.infer<typeof ChatTurnSchema>;
 
@@ -1410,6 +1415,19 @@ export const AskChatFamilyPayloadSchema = z.strictObject({
   family: ChatFamilySchema,
   model: short.optional(),
   question: z.string().trim().min(1).max(65_536),
+  /**
+   * A side question that was refused, failed or stopped. The new attempt answers the same stored
+   * question in its place in the thread, and `question` is ignored.
+   */
+  retryOf: ChatTurnIdSchema.optional(),
+});
+/**
+ * Take a settled side question out of the thread: its question, every answer and their words in
+ * search and the event log. The turn records stay for usage.
+ */
+export const RemoveChatSideQuestionPayloadSchema = z.strictObject({
+  taskId: id('tsk'),
+  turnId: ChatTurnIdSchema,
 });
 /**
  * Run a proposed plan, or one slice of it once the slices it depends on are done. An override

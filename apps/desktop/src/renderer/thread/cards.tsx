@@ -452,9 +452,14 @@ export function OutputLimitControl({
 export function TryWith({
   choices,
   onRun,
+  label = 'Try with',
+  spent = 'Every connected provider has tried this message.',
 }: {
   choices: readonly TryWithChoice[];
   onRun: (selection: ChatModelSelection) => Promise<void>;
+  label?: string;
+  /** Why the button is off once no connected family is left to try. */
+  spent?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -478,16 +483,14 @@ export function TryWith({
         className="th-pill th-outline"
         aria-expanded={open}
         disabled={choices.length === 0}
-        title={
-          choices.length === 0 ? 'Every connected provider has tried this message.' : undefined
-        }
+        title={choices.length === 0 ? spent : undefined}
         onClick={() => setOpen(!open)}
       >
-        Try with
+        {label}
         <ChevronRight size={13} className="th-chevron" aria-hidden="true" />
       </button>
       {open && (
-        <ul aria-label="Try with">
+        <ul aria-label={label}>
           {choices.map((choice) => (
             <li key={choice.family}>
               <button

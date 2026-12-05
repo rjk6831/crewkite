@@ -16,6 +16,7 @@ import {
   type CommandResult,
   ConversationEntrySchema,
 } from '@crewkite/contracts';
+import { sideLine, sideRequest, sideWord } from './side-question.ts';
 import {
   applyEvent,
   blankTurn,
@@ -328,6 +329,11 @@ export type ThreadItem =
       pending: boolean;
     }
   | { kind: 'turn'; key: string; turn: TurnView }
+  /**
+   * A side question and every attempt at it, oldest first, at the place it was asked. The
+   * question folds into the block, so it shows no row of its own.
+   */
+  | { kind: 'side'; key: string; question: string; attempts: readonly TurnView[] }
   | { kind: 'failure'; key: string; turnId: string; failure: ChatFailure }
   | { kind: 'system'; key: string; at: string; text: string };
 
@@ -370,6 +376,20 @@ function askedOrder(meta: ChatTurn, asked: ChatMessage, state: ThreadState): big
 // time it started, or at its stored reply.
 export function threadItems(state: ThreadState): ThreadItem[] {
   const rows: { order: bigint; item: ThreadItem }[] = [];
+  // Side questions group by the message that asked them, so a retry stays in the same place. A
+  // deleted one has no question and no answer left, and draws nothing.
+  const sides = new Map<string, { order: bigint | null; attempts: TurnView[] }>();
+  const questions = new Map<string, string>();
+  const removed = new Set<string>();
+  const gone = new Set<string>();
+  for (const turn of Object.values(state.turnMeta))
+    if (isSideTurn(turn)) {
+      if (turn.removedAt) {
+        removed.add(turn.id);
+        gone.add(turn.userMessageId);
+      } else if (!sides.has(turn.userMessageId))
+        sides.set(turn.userMessageId, { order: null, attempts: [] });
+    }
   const replies = new Map<string, ChatMessage>();
   const failed = new Set<string>();
   const byId = new Map(state.messages.map((message) => [message.id, message]));
@@ -387,7 +407,13 @@ export function threadItems(state: ThreadState): ThreadItem[] {
   for (const message of state.messages) {
     const order = BigInt(message.cursor) * STEP;
     const sliceTurn = message.author.kind === 'user' ? briefs.get(message.id) : undefined;
-    if (sliceTurn) briefOf.set(sliceTurn, message.text);
+    const side = message.author.kind === 'user' ? sides.get(message.id) : undefined;
+    const owner = 'turnId' in message.author ? message.author.turnId : null;
+    if (owner ? removed.has(owner) : gone.has(message.id)) continue;
+    if (side) {
+      side.order = order;
+      questions.set(message.id, message.text);
+    } else if (sliceTurn) briefOf.set(sliceTurn, message.text);
     else if (message.author.kind === 'user')
       rows.push({
         order,
@@ -420,6 +446,7 @@ export function threadItems(state: ThreadState): ThreadItem[] {
     ...replies.keys(),
   ]);
   for (const id of ids) {
+    if (removed.has(id)) continue;
     const record = state.turns[id];
     const meta = state.turnMeta[id];
     const reply = replies.get(id);
@@ -495,6 +522,12 @@ export function threadItems(state: ThreadState): ThreadItem[] {
             : reply
               ? BigInt(reply.cursor) * STEP
               : LAST;
+    const side = meta && isSideTurn(meta) ? sides.get(meta.userMessageId) : undefined;
+    if (side) {
+      side.attempts.push(turn);
+      side.order ??= order;
+      continue;
+    }
     // A done turn with no reply keeps a row so Regenerate has a place. One whose reply sits outside
     // the loaded page of messages draws nothing until that page loads.
     if (
@@ -511,6 +544,18 @@ export function threadItems(state: ThreadState): ThreadItem[] {
         item: { kind: 'failure', key: `failure:${id}`, turnId: id, failure },
       });
   }
+  const sequence = (turn: TurnView) => state.turnMeta[turn.id]?.sequence ?? 0;
+  for (const [messageId, side] of sides)
+    if (side.order !== null && side.attempts.length)
+      rows.push({
+        order: side.order,
+        item: {
+          kind: 'side',
+          key: `side:${messageId}`,
+          question: questions.get(messageId) ?? '',
+          attempts: side.attempts.sort((a, b) => sequence(a) - sequence(b)),
+        },
+      });
   rows.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
   const items = rows.map((row) => row.item);
   for (const item of state.pending)
@@ -619,10 +664,19 @@ export function reportedWindow(
   return null;
 }
 
-/** The thread's stored user and assistant messages as the meter counts them, oldest first. */
-export function storedHistory(state: Pick<ThreadState, 'messages'>) {
+/**
+ * The thread's stored user and assistant messages as the meter counts them, oldest first. A
+ * deleted side question leaves the count as soon as its turns read removed, before a reload drops
+ * its messages.
+ */
+export function storedHistory(state: Pick<ThreadState, 'messages' | 'turnMeta'>) {
+  const gone = new Set<string>();
+  for (const turn of Object.values(state.turnMeta))
+    if (turn.removedAt) gone.add(turn.id).add(turn.userMessageId);
   return state.messages.flatMap((message) =>
-    message.author.kind === 'system'
+    message.author.kind === 'system' ||
+    gone.has(message.id) ||
+    (message.author.kind === 'assistant' && gone.has(message.author.turnId))
       ? []
       : [{ role: message.author.kind, text: message.text } as const],
   );
@@ -685,14 +739,21 @@ export function turnFiles(state: ThreadState, turnId: string): readonly ChatAtta
   return state.messages.find((message) => message.id === asked)?.files ?? [];
 }
 
+/** A side question: an ask outside a plan slice (ADR 0050). */
+export const isSideTurn = (turn: Pick<ChatTurn, 'role' | 'slice'>) =>
+  turn.role === 'ask' && turn.slice === undefined;
+
 /**
- * The newest turn of any role, the only one the controller runs again. A turn known from a read has
+ * The newest turn of the main thread, the only one the controller runs again. A turn known from a read has
  * a sequence. One seen only on the stream is newer than all of them.
  */
 export function newestTurnId(state: ThreadState): string | null {
-  const streamed = Object.keys(state.turns).filter((id) => !state.turnMeta[id]);
+  const streamed = Object.keys(state.turns).filter(
+    (id) => !state.turnMeta[id] && state.turns[id].view.identity?.role !== 'ask',
+  );
   if (streamed.length > 0) return streamed[streamed.length - 1];
-  const turns = Object.values(state.turnMeta);
+  // A side question runs beside the thread and retries from its own line, so it is never this.
+  const turns = Object.values(state.turnMeta).filter((turn) => !isSideTurn(turn));
   return turns.reduce((a, b) => (b.sequence > a.sequence ? b : a), turns[0])?.id ?? null;
 }
 
@@ -754,24 +815,41 @@ export type LiveSignals = {
   known: ReadonlySet<string>;
   live: ReadonlySet<string>;
   newest: string | null;
-  finished: ReadonlyMap<string, string | null>;
+  /** The line each finished turn says, by turn ID. */
+  finished: ReadonlyMap<string, string>;
   requests: ReadonlyMap<string, string>;
 };
 
 export function liveSignals(items: readonly ThreadItem[]): LiveSignals {
   const known = new Set<string>();
   const live = new Set<string>();
-  const finished = new Map<string, string | null>();
+  const finished = new Map<string, string>();
   const requests = new Map<string, string>();
   let newest: string | null = null;
   for (const item of items) {
+    // A side question speaks for its newest attempt: the ask it waits on, then answered, refused
+    // or failed. A stop is the person's own doing and says nothing.
+    if (item.kind === 'side') {
+      const turn = item.attempts[item.attempts.length - 1];
+      const { status } = sideLine(turn);
+      const request = sideRequest(turn);
+      known.add(turn.id);
+      newest = turn.id;
+      if (!turn.ended) live.add(turn.id);
+      else if (status === 'answered' || status === 'refused' || status === 'failed')
+        finished.set(turn.id, `Side question ${sideWord[status]}.`);
+      if (request) requests.set(`${turn.id}:${request.requestId}`, request.question);
+      continue;
+    }
     if (item.kind !== 'turn') continue;
     const { turn } = item;
     known.add(turn.id);
     newest = turn.id;
     if (!turn.ended) live.add(turn.id);
-    else if (turn.status === 'done' && turn.blocks.some((block) => block.kind === 'text'))
-      finished.set(turn.id, replyLabel(turn.identity));
+    else if (turn.status === 'done' && turn.blocks.some((block) => block.kind === 'text')) {
+      const role = replyLabel(turn.identity);
+      finished.set(turn.id, `${role ? `${role} reply` : 'Reply'} finished.`);
+    }
     if (!turn.ended)
       for (const block of turn.blocks)
         if (block.kind === 'permission' && block.choice === null)
@@ -789,10 +867,9 @@ export function liveSignals(items: readonly ThreadItem[]): LiveSignals {
 export function announcements(before: LiveSignals | null, after: LiveSignals): string[] {
   if (!before) return [];
   const lines: string[] = [];
-  for (const [id, role] of after.finished) {
+  for (const [id, line] of after.finished) {
     const watched = before.live.has(id) || (!before.known.has(id) && id === after.newest);
-    if (watched && !before.finished.has(id))
-      lines.push(`${role ? `${role} reply` : 'Reply'} finished.`);
+    if (watched && !before.finished.has(id)) lines.push(line);
   }
   for (const [key, question] of after.requests)
     if (!before.requests.has(key))

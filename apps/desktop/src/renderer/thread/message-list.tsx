@@ -18,6 +18,7 @@ import { planlessText } from './plan-card.ts';
 import { ReplyMenu } from './reply-menu.tsx';
 import { markMatches } from './reveal-dom.ts';
 import { projectRelative } from './scratch-paths.ts';
+import { sideRequest } from './side-question.ts';
 import { subagentStarts } from './subagent-view.ts';
 import type { ThreadItem, TurnView } from './thread-state.ts';
 import { TurnChip } from './turn-chip.tsx';
@@ -42,6 +43,7 @@ type TurnHandlers = {
   onResolve: (turn: TurnView, requestId: string, choice: string) => Promise<void>;
   onOpenChanges: (path: string) => void;
 };
+type SideItem = Extract<ThreadItem, { kind: 'side' }>;
 
 const quiet = (turn: TurnView) => {
   if (turn.ended || turn.status !== 'running') return false;
@@ -62,11 +64,16 @@ function TurnTrace({ blocks }: { blocks: TurnView['blocks'] }) {
   );
 }
 
-const TurnRow = memo(function TurnRow({
+export const TurnRow = memo(function TurnRow({
   turn,
   onResolve,
   onOpenChanges,
-}: { turn: TurnView } & TurnHandlers) {
+  bare = false,
+}: {
+  turn: TurnView;
+  /** Inside a side question block, whose own line names the model and holds the menu. */
+  bare?: boolean;
+} & TurnHandlers) {
   const identity = turn.identity;
   const source = turn.ended && turn.status === 'done' ? replySource(turn.blocks) : '';
   const copyable = source !== '';
@@ -76,12 +83,8 @@ const TurnRow = memo(function TurnRow({
   const shownText = (text: string) =>
     projectRelative(identity?.role === 'orchestrator' ? planlessText(text) : text);
   return (
-    <article
-      className={`th-row th-assistant${identity?.role === 'ask' && identity.slice === undefined ? ' is-side' : ''}`}
-      aria-busy={!turn.ended}
-      data-turn-id={turn.id}
-    >
-      <TurnChip turn={turn} />
+    <article className="th-row th-assistant" aria-busy={!turn.ended} data-turn-id={turn.id}>
+      {!bare && <TurnChip turn={turn} />}
       {turn.brief && (
         <details className="th-trace th-brief">
           <summary>{briefLabel(identity)}</summary>
@@ -137,7 +140,7 @@ const TurnRow = memo(function TurnRow({
       <TurnTrace blocks={turn.blocks} />
       {turn.status === 'stopped' && <p className="th-stopped">{turn.stopNote ?? 'Stopped.'}</p>}
       <TurnStats turn={turn} />
-      {copyable && (
+      {copyable && !bare && (
         <div className="th-turn-foot">
           <ReplyMenu source={source} />
         </div>
@@ -189,10 +192,17 @@ function UserRow({
 function Row({
   item,
   taskId,
+  side,
   onResolve,
   onOpenChanges,
-}: { item: ThreadItem; taskId?: string } & TurnHandlers) {
+}: {
+  item: ThreadItem;
+  taskId?: string;
+  side?: (item: SideItem) => ReactNode;
+} & TurnHandlers) {
   switch (item.kind) {
+    case 'side':
+      return side?.(item) ?? null;
     case 'user':
       return <UserRow item={item} taskId={taskId} />;
     case 'turn':
@@ -219,9 +229,11 @@ const OPEN_CARD = '[aria-expanded="true"], details[open], .th-error[role="alert"
 
 /** A permission request nobody has answered yet. Its row stays mounted so the answer is not lost. */
 const awaitsAnswer = (item: ThreadItem) =>
-  item.kind === 'turn' &&
-  !item.turn.ended &&
-  item.turn.blocks.some((block) => block.kind === 'permission' && block.choice === null);
+  item.kind === 'side'
+    ? sideRequest(item.attempts[item.attempts.length - 1]) !== null
+    : item.kind === 'turn' &&
+      !item.turn.ended &&
+      item.turn.blocks.some((block) => block.kind === 'permission' && block.choice === null);
 
 /** A search hit to show: the row to scroll to and the words to mark in it. `nonce` makes the same hit show again. */
 export type Reveal = { key: string; terms: readonly string[]; nonce: number };
@@ -243,10 +255,13 @@ export function MessageList({
   earlier,
   taskId,
   reveal,
+  side,
   onResolve,
   onOpenChanges,
 }: {
   items: readonly ThreadItem[];
+  /** Draws a side question block where it was asked. */
+  side?: (item: SideItem) => ReactNode;
   empty: ReactNode;
   /** Sits after the last item and scrolls with the thread. */
   footer?: ReactNode;
@@ -554,6 +569,7 @@ export function MessageList({
                     <Row
                       item={item}
                       taskId={taskId}
+                      side={side}
                       onResolve={onResolve}
                       onOpenChanges={onOpenChanges}
                     />

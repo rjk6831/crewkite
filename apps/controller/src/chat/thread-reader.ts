@@ -173,7 +173,9 @@ export function createThreadReader(
     store.db
       .prepare('SELECT body FROM chat_turns WHERE task_id=? ORDER BY sequence')
       .all(taskId)
-      .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)));
+      .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)))
+      // A deleted side question is gone from the thread, so no read finds it.
+      .filter((turn) => !turn.removedAt);
   const others = (): ChatTurn[] => rows().filter((turn) => turn.id !== asking);
   const entryText = (id: string | null): string => {
     if (!id) return '';

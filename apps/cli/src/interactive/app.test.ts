@@ -5,10 +5,12 @@ import { test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { render } from 'ink';
 import { createElement as h } from 'react';
+import type { ThreadItem } from '../../../desktop/src/renderer/thread/thread-state.ts';
+import { blankTurn, type TurnView } from '../../../desktop/src/renderer/thread/turn-fold.ts';
 import { connectChat } from '../chat/connect.ts';
 import { startScriptedController } from '../scripted-controller.ts';
 import { defaultSettings } from '../settings.ts';
-import { App } from './app.ts';
+import { App, openRequest, splitRows } from './app.ts';
 import { beforeGoogleConnection } from './google-gate.ts';
 
 /** A terminal the test types into. Each frame Ink writes replaces the screen. */
@@ -309,4 +311,57 @@ test('the interactive /crew list offers the presets and the crews saved in the d
   assert.equal((await client.readThread(thread.id)).thread.crew?.name, 'Tandem');
   screen.type('\u0003');
   await app.waitUntilExit();
+});
+
+// Claim: an ask a side question waits on is the one Tab and the digits answer, and a side question
+// retried after later rows printed shows once below them and prints once more when it ends.
+test('a side question can be answered and never prints a row twice', () => {
+  const ask = {
+    kind: 'permission' as const,
+    id: 'permission:p1',
+    requestId: 'p1',
+    callId: null,
+    question: 'Read package.json?',
+    detail: null,
+    options: [{ id: 'once', label: 'Allow once', kind: 'allow-once' as const }],
+    choice: null,
+  };
+  const attempt = (id: string, patch: Partial<TurnView>): TurnView => ({
+    ...blankTurn(id),
+    ended: true,
+    status: 'done',
+    ...patch,
+  });
+  const side = (...attempts: TurnView[]): ThreadItem => ({
+    kind: 'side',
+    key: 'side:msg_q',
+    question: 'Where is net used?',
+    attempts,
+  });
+  const failed = attempt('trn_s1', { status: 'failed' });
+  const later: ThreadItem = {
+    kind: 'system',
+    key: 'sys_1',
+    at: '2026-12-05T00:00:00.000Z',
+    text: 'Next.',
+  };
+  const waiting = attempt('trn_s2', { ended: false, status: 'waiting-permission', blocks: [ask] });
+  assert.deepEqual(openRequest([side(failed, waiting), later]), { turnId: 'trn_s2', block: ask });
+
+  const printed = new Set<string>();
+  const print = (items: ThreadItem[]) => {
+    const rows = splitRows(items, (key) => printed.has(key));
+    for (const row of rows.print) printed.add(row.key);
+    return { print: rows.print.map((row) => row.key), live: rows.live.map((item) => item.key) };
+  };
+  assert.deepEqual(print([side(failed), later]), {
+    print: ['side:msg_q:trn_s1', 'sys_1'],
+    live: [],
+  });
+  assert.deepEqual(print([side(failed, waiting), later]), { print: [], live: ['side:msg_q'] });
+  const answered = attempt('trn_s2', {});
+  assert.deepEqual(print([side(failed, answered), later]), {
+    print: ['side:msg_q:trn_s2'],
+    live: [],
+  });
 });

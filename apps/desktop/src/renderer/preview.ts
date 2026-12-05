@@ -73,6 +73,8 @@ export function createPreviewSource(): DesktopSource {
     'ReadChatChanges',
     'ReadChatCatalog',
     'SendChatMessage',
+    'AskChatFamily',
+    'RemoveChatSideQuestion',
     'ResolveChatPermission',
     'StopChatTurn',
     'ConfigureChatThread',

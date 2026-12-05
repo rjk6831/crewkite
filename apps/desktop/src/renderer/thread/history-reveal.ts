@@ -42,18 +42,23 @@ export function snippetParts(
  * The key of the row that holds the match. A message hit lands on the person's own bubble when
  * the thread has it, and on the turn row otherwise. A tool or path hit lands on its turn row. A
  * turn with no row yet, such as one with no reply whose cards are not read, falls back to the
- * message that started it. A title has no row.
+ * message that started it. A side question has one block for its question and every attempt, so
+ * each of those lands there. A title has no row.
  */
 export function revealKey(
   hit: Pick<ChatSearchHit, 'kind' | 'turnId' | 'messageId'>,
   items: readonly ThreadItem[],
 ): string | null {
   if (hit.kind === 'title') return null;
-  const keys = new Set(items.map((item) => item.key));
-  if (hit.kind === 'message' && hit.messageId && keys.has(hit.messageId)) return hit.messageId;
-  if (hit.turnId && keys.has(`turn:${hit.turnId}`)) return `turn:${hit.turnId}`;
-  if (hit.messageId && keys.has(hit.messageId)) return hit.messageId;
-  return null;
+  const keys = new Map(items.map((item) => [item.key, item.key]));
+  for (const item of items)
+    if (item.kind === 'side') {
+      keys.set(item.key.slice('side:'.length), item.key);
+      for (const attempt of item.attempts) keys.set(`turn:${attempt.id}`, item.key);
+    }
+  const at = (key: string | null) => (key && keys.get(key)) ?? null;
+  if (hit.kind === 'message' && at(hit.messageId)) return at(hit.messageId);
+  return at(hit.turnId && `turn:${hit.turnId}`) ?? at(hit.messageId);
 }
 
 /**

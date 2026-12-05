@@ -32,6 +32,7 @@ import {
   familyModel,
 } from '../../../desktop/src/renderer/settings/preferences.ts';
 import { tryWithChoices } from '../../../desktop/src/renderer/thread/file-fit.ts';
+import { sideRequest } from '../../../desktop/src/renderer/thread/side-question.ts';
 import {
   activeTurnId,
   historyWanted,
@@ -43,6 +44,7 @@ import {
   triedFamilies,
   turnFiles,
 } from '../../../desktop/src/renderer/thread/thread-state.ts';
+import type { PermissionBlock } from '../../../desktop/src/renderer/thread/turn-fold.ts';
 import { callerDirectory, checkoutAt, projectsForCheckout } from '../chat/checkout.ts';
 import { applied, type ChatClient } from '../chat/client.ts';
 import { parseSlash } from '../chat/composer-shared.ts';
@@ -130,9 +132,53 @@ const slug = (text: string) =>
 /** Items that will not change any more, and the live rest. Static output takes only the first. */
 function settledPrefix(items: readonly ThreadItem[]): number {
   const index = items.findIndex(
-    (item) => (item.kind === 'turn' && !item.turn.ended) || (item.kind === 'user' && item.pending),
+    (item) =>
+      (item.kind === 'turn' && !item.turn.ended) ||
+      (item.kind === 'user' && item.pending) ||
+      (item.kind === 'side' && item.attempts.some((attempt) => !attempt.ended)),
   );
   return index === -1 ? items.length : index;
+}
+
+/**
+ * The key a row prints under. A side question prints again under a new key when a retry adds an
+ * attempt, so its new answer reaches the scrollback.
+ */
+const printKey = (item: ThreadItem) =>
+  item.kind === 'side' ? `${item.key}:${item.attempts[item.attempts.length - 1].id}` : item.key;
+
+/**
+ * Settled rows to print now, each with the key it prints under, and the live rest. A row already
+ * printed never shows again: a side question retried after later rows printed shows alone in the
+ * live area below them until its attempt ends.
+ */
+export function splitRows(items: readonly ThreadItem[], printed: (key: string) => boolean) {
+  const prefix = settledPrefix(items);
+  return {
+    print: items
+      .slice(0, prefix)
+      .map((item) => ({ key: printKey(item), item }))
+      .filter((row) => !printed(row.key)),
+    live: items.slice(prefix).filter((item) => !printed(printKey(item))),
+  };
+}
+
+/** The permission ask only the person can answer, in a turn or a side question's newest attempt. */
+export function openRequest(
+  items: readonly ThreadItem[],
+): { turnId: string; block: PermissionBlock } | null {
+  for (const item of items) {
+    if (item.kind === 'side') {
+      const newest = item.attempts[item.attempts.length - 1];
+      const block = sideRequest(newest);
+      if (block) return { turnId: newest.id, block };
+    }
+    if (item.kind === 'turn' && !item.turn.ended)
+      for (const block of item.turn.blocks)
+        if (block.kind === 'permission' && block.choice === null)
+          return { turnId: item.turn.id, block };
+  }
+  return null;
 }
 
 type Action = Parameters<typeof reduceThread>[1] | { type: 'reset'; taskId: string };
@@ -689,14 +735,7 @@ export function App(props: AppProps) {
   );
 
   const failedTurn = [...items].reverse().find((item) => item.kind === 'failure');
-  const openRequest = (() => {
-    for (const item of items)
-      if (item.kind === 'turn' && !item.turn.ended)
-        for (const block of item.turn.blocks)
-          if (block.kind === 'permission' && block.choice === null)
-            return { turnId: item.turn.id, block };
-    return null;
-  })();
+  const request = openRequest(items);
 
   const googleTermsRefusal =
     'Google stays off until you acknowledge its terms. Answer y when asked, or use Settings > App > Providers > Google in the desktop app.';
@@ -721,23 +760,18 @@ export function App(props: AppProps) {
 
   function threadKeys(input: string, key: Key) {
     // Tab moves focus to an open request, and only then do the digit keys answer it.
-    if (openRequest && promptFocus) {
+    if (request && promptFocus) {
       if (key.tab || key.escape) return setPromptFocus(false);
-      const option = /^[1-9]$/.test(input) ? openRequest.block.options[Number(input) - 1] : null;
+      const option = /^[1-9]$/.test(input) ? request.block.options[Number(input) - 1] : null;
       if (option && taskId) {
         setPromptFocus(false);
         run(() =>
-          client.resolvePermission(
-            taskId,
-            openRequest.turnId,
-            openRequest.block.requestId,
-            option.id,
-          ),
+          client.resolvePermission(taskId, request.turnId, request.block.requestId, option.id),
         );
       }
       return;
     }
-    if (openRequest && key.tab && !composer.completion) return setPromptFocus(true);
+    if (request && key.tab && !composer.completion) return setPromptFocus(true);
     if (key.meta && taskId) {
       if (input === 'r' && failedTurn?.kind === 'failure')
         return run(() => client.retry({ taskId, turnId: failedTurn.turnId, mode: 'retry' }));
@@ -1067,25 +1101,24 @@ export function App(props: AppProps) {
   });
 
   // Settled rows print once above the live area, the way a terminal keeps its scrollback.
-  const settled = items.slice(0, settledPrefix(items));
-  for (const item of settled)
-    if (!printedKeys.current.has(`${taskId}:${item.key}`)) {
-      printedKeys.current.add(`${taskId}:${item.key}`);
-      printed.current.push({
-        key: `${taskId}:${item.key}`,
-        node: h(ThreadRows, {
-          items: [item],
-          thread: null,
-          colors,
-          width,
-          frame: 0,
-          animation,
-          showThinking,
-          tryWith,
-        }),
-      });
-    }
-  const live = items.slice(settledPrefix(items));
+  const rows = splitRows(items, (key) => printedKeys.current.has(`${taskId}:${key}`));
+  for (const { key, item } of rows.print) {
+    printedKeys.current.add(`${taskId}:${key}`);
+    printed.current.push({
+      key: `${taskId}:${key}`,
+      node: h(ThreadRows, {
+        items: [item],
+        thread: null,
+        colors,
+        width,
+        frame: 0,
+        animation,
+        showThinking,
+        tryWith,
+      }),
+    });
+  }
+  const live = rows.live;
   const header: Printed = { key: 'wordmark', node: h(Wordmark, { columns, colors }) };
   const selection = currentSelection();
   const project = projectIndex === null ? undefined : projects[projectIndex];

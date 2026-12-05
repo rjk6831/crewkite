@@ -242,10 +242,12 @@ import {
   type BriefEntry,
   challengeContext,
   changeList,
+  compactHistory,
   type DeltaTurn,
   deltaPacket,
   earlierFileLine,
   earlierReach,
+  entryHeading,
   familyName,
   fitWritingRules,
   fixerBrief,
@@ -278,6 +280,7 @@ import { inScratch, readOnlyCommand } from './read-only-command.ts';
 import { failedByRestart, restartFailure, unconfirmedOwner } from './restart-failure.ts';
 import { copyScratch } from './scratch-copy.ts';
 import { chatScratchDirectory, claimScratchDirectory } from './scratch-folder.ts';
+import { sideBrief } from './side-brief.ts';
 import { turnAllowsSubagents } from './subagents.ts';
 import { createThreadReader, editPathValues, type ThreadReads } from './thread-reader.ts';
 import { THREAD_TOOLS_ABSENT } from './thread-tools/turn.ts';
@@ -611,6 +614,12 @@ const stopHandoff = (stop?: { left: number; effects: string[] }) =>
 const HISTORY_LIMIT = 60;
 const TURN_DEADLINE_MS = 30 * 60_000;
 const OPEN_STATES = new Set<ChatTurn['state']>(['queued', 'running', 'waiting-permission']);
+/** A side question: an ask outside a plan slice, which runs beside the thread (ADR 0050). */
+const isSide = (turn: Pick<ChatTurn, 'role' | 'slice'>) =>
+  turn.role === 'ask' && turn.slice === undefined;
+const SIDE_SQL = "json_extract(body,'$.role')='ask' AND json_extract(body,'$.slice') IS NULL";
+const LOCAL_WINDOW_UNKNOWN =
+  "Local has not reported its model's context. Read the models in Local setup, then ask.";
 // One read must fit a 1 MiB frame. Messages get what live events and turns leave.
 const READ_BYTES = 900 * 1024;
 const LIVE_EVENT_BYTES = 192 * 1024;
@@ -974,6 +983,9 @@ export class ChatService {
 
   stopTurn(payload: Payload<'StopChatTurn'>, effects: Effects): CommandResult {
     const live = this.activeLive(payload.taskId, payload.turnId);
+    // A Stop that reaches a side question after it ended names nothing that runs. It must not stop
+    // the builder's checks or their question.
+    if (!live && this.beside(payload.turnId)) return blocked('no-active-turn');
     if (!live) {
       // Between a writing turn and the next step the chain may wait on the person's answer or
       // run the gate's checks. Stop ends that and leaves the queue alone; the queue starts once
@@ -2667,7 +2679,7 @@ export class ChatService {
   private resolveTurn(task: Task, thread: ChatThread, brief: string, effects: Effects) {
     const member = (role: string) =>
       thread.crew?.members.find((entry) => entry.role === role)?.selection;
-    const newest = this.newestTurn(task.id);
+    const newest = this.newestMainTurn(task.id);
     if (thread.flightMode !== 'manual' && member('reviewer') && newest) {
       const chain = {
         builderTurnId: newest.id,
@@ -2776,7 +2788,8 @@ export class ChatService {
         return blocked('slice-turn', 'Retry runs a slice again from the plan.');
       return this.plans.retrySlice(task, turn, payload.selection, effects);
     }
-    if (turn.id !== this.newestTurn(task.id)?.id)
+    if (isSide(turn)) return blocked('side-question', 'Retry a side question from its own line.');
+    if (turn.id !== this.newestMainTurn(task.id)?.id)
       return blocked(
         'turn-not-latest',
         `Only the newest turn can be ${{ retry: 'retried', regenerate: 'regenerated', continue: 'continued' }[action]}.`,
@@ -3184,10 +3197,35 @@ export class ChatService {
    * so the one turn per family rule that keeps threads from competing does not hold it back. One
    * side question runs per thread at a time. The reply posts as a turn with the ask role, and the
    * thread keeps its own pick.
+   *
+   * The question reads the thread from a brief sized to the window the model reported (ADR 0070).
+   * A question that cannot fit that window is refused here, before any turn or provider call.
+   * With `retryOf`, a refused, failed or stopped side question runs again on the model picked, on
+   * its stored question, so the new attempt stays where the question was asked.
    */
   ask(payload: Payload<'AskChatFamily'>, effects: Effects): CommandResult {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
+    const retried = payload.retryOf === undefined ? null : this.turn(payload.retryOf);
+    if (payload.retryOf !== undefined) {
+      if (!retried || retried.taskId !== task.id || !isSide(retried) || retried.removedAt)
+        return blocked('turn-not-found', 'Choose a side question of this thread.');
+      const attempts = this.turns(task.id).filter(
+        (value) => isSide(value) && value.userMessageId === retried.userMessageId,
+      );
+      // An attempt that ended done with a reply answered the question. A stopped one keeps its
+      // partial text and can still be asked again.
+      if (attempts.some((value) => value.state === 'done' && value.assistantMessageId))
+        return blocked('turn-not-retryable', 'This side question has its answer.');
+      if (attempts.some((value) => value.selection.family === payload.family))
+        return blocked(
+          'family-tried',
+          `This question already ran on ${familyName[payload.family]}. Retry it on another provider.`,
+        );
+    }
+    const asked = retried && this.findEntry(task.id, retried.userMessageId);
+    if (retried && asked?.kind !== 'user-message')
+      return blocked('message-missing', 'Ask the question again.');
     const entry = this.deps
       .catalog(task.id)
       .families.find((value) => value.family === payload.family);
@@ -3207,12 +3245,161 @@ export class ChatService {
       .get(task.id);
     if (open)
       return blocked('ask-running', 'Wait for the side question to finish, or stop it, then ask.');
-    return this.begin(
+    const question = asked?.kind === 'user-message' ? asked.text : payload.question;
+    const unfit = this.sideFit(task, selection, question);
+    if (unfit) return unfit;
+    const thread = this.thread(task.id);
+    if (!retried)
+      return this.begin(
+        task,
+        thread,
+        { text: payload.question, selection, role: 'ask', attachments: [], files: [] },
+        effects,
+      );
+    const picked = this.pick(task, thread, selection, 'ask');
+    if ('outcome' in picked) return picked;
+    const base = thread.base ?? this.head(task);
+    if (!base)
+      return blocked('project-head-unavailable', 'Commit once in this project, then ask again.');
+    const admission = this.openTurn(
       task,
-      this.thread(task.id),
-      { text: payload.question, selection, role: 'ask', attachments: [], files: [] },
+      thread,
+      { selection: picked, role: 'ask', messageId: retried.userMessageId, base },
       effects,
     );
+    return { ...admitted(admission), revision: task.revision };
+  }
+
+  /**
+   * Refuses a side question its model's window cannot hold, with the counts and one family that
+   * has room when there is one. Local must report a window: sending blind is how a side question
+   * once ran 13,034 tokens into an 8,192 window. Another family with no reported window gets the
+   * packet's bound until its first turn reports one. When the question would fit without the
+   * project notes, the refusal names the notes, since shortening the question cannot help.
+   */
+  private sideFit(task: Task, selection: ChatModelSelection, question: string) {
+    const fits = (choice: ChatModelSelection, notes = true) => {
+      const window = this.reportedWindow(choice);
+      if (choice.family === 'local' && window === null) return null;
+      return sideBrief({
+        family: choice.family,
+        question,
+        window,
+        systemBytes: Buffer.byteLength(this.sideSystem(task, choice.family, notes)),
+        threadTools: true,
+        person: null,
+        reply: null,
+        replied: true,
+        running: null,
+        files: [],
+        patches: [],
+        earlier: [],
+      });
+    };
+    const brief = fits(selection);
+    if (brief?.kind === 'brief') return null;
+    const other = this.nextFamily(task.id, selection.family, ['ask']);
+    // Local's bare pass past its estimate is no room to offer: only a brief inside its budget is.
+    const room = (brief: ReturnType<typeof fits>) =>
+      brief?.kind === 'brief' && Buffer.byteLength(brief.text) <= brief.budget;
+    const elsewhere = other && room(fits(other)) ? familyName[other.family] : null;
+    if (!brief)
+      return blocked(
+        'local-window-unknown',
+        `${LOCAL_WINDOW_UNKNOWN}${elsewhere ? ` Or ask ${elsewhere}.` : ''}`,
+      );
+    const figure = (value: number) => value.toLocaleString('en-US');
+    if (fits(selection, false)?.kind === 'brief')
+      return blocked(
+        'question-too-large',
+        `The project notes fill the room ${selection.model} leaves for a side question. ${elsewhere ? `Shorten the notes or ask ${elsewhere}.` : 'Shorten the notes or ask a model with a larger context.'}`,
+      );
+    return blocked(
+      'question-too-large',
+      `This question takes about ${figure(brief.tokens)} tokens and ${selection.model} leaves room for ${figure(brief.room)}. ${elsewhere ? `Shorten it or ask ${elsewhere}.` : 'Shorten it or ask a model with a larger context.'}`,
+    );
+  }
+
+  /** The system context a side question sends, as `context` builds it for the ask role. */
+  private sideSystem(task: Task, family: ChatFamily, notes = true): string {
+    const project = this.deps.store.get<Project>('project', task.projectId);
+    return withNotes(
+      askContext(project?.name ?? '', this.scratchDirectory(task.id), family),
+      notes ? (this.deps.projectNotes?.(task.projectId) ?? []) : [],
+    );
+  }
+
+  /**
+   * The context the model reported, in tokens. Local reads the loaded instance now. The other
+   * families report it during a turn, so the newest ended turns on the same model are read: the
+   * stats the adapter kept, else its last `usage.context` event. Null when none reported one.
+   */
+  private reportedWindow(selection: ChatModelSelection): number | null {
+    if (selection.family === 'local') return this.deps.localContext?.() ?? null;
+    const rows = this.deps.store.db
+      .prepare(
+        "SELECT body FROM chat_turns WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt') IS NOT NULL AND json_extract(body,'$.selection.model')=? ORDER BY json_extract(body,'$.endedAt') DESC LIMIT 5",
+      )
+      .all(selection.family, selection.model);
+    for (const row of rows) {
+      const turn = ChatTurnSchema.parse(JSON.parse(row.body as string));
+      if (turn.stats?.contextCapacity) return turn.stats.contextCapacity;
+      const reported = this.agentEvents(turn.taskId, turn.id, ['usage.context']).findLast(
+        (event) => event.type === 'usage.context' && event.capacityTokens !== null,
+      );
+      if (reported?.type === 'usage.context' && reported.capacityTokens)
+        return reported.capacityTokens;
+    }
+    return null;
+  }
+
+  /**
+   * Take a settled side question out of the thread. The question, each attempt's answer and the
+   * lines they wrote leave the conversation, so search, export, later packets and the thread tools
+   * no longer carry them. Their search rows go, and so do the events that carry their words. The
+   * turn records stay with their stats and usage events, marked removed, so usage still counts
+   * the work. A question with an attempt still running is refused until the person stops it.
+   */
+  removeSideQuestion(payload: Payload<'RemoveChatSideQuestion'>, effects: Effects): CommandResult {
+    const task = this.task(payload.taskId);
+    if (!task) return blocked('task-not-found');
+    const turn = this.turn(payload.turnId);
+    if (!turn || turn.taskId !== task.id || !isSide(turn) || turn.removedAt)
+      return blocked('turn-not-found', 'Choose a side question of this thread.');
+    const attempts = this.turns(task.id).filter(
+      (value) => isSide(value) && value.userMessageId === turn.userMessageId && !value.removedAt,
+    );
+    if (
+      attempts.some(
+        (value) =>
+          OPEN_STATES.has(value.state) ||
+          (this.live.get(value.id) && !this.live.get(value.id)?.finished),
+      )
+    )
+      return blocked('side-question-running', 'Stop the side question, then delete it.');
+    const turns = JSON.stringify(attempts.map((value) => value.id));
+    const db = this.deps.store.db;
+    db.prepare(
+      "DELETE FROM chat_search_docs WHERE task_id=? AND (message_id IN (SELECT id FROM conversation_entries WHERE task_id=? AND (id=? OR json_extract(body,'$.author.turnId') IN (SELECT value FROM json_each(?)))) OR turn_id IN (SELECT value FROM json_each(?)))",
+    ).run(task.id, task.id, turn.userMessageId, turns, turns);
+    db.prepare(
+      "DELETE FROM conversation_entries WHERE task_id=? AND (id=? OR json_extract(body,'$.author.turnId') IN (SELECT value FROM json_each(?)))",
+    ).run(task.id, turn.userMessageId, turns);
+    // The event log goes too, so a replay from an old cursor finds no text. The turn keeps what
+    // usage reads: its start, its end, its stats and its context readings. A large tool output
+    // lives in an artifact its activity row names, and both go with the event.
+    const words = `SELECT cursor FROM events WHERE task_id=? AND ((json_extract(body,'$.type')='agent.event' AND json_extract(body,'$.payload.turnId') IN (SELECT value FROM json_each(?)) AND json_extract(body,'$.payload.type') NOT IN ('turn.started','turn.completed','turn.stats','usage.context','context.compacted')) OR (json_extract(body,'$.type')='conversation.entry' AND (json_extract(body,'$.payload.id')=? OR json_extract(body,'$.payload.author.turnId') IN (SELECT value FROM json_each(?)))))`;
+    const doomed = [task.id, turns, turn.userMessageId, turns] as const;
+    const outputs = db
+      .prepare(`SELECT artifact_id FROM activity_output WHERE cursor IN (${words})`)
+      .all(...doomed)
+      .map((row) => row.artifact_id as string);
+    db.prepare(`DELETE FROM activity_output WHERE cursor IN (${words})`).run(...doomed);
+    db.prepare(`DELETE FROM events WHERE cursor IN (${words})`).run(...doomed);
+    if (outputs.length) effects.push(() => this.removeOutputs(outputs));
+    const at = this.deps.now();
+    for (const attempt of attempts) this.putTurn(task, { ...attempt, removedAt: at });
+    return { outcome: 'applied', revision: task.revision };
   }
 
   /** Of these hashes, the ones some artifact record other than `except` still names. One read. */
@@ -3482,10 +3669,18 @@ export class ChatService {
     // Reads run synchronously on the one connection, so nothing lands between this and the rows.
     const cursor = this.deps.store.cursor();
     const thread = this.thread(payload.taskId);
-    const liveEvents = thread.activeTurnId
-      ? newest(compact(this.agentEvents(payload.taskId, thread.activeTurnId)), LIVE_EVENT_BYTES)
-      : [];
-    const turns = newest(this.turns(payload.taskId).slice(-500), TURN_BYTES);
+    const all = this.turns(payload.taskId);
+    // A side question runs beside the thread's turn and can wait on an ask of its own, so its
+    // events come back with the active turn's after a reload.
+    const open = [
+      thread.activeTurnId,
+      all.find((turn) => isSide(turn) && OPEN_STATES.has(turn.state) && !turn.removedAt)?.id,
+    ].filter((id): id is string => Boolean(id));
+    const liveEvents = newest(
+      open.flatMap((id) => compact(this.agentEvents(payload.taskId, id))),
+      LIVE_EVENT_BYTES,
+    );
+    const turns = newest(all.slice(-500), TURN_BYTES);
     const used = size(thread) + size(liveEvents) + size(turns);
     const messages = newest(
       this.messages(payload.taskId, payload.beforeCursor, payload.limit),
@@ -4194,6 +4389,8 @@ export class ChatService {
     // An ask starts cold on any family, so the thread reaches it in the packet. So does an
     // orchestrator turn: it plans from the earlier plans and their slice results (H10).
     const asked = turn.role === 'ask';
+    // A side question reads a brief sized to its model's window. The packet is for handoffs.
+    const side = asked && !lane;
     const planning = turn.role === 'orchestrator' && !lane;
     let carries = !!turn.handoffFrom || rerun || asked || planning;
     const family = turn.selection.family;
@@ -4321,8 +4518,10 @@ export class ChatService {
     }
     const caught = delta && delta !== 'over' ? delta : null;
     if (caught) carries = false;
-    const files =
-      caught?.files ?? this.turnFiles(task.id, message, carries, session ? family : null);
+    // The brief names no earlier file, so a side question carries none.
+    const files = side
+      ? []
+      : (caught?.files ?? this.turnFiles(task.id, message, carries, session ? family : null));
     const work = join(this.deps.home, 'chat', task.id, 'turns', turn.id);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     if (turn.handoffFrom) this.takeHandoff(task);
@@ -4331,22 +4530,41 @@ export class ChatService {
       turn.role,
       grantRoute(turn),
     );
-    const body = carries
-      ? this.packet(turn, {
-          from: turn.handoffFrom ?? (asked ? (this.answeredOn(task.id) ?? family) : family),
-          reason,
+    const systemContext = this.context(
+      turn,
+      project.name,
+      directory,
+      root,
+      thread,
+      history,
+      notes,
+      section ?? '',
+    );
+    const body = side
+      ? this.sideBody(turn, {
           root,
           base: thread.base,
-          prompt,
-          files,
-          threadTools,
           directory,
-          plan: planning && thread.plan ? planSummary(thread.plan) : null,
-          reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
-          stop: pending,
-          compact,
+          system: systemContext,
+          threadTools,
+          question: prompt,
         })
-      : (caught?.prompt ?? prompt);
+      : carries
+        ? this.packet(turn, {
+            from: turn.handoffFrom ?? (asked ? (this.answeredOn(task.id) ?? family) : family),
+            reason,
+            root,
+            base: thread.base,
+            prompt,
+            files,
+            threadTools,
+            directory,
+            plan: planning && thread.plan ? planSummary(thread.plan) : null,
+            reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
+            stop: pending,
+            compact,
+          })
+        : (caught?.prompt ?? prompt);
     const entry = this.deps
       .catalog(task.id)
       .families.find((value) => value.family === turn.selection.family);
@@ -4371,16 +4589,7 @@ export class ChatService {
       prompt: turnNotes ? `${turnNotes}\n\n${body}` : body,
       files,
       threadTools,
-      systemContext: this.context(
-        turn,
-        project.name,
-        directory,
-        root,
-        thread,
-        history,
-        notes,
-        section ?? '',
-      ),
+      systemContext,
       // The packet carries the transcript, so a turn with a packet sends no separate history. With a
       // delta, the history stops where the delta starts, for an adapter that has to start over.
       history: carries ? [] : (caught?.history ?? history),
@@ -6514,6 +6723,16 @@ export class ChatService {
       .some((row) => endedOnLimit(ChatTurnSchema.parse(JSON.parse(row.body as string))));
   }
 
+  /** The newest turn of the main thread. Side questions run beside it and are left out. */
+  private newestMainTurn(taskId: string): ChatTurn | undefined {
+    const row = this.deps.store.db
+      .prepare(
+        `SELECT body FROM chat_turns WHERE task_id=? AND NOT (${SIDE_SQL}) ORDER BY sequence DESC LIMIT 1`,
+      )
+      .get(taskId);
+    return row ? ChatTurnSchema.parse(JSON.parse(row.body as string)) : undefined;
+  }
+
   private newestTurn(taskId: string): ChatTurn | undefined {
     const row = this.deps.store.db
       .prepare('SELECT body FROM chat_turns WHERE task_id=? ORDER BY sequence DESC LIMIT 1')
@@ -6527,18 +6746,12 @@ export class ChatService {
    * question counts here.
    */
   private stoppedOnLimit(taskId: string): ChatTurn | undefined {
-    const side = "json_extract(body,'$.role')='ask' AND json_extract(body,'$.slice') IS NULL";
-    const row = this.deps.store.db
-      .prepare(
-        `SELECT body FROM chat_turns WHERE task_id=? AND NOT (${side}) ORDER BY sequence DESC LIMIT 1`,
-      )
-      .get(taskId);
-    const turn = row ? ChatTurnSchema.parse(JSON.parse(row.body as string)) : undefined;
+    const turn = this.newestMainTurn(taskId);
     if (!turn || !endedOnLimit(turn)) return;
     const newest = this.deps.store.db
       .prepare(
         `SELECT id FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='user-message'
-        AND id NOT IN (SELECT json_extract(body,'$.userMessageId') FROM chat_turns WHERE task_id=? AND ${side})
+        AND id NOT IN (SELECT json_extract(body,'$.userMessageId') FROM chat_turns WHERE task_id=? AND ${SIDE_SQL})
         ORDER BY sequence DESC LIMIT 1`,
       )
       .get(taskId, taskId);
@@ -6738,7 +6951,8 @@ export class ChatService {
       this.plans.holds(thread)
     )
       return true;
-    const newest = this.newestTurn(task.id);
+    // A failed side question is no reason to hold the builder's queue, so only main turns count.
+    const newest = this.newestMainTurn(task.id);
     const sentAfter = newest?.endedAt && (thread.queued.at(-1)?.at ?? '') > newest.endedAt;
     return (
       !!newest &&
@@ -7973,6 +8187,124 @@ export class ChatService {
     return build(history, patches);
   }
 
+  /**
+   * The brief a side question reads, from stored facts only: the newest exchange of the main
+   * thread before the question, what its running turn does now, the changed files and their
+   * patches, and older turns. Side questions and their answers stay out. A question the window
+   * no longer holds fails the launch with the counts, so it reads as refused.
+   */
+  private sideBody(
+    turn: ChatTurn,
+    input: {
+      root: string;
+      base: string;
+      directory: string;
+      system: string;
+      threadTools: boolean;
+      question: string;
+    },
+  ): string {
+    const window = this.reportedWindow(turn.selection);
+    if (turn.selection.family === 'local' && window === null) throw Error(LOCAL_WINDOW_UNKNOWN);
+    // The thread as it stands now. A retry asked later reads what happened since the question.
+    // While an /i-compact applies to this family, the replies the copy no longer matches stay out
+    // (ADR 0068), dated from one read of the copy.
+    const { files: changes, stamp } = this.readCopy(
+      turn.taskId,
+      input.root,
+      input.base,
+      input.directory,
+    );
+    const { history: main, leftOut } = compactHistory(
+      this.mainHistory(turn.taskId, stamp),
+      this.compacted(turn.taskId, turn.selection.family, turn.sequence),
+      input.threadTools,
+    );
+    const person = main.findLastIndex((entry) => entry.role === 'user');
+    const reply = main.findLastIndex((entry) => entry.role === 'assistant');
+    const brief = sideBrief({
+      family: turn.selection.family,
+      question: input.question,
+      window,
+      systemBytes: Buffer.byteLength(input.system),
+      threadTools: input.threadTools,
+      person: person < 0 ? null : main[person].text,
+      // A brief CrewKite wrote for a crew role never reads as the person's (ADR 0068).
+      personBrief: person >= 0 ? briefHeading(main[person]) : undefined,
+      reply: reply < 0 ? null : main[reply].text,
+      replied: reply > person,
+      running: this.runningLine(turn.taskId),
+      // The brief cuts the list to its room, so every file goes in here.
+      files:
+        changes === null
+          ? [this.unreadable.get(turn.taskId) ?? 'The scratch changes could not be read.']
+          : changes.length
+            ? changes.map((file) => `${oneLine(file.path)} +${file.additions} -${file.deletions}`)
+            : ['No files changed yet.'],
+      patches: (changes ?? []).flatMap((file) =>
+        file.patch === null ? [] : [{ path: file.path, patch: file.patch }],
+      ),
+      earlier: main.flatMap((entry, index) =>
+        index === person || index === reply
+          ? []
+          : [{ role: entry.role, text: entry.text, brief: briefHeading(entry) }],
+      ),
+      leftOut,
+    });
+    if (brief.kind === 'brief') return brief.text;
+    const figure = (value: number) => value.toLocaleString('en-US');
+    throw Error(
+      `This question takes about ${figure(brief.tokens)} tokens and ${turn.selection.model} leaves room for ${figure(brief.room)}. Shorten it or ask a model with a larger context.`,
+    );
+  }
+
+  /**
+   * The newest messages of the main thread, oldest first, each reply dated against `now`. Side
+   * questions stay out.
+   */
+  private mainHistory(taskId: string, now: CopyStamp | null): BriefEntry[] {
+    const source = this.messageSource(taskId);
+    return this.deps.store.db
+      .prepare(
+        `SELECT body FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind') IN ('user-message','chat-assistant')
+        AND id NOT IN (SELECT json_extract(body,'$.userMessageId') FROM chat_turns WHERE task_id=? AND ${SIDE_SQL})
+        AND coalesce(json_extract(body,'$.author.turnId'),'') NOT IN (SELECT id FROM chat_turns WHERE task_id=? AND ${SIDE_SQL})
+        ORDER BY sequence DESC LIMIT ?`,
+      )
+      .all(taskId, taskId, taskId, HISTORY_LIMIT)
+      .reverse()
+      .map((row) => {
+        const entry = ConversationEntrySchema.parse(JSON.parse(row.body as string));
+        if (entry.kind === 'user-message') return source(entry);
+        if (entry.kind !== 'chat-assistant') throw Error('The main thread holds only messages.');
+        const { turnId, family, model, role } = entry.author;
+        return {
+          role: 'assistant',
+          text: entry.text,
+          reply: { turnId, family, model, role, copy: replyCopy(this.turn(turnId), now) },
+        };
+      });
+  }
+
+  /** What the thread's running turn does now, in one line, or null when none runs. */
+  private runningLine(taskId: string): string | null {
+    const active = this.thread(taskId).activeTurnId;
+    const turn = active ? this.turn(active) : undefined;
+    if (!turn || !OPEN_STATES.has(turn.state)) return null;
+    const events = this.agentEvents(taskId, turn.id, ['tool.started', 'tool.completed']);
+    const finished = new Set(
+      events.flatMap((event) => (event.type === 'tool.completed' ? [event.callId] : [])),
+    );
+    const open = events.findLast(
+      (event) => event.type === 'tool.started' && !finished.has(event.callId),
+    );
+    const who = turn.role === 'assistant' ? 'builder' : turn.role;
+    return [
+      `The ${who} is running now on ${familyName[turn.selection.family]} (${turn.selection.model}).`,
+      ...(open?.type === 'tool.started' ? [`In progress: ${clip(open.title, 200)}.`] : []),
+    ].join(' ');
+  }
+
   /** Which provider stopped, why, and the tool call that never completed. */
   private stoppedLines(turn: ChatTurn): string[] {
     const previous = this.turns(turn.taskId).findLast(
@@ -8275,11 +8607,13 @@ export class ChatService {
     // A session saved before the cursor existed has seen its family's last writing turn.
     const seen =
       session.seenSequence ?? this.writtenOn(taskId, family, turn.sequence)?.sequence ?? -1;
-    // A fixer's brief quotes the review it answers, so the review turn stays out.
+    // A fixer's brief quotes the review it answers, so the review turn stays out. A deleted side
+    // question is gone from the thread.
     const unseen = turns.filter(
       (value) =>
         value.sequence > seen &&
         value.sequence < turn.sequence &&
+        !value.removedAt &&
         !(turn.role === 'fixer' && value.role === 'reviewer'),
     );
     const last = turns.find((value) => value.sequence === seen);
@@ -9042,6 +9376,11 @@ const designLine = (family: ChatFamily) =>
 
 const droppedLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The thread moved past what the old session could carry.`;
+
+/** The heading of a brief CrewKite wrote, without its colon, or undefined for any other entry. */
+function briefHeading(entry: BriefEntry): string | undefined {
+  return entry.role === 'user' && entry.brief ? entryHeading(entry).slice(0, -1) : undefined;
+}
 
 /** The families a compact line names. Any other line names none. */
 function compactedFamilies(text: string): ChatFamily[] {

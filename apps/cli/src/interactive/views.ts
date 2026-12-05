@@ -16,6 +16,7 @@ import { createElement as h, type ReactNode } from 'react';
 import { modelGroups } from '../../../desktop/src/renderer/thread/model-groups.ts';
 import { outputLimitLine } from '../../../desktop/src/renderer/thread/output-limit.ts';
 import { planCard } from '../../../desktop/src/renderer/thread/plan-card.ts';
+import { sideLine, sideWord } from '../../../desktop/src/renderer/thread/side-question.ts';
 import {
   pausedQueueLine,
   type ThreadItem,
@@ -1185,6 +1186,32 @@ export function ThreadRows({
         });
       case 'system':
         return h(Text, { key: item.key, color: colors.muted }, `· ${safeText(item.text)}`);
+      case 'side': {
+        // A side question stays where it was asked: its status, the question and the newest
+        // attempt, with the reason when that attempt got no answer (ADR 0070).
+        const newest = item.attempts[item.attempts.length - 1];
+        const line = sideLine(newest);
+        const who = newest.identity
+          ? ` · ${familyNames[newest.identity.family]} · ${newest.identity.model}`
+          : '';
+        return h(
+          Box,
+          { key: item.key, flexDirection: 'column', paddingLeft: 2 },
+          h(Text, { color: colors.muted }, `Side question${who} · ${sideWord[line.status]}`),
+          h(Text, null, `› ${safeText(item.question)}`),
+          h(TurnCard, {
+            turn: newest,
+            colors,
+            width: width - 2,
+            frame,
+            animation,
+            policy: thread?.permissionPolicy ?? null,
+            showThinking,
+            promptFocus,
+          }),
+          line.reason ? h(Text, { color: colors.red }, safeText(line.reason)) : null,
+        );
+      }
     }
     return null;
   };
