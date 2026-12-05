@@ -10537,7 +10537,7 @@ test('Local slices keep planning, repair and review in the reported window', {
   }
 });
 
-test('Local planning corrects an oversized draft once before starting any worker', {
+test('Local planning corrects unassignable source scope once before starting any worker', {
   timeout: 30000,
 }, async (t) => {
   const source = 'source.txt';
@@ -10545,7 +10545,7 @@ test('Local planning corrects an oversized draft once before starting any worker
   const original = `${filler.repeat(79)}waiting\n${filler.repeat(60)}`;
   const request = 'Set the status line to ready.';
   const fileRanges = [{ path: source, start: 79, end: 81 }];
-  const draft = (planId: string, scoped: boolean, reader = false) =>
+  const draft = (planId: string, scoped: boolean, reader = false, beyondEnd = false) =>
     '```json plan\n' +
     JSON.stringify({
       planId,
@@ -10561,16 +10561,17 @@ test('Local planning corrects an oversized draft once before starting any worker
           difficulty: 'easy',
           readOnly: false,
         },
-        ...(reader
+        ...(reader || beyondEnd
           ? [
               {
                 id: 2,
                 title: 'Read the entire source',
                 brief: 'Read source.txt for surrounding context.',
                 files: [source],
+                ...(beyondEnd ? { fileRanges: [{ path: source, start: 200, end: 310 }] } : {}),
                 depends: [1],
                 difficulty: 'easy',
-                readOnly: true,
+                readOnly: !beyondEnd,
               },
             ]
           : []),
@@ -10588,6 +10589,18 @@ test('Local planning corrects an oversized draft once before starting any worker
     },
     { name: 'an oversized correction remains proposed', first: false, next: false, worker: false },
     {
+      name: 'a dependent range past EOF gets the observed line count before any worker starts',
+      first: 'eof',
+      next: true,
+      worker: true,
+    },
+    {
+      name: 'a corrected draft still past EOF starts no worker',
+      first: 'eof',
+      next: 'eof',
+      worker: false,
+    },
+    {
       name: 'an unassigned reader holds the corrected plan',
       first: false,
       next: 'mixed',
@@ -10601,10 +10614,11 @@ test('Local planning corrects an oversized draft once before starting any worker
     },
   ] as const) {
     await t.test(row.name, { timeout: 8000 }, async (t) => {
+      const fitting = row.first === true;
       const now = createTestClock().now();
       const { model, calls } = fakeModel(
         [
-          { steps: [{ text: draft('first', row.first) }], stats: {} },
+          { steps: [{ text: draft('first', !!row.first, false, row.first === 'eof') }], stats: {} },
           ...(row.next === null
             ? []
             : [
@@ -10614,7 +10628,12 @@ test('Local planning corrects an oversized draft once before starting any worker
                       text:
                         row.next === 'invalid'
                           ? 'Unable to find the lines.'
-                          : draft('second', row.next !== false, row.next === 'mixed'),
+                          : draft(
+                              'second',
+                              row.next !== false,
+                              row.next === 'mixed',
+                              row.next === 'eof',
+                            ),
                     },
                   ],
                   stats: {},
@@ -10691,7 +10710,7 @@ test('Local planning corrects an oversized draft once before starting any worker
       const { thread, turns, messages } = fixture.read();
       assert.equal(
         turns.filter(({ role }) => role === 'orchestrator').length,
-        row.first ? 1 : 2,
+        fitting ? 1 : 2,
         messages.map(({ text }) => text).join('\n'),
       );
       const scratches = chatScratchDirectory(dirname(root), taskId);
@@ -10703,25 +10722,32 @@ test('Local planning corrects an oversized draft once before starting any worker
         turns.map(({ role, selection }) => [role, selection.family]),
         [
           ['orchestrator', 'local'],
-          ...(row.first ? [] : [['orchestrator', 'local']]),
+          ...(fitting ? [] : [['orchestrator', 'local']]),
           ...(row.worker ? [['assistant', 'local']] : []),
         ],
       );
       assert.equal(thread.plan?.phase, row.worker ? 'finished' : 'proposed');
-      assert.equal(thread.plan?.planId, row.first || row.next === 'invalid' ? 'first' : 'second');
+      assert.equal(thread.plan?.planId, fitting || row.next === 'invalid' ? 'first' : 'second');
       assert.equal(
         thread.plan?.slices[0]?.assignment?.family ?? null,
-        row.worker || row.next === 'mixed' ? 'local' : null,
+        row.worker || row.next === 'mixed' || row.next === 'eof' ? 'local' : null,
       );
-      if (row.next === 'mixed') assert.equal(thread.plan?.slices[1]?.assignment, null);
-      if (!row.first) {
+      if (row.next === 'mixed' || row.next === 'eof')
+        assert.equal(thread.plan?.slices[1]?.assignment, null);
+      if (!fitting) {
         const correction = calls[1]?.chat.at(-1)?.content ?? '';
-        assert.match(
-          correction,
-          new RegExp(
-            `Slice 1 needs ${Math.ceil(Buffer.byteLength(original) / 3) * 3} estimated source bytes against a 11112-byte budget`,
-          ),
-        );
+        if (row.first === 'eof')
+          assert.match(
+            correction,
+            /Slice 2\. "source\.txt" lines 200-310 goes past the file's 140 lines/,
+          );
+        else
+          assert.match(
+            correction,
+            new RegExp(
+              `Slice 1 needs ${Math.ceil(Buffer.byteLength(original) / 3) * 3} estimated source bytes against a 11112-byte budget`,
+            ),
+          );
         assert.match(correction, /"source\.txt".*fileRanges/s);
         assert.ok(correction.includes(request));
       }

@@ -542,12 +542,15 @@ function rangeOutput(
   return [`${path} lines ${start}-${start + rows.length - 1} of ${total}`, ...shown].join('\n');
 }
 
+type FileSpan = Pick<ChatPlanFileRange, 'start' | 'end'>;
+export type LocalRangeIssue = { path: string; span?: FileSpan; lines?: number };
+
 /** Read the named file once so every validated range is measured on the same bytes. */
-export function localFileRangesBytes(
+export function measureLocalFileRanges(
   scratch: string,
   path: string,
-  ranges: readonly Pick<ChatPlanFileRange, 'start' | 'end'>[],
-): number | null {
+  ranges: readonly FileSpan[],
+): { bytes: number } | { range: LocalRangeIssue } {
   try {
     // Admission runs in the controller transaction. Eight ranges per slice keep this scan
     // bounded before the adapter gets its token and tool budgets.
@@ -555,7 +558,9 @@ export function localFileRangesBytes(
     const text = readText(file, 64 * 1024);
     const all = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
     let bytes = 0;
-    for (const { start, end } of ranges) {
+    for (const span of ranges) {
+      const { start, end } = span;
+      if (end > all.length) return { range: { path, span, lines: all.length } };
       const raw = all.slice(start - 1, end);
       const rows = raw.map((row) => row.replace(/\r?\n$/, ''));
       if (
@@ -563,12 +568,12 @@ export function localFileRangesBytes(
         rows.some((row) => row.includes('\0') || row.length > LINE_CHARS) ||
         Buffer.byteLength(rangeOutput(file.relative, start, all.length, rows)) > OUTPUT_BYTES
       )
-        return null;
+        return { range: { path, span } };
       bytes += Buffer.byteLength(raw.join(''));
     }
-    return bytes;
+    return { bytes };
   } catch {
-    return null;
+    return { range: { path } };
   }
 }
 

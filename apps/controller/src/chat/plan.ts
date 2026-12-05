@@ -24,6 +24,7 @@ import {
   localSliceFileBytes,
   localSliceSourceBytes,
 } from '../providers/local/budget.ts';
+import type { LocalRangeIssue } from './local-tools.ts';
 import { familyName, oneLine } from './prompt.ts';
 
 // The orchestrator proposes a plan and the controller assigns it (ADR 0045). Everything here is a
@@ -290,7 +291,7 @@ export type PlanInputs = {
   /** Each named file, by scratch path. A file the slice will create counts as empty text. */
   files: Readonly<Record<string, PlanFile>>;
   /** File sizes with declared ranges measured on the copy. Null means a range could not be read. */
-  scopedFiles?: ReadonlyMap<number, readonly { path: string; bytes: number }[] | null>;
+  scopedFiles?: ReadonlyMap<number, ScopedSources>;
   /**
    * The connection assigned for a role on a family. A crew member on one takes a slice while that
    * connection can run, whatever the family's allowance, since the catalog reads only the family's
@@ -303,7 +304,18 @@ export type PlanInputs = {
 export type PlanSliceRow = ChatPlanState['slices'][number];
 
 type SourceSize = { path: string; bytes: number };
-type ScopeProblem = { slice: number; bytes: number; budget: number; whole: SourceSize[] };
+export type ScopedSources = { files: SourceSize[] } | { range: LocalRangeIssue } | null;
+export function rangeIssue({ path, span, lines }: LocalRangeIssue): string {
+  const name = path.length <= 80 ? path : `...${path.slice(-77)}`;
+  const location = span ? ` lines ${span.start}-${span.end}` : '';
+  return lines === undefined
+    ? `Local could not read the declared range in ${JSON.stringify(name)}${location}`
+    : `${JSON.stringify(name)}${location} goes past the file's ${lines} lines`;
+}
+
+type ScopeProblem =
+  | { slice: number; bytes: number; budget: number; whole: SourceSize[] }
+  | { slice: number; range: LocalRangeIssue };
 
 /** The card rows and reasons. Repair reads measured scope only when no route took the slice. */
 export type PlanAssigned = {
@@ -386,8 +398,11 @@ function assignSlice(
   const rank = (entries: readonly ChatCatalogEntry[], exclude: ChatFamily[] = []) =>
     rankFamilies(entries, exclude, modelFor, mode, now);
   const ranked = rank(inputs.families);
+  const scoped = inputs.scopedFiles?.get(slice.id);
   const files = slice.fileRanges?.length
-    ? (inputs.scopedFiles?.get(slice.id) ?? null)
+    ? scoped && 'files' in scoped
+      ? scoped.files
+      : null
     : slice.files.map((path) => ({ path, bytes: inputs.files[path]?.bytes ?? 0 }));
   const image = slice.files.some((path) => inputs.files[path]?.image === true);
   const context = inputs.localContext;
@@ -403,7 +418,9 @@ function assignSlice(
   const build: SliceRole = slice.readOnly ? 'ask' : 'assistant';
   const assigned = (member: Member) => inputs.assigned?.(member.selection.family, build) ?? null;
   // A measured source budget accompanies a fit rejection, so the repair never guesses from copy.
-  const blockedBy = (member: Member): { reason: string; budget?: number } | null => {
+  const blockedBy = (
+    member: Member,
+  ): { reason: string; budget?: number; range?: LocalRangeIssue } | null => {
     const { selection } = member;
     const entry = inputs.families.find((value) => value.family === selection.family);
     const name = familyName[selection.family];
@@ -423,7 +440,13 @@ function assignSlice(
       : context;
     if (selectedContext === null) return { reason: 'Local reports no context length' };
     if (image) return { reason: 'Local takes no image file' };
-    if (files === null) return { reason: 'Local could not read a complete declared file range' };
+    if (files === null) {
+      const range = scoped && 'range' in scoped ? scoped.range : undefined;
+      return {
+        reason: range ? rangeIssue(range) : 'Local could not read a complete declared file range',
+        range,
+      };
+    }
     if (inputs.localSliceFits(files, selectedContext, false)) return null;
     const budget = localSliceFileBytes(selectedContext);
     return {
@@ -485,8 +508,10 @@ function assignSlice(
     const whole = files?.filter(
       ({ path, bytes }) => bytes > 0 && !slice.fileRanges?.some((range) => range.path === path),
     );
-    const scope =
-      !slice.readOnly && budget > 0 && files && whole?.length
+    const range = rankedMembers.find(({ block }) => block?.range)?.block?.range;
+    const scope = range
+      ? { slice: slice.id, range }
+      : !slice.readOnly && budget > 0 && files && whole?.length
         ? {
             slice: slice.id,
             bytes: localSliceSourceBytes(files),

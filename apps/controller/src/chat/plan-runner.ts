@@ -61,7 +61,7 @@ import {
   stageChecks,
 } from './checks.ts';
 import { detectType } from './files.ts';
-import { localFileRangesBytes } from './local-tools.ts';
+import { measureLocalFileRanges } from './local-tools.ts';
 import {
   type AssignedRoute,
   assignPlan,
@@ -72,7 +72,9 @@ import {
   type PlanFile,
   type PlanInputs,
   parsePlan,
+  rangeIssue,
   ruledOut,
+  type ScopedSources,
   type SliceRole,
 } from './plan.ts';
 import {
@@ -705,10 +707,16 @@ export class PlanRunner {
       const brief = this.source(task.id, thread.plan)?.slices.find((row) => row.id === turn.slice);
       if (brief?.fileRanges?.length) {
         const measured = scopedFileSizes(copy, brief);
+        const why = measured && 'range' in measured ? ` ${rangeIssue(measured.range)}.` : '';
         const context = this.host.localContext(turn.selection.model);
-        if (!measured || context === null || !this.host.localSliceFits(measured, context, false))
+        if (
+          !measured ||
+          'range' in measured ||
+          context === null ||
+          !this.host.localSliceFits(measured.files, context, false)
+        )
           throw Error(
-            'The declared ranges no longer fit the Local slice. Ask for a new plan or retry this slice on another provider.',
+            `The declared ranges no longer fit the Local slice.${why} Ask for a new plan or retry this slice on another provider.`,
           );
       }
     }
@@ -3191,22 +3199,24 @@ function scopedFileSizes(
   scratch: string,
   slice: ChatPlanSlice,
   known?: Readonly<Record<string, PlanFile>>,
-) {
+): ScopedSources {
   const ranges = new Map<string, number>();
   for (const [path, spans] of Map.groupBy(slice.fileRanges ?? [], (range) => range.path)) {
-    const bytes = localFileRangesBytes(scratch, path, spans);
-    if (bytes === null) return null;
-    ranges.set(path, bytes);
+    const measured = measureLocalFileRanges(scratch, path, spans);
+    if ('range' in measured) return measured;
+    ranges.set(path, measured.bytes);
   }
   const files = [...new Set(slice.files)].map((path) => {
     const file = known?.[path] ?? readFile(join(scratch, path), path);
     return { path, bytes: ranges.get(path) ?? file.bytes, image: file.image };
   });
-  return files.some((file) => file.image) ? null : files;
+  return files.some((file) => file.image) ? null : { files };
 }
 
 function scopeCorrection(problems: PlanAssigned['scopeProblems']): string {
-  const affected = problems.map(({ slice, bytes, budget, whole }) => {
+  const affected = problems.map((problem) => {
+    if ('range' in problem) return `Slice ${problem.slice}. ${rangeIssue(problem.range)}.`;
+    const { slice, bytes, budget, whole } = problem;
     const largest = whole.reduce((a, b) => (a.bytes >= b.bytes ? a : b));
     const path = largest.path.length <= 80 ? largest.path : `...${largest.path.slice(-77)}`;
     return `Slice ${slice} needs ${bytes} estimated source bytes against a ${budget}-byte budget. Largest whole file ${JSON.stringify(path)} (${largest.bytes} bytes).`;

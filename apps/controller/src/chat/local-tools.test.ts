@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { localFileRangesBytes, runTool } from './local-tools.ts';
+import { measureLocalFileRanges, runTool } from './local-tools.ts';
 import type { ThreadReads } from './thread-reader.ts';
 
 function fixture() {
@@ -36,28 +36,35 @@ test('Local range sizing counts complete source and refuses unreadable sections'
     writeFileSync(join(scratch, 'wide.txt'), wide);
     symlinkSync(outside, join(scratch, 'outside'));
     const range = (path: string, end = 1) =>
-      localFileRangesBytes(scratch, path, [{ start: 1, end }]);
-    assert.equal(range('utf8.txt'), Buffer.byteLength('é\r\n'));
-    assert.equal(range('utf8.txt', 3), Buffer.byteLength(utf8));
-    assert.equal(
-      localFileRangesBytes(scratch, 'utf8.txt', [
+      measureLocalFileRanges(scratch, path, [{ start: 1, end }]);
+    assert.deepEqual(range('utf8.txt'), { bytes: Buffer.byteLength('é\r\n') });
+    assert.deepEqual(range('utf8.txt', 3), { bytes: Buffer.byteLength(utf8) });
+    assert.deepEqual(
+      measureLocalFileRanges(scratch, 'utf8.txt', [
         { start: 3, end: 3 },
         { start: 1, end: 1 },
       ]),
-      Buffer.byteLength('é\r\nnext'),
+      { bytes: Buffer.byteLength('é\r\nnext') },
     );
-    assert.equal(
-      localFileRangesBytes(scratch, 'utf8.txt', [
+    assert.deepEqual(
+      measureLocalFileRanges(scratch, 'utf8.txt', [
         { start: 1, end: 1 },
         { start: 4, end: 4 },
       ]),
-      null,
+      { range: { path: 'utf8.txt', span: { start: 4, end: 4 }, lines: 3 } },
     );
-    for (const file of ['long-line.txt', 'too-large.txt', 'outside/secret.txt', 'new.txt'])
-      assert.equal(range(file), null, file);
-    assert.equal(range('utf8.txt', 4), null);
+    for (const file of ['too-large.txt', 'outside/secret.txt', 'new.txt'])
+      assert.deepEqual(range(file), { range: { path: file } }, file);
+    assert.deepEqual(range('long-line.txt'), {
+      range: { path: 'long-line.txt', span: { start: 1, end: 1 } },
+    });
+    assert.deepEqual(range('utf8.txt', 4), {
+      range: { path: 'utf8.txt', span: { start: 1, end: 4 }, lines: 3 },
+    });
     assert.ok(Buffer.byteLength(wide) < 64 * 1024);
-    assert.equal(range('wide.txt', 120), null);
+    assert.deepEqual(range('wide.txt', 120), {
+      range: { path: 'wide.txt', span: { start: 1, end: 120 } },
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
