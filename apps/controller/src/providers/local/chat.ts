@@ -1326,8 +1326,9 @@ function startLocalTurn(
       const left = contextLength - prompt.tokens - LOCAL_REPLY_MARGIN;
       const figure = (value: number) => value.toLocaleString('en-US');
       const counts = `This request takes ${figure(prompt.tokens)} tokens of the Local model's ${figure(contextLength)} token context and leaves ${figure(Math.max(0, left))} for the reply, short of the ${figure(localReplyFloor(contextLength))} it needs.`;
-      // A plan slice fails, so the plan can hand it to a family with more room.
-      if (request.slice !== undefined)
+      // A plan slice fails, so the plan can hand it to a family with more room. So does a side
+      // question, so it reads as refused and offers Retry on another family.
+      if (request.slice !== undefined || request.role === 'ask')
         return finish(
           'error',
           chatFailure({

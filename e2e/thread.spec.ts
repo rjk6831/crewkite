@@ -25,7 +25,8 @@ import { CHAT_MESSAGE_TEXT_MAX } from '../packages/contracts/src/chat.ts';
 import type { ChatScriptStep } from '../packages/testkit/src/chat-adapter.ts';
 
 // The controller runs the demo fixtures with a scripted chat provider, so no provider client
-// starts. One turn: stream a plan, read a file, ask before editing, edit it, report.
+// starts. The first turn streams a plan, reads a file, asks before editing, edits it and reports.
+// A side question and one more message follow.
 const expect = base.configure({ timeout: 15000 });
 const root = resolve(import.meta.dirname, '..');
 const internal =
@@ -39,12 +40,19 @@ const edit = {
   path: 'net.mjs',
   content: 'export function netMinor(a, b) {\n  return Math.max(0, a - b);\n}\n',
 };
-const script: ChatScriptStep[] = [
+const editTurn: ChatScriptStep[] = [
   { kind: 'text', itemId: 'plan', chunks: ['I will read net.mjs ', 'and then edit it.'] },
   { kind: 'tool', callId: 'read', toolKind: 'read', title: 'Read net.mjs' },
   { kind: 'permission', requestId: 'allow-edit', question: 'Edit net.mjs?' },
   { kind: 'tool', callId: 'edit', toolKind: 'edit', title: 'Edit net.mjs', write: edit },
   { kind: 'text', itemId: 'done', chunks: ['netMinor now ', 'clamps at zero.'] },
+];
+// Later turns replay the last entry, so the stop step after the side question asks to edit again.
+const script: ChatScriptStep[][] = [
+  editTurn,
+  [{ kind: 'text', itemId: 'side', chunks: ['Only orderTotal ', 'in cart.mjs calls it.'] }],
+  [{ kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] }],
+  editTurn,
 ];
 
 // The test timeout bounds a controller that never reports ready.
@@ -174,6 +182,44 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     await expect(files.first()).toContainText('net.mjs');
     // The edit lives in the scratch copy. The person's checkout stays as it was.
     assert.equal(git(source, ['status', '--porcelain=v1', '-z']).toString(), checkoutBefore);
+
+    await test.step('a side question answers in place and keeps its state across threads', async () => {
+      await message.fill('Where is netMinor used?');
+      await page.getByRole('button', { name: 'Quick question', exact: true }).click();
+      await page.getByRole('button', { name: 'Send to Anthropic', exact: true }).click();
+      const line = thread.getByRole('button', {
+        name: /^Side question · Anthropic · .* · answered/,
+      });
+      await expect(line).toHaveAttribute('aria-expanded', 'false');
+      await expect(thread.getByText('Only orderTotal in cart.mjs calls it.')).toBeHidden();
+      await line.click();
+      await expect(line).toHaveAttribute('aria-expanded', 'true');
+      await seen('Only orderTotal in cart.mjs calls it.');
+      await thread.getByRole('button', { name: 'Open on the side', exact: true }).click();
+      await expect(inspector.getByRole('tab', { name: 'Side question' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await expect(
+        inspector.getByRole('tabpanel').getByText('Only orderTotal in cart.mjs calls it.'),
+      ).toBeVisible();
+
+      await page.getByLabel('New thread', { exact: true }).click();
+      await expect(line).toBeHidden();
+      await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
+      await expect(line).toHaveAttribute('aria-expanded', 'true');
+      await seen('Only orderTotal in cart.mjs calls it.');
+
+      // The next main message and its reply land below the answered question.
+      await message.fill('Add a test for a large discount.');
+      await send.click();
+      await seen('Added a test for a large discount.');
+      const block = await thread.locator('[data-side]').boundingBox();
+      const next = await thread
+        .getByText('Add a test for a large discount.', { exact: true })
+        .boundingBox();
+      assert(block && next && next.y > block.y + block.height - 1);
+    });
 
     const stopped = 'Stop at the ask';
     const banner = page.locator('.recovery-banner');

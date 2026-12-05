@@ -341,7 +341,9 @@ export function readExportModel(source: ExportSource, taskId: string): ExportMod
   const turns = store.db
     .prepare('SELECT body FROM chat_turns WHERE task_id=? ORDER BY sequence')
     .all(taskId)
-    .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)));
+    .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)))
+    // A deleted side question left the thread, so the export neither counts nor names it.
+    .filter((turn) => !turn.removedAt);
   const total = Number(
     (
       store.db

@@ -7,7 +7,7 @@ import {
   tightestAllowance,
 } from '@crewkite/contracts';
 import { familyModel } from '../settings/preferences.ts';
-import { activeTurnId, type ThreadState } from './thread-state.ts';
+import { activeTurnId, newestTurnId, type ThreadState } from './thread-state.ts';
 
 // What the thread offers after a provider stops on a usage limit. Both are plain functions so the
 // rule can be tested without React.
@@ -20,20 +20,13 @@ export type LimitOffer = {
   mode: ChatHandoffMode;
 };
 
-// A turn known from a read has a sequence. One seen only on the stream is newer than all of them.
-function latestTurnId(state: ThreadState): string | null {
-  const streamed = Object.keys(state.turns).filter((id) => !state.turnMeta[id]);
-  if (streamed.length > 0) return streamed[streamed.length - 1];
-  const turns = Object.values(state.turnMeta);
-  return turns.reduce((a, b) => (b.sequence > a.sequence ? b : a), turns[0])?.id ?? null;
-}
-
 /**
- * The offer exists while the newest turn is the one that hit a limit. A message being sent or a
- * turn that has started ends it, and so does any turn that is not the newest.
+ * The offer exists while the newest turn of the main thread is the one that hit a limit. A message
+ * being sent or a turn that has started ends it, and so does any turn that is not the newest. A
+ * side question runs beside the thread and leaves it standing.
  */
 export function limitOffer(state: ThreadState): LimitOffer | null {
-  const id = latestTurnId(state);
+  const id = newestTurnId(state);
   if (!id || state.pending.length > 0 || activeTurnId(state) !== null) return null;
   const record = state.turns[id];
   const meta = state.turnMeta[id];

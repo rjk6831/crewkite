@@ -17,6 +17,7 @@ import { ArrowRightLeft, RefreshCw, X } from 'lucide-react';
 import {
   Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   useEffect,
@@ -85,6 +86,7 @@ export type InspectorTab =
   | 'analytics'
   | 'crew'
   | 'thread'
+  | 'side'
   | `ext:${string}`;
 const tabs: { id: InspectorTab; label: string }[] = [
   { id: 'changes', label: 'Changes' },
@@ -1031,6 +1033,7 @@ export function Inspector({
   copy,
   draft = false,
   draftBilling,
+  side,
 }: {
   source: ThreadSource;
   taskId: string;
@@ -1062,6 +1065,8 @@ export function Inspector({
    */
   draft?: boolean;
   draftBilling?: DraftBillingControls;
+  /** A side question opened on the side. Its tab shows while it is set. */
+  side?: ReactNode;
 }) {
   const panel = useRef<HTMLElement>(null);
   const size = useInspectorWidth(panel);
@@ -1077,9 +1082,16 @@ export function Inspector({
     : [
         ...tabs.filter(({ id }) => id !== 'design' || design.hasSystem),
         ...extensionTabs.map((slot) => ({ id: extensionTabId(slot), label: slot.title })),
+        ...(side ? [{ id: 'side' as const, label: 'Side question' }] : []),
       ];
   // The row is measured again when a tab comes or goes or the Design count changes its width.
   const fade = useOverflowEdges(strip, `${shownTabs.map(({ id }) => id).join()}:${design.open}`);
+  // A tab opened from the thread, such as Side question, can sit past the strip's scroll edge.
+  useEffect(() => {
+    strip.current
+      ?.querySelector(`#th-tab-${CSS.escape(tab)}`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
   useEffect(() => {
     if (missingDesign && !draft && projectId) onTab('changes');
   }, [missingDesign, draft, projectId, onTab]);
@@ -1205,6 +1217,7 @@ export function Inspector({
             }}
           />
         )}
+        {tab === 'side' && side}
         {tab === 'usage' && <UsageTab source={source} header={header} preview={preview} />}
         {tab === 'analytics' && (
           <AnalyticsView

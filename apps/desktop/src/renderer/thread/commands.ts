@@ -585,14 +585,27 @@ export const cancelPlan = (source: ThreadSource, input: { taskId: string; planId
     planId: nonEmpty(input.planId, 'The plan'),
   });
 
-/** A read-only question to one family. The reply arrives as a side reply with the ask badge. */
+/**
+ * A read-only question to one family. The answer shows as a side question where it was asked.
+ * With `retryOf` the stored question runs again there on the family picked.
+ */
 export const askFamily = (
   source: ThreadSource,
-  input: { taskId: string; family: string; model?: string; question: string },
+  input: { taskId: string; family: string; model?: string; question: string; retryOf?: string },
 ) =>
   run(source, 'AskChatFamily', {
     ...input,
     question: nonEmpty(input.question.trim(), 'The question'),
+  });
+
+/** Take a settled side question out of the thread. Usage keeps its turns. */
+export const removeSideQuestion = (
+  source: ThreadSource,
+  input: { taskId: string; turnId: string },
+) =>
+  run(source, 'RemoveChatSideQuestion', {
+    taskId: nonEmpty(input.taskId, 'The thread'),
+    turnId: nonEmpty(input.turnId, 'The side question'),
   });
 
 export type Acceptance =

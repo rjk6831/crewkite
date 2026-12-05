@@ -14,9 +14,16 @@ const user = (key: string): ThreadItem => ({
 });
 const turn = (id: string): ThreadItem =>
   ({ kind: 'turn', key: `turn:${id}`, turn: { id } }) as unknown as ThreadItem;
+const side = (asked: string, ...attempts: string[]): ThreadItem =>
+  ({
+    kind: 'side',
+    key: `side:${asked}`,
+    question: 'Where is it used?',
+    attempts: attempts.map((id) => ({ id })),
+  }) as unknown as ThreadItem;
 
 test('a hit lands on the row that holds the match, and falls back to the message that began the turn', () => {
-  const items = [user('msg_a'), turn('trn_a'), user('msg_b')];
+  const items = [user('msg_a'), turn('trn_a'), user('msg_b'), side('msg_q', 'trn_s1', 'trn_s2')];
   const rows: [string, Parameters<typeof revealKey>[0], string | null][] = [
     [
       'a user message hit lands on the bubble',
@@ -44,6 +51,16 @@ test('a hit lands on the row that holds the match, and falls back to the message
       null,
     ],
     ['a title has no row', { kind: 'title', turnId: null, messageId: null }, null],
+    [
+      'a side question hit lands on its block',
+      { kind: 'message', turnId: null, messageId: 'msg_q' },
+      'side:msg_q',
+    ],
+    [
+      'a side answer hit lands on its block, from any attempt',
+      { kind: 'message', turnId: 'trn_s1', messageId: 'msg_answer' },
+      'side:msg_q',
+    ],
   ];
   for (const [claim, hit, key] of rows) assert.equal(revealKey(hit, items), key, claim);
 });

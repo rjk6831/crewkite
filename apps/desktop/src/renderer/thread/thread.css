@@ -285,15 +285,141 @@
   border-radius: var(--radius-2);
   color: var(--text-muted);
 }
-/* An Ask reply answers a side question. It sits apart from the build, set in from the column. */
-.th-assistant.is-side {
+/* A side question sits where it was asked, set in from the column, one line until expanded. It
+   stays in the flow of the list, so it never covers the composer or the builder's reply. */
+.th-side {
+  display: grid;
+  gap: var(--space-3);
   margin-left: var(--space-10);
   padding-left: var(--space-6);
   border-left: 2px solid var(--border-strong);
   font-size: 13px;
+  /* The thread column narrows when the inspector opens, so the line answers to its own width. */
+  container-type: inline-size;
 }
-.th-assistant.is-side .th-role {
+.th-side-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  min-height: 26px;
+}
+.th-side-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.th-side-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.th-side-question {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.th-side.is-running .th-side-label {
+  color: var(--text-muted);
+}
+.th-side-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 24px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.th-side-action:hover,
+.th-side-toggle:hover .th-side-label {
+  color: var(--text);
+}
+.th-side-spin {
+  flex: none;
   color: var(--accent);
+  animation: spin 1s linear infinite;
+}
+.th-side-retry {
+  flex: none;
+}
+.th-side-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--text-muted);
+}
+.th-side-body,
+.th-side-panel {
+  display: grid;
+  gap: var(--space-4);
+}
+.th-side-asked {
+  justify-self: start;
+  padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+  background: var(--surface-raised);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.th-side-earlier,
+.th-side-reason {
+  margin: 0;
+  font-size: 12px;
+}
+/* The line cuts a long reason short. The body gives it in full. */
+.th-side-reason {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.th-side-body .th-assistant,
+.th-side-panel .th-assistant {
+  padding: 0;
+}
+.th-side-panel .th-side-line {
+  flex-wrap: wrap;
+}
+.th-side-close {
+  margin-left: auto;
+}
+/* On a narrow line the question gives way first, then the action words, so the actions stay in
+   reach and the label keeps its room. */
+@container (max-width: 620px) {
+  .th-side-question {
+    display: none;
+  }
+}
+@container (max-width: 420px) {
+  .th-side-action svg + * {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .th-side {
+    margin-left: var(--space-4);
+    padding-left: var(--space-4);
+  }
 }
 .th-notice {
   color: var(--text-dim);

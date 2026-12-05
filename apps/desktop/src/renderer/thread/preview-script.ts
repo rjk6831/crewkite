@@ -360,6 +360,90 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
     });
   }
 
+  // A side question runs beside the thread turn. Local refuses it with the counts, so the preview
+  // shows the refused line and Retry. Any other family answers after a few seconds.
+  const sideStops = new Set<string>();
+  async function side(question: string, selection: ChatModelSelection, retryOf?: string) {
+    const turnId = mint('trn');
+    const asked = retryOf
+      ? turns.find(({ id }) => id === retryOf)?.userMessageId
+      : say({ kind: 'user' }, question)?.id;
+    if (!asked) return;
+    const turn: ChatTurn = {
+      id: turnId,
+      taskId,
+      sequence: turns.length,
+      role: 'ask',
+      selection,
+      userMessageId: asked,
+      assistantMessageId: null,
+      state: 'running',
+      startedAt: ago(0),
+      endedAt: null,
+      failure: null,
+      handoffFrom: null,
+      rules: null,
+      designSystem: null,
+      spend: null,
+    };
+    setTurn(turn);
+    emit({ type: 'turn.started', turnId, ...selection, role: 'ask' });
+    const end = (patch: Partial<ChatTurn>, failure: ChatTurn['failure'] = null) => {
+      emit({
+        type: 'turn.completed',
+        turnId,
+        stopReason: failure ? (failure.kind === 'stopped' ? 'stopped' : 'error') : 'done',
+        failure,
+      });
+      live = live.filter((event) => event.turnId !== turnId);
+      setTurn({ ...turn, endedAt: ago(0), failure, ...patch });
+    };
+    if (selection.family === 'local') {
+      const failure = {
+        stage: 'prompt' as const,
+        kind: 'protocol' as const,
+        message:
+          "This request takes 9,120 tokens of the Local model's 8,192 token context and leaves 0 for the reply, short of the 2,458 it needs.",
+        providerMessage: null,
+        method: null,
+        code: null,
+        resetsAt: null,
+        nextAction: 'Shorten the request or ask another provider.',
+      };
+      return end({ state: 'failed' }, failure);
+    }
+    const text =
+      'netMinor is called from cart.mjs, in orderTotal, after the line totals are summed. Nothing else imports it.';
+    for (const piece of pieces(text, 6)) {
+      if (sideStops.has(turnId)) {
+        const stoppedText = live
+          .flatMap((e) => (e.type === 'text.delta' && e.turnId === turnId ? [e.text] : []))
+          .join('');
+        const reply = stoppedText
+          ? say({ kind: 'assistant', turnId, ...selection, role: 'ask' }, stoppedText)
+          : undefined;
+        return end(
+          { state: 'stopped', assistantMessageId: reply?.id ?? null },
+          {
+            stage: 'stream',
+            kind: 'stopped',
+            message: 'The turn was stopped.',
+            providerMessage: null,
+            method: null,
+            code: null,
+            resetsAt: null,
+            nextAction: 'Ask again.',
+          },
+        );
+      }
+      emit({ type: 'text.delta', turnId, itemId: 'side', text: piece });
+      await sleep(250);
+    }
+    emit({ type: 'text.completed', turnId, itemId: 'side', text });
+    const reply = say({ kind: 'assistant', turnId, ...selection, role: 'ask' }, text);
+    end({ state: 'done', assistantMessageId: reply?.id ?? null });
+  }
+
   function command(name: string, payload: Record<string, unknown>): CommandResult | null {
     const data = (value: unknown) =>
       ({ outcome: 'applied', data: value }) as unknown as CommandResult;
@@ -433,7 +517,36 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
           return { outcome: 'blocked', reason: 'That request is no longer open.' };
         void afterPermission(String(payload.choice));
         return ok;
+      case 'AskChatFamily': {
+        const family = payload.family as ChatModelSelection['family'];
+        const entry = catalog().families.find((value) => value.family === family);
+        const model = String(payload.model ?? entry?.defaultModel ?? '');
+        void side(
+          String(payload.question),
+          { family, model, effort: 'default' },
+          payload.retryOf as string | undefined,
+        );
+        return ok;
+      }
+      case 'RemoveChatSideQuestion': {
+        const asked = turns.find(({ id }) => id === payload.turnId)?.userMessageId;
+        const attempts = turns.filter(
+          (turn) => turn.role === 'ask' && turn.userMessageId === asked,
+        );
+        const ids = new Set(attempts.map(({ id }) => id));
+        for (let at = messages.length - 1; at >= 0; at--) {
+          const author = messages[at].author;
+          if (messages[at].id === asked || ('turnId' in author && ids.has(author.turnId ?? '')))
+            messages.splice(at, 1);
+        }
+        for (const turn of attempts) setTurn({ ...turn, removedAt: ago(0) });
+        return ok;
+      }
       case 'StopChatTurn':
+        if (turns.some(({ id, role }) => id === payload.turnId && role === 'ask')) {
+          sideStops.add(String(payload.turnId));
+          return ok;
+        }
         stopped = true;
         setThread({ queued: [] });
         if (awaiting) void afterPermission('deny');

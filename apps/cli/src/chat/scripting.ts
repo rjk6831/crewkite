@@ -835,7 +835,7 @@ function usageStopEdit(family: string | undefined, left: string | undefined, fla
   };
 }
 
-/** Open permission requests on the running turn, from the live events of a thread read. */
+/** Open permission requests on the running turn and an open side question, from a thread read. */
 export function openRequests(read: ChatThreadRead) {
   const resolved = new Set(
     read.liveEvents.flatMap((event) =>

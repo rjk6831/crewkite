@@ -6,9 +6,18 @@ import { SaveNoteEditor, useProjectNotes } from './project-notes.tsx';
 /**
  * The menu under a finished reply. Copy reply puts the Markdown the model wrote on the clipboard,
  * so a table or a code fence pastes as source. Save as note keeps the text selected in the reply,
- * or its first paragraph, as a project note, and the person edits it before it is saved.
+ * or its first paragraph, as a project note, and the person edits it before it is saved. A side
+ * question adds Delete with `more`, and with no reply it offers only that.
  */
-export function ReplyMenu({ source }: { source: string }) {
+export function ReplyMenu({
+  source,
+  label = 'Reply actions',
+  more = [],
+}: {
+  source: string;
+  label?: string;
+  more?: readonly { label: string; onSelect: () => void }[];
+}) {
   const [open, setOpen] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const notes = useProjectNotes();
@@ -40,7 +49,7 @@ export function ReplyMenu({ source }: { source: string }) {
   // The selection is read before the click can move it, and only when it lies in this reply.
   function remember() {
     const found = window.getSelection();
-    const turn = trigger.current?.closest('article');
+    const turn = trigger.current?.closest('article, [data-side]');
     setSelected(
       found && turn && found.anchorNode && turn.contains(found.anchorNode) ? found.toString() : '',
     );
@@ -71,7 +80,7 @@ export function ReplyMenu({ source }: { source: string }) {
         ref={trigger}
         type="button"
         className="th-icon"
-        aria-label="Reply actions"
+        aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -91,17 +100,33 @@ export function ReplyMenu({ source }: { source: string }) {
           id={menuId}
           className="th-menu th-reply-items"
           role="menu"
-          aria-label="Reply actions"
+          aria-label={label}
           onKeyDown={onKeyDown}
         >
-          <button type="button" role="menuitem" tabIndex={-1} onClick={() => void copy()}>
-            Copy reply
-          </button>
-          {notes && (
+          {source !== '' && (
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => void copy()}>
+              Copy reply
+            </button>
+          )}
+          {notes && source !== '' && (
             <button type="button" role="menuitem" tabIndex={-1} onClick={startNote}>
               Save as note
             </button>
           )}
+          {more.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       )}
       {notes && editing !== null && (

@@ -74,6 +74,7 @@ import { DesignSystems } from '../design/service.ts';
 import { RemoteEffects } from '../github/effects.ts';
 import { DependencyPreparer, detectDependencies } from '../host/dependencies.ts';
 import { git } from '../host/source.ts';
+import { localPromptRoom } from '../providers/local/budget.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { fakeModel } from '../providers/local/chat-fake.ts';
 import type { PlanEvent } from '../recipes/events.ts';
@@ -87,14 +88,15 @@ import {
 } from './adapter.ts';
 import { deleteThreadRefs, listChanges, threadBaseRef } from './changes.ts';
 import { Connections } from './connections.ts';
+import { readExportModel } from './export.ts';
 import { detectType } from './files.ts';
 import { McpRegistry } from './mcp-servers.ts';
 import { parsePlan } from './plan.ts';
 import { treeDigest } from './plan-lanes.ts';
-import { stripTurnNotes } from './prompt.ts';
+import { OLDER_TURNS_LINE, stripTurnNotes } from './prompt.ts';
 import { chatScratchDirectory } from './scratch-folder.ts';
 import { ChatService, type ChatServiceDeps } from './service.ts';
-import { redact } from './thread-reader.ts';
+import { createThreadReader, redact } from './thread-reader.ts';
 import { AskingTurnError, answer } from './thread-tools/broker.ts';
 
 const selection = { family: 'openai', model: 'fixture-model', effort: 'default' } as const;
@@ -820,7 +822,7 @@ test('a message sent during a turn waits and starts when the turn ends', {
       row.name,
     );
 
-    // A side question carries the thread packet. With no thread tools, the packet does not name
+    // A side question carries the thread brief. With no thread tools, the brief does not name
     // them, and the turn carries the same answer for the client's config.
     // A new message starts at once beside a paused queue.
     const asking = turnReaches(thread, 'done');
@@ -834,7 +836,7 @@ test('a message sent during a turn waits and starts when the turn ends', {
     for (const effect of effects2) effect();
     await asking;
     const side = (scripted.requests as unknown as ChatTurnRequest[]).at(-1);
-    assert.match(side?.prompt ?? '', /^This is a side question to OpenAI/, row.name);
+    assert.match(side?.prompt ?? '', /^Side question to OpenAI about this thread\./, row.name);
     assert.doesNotMatch(side?.prompt ?? '', /Thread tools are available/, row.name);
     assert.equal(side?.threadTools, false, row.name);
     if (row.end !== 'stop') continue;
@@ -1561,7 +1563,7 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
   assert.equal(thread.thread.sessions.length, 1);
   assert.equal(thread.turns.at(-1)?.role, 'reviewer');
 
-  // Ask: a read-only side question with the thread packet, posted as a turn with the ask role.
+  // Ask: a read-only side question with the thread brief, posted as a turn with the ask role.
   // The thread keeps its own pick and its builder session.
   const asked = turnReaches(controller, 'done');
   const question = { family: 'openai', model: 'fixture-model', question: 'How does it round?' };
@@ -1574,9 +1576,10 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
   assert.equal(side.session, null);
   assert.equal(side.resumable, false);
   assert.match(side.systemContext, /answering a side question/);
-  assert.match(side.prompt, /^This is a side question to OpenAI about the thread below\./);
-  assert.match(side.prompt, /^Person \[instruction\]:\nChange net\.mjs\.$/m);
-  assert.match(side.prompt, /New message from the person:\nHow does it round\?$/);
+  assert.match(side.prompt, /^Side question to OpenAI about this thread\./);
+  assert.match(side.prompt, /^Person:\nChange net\.mjs\.$/m);
+  assert.match(side.prompt, /^net\.mjs \+1 -0$/m);
+  assert.match(side.prompt, /Side question from the person:\nHow does it round\?$/);
   const after = await read();
   assert.equal(after.turns.at(-1)?.role, 'ask');
   assert.deepEqual(after.messages.at(-1)?.author, {
@@ -2148,7 +2151,10 @@ test('/i-compact starts the next turn on the same provider in a new session from
     ),
   );
   await asked;
-  assert.ok(openai.requests[2]?.prompt.includes(left));
+  const side = openai.requests[2]?.prompt ?? '';
+  assert.ok(side.includes(left));
+  assert.match(side, /^Two\.$/m);
+  assert.doesNotMatch(side, /^(One|Looked)\.$/m);
 
   // A turn that fails saves no session, so the next one still opens from the compact brief.
   await say('Third.', undefined, 'failed');
@@ -4586,6 +4592,27 @@ test('a side question runs beside a builder that waits on an approval and leaves
         { kind: 'text', itemId: 'r', chunks: ['Built.'] },
       ],
       [{ kind: 'wait' }],
+      [
+        { kind: 'permission', requestId: 'p2', question: 'Run them again?', toolKind: 'command' },
+        { kind: 'text', itemId: 'r', chunks: ['Built again.'] },
+      ],
+      [
+        {
+          kind: 'fail',
+          stopReason: 'error',
+          failure: {
+            stage: 'stream',
+            kind: 'client-exit',
+            message: 'The client exited.',
+            providerMessage: null,
+            method: null,
+            code: null,
+            resetsAt: null,
+            nextAction: 'Try again.',
+          },
+        },
+      ],
+      [{ kind: 'text', itemId: 'r', chunks: ['Docs done.'] }],
     ],
   });
   const thread = standalone(t, { adapters: new Map([['openai', scripted]]) });
@@ -4606,9 +4633,19 @@ test('a side question runs beside a builder that waits on an approval and leaves
     [during.thread.activeTurnId, during.thread.queued, during.turns.map((turn) => turn.state)],
     [builder.id, [], ['waiting-permission', 'running']],
   );
+  // A reload gets the open side question's events too, so an ask it waits on shows again.
+  assert.deepEqual(
+    [...new Set(during.liveEvents.map((event) => event.turnId))].sort(),
+    [builder.id, side].sort(),
+  );
   assert.deepEqual(
     scripted.requests.map((request) => request.role),
     ['assistant', 'ask'],
+  );
+  // No reply answers the builder's message yet, so the brief never pairs one with it.
+  assert.match(
+    scripted.requests[1].prompt,
+    /The person's newest message in the thread:\n\nFix the rounding\./,
   );
   // One side question at a time per thread.
   assert.equal(ask('And the totals?').reason, 'ask-running');
@@ -4628,6 +4665,37 @@ test('a side question runs beside a builder that waits on an approval and leaves
   const stopped = turnState(thread, side, 'stopped');
   act(store, (effects) => service.stopTurn({ taskId, turnId: side }, effects));
   await stopped;
+
+  // A side question that fails while a message waits is the newest turn, and it holds nothing:
+  // the waiting message starts when the builder ends. Retry on the thread passes it by.
+  const parkedAgain = turnReaches(thread, 'waiting-permission');
+  thread.send('Now the totals.');
+  const again = await parkedAgain;
+  assert.equal(thread.send('Then the docs.').outcome, 'applied');
+  assert.equal(thread.read().thread.queued.length, 1);
+  const failed = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      (event.payload as ChatTurn).role === 'ask' &&
+      (event.payload as ChatTurn).state === 'failed',
+  ).then((event) => event.payload as ChatTurn);
+  assert.equal(ask('Which test?').outcome, 'applied');
+  const sideFailed = await failed;
+  const docs = launched(thread, 'assistant');
+  act(store, (effects) =>
+    service.resolvePermission(
+      { taskId, turnId: again.id, requestId: 'p2', choice: 'allow-once' },
+      effects,
+    ),
+  );
+  const docsTurn = await docs;
+  assert.deepEqual(thread.read().thread.queued, []);
+  await turnState(thread, docsTurn, 'done');
+  const retried = act(store, (effects) =>
+    service.retryTurn({ taskId, turnId: sideFailed.id, mode: 'retry' }, effects),
+  );
+  assert.equal(retried.reason, 'side-question');
 });
 
 test('stop ends only the turn it names, the builder or the side question beside it', {
@@ -4670,6 +4738,11 @@ test('stop ends only the turn it names, the builder or the side question beside 
   await stop(builder);
   assert.equal(states()[second], 'running');
   assert.equal(thread.read().thread.activeTurnId, null);
+  // A running question is stopped before it can be deleted.
+  assert.equal(
+    act(store, (effects) => service.removeSideQuestion({ taskId, turnId: second }, effects)).reason,
+    'side-question-running',
+  );
   await stop(second);
 });
 
@@ -5820,6 +5893,27 @@ test('stop during a check keeps the queue, and an orphan check holds the thread'
   assert.equal(thread.send('One more thing.', pick('openai')).outcome, 'applied');
   assert.equal(thread.read().thread.queued.length, 1);
   assert.equal(thread.read().turns.length, 1);
+  // A Stop that reaches a side question after it ended names nothing that runs. The check goes on.
+  const answered = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      (event.payload as ChatTurn).role === 'ask' &&
+      (event.payload as ChatTurn).state === 'done',
+  ).then((event) => event.payload as ChatTurn);
+  const question = {
+    taskId,
+    family: 'anthropic' as const,
+    model: 'anthropic-model',
+    question: 'Which file?',
+  };
+  assert.equal(act(store, (effects) => service.ask(question, effects)).outcome, 'applied');
+  const late = (await answered).id;
+  assert.equal(
+    act(store, (effects) => service.stopTurn({ taskId, turnId: late }, effects)).reason,
+    'no-active-turn',
+  );
+  assert.equal(thread.read().thread.checks?.runs.at(-1)?.status, 'running');
 
   const stoppedLine = next(
     thread,
@@ -5832,7 +5926,7 @@ test('stop during a check keeps the queue, and an orphan check holds the thread'
     return checks?.runs.length === 2 && checks.runs[1].status === 'running';
   });
   const stopped = act(store, (effects) =>
-    service.stopTurn({ taskId, turnId: thread.read().turns.at(-1)?.id as string }, effects),
+    service.stopTurn({ taskId, turnId: thread.read().turns[0].id }, effects),
   );
   assert.equal(stopped.outcome, 'applied');
   // Stop keeps what the person queued. It is not handed back to the composer.
@@ -5851,7 +5945,7 @@ test('stop during a check keeps the queue, and an orphan check holds the thread'
   const again = thread.read();
   assert.deepEqual(
     again.turns.map((turn) => turn.role),
-    ['assistant', 'assistant'],
+    ['assistant', 'ask', 'assistant'],
   );
   assert.equal(again.thread.queued.length, 0);
 
@@ -5877,7 +5971,7 @@ test('stop during a check keeps the queue, and an orphan check holds the thread'
   // A message waits in the queue while the hold stands.
   assert.equal(thread.send('Go on.', pick('openai'), restarted).outcome, 'applied');
   assert.equal(thread.read(restarted).thread.queued.length, 1);
-  assert.equal(thread.read(restarted).turns.length, 2);
+  assert.equal(thread.read(restarted).turns.length, 3);
   // Once the process table shows the group gone, the next command lifts the hold and the queue
   // runs.
   present = false;
@@ -5888,7 +5982,7 @@ test('stop during a check keeps the queue, and an orphan check holds the thread'
   const last = thread.read(restarted);
   assert.equal(last.thread.ownershipUnknown, undefined);
   assert.deepEqual(
-    last.turns.slice(2).map((turn) => turn.state),
+    last.turns.slice(3).map((turn) => turn.state),
     ['done', 'done'],
   );
 });
@@ -9657,6 +9751,338 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
     const scratch = chatScratchDirectory(dirname(thread.root), taskId);
     assert.equal(readFileSync(join(scratch, 'a.txt'), 'utf8'), 'taxed\n', flightMode);
   }
+});
+
+// Claim: a side question to Local reads a brief sized to the window the model reported, so a
+// thread far past that window still gets an answer (ADR 0070). The handoff packet once sent 13,034
+// tokens to an 8,192 window and the model refused. Project notes that fill Local's estimate leave
+// the question to the adapter's exact count. Local with no reported window is refused before a
+// turn starts, and so is a question another family's reported window cannot hold, naming the
+// notes when they are what fills it.
+test('a side question on Local answers a thread larger than its window', {
+  timeout: 60000,
+}, async (t) => {
+  const now = createTestClock().now();
+  const filler = 'The order total rounds each line before tax and clamps a refund at zero. ';
+  const sized = (head: string, characters: number) =>
+    `${head} ${filler.repeat(Math.ceil(characters / filler.length))}`.slice(0, characters);
+  // Thirty exchanges at four characters a token: 30 x 25 for the person, 12,284 for the replies.
+  // Each fits its cap, so only the window decides how many older turns the brief keeps.
+  const asks = Array.from({ length: 30 }, (_, index) => sized(`Step ${index + 1}.`, 100));
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    sized(`Reply ${index + 1}.`, index < 14 ? 1640 : 1636),
+  );
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: replies.map((text) => [{ kind: 'text', itemId: 'r', chunks: [text] }]),
+  });
+  const tokens = (text: string) => Math.ceil(text.length / 4);
+  const { model, calls } = fakeModel(
+    [
+      { steps: [{ text: 'It clamps at zero, so a refund never goes negative.' }], stats: {} },
+      { steps: [{ text: 'Zero is the floor.' }], stats: {} },
+    ],
+    { now: Date.parse(now) },
+    tokens,
+  );
+  const local = localChatAdapter({
+    connect: async () => ({
+      model,
+      contextLength: window ?? 8192,
+      modelKey: 'local-model',
+      fellBack: false,
+      vision: false,
+      files: { prepareImageBase64: async () => ({}) as never },
+      dispose: async () => {},
+    }),
+  });
+  const families = [familyEntry('openai', 50, null, now), familyEntry('local', 90, null, now)];
+  const thread = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([
+      ['openai', openai],
+      ['local', local],
+    ]),
+    catalog: () => ({ families }),
+    localContext: () => window,
+    projectNotes: () => notes,
+  });
+  let window: number | null = 8192;
+  let notes: string[] = [];
+  for (const text of asks) {
+    const free = settles(thread);
+    thread.send(text, pick('openai'));
+    await free;
+  }
+  const whole = thread.read().messages.reduce((sum, message) => sum + tokens(message.text), 0);
+  assert.equal(whole, 13_034);
+
+  const answered = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      (event.payload as ChatTurn).role === 'ask' &&
+      ['done', 'failed'].includes((event.payload as ChatTurn).state),
+  ).then((event) => event.payload as ChatTurn);
+  const question = 'Why does the refund clamp at zero?';
+  const asked = act(thread.store, (effects) =>
+    thread.service.ask(
+      { taskId: thread.taskId, family: 'local', model: 'local-model', question },
+      effects,
+    ),
+  );
+  assert.equal(asked.outcome, 'applied', JSON.stringify(asked));
+  const turn = await answered;
+  assert.equal(turn.failure, null, turn.failure?.message);
+  assert.equal(
+    thread.read().messages.at(-1)?.text,
+    'It clamps at zero, so a refund never goes negative.',
+  );
+  // What Local sent, counted the way the adapter counts it, leaves the reply its floor.
+  const sent = calls[0].chat.reduce((sum, entry) => sum + tokens(entry.content ?? '') + 8, 0);
+  assert.ok(sent <= localPromptRoom(8192), `${sent} tokens`);
+  const brief = calls[0].chat.at(-1)?.content ?? '';
+  assert.ok(brief.endsWith(`Side question from the person:\n${question}`));
+  // The window keeps the newest older turns, from the reply to step 20 on. Local has no thread
+  // tools, so the line that points at them leaves with the tools line.
+  assert.ok(brief.includes('Assistant:\nReply 20.') && !brief.includes('Step 20.'));
+  assert.ok(!brief.includes(OLDER_TURNS_LINE));
+  assert.equal(Buffer.byteLength(brief), 9310);
+
+  const askOn = (family: ChatFamily, ask: string) =>
+    act(thread.store, (effects) =>
+      thread.service.ask(
+        { taskId: thread.taskId, family, model: `${family}-model`, question: ask },
+        effects,
+      ),
+    );
+  // About 3.5 KiB of notes take all of a 4,096 window by Local's estimate. The question goes with
+  // its opening lines alone, and the exact count lets it through.
+  notes = ['Keep money in minor units and round once at the end. '.repeat(66)];
+  window = 4096;
+  const small = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      (event.payload as ChatTurn).role === 'ask' &&
+      ['done', 'failed'].includes((event.payload as ChatTurn).state) &&
+      (event.payload as ChatTurn).id !== turn.id,
+  ).then((event) => event.payload as ChatTurn);
+  assert.equal(askOn('local', 'Why zero?').outcome, 'applied');
+  assert.equal((await small).failure, null, (await small).failure?.message);
+  const bare = calls[1].chat.at(-1)?.content ?? '';
+  assert.ok(bare.endsWith('Side question from the person:\nWhy zero?') && !bare.includes('Reply'));
+
+  // OpenAI reported a 4,096 window on its turns. The notes fill it, so the refusal names
+  // them. A question too long on its own gets the counts. Neither writes a turn.
+  const capacity = { turnMs: 0, contextUsed: null, contextCapacity: 4096, summaries: 0 };
+  thread.store.db
+    .prepare(
+      "UPDATE chat_turns SET body=json_set(body,'$.stats',json(?)) WHERE json_extract(body,'$.selection.family')=?",
+    )
+    .run(
+      JSON.stringify({
+        tokensIn: null,
+        tokensOut: null,
+        tokensPerSecond: null,
+        firstTokenMs: null,
+        ...capacity,
+      }),
+      'openai',
+    );
+  const turns = thread.read().turns.length;
+  const crowded = askOn('openai', 'Why zero?');
+  assert.equal(crowded.reason, 'question-too-large');
+  assert.match(
+    crowded.next ?? '',
+    /^The project notes fill the room openai-model leaves for a side question\. Shorten the notes or ask a model with a larger context\.$/,
+  );
+  notes = [];
+  const long = askOn('openai', 'Long enough?'.padEnd(20_000, '.'));
+  // Local takes it only past its estimate, so the refusal does not send it there.
+  assert.match(
+    long.next ?? '',
+    /^This question takes about [\d,]+ tokens .* Shorten it or ask a model with a larger context\.$/,
+  );
+  window = null;
+  assert.equal(askOn('local', question).reason, 'local-window-unknown');
+  assert.equal(thread.read().turns.length, turns);
+});
+
+/** A thread with an OpenAI builder reply and a side question on Anthropic that ends as scripted. */
+async function sideThread(t: TestContext, side: ChatScriptStep[], retry: ChatScriptStep[] = []) {
+  const now = createTestClock().now();
+  const scripted = (family: ChatFamily, turns: ChatScriptStep[][]) =>
+    createScriptedChatAdapter({ family, turns });
+  const openai = scripted('openai', [
+    [{ kind: 'text', itemId: 'r', chunks: ['netMinor clamps at zero.'] }],
+    [{ kind: 'text', itemId: 'r', chunks: ['Added the test.'] }],
+  ]);
+  const families = (['openai', 'anthropic', 'google'] as const).map((family) =>
+    familyEntry(family, 50, null, now),
+  );
+  const google = scripted('google', [retry]);
+  const thread = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([
+      ['openai', openai],
+      ['anthropic', scripted('anthropic', [side])],
+      ['google', google],
+    ]),
+    catalog: () => ({ families }),
+  });
+  const free = settles(thread);
+  thread.send('Implement netMinor.', pick('openai'));
+  await free;
+  const ended = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      (event.payload as ChatTurn).role === 'ask' &&
+      ['done', 'failed'].includes((event.payload as ChatTurn).state),
+  ).then((event) => event.payload as ChatTurn);
+  const asked = act(thread.store, (effects) =>
+    thread.service.ask(
+      {
+        taskId: thread.taskId,
+        family: 'anthropic',
+        model: 'anthropic-model',
+        question: 'Where is netMinor used?',
+      },
+      effects,
+    ),
+  );
+  assert.equal(asked.outcome, 'applied', JSON.stringify(asked));
+  return { ...thread, openai, google, side: await ended };
+}
+
+// Claim: Retry answers the stored question in place on the family the person picked. It writes no
+// second question, reads the thread as it stands at the retry, and the thread keeps its own pick
+// and sessions. An attempt that ended without a reply can be retried, and only on a family the
+// question has not run on (ADR 0070).
+test('a side question retried on another family answers in place and leaves the thread pick alone', {
+  timeout: 30000,
+}, async (t) => {
+  const thread = await sideThread(t, [], [{ kind: 'text', itemId: 'r', chunks: ['In cart.mjs.'] }]);
+  assert.deepEqual([thread.side.state, thread.side.assistantMessageId], ['done', null]);
+  const free = settles(thread);
+  thread.send('Add a test.', pick('openai'));
+  await free;
+  const before = thread.read().thread;
+  const retryOn = (family: ChatFamily, turnId: string) =>
+    act(thread.store, (effects) =>
+      thread.service.ask(
+        {
+          taskId: thread.taskId,
+          family,
+          model: `${family}-model`,
+          question: 'Retry',
+          retryOf: turnId,
+        },
+        effects,
+      ),
+    );
+  assert.equal(retryOn('anthropic', thread.side.id).reason, 'family-tried');
+  const answered = turnReaches(thread, 'done');
+  const retried = retryOn('google', thread.side.id);
+  assert.equal(retried.outcome, 'applied', JSON.stringify(retried));
+  const retry = await answered;
+  const read = thread.read();
+  assert.equal(retry.userMessageId, thread.side.userMessageId);
+  assert.deepEqual(
+    read.turns.map((turn) => [turn.role, turn.selection.family, turn.state]),
+    [
+      ['assistant', 'openai', 'done'],
+      ['ask', 'anthropic', 'done'],
+      ['assistant', 'openai', 'done'],
+      ['ask', 'google', 'done'],
+    ],
+  );
+  assert.deepEqual(
+    read.messages.map((message) => message.text),
+    [
+      'Implement netMinor.',
+      'netMinor clamps at zero.',
+      'Where is netMinor used?',
+      'Add a test.',
+      'Added the test.',
+      'In cart.mjs.',
+    ],
+  );
+  assert.ok(JSON.stringify(thread.google.requests.at(-1)).includes('Added the test.'));
+  assert.deepEqual(read.thread.selection, before.selection);
+  assert.deepEqual(read.thread.sessions, before.sessions);
+  // An answered question has nothing to retry.
+  assert.equal(retryOn('openai', retry.id).reason, 'turn-not-retryable');
+});
+
+// Claim: Delete takes a side question's text out of the thread, search, the event log and every
+// later turn, and keeps the turn row with what usage reads (ADR 0070).
+test('a deleted side question leaves no text behind and keeps its usage', {
+  timeout: 30000,
+}, async (t) => {
+  const thread = await sideThread(t, [
+    { kind: 'tool', callId: 'g', toolKind: 'read', title: 'Read cart.mjs', output: 'SIDE TOOL' },
+    { kind: 'text', itemId: 'r', chunks: ['SIDE ANSWER in cart.mjs.'] },
+  ]);
+  const { store, service, taskId, side } = thread;
+  assert.equal(side.state, 'done');
+  const found = (text: string) =>
+    Number(
+      store.db
+        .prepare('SELECT count(*) AS n FROM chat_search WHERE chat_search MATCH ?')
+        .get(`"${text}"`)?.n,
+    );
+  const logged = (text: string) => JSON.stringify(store.eventsAfter('0')).includes(text);
+  // The index holds a tool's title and the log its output.
+  assert.ok(found('SIDE ANSWER') > 0 && found('Read cart.mjs') > 0);
+  assert.ok(logged('SIDE ANSWER') && logged('SIDE TOOL'));
+
+  const removed = act(store, (effects) =>
+    service.removeSideQuestion({ taskId, turnId: side.id }, effects),
+  );
+  assert.equal(removed.outcome, 'applied', JSON.stringify(removed));
+  const read = thread.read();
+  assert.deepEqual(
+    read.messages.map((message) => message.text),
+    ['Implement netMinor.', 'netMinor clamps at zero.'],
+  );
+  const kept = read.turns.find((turn) => turn.id === side.id);
+  assert.equal(kept?.state, 'done');
+  assert.ok(kept?.removedAt);
+  for (const text of ['SIDE ANSWER', 'Where is netMinor', 'Read cart.mjs'])
+    assert.equal(found(text), 0, text);
+  for (const text of ['SIDE ANSWER', 'Where is netMinor', 'SIDE TOOL'])
+    assert.equal(logged(text), false, text);
+  assert.deepEqual(
+    agentEvents(thread)
+      .filter((event) => event.turnId === side.id)
+      .map((event) => event.type),
+    ['turn.started', 'turn.completed'],
+  );
+
+  const free = settles(thread);
+  thread.send('Add a test.', pick('openai'));
+  await free;
+  // The builder's next turn, the thread tools and the export pass over it as if never asked.
+  const later = JSON.stringify(thread.openai.requests.at(-1));
+  assert.ok(!later.includes('SIDE ANSWER') && !later.includes('anthropic-model'));
+  const reader = createThreadReader(
+    { store, home: dirname(thread.root), projectPath: () => thread.root, now: () => 0 },
+    taskId,
+  );
+  assert.deepEqual(
+    reader.turns({ limit: 10 }).turns.map((turn) => turn.family),
+    ['openai', 'openai'],
+  );
+  const exported = readExportModel(
+    {
+      store,
+      projectPath: () => thread.root,
+      scratchDirectory: (id) => chatScratchDirectory(dirname(thread.root), id),
+      homes: [],
+    },
+    taskId,
+  );
+  assert.deepEqual([exported?.turns, exported?.families], [2, ['openai']]);
 });
 
 // Claim: each plan records the graph it runs, the rule and the reason, on the card and on its own

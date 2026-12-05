@@ -152,6 +152,36 @@ test('each interactive view draws a scripted thread in colour and without it und
         : entry,
     ),
   };
+  // Two side questions where they were asked: one answered, one Local refused.
+  const answered = done.find((item) => item.kind === 'turn');
+  assert(answered?.kind === 'turn');
+  const refusal = 'This request takes 9,120 tokens of the Local model.';
+  const sides: typeof done = [
+    { kind: 'side', key: 'side:a', question: 'Where is net used?', attempts: [answered.turn] },
+    {
+      kind: 'side',
+      key: 'side:b',
+      question: 'Why zero?',
+      attempts: [
+        {
+          ...answered.turn,
+          id: 'trn_01ARZ3NDEKTSV4RRFFQ69G5FB0',
+          blocks: [],
+          status: 'failed',
+          failure: {
+            stage: 'prompt',
+            kind: 'protocol',
+            message: refusal,
+            providerMessage: null,
+            method: null,
+            code: null,
+            resetsAt: null,
+            nextAction: 'Shorten it.',
+          },
+        },
+      ],
+    },
+  ];
   const rows = (items: typeof done, colors: ReturnType<typeof palette>) =>
     h(views.ThreadRows, {
       items,
@@ -200,6 +230,18 @@ test('each interactive view draws a scripted thread in colour and without it und
       name: 'thread after the answer',
       view: (colors) => rows(done, colors),
       shows: ['Answered: Allow once', '✓ Edit net.mjs', 'Done.'],
+    },
+    {
+      name: 'side questions where they were asked',
+      view: (colors) => rows(sides, colors),
+      shows: [
+        'Side question · Anthropic · fixture-model · answered',
+        '› Where is net used?',
+        'Done.',
+        'Side question · Anthropic · fixture-model · refused',
+        '› Why zero?',
+        refusal,
+      ],
     },
     {
       name: 'changes with the diff and the accepted branch',

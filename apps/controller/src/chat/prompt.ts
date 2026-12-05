@@ -760,21 +760,7 @@ export function handoffPacket(input: {
   /** The role a brief CrewKite wrote went to, when the new message is that brief. */
   brief?: ChatRole;
 }): string {
-  // A compact brief leaves out each stale reply, and the brief CrewKite wrote for it unless a
-  // rerun of that brief left a reply that stays.
-  const turns = input.compact
-    ? input.history.flatMap((entry) => (stale(entry) ? [entry.reply.turnId] : []))
-    : [];
-  const kept = input.history.flatMap((entry) =>
-    entry.role === 'assistant' && !turns.includes(entry.reply.turnId) ? [entry.reply.turnId] : [],
-  );
-  const dropped = (entry: BriefEntry) =>
-    entry.role === 'assistant'
-      ? turns.includes(entry.reply.turnId)
-      : !!entry.brief?.turns.some((id) => turns.includes(id)) &&
-        !entry.brief.turns.some((id) => kept.includes(id));
-  const history = input.history.filter((entry) => !dropped(entry));
-  const briefs = input.history.length - history.length - turns.length;
+  const { history, leftOut } = compactHistory(input.history, !!input.compact, input.threadTools);
   const answers = history.flatMap((entry, index) => (entry.role === 'assistant' ? [index] : []));
   const full = new Set(answers.slice(-3));
   const transcript = history.map((entry, index) => {
@@ -785,9 +771,6 @@ export function handoffPacket(input: {
         : entry.text;
     return `${entryHeading(entry)}\n${quoted(trimmed)}`;
   });
-  const leftOut = turns.length
-    ? `Left out ${turns.length} earlier ${turns.length === 1 ? 'reply' : 'replies'} whose copy changed, was not recorded or was a plan slice's own${briefs ? `, and CrewKite's ${briefs === 1 ? 'brief' : 'briefs'} for them` : ''}: ${turns.join(', ')}.${input.threadTools ? TURN_TOOL_SENTENCE : ''}`
-    : '';
   const observed = input.unreadable
     ? `[observation] ${input.unreadable}${input.files.length ? `\n${input.files.join('\n')}` : ''}`
     : `${OBSERVATION_HEAD} ${input.base.slice(0, 7)}, read now:\n${input.files.length ? input.files.join('\n') : 'No files changed yet.'}`;
@@ -799,7 +782,7 @@ export function handoffPacket(input: {
     input.reason === 'ask'
       ? `This is a side question to ${familyName[input.to]} about the thread below. Answer it from the thread and the scratch copy, and change nothing.`
       : input.reason === 'plan'
-        ? `You are the orchestrator of this thread. The conversation below holds the earlier plans${turns.length ? '. It leaves out the replies it names first, since the person compacted the thread' : ': the plan replies, the slice briefs and what each slice answered'}. The last plan and its results follow it.`
+        ? `You are the orchestrator of this thread. The conversation below holds the earlier plans${leftOut ? '. It leaves out the replies it names first, since the person compacted the thread' : ': the plan replies, the slice briefs and what each slice answered'}. The last plan and its results follow it.`
         : input.reason === 'rerun'
           ? `This message runs again on ${familyName[input.to]} in a new session. Reason: ${handoffReason(input.reason, input.from)}.`
           : input.from === input.to &&
@@ -993,8 +976,9 @@ export const PROVENANCE_LINE = provenanceLine();
 
 /** Said once the thread tools are named, after the turns a compact brief left out. */
 const TURN_TOOL_SENTENCE = ' thread_turn reads any of them.';
+// The packet prints the line under its transcript heading, and the side brief after its opening.
 const LEFT_OUT_TOOLS =
-  /(\nConversation so far, oldest first:\n\nLeft out \d+ earlier [^\n]*) thread_turn reads any of them\./;
+  /((?:\nConversation so far, oldest first:\n\n|, and change nothing\.\n\n)Left out \d+ earlier [^\n]*) thread_turn reads any of them\./;
 
 /**
  * Every character some reader takes as the end of a line: LF, CR and CRLF, VT, FF, the file,
@@ -1061,6 +1045,35 @@ export type BriefEntry =
       brief?: Readonly<{ role: ChatRole | null; turns: readonly string[] }>;
     }>
   | Readonly<{ role: 'assistant'; text: string; reply: ReplySource }>;
+
+/**
+ * What a brief keeps after /i-compact, and the line that names what it left out. It leaves out
+ * each stale reply, and the brief CrewKite wrote for it unless a rerun of that brief left a reply
+ * that stays. The handoff packet and the side brief both use it.
+ */
+export function compactHistory<T extends BriefEntry>(
+  entries: readonly T[],
+  compact: boolean,
+  threadTools: boolean,
+): { history: T[]; leftOut: string } {
+  const turns = compact
+    ? entries.flatMap((entry) => (stale(entry) ? [entry.reply.turnId] : []))
+    : [];
+  const kept = entries.flatMap((entry) =>
+    entry.role === 'assistant' && !turns.includes(entry.reply.turnId) ? [entry.reply.turnId] : [],
+  );
+  const dropped = (entry: BriefEntry) =>
+    entry.role === 'assistant'
+      ? turns.includes(entry.reply.turnId)
+      : !!entry.brief?.turns.some((id) => turns.includes(id)) &&
+        !entry.brief.turns.some((id) => kept.includes(id));
+  const history = entries.filter((entry) => !dropped(entry));
+  const briefs = entries.length - history.length - turns.length;
+  const leftOut = turns.length
+    ? `Left out ${turns.length} earlier ${turns.length === 1 ? 'reply' : 'replies'} whose copy changed, was not recorded or was a plan slice's own${briefs ? `, and CrewKite's ${briefs === 1 ? 'brief' : 'briefs'} for them` : ''}: ${turns.join(', ')}.${threadTools ? TURN_TOOL_SENTENCE : ''}`
+    : '';
+  return { history, leftOut };
+}
 
 /** A reply that may describe files the copy no longer holds. A compact brief leaves it out. */
 const stale = (entry: BriefEntry): entry is Extract<BriefEntry, { role: 'assistant' }> =>
@@ -1185,16 +1198,22 @@ export function checkLine(run: CheckRecord, now: CopyStamp | null): string {
   return `${ended} on an earlier state of the copy. The copy changed since, so this result says nothing about it now.${tail}`;
 }
 
+/** A side brief that leaves older turns out names the tool that reads them. */
+export const OLDER_TURNS_LINE = 'Older turns did not fit. thread_turns reads them.';
+
 /**
- * A packet for a turn that found out late it has no thread tools, with the line taken out, and
- * the sentence that names thread_turn after a compact brief's left-out replies.
+ * A packet or a side brief for a turn that found out late it has no thread tools, with the lines
+ * that name them taken out: the thread tools line, the line a side brief adds when older turns
+ * did not fit, and the sentence that names thread_turn after a compact brief's left-out replies.
  */
-export const withoutThreadToolsLine = (text: string): string =>
-  text.includes(`\n\n${THREAD_TOOLS_LINE}`)
-    ? text
+export const withoutThreadToolsLine = (text: string): string => {
+  const bare = text.replace(`\n\n${OLDER_TURNS_LINE}`, '');
+  return bare.includes(`\n\n${THREAD_TOOLS_LINE}`)
+    ? bare
         .replace(`\n\n${THREAD_TOOLS_LINE}`, '')
         .replace(LEFT_OUT_TOOLS, (_line, head: string) => head)
-    : text;
+    : bare;
+};
 
 /**
  * The message text under its heading. The request carries it once. A message of files alone has

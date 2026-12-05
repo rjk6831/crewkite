@@ -41,7 +41,7 @@ The reviewer, advisor, challenger, orchestrator, the side question and a read-on
 - Anthropic allows Read, Grep and Glob and declines any ask.
 - Google and Local refuse writes in the adapter.
 
-A turn that only reads can run while another turn does. A side question starts at once beside the builder, even while the builder waits on an ask, and leaves that ask to me ([ADR 0050](adr/0050-a-side-question-runs-beside-the-active-turn.md)). The controls above describe the builder, so they hold whichever role runs beside it.
+A turn that only reads can run while another turn does. A side question starts at once beside the builder, even while the builder waits on an ask, and leaves that ask to me ([ADR 0050](adr/0050-a-side-question-runs-beside-the-active-turn.md)). It stays as one line where I asked it, and a failed one never holds the builder's queue ([ADR 0070](adr/0070-a-side-question-stays-in-place-and-fits-its-models-window.md)). The controls above describe the builder, so they hold whichever role runs beside it.
 
 ## Usage stops
 

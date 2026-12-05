@@ -22,9 +22,11 @@ import { ShareDialog } from '../palette/share-dialog.tsx';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
 import { ChecksCard } from './checks-card.tsx';
 import {
+  askFamily,
   cancelPlan,
   configureThread,
   handoffThread,
+  removeSideQuestion,
   resolvePermission,
   retryTurn,
   runPlan,
@@ -50,6 +52,7 @@ import { PlanCard } from './plan-card.tsx';
 import { usePrepareDependencies, useThreadCopy } from './prepare-dependencies.tsx';
 import { ProjectNotesProvider } from './project-notes.tsx';
 import { QueuedList } from './queued-list.tsx';
+import { SideBlock, SidePanel } from './side-block.tsx';
 import {
   announcements,
   bindWait,
@@ -198,6 +201,8 @@ function ThreadBody({
     tab: InspectorTab;
     focus: string | null;
     line?: number | null;
+    /** The key of the side question opened on the side. */
+    side?: string | null;
   }>({ open: false, tab: 'changes', focus: null });
   const [notice, setNotice] = useState<string | null>(null);
   // shortcut: the reason a queued send waits lives in this window, so a reload while the message
@@ -251,7 +256,11 @@ function ThreadBody({
       <StartingTurn identity={firstSend.answeredBy} />
     ) : null;
   const changesKey = useMemo(() => changeCount(items), [items]);
-  const turns = useMemo(() => Object.values(state.turnMeta), [state.turnMeta]);
+  // A deleted side question keeps its row for usage, and the inspector never lists it.
+  const turns = useMemo(
+    () => Object.values(state.turnMeta).filter((turn) => !turn.removedAt),
+    [state.turnMeta],
+  );
   const offer = useMemo(() => limitOffer(state), [state]);
 
   // One polite live region says a reply finished or a permission request arrived. The first view
@@ -493,6 +502,90 @@ function ThreadBody({
   // The plan card sits under the orchestrator turn that proposed it. See planRow.
   const planTurn = planRow(items, plan);
   const planInline = planTurn !== null;
+  const openChanges = useCallback(
+    (path: string) => setInspector({ open: true, tab: 'changes', focus: path }),
+    [],
+  );
+  // A side question retries on the other connected families, one model each (ADR 0070).
+  const sideChoices = (item: Extract<ThreadItem, { kind: 'side' }>) => {
+    const newest = item.attempts[item.attempts.length - 1];
+    return catalog
+      ? tryWithChoices(catalog, triedFamilies(state, newest.id), [], thread?.handoffMode)
+      : [];
+  };
+  const stopSide = useCallback(
+    async (turnId: string) => {
+      await stopTurn(source, { taskId: task.id, turnId });
+    },
+    [source, task.id],
+  );
+  const retrySide = useCallback(
+    async (turnId: string, selection: ChatModelSelection, question: string) => {
+      await askFamily(source, {
+        taskId: task.id,
+        family: selection.family,
+        model: selection.model,
+        question: question || 'Retry',
+        retryOf: turnId,
+      });
+    },
+    [source, task.id],
+  );
+  // Once the block is gone, focus goes to the composer, the next thing the person uses.
+  const deleteSide = useCallback(
+    async (turnId: string, key: string) => {
+      await removeSideQuestion(source, { taskId: task.id, turnId });
+      setInspector((current) =>
+        current.side === key
+          ? { ...current, side: null, tab: current.tab === 'side' ? 'changes' : current.tab }
+          : current,
+      );
+      composer.current?.focus();
+    },
+    [source, task.id],
+  );
+  const openSide = useCallback(
+    (key: string) => setInspector({ open: true, tab: 'side', focus: null, side: key }),
+    [],
+  );
+  // Close takes the tab and its button away, so focus goes back to the composer.
+  const closeSide = useCallback(() => {
+    setInspector((current) => ({ ...current, tab: 'changes', side: null }));
+    composer.current?.focus();
+  }, []);
+  const sideRow = (item: Extract<ThreadItem, { kind: 'side' }>) => (
+    <SideBlock
+      item={item}
+      reveal={reveal?.key === item.key ? reveal.nonce : null}
+      retryChoices={sideChoices(item)}
+      onStop={stopSide}
+      onRetry={(turnId, selection) => retrySide(turnId, selection, item.question)}
+      onOpenSide={openSide}
+      onDelete={(turnId) => deleteSide(turnId, item.key)}
+      onResolve={resolve}
+      onOpenChanges={openChanges}
+    />
+  );
+  const sideOpen = items.find(
+    (item): item is Extract<ThreadItem, { kind: 'side' }> =>
+      item.kind === 'side' && item.key === inspector.side,
+  );
+  const sidePanel = sideOpen && (
+    <SidePanel
+      item={sideOpen}
+      retryChoices={sideChoices(sideOpen)}
+      onStop={stopSide}
+      onRetry={(turnId, selection) => retrySide(turnId, selection, sideOpen.question)}
+      onResolve={resolve}
+      onOpenChanges={openChanges}
+      onClose={closeSide}
+    />
+  );
+  // A side question deleted elsewhere takes its tab with it.
+  const sideGone = inspector.tab === 'side' && !sideOpen && state.loaded;
+  useEffect(() => {
+    if (sideGone) setInspector((current) => ({ ...current, tab: 'changes', side: null }));
+  }, [sideGone]);
   const actions = (item: ThreadItem): ReactNode => {
     const controls = turnActions(item);
     if (!planInline || item.kind !== 'turn' || item.turn.id !== planTurn) return controls;
@@ -527,13 +620,6 @@ function ThreadBody({
     const rejected =
       newest && item.kind === 'failure' && item.failure.kind === 'attachment-rejected';
     const limit = item.kind === 'turn' && newest && item.turn.ended ? item.turn.outputLimit : null;
-    // A side question runs beside the builder, so it stops from its own row.
-    const side =
-      item.kind === 'turn' &&
-      !item.turn.ended &&
-      item.turn.identity?.role === 'ask' &&
-      sliceId === undefined &&
-      item.turn.identity.slice === undefined;
     // Until this thread's first Accept, the newest reply that edited files names the step after
     // it, so the way from a change to a branch is never a guess.
     const review =
@@ -547,7 +633,7 @@ function ThreadBody({
     // and a plan written on the builder's model is not the plan the crew asked for.
     const stored = state.turnMeta[turnId];
     const own = stored?.role === 'orchestrator' ? stored.selection : null;
-    if (!note && !retryable && !regenerate && !limit && !side && !review) return null;
+    if (!note && !retryable && !regenerate && !limit && !review) return null;
     const choices =
       rejected && catalog
         ? tryWithChoices(
@@ -560,23 +646,6 @@ function ThreadBody({
     return (
       <div className="th-row th-turn-actions">
         {note && <p className="th-muted">{note}</p>}
-        {side && (
-          <button
-            type="button"
-            className="th-option"
-            onClick={() =>
-              void stopTurn(source, { taskId: task.id, turnId }).then(
-                () => setNotice(null),
-                (failure: unknown) =>
-                  setNotice(
-                    failure instanceof Error ? failure.message : 'The side question did not stop.',
-                  ),
-              )
-            }
-          >
-            Stop side question
-          </button>
-        )}
         {review && !activeTurn && (
           <>
             <p className="th-muted">
@@ -617,10 +686,6 @@ function ThreadBody({
     if (document.activeElement?.closest('.th-inspector')) toggle.current?.focus();
     setInspector((current) => ({ ...current, open: false }));
   }, []);
-  const openChanges = useCallback(
-    (path: string) => setInspector({ open: true, tab: 'changes', focus: path }),
-    [],
-  );
 
   // A running turn is the usual reason to wait. These hold the queue after a turn has ended.
   const paused = !!thread?.queuePaused && activeTurn === null;
@@ -715,6 +780,7 @@ function ThreadBody({
             taskId={task.id}
             reveal={reveal}
             earlier={hasEarlier ? { onLoad: loadEarlier, note: earlierNote } : null}
+            side={sideRow}
             onResolve={resolve}
             onOpenChanges={openChanges}
           />
@@ -784,6 +850,7 @@ function ThreadBody({
             onOpenTurn={openTurn}
             onConfigure={(patch) => void configure(patch)}
             copy={copy}
+            side={sidePanel || undefined}
           />
         )}
       </div>

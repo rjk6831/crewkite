@@ -2911,6 +2911,7 @@ export class Controller {
         'RenameChatThread',
         'DeleteChatThread',
         'AskChatFamily',
+        'RemoveChatSideQuestion',
         'RunChatPlan',
         'CancelChatPlan',
         'SetChatPlanGraph',
@@ -3120,6 +3121,8 @@ export class Controller {
         return this.chat().deleteThread(command.payload, effects);
       case 'AskChatFamily':
         return this.chat().ask(command.payload, effects);
+      case 'RemoveChatSideQuestion':
+        return this.chat().removeSideQuestion(command.payload, effects);
       case 'RunChatPlan':
         return this.chat().runPlan(command.payload, effects);
       case 'CancelChatPlan':
