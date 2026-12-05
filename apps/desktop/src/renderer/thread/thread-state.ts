@@ -43,20 +43,21 @@ const freeQueue = (thread: ChatThread | null) =>
   !!thread?.queued.length && !thread.activeTurnId && !thread.queuePaused;
 
 /** A catalog change or deleted thread can change what the queue waits for. */
-export function capturesQueueEvent(type: string, ready: boolean, thread: ChatThread | null) {
-  return (type === 'chat.catalog' || type === 'task.removed') && (!ready || freeQueue(thread));
+export function changesQueueEnvironment(type: string) {
+  return type === 'chat.catalog' || type === 'task.removed';
 }
 
 export function refreshesQueue(event: ThreadEvent, taskId: string, thread: ChatThread | null) {
+  // The read can be back before React renders it, so these events cannot use the rendered queue.
+  if (changesQueueEnvironment(event.type)) return true;
   if (event.type === 'chat.thread')
     return event.taskId === taskId && freeQueue(event.payload as ChatThread);
-  if (!freeQueue(thread)) return false;
   // Another thread can release the family. The stored state changes after its stream ends.
   return (
-    capturesQueueEvent(event.type, true, thread) ||
-    (event.type === 'chat.turn' &&
-      event.taskId !== taskId &&
-      !['queued', 'running', 'waiting-permission'].includes((event.payload as ChatTurn).state))
+    event.type === 'chat.turn' &&
+    event.taskId !== taskId &&
+    freeQueue(thread) &&
+    !['queued', 'running', 'waiting-permission'].includes((event.payload as ChatTurn).state)
   );
 }
 

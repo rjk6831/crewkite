@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { isThreadEvent, readThread, readTurnEvents, type ThreadSource } from './commands.ts';
 import {
   activeTurnId,
-  capturesQueueEvent,
+  changesQueueEnvironment,
   earlierCursor,
   FIRST_READ_BACKOFF,
   historyWanted,
@@ -110,12 +110,7 @@ export function useThread(
         void reload();
     };
     const unsubscribe = source.subscribe((event) => {
-      if (
-        !active ||
-        (!isThreadEvent(event.type) &&
-          !capturesQueueEvent(event.type, ready, latest.current.thread))
-      )
-        return;
+      if (!active || (!isThreadEvent(event.type) && !changesQueueEnvironment(event.type))) return;
       const entry: ThreadEvent = {
         type: event.type,
         cursor: event.cursor,
