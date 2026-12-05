@@ -286,7 +286,7 @@ export type PlanHost = {
    * plan's reason, which the turn's stop line repeats.
    */
   stopTurn: (taskId: string, turnId: string, why: string) => void;
-  /** Whether no process of an earlier turn may still write to the scratch copy. */
+  /** Whether the plan can take the copy from earlier turns, a crew chain or Accept. */
   free: (task: Task) => boolean;
   /** The task IDs of threads whose plan runs. */
   planThreads: () => string[];
@@ -872,7 +872,10 @@ export class PlanRunner {
     if (reporting && plan.slices.some((slice) => !slice.readOnly && slice.status !== 'done'))
       return blocked('report-reads', writes(reporting));
     if (thread.activeTurnId || !this.host.free(task))
-      return blocked('turn-running', 'Wait for the reply or stop it, then run the plan.');
+      return blocked(
+        'turn-running',
+        'Wait for the current reply or crew step to finish, then run the plan.',
+      );
     const done = new Set(plan.slices.filter((s) => s.status === 'done').map((s) => s.id));
     const one = payload.sliceId === undefined ? undefined : find(plan, payload.sliceId);
     if (payload.sliceId !== undefined) {

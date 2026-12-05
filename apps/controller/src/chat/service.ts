@@ -3624,7 +3624,10 @@ export class ChatService {
         this.requestStop(live, planStop('you cancelled it'));
         effects.push(() => this.call(() => live.handle?.stop()));
       },
-      free: (task) => !this.checkedThread(task).left.length && !this.accepting(task.id),
+      free: (task) => {
+        const { thread, left } = this.checkedThread(task);
+        return !left.length && !crewRole(thread) && !this.accepting(task.id);
+      },
       scratchDirectory: (taskId) => this.scratchDirectory(taskId),
       runLaneChecks: (taskId, slice, directory, stage) =>
         this.planChecks(taskId, directory, { slice, lane: true }, stage),
@@ -5438,9 +5441,10 @@ export class ChatService {
    * Move the crew chain on after a turn settles. A done builder turn in balanced or glide goes
    * through the after-write gate, then starts the chain when the crew has a reviewer. A done fix
    * goes through the gate too. A done step starts the next one. A queued Ask waits for the
-   * chain to end. A message from the person,
-   * a stop, a failure or a limit nobody moved on ends it with one line that says why. A rerun on
-   * another family is already open when a limit moved the step, and the chain waits for it.
+   * chain to end, and a plan holds every queued message through its end challenge.
+   * A main message ends a standalone chain. A stop, a failure or a limit nobody moved on ends
+   * either chain with a line that says why. A rerun on another family is already open when a
+   * limit moved the step, and the chain waits for it.
    */
   private advanceCrew(turnId: string): boolean {
     const effects: Effects = [];
@@ -5489,7 +5493,8 @@ export class ChatService {
         stepped = true;
         // A limit already opened the rerun on another family. Its own settle moves the chain on.
         if (thread.activeTurnId) return;
-        if (sentMessage(thread))
+        const planChallenge = turn.step === 'end-challenge' && thread.plan?.phase === 'running';
+        if (!planChallenge && sentMessage(thread))
           return this.stopCrew(task, thread, chain, 'you sent a new message');
         // A step the client ended on its own is a failure and says so. Any other stop was the
         // person's.

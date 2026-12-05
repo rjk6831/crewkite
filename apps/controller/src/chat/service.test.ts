@@ -5950,6 +5950,216 @@ const textReply = (text: string): ChatScriptStep[] => [
   { kind: 'text', itemId: 'r', chunks: [text] },
 ];
 
+const ownershipPlan = (readOnly: boolean) =>
+  textReply(
+    '```json plan\n' +
+      JSON.stringify({
+        planId: 'p1',
+        goal: 'Check the rounding.',
+        slices: [
+          {
+            id: 1,
+            title: 'Rounding',
+            brief: 'Check the rounding in net.mjs.',
+            files: ['net.mjs'],
+            depends: [],
+            difficulty: 'medium',
+            readOnly,
+            doneWhen: [],
+          },
+        ],
+      }) +
+      '\n```',
+  );
+
+test('a standalone crew keeps Run plan out until its gate settles', {
+  timeout: 30000,
+}, async (t) => {
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [
+      ownershipPlan(true),
+      textReply('Built it.'),
+      textReply('Answered the follow-up.'),
+      textReply('The rounding holds.'),
+    ],
+  });
+  const now = createTestClock().now();
+  const thread = standalone(t, {
+    adapters: new Map([['openai', openai]]),
+    catalog: () => ({ families: [familyEntry('openai', 10, null, now)] }),
+  });
+  const { store, service, taskId } = thread;
+  const crew: ChatCrew = {
+    name: 'Planning crew',
+    members: [
+      { role: 'builder', selection: pick('openai') },
+      { role: 'reviewer', selection: pick('openai') },
+      { role: 'orchestrator', selection: pick('openai') },
+    ],
+  };
+  const configure = (patch: object) =>
+    store.transaction(() => service.configure({ taskId, ...patch }));
+  const run = () => act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects));
+  assert.equal(configure({ crew, flightMode: 'balanced' }).outcome, 'applied');
+  const proposed = next(
+    thread,
+    (event) =>
+      event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'proposed',
+  );
+  assert.equal(thread.send('Make a plan.', pick('openai')).outcome, 'applied');
+  await proposed;
+
+  writeFileSync(join(chatScratchDirectory(dirname(thread.root), taskId), 'gate.mjs'), '');
+  assert.equal(
+    configure({
+      crew: { ...crew, members: crew.members.filter((member) => member.role !== 'orchestrator') },
+      checks: { add: 'node gate.mjs' },
+    }).outcome,
+    'applied',
+  );
+  const raised = next(
+    thread,
+    (event) => event.type === 'chat.thread' && !!(event.payload as ChatThread).checks?.ask,
+  );
+  assert.equal(thread.send('Make the small edit first.', pick('openai')).outcome, 'applied');
+  await raised;
+  const held = thread.read();
+  const ask = held.thread.checks?.ask;
+  assert.ok(ask);
+  assert.equal(held.thread.activeTurnId, null);
+  assert.equal(held.thread.crewChain?.step, 'review');
+  const effects: (() => void)[] = [];
+  const refused = store.transaction(() => service.runPlan({ taskId, planId: 'p1' }, effects));
+  assert.deepEqual([refused.outcome, refused.reason], ['blocked', 'turn-running']);
+  assert.deepEqual(effects, []);
+  assert.deepEqual(thread.read().turns, held.turns);
+  assert.equal(thread.read().thread.plan?.phase, 'proposed');
+  assert.deepEqual(thread.read().thread.checks?.ask, ask);
+
+  assert.equal(configure({ crew }).outcome, 'applied');
+  assert.equal(thread.send('One follow-up.', pick('openai')).outcome, 'applied');
+  assert.equal(thread.read().thread.queued.length, 1);
+  const replied = turnReaches(thread, 'done');
+  assert.equal(
+    act(store, (effects) =>
+      service.resolvePermission(
+        { taskId, turnId: held.turns[1].id, requestId: ask.requestId, choice: 'deny' },
+        effects,
+      ),
+    ).outcome,
+    'applied',
+  );
+  await replied;
+  const after = thread.read();
+  assert.equal(after.thread.checks?.ask, null);
+  assert.equal(after.thread.crewChain?.step, 'stopped');
+  assert.equal(after.thread.activeTurnId, null);
+  assert.equal(after.thread.queued.length, 0);
+  const lines = after.messages.map((message) => message.text);
+  assert.ok(lines.includes('Crew stopped: you sent a new message.'));
+  assert.ok(
+    lines.indexOf('One follow-up.') > lines.indexOf('Crew stopped: you sent a new message.'),
+  );
+
+  const finished = next(
+    thread,
+    (event) =>
+      event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'finished',
+  );
+  assert.equal(run().outcome, 'applied');
+  await finished;
+});
+
+test('a queued main message starts after the plan finishes its end challenge', {
+  timeout: 30000,
+}, async (t) => {
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  const now = createTestClock().now();
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [ownershipPlan(false), textReply('Built it.'), textReply('Answered the follow-up.')],
+  });
+  const anthropic = createScriptedChatAdapter({
+    family: 'anthropic',
+    turns: [textReply('It holds.')],
+  });
+  const thread = standalone(t, {
+    adapters: new Map([
+      ['openai', openai],
+      [
+        'anthropic',
+        {
+          ...anthropic,
+          startTurn(request: ScriptedChatRequest, emit: (event: AgentEvent) => void) {
+            const handle = anthropic.startTurn(request, emit);
+            return { ...handle, result: release.promise.then(() => handle.result) };
+          },
+        },
+      ],
+    ] as const),
+    catalog: () => ({
+      families: [familyEntry('openai', 10, null, now), familyEntry('anthropic', 10, null, now)],
+    }),
+  });
+  const { store, service, taskId } = thread;
+  assert.equal(
+    store.transaction(() =>
+      service.configure({
+        taskId,
+        crew: {
+          name: 'Planning crew',
+          members: [
+            { role: 'builder', selection: pick('openai') },
+            { role: 'orchestrator', selection: pick('openai') },
+            { role: 'challenger', selection: pick('anthropic') },
+          ],
+        },
+        flightMode: 'glide',
+      }),
+    ).outcome,
+    'applied',
+  );
+  const challenging = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      event.payload.step === 'end-challenge' &&
+      event.payload.state === 'running',
+  );
+  assert.equal(thread.send('Run the plan.', pick('openai')).outcome, 'applied');
+  await challenging;
+  assert.equal(thread.send('One follow-up.', pick('openai')).outcome, 'applied');
+  const held = thread.read();
+  assert.equal(held.thread.plan?.phase, 'running');
+  assert.equal(held.thread.queued.length, 1);
+  assert.equal(held.turns.length, 3);
+
+  const replied = next(
+    thread,
+    (event) =>
+      event.type === 'chat.turn' &&
+      event.payload.role === 'orchestrator' &&
+      event.payload.state === 'done',
+  );
+  release.resolve();
+  await replied;
+  const after = thread.read();
+  assert.equal(after.thread.plan?.phase, 'finished');
+  assert.equal(after.thread.crewChain?.step, 'finished');
+  assert.equal(after.thread.activeTurnId, null);
+  assert.equal(after.thread.queued.length, 0);
+  assert.deepEqual(
+    after.turns.map((turn) => turn.state),
+    ['done', 'done', 'done', 'done'],
+  );
+  const lines = after.messages.map((message) => message.text);
+  const finished = lines.indexOf('Crew finished: 1 slice, 0 reviews, 0 fixes.');
+  assert.ok(finished >= 0);
+  assert.ok(lines.indexOf('One follow-up.') > finished);
+});
+
 // Claim: Stop ends an open project check and the chain, a message sent meanwhile waits and then
 // runs, and a check process the journal cannot prove gone keeps the thread from taking a turn
 // until it is gone. A restart reads the open check as failed with the reason and stops the chain
