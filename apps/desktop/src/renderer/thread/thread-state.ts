@@ -39,6 +39,27 @@ export type { Block, FileDiff, ToolBlock, TurnView } from './turn-fold.ts';
 export type ThreadEvent = { type: string; cursor: string; taskId: string | null; payload: unknown };
 export type ThreadRead = ChatThreadRead & { queueWait?: string | null };
 
+const freeQueue = (thread: ChatThread | null) =>
+  !!thread?.queued.length && !thread.activeTurnId && !thread.queuePaused;
+
+/** A catalog change or deleted thread can change what the queue waits for. */
+export function capturesQueueEvent(type: string, ready: boolean, thread: ChatThread | null) {
+  return (type === 'chat.catalog' || type === 'task.removed') && (!ready || freeQueue(thread));
+}
+
+export function refreshesQueue(event: ThreadEvent, taskId: string, thread: ChatThread | null) {
+  if (event.type === 'chat.thread')
+    return event.taskId === taskId && freeQueue(event.payload as ChatThread);
+  if (!freeQueue(thread)) return false;
+  // Another thread can release the family. The stored state changes after its stream ends.
+  return (
+    capturesQueueEvent(event.type, true, thread) ||
+    (event.type === 'chat.turn' &&
+      event.taskId !== taskId &&
+      !['queued', 'running', 'waiting-permission'].includes((event.payload as ChatTurn).state))
+  );
+}
+
 type Stamped = { cursor: bigint | null; event: AgentEvent };
 /** `settled` marks a finished turn rebuilt from its stored events. The stream adds nothing more. */
 type TurnRecord = {

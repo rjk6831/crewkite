@@ -28,6 +28,7 @@ import { outputLimitLine, outputSplit, statsSplit } from './output-limit.ts';
 import { planCard, planlessText, planOverrides, planRow } from './plan-card.ts';
 import {
   announcements,
+  capturesQueueEvent,
   earlierCursor,
   FIRST_READ_BACKOFF,
   initialThreadState,
@@ -38,6 +39,7 @@ import {
   liveSignals,
   newestTurnId,
   reduceThread,
+  refreshesQueue,
   retryRead,
   storedHistory,
   THREAD_PAGE_SIZE,
@@ -768,6 +770,12 @@ test('a reopened thread shows its queue reason until a newer snapshot replaces t
     read: await read(line),
   });
   assert.equal(reopened.queueWait, line);
+  for (const type of ['chat.catalog', 'task.removed']) {
+    const event = { type, cursor: '31', taskId: null, payload: null };
+    assert.equal(capturesQueueEvent(type, false, null), true, type);
+    assert.equal(refreshesQueue(event, task, reopened.thread), true, type);
+    assert.equal(refreshesQueue(event, task, { ...thread, queued: [] }), false, type);
+  }
   const fromEarlierController = reduceThread(initialThreadState(task), {
     type: 'loaded',
     read: await read(),

@@ -360,8 +360,13 @@ export type ChatServiceDeps = {
   /**
    * Check an explicit selection against the catalog, or pick the default when none is given.
    * Null means nothing usable: the service blocks the send and asks for a pick.
+   * A recorded selection uses observations already held by the controller.
    */
-  resolveSelection: (taskId: string, selection?: ChatModelSelection) => ChatModelSelection | null;
+  resolveSelection: (
+    taskId: string,
+    selection?: ChatModelSelection,
+    mode?: 'recorded',
+  ) => ChatModelSelection | null;
   /**
    * One entry per family. `connected` reports what CrewKite observed about the client or
    * connection. `models` holds observed or profile-fixed models only; empty means unknown.
@@ -3667,7 +3672,7 @@ export class ChatService {
     return {
       outcome: 'applied',
       data: { kind: 'chat-thread', ...read },
-      next: this.queueWaitLine(task, read.thread),
+      next: this.queueWaitLine(task, read.thread, 'recorded'),
     };
   }
 
@@ -4998,8 +5003,9 @@ export class ChatService {
     task: Task,
     thread: ChatThread,
     message: Partial<Pick<Message, 'selection' | 'role'>>,
+    mode?: 'recorded',
   ): ChatFamily | null {
-    const selection = this.pick(task, thread, message.selection, message.role);
+    const selection = this.pick(task, thread, message.selection, message.role, mode);
     if ('outcome' in selection) return null;
     const busy = this.deps.store.db
       .prepare(
@@ -5009,9 +5015,14 @@ export class ChatService {
     return busy ? selection.family : null;
   }
 
-  private queueWaitLine(task: Task, thread: ChatThread): string | undefined {
+  private queueWaitLine(task: Task, thread: ChatThread, mode?: 'recorded'): string | undefined {
     if (this.queueHeld(task, thread)) return undefined;
-    const family = this.waitsOnFamily(task, thread, this.plans.route(thread, thread.queued[0]));
+    const family = this.waitsOnFamily(
+      task,
+      thread,
+      this.plans.route(thread, thread.queued[0]),
+      mode,
+    );
     return family
       ? `${familyName[family]} is answering in another thread. This message starts when that reply ends.`
       : undefined;
@@ -6846,11 +6857,12 @@ export class ChatService {
     thread: ChatThread,
     wanted: ChatModelSelection | undefined,
     role: ChatRole = 'assistant',
+    mode?: 'recorded',
   ): ChatModelSelection | CommandResult {
     const selection = wanted
-      ? this.deps.resolveSelection(task.id, wanted)
-      : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection)) ??
-        this.deps.resolveSelection(task.id));
+      ? this.deps.resolveSelection(task.id, wanted, mode)
+      : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
+        this.deps.resolveSelection(task.id, undefined, mode));
     if (!selection)
       return wanted
         ? blocked('selection-unavailable', 'Pick a provider and model in the composer.')

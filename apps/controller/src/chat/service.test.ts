@@ -77,6 +77,7 @@ import { git } from '../host/source.ts';
 import { localPromptRoom } from '../providers/local/budget.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { fakeModel } from '../providers/local/chat-fake.ts';
+import { unavailableNativeProfile } from '../providers/openai/profile.ts';
 import type { PlanEvent } from '../recipes/events.ts';
 import { installedTools, setup } from '../store/controller-fixture.ts';
 import { type LaunchIdentity, Store } from '../store/index.ts';
@@ -984,6 +985,47 @@ test('a message sent during a turn waits and starts when the turn ends', {
       ['assistant', 'Second thread.'],
     ],
   );
+});
+
+test('a thread read explains a provider wait without resolving clients', {
+  timeout: 30000,
+}, async (t) => {
+  const adapter = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [[{ kind: 'wait' }]],
+  });
+  let resolutions = 0;
+  const { controller, draft, command } = await setup(t, {
+    chatAdapters: new Map([['openai', adapter]]),
+    nativeProfile: () => {
+      resolutions++;
+      return unavailableNativeProfile();
+    },
+  });
+  const run = (name: string, payload: object, revision?: number) =>
+    controller.execute(command(name, payload, revision), 'local-owner');
+  const first = (await controller.execute(draft, 'local-owner')).entity as Task;
+  const second = (
+    await run('CreateTask', { ...(draft.payload as object), title: 'Queued thread' }, 0)
+  ).entity as Task;
+  const send = (task: Task, text: string) =>
+    run('SendChatMessage', { taskId: task.id, selection, text }, task.revision);
+  const running = turnReaches(controller, 'running');
+  assert.equal((await send(first, 'Keep answering.')).outcome, 'applied');
+  await running;
+  const queued = await send(second, 'Wait here.');
+  assert.equal(
+    queued.next,
+    'OpenAI is answering in another thread. This message starts when that reply ends.',
+  );
+  const before = resolutions;
+  assert.ok(before > 0);
+  const read = await run('ReadChatThread', { taskId: second.id });
+  assert.equal(read.next, queued.next);
+  assert.equal(resolutions, before);
+  const earlier = await run('ReadChatThread', { taskId: second.id, beforeCursor: '1' });
+  assert.equal(earlier.next, queued.next);
+  assert.equal(resolutions, before);
 });
 
 test('a thread read returns messages in cursor order and the live events of the open turn', {
