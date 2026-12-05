@@ -1,11 +1,41 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { openAiApiLoginLine } from './login.ts';
 
-// Claim: the OpenAI sign-in line works as printed. The client reads the key only from stdin, so
-// the line pipes it from the person's own environment and never carries the key itself.
-test('the OpenAI sign-in line pipes the key from the environment into the connection profile', () => {
-  const line = openAiApiLoginLine({ HOME: "/Users/o'neil" }, 'api-1');
-  assert.match(line, /^printenv OPENAI_API_KEY \| CODEX_HOME='.*' codex login --with-api-key$/);
-  assert.match(line, /CODEX_HOME='\/Users\/o'\\''neil\/[^']*api-1'/);
+// Claim: the OpenAI sign-in block works in a terminal with no key variable set. The client reads
+// the key only from stdin, so the block asks for it, pipes it into the connection's own profile,
+// and leaves the key neither in the client's environment nor in the shell that ran it.
+test('the OpenAI sign-in block pipes the typed key to the client and leaves no key behind', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'crewkite-login-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'codex'),
+    '#!/bin/sh\nprintf \'home=%s\\nargs=%s\\nstdin=%s\\nenv=%s\\n\' "$CODEX_HOME" "$*" "$(cat)" "$(env | grep -c crewkite_key)"\n',
+  );
+  chmodSync(join(bin, 'codex'), 0o755);
+  const home = join(root, "o'neil");
+  const block = openAiApiLoginLine({ HOME: home }, 'api-1');
+  const run = spawnSync('bash', ['-c', `${block}\necho "after=\${crewkite_key-unset}"`], {
+    input: 'test-key\n',
+    encoding: 'utf8',
+    env: { PATH: `${bin}:/usr/bin:/bin` },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(
+    run.stdout,
+    [
+      `home=${home}/.crewkite/providers/openai/codex-profiles/api-1`,
+      'args=login --with-api-key',
+      'stdin=test-key',
+      'env=0',
+      'after=unset',
+      '',
+    ].join('\n'),
+  );
 });

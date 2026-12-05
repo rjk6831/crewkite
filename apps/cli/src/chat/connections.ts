@@ -42,8 +42,8 @@ export const connectionsHelp = `Usage: crewkite connections [--json] [--home pat
 An API connection bills the provider's API rates to your own key. Each provider runs on your
 subscription unless you assign a connection to a thread or a role with crewkite thread use-api.
 add prints the sign-in line for the connection's own client profile. Run it in your terminal,
-then run check. The OpenAI line pipes the key from OPENAI_API_KEY, so set it in that terminal
-first. The Anthropic line opens the Console login. check asks the client which mode it is signed in
+then run check. The OpenAI block asks for the API key there and does not show it. The
+Anthropic line opens the Console login. check asks the client which mode it is signed in
 with, which takes up to 30 seconds, and makes the connection ready when it reports API billing.
 disconnect keeps the connection and its assignments, and turns on it are refused until check
 connects it again. forget removes it and its assignments and signs out its own profile. Exit
@@ -72,7 +72,10 @@ export function connectionsText(read: ConnectionsRead): string {
           `Keep connected ${connection.keepConnected ? 'on' : 'off'}`,
           spendText(spend?.spend ?? null),
         ])}`,
-        ...(connection.readiness === 'needs-attention' && line ? [`  Sign in: ${line.line}`] : []),
+        // The OpenAI sign-in is a block of several lines, so each one is indented under the label.
+        ...(connection.readiness === 'needs-attention' && line
+          ? ['  Sign in:', ...line.line.split('\n').map((row) => `    ${row}`)]
+          : []),
       ].join('\n');
     })
     .map((text) => `${terminalText(text)}\n`)
@@ -154,11 +157,10 @@ export async function runConnectionsCommand(
         if (json || !applied(result)) return await report('AddConnection', result, '');
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
-        // The OpenAI client reads the key only from stdin, so its line pipes it from this variable.
-        const first =
-          connection.family === 'openai' ? ' Set OPENAI_API_KEY in that terminal first.' : '';
+        // The OpenAI block asks for the key in the terminal with echo off.
+        const key = connection.family === 'openai' ? ' Enter your API key when it asks.' : '';
         io.err(
-          `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this line in your terminal, then run crewkite connections check ${connection.connectionId}.${first}\n`,
+          `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this in your terminal, then run crewkite connections check ${connection.connectionId}.${key}\n`,
         );
         await io.out(`${terminalText(loginLine)}\n`);
         return 0;

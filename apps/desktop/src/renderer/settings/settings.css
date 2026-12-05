@@ -567,7 +567,6 @@
   align-items: flex-start;
   gap: var(--space-4);
 }
-/* A profile path is long and has no spaces, so the line breaks anywhere. */
 .st-sign-in-line code {
   flex: 1;
   min-width: 0;

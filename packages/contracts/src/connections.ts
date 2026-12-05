@@ -169,6 +169,22 @@ export const DisconnectConnectionPayloadSchema = z.strictObject({
 /** Forget removes the restoration record and signs out only the owned profile. */
 export const ForgetConnectionPayloadSchema = z.strictObject({ connectionId: ConnectionIdSchema });
 
+/**
+ * The sign-in block for a client that reads its API key only from stdin. A terminal opened from
+ * the Dock has no key variable, so the block asks for the key with echo off and pipes it into
+ * `command`. The subshell holds the key, so it is gone when the block ends, Ctrl-C included, and
+ * an exported variable of the same name is neither changed nor passed to the client. The
+ * parentheses also make the shell read the whole block before `read` takes the terminal, so a
+ * paste never feeds a later line in as the key. It runs in zsh and bash.
+ */
+export function apiKeySignInBlock(prompt: string, command: string): string {
+  return [
+    `( unset crewkite_key; printf '%s' '${prompt.replaceAll("'", "'\\''")}: ' >&2`,
+    `  read -rs crewkite_key; printf '\\n' >&2`,
+    `  printf '%s\\n' "$crewkite_key" | ${command} )`,
+  ].join('\n');
+}
+
 /** Settings and rail copy for connections. */
 export const CONNECTION_COPY = {
   subscriptionLabel: 'Subscription',

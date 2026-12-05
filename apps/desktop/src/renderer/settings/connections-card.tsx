@@ -25,8 +25,9 @@ import {
 import { connectionsChanged, useConnections } from './use-catalog.ts';
 
 const SIGN_IN_STEP = 'Run this in your terminal, then choose Check sign-in.';
-// The OpenAI client reads the key only from stdin, so the line pipes it from this variable.
-const OPENAI_KEY_STEP = 'Set OPENAI_API_KEY in your terminal.';
+// The OpenAI block asks for the key in the terminal with echo off.
+const OPENAI_SIGN_IN_STEP =
+  'Run this in your terminal and enter your API key when it asks, then choose Check sign-in.';
 type Note = { text: string; failed: boolean };
 const failed = (failure: unknown, fallback: string): Note => ({
   text: failure instanceof Error && failure.message ? failure.message : fallback,
@@ -398,9 +399,7 @@ function SignInLine({ line, family, focus }: { line: string; family: ChatFamily;
   }
   return (
     <div className="st-sign-in">
-      <p className="st-hint">
-        {family === 'openai' ? `${OPENAI_KEY_STEP} ${SIGN_IN_STEP}` : SIGN_IN_STEP}
-      </p>
+      <p className="st-hint">{family === 'openai' ? OPENAI_SIGN_IN_STEP : SIGN_IN_STEP}</p>
       <div className="st-sign-in-line">
         <code>{line}</code>
         <button
