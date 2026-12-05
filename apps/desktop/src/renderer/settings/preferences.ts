@@ -278,15 +278,26 @@ export function draftSettings(store: Store | null = browserStore()): DraftSettin
 }
 
 /**
- * One side panel change on a new thread, by the rules the controller applies to a saved one: a
- * thread with no crew is manual, and entering Glide turns automatic handoff on.
+ * One side panel change on a new thread. Two rules match the controller's for a saved thread: a
+ * thread with no crew is manual, and entering Glide turns automatic handoff on. A third holds only
+ * for a draft. A model choice also sets the draft crew's builder, so the first message and the crew
+ * agree.
  */
 export function applyDraft(draft: DraftSettings, patch: ThreadSettings): DraftSettings {
-  const crew = patch.crew === undefined ? draft.crew : patch.crew;
+  let crew = patch.crew === undefined ? draft.crew : patch.crew;
+  const selection = patch.selection;
+  if (crew && selection) {
+    crew = {
+      ...crew,
+      members: crew.members.map((member) =>
+        member.role === 'builder' ? { ...member, selection } : member,
+      ),
+    };
+  }
   const flightMode = crew ? (patch.flightMode ?? draft.flightMode) : 'manual';
   const entersGlide = flightMode === 'glide' && draft.flightMode !== 'glide';
   return {
-    selection: patch.selection ?? draft.selection,
+    selection: selection ?? draft.selection,
     permissionPolicy: patch.permissionPolicy ?? draft.permissionPolicy,
     autoHandoff: entersGlide ? true : (patch.autoHandoff ?? draft.autoHandoff),
     handoffMode: patch.handoffMode ?? draft.handoffMode,
@@ -297,23 +308,50 @@ export function applyDraft(draft: DraftSettings, patch: ThreadSettings): DraftSe
 
 /**
  * The crew a new thread starts with when the person has not picked one, with the mode it brings.
- * It moves the composer to its builder only while the person has not picked in the composer, so an
- * automatic choice never replaces theirs. A builder edit in the panel is a choice and still moves it.
+ * A model picked in the composer is the builder, even one typed as a model ID the catalog does not
+ * list, and the other roles are assigned around it. Otherwise the builder sets the model.
  */
 export function startCrew(
   draft: DraftSettings,
-  crew: ChatCrew | null,
-  flightMode: ChatFlightMode | null | undefined,
+  choice: Pick<CrewChoice, 'template' | 'flightMode'> | null,
+  catalog: ChatCatalogRead,
+  model: ChatModelSelection | null,
   composerPicked: boolean,
 ): DraftSettings {
   const base = applyDraft(draft, { crew: null });
+  if (!choice) return base;
+  const picked = composerPicked ? draft.selection : null;
+  const { template, flightMode } = choice;
+  const crew = picked
+    ? crewAround(template, catalog, listed(catalog, picked) ?? picked, draft.handoffMode)
+    : crewFromPreset(template, catalog, model, draft.handoffMode);
   if (!crew) return base;
-  const builder = crew.members.find((member) => member.role === 'builder')?.selection;
+  const selection = crew.members.find((member) => member.role === 'builder')?.selection;
   return applyDraft(base, {
     crew,
-    ...(builder && !composerPicked ? { selection: builder } : {}),
+    ...(selection ? { selection } : {}),
     ...(flightMode ? { flightMode } : {}),
   });
+}
+
+/**
+ * A model picked in the composer of a new thread. While the crew is still the automatic one, its
+ * roles are assigned again around the new builder, the same as when the pick came first. A crew
+ * the person picked only takes the new builder. Pass `automatic` only while that holds.
+ */
+export function composerPick(
+  draft: DraftSettings,
+  selection: ChatModelSelection,
+  automatic: {
+    choice: Pick<CrewChoice, 'template' | 'flightMode'> | null;
+    catalog: ChatCatalogRead;
+  } | null,
+): DraftSettings {
+  const next = applyDraft(draft, { selection });
+  if (!automatic || !next.crew) return next;
+  // Only the crew moves. Running startCrew whole would reset an automatic handoff turned off since.
+  const { crew } = startCrew(next, automatic.choice, automatic.catalog, selection, true);
+  return { ...next, crew };
 }
 
 /**
@@ -496,17 +534,29 @@ export function crewFromPreset(
   now: number = Date.now(),
   store: Store | null = browserStore(),
 ): ChatCrew | null {
+  const pinned = preset.members.find((member) => member.role === 'builder')?.selection ?? null;
+  const first = catalog.families.find((entry) => entry.connected && entry.models.length > 0);
+  const builder =
+    listed(catalog, pinned) ??
+    listed(catalog, threadSelection) ??
+    (first ? onDefault(first, store) : null);
+  return builder && crewAround(preset, catalog, builder, mode, now, store);
+}
+
+/** A preset's crew around a builder already chosen, by the rules crewFromPreset gives. */
+function crewAround(
+  preset: CrewTemplate,
+  catalog: ChatCatalogRead,
+  builder: ChatModelSelection,
+  mode: ChatHandoffMode,
+  now: number = Date.now(),
+  store: Store | null = browserStore(),
+): ChatCrew {
   const usable = catalog.families.filter((entry) => entry.connected && entry.models.length > 0);
   const pinned = (role: ChatCrewRole) => {
     const selection = preset.members.find((member) => member.role === role)?.selection ?? null;
     return listed(catalog, selection);
   };
-  const first = usable[0];
-  const builder =
-    pinned('builder') ??
-    listed(catalog, threadSelection) ??
-    (first ? onDefault(first, store) : null);
-  if (!builder) return null;
   const best = (exclude: ChatFamily[]) => {
     const [entry] = rankFamilies(usable, exclude, (value) => familyModel(value, store), mode, now);
     return entry ? onDefault(entry, store) : null;

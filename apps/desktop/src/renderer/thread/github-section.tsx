@@ -35,6 +35,7 @@ import {
   type PullRequestView,
   pullRequestOf,
   pushShown,
+  pushSuccessLine,
   shownWrite,
   writeOpen,
   writeView,
@@ -1363,7 +1364,11 @@ export function GitSteps({
   const { effects, reread } = useRemoteWrites(source, taskId);
   const step = useWriteStep(reread);
   const journal = thread?.lastPush?.branch === branch ? thread.lastPush : null;
-  const pushed = commit !== null && (journal?.commit === commit || pushedCommit === commit);
+  const successLine = pushSuccessLine(branch, commit, [
+    journal,
+    pushedCommit ? { commit: pushedCommit, remote: PUSH_REMOTE } : null,
+  ]);
+  const pushed = successLine !== null;
   const pushWrite = pushShown(effects, branch, touched);
   const holding = writeOpen(pushWrite);
   const check = (
@@ -1438,6 +1443,7 @@ export function GitSteps({
           branch={branch}
           head={pushed ? commit : (journal?.commit ?? null)}
           remote={journal?.remote ?? PUSH_REMOTE}
+          successLine={successLine}
           savedLink={journal?.pullRequestUrl ?? null}
           message={message}
           method={method}
@@ -1532,6 +1538,7 @@ function GitHubAfterPush({
   branch,
   head,
   remote,
+  successLine,
   savedLink,
   message,
   method,
@@ -1544,6 +1551,7 @@ function GitHubAfterPush({
   branch: string;
   head: string | null;
   remote: string;
+  successLine: string | null;
   savedLink: string | null;
   message: string;
   method: RepositoryPolicy['mergeMethod'];
@@ -1555,9 +1563,11 @@ function GitHubAfterPush({
   const pr = pullRequestOf(effects, branch);
   return (
     <div className="th-gh">
-      <p className="th-muted" role="status">
-        Pushed {branch} to {remote}
-      </p>
+      {successLine && (
+        <p className="th-muted" role="status">
+          {successLine}
+        </p>
+      )}
       {pr && head ? (
         <PullRequestState
           source={source}

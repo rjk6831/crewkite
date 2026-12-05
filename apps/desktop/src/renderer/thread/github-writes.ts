@@ -78,6 +78,20 @@ export const writeOpen = (effect: RemoteEffect | null) =>
   effect !== null && ['proposed', 'confirmed', 'sent', 'unknown'].includes(effect.state);
 
 /**
+ * The line that says the branch is pushed, from the journal's last push and the push answered in
+ * this view. Only a push of the commit the thread accepted now counts. One of an older commit says
+ * nothing about this one.
+ */
+export function pushSuccessLine(
+  branch: string,
+  commit: string | null,
+  pushes: readonly ({ commit: string; remote: string } | null)[],
+): string | null {
+  const push = commit && pushes.find((value) => value?.commit === commit);
+  return push ? `Pushed ${branch} to ${push.remote}` : null;
+}
+
+/**
  * The push the Changes tab shows. One still running or unknown holds every push of the thread
  * until it settles, so it shows whatever branch it went to. Otherwise the newest push of `branch`.
  */

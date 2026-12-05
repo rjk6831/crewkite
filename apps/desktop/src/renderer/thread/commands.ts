@@ -1,3 +1,4 @@
+import { readableReason } from '@crewkite/client';
 import {
   type AcceptanceAttempt,
   type AcceptanceRead,
@@ -657,8 +658,7 @@ async function gitStep(source: ThreadSource, command: string, payload: unknown):
     if (data?.kind === 'chat-pull-request') return { done: true, url: data.url, via: data.via };
     return { done: true, url: null, via: null };
   }
-  const said = result.reason && !/^[a-z-]+$/.test(result.reason) ? result.reason : null;
-  const message = [said, result.next].filter(Boolean).join(' ');
+  const message = [readableReason(result.reason), result.next].filter(Boolean).join(' ');
   return { done: false, message: message || 'The step did not run.' };
 }
 /** The remote the Changes tab pushes to. The question and the payload name the same one. */

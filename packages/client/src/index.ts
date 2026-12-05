@@ -224,6 +224,13 @@ export class FrameDecoder {
   }
 }
 
+/**
+ * A refusal's reason when it is a sentence for a person, such as the last line git printed. A
+ * kebab-case reason is the controller's log code, and the next step already says what to do.
+ */
+export const readableReason = (reason: string | undefined): string | null =>
+  reason && !/^[a-z-]+$/.test(reason) ? reason : null;
+
 export * from './analytics-csv.ts';
 export * from './analytics-format.ts';
 export * from './mentions.ts';

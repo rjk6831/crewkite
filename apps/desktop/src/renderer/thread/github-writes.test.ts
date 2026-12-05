@@ -6,6 +6,7 @@ import {
   mergeCheckRequest,
   mergeWait,
   pushShown,
+  pushSuccessLine,
   UNKNOWN_LINE,
   writeOpen,
   writeView,
@@ -77,6 +78,28 @@ test('each write state reads as one label and offers only the actions it allows'
   const settledEarlier = { ...earlier, state: 'refused' } as RemoteEffect;
   assert.equal(pushShown([settledEarlier, later], 'feat/net-merge', touched), later);
   assert.equal(pushShown([settledEarlier, later], 'feat/other', touched), null);
+});
+
+test('the push success line belongs to the currently accepted commit', () => {
+  const current = 'a'.repeat(40);
+  const older = { commit: 'b'.repeat(40), remote: 'upstream' };
+  const rows = [
+    {
+      name: 'journal of this commit',
+      commit: current,
+      pushes: [{ commit: current, remote: 'upstream' }],
+      line: 'Pushed feat/net to upstream',
+    },
+    { name: 'journal of an older commit', commit: current, pushes: [older, null], line: null },
+    {
+      name: 'answered here',
+      commit: current,
+      pushes: [older, { commit: current, remote: 'origin' }],
+      line: 'Pushed feat/net to origin',
+    },
+  ];
+  for (const row of rows)
+    assert.equal(pushSuccessLine('feat/net', row.commit, row.pushes), row.line, row.name);
 });
 
 const run = (name: string, status: string, conclusion: string | null) =>
