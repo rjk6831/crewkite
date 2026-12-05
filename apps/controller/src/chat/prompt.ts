@@ -28,7 +28,6 @@ import {
 import { writingRuleDigest } from '@crewkite/contracts/hash';
 import { anthropicInstructionFile } from '../providers/anthropic/instructions.ts';
 import { googleInstructionFile } from '../providers/google/instructions.ts';
-import type { ChatHistoryEntry } from './adapter.ts';
 
 export { familyName };
 
@@ -39,6 +38,7 @@ export { familyName };
 // schedule: a step of a scheduled run that the loop's limit for `from` held back, so `from`
 // never received it and no usage limit was reached there.
 // stop: the usage stop for `from` held a step back before `from` received it (ADR 0069).
+// compact: the person dropped the thread's sessions with /i-compact.
 export type HandoffReason =
   | 'manual'
   | 'limit'
@@ -48,6 +48,7 @@ export type HandoffReason =
   | 'rerun'
   | 'model'
   | 'session'
+  | 'compact'
   | 'ask'
   | 'plan';
 
@@ -67,6 +68,7 @@ export function handoffReason(reason: HandoffReason, from: ChatFamily, left?: nu
   if (reason === 'session') return 'the thread moved past what the old session could carry';
   if (reason === 'ask') return 'the person asked a side question';
   if (reason === 'plan') return 'the orchestrator reads the thread before it plans';
+  if (reason === 'compact') return 'the person compacted the thread';
   return reason === 'limit' ? 'usage limit reached' : 'switched in the composer';
 }
 
@@ -518,7 +520,7 @@ function sliceFindings(
   return slices
     .map(
       (slice) =>
-        `Slice ${slice.id}: ${slice.title}\n${fitted(slice.findings.trim() || 'It gave no findings.', share)}`,
+        `Slice ${slice.id}: ${oneLine(slice.title)}\n${quoted(fitted(slice.findings.trim() || 'It gave no findings.', share))}`,
     )
     .join('\n\n');
 }
@@ -545,7 +547,7 @@ export function reportBrief(
   return [
     REPORT_LEAD,
     `Findings of each slice:\n\n${sliceFindings(slices, half)}`,
-    `The challenger's answer:\n\n${fitted(challenge.trim() || 'The challenger gave no answer.', half)}`,
+    `The challenger's answer:\n\n${quoted(fitted(challenge.trim() || 'The challenger gave no answer.', half))}`,
   ].join('\n\n');
 }
 
@@ -614,13 +616,9 @@ export const PLAN_RETRY = 'The plan did not pass validation.';
  */
 export const planRetryText = (error: string, request: string) =>
   [
-    `${PLAN_RETRY} ${error}`,
+    `${PLAN_RETRY} ${oneLine(error)}`,
     'Reply again with one corrected plan block for this request:',
-    request
-      .trim()
-      .split('\n')
-      .map((line) => `> ${line}`)
-      .join('\n'),
+    quoted(request.trim()),
   ].join('\n\n');
 
 /**
@@ -685,11 +683,7 @@ export function fixerBrief(review: string, from: 'review' | 'challenge' = 'revie
   return [
     `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
-    `The ${from}:\n\n${text
-      .trim()
-      .split('\n')
-      .map((line) => `> ${line}`)
-      .join('\n')}`,
+    `The ${from}:\n\n${quoted(text.trim())}`,
   ].join('\n\n');
 }
 
@@ -731,14 +725,22 @@ export function withAttachments(
 /**
  * The next provider starts cold. It gets durable facts only: what the person wrote, what
  * the assistant answered, and what changed in the scratch copy. The stopped model is never
- * asked to summarize itself.
+ * asked to summarize itself. Each earlier claim and each read of the copy says where it comes
+ * from (ADR 0068). After /i-compact the brief leaves out the replies whose copy changed, was not
+ * recorded or was a plan slice's own, and names them by turn.
  */
 export function handoffPacket(input: {
   from: ChatFamily;
   to: ChatFamily;
   reason: HandoffReason;
-  history: readonly ChatHistoryEntry[];
-  files: readonly string[] | null;
+  history: readonly BriefEntry[];
+  /** The base commit the file list compares against. */
+  base: string;
+  /** The person's /i-compact still applies to this family, so stale replies stay out. */
+  compact?: boolean;
+  files: readonly string[];
+  /** Why the copy could not be read. The brief says it once in place of the file list. */
+  unreadable?: string;
   prompt: string;
   /** Instruction files at the scratch root. The next provider reads them from the copy. */
   instructions?: readonly string[];
@@ -755,24 +757,40 @@ export function handoffPacket(input: {
    * provider must not start them again: only the person settles them.
    */
   effects?: readonly string[];
+  /** The role a brief CrewKite wrote went to, when the new message is that brief. */
+  brief?: ChatRole;
 }): string {
-  const answers = input.history.flatMap((entry, index) =>
-    entry.role === 'assistant' ? [index] : [],
+  // A compact brief leaves out each stale reply, and the brief CrewKite wrote for it unless a
+  // rerun of that brief left a reply that stays.
+  const turns = input.compact
+    ? input.history.flatMap((entry) => (stale(entry) ? [entry.reply.turnId] : []))
+    : [];
+  const kept = input.history.flatMap((entry) =>
+    entry.role === 'assistant' && !turns.includes(entry.reply.turnId) ? [entry.reply.turnId] : [],
   );
+  const dropped = (entry: BriefEntry) =>
+    entry.role === 'assistant'
+      ? turns.includes(entry.reply.turnId)
+      : !!entry.brief?.turns.some((id) => turns.includes(id)) &&
+        !entry.brief.turns.some((id) => kept.includes(id));
+  const history = input.history.filter((entry) => !dropped(entry));
+  const briefs = input.history.length - history.length - turns.length;
+  const answers = history.flatMap((entry, index) => (entry.role === 'assistant' ? [index] : []));
   const full = new Set(answers.slice(-3));
-  const transcript = input.history.map((entry, index) => {
+  const transcript = history.map((entry, index) => {
+    if (entry.role === 'user') return messageBlock(entry, entry.text);
     const trimmed =
-      entry.role === 'assistant' && !full.has(index) && entry.text.length > 600
+      !full.has(index) && entry.text.length > 600
         ? `${entry.text.slice(0, 600).toWellFormed()} [trimmed]`
         : entry.text;
-    return `${entry.role === 'user' ? 'Person' : 'Assistant'}:\n${trimmed}`;
+    return `${entryHeading(entry)}\n${quoted(trimmed)}`;
   });
-  const files =
-    input.files === null
-      ? 'The scratch changes could not be read.'
-      : input.files.length
-        ? input.files.join('\n')
-        : 'No files changed yet.';
+  const leftOut = turns.length
+    ? `Left out ${turns.length} earlier ${turns.length === 1 ? 'reply' : 'replies'} whose copy changed, was not recorded or was a plan slice's own${briefs ? `, and CrewKite's ${briefs === 1 ? 'brief' : 'briefs'} for them` : ''}: ${turns.join(', ')}.${input.threadTools ? TURN_TOOL_SENTENCE : ''}`
+    : '';
+  const observed = input.unreadable
+    ? `[observation] ${input.unreadable}${input.files.length ? `\n${input.files.join('\n')}` : ''}`
+    : `${OBSERVATION_HEAD} ${input.base.slice(0, 7)}, read now:\n${input.files.length ? input.files.join('\n') : 'No files changed yet.'}`;
   // Send now stops a reply and starts the next message on the same family. The packet then tells
   // the model what the stopped reply left behind. A rerun starts a new session, since the old one
   // holds the reply it replaces. A model change or a session that fell too far behind starts a new
@@ -781,10 +799,11 @@ export function handoffPacket(input: {
     input.reason === 'ask'
       ? `This is a side question to ${familyName[input.to]} about the thread below. Answer it from the thread and the scratch copy, and change nothing.`
       : input.reason === 'plan'
-        ? 'You are the orchestrator of this thread. The conversation below holds the earlier plans: the plan replies, the slice briefs and what each slice answered. The last plan and its results follow it.'
+        ? `You are the orchestrator of this thread. The conversation below holds the earlier plans${turns.length ? '. It leaves out the replies it names first, since the person compacted the thread' : ': the plan replies, the slice briefs and what each slice answered'}. The last plan and its results follow it.`
         : input.reason === 'rerun'
           ? `This message runs again on ${familyName[input.to]} in a new session. Reason: ${handoffReason(input.reason, input.from)}.`
-          : input.from === input.to && (input.reason === 'model' || input.reason === 'session')
+          : input.from === input.to &&
+              (input.reason === 'model' || input.reason === 'session' || input.reason === 'compact')
             ? `This thread continues on ${familyName[input.to]} in a new session. Reason: ${handoffReason(input.reason, input.from)}.`
             : input.from === input.to
               ? `The last reply on ${familyName[input.from]} was stopped before it finished. Reason: ${handoffReason(input.reason, input.from)}.`
@@ -795,15 +814,19 @@ export function handoffPacket(input: {
       ? `These writes started before the handoff and have no settled result. Do not start them again: ${input.effects.join(', ')}.`
       : '',
     'Earlier work is in the same scratch copy. Read files before you change them.',
+    provenanceLine(!!input.brief),
     ...(input.threadTools ? [THREAD_TOOLS_LINE] : []),
-    `Conversation so far, oldest first:\n\n${transcript.join('\n\n') || 'No earlier messages.'}`,
+    CAPABILITY_LINE,
+    `Conversation so far, oldest first:\n\n${[leftOut, ...transcript].filter(Boolean).join('\n\n') || 'No earlier messages.'}`,
     input.plan ? `The last plan in this thread:\n${input.plan}` : '',
-    `Files changed in the scratch copy against the base commit:\n${files}`,
+    observed,
     ...(input.instructions?.length
-      ? [`Project instructions: ${input.instructions.join(', ')}`]
+      ? [
+          `[instruction] Project instructions, read from the copy now: ${input.instructions.join(', ')}`,
+        ]
       : []),
     earlierFilesSection(input.earlier ?? []),
-    newMessageBlock(input.prompt),
+    newMessageBlock(input.prompt, input.brief),
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -824,13 +847,116 @@ export function planSummary(plan: {
   }[];
 }): string {
   return [
-    `Goal: ${plan.goal}`,
+    `Goal: ${oneLine(plan.goal)}`,
     `Plan: ${plan.phase}.`,
     ...plan.slices.map(
       (slice) =>
-        `Slice ${slice.id}, ${slice.title}: ${slice.status}${slice.assignment ? `, on ${familyName[slice.assignment.family]} (${slice.assignment.model})` : ''}.`,
+        `Slice ${slice.id}, ${oneLine(slice.title)}: ${slice.status}${slice.assignment ? `, on ${familyName[slice.assignment.family]} (${slice.assignment.model})` : ''}.`,
     ),
   ].join('\n');
+}
+
+/** Bytes the marker after a cut patch takes. */
+const CUT_MARKER_BYTES = 32;
+
+/**
+ * A patch whose lines stay lines. The file name can hold a line break, so the two header lines
+ * that name it put it on one line. Only those lines change: a name that matches text in the body
+ * leaves the body alone. Any other break inside a line becomes a space, so a CR at the end of a
+ * line shows as a trailing space and a U+2028 inside a string literal shows as a space. Tabs stay,
+ * since code needs them.
+ */
+function onePatch(path: string, patch: string): string {
+  const head: string[] = [];
+  let rest = patch;
+  for (const [mark, side] of [
+    ['---', 'a'],
+    ['+++', 'b'],
+  ]) {
+    const line = [`${mark} ${side}/${path}`, `${mark} /dev/null`].find(
+      (value) => rest === value || rest.startsWith(`${value}\n`),
+    );
+    if (!line) break;
+    head.push(line === `${mark} /dev/null` ? line : `${mark} ${side}/${oneLine(path)}`);
+    rest = rest.slice(line.length + 1);
+  }
+  const body = rest ? rest.split('\n').map((line) => line.replace(BREAKS, ' ')) : [];
+  return [...head, ...body].join('\n');
+}
+
+/**
+ * Unified patches, largest first, until the byte budget is spent. A patch that does not fit is
+ * cut at a line and ends with a marker that says how many lines went. Files with no patch, or
+ * none that fits, are named. No file name or patch line can start a line of its own.
+ */
+export function patchSections(
+  files: readonly Readonly<{ path: string; patch: string | null }>[],
+  budget: number,
+): string[] {
+  // The titles and the list of skipped files take the last 2 KiB.
+  let left = budget - 2048;
+  const skipped = files.flatMap((file) => (file.patch === null ? [oneLine(file.path)] : []));
+  const patches = files
+    .flatMap((file) =>
+      file.patch === null
+        ? []
+        : [{ path: oneLine(file.path), patch: onePatch(file.path, file.patch).trimEnd() }],
+    )
+    .sort((a, b) => Buffer.byteLength(b.patch) - Buffer.byteLength(a.patch));
+  const shown: string[] = [];
+  for (const { path, patch } of patches) {
+    const lines = patch.split('\n');
+    const whole = Buffer.byteLength(patch) + 2;
+    if (whole <= left) {
+      shown.push(patch);
+      left -= whole;
+      continue;
+    }
+    const kept: string[] = [];
+    let used = CUT_MARKER_BYTES;
+    for (const line of lines) {
+      const next = used + Buffer.byteLength(line) + 1;
+      if (next > left) break;
+      used = next;
+      kept.push(line);
+    }
+    // Two header lines say nothing about the change.
+    if (kept.length <= 2) {
+      skipped.push(path);
+      continue;
+    }
+    shown.push([...kept, `[${lines.length - kept.length} lines cut]`].join('\n'));
+    left -= used;
+  }
+  return [
+    ...(shown.length ? ['', 'Patches, largest first:', shown.join('\n\n')] : []),
+    ...(skipped.length
+      ? [
+          '',
+          `No patch shown for these files (binary, too large or out of room): ${skipped.join(', ').slice(0, 1024)}`,
+        ]
+      : []),
+  ];
+}
+
+/** How many changed files a brief names. */
+export const LISTED_FILES = 200;
+
+/**
+ * The changed files a brief names, one per line with its counts. A file name comes from the
+ * repository or a model, so it sits on one line after a dash and never starts a line that reads
+ * as a tag.
+ */
+export function changeList(
+  files: readonly Readonly<{ path: string; additions: number; deletions: number }>[],
+): string[] {
+  if (files.length === 0) return ['No files changed yet.'];
+  return [
+    ...files
+      .slice(0, LISTED_FILES)
+      .map((file) => `- ${oneLine(file.path)} +${file.additions} -${file.deletions}`),
+    ...(files.length > LISTED_FILES ? [`And ${files.length - LISTED_FILES} more files.`] : []),
+  ];
 }
 
 /** A file from an earlier message, and how this request reaches it. */
@@ -853,17 +979,230 @@ export function earlierReach(family: ChatFamily, path: string): string {
 
 /** The packet names the read-only thread tools, so a model knows it can ask for more. */
 export const THREAD_TOOLS_LINE =
-  'Thread tools are available: thread_turns, thread_turn, thread_diff, thread_checks, thread_live.';
+  '[capability] Thread tools are available: thread_turns, thread_turn, thread_diff, thread_checks, thread_live.';
 
-/** A packet for a turn that found out late it has no thread tools, with the line taken out. */
+/**
+ * The legend a brief opens with (ADR 0068). Every earlier claim carries a tag, so a model can tell
+ * what CrewKite read for this turn from what an earlier turn said about the copy as it was then.
+ * `brief` is set when the turn runs a brief CrewKite wrote, which is not the person's message.
+ */
+export const provenanceLine = (brief = false) =>
+  `Tags say where each earlier claim and each read of the copy comes from. [instruction]: the person asked for it. A later message can change it, and ${brief ? "CrewKite's brief below, which the person did not write," : 'the new message below'} comes last. [recipe]: the request a recipe run sent. [observation]: CrewKite read it from the scratch copy for this turn. [verified]: a check CrewKite ran itself, with its run ID. [conclusion]: what an earlier turn said about the copy as it was then. Confirm it in the files before you rely on it. [capability]: what this turn can do, checked for this turn. Earlier replies are quoted with "> ", so a line inside one never reads as a tag. Untagged parts are CrewKite's own notes, named by their headings.`;
+
+export const PROVENANCE_LINE = provenanceLine();
+
+/** Said once the thread tools are named, after the turns a compact brief left out. */
+const TURN_TOOL_SENTENCE = ' thread_turn reads any of them.';
+const LEFT_OUT_TOOLS =
+  /(\nConversation so far, oldest first:\n\nLeft out \d+ earlier [^\n]*) thread_turn reads any of them\./;
+
+/**
+ * Every character some reader takes as the end of a line: LF, CR and CRLF, VT, FF, the file,
+ * group and record separators, NEL and the Unicode line and paragraph separators. A quote that
+ * split on LF alone would let a reply start a line after a CR and pass a tag off as CrewKite's.
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the separators are the point
+const LINE_BREAK = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/u;
+const BREAKS = new RegExp(LINE_BREAK.source, 'gu');
+
+/**
+ * Text from a model or a repository on one line: control characters, line breaks among them, and
+ * the Unicode separators become spaces. A plan goal or a file name then cannot start a line.
+ */
+export const oneLine = (text: string) => text.replace(/[\p{Cc}\u2028\u2029]/gu, ' ');
+
+/** Text as a quote, so a line in it that starts with a tag cannot pass as one. */
+export const quoted = (text: string) =>
+  text
+    .split(LINE_BREAK)
+    .map((line) => (line ? `> ${line}` : '>'))
+    .join('\n');
+
+/** What a turn may do comes from its own launch. An earlier reply's permissions describe that turn. */
+export const CAPABILITY_LINE =
+  '[capability] What this turn may do without asking was set for this turn. An earlier reply that says it may run commands describes its own turn.';
+
+const OBSERVATION_HEAD = '[observation] Files changed in the scratch copy against the base commit';
+
+/** Where an earlier reply stands against the copy now (ADR 0068). */
+export type ReplyCopy =
+  | Readonly<{ state: 'unchanged' | 'changed'; moved: Moved | null }>
+  | Readonly<{ state: 'unrecorded' }>
+  | Readonly<{ state: 'slice'; slice: number }>;
+
+/** The base commit a reply's copy started from, and the one the copy starts from now. */
+type Moved = Readonly<{ from: string; to: string }>;
+
+/** Who wrote an earlier reply, and where its copy stands now. */
+export type ReplySource = Readonly<{
+  turnId: string;
+  family: ChatFamily;
+  role: ChatRole;
+  model: string;
+  copy: ReplyCopy;
+}>;
+
+/**
+ * One transcript entry of a brief. `recipe` marks the request a recipe run sent, with the version
+ * it follows, the version saved now, which is null once the recipe is gone, and whether the
+ * schedule started the run. `brief` marks a message CrewKite wrote, with the role and the turns
+ * that ran it. The role is null when no turn ran it.
+ */
+export type BriefEntry =
+  | Readonly<{
+      role: 'user';
+      text: string;
+      recipe?: Readonly<{
+        name: string | null;
+        version: number;
+        saved: number | null;
+        scheduled: boolean;
+      }>;
+      brief?: Readonly<{ role: ChatRole | null; turns: readonly string[] }>;
+    }>
+  | Readonly<{ role: 'assistant'; text: string; reply: ReplySource }>;
+
+/** A reply that may describe files the copy no longer holds. A compact brief leaves it out. */
+const stale = (entry: BriefEntry): entry is Extract<BriefEntry, { role: 'assistant' }> =>
+  entry.role === 'assistant' && entry.reply.copy.state !== 'unchanged';
+
+/** Where the copy stands against a reply, in the words a brief heads the reply with. */
+export function copyWords(copy: ReplyCopy): string {
+  if (copy.state === 'slice') return `made in slice ${copy.slice}'s own copy`;
+  if (copy.state === 'unrecorded') return 'the copy it saw was not recorded';
+  const files =
+    copy.state === 'unchanged'
+      ? 'the copy is unchanged since'
+      : 'the copy changed after this reply';
+  return copy.moved
+    ? `${files}, and the base commit moved from ${copy.moved.from.slice(0, 7)} to ${copy.moved.to.slice(0, 7)}`
+    : files;
+}
+
+/** A message the brief or a delta shows: the person's, a recipe run's or CrewKite's. */
+export type MessageEntry = Extract<BriefEntry, { role: 'user' }>;
+
+/**
+ * A message under its heading. The person did not write a brief or a scheduled run's request, so
+ * those are quoted and no line of them passes as the person's.
+ */
+function messageBlock(entry: MessageEntry, text: string): string {
+  return `${entryHeading(entry)}\n${entry.brief || entry.recipe?.scheduled ? quoted(text) : text}`;
+}
+
+/** The heading of a transcript entry: who said it and what kind of claim it is. */
+export function entryHeading(entry: BriefEntry): string {
+  if (entry.role === 'user') {
+    if (entry.brief)
+      return entry.brief.role
+        ? `CrewKite's brief to the ${roleName[entry.brief.role]}:`
+        : "CrewKite's brief:";
+    if (!entry.recipe) return 'Person [instruction]:';
+    const { name, version, saved, scheduled } = entry.recipe;
+    const newer =
+      saved !== null && saved !== version ? `; the saved recipe is now version ${saved}` : '';
+    const recipe = `${name ? `recipe ${name}` : 'a recipe'} version ${version} [recipe${newer}]:`;
+    // A scheduled run sent its request on its own, and a checklist item in it came from a file.
+    return scheduled ? `Scheduled run of ${recipe}` : `Person, from ${recipe}`;
+  }
+  const source = entry.reply;
+  return `${familyName[source.family]}, ${roleName[source.role]} (${source.model}), turn ${source.turnId} [conclusion; ${copyWords(source.copy)}]:`;
+}
+
+/** The files a copy held: its base commit and the digest of its tree (ADR 0068). */
+export type CopyStamp = Readonly<{ base: string; tree: string }>;
+
+/**
+ * Where a turn's reply stands against the copy now. Only a reply whose stamp holds the same tree
+ * reads as current. A reply with no stamp, or a copy that cannot be read now, is not recorded.
+ */
+export function replyCopy(
+  turn: Readonly<{ copy?: CopyStamp; slice?: number }> | undefined,
+  now: CopyStamp | null,
+): ReplyCopy {
+  if (!turn?.copy && turn?.slice !== undefined) return { state: 'slice', slice: turn.slice };
+  if (!turn?.copy || !now) return { state: 'unrecorded' };
+  return {
+    state: turn.copy.tree === now.tree ? 'unchanged' : 'changed',
+    moved: turn.copy.base === now.base ? null : { from: turn.copy.base, to: now.base },
+  };
+}
+
+/** The parts of a check run the brief reads. */
+export type CheckRecord = Readonly<{
+  id: string;
+  checkId: string;
+  label: string;
+  status: 'running' | 'passed' | 'failed' | 'stopped' | 'unknown';
+  trigger: string;
+  slice?: number;
+  exitCode: number | null;
+  reason: string | null;
+  copy?: CopyStamp;
+}>;
+
+const ENDED: Record<Exclude<CheckRecord['status'], 'running'>, string> = {
+  passed: 'passed',
+  failed: 'failed',
+  stopped: 'was stopped',
+  unknown: 'ended in an unknown state',
+};
+
+/**
+ * The checks CrewKite ran itself, one line each for the newest finished run of each check, with
+ * its run ID (ADR 0068). `runs` are oldest first, as the thread keeps them. Only a run stamped with
+ * the tree the copy holds now reads as a fact about the copy. A check saves its stamp as its
+ * command launches, so a failed run with no stamp and no exit code never started, and a run a
+ * restart cut short keeps its stamp. Empty when no check finished.
+ */
+export function verifiedLines(runs: readonly CheckRecord[], now: CopyStamp | null): string[] {
+  const newest = new Map<string, CheckRecord>();
+  for (const run of runs) if (run.status !== 'running') newest.set(run.checkId, run);
+  if (!newest.size) return [];
+  return [
+    '[verified] Checks CrewKite ran itself, newest run of each:',
+    ...[...newest.values()].map((run) => checkLine(run, now)),
+  ];
+}
+
+/**
+ * One finished run against the copy now, with its run ID. The brief and thread_checks share this
+ * wording.
+ */
+export function checkLine(run: CheckRecord, now: CopyStamp | null): string {
+  const name = run.label;
+  const status = run.status as Exclude<CheckRecord['status'], 'running'>;
+  if (status === 'failed' && !run.copy && run.exitCode === null)
+    return `${name} did not run.${run.reason ? ` ${run.reason}` : ''} Run ${run.id}.`;
+  const ended = `${name} ${ENDED[status]}`;
+  // A run with no exit code, such as one a restart cut short, says why it ended.
+  const tail = `${run.exitCode === null && run.reason ? ` ${run.reason}` : ''} Run ${run.id}.`;
+  if (run.trigger === 'after-write' && run.slice !== undefined)
+    return `${ended} in slice ${run.slice}'s own copy.${tail}`;
+  if (!run.copy || !now)
+    return `${ended} on a copy that was not recorded, so this result says nothing about the copy now.${tail}`;
+  if (run.copy.tree === now.tree) return `${ended} on the copy as it is now.${tail}`;
+  return `${ended} on an earlier state of the copy. The copy changed since, so this result says nothing about it now.${tail}`;
+}
+
+/**
+ * A packet for a turn that found out late it has no thread tools, with the line taken out, and
+ * the sentence that names thread_turn after a compact brief's left-out replies.
+ */
 export const withoutThreadToolsLine = (text: string): string =>
-  text.replace(`\n\n${THREAD_TOOLS_LINE}`, '');
+  text.includes(`\n\n${THREAD_TOOLS_LINE}`)
+    ? text
+        .replace(`\n\n${THREAD_TOOLS_LINE}`, '')
+        .replace(LEFT_OUT_TOOLS, (_line, head: string) => head)
+    : text;
 
 /**
  * The message text under its heading. The request carries it once. A message of files alone has
- * no text, and the file section the adapter adds below is its body.
+ * no text, and the file section the adapter adds below is its body. A brief CrewKite wrote is
+ * headed as CrewKite's, with the role it went to, so it never reads as the person's message.
  */
-export function newMessageBlock(text: string): string {
+export function newMessageBlock(text: string, brief?: ChatRole): string {
+  if (brief) return `CrewKite's brief to the ${roleName[brief]}:\n${text}`;
   return text
     ? `New message from the person:\n${text}`
     : 'New message from the person: the files attached to this message, with no text.';
@@ -908,15 +1247,18 @@ export type DeltaTurn = Readonly<{
   family: ChatFamily;
   model: string;
   role: ChatRole;
-  /** The person's message, or null when an earlier turn in the packet or the new message carries it. */
-  message: string | null;
+  turnId: string;
+  /** Where the copy the turn's reply describes stands now. */
+  copy: ReplyCopy;
+  /** The turn's message, or null when an earlier turn in the packet or the new message carries it. */
+  message: MessageEntry | null;
   reply: string | null;
   /** Why the turn ended early, or null when it finished. */
   early: string | null;
   tools: readonly string[];
 }>;
 
-// Each delta line names the family and the role, so a reviewer's words never read as the
+// Each reply heading names the family and the role, so a reviewer's words never read as the
 // builder's answer.
 const roleName: Record<ChatRole, string> = {
   assistant: 'builder',
@@ -925,7 +1267,8 @@ const roleName: Record<ChatRole, string> = {
   advisor: 'advisor',
   challenger: 'challenger',
   orchestrator: 'orchestrator',
-  ask: 'ask',
+  // A side question and a read-only slice both run as `ask`.
+  ask: 'read-only helper',
 };
 
 /**
@@ -940,6 +1283,7 @@ export function deltaPacket(input: {
   reason: HandoffReason | null;
   turns: readonly DeltaTurn[];
   changes: readonly string[];
+  /** The newest run of each check, as `verifiedLines` writes them. */
   checks: readonly string[];
   earlier: readonly EarlierFile[];
   prompt: string;
@@ -949,6 +1293,8 @@ export function deltaPacket(input: {
   /** As in `handoffPacket`, for a thread a usage stop moved. */
   left?: number;
   effects?: readonly string[];
+  /** The role a brief CrewKite wrote went to, when the new message is that brief. */
+  brief?: ChatRole;
 }): string {
   const cut = (text: string, characters: number) =>
     text.length > characters ? `${text.slice(0, characters).toWellFormed()} [trimmed]` : text;
@@ -957,9 +1303,12 @@ export function deltaPacket(input: {
   const full = new Set(replies.slice(-3));
   const turns = input.turns.map((turn, index) => {
     const reply = turn.reply && (full.has(index) ? turn.reply : cut(turn.reply, 600));
+    const heading = `${familyName[turn.family]}, ${roleName[turn.role]} (${turn.model}), turn ${turn.turnId} [conclusion; ${copyWords(turn.copy)}]:`;
+    const asked =
+      turn.message === null ? [] : [messageBlock(turn.message, capped(turn.message.text))];
     return [
-      ...(turn.message === null ? [] : [`Person:\n${capped(turn.message)}`]),
-      `${familyName[turn.family]}, ${roleName[turn.role]} (${turn.model}):\n${reply ? capped(reply) : 'No reply.'}`,
+      ...asked,
+      `${heading}\n${reply ? quoted(capped(reply)) : 'No reply.'}`,
       ...(turn.early ? [`The turn ended early. Reason: ${turn.early}.`] : []),
       ...(turn.tools.length
         ? [`Tool activity:\n${turn.tools.map((line) => `- ${line}`).join('\n')}`]
@@ -970,21 +1319,23 @@ export function deltaPacket(input: {
   const opening =
     input.from && input.from !== input.to && input.reason
       ? `This thread moved from ${familyName[input.from]} to ${to}. Reason: ${handoffReason(input.reason, input.from, input.left)}. This session holds the thread up to its last turn on ${to}.`
-      : `Other providers took turns in this thread since its last turn on ${to}.`;
+      : turns.length
+        ? `Other providers took turns in this thread since its last turn on ${to}.`
+        : `The scratch copy changed since the last turn on ${to}, with no turn in between.`;
   return [
     opening,
     input.effects?.length
       ? `These writes started before the handoff and have no settled result. Do not start them again: ${input.effects.join(', ')}.`
       : '',
-    'Earlier work is in the same scratch copy. Read files before you change them.',
+    'Earlier work is in the same scratch copy. Read files before you change them. Your own earlier replies in this session describe the copy as it was then. The changes since are listed below.',
+    provenanceLine(!!input.brief),
     ...(input.threadTools ? [THREAD_TOOLS_LINE] : []),
-    `Turns since then, oldest first:\n\n${turns.join('\n\n')}`,
-    input.changes.join('\n'),
-    input.checks.length
-      ? `System lines since then that mention checks:\n${input.checks.join('\n')}`
-      : '',
+    CAPABILITY_LINE,
+    turns.length ? `Turns since then, oldest first:\n\n${turns.join('\n\n')}` : '',
+    input.changes.length ? `[observation] ${input.changes.join('\n')}` : '',
+    input.checks.join('\n'),
     earlierFilesSection(input.earlier),
-    newMessageBlock(input.prompt),
+    newMessageBlock(input.prompt, input.brief),
   ]
     .filter(Boolean)
     .join('\n\n');

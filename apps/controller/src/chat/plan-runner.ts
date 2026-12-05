@@ -86,7 +86,10 @@ import {
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 type Effects = (() => void)[];
-type Message = Pick<ChatQueuedMessage, 'text' | 'role' | 'selection' | 'attachments' | 'files'>;
+type Message = Pick<ChatQueuedMessage, 'text' | 'role' | 'selection' | 'attachments' | 'files'> & {
+  /** CrewKite wrote the text, so the next brief quotes it as CrewKite's. */
+  by?: 'crewkite';
+};
 type Slice = ChatPlanState['slices'][number];
 /** A thread a report recipe's run started. `going` says that run has not ended yet. */
 type ReportThread = { going: boolean };
@@ -1080,6 +1083,7 @@ export class PlanRunner {
             selection: turn.selection,
             attachments: [],
             files: [],
+            by: 'crewkite',
           },
           effects,
         );
@@ -2171,6 +2175,7 @@ export class PlanRunner {
         selection: orchestrator,
         attachments: [],
         files: [],
+        by: 'crewkite',
       },
       effects,
       true,

@@ -9,6 +9,7 @@ export type SlashName =
   | 'plan'
   | 'ask'
   | 'handoff'
+  | 'i-compact'
   | 'changes'
   | 'accept'
   | 'push'
@@ -31,6 +32,10 @@ export const slashCommands: readonly SlashCommand[] = [
   { name: 'plan', summary: 'Show the plan the orchestrator proposed.' },
   { name: 'ask', summary: 'Ask another model a read-only question.', argument: 'question' },
   { name: 'handoff', summary: 'Move the thread to another provider.', argument: 'family' },
+  {
+    name: 'i-compact',
+    summary: 'Start the next turn in a new session from a brief of this thread.',
+  },
   { name: 'changes', summary: 'Show the changes in the scratch copy.' },
   { name: 'accept', summary: 'Go to Changes to accept them on a branch.', argument: 'branch' },
   { name: 'push', summary: 'Go to Changes to push the branch.' },
@@ -45,9 +50,10 @@ export type ParsedSlash = Readonly<{ name: SlashName; argument: string }>;
 /**
  * A line that is a known command. A command that takes no argument matches only on its own, so
  * "/new endpoint returns 500" stays a message. Any other text, such as a path, is a message too.
+ * A hyphen may join two parts of a name, as in /i-compact, and never starts or ends one.
  */
 export function parseSlash(text: string): ParsedSlash | null {
-  const match = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const match = /^\/([a-z]+(?:-[a-z]+)*)(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (!match) return null;
   const command = slashCommands.find(({ name }) => name === match[1]);
   const argument = (match[2] ?? '').trim();
@@ -60,7 +66,7 @@ export function parseSlash(text: string): ParsedSlash | null {
  * An exact name comes first, so "/pr" selects /pr and not /provider.
  */
 export function completeSlash(text: string): SlashCommand[] {
-  const match = /^\/([a-z]*)$/.exec(text);
+  const match = /^\/((?:[a-z]+-)*[a-z]*)$/.exec(text);
   if (!match) return [];
   const found = slashCommands.filter(({ name }) => name.startsWith(match[1]));
   return [

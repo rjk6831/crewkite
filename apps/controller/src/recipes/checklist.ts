@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import { oneLine } from '../chat/prompt.ts';
 import { git } from '../host/source.ts';
 
 // The next item of a markdown checklist a recipe works through. The file is read from the
@@ -133,9 +134,7 @@ export function checklistRequest(path: string, text: string): string {
  * spaces, runs of spaces one, and the text is cut at 500 characters.
  */
 function itemText(rest: string): string {
-  const spaced = rest
-    .replace(/\p{Cf}/gu, '')
-    .replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
+  const spaced = oneLine(rest.replace(/\p{Cf}/gu, ''))
     .replace(/ {2,}/g, ' ')
     .trim();
   let cut = spaced.slice(0, MAX_ITEM);

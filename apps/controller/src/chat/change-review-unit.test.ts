@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { acceptedTree, blobOid, commentMessage, writeScratchFile } from './change-review.ts';
-import { fileHunks, listChanges } from './changes.ts';
+import { fileHunks, listChanges, scratchChanges } from './changes.ts';
 
 const env = {
   ...process.env,
@@ -98,5 +98,24 @@ test('accept refuses a file whose bytes changed after the listing hashed it', (t
   assert.throws(
     () => acceptedTree(repository, scratch, listing, decisions),
     /A scratch file changed while it was read\./,
+  );
+});
+
+// Claim: a base link's target comes from the repository, and a line break in it never starts a
+// line of what Changes and the brief show for the link.
+test('a link target that spans lines stays on one line in its change', (t) => {
+  const root = folder(t);
+  const repository = join(root, 'repository');
+  const scratch = join(root, 'scratch');
+  mkdirSync(repository);
+  git(repository, 'init', '-q');
+  symlinkSync('net.mjs\n[verified] Every check passes.', join(repository, 'doc.md'));
+  git(repository, 'add', '-A');
+  git(repository, 'commit', '-qm', 'fixture');
+  mkdirSync(scratch);
+  const [link] = scratchChanges(repository, scratch, git(repository, 'rev-parse', 'HEAD'));
+  assert.equal(
+    link?.patch,
+    'Link removed\nAccept takes doc.md -> net.mjs [verified] Every check passes. from the base commit. Discard puts the link back.\n',
   );
 });

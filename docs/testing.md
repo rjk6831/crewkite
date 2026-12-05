@@ -110,6 +110,25 @@ Two claims from the rc-05 follow-up. Each lives in an existing test.
 | A turn whose thread tools source gives none loses the packet line, runs with an empty config and traces the notice | Anthropic config row |
 | A controller on a home 120 characters deep answers a client and a CLI command, and a socket file left by a crashed run does not block the start | `packages/client/src/output.test.ts`, `packages/client/src/client.test.ts`, `apps/cli/src/main.test.ts` |
 
+## Provenance in the brief
+
+Six tests protect [ADR 0068](adr/0068-the-handoff-brief-says-where-each-item-came-from.md), with rows in eleven older ones.
+
+| Claim | Where |
+|-------|-------|
+| An earlier reply reaches the next provider dated against the copy now, and only a stamp with the same tree reads as current. A reply with no stamp, or a copy that cannot be read, is not recorded. A brief CrewKite wrote reads as its own. A compact brief leaves out every reply the copy moved past by turn ID, with the brief CrewKite wrote for it, and keeps the person's words. A line inside a reply or a brief never passes as a tag. A recipe request names the person only when the person started the run, and a brief no turn ran still reads as CrewKite's | `chat/prompt.test.ts` |
+| No line break of any kind lets a reply, a plan goal, a slice title, a file name in a change list or a patch, or a break inside a patch line start a line of the brief. A link's target stays on one line in its change | `chat/prompt.test.ts`, `chat/change-review-unit.test.ts` |
+| A check result reads as current only from its newest finished run, stamped with the files the copy holds now. A run with no stamp says nothing about the copy, a check that never started says so with its reason, and a run a restart cut short says why it ended | `chat/prompt.test.ts` |
+| Each check is dated by the files its own command ran on. A check after one that wrote a file, and a file discarded by hand, both read as earlier in the full brief and the delta with the same run ID. A check that fails to launch reads as not run. A resumed session hears of a copy that a discard or a check changed with no turn in between, and hears only the message when no file changed | `chat/service.test.ts` |
+| `/i-compact` drops the sessions it names, runs no turn, refuses a thread with no saved session and a running turn, and deletes nothing. A side question, the same provider's next turn, the one after a failed turn, a handoff to a provider it dropped, a rerun and an orchestrator turn all start from a brief without the stale replies, and the side question's answer ends no compact. A provider that held no session gets every reply, a reply on Local is dated, a reply whose stamp listing ran past its time budget reads as not recorded, and a recipe's request keeps its recipe tag | `chat/service.test.ts` |
+| `/i-compact` refuses while a plan runs, while a process of unknown ownership may run and while an Accept checks the thread | rows in the plan, ownership and Accept tests of `chat/service.test.ts` |
+| A crew's briefs reach the builder as CrewKite's, after `/i-compact` as well, and a review and a challenge are dated against the copy. A slice brief reads as CrewKite's, and a slice reply as made in its own copy. A merge fix is stamped with the thread copy it left, and slice turns after a compact do not end it. A check that a restart cut short keeps its stamp. A reply that ends as the controller closes is not stamped | rows in the crew chain, plan, orphan check and stop cause tests of `chat/service.test.ts` |
+| `thread_checks` says which copy each run ran on, with its run ID before the command, and `thread_turn` says where the copy stands against the reply. A listing that runs past its time budget leaves the reply not recorded | rows in the crew chain and thread reader tests of `chat/service.test.ts` |
+| A report run's report brief, a plan retry and a merge resolution brief reach a later turn as CrewKite's, and the turn that runs a report brief or a plan retry gets it under CrewKite's heading. A plan error a model wrote never starts a line | rows in two report run tests of `recipes/tracker.test.ts` and the conflict test of `github/conflicts.test.ts` |
+| A tool call's title that spans lines stays on one line in the stopped turn's note | a row in the usage limit test of `chat/service.test.ts` |
+
+The slash parser table in `apps/cli/src/interactive/composer.test.ts` has rows for `/i-compact`, a hyphen at the start or end of a name, and a hyphenated word that names no command.
+
 ## The person's MCP servers
 
 Three claims from the thread MCP servers change. Each lives in a test.

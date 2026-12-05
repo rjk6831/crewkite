@@ -37,6 +37,7 @@ export function fixtureReader(overrides: Partial<ThreadReads> = {}): ThreadReads
       id: args.id,
       reply: `The call sent Authorization: ${fixtureSecrets[1]} to the API.`,
       truncated: false,
+      copy: 'the copy is unchanged since',
       trace,
       files: ['src/index.ts'],
     }),

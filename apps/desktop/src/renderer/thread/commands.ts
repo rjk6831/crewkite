@@ -34,6 +34,7 @@ import {
   CheckChatMergePayloadSchema,
   type CommandResult,
   CommentChatChangePayloadSchema,
+  CompactChatThreadPayloadSchema,
   CompleteChatMentionPayloadSchema,
   ConfigureChatThreadPayloadSchema,
   ConnectionAddedSchema,
@@ -544,6 +545,8 @@ export const handoffThread = (
   source: ThreadSource,
   input: Input<typeof HandoffChatThreadPayloadSchema>,
 ) => run(source, 'HandoffChatThread', HandoffChatThreadPayloadSchema.parse(input));
+export const compactThread = (source: ThreadSource, taskId: string) =>
+  run(source, 'CompactChatThread', CompactChatThreadPayloadSchema.parse({ taskId }));
 
 // The plan commands. The controller validates them with its own schemas; these checks only
 // keep an empty id or question from leaving the window. Per-slice Run is RunChatPlan with a sliceId.

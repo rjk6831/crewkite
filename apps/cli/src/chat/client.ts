@@ -240,6 +240,7 @@ export function chatClient(
     steer: (taskId: string, messageId: string) => run('SteerChatMessage', { taskId, messageId }),
     handoff: (taskId: string, selection: ChatModelSelection) =>
       run('HandoffChatThread', { taskId, selection, reason: 'manual' }),
+    compact: (taskId: string) => run('CompactChatThread', { taskId }),
     retry: (input: {
       taskId: string;
       turnId: string;

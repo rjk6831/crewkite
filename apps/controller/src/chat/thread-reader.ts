@@ -24,7 +24,9 @@ import {
 import type { z } from 'zod';
 import { ScratchTooLarge } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
-import { scratchChanges } from './changes.ts';
+import { listChanges, STAMP_LISTING_MS, scratchChanges } from './changes.ts';
+import { treeDigest } from './plan-lanes.ts';
+import { type CopyStamp, checkLine, copyWords, oneLine, replyCopy } from './prompt.ts';
 import { redact } from './redact.ts';
 import { chatScratchDirectory } from './scratch-folder.ts';
 import { AskingTurnError } from './thread-tools/broker.ts';
@@ -70,8 +72,14 @@ const RUN_OUTPUT_LINES = 6;
 const TRUNCATED = '\n[truncated]';
 const OPEN = new Set<ChatTurn['state']>(['queued', 'running', 'waiting-permission']);
 
-/** The newest run of each check as lines: a summary, then the last lines of its output. */
-function runLines(runs: readonly ChatCheckRun[]): { at: string; lines: string[] }[] {
+/**
+ * The newest run of each check as lines: a summary, then the last lines of its output. The
+ * summary of a finished run says which copy it ran on, in the brief's words.
+ */
+function runLines(
+  runs: readonly ChatCheckRun[],
+  now: CopyStamp | null,
+): { at: string; lines: string[] }[] {
   // Delete before set, so a check that ran again moves to the end with its newest run.
   const latest = new Map<string, ChatCheckRun>();
   for (const run of runs) {
@@ -79,8 +87,12 @@ function runLines(runs: readonly ChatCheckRun[]): { at: string; lines: string[] 
     latest.set(run.checkId, run);
   }
   return [...latest.values()].map((run) => {
-    const seconds = run.durationMs === null ? '' : ` in ${(run.durationMs / 1000).toFixed(1)} s`;
-    const head = `${run.label} (${run.command}): ${run.status}${seconds}${run.reason ? `. ${run.reason}` : ''}`;
+    const seconds = run.durationMs === null ? '' : ` (${(run.durationMs / 1000).toFixed(1)} s)`;
+    // The verdict and the run ID come before the command, so the clip below cuts a long command
+    // and never them.
+    const verdict =
+      run.status === 'running' ? `${run.label}: running. Run ${run.id}.` : checkLine(run, now);
+    const head = `${verdict} Command: ${oneLine(run.command)}${seconds}.`;
     const output = redact(run.tail)
       .split('\n')
       .filter((line) => line.trim())
@@ -213,6 +225,31 @@ export function createThreadReader(
   };
   const reply = (turn: ChatTurn, list: () => AgentEvent[]) =>
     turn.assistantMessageId ? entryText(turn.assistantMessageId) : streamed(list());
+  const base = (): string | null => {
+    const thread = store.db.prepare('SELECT body FROM chat_threads WHERE task_id=?').get(taskId);
+    return thread ? (JSON.parse(thread.body as string).base as string | null) : null;
+  };
+  const root = () => {
+    const task = store.get<Task>('task', taskId);
+    return task && source.projectPath(task.projectId);
+  };
+  // The thread copy now, which turn and check stamps compare with. The listing holds the event
+  // loop, so it stops past the same budget a reply's stamp has. A copy that cannot be read in
+  // time leaves every stamp unmatched, the safe side.
+  const copyNow = (): CopyStamp | null => {
+    const commit = base();
+    const project = root();
+    if (!commit || !project) return null;
+    const start = source.now();
+    const late = () => source.now() - start > STAMP_LISTING_MS;
+    try {
+      const scratch = chatScratchDirectory(source.home, taskId);
+      const listing = listChanges(project, scratch, commit, late);
+      return { base: commit, tree: treeDigest(listing.candidates) };
+    } catch {
+      return null;
+    }
+  };
 
   return {
     turns(args) {
@@ -249,10 +286,16 @@ export function createThreadReader(
       const list = events(turn.id);
       const text = redact(reply(turn, () => list));
       const whole = Buffer.byteLength(text) <= REPLY_BYTES;
+      // A turn with no stamp reads the same whatever the copy holds, so the copy is not listed.
+      const now = turn.copy ? copyNow() : null;
       return ThreadTurnResultSchema.parse({
         id: turn.id,
         reply: whole ? text : `${head(text, REPLY_BYTES - TRUNCATED.length)}${TRUNCATED}`,
         truncated: !whole,
+        copy:
+          turn.copy && !now
+            ? 'the copy could not be read now, so this says nothing about it'
+            : copyWords(replyCopy(turn, now)),
         trace: trace(list),
         files: changed(list)
           .slice(0, FILES)
@@ -261,11 +304,9 @@ export function createThreadReader(
     },
 
     diff(args) {
-      const thread = store.db.prepare('SELECT body FROM chat_threads WHERE task_id=?').get(taskId);
-      const task = store.get<Task>('task', taskId);
-      const base = thread ? (JSON.parse(thread.body as string).base as string | null) : null;
-      const root = task && source.projectPath(task.projectId);
-      if (!base || !root) return ThreadDiffResultSchema.parse({ diff: '', more: null });
+      const commit = base();
+      const project = root();
+      if (!commit || !project) return ThreadDiffResultSchema.parse({ diff: '', more: null });
       // Paths the turns after `since` touched. Their whole change against the base is shown.
       const touched =
         args.since === undefined
@@ -278,7 +319,7 @@ export function createThreadReader(
       let all: ReturnType<typeof scratchChanges>;
       try {
         const scratch = source.scratch ?? chatScratchDirectory(source.home, taskId);
-        all = scratchChanges(root, scratch, base);
+        all = scratchChanges(project, scratch, commit);
       } catch (error) {
         if (!(error instanceof ScratchTooLarge)) throw error;
         return ThreadDiffResultSchema.parse({ diff: `${error.message}\n`, more: null });
@@ -316,7 +357,10 @@ export function createThreadReader(
       );
       // Run lines take at most three quarters of the answer, newest runs first to stay, so the
       // system lines about checks keep room. Both kinds are ordered by when they happened.
-      const runs = state.success ? runLines(state.data.runs) : [];
+      // Only a finished run with a stamp compares with the copy, so only then is the copy listed.
+      const dated =
+        state.success && state.data.runs.some((run) => run.copy && run.status !== 'running');
+      const runs = state.success ? runLines(state.data.runs, dated ? copyNow() : null) : [];
       const kept: typeof runs = [];
       let used = 0;
       for (const group of runs.toReversed()) {

@@ -57,12 +57,15 @@ import {
   ChatTurnEventsReadSchema,
   ChatTurnSchema,
   ChatTurnTokensSchema,
+  COMPACT_HEAD,
   type Command,
   type CommandResult,
   type Connection,
   type ConversationEntry,
   ConversationEntrySchema,
+  type CopyStamp,
   canonicalJson,
+  compactLine,
   creditsPaused,
   DEPENDENCIES_NEED_PREPARATION,
   type DependencyPreparation,
@@ -188,6 +191,7 @@ import {
   listChanges,
   listingDigest,
   readDiscardMark,
+  STAMP_LISTING_MS,
   scratchChanges,
   writeDiscardMark,
   writeThreadBaseRef,
@@ -230,11 +234,14 @@ import { searchHistory } from './history-search.ts';
 import type { McpRegistry } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
 import type { PlanInputs } from './plan.ts';
+import { treeDigest } from './plan-lanes.ts';
 import { type PlanChecks, PlanRunner, sentMessage } from './plan-runner.ts';
 import {
   adviceContext,
   askContext,
+  type BriefEntry,
   challengeContext,
+  changeList,
   type DeltaTurn,
   deltaPacket,
   earlierFileLine,
@@ -245,11 +252,16 @@ import {
   type HandoffReason,
   handoffPacket,
   handoffReason,
+  LISTED_FILES,
+  type MessageEntry,
   notesDigest,
+  oneLine,
   orchestratorContext,
   PLAN_RETRY,
+  patchSections,
   planSummary,
   presentInstructions,
+  replyCopy,
   reportChallengeContext,
   reportContext,
   resolveWritingRules,
@@ -258,6 +270,7 @@ import {
   systemContext,
   turnNotesBlock,
   turnRulesBlock,
+  verifiedLines,
   withAttachments,
   withNotes,
 } from './prompt.ts';
@@ -503,7 +516,10 @@ const planStop = (why: string): Stop => ({
       : `Stopped: the plan stopped because ${why}.`,
 });
 type FileDiff = ReturnType<typeof scratchChanges>[number];
-type Message = Pick<ChatQueuedMessage, 'text' | 'role' | 'selection' | 'attachments' | 'files'>;
+type Message = Pick<ChatQueuedMessage, 'text' | 'role' | 'selection' | 'attachments' | 'files'> & {
+  /** CrewKite wrote the text: a crew step's or a plan slice's brief. */
+  by?: 'crewkite';
+};
 type LiveTurn = {
   taskId: string;
   role: ChatTurn['role'];
@@ -605,13 +621,10 @@ const CHAT_KINDS = "('user-message','chat-assistant','chat-system')";
 const PACKET_BYTES = 96 * 1024;
 const PACKET_PATCH_BYTES = 48 * 1024;
 const PACKET_TRANSCRIPT_BYTES = 24 * 1024;
-const PACKET_LISTED_FILES = 200;
 // Files of earlier messages that travel with a packet. The packet lists each one on a line.
 const EARLIER_FILES = 32;
 const EARLIER_FILE_LINE_BYTES = 8 * 1024;
 const PACKET_ENTRY_CHARACTERS = 8000;
-const CHECK_LINES = 5;
-const CHECK_CHARACTERS = 1500;
 // Families whose client keeps a native session between turns. Local rebuilds each turn from the
 // thread's history, so it never falls behind the thread.
 const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google']);
@@ -625,7 +638,6 @@ const SeenSchema = z.object({
 // The message Continue sends after a reply stopped at the output limit.
 const CONTINUE_TEXT =
   'Continue the reply from where it stopped. Do not repeat what you already wrote.';
-const CUT_MARKER_BYTES = 32;
 // The thread record holds at most eight queued messages, in a quarter of a 1 MiB frame.
 const QUEUE_LIMIT = 8;
 /** How long a start at reset waits before it reads usage again when the reading could not prove a reset. */
@@ -1399,6 +1411,45 @@ export class ChatService {
       author: { kind: 'system', turnId: null },
       text: line,
     });
+  }
+
+  /**
+   * Drop every provider session the thread saved, so the next turn on each of those providers
+   * starts a new session from a brief of the thread (ADR 0068). Nothing runs now. The transcript,
+   * the checks, the copy and the queue stay as they are, and the client's own session files stay
+   * unused. Until each of those providers finishes a turn here again, each brief it gets leaves
+   * out stale replies. A provider that held no session is left alone.
+   */
+  compact(payload: Payload<'CompactChatThread'>): CommandResult {
+    const task = this.task(payload.taskId);
+    if (!task) return blocked('task-not-found');
+    const { thread, left } = this.checkedThread(task);
+    // A running plan opens one slice turn after another, so it answers ahead of the open reply.
+    if (this.plans.holds(thread))
+      return blocked('thread-busy', 'Wait for the plan to finish or stop it, then compact.');
+    if (thread.activeTurnId) return blocked('turn-running', 'Stop the reply, then compact.');
+    if (left.length) return ownershipUnknown(left);
+    if (this.accepting(task.id)) return acceptanceRunning();
+    // Local rebuilds each turn from the thread and saves no session, so a thread that only ran
+    // there, or never ran, has nothing to drop.
+    if (!thread.sessions.length)
+      return blocked(
+        'nothing-to-compact',
+        'This thread has no saved provider session, so there is nothing to compact.',
+      );
+    this.putThread(task, { ...thread, sessions: [] });
+    this.appendEntry(task, {
+      kind: 'chat-system',
+      author: { kind: 'system', turnId: null },
+      // The line names each family whose session went, since only those take the compact brief
+      // until they finish a turn here again (ADR 0068).
+      text: compactLine(
+        ChatFamilySchema.options
+          .filter((family) => thread.sessions.some((session) => session.family === family))
+          .map((family) => familyName[family]),
+      ),
+    });
+    return { outcome: 'applied' };
   }
 
   /**
@@ -2637,6 +2688,7 @@ export class ChatService {
         selection: member('fixer') ?? member('builder'),
         attachments: [],
         files: [],
+        by: 'crewkite',
       },
       effects,
     );
@@ -3327,7 +3379,7 @@ export class ChatService {
         const started = this.begin(
           task,
           thread,
-          message,
+          { ...message, by: 'crewkite' },
           effects,
           undefined,
           slice,
@@ -4159,7 +4211,10 @@ export class ChatService {
         ? kept
         : null;
     // A session dropped at the cap and never replaced, say because that turn failed, still needs
-    // the full packet. The line about it was already written once.
+    // the full packet. The line about it was already written once. After /i-compact a family whose
+    // session it dropped takes the same path, and every brief it gets until it finishes a turn here
+    // leaves out stale replies.
+    const compact = this.compacted(task.id, family, turn.sequence);
     if (
       writer &&
       !fresh &&
@@ -4167,10 +4222,10 @@ export class ChatService {
       !lane &&
       RESUMING.has(family) &&
       !thread.sessions.some((value) => value.family === family) &&
-      this.droppedSession(task.id, family)
+      (compact || this.droppedSession(task.id, family))
     ) {
       carries = true;
-      reason = 'session';
+      reason = compact ? 'compact' : 'session';
     }
     // A new session reads the notes in its system context. A resumed session skips that context,
     // so its message carries them, only when they differ from what the session last received. The
@@ -4282,7 +4337,6 @@ export class ChatService {
           reason,
           root,
           base: thread.base,
-          history,
           prompt,
           files,
           threadTools,
@@ -4290,6 +4344,7 @@ export class ChatService {
           plan: planning && thread.plan ? planSummary(thread.plan) : null,
           reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
           stop: pending,
+          compact,
         })
       : (caught?.prompt ?? prompt);
     const entry = this.deps
@@ -4680,7 +4735,7 @@ export class ChatService {
       this.stopKept.delete(turnId);
       return;
     }
-    if (turn && seen) this.markSeen(turn);
+    if (turn) this.settleCopy(turnId, seen);
     if (turn) this.deps.turnUsage?.settled(turnId);
     if (turn && !this.closed)
       try {
@@ -5331,7 +5386,14 @@ export class ChatService {
     const started = this.begin(
       task,
       saved,
-      { text, role: CREW_ROLES[step], selection, attachments: [], files: shots?.files ?? [] },
+      {
+        text,
+        role: CREW_ROLES[step],
+        selection,
+        attachments: [],
+        files: shots?.files ?? [],
+        by: 'crewkite',
+      },
       effects,
       undefined,
       undefined,
@@ -7795,14 +7857,28 @@ export class ChatService {
     base: string,
     directory = this.scratchDirectory(taskId),
   ): FileDiff[] | null {
+    return this.readCopy(taskId, root, base, directory).files;
+  }
+
+  /**
+   * The changes in a copy and its stamp from the same listing (ADR 0068), so the stamp costs no
+   * second pass over the files. Both are null when the copy cannot be read.
+   */
+  private readCopy(
+    taskId: string,
+    root: string,
+    base: string,
+    directory = this.scratchDirectory(taskId),
+  ): { files: FileDiff[] | null; stamp: CopyStamp | null } {
     try {
-      const files = scratchChanges(root, directory, base);
+      const listing = listChanges(root, directory, base);
+      const files = scratchChanges(root, directory, base, true, listing);
       this.unreadable.delete(taskId);
-      return files;
+      return { files, stamp: { base, tree: treeDigest(listing.candidates) } };
     } catch (error) {
       if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
       else this.unreadable.delete(taskId);
-      return null;
+      return { files: null, stamp: null };
     }
   }
 
@@ -7823,7 +7899,6 @@ export class ChatService {
       reason: HandoffReason;
       root: string;
       base: string;
-      history: readonly ChatHistoryEntry[];
       prompt: string;
       files: NonNullable<ChatTurnRequest['files']>;
       threadTools: boolean;
@@ -7835,25 +7910,44 @@ export class ChatService {
       reserve?: number;
       /** The handoff a usage stop made: its line and the writes still open. */
       stop?: Pick<Handoff, 'left' | 'effects'> | null;
+      /** Leave out the replies whose copy changed, was not recorded or was a slice's own, after /i-compact. */
+      compact?: boolean;
     },
   ): string {
     const cap = PACKET_BYTES - (input.reserve ?? 0);
-    const changes = this.scratchDiff(turn.taskId, input.root, input.base, input.directory);
+    // Each earlier reply and check run is dated against the files the copy holds now (ADR 0068).
+    const { files: changes, stamp: now } = this.readCopy(
+      turn.taskId,
+      input.root,
+      input.base,
+      input.directory,
+    );
     const stopped = this.stoppedLines(turn);
-    const checks = this.checkLines(turn.taskId);
-    const build = (history: readonly ChatHistoryEntry[], patches: readonly string[]) =>
+    const checks = verifiedLines(this.thread(turn.taskId).checks?.runs ?? [], now);
+    const message = this.findEntry(turn.taskId, turn.userMessageId);
+    const entries = message ? this.briefEntries(turn.taskId, message.cursor, now) : [];
+    const build = (history: readonly BriefEntry[], patches: readonly string[]) =>
       handoffPacket({
         from: input.from,
         to: turn.selection.family,
         reason: input.reason,
         history,
+        base: input.base,
+        compact: input.compact,
+        ...(changes
+          ? {}
+          : {
+              unreadable:
+                this.unreadable.get(turn.taskId) ?? 'The scratch changes could not be read.',
+            }),
         files: [
-          ...changeList(changes, this.unreadable.get(turn.taskId)),
+          ...(changes ? changeList(changes) : []),
           ...stopped,
           ...patches,
-          ...checks,
+          ...(checks.length ? ['', ...checks] : []),
         ],
         prompt: input.prompt,
+        brief: briefRole(message, turn),
         threadTools: input.threadTools,
         plan: input.plan ?? null,
         ...(input.stop?.left === undefined ? {} : { left: input.stop.left }),
@@ -7875,10 +7969,7 @@ export class ChatService {
     const patches = changes
       ? patchSections(changes, Math.min(PACKET_PATCH_BYTES, room - PACKET_TRANSCRIPT_BYTES))
       : [];
-    const history = fitHistory(
-      input.history,
-      (kept) => Buffer.byteLength(build(kept, patches)) <= cap,
-    );
+    const history = fitHistory(entries, (kept) => Buffer.byteLength(build(kept, patches)) <= cap);
     return build(history, patches);
   }
 
@@ -7904,30 +7995,152 @@ export class ChatService {
     // step a loop's limit held back is one of those, and its own line says why.
     const said =
       previous.failure?.stage === 'launch'
-        ? `${familyName[previous.selection.family]}'s last turn was never sent. ${previous.failure.message} ${previous.failure.nextAction}`
-        : `${familyName[previous.selection.family]} ended its last turn early. Reason: ${why}.${previous.failure ? ` ${previous.failure.message}` : ''}`;
+        ? `${familyName[previous.selection.family]}'s last turn was never sent. ${oneLine(previous.failure.message)} ${oneLine(previous.failure.nextAction)}`
+        : `${familyName[previous.selection.family]} ended its last turn early. Reason: ${why}.${previous.failure ? ` ${oneLine(previous.failure.message)}` : ''}`;
     return [
       '',
       'Stopped turn:',
       said,
       ...(open?.type === 'tool.started'
-        ? [`In progress when it stopped: ${clip(open.title, 200)} (${open.kind}).`]
+        ? [`In progress when it stopped: ${oneLine(clip(open.title, 200))} (${open.kind}).`]
         : []),
     ];
   }
 
-  /** The newest system lines that mention checks, such as an acceptance result, oldest first. */
-  private checkLines(taskId: string): string[] {
-    const lines = this.deps.store.db
+  /**
+   * One listing of the thread copy as a turn settles, before the crew, the gate, a merge or the
+   * queue can change it. It writes the seen record of a turn that saved its session, and stamps
+   * the reply of a turn that ran in the thread copy, so a later brief can tell whether the reply
+   * still describes the copy (ADR 0068). A slice turn in its own copy is not stamped, and its
+   * reply says so. A copy that cannot be listed leaves the reply as not recorded, the safe side.
+   * Nothing is stamped once the service closes.
+   */
+  private settleCopy(turnId: string, seen: boolean) {
+    try {
+      const turn = this.turn(turnId);
+      if (!turn) return;
+      const stamps =
+        !this.closed &&
+        !!turn.assistantMessageId &&
+        (turn.slice === undefined || this.resolving(turn));
+      if (!seen && !stamps) return;
+      const task = this.task(turn.taskId);
+      const root = task && this.deps.projectPath(task.projectId);
+      const base = this.thread(turn.taskId).base;
+      if (!root || !base) return;
+      let stamp: CopyStamp | null;
+      if (seen) {
+        const read = this.readCopy(turn.taskId, root, base);
+        this.markSeen(turn, read.files);
+        stamp = read.stamp;
+      } else {
+        // The listing runs on the event loop and the controller answers nothing meanwhile. A
+        // large copy can take seconds, so past the budget the reply stays not recorded.
+        const start = Date.parse(this.deps.now());
+        const late = () => Date.parse(this.deps.now()) - start > STAMP_LISTING_MS;
+        const { candidates } = listChanges(root, this.scratchDirectory(turn.taskId), base, late);
+        stamp = { base, tree: treeDigest(candidates) };
+      }
+      if (stamps && stamp) {
+        const value = ChatTurnSchema.parse({ ...turn, copy: stamp });
+        this.deps.store.db
+          .prepare('UPDATE chat_turns SET body=? WHERE id=?')
+          .run(canonicalJson(value), value.id);
+      }
+    } catch {
+      // A reply without its stamp reads as not recorded, and a missing record makes the next delta
+      // list every change against the base.
+    }
+  }
+
+  /**
+   * A plan's merge fix runs in the thread copy, so its reply is dated like any other. The turn
+   * carries its step, so a stop that strips the plan's lanes while it runs still counts it.
+   */
+  private resolving(turn: ChatTurn): boolean {
+    return turn.step === 'resolve';
+  }
+
+  /**
+   * True while the person's /i-compact still applies to `family`: the compact dropped this
+   * family's session, and the family has not finished a turn in the thread copy since. Its next
+   * brief, a handoff's and a rerun's included, then leaves out stale replies (ADR 0068). A turn
+   * that failed or stopped saved no session, so the compact still applies after it.
+   */
+  private compacted(taskId: string, family: ChatFamily, before: number): boolean {
+    if (this.thread(taskId).sessions.some((value) => value.family === family)) return false;
+    const line = this.deps.store.db
       .prepare(
-        "SELECT body FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-system' AND json_extract(body,'$.text') LIKE '%check%' ORDER BY sequence DESC LIMIT ?",
+        "SELECT sequence, json_extract(body,'$.text') AS text FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-system' AND json_extract(body,'$.text') LIKE ? ORDER BY sequence DESC",
       )
-      .all(taskId, CHECK_LINES)
-      .reverse()
-      .map((row) =>
-        clip(ConversationEntrySchema.parse(JSON.parse(row.body as string)).text, CHECK_CHARACTERS),
-      );
-    return lines.length ? ['', 'System lines in this thread that mention checks:', ...lines] : [];
+      .all(taskId, `${COMPACT_HEAD}%`)
+      .find((row) => compactedFamilies(row.text as string).includes(family))?.sequence;
+    if (line === null || line === undefined) return false;
+    const row = this.deps.store.db
+      .prepare(
+        "SELECT body FROM chat_turns WHERE task_id=? AND sequence<? AND json_extract(body,'$.selection.family')=? AND json_extract(body,'$.role') IN ('assistant','fixer') AND json_extract(body,'$.state')='done' AND json_extract(body,'$.slice') IS NULL ORDER BY sequence DESC LIMIT 1",
+      )
+      .get(taskId, before, family);
+    const last = row ? ChatTurnSchema.parse(JSON.parse(row.body as string)) : undefined;
+    const asked = last && this.findEntry(taskId, last.userMessageId);
+    return !asked || BigInt(line as number | bigint) > BigInt(asked.cursor);
+  }
+
+  /**
+   * The brief's transcript: the same messages `history` reads, each with who wrote it and what it
+   * is.
+   */
+  private briefEntries(taskId: string, beforeCursor: string, now: CopyStamp | null): BriefEntry[] {
+    const source = this.messageSource(taskId);
+    return this.transcript(taskId, beforeCursor).map((entry): BriefEntry => {
+      if (entry.kind === 'chat-assistant') {
+        const { turnId, family, model, role } = entry.author;
+        return {
+          role: 'assistant',
+          text: entry.text,
+          reply: { turnId, family, model, role, copy: replyCopy(this.turn(turnId), now) },
+        };
+      }
+      return source(entry);
+    });
+  }
+
+  /**
+   * Who wrote a message, for the brief and the delta alike. The request a recipe run sent first is
+   * marked with the recipe version it follows.
+   */
+  private messageSource(taskId: string) {
+    const run = this.deps.store.recipeRunOf(taskId);
+    const first =
+      run &&
+      (this.deps.store.db
+        .prepare(
+          "SELECT json_extract(body,'$.id') AS id FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='user-message' ORDER BY sequence LIMIT 1",
+        )
+        .get(taskId)?.id as string | undefined);
+    const recipe = run && {
+      name: this.deps.store.recipeVersion(run.recipeId, run.version)?.recipe.name ?? null,
+      version: run.version,
+      saved: this.deps.store.recipe(run.recipeId)?.version ?? null,
+      scheduled: run.origin === 'schedule',
+    };
+    const ran = this.deps.store.db.prepare(
+      "SELECT json_extract(body,'$.id') AS id, json_extract(body,'$.role') AS role FROM chat_turns WHERE task_id=? AND json_extract(body,'$.userMessageId')=? ORDER BY sequence",
+    );
+    return (entry: Extract<ConversationEntry, { kind: 'user-message' }>): MessageEntry => {
+      const text = spokenText(entry.text, entry.files ?? []);
+      // A brief CrewKite wrote names the role it went to. One that no turn ran still reads as
+      // CrewKite's. Messages from before 1.0.0 carry no marker and read as the person's.
+      if (entry.by) {
+        const turns = ran.all(taskId, entry.id) as { id: string; role: ChatRole }[];
+        return {
+          role: 'user',
+          text,
+          brief: { role: turns[0]?.role ?? null, turns: turns.map((turn) => turn.id) },
+        };
+      }
+      return { role: 'user', text, ...(recipe && entry.id === first ? { recipe } : {}) };
+    };
   }
 
   private scratchDirectory(taskId: string) {
@@ -8036,8 +8249,8 @@ export class ChatService {
 
   /**
    * The delta packet for a resumed session: the turns after its cursor, what changed in the scratch
-   * copy since then, check lines and files attached since, then the new message. Null when the
-   * session has seen every turn. 'over' when the delta does not fit the packet cap even with each
+   * copy since then, the newest run of each check, files attached since, then the new message.
+   * Null when the session has seen every turn. 'over' when the delta does not fit the packet cap even with each
    * message and reply cut, so the session has to give way to a new one.
    */
   private delta(
@@ -8069,16 +8282,26 @@ export class ChatService {
         value.sequence < turn.sequence &&
         !(turn.role === 'fixer' && value.role === 'reviewer'),
     );
-    if (!unseen.length) return null;
     const last = turns.find((value) => value.sequence === seen);
     const cursors = [last?.userMessageId, last?.assistantMessageId].flatMap((id) => {
       const entry = id ? this.findEntry(taskId, id) : undefined;
       return entry ? [BigInt(entry.cursor)] : [];
     });
     const after = cursors.reduce((a, b) => (a > b ? a : b), 0n);
+    // A copy changed by a discard, a check or a merge with no turn in between still reaches the
+    // session. Each of those leaves a thread line or a check run, so only then is the copy read
+    // and compared with the last turn's stamp and the session's seen record. Either one that shows
+    // the same files means nothing reached the copy.
+    if (!unseen.length && !this.touchedSince(taskId, last, after, BigInt(message.cursor)))
+      return null;
+    const read = this.readCopy(taskId, root, base);
+    const now = read.stamp;
+    const changes = this.deltaChanges(taskId, family, seen, read.files);
+    if (!unseen.length && (!now || last?.copy?.tree === now.tree || changes.same)) return null;
     // Each message appears once. The new message goes last under its own heading.
     const shown = new Set([turn.userMessageId]);
     let first = BigInt(message.cursor);
+    const source = this.messageSource(taskId);
     const told: DeltaTurn[] = unseen.map((value) => {
       const asked = shown.has(value.userMessageId)
         ? undefined
@@ -8089,9 +8312,13 @@ export class ChatService {
         family: value.selection.family,
         model: value.selection.model,
         role: value.role,
-        message: asked
-          ? spokenText(asked.text, asked.kind === 'user-message' ? (asked.files ?? []) : [])
-          : null,
+        turnId: value.id,
+        copy: replyCopy(value, now),
+        message: !asked
+          ? null
+          : asked.kind === 'user-message'
+            ? source(asked)
+            : { role: 'user', text: asked.text },
         reply: value.assistantMessageId
           ? (this.findEntry(taskId, value.assistantMessageId)?.text ?? null)
           : null,
@@ -8120,8 +8347,7 @@ export class ChatService {
           ]
         : [],
     );
-    const changes = this.deltaChanges(taskId, family, seen, root, base);
-    const checks = this.deltaChecks(taskId, after, BigInt(message.cursor));
+    const checks = verifiedLines(this.thread(taskId).checks?.runs ?? [], now);
     const build = (clip: number | undefined, patches: readonly string[]) =>
       deltaPacket({
         from: reason ? turn.handoffFrom : null,
@@ -8132,6 +8358,7 @@ export class ChatService {
         checks,
         earlier,
         prompt,
+        brief: briefRole(message, turn),
         clip,
         threadTools,
         ...(stop?.left === undefined ? {} : { left: stop.left }),
@@ -8152,6 +8379,23 @@ export class ChatService {
     return 'over';
   }
 
+  /** True when a thread line or a check run came between a family's last turn and this message. */
+  private touchedSince(
+    taskId: string,
+    last: ChatTurn | undefined,
+    after: bigint,
+    before: bigint,
+  ): boolean {
+    if (!last?.endedAt) return true;
+    const ended = last.endedAt;
+    const line = this.deps.store.db
+      .prepare(
+        "SELECT 1 FROM conversation_entries WHERE task_id=? AND sequence>? AND sequence<? AND json_extract(body,'$.kind')='chat-system' LIMIT 1",
+      )
+      .get(taskId, after, before);
+    return !!line || (this.thread(taskId).checks?.runs ?? []).some((run) => run.startedAt >= ended);
+  }
+
   /**
    * What changed in the scratch copy since the family's session last saw the thread, from the
    * record `markSeen` wrote then. Without a record for that turn, the list covers every change
@@ -8161,50 +8405,38 @@ export class ChatService {
     taskId: string,
     family: ChatFamily,
     seen: number,
-    root: string,
-    base: string,
-  ): { lines: string[]; changed: FileDiff[] } {
-    const now = this.scratchDiff(taskId, root, base);
+    now: FileDiff[] | null,
+  ): { lines: string[]; changed: FileDiff[]; same: boolean } {
     if (now === null)
       return {
         lines: [this.unreadable.get(taskId) ?? 'The scratch changes could not be read.'],
         changed: [],
+        same: false,
       };
     const record = this.readSeen(taskId, family);
     if (record?.sequence !== seen)
       return {
         lines: ['Files changed in the scratch copy against the base commit:', ...changeList(now)],
         changed: now,
+        same: false,
       };
     const changed = now.filter((file) => record.files[file.path] !== fileDigest(file));
     const back = Object.keys(record.files).filter(
       (path) => !now.some((file) => file.path === path),
     );
     if (!changed.length && !back.length)
-      return { lines: ['No files changed in the scratch copy since then.'], changed };
+      return { lines: ['No files changed in the scratch copy since then.'], changed, same: true };
     return {
+      same: false,
       lines: [
         'Files changed in the scratch copy since then, with counts against the base commit:',
         ...(changed.length ? changeList(changed) : []),
         ...back
-          .slice(0, PACKET_LISTED_FILES)
-          .map((path) => `${path} matches the base commit again`),
+          .slice(0, LISTED_FILES)
+          .map((path) => `- ${oneLine(path)} matches the base commit again`),
       ],
       changed,
     };
-  }
-
-  /** System lines that mention checks, written after `after` and before the new message. */
-  private deltaChecks(taskId: string, after: bigint, before: bigint): string[] {
-    return this.deps.store.db
-      .prepare(
-        "SELECT body FROM conversation_entries WHERE task_id=? AND sequence>? AND sequence<? AND json_extract(body,'$.kind')='chat-system' AND json_extract(body,'$.text') LIKE '%check%' ORDER BY sequence DESC LIMIT ?",
-      )
-      .all(taskId, after, before, CHECK_LINES)
-      .reverse()
-      .map((row) =>
-        clip(ConversationEntrySchema.parse(JSON.parse(row.body as string)).text, CHECK_CHARACTERS),
-      );
   }
 
   /** One line per tool call of a turn: title, kind and how it ended. */
@@ -8221,7 +8453,7 @@ export class ChatService {
         .slice(0, DELTA_TOOL_LINES)
         .map(
           (call) =>
-            `${clip(call.title, 200)} (${call.kind}): ${ended.get(call.callId) ?? 'did not finish'}`,
+            `${oneLine(clip(call.title, 200))} (${call.kind}): ${ended.get(call.callId) ?? 'did not finish'}`,
         ),
       ...(calls.length > DELTA_TOOL_LINES
         ? [`And ${calls.length - DELTA_TOOL_LINES} more tool calls.`]
@@ -8231,17 +8463,12 @@ export class ChatService {
 
   /**
    * Record what the scratch copy holds after a turn that saved its family's session, so the next
-   * delta for that family can tell what changed since. A failed write leaves the next delta
-   * listing every change against the base.
+   * delta for that family can tell what changed since. A copy that could not be read, or a failed
+   * write, leaves the next delta listing every change against the base.
    */
-  private markSeen(turn: ChatTurn) {
+  private markSeen(turn: ChatTurn, files: FileDiff[] | null) {
+    if (!files) return;
     try {
-      const task = this.task(turn.taskId);
-      const root = task && this.deps.projectPath(task.projectId);
-      const base = this.thread(turn.taskId).base;
-      if (!root || !base) return;
-      const files = this.scratchDiff(turn.taskId, root, base);
-      if (!files) return;
       const file = this.seenFile(turn.taskId, turn.selection.family);
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(
@@ -8564,17 +8791,27 @@ export class ChatService {
 
   /** Prior user and assistant text, oldest first. The oldest entries drop first. */
   private history(taskId: string, beforeCursor: string): ChatHistoryEntry[] {
+    return this.transcript(taskId, beforeCursor).map((entry) =>
+      entry.kind === 'user-message'
+        ? { role: 'user', text: spokenText(entry.text, entry.files ?? []) }
+        : { role: 'assistant', text: entry.text },
+    );
+  }
+
+  /** The newest messages and replies before a cursor, oldest first. */
+  private transcript(
+    taskId: string,
+    beforeCursor: string,
+  ): Extract<ConversationEntry, { kind: 'user-message' | 'chat-assistant' }>[] {
     return this.deps.store.db
       .prepare(
         "SELECT body FROM conversation_entries WHERE task_id=? AND sequence<? AND json_extract(body,'$.kind') IN ('user-message','chat-assistant') ORDER BY sequence DESC LIMIT ?",
       )
       .all(taskId, BigInt(beforeCursor), HISTORY_LIMIT)
       .reverse()
-      .map((row) => {
+      .flatMap((row) => {
         const entry = ConversationEntrySchema.parse(JSON.parse(row.body as string));
-        return entry.kind === 'user-message'
-          ? { role: 'user', text: spokenText(entry.text, entry.files ?? []) }
-          : { role: 'assistant', text: entry.text };
+        return entry.kind === 'user-message' || entry.kind === 'chat-assistant' ? [entry] : [];
       });
   }
 
@@ -8695,6 +8932,11 @@ function chatMessage(entry: ConversationEntry): ChatMessage | undefined {
     : undefined;
 }
 
+/** The role a turn runs CrewKite's brief as, or nothing when the person wrote its message. */
+function briefRole(message: ConversationEntry | undefined, turn: ChatTurn): ChatRole | undefined {
+  return message?.kind === 'user-message' && message.by === 'crewkite' ? turn.role : undefined;
+}
+
 function userEntry(input: Message): EntryDraft {
   return {
     kind: 'user-message',
@@ -8702,6 +8944,7 @@ function userEntry(input: Message): EntryDraft {
     text: input.text,
     ...(input.attachments.length ? { attachments: input.attachments } : {}),
     ...(input.files.length ? { files: input.files } : {}),
+    ...(input.by ? { by: input.by } : {}),
   };
 }
 
@@ -8800,83 +9043,27 @@ const designLine = (family: ChatFamily) =>
 const droppedLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The thread moved past what the old session could carry.`;
 
+/** The families a compact line names. Any other line names none. */
+function compactedFamilies(text: string): ChatFamily[] {
+  if (!text.startsWith(COMPACT_HEAD)) return [];
+  const names = text.slice(COMPACT_HEAD.length, text.indexOf(' session')).split(/, | and /);
+  return ChatFamilySchema.options.filter((family) => names.includes(familyName[family]));
+}
+
 const clip = (text: string, characters: number) =>
   text.length > characters ? `${text.slice(0, characters).toWellFormed()} [trimmed]` : text;
 
 /** Two records of a changed file match when their counts and patch match. */
 const fileDigest = (file: FileDiff) => hashCanonical([file.additions, file.deletions, file.patch]);
 
-function changeList(files: readonly FileDiff[] | null, why?: string): string[] {
-  if (files === null) return [why ?? 'The scratch changes could not be read.'];
-  if (files.length === 0) return ['No files changed yet.'];
-  return [
-    ...files
-      .slice(0, PACKET_LISTED_FILES)
-      .map((file) => `${file.path} +${file.additions} -${file.deletions}`),
-    ...(files.length > PACKET_LISTED_FILES
-      ? [`And ${files.length - PACKET_LISTED_FILES} more files.`]
-      : []),
-  ];
-}
-
-/**
- * Unified patches, largest first, until the byte budget is spent. A patch that does not fit is
- * cut at a line and ends with a marker that says how many lines went. Files with no patch, or
- * none that fits, are named.
- */
-function patchSections(files: readonly FileDiff[], budget: number): string[] {
-  // The titles and the list of skipped files take the last 2 KiB.
-  let left = budget - 2048;
-  const skipped = files.flatMap((file) => (file.patch === null ? [file.path] : []));
-  const patches = files
-    .flatMap((file) =>
-      file.patch === null ? [] : [{ path: file.path, patch: file.patch.trimEnd() }],
-    )
-    .sort((a, b) => Buffer.byteLength(b.patch) - Buffer.byteLength(a.patch));
-  const shown: string[] = [];
-  for (const { path, patch } of patches) {
-    const lines = patch.split('\n');
-    const whole = Buffer.byteLength(patch) + 2;
-    if (whole <= left) {
-      shown.push(patch);
-      left -= whole;
-      continue;
-    }
-    const kept: string[] = [];
-    let used = CUT_MARKER_BYTES;
-    for (const line of lines) {
-      const next = used + Buffer.byteLength(line) + 1;
-      if (next > left) break;
-      used = next;
-      kept.push(line);
-    }
-    // Two header lines say nothing about the change.
-    if (kept.length <= 2) {
-      skipped.push(path);
-      continue;
-    }
-    shown.push([...kept, `[${lines.length - kept.length} lines cut]`].join('\n'));
-    left -= used;
-  }
-  return [
-    ...(shown.length ? ['', 'Patches, largest first:', shown.join('\n\n')] : []),
-    ...(skipped.length
-      ? [
-          '',
-          `No patch shown for these files (binary, too large or out of room): ${skipped.join(', ').slice(0, 1024)}`,
-        ]
-      : []),
-  ];
-}
-
 /**
  * Cap long entries first, then drop the oldest until the packet fits.
  * shortcut: dropped entries are gone. Upgrade: summarize them from durable facts.
  */
-function fitHistory(
-  history: readonly ChatHistoryEntry[],
-  fits: (kept: readonly ChatHistoryEntry[]) => boolean,
-): ChatHistoryEntry[] {
+function fitHistory<Entry extends ChatHistoryEntry>(
+  history: readonly Entry[],
+  fits: (kept: readonly Entry[]) => boolean,
+): Entry[] {
   let kept = [...history];
   if (!fits(kept))
     kept = kept.map((entry) => ({ ...entry, text: clip(entry.text, PACKET_ENTRY_CHARACTERS) }));

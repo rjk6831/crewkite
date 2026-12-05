@@ -10,6 +10,7 @@ import type {
   ConfigureChatThreadPayloadSchema,
   UsageStops,
 } from '@crewkite/contracts';
+import { compactLine } from '@crewkite/contracts';
 import {
   BASE,
   catalog,
@@ -522,6 +523,27 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
           `Continued on ${familyNames[next.family]} (${next.model}) from ${familyNames[from]}. Reason: chosen in the composer.`,
         );
         setThread({ selection: next });
+        return ok;
+      }
+      // The controller's refusals and its line, so the line shows only where it could.
+      case 'CompactChatThread': {
+        if (thread.activeTurnId)
+          return {
+            outcome: 'blocked',
+            reason: 'turn-running',
+            next: 'Stop the reply, then compact.',
+          };
+        if (!thread.sessions.length)
+          return {
+            outcome: 'blocked',
+            reason: 'nothing-to-compact',
+            next: 'This thread has no saved provider session, so there is nothing to compact.',
+          };
+        const names = (['openai', 'anthropic', 'google', 'local'] as const)
+          .filter((family) => thread.sessions.some((session) => session.family === family))
+          .map((family) => familyNames[family]);
+        say({ kind: 'system', turnId: null }, compactLine(names));
+        setThread({ sessions: [] });
         return ok;
       }
       // The git steps answer the way the controller does after a push to a github.com remote with

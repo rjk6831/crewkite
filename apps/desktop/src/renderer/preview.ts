@@ -77,6 +77,7 @@ export function createPreviewSource(): DesktopSource {
     'StopChatTurn',
     'ConfigureChatThread',
     'HandoffChatThread',
+    'CompactChatThread',
     'AcceptChatChanges',
     'PushChatBranch',
     'OpenChatPullRequest',

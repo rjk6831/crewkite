@@ -147,7 +147,7 @@ export function recordStep(input: {
  * One digest of a copy's files by path, mode and blob oid: what a commit of the copy would hold,
  * under the Changes tab rules for links, special files and ignored paths (ADR 0066).
  */
-function treeDigest(files: Iterable<CandidateHash>): string {
+export function treeDigest(files: Iterable<CandidateHash>): string {
   return hashCanonical(
     [...files].map(({ path, mode, oid }) => [path, mode, oid]).sort(([a], [b]) => (a < b ? -1 : 1)),
   );
