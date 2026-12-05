@@ -1,13 +1,15 @@
-import type {
-  AllowanceReading,
-  ChatCatalogEntry,
-  ChatCrew,
-  CommandResult,
-  PlanRecipe,
-  PlanRecipeRecord,
-  PlanRecipeRun,
-  PlanRecipeRunsRead,
-  Task,
+import {
+  type AllowanceReading,
+  type ChatCatalogEntry,
+  type ChatCrew,
+  type CommandResult,
+  type PlanRecipe,
+  type PlanRecipeGraph,
+  type PlanRecipeRecord,
+  type PlanRecipeRun,
+  type PlanRecipeRunsRead,
+  resolveGraphPolicy,
+  type Task,
 } from '@crewkite/contracts';
 import { commandWords } from '../chat/checks.ts';
 import { familyName } from '../chat/prompt.ts';
@@ -26,6 +28,7 @@ import {
   recipeFileRefusal,
   switchedOff,
 } from './service.ts';
+import { crewSelections } from './start-rule.ts';
 import { crewReadings } from './tracker.ts';
 
 // A manual run does what a person does by hand: it makes a thread in the project, sets it up from
@@ -226,6 +229,7 @@ export class RecipeRuns {
       version: record.version,
       versionHash: record.versionHash,
       shape: saved.shape,
+      policy: ranPolicy(saved),
       origin: input.origin,
       item: input.item,
       state: 'running',
@@ -246,17 +250,18 @@ export class RecipeRuns {
     const readiness = this.deps.recipes.readiness(crew);
     const at = readiness.findIndex((member) => member.reason !== null);
     if (at < 0) return;
-    const { role, family, reason } = readiness[at];
+    const { role, builder, family, reason } = readiness[at];
     const provider = familyName[family];
+    const member = builder === undefined ? role : `builder ${builder}`;
     if (reason === 'not-connected')
       throw new RecipeRefused(
         'recipe-not-connected',
-        `${provider} is not connected. Connect it in Settings, or change the recipe's ${role}.`,
+        `${provider} is not connected. Connect it in Settings, or change the recipe's ${member}.`,
       );
     if (reason === 'model-unknown')
       throw new RecipeRefused(
         'recipe-model-unknown',
-        `${provider} does not list ${crew.members[at].selection.model}. Pick another model for the ${role}.`,
+        `${provider} does not list ${crewSelections(crew)[at]?.model}. Pick another model for the ${member}.`,
       );
     throw new RecipeRefused(
       'recipe-terms-pending',
@@ -269,11 +274,32 @@ export class RecipeRuns {
    * catalog has no reading for is unknown. No provider is called.
    */
   private readings(recipe: PlanRecipe): AllowanceReading[] {
-    return crewReadings(
-      recipe.crew.members.map((member) => member.selection),
-      this.deps.families(),
-    );
+    return crewReadings(crewSelections(recipe.crew), this.deps.families());
   }
+}
+
+/**
+ * The policy a run's plans start with, as a graph with every default written in. The thread's crew
+ * is the recipe's own, so this is what the plan resolves when it starts. A check stage that runs
+ * every enabled check stays out, the way a recipe says so.
+ */
+function ranPolicy(recipe: PlanRecipe): PlanRecipeGraph {
+  const policy = resolveGraphPolicy(recipe, recipe.crew);
+  const { slice, merge, accept } = policy.checks;
+  return {
+    steps: {
+      review: { rounds: policy.reviewRounds },
+      fix: { by: policy.fixBy, fixes: policy.fixLimit },
+      challenge: { when: policy.challenge },
+    },
+    ...(policy.assign ? { assign: [...policy.assign] } : {}),
+    local: { fallback: policy.localFallback },
+    checks: {
+      ...(slice === null ? {} : { slice: [...slice] }),
+      ...(merge === null ? {} : { merge: [...merge] }),
+      ...(accept === null ? {} : { accept: [...accept] }),
+    },
+  };
 }
 
 /** True when every check resolves, in the new copy, to the digest the person approved. */

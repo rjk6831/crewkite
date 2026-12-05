@@ -15,22 +15,29 @@ import {
 
 /**
  * Whether the crew lets this turn's client start subagents. A builder turn reads the builder's
- * switch, and a fix with no fixer in the crew runs as the builder, as the chain does. A role saved
- * without the switch, and a turn outside a crew, take the family default.
+ * switch, and a fix with no fixer in the crew runs as the builder, as the chain does. A turn of a
+ * named builder reads that builder's switch. A role saved without the switch, and a turn outside a
+ * crew, take the family default.
  */
 export function turnAllowsSubagents(
   crew: ChatCrew | null | undefined,
   role: ChatRole,
   family: ChatFamily,
+  builder?: string,
 ): boolean {
   const members = crew?.members ?? [];
   const find = (name: string) => members.find((member) => member.role === name);
+  const named =
+    builder === undefined
+      ? undefined
+      : [...members, ...(crew?.builders ?? [])].find((member) => member.name === builder);
   const member =
-    role === 'assistant'
+    named ??
+    (role === 'assistant'
       ? find('builder')
       : role === 'fixer'
         ? (find('fixer') ?? find('builder'))
-        : find(role);
+        : find(role));
   return allowsSubagents(member, family);
 }
 

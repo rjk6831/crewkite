@@ -232,6 +232,34 @@ const ruleTarget = (crew: ChatCrew, to: PlanAssignRule['to']) =>
     : crewBuilders(crew).find((builder) => builder.name === to)?.selection;
 
 /**
+ * What a graph uses that `crew` lacks: the role of each step the graph runs, and each rule's
+ * target, `fixer` or a builder's name. Both lists are empty when the crew can run the graph. The
+ * recipe schema refuses a recipe with a gap, and the controller does not start a plan whose crew
+ * has one.
+ */
+export function graphGaps(
+  graph: PlanRecipeGraph | undefined,
+  crew: ChatCrew,
+): { steps: ChatCrewRole[]; rules: PlanAssignRule['to'][] } {
+  const steps = graph?.steps;
+  const used: [ChatCrewRole, boolean][] = [
+    ['reviewer', !!steps?.review?.rounds],
+    ['fixer', steps?.fix?.by === 'fixer'],
+    ['challenger', steps?.challenge !== undefined && steps.challenge.when !== 'never'],
+  ];
+  return {
+    steps: used.flatMap(([role, uses]) => (uses && !hasRole(crew, role) ? [role] : [])),
+    rules: [
+      ...new Set(
+        (graph?.assign ?? [])
+          .map((rule) => rule.to)
+          .filter((to) => ruleTarget(crew, to) === undefined),
+      ),
+    ],
+  };
+}
+
+/**
  * The file. change: the crew edits files and the run ends ready for Accept. report: every slice
  * only reads, then the challenger argues against the findings and the orchestrator writes the
  * ones that stand into one message.
@@ -314,16 +342,10 @@ export const PlanRecipeSchema = z
         recipe.crew.members.every((member) => member.name === undefined)),
     'A graph or named builders need schema 2.',
   )
-  .refine((recipe) => {
-    const steps = recipe.graph?.steps;
-    return (
-      (!steps?.review?.rounds || hasRole(recipe.crew, 'reviewer')) &&
-      (steps?.fix?.by !== 'fixer' || hasRole(recipe.crew, 'fixer')) &&
-      (steps?.challenge === undefined ||
-        steps.challenge.when === 'never' ||
-        hasRole(recipe.crew, 'challenger'))
-    );
-  }, 'Each step of the graph needs its role in the crew.')
+  .refine(
+    (recipe) => graphGaps(recipe.graph, recipe.crew).steps.length === 0,
+    'Each step of the graph needs its role in the crew.',
+  )
   .refine(
     // A report run closes with one challenge of every finding, and nothing else reads them.
     (recipe) =>
@@ -331,8 +353,7 @@ export const PlanRecipeSchema = z
     'A report recipe challenges its findings once, at the end.',
   )
   .refine(
-    (recipe) =>
-      (recipe.graph?.assign ?? []).every((rule) => ruleTarget(recipe.crew, rule.to) !== undefined),
+    (recipe) => graphGaps(recipe.graph, recipe.crew).rules.length === 0,
     'An assignment rule names a builder or fixer the crew does not have.',
   )
   .refine(
@@ -556,6 +577,12 @@ export const PlanRecipeRunSchema = z.strictObject({
    * versions and the run's thread must still know whether it only reports.
    */
   shape: z.enum(['change', 'report']).optional(),
+  /**
+   * The graph policy the run's plans follow, with every default the recipe left out written in.
+   * The run keeps it for the same reason it keeps the shape, so results compare runs after the
+   * versions are gone. Absent on a run from before graphs.
+   */
+  policy: PlanRecipeGraphSchema.optional(),
   origin: z.enum(['manual', 'schedule']),
   /**
    * The checklist item the run took: its text with control characters turned into spaces, cut at

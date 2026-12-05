@@ -66,6 +66,7 @@ import {
   type Event,
   MAX_CHAT_ENTRY_BYTES,
   MAX_CHAT_TURN_EVENTS_BYTES,
+  type PlanRecipe,
   type Project,
   rankFamilies,
   routeFor,
@@ -178,11 +179,13 @@ import {
   writeThreadBaseRef,
 } from './changes.ts';
 import {
+  type CheckStage,
   type ChecksOutcome,
   commandsAllowed,
   commandWords,
   enabledChecks,
   sourceDigest,
+  stageChecks,
   ThreadChecks,
   testsLine,
   watchCopy,
@@ -209,7 +212,7 @@ import {
 import { searchHistory } from './history-search.ts';
 import type { McpRegistry } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
-import type { PlanInputs } from './plan.ts';
+import { graphMissing, type PlanInputs } from './plan.ts';
 import { type PlanChecks, PlanRunner, sentMessage } from './plan-runner.ts';
 import {
   adviceContext,
@@ -565,6 +568,8 @@ const QUEUE_BYTES = 256 * 1024;
 // sends. A review names its findings, a fixer runs on them, and two fix rounds is the most.
 const CREW_REVIEW = 'Review the current changes.';
 const CREW_CHALLENGE = 'Challenge the assumptions behind the last answer.';
+/** A stage outside any recipe's plan runs every enabled check. */
+const EVERY_CHECK: CheckStage = { commands: null, own: [] };
 const MAX_FIXES = 2;
 const CREW_ROLES = { review: 'reviewer', fix: 'fixer', challenge: 'challenger' } as const;
 type CrewStep = keyof typeof CREW_ROLES;
@@ -885,6 +890,15 @@ export class ChatService {
       if ('error' in edited) return blocked('checks-invalid', edited.error);
       checks = edited.state;
     }
+    // A thread a recipe started runs every plan by the recipe's graph. A crew without an
+    // orchestrator never plans, so the person may switch to Solo or Tandem freely. A crew that can
+    // plan, or the crew of a running plan, keeps each role and named builder the graph uses.
+    const plans =
+      payload.crew?.members.some((member) => member.role === 'orchestrator') ||
+      thread.plan?.phase === 'running';
+    const missing =
+      payload.crew && plans && graphMissing(this.recipeOf(task.id)?.graph, payload.crew);
+    if (missing) return blocked('crew-graph-needs', missing);
     // A thread with no crew is manual.
     const crew = payload.crew === undefined ? thread.crew : payload.crew;
     if (!crew && payload.flightMode && payload.flightMode !== 'manual')
@@ -1388,7 +1402,7 @@ export class ChatService {
     clearAttemptFolders(this.deps.home, task.id);
     const id = `acc_${this.deps.id('msg').slice(4)}`;
     const { copy, repository } = attemptFolders(this.deps.home, task.id, id);
-    const items = enabledChecks(thread);
+    const items = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
     const listed = listingDigest(base, listing);
     let tree: string;
     try {
@@ -1813,8 +1827,8 @@ export class ChatService {
     prepared: boolean,
   ): boolean {
     const thread = this.thread(task.id);
-    if (commandsDigest(thread, enabledChecks(thread), frozen.seen) !== attempt.commandsDigest)
-      return true;
+    const items = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
+    if (commandsDigest(thread, items, frozen.seen) !== attempt.commandsDigest) return true;
     if (choicesDigest(this.deps.store.db, task.id, frozen.listed) !== attempt.choicesDigest)
       return true;
     return !prepared;
@@ -2822,13 +2836,15 @@ export class ChatService {
         return started;
       },
       beginLane: (task, thread, input, effects, line) => {
-        const started = this.begin(task, thread, input, effects, undefined, input.slice, line);
+        const { builder, slice, ...message } = input;
+        const started = this.begin(task, thread, message, effects, undefined, slice, line, builder);
         return started.outcome === 'applied' ? (this.newestTurn(task.id)?.id ?? started) : started;
       },
       crewStep: (task, thread, chain, effects, brief) =>
         this.crewStep(task, thread, chain, effects, undefined, brief),
       findings: (review) => statedFindings(review),
       reviewBrief: CREW_REVIEW,
+      challengeBrief: CREW_CHALLENGE,
       creditsPaused: (taskId, selection, role) => this.creditsPausedOn(taskId, selection, role),
       nextFamily: (taskId, from, role) => this.nextFamily(taskId, from, [role]),
       assigned: (taskId, family, role) => {
@@ -2870,10 +2886,10 @@ export class ChatService {
       },
       free: (task) => !this.checkedThread(task).left.length && !this.accepting(task.id),
       scratchDirectory: (taskId) => this.scratchDirectory(taskId),
-      runLaneChecks: (taskId, slice, directory) =>
-        this.planChecks(taskId, directory, { slice, lane: true }),
-      runCombinedChecks: (taskId, directory, slice) =>
-        this.runCombinedChecks(taskId, directory, slice),
+      runLaneChecks: (taskId, slice, directory, stage) =>
+        this.planChecks(taskId, directory, { slice, lane: true }, stage),
+      runCombinedChecks: (taskId, directory, slice, stage) =>
+        this.runCombinedChecks(taskId, directory, slice, stage),
       stopCombinedChecks: (taskId) => {
         // A plan stopped while its checks wait on the person's answer ends that wait too.
         const asked = this.checkAsk.get(taskId);
@@ -2886,6 +2902,7 @@ export class ChatService {
       localContext: () => this.deps.localContext?.() ?? null,
       localSliceFits: this.deps.localSliceFits ?? localSliceFits,
       sliceCap: (taskId) => this.deps.store.recipeSliceCap(taskId),
+      recipe: (taskId) => this.recipeOf(taskId),
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
     };
@@ -3768,7 +3785,7 @@ export class ChatService {
       permissionGrants,
       readOnly: !writer,
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
-      subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family),
+      subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
       allowanceLeft: connection ? null : this.allowanceLeft(task.id, turn.selection),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
@@ -5232,15 +5249,21 @@ export class ChatService {
   }
 
   /**
-   * Run the enabled checks on the thread copy after a plan merged a slice into it. The same
-   * question comes first when the thread needs one. `denied` means the person said no. Each run
-   * names the slice that merged.
+   * Run the enabled checks on the thread copy after a plan merged a slice into it, or those of
+   * them `stage` keeps. The same question comes first when the thread needs one. `denied` means
+   * the person said no. Each run names the slice that merged.
    */
-  runCombinedChecks(taskId: string, directory: string, slice?: number): Promise<PlanChecks> {
+  runCombinedChecks(
+    taskId: string,
+    directory: string,
+    slice?: number,
+    stage: CheckStage = EVERY_CHECK,
+  ): Promise<PlanChecks> {
     return this.planChecks(
       taskId,
       directory,
       slice === undefined ? undefined : { slice, lane: false },
+      stage,
     );
   }
 
@@ -5255,12 +5278,15 @@ export class ChatService {
    * with its line. The mode and the copy are read again once the question is answered. The entry
    * is reserved first, so the plan's stop reaches a preparation or a question too. A result that
    * the checks, the policy, a grant taken away or the dependency copy moved under comes back
-   * held, since it no longer says anything about the copy.
+   * held, since it no longer says anything about the copy. `stage` says which enabled checks the
+   * plan's stage runs. The question still covers the thread's whole set, so the one approval the
+   * thread holds covers every stage, as it covers Accept.
    */
   private async planChecks(
     taskId: string,
     directory: string,
     at?: { slice: number; lane: boolean },
+    stage: CheckStage = EVERY_CHECK,
   ): Promise<PlanChecks> {
     if (this.closed) throw new Error('The chat service is closed.');
     const task = this.task(taskId);
@@ -5269,7 +5295,7 @@ export class ChatService {
       ({ outcome, runs: [], brief: null }) as const;
     const held = (cause: string, runs: ChecksOutcome['runs'] = []) =>
       ({ outcome: 'held', cause, runs, brief: null }) as const;
-    if (!enabledChecks(this.thread(taskId)).length) return end('none');
+    if (!stageChecks(this.thread(taskId), stage).length) return end('none');
     if (this.deps.store.transaction(() => this.checkedThread(task).left.length))
       return held('a process from the last turn may still be running');
     const scope: DependencyPreparation['scope'] = at?.lane ? 'lane' : 'thread';
@@ -5323,7 +5349,8 @@ export class ChatService {
       const stamp = this.gateStamp(task, ready, where);
       // Another slice's turn may add a grant while these run. Only one taken away moves them.
       const grants = this.thread(taskId).permissionGrants ?? [];
-      const result = await this.checks.run(taskId, trigger, directory, entry);
+      const only = stageChecks(this.thread(taskId), stage);
+      const result = await this.checks.run(taskId, trigger, directory, entry, only);
       if (result.outcome === 'stopped' || result.runs.some((run) => run.status === 'unknown'))
         return result;
       const after = this.dependencyCopy(taskId, scope, key);
@@ -5711,6 +5738,7 @@ export class ChatService {
     id?: string,
     slice?: number,
     line?: string,
+    builder?: string,
   ): CommandResult {
     const selection = this.pick(task, thread, input.selection);
     if ('outcome' in selection) return selection;
@@ -5742,7 +5770,7 @@ export class ChatService {
     const admission = this.openTurn(
       task,
       thread,
-      { selection, role: input.role, messageId: message.id, base, slice },
+      { selection, role: input.role, messageId: message.id, base, slice, builder },
       effects,
     );
     return { ...admitted(admission), revision: task.revision };
@@ -5918,10 +5946,12 @@ export class ChatService {
       base: string;
       /** A plan slice's lane: the turn leaves the thread's pick, handoff and sessions alone. */
       slice?: number;
+      /** The named builder whose turn it is. */
+      builder?: string | undefined;
     },
     effects: Effects,
   ): ChatAdmission {
-    const { selection, role, messageId, base, slice } = input;
+    const { selection, role, messageId, base, slice, builder: named } = input;
     const reports = this.reportRefusal(task.id, role);
     if (reports) {
       this.appendEntry(task, {
@@ -6027,6 +6057,7 @@ export class ChatService {
       failure: null,
       handoffFrom,
       ...(slice === undefined ? {} : { slice }),
+      ...(named === undefined ? {} : { builder: named }),
       // An API turn counts as unreported from the start, so a crash or a silent client never
       // leaves it reading as free.
       ...(connection
@@ -6232,6 +6263,7 @@ export class ChatService {
     const thread = this.thread(turn.taskId);
     if (slice !== undefined) {
       if (turn.role === 'reviewer') return `The review of slice ${slice}`;
+      if (turn.role === 'challenger') return `The challenge of slice ${slice}`;
       if (turn.role !== 'fixer') return `Slice ${slice}`;
       const lane = thread.plan?.slices.find((value) => value.id === slice)?.lane?.step;
       return lane === 'resolve' ? `The merge fix for slice ${slice}` : `The fix for slice ${slice}`;
@@ -6379,8 +6411,11 @@ export class ChatService {
     if (!started || !turn || OPEN_STATES.has(turn.state)) return;
     this.steps.delete(turnId);
     const { kind: _kind, taskId: _taskId, at: _at, ...step } = started;
+    // A review states its findings, and so does the challenge of a slice.
     const reply =
-      step.step === 'review' && turn.state === 'done' && turn.assistantMessageId
+      (step.step === 'review' || (step.step === 'challenge' && step.slice !== null)) &&
+      turn.state === 'done' &&
+      turn.assistantMessageId
         ? this.findEntry(turn.taskId, turn.assistantMessageId)?.text
         : undefined;
     this.observe(turn.taskId, {
@@ -6402,6 +6437,12 @@ export class ChatService {
         : null,
       findings: reply === undefined ? null : statedFindings(reply),
     });
+  }
+
+  /** The saved recipe version a recipe run started the thread from, or null for any other thread. */
+  private recipeOf(taskId: string): PlanRecipe | null {
+    const run = this.deps.store.recipeRunOf(taskId);
+    return (run && this.deps.store.recipeVersion(run.recipeId, run.version)?.recipe) ?? null;
   }
 
   /**
@@ -6553,7 +6594,7 @@ export class ChatService {
     const crew = crewRole(thread) === role || turn.slice !== undefined;
     const answer =
       (crew && role === 'challenger'
-        ? this.lastWrite(turn.taskId)
+        ? this.lastWrite(turn.taskId, turn.slice, thread)
         : history.findLast((entry) => entry.role === 'assistant')?.text) ?? null;
     const { family } = turn.selection;
     if (role === 'advisor') return withNotes(adviceContext(name, directory, family, answer), notes);
@@ -6562,7 +6603,7 @@ export class ChatService {
       return withNotes(
         crewRole(thread) === 'challenger' && this.reportThread(turn.taskId)
           ? reportChallengeContext(name, directory, family)
-          : challengeContext(name, directory, family, answer),
+          : challengeContext(name, directory, family, answer, turn.slice !== undefined),
         notes,
       );
     if (role === 'orchestrator')
@@ -6588,13 +6629,26 @@ export class ChatService {
     );
   }
 
-  /** The newest reply from a turn that wrote to the scratch copy. */
-  private lastWrite(taskId: string): string | undefined {
+  /**
+   * The newest reply from a turn that wrote to the scratch copy. With `slice`, from a turn of that
+   * plan slice since its current build turn: slices that run side by side each write their own
+   * copy, and a slice run again starts from a fresh one.
+   */
+  private lastWrite(taskId: string, slice?: number, thread?: ChatThread): string | undefined {
+    const build =
+      slice === undefined
+        ? undefined
+        : thread?.plan?.slices.find((value) => value.id === slice)?.lane?.build;
+    if (slice !== undefined && !build) return undefined;
+    const own =
+      slice === undefined
+        ? ''
+        : " AND EXISTS (SELECT 1 FROM chat_turns t WHERE t.id=json_extract(conversation_entries.body,'$.author.turnId') AND json_extract(t.body,'$.slice')=? AND t.sequence>=(SELECT sequence FROM chat_turns WHERE id=?))";
     const row = this.deps.store.db
       .prepare(
-        "SELECT body FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-assistant' AND json_extract(body,'$.author.role') IN ('assistant','fixer') ORDER BY sequence DESC LIMIT 1",
+        `SELECT body FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-assistant' AND json_extract(body,'$.author.role') IN ('assistant','fixer')${own} ORDER BY sequence DESC LIMIT 1`,
       )
-      .get(taskId);
+      .get(...(slice === undefined ? [taskId] : [taskId, slice, build as string]));
     return row ? ConversationEntrySchema.parse(JSON.parse(row.body as string)).text : undefined;
   }
 

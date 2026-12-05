@@ -14,6 +14,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - The OpenAI API sign-in is a short block that asks for the key in the terminal with echo off and pipes it to the login command. It needs no variable set first, so it works in a terminal opened while CrewKite runs from the Dock.
 - A second launch on a profile the same version already holds prints why and exits, and the open window comes forward. When an older or newer CrewKite holds the home, the launch shows the reason in a dialog and ends within a minute if nobody answers. A refused launch never stays running.
 - Recipe files may use schema 2, which adds a graph (review rounds, fix limit, challenge, slice rules and checks per stage) and up to two named builders beside the roles. A schema 1 file reads and hashes as before. [Proposed ADR 0062](docs/adr/0062-a-recipe-graph-is-data-the-runner-obeys.md) records the rules. The CLI's `--json` lines move to `v` 11 because the shapes they carry gained these fields, so a script that checks `v` must accept 11.
+- A recipe's graph now runs. The plan takes its review rounds, fixer and fix limit from the recipe, sends each slice to the member the first matching rule names (a named builder included), challenges a slice before its merge when the recipe asks, and runs the checks named for each stage. Results keep each named builder on its own row. A plan does not start on a crew that lacks a role or builder its graph names, and Run says which one is missing. A recipe with no graph runs as before.
 
 ### 0.3.0
 

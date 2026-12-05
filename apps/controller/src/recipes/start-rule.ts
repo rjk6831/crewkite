@@ -3,6 +3,7 @@ import {
   type ChatCatalogEntry,
   type ChatCrew,
   type ChatFamily,
+  type ChatModelSelection,
   type MeteredFamily,
   MeteredFamilySchema,
   PLAN_SCHEDULE_DRY_RUNS,
@@ -188,12 +189,23 @@ export function memberReading(
   };
 }
 
-/** Each metered member's reading, in crew order. Local has no allowance and is never read. */
+/**
+ * Every model a crew runs on, in crew order: its members, then its named builders. A run draws on
+ * each of them, so readings, budgets and admission count them all.
+ */
+export function crewSelections(crew: Pick<ChatCrew, 'members' | 'builders'>): ChatModelSelection[] {
+  return [...crew.members, ...(crew.builders ?? [])].map((member) => member.selection);
+}
+
+/**
+ * Each metered member's and named builder's reading, in crew order. Local has no allowance and is
+ * never read.
+ */
 export function memberReadings(
-  crew: Pick<ChatCrew, 'members'>,
+  crew: Pick<ChatCrew, 'members' | 'builders'>,
   families: readonly ChatCatalogEntry[],
 ): AllowanceReading[] {
-  return crew.members.flatMap(({ selection }) => {
+  return crewSelections(crew).flatMap((selection) => {
     const family = MeteredFamilySchema.safeParse(selection.family);
     return family.success ? [memberReading(family.data, selection.model, families)] : [];
   });

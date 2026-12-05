@@ -47,6 +47,7 @@ import type {
   DependencyPreparation,
   DesignSystem,
   Event,
+  PlanRecipe,
   Project,
   RemoteEffect,
   Task,
@@ -372,6 +373,71 @@ function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) {
   };
   const read = (on = service) => on.readThread({ taskId, limit: 100 });
   return { clock, store, taskId, service, start, send, read, terms, root: repository.directory };
+}
+
+/**
+ * Record the thread as the run of a saved schema 2 recipe version, as RunRecipe leaves it, so its
+ * plan runs that version's graph.
+ */
+function recipeRun(
+  store: Store,
+  taskId: string,
+  at: string,
+  recipe: Pick<PlanRecipe, 'crew' | 'graph'> & Partial<Pick<PlanRecipe, 'checks'>>,
+) {
+  const projectId = (store.get('task', taskId) as Task).projectId;
+  const recipeId = `rcp_0${'1'.repeat(25)}`;
+  const versionHash = 'a'.repeat(64);
+  store.transaction(() => {
+    store.putRecipe({
+      id: recipeId,
+      projectId,
+      path: '.crewkite/recipes/graph.json',
+      version: 1,
+      versionHash,
+      updatedAt: at,
+    });
+    store.putRecipeVersion(
+      recipeId,
+      1,
+      versionHash,
+      {
+        schema: 2,
+        name: 'Graph',
+        description: '',
+        shape: 'change',
+        run: {
+          flightMode: 'glide',
+          permissionPolicy: 'allow-all',
+          handoff: { auto: false, mode: 'most-left' },
+          maxSlices: 8,
+        },
+        checks: [],
+        trigger: { kind: 'manual' },
+        budget: null,
+        work: null,
+        ...recipe,
+      },
+      at,
+    );
+    store.putRecipeRun({
+      id: `rrn_0${'1'.repeat(25)}`,
+      recipeId,
+      projectId,
+      taskId,
+      version: 1,
+      versionHash,
+      origin: 'manual',
+      item: null,
+      state: 'running',
+      findings: null,
+      changedFiles: null,
+      reason: null,
+      startedAt: at,
+      endedAt: null,
+      allowance: { start: [], end: null },
+    });
+  });
 }
 
 /** A catalog entry with one model and one weekly window. */
@@ -6491,11 +6557,13 @@ async function lanePlan(
 // prepared dependencies, before anything of it merges. A failure goes to the slice's fixer with
 // the checks' output within the crew's two fixes. A slice that still fails stops the plan as
 // failed, and nothing of it reaches the thread copy. A thread copy nobody prepared is prepared
-// before the checks after the first merge, so they run with its dependencies.
-test("a slice's gate runs in its own copy before the merge, and a failure repairs within the bound or fails the slice", {
+// before the checks after the first merge, so they run with its dependencies. A reviewer added
+// while the gate's question waits reviews the build, and the build's file still merges.
+test("a slice's gate runs in its own copy before the merge, a failure repairs within the bound or fails the slice, and a reviewer added while it waits reviews the build", {
   timeout: 60000,
 }, async (t) => {
   const failing = "console.log('gate: expected 3 got 2');\nprocess.exitCode = 1;";
+  type Plan = Awaited<ReturnType<typeof lanePlan>>;
   const rows = [
     {
       name: 'a failure the first fix repairs',
@@ -6537,16 +6605,56 @@ test("a slice's gate runs in its own copy before the merge, and a failure repair
       ],
       merged: null,
     },
+    {
+      name: 'a reviewer added while the question waits',
+      policy: 'allow-edits',
+      gate: () => '',
+      openai: [writes('a.txt', 'one\n'), textReply('Findings: 0')],
+      local: [],
+      waits: (plan: Plan) =>
+        plan.store.transaction(() =>
+          plan.service.configure({
+            taskId: plan.taskId,
+            crew: {
+              name: 'Plan crew',
+              members: [
+                { role: 'builder', selection: pick('openai') },
+                { role: 'reviewer', selection: pick('openai') },
+                { role: 'fixer', selection: pick('local') },
+                { role: 'orchestrator', selection: pick('openai') },
+              ],
+            },
+          }),
+        ),
+      lines: [
+        'Checks passed in slice 1: node gate.mjs.',
+        'Slice 1 finished: 1 file merged.',
+        'Checks passed after slice 1 merged: node gate.mjs.',
+        'Crew finished: 1 slice, 1 review, 0 fixes.',
+      ],
+      card: ['finished', 'done'],
+      runs: [
+        ['after-write', 'passed', 1],
+        ['combined', 'passed', 0],
+      ],
+      merged: 'one\n',
+    },
   ] as const;
   for (const row of rows)
     await t.test(row.name, { timeout: 30000 }, async (t) => {
       const plan = await lanePlan(t, {
         slices: 1,
         gate: row.gate,
-        openai: [writes('a.txt', 'one\n')],
+        openai: 'openai' in row ? [...row.openai] : [writes('a.txt', 'one\n')],
         local: [...row.local],
         ...('prepared' in row ? { prepared: row.prepared } : {}),
+        ...('policy' in row ? { policy: row.policy } : {}),
       });
+      if ('waits' in row) {
+        await plan.until((read) => !!read.thread.checks?.ask);
+        assert.equal(row.waits(plan).outcome, 'applied');
+        assert.equal(plan.answer('allow-thread'), 'applied');
+      }
       await plan.ended;
       assert.deepEqual(plan.lines(), row.lines);
       assert.equal(plan.threadCopy(), 'prepared');
@@ -7847,6 +7955,570 @@ test('a send whose only provider has credit spending off is refused and opens no
   const read = thread.read();
   assert.deepEqual(read.turns, []);
   assert.equal(read.thread.activeTurnId, null);
+});
+
+test('a rule sends a slice to a named builder on Local whose turn carries its name, a build that outgrows the window falls back once only while the recipe allows it, a crew that plans keeps that builder, and no plan starts without it', {
+  timeout: 60000,
+}, async (t) => {
+  const pick = (family: ChatFamily): ChatModelSelection => ({
+    family,
+    model: `${family}-model`,
+    effort: 'default',
+  });
+  const plan = {
+    planId: 'p1',
+    goal: 'Add tax to the order total.',
+    slices: [
+      {
+        id: 1,
+        title: 'Apply tax',
+        brief: 'Use TAX_RATE in orderTotal.',
+        files: [],
+        depends: [],
+        difficulty: 'easy',
+        readOnly: false,
+      },
+    ],
+  };
+  const outgrew: ChatScriptStep = {
+    kind: 'fail',
+    stopReason: 'error',
+    failure: chatFailure({
+      stage: 'stream',
+      kind: 'protocol',
+      message: 'The request does not fit the context.',
+      nextAction: 'Shorten the request or split it into smaller steps, then send again.',
+    }),
+  };
+  const crew: ChatCrew = {
+    name: 'Plan crew',
+    members: [
+      { role: 'builder', name: 'Main', selection: pick('openai') },
+      { role: 'orchestrator', selection: pick('openai') },
+    ],
+    builders: [{ name: 'Quick', selection: pick('local') }],
+  };
+  // The recipe still governs the thread, so a crew that can plan keeps the builder a rule names.
+  // A crew with no orchestrator never plans and applies, but no plan starts on it.
+  const needs = {
+    outcome: 'blocked',
+    reason: 'crew-graph-needs',
+    next: "The recipe's graph sends slices to the builder Quick. Keep Quick in the crew.",
+  };
+  const { builders: _builders, ...dropped } = crew;
+  const solo = { ...dropped, members: dropped.members.filter((m) => m.role === 'builder') };
+  const rows = [
+    {
+      fallback: true,
+      turns: [
+        ['local', 'Quick', 'failed'],
+        ['openai', 'Main', 'done'],
+      ],
+      card: ['Main', 'done', 'finished'],
+      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+    },
+    {
+      fallback: false,
+      turns: [['local', 'Quick', 'failed']],
+      card: ['Quick', 'failed', 'stopped'],
+      line: 'Plan stopped: slice 1 did not fit on Local, and the recipe turns the Local fallback off. Run it again from the plan card.',
+    },
+    {
+      // The orchestrator's turn fails, the person switches to Solo, then retries it. The rerun
+      // keeps the orchestrator's role, so its plan lands on the smaller crew.
+      fallback: false,
+      switches: true,
+      turns: [],
+      card: ['Main', 'queued', 'proposed'],
+      line: needs.next,
+    },
+  ];
+  for (const row of rows) {
+    const now = createTestClock().now();
+    const openai = createScriptedChatAdapter({
+      family: 'openai',
+      turns: [
+        ...(row.switches ? [[outgrew]] : []),
+        [
+          {
+            kind: 'text',
+            itemId: 'r',
+            chunks: [`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``],
+          },
+        ],
+        [
+          {
+            kind: 'tool',
+            callId: 'w',
+            toolKind: 'edit',
+            title: 'Write a.txt',
+            write: { path: 'a.txt', content: 'taxed\n' },
+          },
+        ],
+      ],
+    });
+    const local = createScriptedChatAdapter({ family: 'local', turns: [[outgrew]] });
+    const families = [familyEntry('openai', 10, null, now), familyEntry('local', 90, null, now)];
+    const thread = standalone(t, {
+      adapters: new Map<ChatFamily, ChatAdapter>([
+        ['openai', openai],
+        ['local', local],
+      ]),
+      catalog: () => ({ families }),
+      localContext: () => 32_768,
+      localSliceFits: () => true,
+    });
+    const { store, service, taskId } = thread;
+    recipeRun(store, taskId, now, {
+      crew,
+      graph: {
+        assign: [{ when: { difficulty: 'easy' }, to: 'Quick' }],
+        local: { fallback: row.fallback },
+      },
+    });
+    store.transaction(() => service.configure({ taskId, crew, flightMode: 'glide' }));
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        (event.payload as { text: string }).text === row.line,
+    );
+    const failed = row.switches && turnReaches(thread, 'failed');
+    thread.send('Add tax.', pick('openai'));
+    if (failed) {
+      const turnId = (await failed).id;
+      assert.deepEqual(
+        store.transaction(() => service.configure({ taskId, crew: solo })),
+        {
+          outcome: 'applied',
+        },
+      );
+      const retry = { taskId, turnId, mode: 'retry' } as const;
+      assert.equal(act(store, (effects) => service.retryTurn(retry, effects)).outcome, 'applied');
+    }
+    await ended;
+    const read = thread.read();
+    assert.deepEqual(
+      read.turns
+        .filter((turn) => turn.slice === 1)
+        .map((turn) => [turn.selection.family, turn.builder, turn.state]),
+      row.turns,
+      String(row.fallback),
+    );
+    // The thread's plan card names the builder that holds the slice.
+    const card = read.thread.plan?.slices[0];
+    assert.deepEqual(
+      [card?.assignment?.builder, card?.status, read.thread.plan?.phase],
+      row.card,
+      String(row.fallback),
+    );
+    assert.equal(read.messages.at(-1)?.text, row.line, String(row.fallback));
+    assert.deepEqual(
+      store.transaction(() => service.configure({ taskId, crew: dropped })),
+      needs,
+    );
+    if (row.fallback) continue;
+    assert.deepEqual(
+      store.transaction(() => service.configure({ taskId, crew: solo })),
+      {
+        outcome: 'applied',
+      },
+    );
+    assert.deepEqual(
+      act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects)),
+      needs,
+    );
+  }
+});
+
+test("a slice's lane takes the review rounds, the fixer and the fix limit its recipe sets", {
+  timeout: 60000,
+}, async (t) => {
+  const on: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'default' };
+  const said = (text: string): ChatScriptStep[] => [{ kind: 'text', itemId: 'r', chunks: [text] }];
+  const wrote = (content: string): ChatScriptStep[] => [
+    {
+      kind: 'tool',
+      callId: 'w',
+      toolKind: 'edit',
+      title: 'Write a.txt',
+      write: { path: 'a.txt', content },
+    },
+  ];
+  const plan = said(
+    `\`\`\`json plan\n${JSON.stringify({
+      planId: 'p1',
+      goal: 'Ship it.',
+      slices: [
+        {
+          id: 1,
+          title: 'Part 1',
+          brief: 'Do part 1.',
+          files: [],
+          depends: [],
+          difficulty: 'medium',
+          readOnly: false,
+        },
+      ],
+    })}\n\`\`\``,
+  );
+  const crew: ChatCrew = {
+    name: 'Plan crew',
+    members: [
+      { role: 'builder', name: 'Main', selection: on },
+      { role: 'reviewer', selection: on },
+      { role: 'fixer', selection: on },
+      { role: 'orchestrator', selection: on },
+    ],
+  };
+  const rows: {
+    name: string;
+    steps: NonNullable<NonNullable<PlanRecipe['graph']>['steps']>;
+    turns: ChatScriptStep[][];
+    /** A reviewer on another family the person switches to while the first fix runs. */
+    switched?: ChatScriptStep[][];
+    want: [ChatTurn['role'], string | undefined, ChatFamily][];
+    line: string;
+  }[] = [
+    {
+      name: 'one review round: the fix merges without a second review',
+      steps: { review: { rounds: 1 } },
+      turns: [wrote('one\n'), said('Findings: 1'), wrote('two\n')],
+      want: [
+        ['assistant', 'Main', 'openai'],
+        ['reviewer', undefined, 'openai'],
+        ['fixer', undefined, 'openai'],
+      ],
+      line: 'Crew finished: 1 slice, 1 review, 1 fix.',
+    },
+    {
+      name: 'the builder fixes its own slice, and one fix is the most',
+      steps: { fix: { by: 'builder', fixes: 1 } },
+      turns: [wrote('one\n'), said('Findings: 1'), wrote('two\n'), said('Findings: 1')],
+      want: [
+        ['assistant', 'Main', 'openai'],
+        ['reviewer', undefined, 'openai'],
+        ['fixer', 'Main', 'openai'],
+        ['reviewer', undefined, 'openai'],
+      ],
+      line: 'Crew finished: 1 slice, 2 reviews, 1 fix.',
+    },
+    {
+      name: 'no fixes: findings go to the merge',
+      steps: { fix: { by: 'fixer', fixes: 0 } },
+      turns: [wrote('one\n'), said('Findings: 1')],
+      want: [
+        ['assistant', 'Main', 'openai'],
+        ['reviewer', undefined, 'openai'],
+      ],
+      line: 'Crew finished: 1 slice, 1 review, 0 fixes.',
+    },
+    {
+      name: 'a reviewer switched mid-plan runs the next review on its new model',
+      steps: { review: { rounds: 2 } },
+      turns: [wrote('one\n'), said('Findings: 1'), wrote('two\n')],
+      switched: [said('Findings: 0')],
+      want: [
+        ['assistant', 'Main', 'openai'],
+        ['reviewer', undefined, 'openai'],
+        ['fixer', undefined, 'openai'],
+        ['reviewer', undefined, 'anthropic'],
+      ],
+      line: 'Crew finished: 1 slice, 2 reviews, 1 fix.',
+    },
+  ];
+  for (const row of rows) {
+    const now = createTestClock().now();
+    const openai = createScriptedChatAdapter({ family: 'openai', turns: [plan, ...row.turns] });
+    const anthropic = createScriptedChatAdapter({ family: 'anthropic', turns: row.switched ?? [] });
+    const thread = standalone(t, {
+      adapters: new Map([
+        ['openai', openai],
+        ['anthropic', anthropic],
+      ]),
+      catalog: () => ({
+        families: [familyEntry('openai', 50, null, now), familyEntry('anthropic', 50, null, now)],
+      }),
+    });
+    const { store, service, taskId } = thread;
+    recipeRun(store, taskId, now, { crew, graph: { steps: row.steps } });
+    store.transaction(() => service.configure({ taskId, crew, flightMode: 'glide' }));
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+    );
+    // The plan reads the crew at each step, so the review after the fix runs on the new model.
+    const switched =
+      row.switched &&
+      next(
+        thread,
+        (event) =>
+          event.type === 'conversation.entry' &&
+          (event.payload as { text: string }).text.startsWith('A review of the changes'),
+      ).then(() =>
+        store.transaction(() =>
+          service.configure({
+            taskId,
+            crew: {
+              ...crew,
+              members: crew.members.map((member) =>
+                member.role === 'reviewer'
+                  ? {
+                      ...member,
+                      selection: { ...on, family: 'anthropic', model: 'anthropic-model' },
+                    }
+                  : member,
+              ),
+            },
+          }),
+        ),
+      );
+    thread.send('Ship it.', on);
+    await ended;
+    if (switched) assert.equal((await switched).outcome, 'applied', row.name);
+    const read = thread.read();
+    assert.deepEqual(
+      read.turns
+        .filter((turn) => turn.slice === 1)
+        .map((turn) => [turn.role, turn.builder, turn.selection.family]),
+      row.want,
+      row.name,
+    );
+    assert.equal(read.messages.at(-1)?.text, row.line, row.name);
+  }
+});
+
+test("a slice's own challenge sends its findings to the fixer inside the fix limit, and never skips it", {
+  timeout: 60000,
+}, async (t) => {
+  const on: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'default' };
+  const said = (text: string): ChatScriptStep[] => [{ kind: 'text', itemId: 'r', chunks: [text] }];
+  const wrote = (content: string, text: string): ChatScriptStep[] => [
+    {
+      kind: 'tool',
+      callId: 'w',
+      toolKind: 'edit',
+      title: 'Write a.txt',
+      write: { path: 'a.txt', content },
+    },
+    ...said(text),
+  ];
+  const plan = said(
+    `\`\`\`json plan\n${JSON.stringify({
+      planId: 'p1',
+      goal: 'Ship it.',
+      slices: [
+        {
+          id: 1,
+          title: 'Part 1',
+          brief: 'Do part 1.',
+          files: [],
+          depends: [],
+          difficulty: 'medium',
+          readOnly: false,
+        },
+      ],
+    })}\n\`\`\``,
+  );
+  const crew: ChatCrew = {
+    name: 'Plan crew',
+    members: [
+      { role: 'builder', name: 'Main', selection: on },
+      { role: 'fixer', selection: on },
+      { role: 'challenger', selection: on },
+      { role: 'orchestrator', selection: on },
+    ],
+  };
+  const build = wrote('one\n', 'Wrote part 1.');
+  const rows: {
+    name: string;
+    steps: NonNullable<NonNullable<PlanRecipe['graph']>['steps']>;
+    turns: ChatScriptStep[][];
+    want: ChatTurn['role'][];
+    line: string;
+  }[] = [
+    {
+      name: 'each slice: the findings go to the fixer, and the fix merges',
+      steps: { challenge: { when: 'each-slice' }, fix: { by: 'fixer', fixes: 1 } },
+      turns: [build, said('Findings: 1'), wrote('two\n', 'Fixed.')],
+      want: ['assistant', 'challenger', 'fixer'],
+      line: 'Crew finished: 1 slice, 0 reviews, 1 fix.',
+    },
+    {
+      name: 'each slice with no fix left: the findings go to the merge',
+      steps: { challenge: { when: 'each-slice' }, fix: { by: 'fixer', fixes: 0 } },
+      turns: [build, said('Findings: 1')],
+      want: ['assistant', 'challenger'],
+      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+    },
+    {
+      name: 'never: the crew has a challenger and nothing challenges',
+      steps: { challenge: { when: 'never' } },
+      turns: [build],
+      want: ['assistant'],
+      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+    },
+  ];
+  for (const row of rows) {
+    const now = createTestClock().now();
+    const openai = createScriptedChatAdapter({ family: 'openai', turns: [plan, ...row.turns] });
+    const thread = standalone(t, {
+      adapters: new Map([['openai', openai]]),
+      catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+    });
+    const { store, service, taskId } = thread;
+    recipeRun(store, taskId, now, { crew, graph: { steps: row.steps } });
+    store.transaction(() => service.configure({ taskId, crew, flightMode: 'glide' }));
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+    );
+    thread.send('Ship it.', on);
+    await ended;
+    const read = thread.read();
+    assert.deepEqual(
+      read.turns.filter((turn) => turn.slice === 1).map((turn) => turn.role),
+      row.want,
+      row.name,
+    );
+    // No challenge of the whole plan runs after the last slice.
+    assert.deepEqual(
+      read.turns.filter((turn) => turn.slice === undefined).map((turn) => turn.role),
+      ['orchestrator'],
+      row.name,
+    );
+    assert.equal(read.messages.at(-1)?.text, row.line, row.name);
+    for (const request of openai.requests.filter((value) => value.role === 'challenger')) {
+      assert.equal(request.readOnly, true);
+      assert.match(request.systemContext, /Wrote part 1\./);
+      assert.match(request.systemContext, /`Findings: N`/);
+    }
+    const fixer = openai.requests.find((value) => value.role === 'fixer');
+    if (fixer) assert.match(fixer.prompt, /^A challenge of the changes[\s\S]*> Findings: 1/);
+  }
+});
+
+test("each plan stage narrows only the recipe's own checks, a check added by hand runs at every stage, and Accept's digest covers what it ran", {
+  timeout: 60000,
+}, async (t) => {
+  const on: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'default' };
+  const now = createTestClock().now();
+  const plan = {
+    planId: 'p1',
+    goal: 'Ship it.',
+    slices: [
+      {
+        id: 1,
+        title: 'Part 1',
+        brief: 'Do part 1.',
+        files: [],
+        depends: [],
+        difficulty: 'medium',
+        readOnly: false,
+      },
+    ],
+  };
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [
+      textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
+      writes('a.txt', 'one\n'),
+    ],
+  });
+  const thread = standalone(t, {
+    adapters: new Map([['openai', openai]]),
+    catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+  });
+  const { store, service, taskId, root } = thread;
+  const stages = ['slice', 'merge', 'accept'] as const;
+  for (const stage of [...stages, 'hand'])
+    writeFileSync(join(root, `${stage}.mjs`), "console.log('ok');\n");
+  const paths = [...stages, 'hand'].map((stage) => `${stage}.mjs`);
+  git(root, ['add', '--', ...paths]);
+  git(root, ['commit', '-q', '-m', 'Add the checks.', '--', ...paths], undefined, {
+    name: 'Fixture',
+    email: 'fixture@example.invalid',
+    at: '2026-10-15T18:00:00Z',
+  });
+  const commands = stages.map((stage) => `node ${stage}.mjs`);
+  const crew: ChatCrew = {
+    name: 'Plan crew',
+    members: [
+      { role: 'builder', selection: on },
+      { role: 'orchestrator', selection: on },
+    ],
+  };
+  recipeRun(store, taskId, now, {
+    crew,
+    checks: commands.map((command) => ({ command })),
+    // An empty stage drops every recipe check there and still runs the one added by hand.
+    graph: { checks: { slice: ['node slice.mjs'], merge: [], accept: ['node accept.mjs'] } },
+  });
+  const ended = next(
+    thread,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+  );
+  const started = act(store, (effects) =>
+    service.startRecipeThread(
+      store.get('task', taskId) as Task,
+      {
+        crew,
+        flightMode: 'glide',
+        permissionPolicy: 'allow-all',
+        handoff: { auto: false, mode: 'most-left' },
+        checks: commands,
+        line: 'Run of Graph, version 1.',
+        request: 'Ship it.',
+      },
+      effects,
+    ),
+  );
+  assert.equal(started.outcome, 'applied', JSON.stringify(started));
+  // The person switches a check of their own on once the run has started.
+  const added = store.transaction(() =>
+    service.configure({ taskId, checks: { add: 'node hand.mjs' } }),
+  );
+  assert.equal(added.outcome, 'applied', JSON.stringify(added));
+  await ended;
+  const runs = () =>
+    (thread.read().thread.checks?.runs ?? []).map((run) => [run.trigger, run.label, run.status]);
+  assert.deepEqual(runs(), [
+    ['after-write', 'node slice.mjs', 'passed'],
+    ['after-write', 'node hand.mjs', 'passed'],
+    ['combined', 'node hand.mjs', 'passed'],
+  ]);
+  const settled = next(
+    thread,
+    (event) => event.type === 'chat.thread' && !service.accepting(taskId),
+  );
+  const accepted = act(store, (effects) =>
+    service.accept(
+      { taskId, branch: 'feat/staged' },
+      { name: 'Fixture owner', email: 'owner@example.invalid' },
+      effects,
+    ),
+  );
+  assert(accepted.data?.kind === 'acceptance');
+  const frozen = accepted.data.current as AcceptanceAttempt;
+  assert.deepEqual(
+    frozen.requiredChecks.map((check) => check.label),
+    ['node accept.mjs', 'node hand.mjs'],
+  );
+  await settled;
+  const read = service.readAcceptance({ taskId });
+  assert(read.data?.kind === 'acceptance');
+  // A digest over other checks than the ones Accept ran would refuse the attempt as changed.
+  assert.equal(read.data.last?.state, 'published', JSON.stringify(read.data.last));
+  assert.deepEqual(runs().slice(-2), [
+    ['accept', 'node accept.mjs', 'passed'],
+    ['accept', 'node hand.mjs', 'passed'],
+  ]);
 });
 
 test('a crew step on a family whose credits are paused runs on the next family', {

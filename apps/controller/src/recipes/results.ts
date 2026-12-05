@@ -1,4 +1,5 @@
 import {
+  ChatBuilderNameSchema,
   ChatCrewRoleSchema,
   ChatEffortSchema,
   type ChatFamily,
@@ -114,6 +115,7 @@ function opened(
   open: NonNullable<ResultFacts['open']>,
 ): SliceResult {
   const effort = event.effort === null ? null : ChatEffortSchema.safeParse(event.effort);
+  const builder = ChatBuilderNameSchema.safeParse(event.builder);
   return {
     id: open.id,
     projectId: open.projectId,
@@ -125,6 +127,7 @@ function opened(
     slice: event.slice,
     step: event.step,
     role: event.role,
+    ...(builder.success ? { builder: builder.data } : {}),
     family: event.family,
     model: event.model && event.model.length <= 200 ? event.model : null,
     effort: effort?.success ? effort.data : null,
@@ -452,17 +455,26 @@ export class ResultRecorder {
         records.filter(
           (record) => record.recipeId !== null && record.role && record.family && record.model,
         ),
-        (record) => JSON.stringify([record.role, record.family, record.model, record.effort]),
+        // Two builders on one model keep a row each.
+        (record) =>
+          JSON.stringify([
+            record.role,
+            record.builder ?? null,
+            record.family,
+            record.model,
+            record.effort,
+          ]),
       ).values(),
     ]
       .map((own) => {
-        const { role, family, model, effort } = own[0];
+        const { role, builder, family, model, effort } = own[0];
         // A slice counts on the row of every role that ran a step on it. A plan step has no slice.
         const slices = [
           ...new Set(own.flatMap((record) => (record.slice === null ? [] : [record.anchorTurnId]))),
         ].flatMap((anchor) => builds.get(anchor) ?? []);
         return {
           role: role as NonNullable<SliceResult['role']>,
+          ...(builder === undefined ? {} : { builder }),
           family: family as ChatFamily,
           model: model as string,
           effort,
@@ -474,6 +486,7 @@ export class ResultRecorder {
       .sort(
         (left, right) =>
           ROLES.indexOf(left.role) - ROLES.indexOf(right.role) ||
+          (left.builder ?? '').localeCompare(right.builder ?? '') ||
           left.family.localeCompare(right.family) ||
           left.model.localeCompare(right.model) ||
           (left.effort ?? '').localeCompare(right.effort ?? ''),
@@ -909,11 +922,11 @@ export class ResultRecorder {
 
   /**
    * The end a turn recovery failed stands for, or null when no open step owns it. The turn's role
-   * and slice name the step. A build is its own anchor. A challenge or a report is the current
-   * plan's record of that step, anchored on the plan's orchestrator turn. Any other step is the
-   * newest record of its kind for the slice in the thread's current plan, opened before the turn
-   * ended. A record that
-   * ended at or after the turn began already holds this round, so a step is never closed twice.
+   * and slice name the step. A build is its own anchor. The challenge or the report of the whole
+   * plan is the current plan's record of that step, anchored on the plan's orchestrator turn. Any
+   * other step, a slice's challenge included, is the newest record of its kind for the slice in
+   * the thread's current plan, opened before the turn ended. A record that ended at or after the
+   * turn began already holds this round, so a step is never closed twice.
    */
   private cutOff(turn: ChatTurn, records: SliceResult[]): StepEnded | null {
     if (turn.endedAt === null) return null;
@@ -933,9 +946,11 @@ export class ResultRecorder {
           ? ['build']
           : turn.role === 'reviewer'
             ? ['review']
-            : turn.role === 'fixer'
-              ? ['fix', 'resolve']
-              : [];
+            : turn.role === 'challenger'
+              ? ['challenge']
+              : turn.role === 'fixer'
+                ? ['fix', 'resolve']
+                : [];
     if (!steps.length || !plan) return null;
     const planStart = this.deps.store.db
       .prepare("SELECT json_extract(body,'$.startedAt') AS at FROM chat_turns WHERE id=?")
@@ -946,7 +961,7 @@ export class ResultRecorder {
         : steps.includes(value.step) &&
           value.slice === (turn.slice ?? null) &&
           Date.parse(value.startedAt) <= stopped &&
-          (value.step === 'challenge' || value.step === 'report'
+          (value.slice === null
             ? value.anchorTurnId === plan.orchestratorTurnId
             : planStart !== undefined && Date.parse(value.startedAt) >= Date.parse(planStart)),
     );

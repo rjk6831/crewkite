@@ -485,6 +485,26 @@ export function commandsAllowed(thread: ChatThread): boolean {
 export const enabledChecks = (thread: ChatThread): ChatCheck[] =>
   (thread.checks?.items ?? []).filter((item) => item.enabled);
 
+/**
+ * One stage of a recipe's plan: the slice gate, the merge or Accept. `commands` are the recipe's
+ * checks the stage runs, or null for all of them. `own` are every check the recipe holds.
+ */
+export type CheckStage = { commands: readonly string[] | null; own: readonly string[] };
+
+/**
+ * The enabled checks one stage runs. A stage list narrows only the recipe's own checks, compared
+ * by command the way the thread holds them. A check the person switched on in the thread is no
+ * recipe check, so it runs at every stage, Accept included.
+ */
+export function stageChecks(thread: ChatThread, stage: CheckStage): ChatCheck[] {
+  const enabled = enabledChecks(thread);
+  if (stage.commands === null) return enabled;
+  const normal = (command: string) => commandWords(command)?.join(' ') ?? command;
+  const named = new Set(stage.commands.map(normal));
+  const own = new Set(stage.own.map(normal));
+  return enabled.filter((item) => named.has(item.command) || !own.has(item.command));
+}
+
 export type ChecksOutcome = Readonly<{
   /** none: nothing is switched on. denied: the person did not allow the commands. */
   outcome: 'none' | 'denied' | 'passed' | 'failed' | 'stopped';

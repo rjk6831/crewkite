@@ -25,6 +25,8 @@ export type PlanStep = {
   anchorTurnId: string;
   /** The crew role whose model runs the step. Null for a merge. */
   role: ChatCrewRole | null;
+  /** The named builder whose turn runs the step. Absent where the crew names no builders. */
+  builder?: string;
   family: ChatFamily | null;
   model: string | null;
   effort: string | null;
@@ -60,7 +62,10 @@ export type PlanEventBody =
       designVersionHash: string | null;
       outcome: StepOutcome;
       durationMs: number | null;
-      /** The findings a review stated. Null for any other step and for a review that stated none. */
+      /**
+       * The findings a review or a slice's challenge stated. Null for any other step and for one
+       * that stated none. Results fold only a review's count into the build it reviewed.
+       */
       findings: number | null;
     } & PlanStep)
   | {
@@ -95,13 +100,17 @@ export type PlanEventBody =
 
 export type PlanEvent = { taskId: string; at: string } & PlanEventBody;
 
-/** Where a step's turn ran: the turn itself, with its family, model and effort. */
-export function stepTurn(turn: Pick<ChatTurn, 'id' | 'selection'>) {
+/**
+ * Where a step's turn ran: the turn itself, with its family, model and effort, and the named
+ * builder it ran as.
+ */
+export function stepTurn(turn: Pick<ChatTurn, 'id' | 'selection' | 'builder'>) {
   return {
     turnId: turn.id,
     family: turn.selection.family,
     model: turn.selection.model,
     effort: turn.selection.effort,
+    ...(turn.builder === undefined ? {} : { builder: turn.builder }),
   };
 }
 

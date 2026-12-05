@@ -94,6 +94,8 @@ type Setup = {
   checks?: string[];
   mode?: 'glide' | 'balanced';
   shape?: 'change' | 'report';
+  /** A schema 2 graph. The recipe is schema 2 when it has one or its crew names builders. */
+  graph?: PlanRecipe['graph'];
 };
 
 /**
@@ -225,11 +227,12 @@ function harness(t: TestContext, setup: Setup) {
   const runId = `rrn_${ids('msg').slice(4)}`;
   const versionHash = 'a'.repeat(64);
   const recipe: PlanRecipe = {
-    schema: 1,
+    schema: setup.graph || setup.crew.builders ? 2 : 1,
     name: 'Split work',
     description: '',
     shape: setup.shape ?? 'change',
     crew: setup.crew,
+    ...(setup.graph ? { graph: setup.graph } : {}),
     run: {
       flightMode: setup.mode ?? 'glide',
       permissionPolicy: 'allow-all',
@@ -512,6 +515,63 @@ test('a plan leaves one record per step, with who ran it and what the first chec
 // same way from unknown. An emptied copy while the plan works settles the slices it shows done,
 // and the rest wait for its end. A plan with no change leaves nothing to decide, and a decided
 // record never moves again.
+// Claim: two builders on one model keep apart. Each build record names the builder that ran it,
+// and the results read gives each builder a row of its own.
+test('two builders on one model keep their own records and their own rows', {
+  timeout: 60000,
+}, async (t) => {
+  const plan = reply(
+    `\`\`\`json plan\n${JSON.stringify({
+      planId: 'p1',
+      goal: 'Split it.',
+      slices: [1, 2].map((id) => ({
+        id,
+        title: `Part ${id}`,
+        brief: `Do part ${id}.`,
+        files: [],
+        depends: [],
+        difficulty: id === 1 ? 'easy' : 'hard',
+        readOnly: false,
+      })),
+    })}\n\`\`\``,
+  );
+  const h = harness(t, {
+    crew: {
+      name: 'Two builders',
+      members: [
+        { role: 'orchestrator', selection: on },
+        { role: 'builder', name: 'Main', selection: on },
+      ],
+      builders: [{ name: 'Second', selection: on }],
+    },
+    graph: { assign: [{ when: { difficulty: 'hard' }, to: 'Second' }] },
+    openai: [
+      plan,
+      write('export const a = 1;\n', 'Built.', 'a.mjs'),
+      write('export const b = 1;\n', 'Built.', 'b.mjs'),
+    ],
+  });
+  await h.until(finished);
+  await h.quiet();
+  assert.deepEqual(
+    h
+      .records()
+      .filter((record) => record.step === 'build')
+      .map((record) => [record.slice, record.builder]),
+    [
+      [1, 'Main'],
+      [2, 'Second'],
+    ],
+  );
+  assert.deepEqual(
+    h.recorder.read(h.projectId).crew.map((row) => [row.role, row.builder, row.model, row.steps]),
+    [
+      ['builder', 'Main', 'openai-model', 1],
+      ['builder', 'Second', 'openai-model', 1],
+    ],
+  );
+});
+
 test("a record's final state moves once, from waiting to what the person decided", {
   timeout: 180000,
 }, async (t) => {
