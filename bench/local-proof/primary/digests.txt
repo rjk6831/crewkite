@@ -1,0 +1,8 @@
+37ab61fb35c34b689360eac20991eaa55456bf60a78349ab94726e6bc772d217  generated primary prompt.txt
+2bc241206750eba05e43a445f6fd3706094659fb7782a689f22e40f23326613f  bench/local-proof/chat-format.txt
+987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d  bench/local-proof/primary/task.md
+a9776117664ff1385bc4ba630ce77ab5d02d692c2e2d09b3fe63054ddfbce0ff  bench/local-proof/primary/source.txt
+277dcf1b0ff45d0a7cb0e3926ac11050b077f8419900a15b672843066c019e40  bench/local-proof/primary/smoke-source.txt
+1be5ba68ef220c389d8bcca63fc5acd65aaf0323508eac90dfefc24329e09dc9  bench/local-proof/primary/grade.mjs
+124482609fcecc6522317f6321d8b3fe508c792d1d1f7a2dc0a5c03b9d91ab8e  bench/local-proof/primary/grader/tags.test.mjs
+2eb3e82d17120a3589ffb32f81c7df2a61ba39aace14ef4af5d640dfbf684282  bench/local-proof/primary/run-grade.mjs

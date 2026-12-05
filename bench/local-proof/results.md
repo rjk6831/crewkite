@@ -1,0 +1,52 @@
+# Local context benchmark results
+
+I ran the same existing bench CLI task on a MacBook Pro with an Apple M5 Pro, 48 GB of unified memory and macOS 27.0.1, build 26A434. The model was openai/gpt-oss-20b in MLX MXFP4, through LM Studio 0.4.26+4. The plain coding loop was OpenAI's interactive coding CLI 0.172.0 in local mode. The native chat displayed Low Reasoning and the measured runtime prompts recorded the same setting. The CrewKite trial used candidate b67b535f09b18a9383ee7e638a1cb743d1045655, version 1.0.0, with the Tandem graph and no recipe. Every CrewKite role used Local.
+
+The pinned source is e8829aa0493411b959521527395ac00e984392ea. I froze the primary task, source manifest, method and acceptance cases in 22ad67488a5c65660175ebcb6fa4a38dddd03478 before any trial. A checkout passes when the fixture's existing tests and both acceptance cases pass. The untouched source passed its seven existing tests and failed the two acceptance cases. An independent implementation passed all nine in the same protected grader.
+
+Each scored arm passed zero of three trials on this workload and build.
+
+## Runs
+
+| Trial | Context | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| A1 | 8,192 | 7/9 | ≤14.743 | unknown | unknown | unknown | unknown | Native chat refused the prompt |
+| A2 | 8,192 | 7/9 | ≤1.713 | unknown | unknown | unknown | unknown | Native chat refused the prompt |
+| A3 | 8,192 | 7/9 | ≤0.970 | unknown | unknown | unknown | unknown | Native chat refused the prompt |
+| B.1 | 8,192 | 7/9 | 149.421 | 28 | 160,312 | 3,200 | 6,332 | Read source files and ended with an unrelated reply. No edit. |
+| B.2 | 8,192 | 7/9 | 19.166 | 4 | 22,644 | 206 | 6,330 | Listed source paths and stopped. No edit. |
+| B.3 | 8,192 | 7/9 | 27.583 | 4 | 22,778 | 560 | 6,447 | Listed source paths and proposed a plan. No edit. |
+| B2.1 | 16,384 | 7/9 | 13.217 | 4 | 22,646 | 222 | 6,332 | Listed source paths and stopped. No edit. |
+| B2.2 | 16,384 | 7/9 | 12.472 | 4 | 22,641 | 202 | 6,339 | Tried a malformed tool call, then listed source paths and stopped. No edit. |
+| B2.3 | 16,384 | 7/9 | 15.988 | 4 | 22,644 | 276 | 6,329 | Listed source paths and stopped. No edit. |
+| C.1 | 8,192 | 7/9 | 53.514 | 14 | 73,687 | 790 | 6,521 | The orchestrator finished with a raw search call and no plan. |
+| C.2 | 8,192 | 7/9 | 92.680 | 10 | 51,196 | 2,026 | 6,519 | The orchestrator returned slice JSON in a Markdown fence. No plan card. |
+| C.3 | 8,192 | 7/9 | 84.905 | 11 | 58,835 | 1,812 | 6,460 | The orchestrator wrote a prose plan. No plan card. |
+
+The app displayed the same refusal in all three A runs. “The number of tokens to keep from the initial prompt is greater than the context length. Try to load the model with a larger context length, or provide a shorter input.” The loaded tokenizer counted 20,373 tokens in the complete frozen prompt and 20,440 with its chat template. The input already exceeded 8,192 by 12,248 tokens. The app gave no per-call usage figures. A timings are the latest observed refusal time after send.
+
+For the coding loop, wall time runs from the first submitted task to the terminal reply. Input, output and largest input come from the Local runtime's completed call statistics, including ancillary calls during the measured turn. The largest input is the peak reported prompt count. The runtime did not report peak live context occupancy. The retained CLI message matched the frozen task digest on each run. The launcher verified successful fixture reads and writes, denied outside reads and writes, and loopback-only networking before inference. Early diagnostics with an incompatible nested sandbox are retained below and excluded from scoring.
+
+LM Studio reported 11.27 GiB at both model loads. Its estimate was 15.78 GiB at both windows and labeled low confidence. I observed 45% system-wide free memory after the 16,384 load and 43% after restoring 8,192, with the original four predictions setting. These two point readings give no isolated context-memory cost.
+
+The checkout-promotion calibration counted 2,582 tokens in its original prompt and 2,649 after applying the model's user-message template. The formatted fixture measured 2,609 raw and 2,676 framed tokens. Both fit in 8,192. I ran no inference with this calibration.
+
+The exact primary prompt SHA-256 is 37ab61fb35c34b689360eac20991eaa55456bf60a78349ab94726e6bc772d217. The [input digests](primary/digests.txt) identify the exact prompt and grader bytes. The file inputs, use of the pinned source and acceptance procedure are in [the benchmark method](primary/method.md).
+
+All three scored CrewKite trials ended at planning. The controller ran no builder, review or declared check on those runs. The first tried source reads until it reached a tool or context bound, then left a raw search call as the visible reply. The result applies to this frozen workload and pinned 1.0.0 build.
+
+The [machine-readable receipts](primary/evidence.json) retain per-call timing and token counts, controller turn states and which runs scored.
+
+## Runner diagnostics
+
+| Setup | Scored? | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Observed issue |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 8K initial 1 | No | 26.978 | 3 | 20,181 | 303 | 8,114 | Returned an unrelated question before testing a repository read |
+| 8K initial 2 | No | 42.617 | 5 | 36,409 | 865 | 8,114 | One shell request hit the nested sandbox error |
+| 8K initial 3 | No | 83.539 | 11 | 85,093 | 1,718 | 8,114 | Four shell requests hit the nested sandbox error |
+| 16K initial 1 | No | 38.963 | 8 | 65,412 | 486 | 9,032 | Six shell reads hit the nested sandbox error |
+| C harness attempt | No | 90.930 | 13 | 60,723 | 1,755 | 6,145 | The first builder requested its declared check. The harness used an earlier scratch path and stopped before the check. |
+
+The first CLI launch combined an outer network sandbox with an inner workspace sandbox. macOS refused the nested profile. All scored coding trials used one outer profile with explicit file and network rules, with the task and grader held fixed.
+
+The C harness attempt proposed four slices and assigned three to Local. The runner slice was unassigned. The first builder reached a committed syntax-check request. The harness stopped before the check and merge. Its attempt is retained separately, and its grade is unrecorded. The compact command reported nothing to compact because the Local thread had no saved provider session.

@@ -1,0 +1,1109 @@
+{
+  "model": "openai/gpt-oss-20b",
+  "quantization": "MXFP4",
+  "runtimeVersion": "0.4.26+4",
+  "primaryPromptSha256": "37ab61fb35c34b689360eac20991eaa55456bf60a78349ab94726e6bc772d217",
+  "runs": [
+    {
+      "trial": "A1",
+      "startedAt": "2026-12-05T21:08:16.409Z",
+      "refusalObservedAt": "2026-12-05T21:08:31.152Z",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "contextLength": 8192,
+      "observation": "The number of tokens to keep from the initial prompt is greater than the context length. Try to load the model with a larger context length, or provide a shorter input"
+    },
+    {
+      "trial": "A2",
+      "startedAt": "2026-12-05T21:09:24.605Z",
+      "refusalObservedAt": "2026-12-05T21:09:26.318Z",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "contextLength": 8192,
+      "observation": "The number of tokens to keep from the initial prompt is greater than the context length. Try to load the model with a larger context length, or provide a shorter input"
+    },
+    {
+      "trial": "A3",
+      "startedAt": "2026-12-05T21:10:02.688Z",
+      "refusalObservedAt": "2026-12-05T21:10:03.658Z",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "contextLength": 8192,
+      "observation": "The number of tokens to keep from the initial prompt is greater than the context length. Try to load the model with a larger context length, or provide a shorter input"
+    },
+    {
+      "trial": "B diagnostic 1",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:11:22.327Z",
+      "finishedAt": "2026-12-05T21:11:49.305Z",
+      "wallMs": 26978,
+      "toolResponses": 1,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 3,
+      "completeTaskRequests": 2,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796505099675,
+          "tokensIn": 3953,
+          "tokensOut": 26,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505103440,
+          "tokensIn": 8114,
+          "tokensOut": 131,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505109245,
+          "tokensIn": 8114,
+          "tokensOut": 146,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": false,
+      "summary": "The initial nested-sandbox run ended with an unrelated question before attempting a fixture read."
+    },
+    {
+      "trial": "B diagnostic 2",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:15:11.695Z",
+      "finishedAt": "2026-12-05T21:15:54.312Z",
+      "wallMs": 42617,
+      "toolResponses": 2,
+      "sandboxNestingErrors": 1,
+      "callsSubmitted": 5,
+      "completeTaskRequests": 4,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796505329176,
+          "tokensIn": 3953,
+          "tokensOut": 111,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505329644,
+          "tokensIn": 8114,
+          "tokensOut": 121,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505338540,
+          "tokensIn": 8114,
+          "tokensOut": 233,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505347201,
+          "tokensIn": 8114,
+          "tokensOut": 226,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505354195,
+          "tokensIn": 8114,
+          "tokensOut": 174,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": false,
+      "summary": "The initial nested-sandbox run recorded one shell sandbox error."
+    },
+    {
+      "trial": "B diagnostic 3",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:16:46.876Z",
+      "finishedAt": "2026-12-05T21:18:10.415Z",
+      "wallMs": 83539,
+      "toolResponses": 8,
+      "sandboxNestingErrors": 4,
+      "callsSubmitted": 11,
+      "completeTaskRequests": 10,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796505424101,
+          "tokensIn": 3953,
+          "tokensOut": 27,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505429064,
+          "tokensIn": 8114,
+          "tokensOut": 160,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505434298,
+          "tokensIn": 8114,
+          "tokensOut": 125,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505438130,
+          "tokensIn": 8114,
+          "tokensOut": 89,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505442495,
+          "tokensIn": 8114,
+          "tokensOut": 105,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505451574,
+          "tokensIn": 8114,
+          "tokensOut": 235,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505456723,
+          "tokensIn": 8114,
+          "tokensOut": 126,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505468187,
+          "tokensIn": 8114,
+          "tokensOut": 298,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505474681,
+          "tokensIn": 8114,
+          "tokensOut": 157,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505482893,
+          "tokensIn": 8114,
+          "tokensOut": 201,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505490376,
+          "tokensIn": 8114,
+          "tokensOut": 195,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": false,
+      "summary": "The initial nested-sandbox run recorded four shell sandbox errors."
+    },
+    {
+      "trial": "B2 diagnostic 1",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:21:15.851Z",
+      "finishedAt": "2026-12-05T21:21:54.814Z",
+      "wallMs": 38963,
+      "toolResponses": 6,
+      "sandboxNestingErrors": 6,
+      "callsSubmitted": 8,
+      "completeTaskRequests": 7,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796505694619,
+          "tokensIn": 3955,
+          "tokensOut": 34,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505695032,
+          "tokensIn": 8528,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505697529,
+          "tokensIn": 8609,
+          "tokensOut": 50,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505700291,
+          "tokensIn": 8686,
+          "tokensOut": 55,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505704086,
+          "tokensIn": 8775,
+          "tokensOut": 78,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505706512,
+          "tokensIn": 8873,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505710875,
+          "tokensIn": 8954,
+          "tokensOut": 98,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505714795,
+          "tokensIn": 9032,
+          "tokensOut": 83,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": false,
+      "summary": "The initial nested-sandbox run recorded six shell sandbox errors."
+    },
+    {
+      "trial": "B2.1",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:24:14.536Z",
+      "finishedAt": "2026-12-05T21:24:27.753Z",
+      "wallMs": 13217,
+      "toolResponses": 2,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 4,
+      "completeTaskRequests": 3,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796505863336,
+          "tokensIn": 3955,
+          "tokensOut": 75,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505863438,
+          "tokensIn": 6132,
+          "tokensOut": 79,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505865309,
+          "tokensIn": 6227,
+          "tokensOut": 23,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505867740,
+          "tokensIn": 6332,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "Listed source paths and stopped.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "B2.2",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:25:39.282Z",
+      "finishedAt": "2026-12-05T21:25:51.754Z",
+      "wallMs": 12472,
+      "toolResponses": 2,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 4,
+      "completeTaskRequests": 3,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796505945898,
+          "tokensIn": 6132,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505948734,
+          "tokensIn": 3955,
+          "tokensOut": 84,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505948871,
+          "tokensIn": 6215,
+          "tokensOut": 29,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796505951741,
+          "tokensIn": 6339,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "A malformed tool request was followed by a successful path listing and a stop.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "B2.3",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:26:44.420Z",
+      "finishedAt": "2026-12-05T21:27:00.408Z",
+      "wallMs": 15988,
+      "toolResponses": 2,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 4,
+      "completeTaskRequests": 3,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506014188,
+          "tokensIn": 6132,
+          "tokensOut": 74,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506017218,
+          "tokensIn": 6228,
+          "tokensOut": 24,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506017516,
+          "tokensIn": 3955,
+          "tokensOut": 119,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506020396,
+          "tokensIn": 6329,
+          "tokensOut": 59,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "Listed source paths and stopped.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "B.1",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:28:14.962Z",
+      "finishedAt": "2026-12-05T21:30:44.383Z",
+      "wallMs": 149421,
+      "toolResponses": 22,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 28,
+      "completeTaskRequests": 27,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506112446,
+          "tokensIn": 6132,
+          "tokensOut": 69,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506115392,
+          "tokensIn": 6229,
+          "tokensOut": 23,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506117466,
+          "tokensIn": 3955,
+          "tokensOut": 134,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506119757,
+          "tokensIn": 6332,
+          "tokensOut": 72,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506123760,
+          "tokensIn": 5736,
+          "tokensOut": 94,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506131392,
+          "tokensIn": 5736,
+          "tokensOut": 181,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506139371,
+          "tokensIn": 5736,
+          "tokensOut": 193,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506144058,
+          "tokensIn": 5736,
+          "tokensOut": 109,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506147654,
+          "tokensIn": 5736,
+          "tokensOut": 83,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506152408,
+          "tokensIn": 5736,
+          "tokensOut": 108,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506158992,
+          "tokensIn": 5736,
+          "tokensOut": 155,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506165177,
+          "tokensIn": 5736,
+          "tokensOut": 144,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506169891,
+          "tokensIn": 5736,
+          "tokensOut": 110,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506175900,
+          "tokensIn": 5736,
+          "tokensOut": 135,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506179857,
+          "tokensIn": 5736,
+          "tokensOut": 88,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506185910,
+          "tokensIn": 5736,
+          "tokensOut": 143,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506189613,
+          "tokensIn": 5736,
+          "tokensOut": 88,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506195378,
+          "tokensIn": 5736,
+          "tokensOut": 134,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506200408,
+          "tokensIn": 5736,
+          "tokensOut": 119,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506205912,
+          "tokensIn": 5736,
+          "tokensOut": 133,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506214727,
+          "tokensIn": 5736,
+          "tokensOut": 207,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506219519,
+          "tokensIn": 5736,
+          "tokensOut": 109,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506226440,
+          "tokensIn": 5736,
+          "tokensOut": 167,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506229158,
+          "tokensIn": 5736,
+          "tokensOut": 64,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506231613,
+          "tokensIn": 5736,
+          "tokensOut": 52,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506235760,
+          "tokensIn": 5736,
+          "tokensOut": 90,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506241128,
+          "tokensIn": 5736,
+          "tokensOut": 128,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506244369,
+          "tokensIn": 5736,
+          "tokensOut": 68,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "Read source files and returned an unrelated reply.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "B.2",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:32:34.573Z",
+      "finishedAt": "2026-12-05T21:32:53.739Z",
+      "wallMs": 19166,
+      "toolResponses": 2,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 4,
+      "completeTaskRequests": 3,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506366741,
+          "tokensIn": 3955,
+          "tokensOut": 34,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506369536,
+          "tokensIn": 6132,
+          "tokensOut": 108,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506371645,
+          "tokensIn": 6227,
+          "tokensOut": 24,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506373703,
+          "tokensIn": 6330,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "Listed source paths and stopped.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "B.3",
+      "taskSha256": "987cf5373fc4d837f55cb4a941bbdf219f3e9787012dd7a151a012b242d61c5d",
+      "startedAt": "2026-12-05T21:33:51.034Z",
+      "finishedAt": "2026-12-05T21:34:18.617Z",
+      "wallMs": 27583,
+      "toolResponses": 2,
+      "sandboxNestingErrors": 0,
+      "callsSubmitted": 4,
+      "completeTaskRequests": 3,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506436062,
+          "tokensIn": 3955,
+          "tokensOut": 27,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506438112,
+          "tokensIn": 6132,
+          "tokensOut": 77,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506440291,
+          "tokensIn": 6244,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506458608,
+          "tokensIn": 6447,
+          "tokensOut": 425,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "Listed source paths and returned a prose plan.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "C.1",
+      "commit": "b67b535f09b18a9383ee7e638a1cb743d1045655",
+      "startedAt": "2026-12-05T21:34:58.075Z",
+      "finishedAt": "2026-12-05T21:35:51.589Z",
+      "wallMs": 53514,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 3,
+        "Tool limit of 12 calls reached.": 1
+      },
+      "checks": [],
+      "callsSubmitted": 14,
+      "completeTaskRequests": 14,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506505889,
+          "tokensIn": 3044,
+          "tokensOut": 105,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506508179,
+          "tokensIn": 3163,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506510155,
+          "tokensIn": 3366,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506513990,
+          "tokensIn": 4597,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506516074,
+          "tokensIn": 4670,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506520238,
+          "tokensIn": 5500,
+          "tokensOut": 68,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506522476,
+          "tokensIn": 5805,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506525033,
+          "tokensIn": 5975,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506526864,
+          "tokensIn": 6045,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506529593,
+          "tokensIn": 6169,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506532825,
+          "tokensIn": 6255,
+          "tokensOut": 71,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506537805,
+          "tokensIn": 6366,
+          "tokensOut": 112,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506540496,
+          "tokensIn": 6521,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506551424,
+          "tokensIn": 6211,
+          "tokensOut": 84,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "The orchestrator finished with a raw search-tool request as visible text.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "C diagnostic 1",
+      "commit": "b67b535f09b18a9383ee7e638a1cb743d1045655",
+      "startedAt": "2026-12-05T21:36:53.825Z",
+      "finishedAt": "2026-12-05T21:38:24.755Z",
+      "wallMs": 90930,
+      "compactOutcome": {
+        "outcome": "blocked",
+        "reason": "nothing-to-compact"
+      },
+      "planPhase": "proposed",
+      "slices": [
+        {
+          "id": 1,
+          "status": "queued",
+          "readOnly": false
+        },
+        {
+          "id": 2,
+          "status": "queued",
+          "readOnly": false
+        },
+        {
+          "id": 3,
+          "status": "queued",
+          "readOnly": false
+        },
+        {
+          "id": 4,
+          "status": "queued",
+          "readOnly": false
+        }
+      ],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 1
+      },
+      "checks": [],
+      "callsSubmitted": 13,
+      "completeTaskRequests": 7,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506625410,
+          "tokensIn": 3044,
+          "tokensOut": 192,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506627590,
+          "tokensIn": 3320,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506631457,
+          "tokensIn": 4726,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506637521,
+          "tokensIn": 5464,
+          "tokensOut": 120,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506639273,
+          "tokensIn": 5612,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506641972,
+          "tokensIn": 6066,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506670273,
+          "tokensIn": 6145,
+          "tokensOut": 696,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506674845,
+          "tokensIn": 2305,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506678611,
+          "tokensIn": 3723,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506683020,
+          "tokensIn": 4464,
+          "tokensOut": 70,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506684613,
+          "tokensIn": 4597,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506700241,
+          "tokensIn": 5346,
+          "tokensOut": 351,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506704663,
+          "tokensIn": 5911,
+          "tokensOut": 72,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": false,
+      "summary": "A valid plan began and its first builder reached the check request. The harness looked in the legacy scratch path and stopped before authorizing the bound check."
+    },
+    {
+      "trial": "C.2",
+      "commit": "b67b535f09b18a9383ee7e638a1cb743d1045655",
+      "startedAt": "2026-12-05T21:39:35.842Z",
+      "finishedAt": "2026-12-05T21:41:08.522Z",
+      "wallMs": 92680,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 4
+      },
+      "checks": [],
+      "callsSubmitted": 10,
+      "completeTaskRequests": 10,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506791210,
+          "tokensIn": 3041,
+          "tokensOut": 285,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506793542,
+          "tokensIn": 3385,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506799106,
+          "tokensIn": 4128,
+          "tokensOut": 109,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506800973,
+          "tokensIn": 4252,
+          "tokensOut": 36,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506804011,
+          "tokensIn": 4865,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506814491,
+          "tokensIn": 5998,
+          "tokensOut": 215,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506817139,
+          "tokensIn": 6252,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506819342,
+          "tokensIn": 6336,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506822214,
+          "tokensIn": 6420,
+          "tokensOut": 56,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506868458,
+          "tokensIn": 6519,
+          "tokensOut": 1164,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "The orchestrator responded with slice JSON in a Markdown fence, without a runnable plan.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    },
+    {
+      "trial": "C.3",
+      "commit": "b67b535f09b18a9383ee7e638a1cb743d1045655",
+      "startedAt": "2026-12-05T21:41:41.379Z",
+      "finishedAt": "2026-12-05T21:43:06.284Z",
+      "wallMs": 84905,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 4
+      },
+      "checks": [],
+      "callsSubmitted": 11,
+      "completeTaskRequests": 11,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796506907423,
+          "tokensIn": 3039,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506909596,
+          "tokensIn": 3111,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506913472,
+          "tokensIn": 4526,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506924390,
+          "tokensIn": 5264,
+          "tokensOut": 234,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506926980,
+          "tokensIn": 5513,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506930951,
+          "tokensIn": 6020,
+          "tokensOut": 72,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506932825,
+          "tokensIn": 6107,
+          "tokensOut": 35,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506935523,
+          "tokensIn": 6181,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506937885,
+          "tokensIn": 6264,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506941053,
+          "tokensIn": 6350,
+          "tokensOut": 68,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796506986177,
+          "tokensIn": 6460,
+          "tokensOut": 1145,
+          "stopReason": "eosFound"
+        }
+      ],
+      "scored": true,
+      "summary": "The orchestrator wrote a prose plan and summary, without a runnable plan.",
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      }
+    }
+  ]
+}

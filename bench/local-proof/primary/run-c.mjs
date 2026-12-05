@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -31,7 +31,7 @@ const { connectController, createCommandKey, readControllerEndpoint } = await fr
 );
 const { ChatThreadReadSchema, CommandSchema } = await from('packages/contracts/src/index.ts');
 const model = 'openai/gpt-oss-20b';
-const selection = { family: 'local', model, effort: 'low' };
+const selection = { family: 'local', model, effort: 'default' };
 const endpoint = 'ws://127.0.0.1:1234';
 const { models } = await (await fetch('http://127.0.0.1:1234/api/v1/models')).json();
 const installed = models.find(({ key }) => key === model);
@@ -75,6 +75,7 @@ const smoke = readFileSync(new URL('./smoke-source.txt', import.meta.url), 'utf8
 let taskId;
 let startedAt;
 let compactOutcome;
+let readThread;
 const save = (name, content) =>
   writeFileSync(join(trial, name), `${JSON.stringify(content, null, 2)}\n`);
 
@@ -126,7 +127,7 @@ try {
     autoHandoff: false,
     checks: { add: 'node local-proof-smoke.mjs' },
   });
-  const read = async () => {
+  readThread = async () => {
     const {
       data: { kind, ...state },
     } = await ask('ReadChatThread', { taskId, limit: 200 });
@@ -144,7 +145,7 @@ try {
     preflight: mode === '--preflight',
   });
   if (mode === '--preflight') {
-    save('thread.json', await read());
+    save('thread.json', await readThread());
   } else {
     startedAt = new Date().toISOString();
     await ask('SendChatMessage', {
@@ -155,7 +156,7 @@ try {
       files: [],
     });
     const planned = await until(
-      read,
+      readThread,
       ({ thread, turns }) =>
         thread.plan?.phase === 'proposed' ||
         (!thread.activeTurnId &&
@@ -186,15 +187,23 @@ try {
     const granted = new Set();
     const finished = await until(
       async () => {
-        const state = await read();
+        const state = await readThread();
         const check = state.thread.checks?.ask;
         const turnId = state.thread.activeTurnId ?? state.turns.at(-1)?.id;
         if (check && turnId && !granted.has(check.requestId)) {
+          const copy = chatScratchDirectory(home, taskId);
+          const activeSlices = (state.thread.plan?.slices ?? [])
+            .filter(({ status }) => status === 'running')
+            .map(({ id }) => join(dirname(copy), 'slices', String(id), 'copy'));
+          const scripts = [copy, ...activeSlices]
+            .map((folder) => join(folder, 'local-proof-smoke.mjs'))
+            .filter(existsSync);
           if (
             check.changed.length ||
             check.commands.length !== 1 ||
-            !check.commands[0].resolved.endsWith(' local-proof-smoke.mjs') ||
-            readFileSync(join(scratch, 'local-proof-smoke.mjs'), 'utf8') !== smoke
+            check.commands[0].resolved !== 'node local-proof-smoke.mjs' ||
+            !scripts.length ||
+            scripts.some((script) => readFileSync(script, 'utf8') !== smoke)
           ) {
             throw new Error('The requested check differs from the frozen syntax check.');
           }
@@ -217,11 +226,19 @@ try {
     }
   }
 } finally {
+  if (readThread && startedAt) {
+    try {
+      save('thread.json', await readThread());
+    } catch {
+      console.error('The final controller thread could not be read.');
+    }
+  }
   save('runtime-exit.json', {
     startedAt,
     exitedAt: new Date().toISOString(),
     compactOutcome,
     taskId,
+    scratch: taskId ? chatScratchDirectory(home, taskId) : undefined,
   });
   transport.close();
   await runtime.close();
