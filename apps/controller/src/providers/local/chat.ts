@@ -20,6 +20,7 @@ import {
   LOCAL_REPLY_MARGIN,
   localBudget,
   localReplyFloor,
+  MAX_DONE_WHEN,
   MAX_PLAN_FILE_RANGE_LINES,
   MAX_PLAN_FILE_RANGES,
   MAX_PLAN_SLICES,
@@ -384,8 +385,14 @@ async function buildPrompt(
   const room = localPromptRoom(contextLength);
   const count = async (text: string) => (await model.countTokens(text)) + MESSAGE_TOKENS;
   let system = synthesis ? request.systemContext : systemPrompt(request, threads);
-  if (synthesis === 'structured')
-    system += `\n\nFor this prediction, return the corrected plan as one bare JSON object. Tools are unavailable. Omit Markdown and prose. In each file range give path, startLine and lineCount. Use 1 to ${MAX_PLAN_FILE_RANGE_LINES} lines observed in the file, counting the starting line.`;
+  if (synthesis === 'structured' && request.planCorrection) {
+    const { checks, systemContext } = request.planCorrection;
+    system = `${systemContext}\n\nReturn the corrected plan as one bare JSON object. Tools are unavailable. In each file range give path, startLine and lineCount. Use 1 to ${MAX_PLAN_FILE_RANGE_LINES} lines observed in the file, counting the starting line.\n${
+      checks.length
+        ? `Each writing slice names at least one of these checks in doneWhen: ${checks.join(', ')}. Read-only slices name none.`
+        : 'There are no automatic done-when checks for this plan.'
+    }`;
+  }
   let left = room - (await count(system)) - (await count(message));
   if (left < 0) return { kind: 'too-large', tokens: room - left };
 
@@ -760,23 +767,29 @@ const correctionRange = planRange.omit({ start: true, end: true }).extend({
   startLine: planRange.shape.start,
   lineCount: z.number().int().min(1).max(MAX_PLAN_FILE_RANGE_LINES),
 });
-const correctionSchema = z.strictObject({
-  ...ChatPlanSchema.shape,
-  slices: z
-    .array(
-      planSlice.extend({
-        fileRanges: z.array(correctionRange).max(MAX_PLAN_FILE_RANGES).optional(),
-      }),
-    )
-    .min(1)
-    .max(MAX_PLAN_SLICES),
-});
-const { $schema: _planSchemaVersion, ...planJsonSchema } = z.toJSONSchema(correctionSchema, {
-  target: 'draft-7',
-});
-const CORRECTION_SCHEMA = { type: 'json' as const, jsonSchema: planJsonSchema };
+function correctionSchema(correction: NonNullable<ChatTurnRequest['planCorrection']>) {
+  const slice = planSlice.extend({
+    fileRanges: z.array(correctionRange).max(MAX_PLAN_FILE_RANGES).optional(),
+  });
+  const noChecks = z.array(z.string()).max(0).optional();
+  const read = slice.extend({ readOnly: z.literal(true), doneWhen: noChecks });
+  const write = slice.extend({
+    readOnly: z.literal(false),
+    files: slice.shape.files.min(1),
+    doneWhen: correction.checks.length
+      ? z.array(z.enum(correction.checks)).min(1).max(MAX_DONE_WHEN)
+      : noChecks,
+  });
+  return z.strictObject({
+    ...ChatPlanSchema.shape,
+    slices: z
+      .array(correction.readOnly ? read : z.union([read, write]))
+      .min(1)
+      .max(MAX_PLAN_SLICES),
+  });
+}
 
-function correctedPlan(text: string) {
+function correctedPlan(text: string, schema: ReturnType<typeof correctionSchema>) {
   if (Buffer.byteLength(text) > 65_000 || !text.isWellFormed())
     return { error: 'The Local planner returned a response outside the plan size limit.' };
   let value: unknown;
@@ -785,7 +798,7 @@ function correctedPlan(text: string) {
   } catch {
     return { error: 'The Local planner did not return one complete JSON object.' };
   }
-  const parsed = correctionSchema.safeParse(value);
+  const parsed = schema.safeParse(value);
   if (!parsed.success)
     return { error: 'The Local planner returned JSON outside the correction schema.' };
   return validatePlan(
@@ -912,6 +925,7 @@ function startLocalTurn(
   let window = 0;
   // What the tool calls returned since the last fold, as the summary call reads them.
   const results: string[] = [];
+  const correctionReads: string[] = [];
   let connecting: ReturnType<LocalConnect> | null = null;
   let items = 0;
   let permissions = 0;
@@ -1221,7 +1235,10 @@ function startLocalTurn(
       }
       spent += tokens + 2 * MESSAGE_TOKENS;
     } else spent += Math.ceil(Buffer.byteLength(output) / TEXT_BYTES_PER_RESULT) + MESSAGE_TOKENS;
-    results.push(`${tool.title}:\n${output}`);
+    const result = `${tool.title}:\n${output}`;
+    results.push(result);
+    if (constrainedPlan && tool.kind === 'read' && outcome.status === 'ok' && output)
+      correctionReads.push(result);
     emit({
       type: 'tool.completed',
       turnId,
@@ -1357,8 +1374,13 @@ function startLocalTurn(
     }
     if (ending) return ended();
     const { model, contextLength, modelKey, fellBack } = connection;
-    constrainedPlan =
-      planner && request.planCorrection === true && connection.structuredOutput === true;
+    const correction = planner && connection.structuredOutput ? request.planCorrection : undefined;
+    constrainedPlan = correction !== undefined;
+    const schema = correction && correctionSchema(correction);
+    const { $schema: _schemaVersion, ...jsonSchema } = schema
+      ? z.toJSONSchema(schema, { target: 'draft-7' })
+      : {};
+    const structured = schema && { type: 'json' as const, jsonSchema };
     budgeted = connection.reasoningBudget === true;
     window = contextLength;
     if (connection.connectedWithoutToken !== undefined) {
@@ -1612,7 +1634,9 @@ function startLocalTurn(
     // fresh reply from the original request and actual read results, with no tools offered.
     const finishPlan = async (): Promise<boolean> => {
       const mode = constrainedPlan ? 'structured' : 'plain';
-      const baseMessage = constrainedPlan ? message : `${message}\n\n${FINISH_PLAN}`;
+      const baseMessage = constrainedPlan
+        ? withoutThreadToolsLine(message)
+        : `${message}\n\n${FINISH_PLAN}`;
       const base = await build(null, true, baseMessage, mode);
       if (base.kind !== 'fits') return false;
       let next = base;
@@ -1621,7 +1645,7 @@ function startLocalTurn(
         localPromptRoom(contextLength),
         base.tokens + Math.floor(localPromptRoom(contextLength) / 4),
       );
-      for (const result of results.toReversed()) {
+      for (const result of (constrainedPlan ? correctionReads : results).toReversed()) {
         const bytes = Buffer.byteLength(result);
         const samples =
           bytes > 600 ? [result, `${fitBytes(result, 600)}\n[Read result shortened.]`] : [result];
@@ -1676,7 +1700,7 @@ function startLocalTurn(
               ? {}
               : { reasoningBudget: current.reasoningTokens }),
             contextOverflowPolicy: 'stopAtLimit',
-            ...(constrainedPlan && finishingPlan ? { structured: CORRECTION_SCHEMA } : {}),
+            ...(structured && finishingPlan ? { structured } : {}),
             maxPredictionRounds: finishingPlan ? 1 : MAX_ROUNDS - rounds.length,
             signal: abort.signal,
             onPredictionFragment: (fragment) => {
@@ -1791,8 +1815,8 @@ function startLocalTurn(
             : 'The local server ended the turn without a reason CrewKite could read.',
         }),
       );
-    if (constrainedPlan) {
-      const parsed = correctedPlan(correctedJson);
+    if (schema) {
+      const parsed = correctedPlan(correctedJson, schema);
       if ('error' in parsed)
         return finish(
           'error',

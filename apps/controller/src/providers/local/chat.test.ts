@@ -1114,6 +1114,46 @@ test('a trusted native Local correction reads first and returns one schema-check
       [corrected(1, 120), 120],
       [corrected(1, 121), null],
       [corrected(10_000_000, 2), null],
+      [
+        JSON.stringify({
+          ...plan,
+          slices: [
+            { ...plan.slices[0], readOnly: false, doneWhen: ['custom:4'], fileRanges: undefined },
+          ],
+        }),
+        'write',
+      ],
+      [
+        JSON.stringify({
+          ...plan,
+          slices: [
+            { ...plan.slices[0], readOnly: false, doneWhen: ['custom:5'], fileRanges: undefined },
+          ],
+        }),
+        null,
+      ],
+      [
+        JSON.stringify({
+          ...plan,
+          slices: [{ ...plan.slices[0], readOnly: false, doneWhen: [], fileRanges: undefined }],
+        }),
+        null,
+      ],
+      [
+        JSON.stringify({
+          ...plan,
+          slices: [
+            {
+              ...plan.slices[0],
+              readOnly: false,
+              doneWhen: ['custom:4'],
+              files: [],
+              fileRanges: undefined,
+            },
+          ],
+        }),
+        null,
+      ],
       [JSON.stringify(plan), null],
       [canonical, null],
     ] as const) {
@@ -1130,7 +1170,16 @@ test('a trusted native Local correction reads first and returns one schema-check
       const turn = start(
         model,
         8192,
-        request(0, { role: 'orchestrator', readOnly: true, planCorrection: true }),
+        request(0, {
+          role: 'orchestrator',
+          readOnly: true,
+          systemContext: 'Use the old fenced tax example.',
+          planCorrection: {
+            systemContext: 'Correct the original request without examples.',
+            checks: ['custom:4'],
+            readOnly: false,
+          },
+        }),
         {
           structuredOutput: true,
         },
@@ -1146,13 +1195,19 @@ test('a trusted native Local correction reads first and returns one schema-check
       );
       const jsonSchema = calls[1].structured.jsonSchema;
       assert.ok(jsonSchema.required.includes('slices'));
-      const count =
-        jsonSchema.properties.slices.items.properties.fileRanges.items.properties.lineCount;
+      const [read, write] = jsonSchema.properties.slices.items.anyOf;
+      const count = read.properties.fileRanges.items.properties.lineCount;
       assert.deepEqual(count, { type: 'integer', minimum: 1, maximum: 120 });
+      assert.equal(write.properties.files.minItems, 1);
+      assert.equal(write.properties.doneWhen.minItems, 1);
+      assert.ok(write.required.includes('doneWhen'));
+      assert.match(calls[1].chat[0].content ?? '', /custom:4/);
+      assert.doesNotMatch(calls[1].chat[0].content ?? '', /old fenced tax example/);
       assert.match(calls[1].chat.at(-1)?.content ?? '', /> .*export const found = true/);
       if (end !== null) {
         const decoded = JSON.parse(result.assistantText.split('\n')[1]);
-        assert.deepEqual(decoded.slices[0].fileRanges, [{ path: 'src/f1.ts', start: 1, end }]);
+        if (end === 'write') assert.deepEqual(decoded.slices[0].doneWhen, ['custom:4']);
+        else assert.deepEqual(decoded.slices[0].fileRanges, [{ path: 'src/f1.ts', start: 1, end }]);
       } else assert.equal(result.assistantText, '');
     }
   } finally {

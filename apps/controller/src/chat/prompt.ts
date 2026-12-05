@@ -677,7 +677,7 @@ export const PLAN_RETRY = 'The plan did not pass validation.';
 export const planRetryText = (error: string, request: string) =>
   [
     `${PLAN_RETRY} ${oneLine(error)}`,
-    'Reply again with one corrected plan block for this request:',
+    'Send the corrected plan for this request:',
     quoted(request.trim()),
   ].join('\n\n');
 

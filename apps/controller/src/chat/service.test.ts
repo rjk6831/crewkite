@@ -10200,7 +10200,26 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
     const adapter: ChatAdapter = {
       family: 'local',
       startTurn(request, emit) {
-        corrections.push(request.planCorrection === true);
+        corrections.push(request.planCorrection !== undefined);
+        if (correction && request.role === 'orchestrator' && !request.planCorrection) {
+          const turnId = request.turnId;
+          const callId = `${turnId}:file-facts`;
+          emit({
+            type: 'tool.started',
+            turnId,
+            callId,
+            kind: 'read',
+            title: 'Read net.mjs',
+            input: { path: 'net.mjs', start: 1, end: 1 },
+          });
+          emit({
+            type: 'tool.output',
+            turnId,
+            callId,
+            chunk: '1: Observed source from the initial read.',
+          });
+          emit({ type: 'tool.completed', turnId, callId, status: 'ok' });
+        }
         return local.startTurn(request, emit);
       },
     };
@@ -10240,8 +10259,11 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
     await proposed;
     assert.ok(local.requests.every((request) => request.role !== 'ask'));
     assert.deepEqual(corrections, correction ? [false, false, true] : [false, false]);
-    if (correction)
+    if (correction) {
       assert.match(local.requests[2].prompt, /"net\.mjs": lines 1-121 cover 121 lines/);
+      assert.match(local.requests[2].prompt, /Earlier file reads from Local turn/);
+      assert.match(local.requests[2].prompt, /> 1: Observed source from the initial read/);
+    }
     const finished = next(
       thread,
       (event) =>

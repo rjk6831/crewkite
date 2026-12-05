@@ -267,6 +267,7 @@ import {
   patchSections,
   planSummary,
   presentInstructions,
+  quoted,
   replyCopy,
   reportChallengeContext,
   reportContext,
@@ -4601,6 +4602,22 @@ export class ChatService {
       notes,
       section ?? '',
     );
+    const planCorrection =
+      planning && isPlanCorrection(message)
+        ? {
+            systemContext: withNotes(
+              [
+                `You are correcting a plan for ${project.name}. The scratch copy is at ${directory}.`,
+                'Plan the original request from the observations available. Give each slice a concrete task and the files it needs. Name scope from observed lines, and use dependencies where work must finish first.',
+                ...(this.reportThread(task.id) ? ['Every report slice is read-only.'] : []),
+              ].join('\n'),
+              notes,
+            ),
+            checks:
+              thread.flightMode === 'manual' ? [] : enabledChecks(thread).map((check) => check.id),
+            readOnly: !!this.reportThread(task.id),
+          }
+        : undefined;
     const body = side
       ? this.sideBody(turn, {
           root,
@@ -4649,7 +4666,7 @@ export class ChatService {
           }
         : {}),
       prompt: turnNotes ? `${turnNotes}\n\n${body}` : body,
-      ...(planning && isPlanCorrection(message) ? { planCorrection: true as const } : {}),
+      ...(planCorrection ? { planCorrection } : {}),
       files,
       threadTools,
       systemContext,
@@ -8264,6 +8281,20 @@ export class ChatService {
       ...stopped,
       ...(checks.length ? ['', ...checks] : []),
     ];
+    const fileRoom = Math.floor(evidence / 3);
+    const reads =
+      local && isPlanCorrection(message)
+        ? fitEvidenceLines(this.priorPlanReadLines(turn, now), Math.floor((fileRoom * 2) / 3))
+        : [];
+    const localFiles = local
+      ? [
+          ...fitEvidenceLines(
+            listed,
+            fileRoom - (reads.length ? Buffer.byteLength(reads.join('\n')) + 1 : 0),
+          ),
+          ...reads,
+        ]
+      : [];
     const build = (history: readonly BriefEntry[], patches: readonly string[]) =>
       handoffPacket({
         from: input.from,
@@ -8280,7 +8311,7 @@ export class ChatService {
                 this.unreadable.get(turn.taskId) ?? 'The scratch changes could not be read.',
             }),
         files: local
-          ? fitEvidenceLines(listed, Math.floor(evidence / 3))
+          ? localFiles
           : [
               ...(changes ? changeList(changes) : []),
               ...stopped,
@@ -8323,6 +8354,44 @@ export class ChatService {
       : [];
     const history = fitHistory(entries, (kept) => Buffer.byteLength(build(kept, patches)) <= cap);
     return build(history, patches);
+  }
+
+  /** Observed file results from the previous planner are current only on the same copy. */
+  private priorPlanReadLines(turn: ChatTurn, stamp: CopyStamp | null): string[] {
+    const prior = this.turns(turn.taskId).findLast(
+      (value) =>
+        value.sequence < turn.sequence && value.role === 'orchestrator' && value.state === 'done',
+    );
+    const copy = replyCopy(prior, stamp);
+    if (prior?.selection.family !== 'local' || copy.state !== 'unchanged' || copy.moved) return [];
+    const starts = new Map<string, string>();
+    const output = new Map<string, string>();
+    const lines: string[][] = [];
+    for (const event of this.agentEvents(turn.taskId, prior.id, [
+      'tool.started',
+      'tool.output',
+      'tool.completed',
+    ])) {
+      if (event.type === 'tool.started' && event.kind === 'read') {
+        const input = event.input;
+        if (!input || typeof input !== 'object') continue;
+        if ('pattern' in input || ('path' in input && 'start' in input && 'end' in input))
+          starts.set(event.callId, oneLine(clip(event.title, 150)));
+      } else if (event.type === 'tool.output' && starts.has(event.callId))
+        output.set(event.callId, clip((output.get(event.callId) ?? '') + event.chunk, 480));
+      else if (event.type === 'tool.completed' && event.status === 'ok') {
+        const title = starts.get(event.callId);
+        const text = output.get(event.callId);
+        if (title && text) lines.push([title, ...quoted(text).split('\n')]);
+      }
+    }
+    return lines.length
+      ? [
+          '',
+          `Earlier file reads from Local turn ${prior.id} [observation]:`,
+          ...lines.reverse().flat(),
+        ]
+      : [];
   }
 
   /**
