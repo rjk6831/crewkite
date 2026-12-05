@@ -3324,6 +3324,22 @@ test('a policy change acts on the running turn, and balanced answers only safe a
       policy: null,
       answered: true,
     },
+    // Google's client names the file it writes TargetFile. Balanced judges it like any other edit.
+    {
+      kind: 'edit',
+      input: { TargetFile: 'net.mjs', CodeContent: 'b\n' },
+      mode: 'balanced',
+      policy: null,
+      answered: true,
+    },
+    // A path field CrewKite cannot read could name any file, so it is judged outside.
+    {
+      kind: 'edit',
+      input: { path: 'net.mjs', file_path: 5 },
+      mode: 'balanced',
+      policy: null,
+      answered: false,
+    },
     // The adapter marks a change the client names a delete or a move. The title says nothing.
     {
       kind: 'edit',
@@ -9586,18 +9602,19 @@ test('a turn on an API connection starts only on a proven matching mode, and its
   assert.equal(turn.connectionId, connectionId);
   // The client reported no cost, so the turn stays unreported and the connection's sum says so.
   assert.deepEqual(turn.spend, { reported: null, estimated: null, unreportedTurns: 1 });
-  const connections = new Connections({
-    store: thread.store,
-    now: () => now,
-    id: () => connectionId,
-    client: {
-      prepare: () => {},
-      loginLine: () => 'sign in',
-      readMode: async () => undefined,
-      signOut: async () => {},
-    },
-  });
-  assert.deepEqual(connections.read().spend, [
+  const reader = (store: typeof thread.store) =>
+    new Connections({
+      store,
+      now: () => now,
+      id: () => connectionId,
+      client: {
+        prepare: () => {},
+        loginLine: () => 'sign in',
+        readMode: async () => undefined,
+        signOut: async () => {},
+      },
+    });
+  assert.deepEqual(reader(thread.store).read().spend, [
     { connectionId, spend: { reported: null, estimated: null, unreportedTurns: 1 } },
   ]);
 
@@ -9638,6 +9655,8 @@ test('a turn on an API connection starts only on a proven matching mode, and its
   );
   running.send('Fix the rounding.', pick);
   await started;
+  // A turn in flight has not reported yet. It is pending, so the connection's sum leaves it out.
+  assert.deepEqual(reader(running.store).read().spend, []);
   const stopped = turnReaches(running, 'stopped');
   running.service.stopConnectionTurns(connectionId);
   const ended = await stopped;

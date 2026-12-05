@@ -666,6 +666,20 @@ type Failure =
   | 'incomplete'
   | 'unsupported-account';
 
+/**
+ * How the client answered its account read when a read stopped there. `exit` is the client
+ * leaving on its own. `stopped` is CrewKite ending the read, on its timer or when it closes.
+ */
+export const ACCOUNT_ANSWERS = [
+  'no-account',
+  'other-account',
+  'error-reply',
+  'unreadable',
+  'exit',
+  'stopped',
+] as const;
+export type AccountAnswer = (typeof ACCOUNT_ANSWERS)[number];
+
 export class DiscoveryError extends Error {
   readonly reason: Failure;
   constructor(reason: Failure) {
@@ -738,6 +752,32 @@ export class OpenAiDiscovery {
     if (this.readConfiguration && !text(4096).safeParse(this.configurationDirectory).success)
       throw new DiscoveryError('invalid-message');
     this.includeHidden = options.includeHidden ?? false;
+  }
+
+  /**
+   * How the client answered its account read, when the read stopped there, or null when it stopped
+   * elsewhere or on a limit. Only `no-account` says the client has no OpenAI sign-in.
+   */
+  get accountAnswer(): AccountAnswer | null {
+    if (this.step !== 1) return null;
+    switch (this.failed) {
+      case 'unsupported-account':
+        return this.account?.type === 'none' && this.account.requiresOpenaiAuth
+          ? 'no-account'
+          : 'other-account';
+      case 'upstream-error':
+        return 'error-reply';
+      case 'invalid-message':
+      case 'unexpected-message':
+        return 'unreadable';
+      case null:
+      case 'incomplete':
+        return 'exit';
+      case 'deadline':
+        return 'stopped';
+      default:
+        return null;
+    }
   }
 
   private fail(reason: Failure): never {

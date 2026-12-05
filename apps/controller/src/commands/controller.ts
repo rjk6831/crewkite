@@ -379,6 +379,8 @@ export class Controller {
   private clients = 0;
   readonly workers = new Map<string, FakeRuntime | NativeRuntime>();
   readonly quotaRetries = new Map<string, () => void>();
+  /** OpenAI Connects so far. A model read that spans one cannot sign out the new connection. */
+  private openAiConnects = 0;
   private chatModelRead?: {
     stopped: boolean;
     stop?: () => void;
@@ -1481,9 +1483,11 @@ export class Controller {
       if (!this.chatOpenAiProfile(profiles)) return;
       const now = Date.parse(this.now());
       const observed = this.latestOpenAiModels(profiles);
-      if (observed && now - Date.parse(observed.observedAt) < 86_400_000) return;
       const last = this.chatModelReadRecord();
-      if (last?.reason && now - Date.parse(last.attemptedAt) < 60_000) return;
+      // A read that found no sign-in is stale once the person connects again, whatever its age.
+      const signedOut = last?.accountAnswer === 'no-account';
+      if (observed && !signedOut && now - Date.parse(observed.observedAt) < 86_400_000) return;
+      if (last?.reason && !signedOut && now - Date.parse(last.attemptedAt) < 60_000) return;
       // Both reads start the same client. At launch they ran side by side and the quota read ran
       // out of time, so the model read waits until the quota read settles and checks again.
       const usage = this.openAiUsageRead?.done;
@@ -1762,7 +1766,11 @@ export class Controller {
    */
   connectedNow(family: 'openai' | 'anthropic' | 'google' | 'local') {
     if (this.closed) return;
-    this.store.transaction(() => this.store.markConnectedOnce(family));
+    if (family === 'openai') this.openAiConnects++;
+    this.store.transaction(() => {
+      this.store.markConnectedOnce(family);
+      if (family === 'openai') this.dropSignInLine();
+    });
     if (family === 'openai') {
       void this.refreshOpenAiUsage('manual');
       this.refreshStaleChatModels();
@@ -1771,6 +1779,22 @@ export class Controller {
       void this.anthropicUsage().refreshWhenDue(this.id('cmd'));
       this.refreshAnthropicModels(this.resolveProfiles());
     }
+  }
+
+  /**
+   * The line that says to press Connect is untrue once the person has. The answer stays on the
+   * record, so the read Connect starts still runs whatever the age of the list.
+   */
+  private dropSignInLine() {
+    let last = null;
+    try {
+      last = this.chatModelReadRecord();
+    } catch {
+      // A damaged read record has no line to drop. The next read writes a new one.
+    }
+    if (last?.accountAnswer !== 'no-account' || !last.reason) return;
+    this.retainNativeRecord(CHAT_MODEL_READ, { ...last, reason: null });
+    this.event('chat.catalog', null, 0, { family: 'openai', models: 0, reason: null });
   }
 
   /** Settles when no model read is running. A quota retry waits for it before it starts. */
@@ -1829,7 +1853,9 @@ export class Controller {
       attemptedAt: this.now(),
       groups: [],
       reason: previous?.reason ?? null,
+      ...(previous?.accountAnswer ? { accountAnswer: previous.accountAnswer } : {}),
     });
+    const connects = this.openAiConnects;
     const save = () =>
       this.store.transaction(() => this.retainNativeRecord(CHAT_MODEL_READ, record));
     // One directory serves every read. Reads never overlap, and a fresh one each time would pile up
@@ -1900,7 +1926,13 @@ export class Controller {
       record.reason =
         'The OpenAI client CrewKite fetched did not answer initialize and is no longer used. Refresh models to read from the copy before it.';
     if (this.chatModelRead === runtime) this.chatModelRead = undefined;
-    this.store.transaction(() => {
+    const answer = !record.groups.length && !observation ? (failure.accountAnswer ?? null) : null;
+    if (answer) record.accountAnswer = answer;
+    else delete record.accountAnswer;
+    // A Connect while this read ran is newer than its answer. The read keeps its result and
+    // leaves the connection alone, and one more read follows below.
+    const reconnected = connects !== this.openAiConnects;
+    const saveRead = () => {
       this.retainNativeRecord(CHAT_MODEL_READ, ChatModelReadSchema.parse(record));
       if (observation) this.retainNativeRecord(CHAT_MODEL_CATALOG, observation);
       this.event('chat.catalog', null, 0, {
@@ -1908,7 +1940,15 @@ export class Controller {
         models: observation?.models.length ?? 0,
         reason: record.reason,
       });
-    });
+    };
+    // Only a client that answered with no account signs OpenAI out. A crash, an error reply or an
+    // account of another kind leaves the connection as it was.
+    if (answer === 'no-account' && !reconnected) this.openAiSignInEnded(saveRead);
+    else this.store.transaction(saveRead);
+    if (reconnected && !this.closed) {
+      const usage = this.openAiUsageRead?.done ?? Promise.resolve();
+      void usage.then(() => this.readChatModels());
+    }
     if (record.reason)
       return { outcome: 'blocked', reason: 'model-read-failed', next: record.reason };
     return { outcome: 'applied', data: { kind: 'chat-catalog', ...this.chatCatalog() } };

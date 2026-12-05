@@ -161,11 +161,13 @@ export class Connections {
     if (taskId !== undefined && !this.store.get('task', taskId))
       throw new ConnectionsRefused('task-not-found', 'Choose a registered thread.');
     const connections = this.store.connections();
-    // The rail reads this after every turn, so a home with no connection skips the turn scan.
+    // The rail reads this after every turn, so a home with no connection skips the turn scan. A
+    // turn still running has not had its chance to report, so it counts once it ends. A crash
+    // still ends it on restart, unreported.
     const rows = connections.length
       ? (this.store.db
           .prepare(
-            "SELECT json_extract(body,'$.connectionId') AS connection_id, json_extract(body,'$.spend') AS spend FROM chat_turns WHERE json_extract(body,'$.connectionId') IS NOT NULL AND json_extract(body,'$.spend') IS NOT NULL",
+            "SELECT json_extract(body,'$.connectionId') AS connection_id, json_extract(body,'$.spend') AS spend FROM chat_turns WHERE json_extract(body,'$.connectionId') IS NOT NULL AND json_extract(body,'$.spend') IS NOT NULL AND json_extract(body,'$.endedAt') IS NOT NULL",
           )
           .all() as { connection_id: string; spend: string }[])
       : [];

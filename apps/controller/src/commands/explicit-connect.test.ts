@@ -33,8 +33,33 @@ const answering = fixture.replace(
     : replies[message.method];`,
 );
 
+// The model read's client, by how it answers its account read. The rule under test: only an
+// answer with no account where the client needs an OpenAI sign-in ends the connection.
+const accountRead = (answer: string) =>
+  fixture.replace(
+    '  let result = replies[message.method];',
+    `  if (message.method === 'account/read') { ${answer} }
+  let result = replies[message.method];`,
+  );
+const reply = (result: string) =>
+  accountRead(
+    `process.stdout.write(JSON.stringify({id:message.id,result:${result}})+'\\n'); return;`,
+  );
+const answers = {
+  noAccount: reply('{account:null,requiresOpenaiAuth:true}'),
+  noAccountNoAuth: reply('{account:null,requiresOpenaiAuth:false}'),
+  apiKey: reply("{account:{type:'apiKey'},requiresOpenaiAuth:false}"),
+  apiKeyWithAuth: reply("{account:{type:'apiKey'},requiresOpenaiAuth:true}"),
+  crash: accountRead('process.exit(1);'),
+  error: accountRead(
+    "process.stdout.write(JSON.stringify({id:message.id,error:{code:-32603,message:'refresh failed'}})+'\\n'); return;",
+  ),
+  unreadable: accountRead("process.stdout.write('not json\\n'); return;"),
+};
+type Models = { script: string; started?: () => void };
+
 // Every client start the controller makes on its own, counted by the reader that made it.
-async function launchFixture(t: Parameters<typeof setup>[0]) {
+async function launchFixture(t: Parameters<typeof setup>[0], models: Models = { script: fixture }) {
   mkdirSync(resolve('internal'), { recursive: true });
   const person = mkdtempSync(join(resolve('internal'), 'connect-account-'));
   const home = join(person, 'home');
@@ -47,7 +72,13 @@ async function launchFixture(t: Parameters<typeof setup>[0]) {
     nativeSpawn: (executable, args, options) => {
       const phase = args.at(-1) === 'list' ? 'features' : 'app-server';
       started.push(`models ${phase}`);
-      return spawn(executable, ['-e', fixture, 'success', phase], options);
+      const child = spawn(executable, ['-e', models.script, 'success', phase], options);
+      if (phase === 'app-server' && models.started) {
+        const during = models.started;
+        models.started = undefined;
+        during();
+      }
+      return child;
     },
     googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
     openAiUsageClient: () => ownProfile,
@@ -172,4 +203,99 @@ test('Refresh models on the Anthropic card waits for Connect', async (t) => {
     'local-owner',
   );
   assert.deepEqual([result.outcome, result.reason], ['blocked', 'not-connected']);
+});
+
+test('only a client that answers with no account signs OpenAI out on Refresh models, and Connect reads again', async (t) => {
+  const rows = [
+    { answer: 'noAccount', signsOut: true, line: /Connect/, recorded: 'no-account' },
+    {
+      answer: 'noAccountNoAuth',
+      signsOut: false,
+      line: /without an account CrewKite can use/,
+      recorded: 'other-account',
+    },
+    {
+      answer: 'apiKey',
+      signsOut: false,
+      line: /without an account CrewKite can use/,
+      recorded: 'other-account',
+    },
+    {
+      answer: 'apiKeyWithAuth',
+      signsOut: false,
+      line: /without an account CrewKite can use/,
+      recorded: 'other-account',
+    },
+    { answer: 'crash', signsOut: false, line: /Refresh models/, recorded: 'exit' },
+    { answer: 'error', signsOut: false, line: /Refresh models/, recorded: 'error-reply' },
+    { answer: 'unreadable', signsOut: false, line: /Refresh models/, recorded: 'unreadable' },
+    // Connect lands while the read is in flight. Its answer is older than the Connect, so the
+    // connection stays and one more read follows.
+    { answer: 'noAccount', signsOut: false, line: /Connect/, recorded: null, race: true },
+  ] as const;
+  for (const row of rows) {
+    const name = `${row.answer}${'race' in row ? ' during Connect' : ''}`;
+    const models: Models = { script: fixture };
+    const { controller, command, started } = await launchFixture(t, models);
+    const reads = () => started.filter((start) => start === 'models app-server').length;
+    const refresh = () =>
+      controller.execute(
+        command('RefreshChatModels', { family: 'openai' }, 0) as never,
+        'local-owner',
+      );
+    const settled = async () => {
+      await controller.openAiUsageRead?.done;
+      await new Promise((resolve) => setImmediate(resolve));
+      await controller.openAiModelReadSettled();
+    };
+    const lastRead = () =>
+      (
+        controller as unknown as {
+          chatModelReadRecord(): { reason: string | null; accountAnswer?: string } | null;
+        }
+      ).chatModelReadRecord();
+    controller.store.transaction(() => controller.store.markConnectedOnce('openai'));
+    // A list read a moment ago, so a later read is never due on its age.
+    assert.equal((await refresh()).outcome, 'applied', name);
+    const before = reads();
+    models.script = answers[row.answer];
+    if ('race' in row)
+      models.started = () =>
+        setImmediate(() => {
+          models.script = fixture;
+          controller.connectedNow('openai');
+        });
+    const result = await refresh();
+    assert.deepEqual([result.outcome, result.reason], ['blocked', 'model-read-failed'], name);
+    assert.match(result.next ?? '', row.line, name);
+    if (row.recorded) assert.equal(lastRead()?.accountAnswer, row.recorded, name);
+    // Sign out leaves the same state: the card and the rail offer Connect again.
+    assert.equal(controller.store.hasConnectedOnce('openai'), !row.signsOut, name);
+    if ('race' in row) {
+      // The read that spanned the Connect, then the one that follows it. A catalog read would start
+      // one of its own, so the count comes first.
+      await settled();
+      assert.equal(reads() - before, 2, name);
+    }
+    const catalog = await controller.execute(
+      command('ReadChatCatalog', {}) as never,
+      'local-owner',
+    );
+    const openai = (
+      catalog.data as { families: { family: string; connected: boolean; needsConnect: boolean }[] }
+    ).families.find((entry) => entry.family === 'openai');
+    assert.deepEqual(
+      [openai?.connected, openai?.needsConnect],
+      [!row.signsOut, row.signsOut],
+      name,
+    );
+    if (row.signsOut) {
+      // Connect reads the models again at once, so the card drops the line about the sign-in.
+      models.script = fixture;
+      controller.connectedNow('openai');
+      assert.equal(lastRead()?.reason, null, `${name}: the line to press Connect goes on Connect`);
+    }
+    await settled();
+    if (row.signsOut || 'race' in row) assert.equal(lastRead()?.reason, null, name);
+  }
 });

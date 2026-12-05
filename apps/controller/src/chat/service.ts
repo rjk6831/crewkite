@@ -249,7 +249,7 @@ import { failedByRestart, restartFailure, unconfirmedOwner } from './restart-fai
 import { copyScratch } from './scratch-copy.ts';
 import { chatScratchDirectory, claimScratchDirectory } from './scratch-folder.ts';
 import { turnAllowsSubagents } from './subagents.ts';
-import { createThreadReader, type ThreadReads } from './thread-reader.ts';
+import { createThreadReader, editPathValues, type ThreadReads } from './thread-reader.ts';
 import { THREAD_TOOLS_ABSENT } from './thread-tools/turn.ts';
 
 export type ChatServiceDeps = {
@@ -7603,13 +7603,8 @@ function launchPolicy(thread: ChatThread, role: ChatTurn['role']): PolicyLimit {
  * input that names none could write anywhere, so it goes to the person.
  */
 function editsInside(input: unknown, scratch: string): boolean {
-  if (!input || typeof input !== 'object') return false;
-  const fields = input as Record<string, unknown>;
-  const paths = ['file_path', 'notebook_path', 'path', 'filePath', 'paths'].flatMap((key) => {
-    const value = fields[key];
-    if (typeof value === 'string') return [value];
-    return Array.isArray(value) ? value : [];
-  });
+  // A path field that holds anything but a string counts as a path CrewKite cannot place.
+  const paths = editPathValues(input);
   return (
     paths.length > 0 &&
     paths.every((path) => typeof path === 'string' && path !== '' && inScratch(scratch, path))
