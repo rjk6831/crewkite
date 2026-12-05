@@ -4,7 +4,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## Unreleased
 
-### 1.0.0
+### 0.4.0
 
 - A refused branch push prints the reason and next step in the CLI. Changes shows push success only for the currently accepted commit.
 - Changing the composer model or effort on a new thread sets the Builder to the same choice. A saved crew uses that Builder when assigning its unpinned roles.
