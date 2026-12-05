@@ -95,6 +95,7 @@ import {
   fixerBrief,
   handoffReason,
   localSliceBrief,
+  localSliceReviewContext,
   planRetryText,
   reportBrief,
   reportChallengeBrief,
@@ -1694,6 +1695,10 @@ export class PlanRunner {
     const id = slice.id;
     const source = this.source(task.id, plan);
     const brief = source?.slices.find((value) => value.id === id);
+    const evidence =
+      selection.family === 'local'
+        ? localEvidenceBytes(this.host.localContext(selection.model) ?? 4096)
+        : undefined;
     let text: string;
     if (lane.step === 'build') {
       if (!source || !brief || !slice.assignment) {
@@ -1704,7 +1709,7 @@ export class PlanRunner {
       // Local gets the compact brief, since its window has to hold the files as well.
       const report = !!this.host.reportThread?.(task.id);
       text =
-        selection.family === 'local'
+        evidence !== undefined
           ? localSliceBrief(source, brief, report)
           : sliceBrief(source, brief, slice.assignment.reason, report);
     } else if (lane.step === 'review') text = this.host.reviewBrief;
@@ -1715,10 +1720,6 @@ export class PlanRunner {
       const checked = slice.turnId ? this.briefs.get(slice.turnId) : undefined;
       if (slice.turnId) this.briefs.delete(slice.turnId);
       const last = slice.turnId ? this.host.turn(slice.turnId) : undefined;
-      const evidence =
-        selection.family === 'local'
-          ? localEvidenceBytes(this.host.localContext(selection.model) ?? 4096)
-          : undefined;
       text =
         (evidence !== undefined && checked?.failures
           ? checkFixBrief(checked.failures, evidence)
@@ -1728,8 +1729,6 @@ export class PlanRunner {
           last?.role === 'challenger' ? 'challenge' : 'review',
           evidence,
         );
-      if (selection.family === 'local' && source && brief)
-        text = `${text}\n\nScope of the original slice:\n${localSliceBrief(source, brief)}`;
     } else
       text = resolveBrief({
         slice,
@@ -1737,6 +1736,15 @@ export class PlanRunner {
         folder: laneFolder(this.host.scratchDirectory(task.id), id),
         conflicts: slice.conflicts ?? [],
       });
+    if (
+      evidence !== undefined &&
+      source &&
+      brief &&
+      lane.step !== 'build' &&
+      lane.step !== 'resolve'
+    ) {
+      text = `${text}\n\n${localSliceReviewContext(source, brief, plan, Math.floor(evidence / 3))}`;
+    }
     const started = this.host.beginLane(
       task,
       thread,

@@ -13,8 +13,10 @@ import {
   type ChatAttachment,
   type ChatCheck,
   type ChatFamily,
+  type ChatPlan,
   type ChatPlanFileRange,
   type ChatPlanSlice,
+  type ChatPlanState,
   type ChatRole,
   familyName,
   MAX_PLAN_FILE_RANGE_LINES,
@@ -22,6 +24,7 @@ import {
   MAX_PLAN_SLICES,
   PROJECT_NOTES_BYTES,
   PROJECT_NOTES_MAX,
+  planOrder,
   projectNotesBytes,
   renderProjectNotes,
   WRITING_RULES,
@@ -368,7 +371,9 @@ export function reviewContext(
 ): string {
   const lines = [
     `You are reviewing changes in the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
-    `Review the current changes in that copy against the base commit ${base}.`,
+    localEvidence === undefined
+      ? `Review the current changes in that copy against the base commit ${base}.`
+      : `Review the current slice. The comparison against base commit ${base} can also include work inherited from other slices.`,
     readOnlyRules(family, 'check a change against the code around it'),
     'List your findings ordered by severity, most severe first. For each one, name the file and the line, say what is wrong and why it matters, and say what you would change. If you find nothing worth reporting, say so in one sentence.',
     ...(statesFindings
@@ -742,6 +747,54 @@ export function localSliceBrief(
     .join('\n\n');
 }
 
+/** The review and repair can see earlier merges in the diff and only plans for work still ahead. */
+export function localSliceReviewContext(
+  source: Pick<ChatPlan, 'goal' | 'slices'>,
+  slice: ChatPlanSlice,
+  plan: Pick<ChatPlanState, 'slices'>,
+  bytes: number,
+): string {
+  const byId = new Map(plan.slices.map((item) => [item.id, item]));
+  const downstream = new Set([slice.id]);
+  for (const id of planOrder(plan.slices) ?? []) {
+    if (byId.get(id)?.depends.some((dependency) => downstream.has(dependency))) downstream.add(id);
+  }
+  const others = plan.slices.filter(({ id }) => id !== slice.id);
+  const pending = others
+    .filter(({ id, status }) => status !== 'done' && downstream.has(id))
+    .sort((a, b) => Number(b.depends.includes(slice.id)) - Number(a.depends.includes(slice.id)))
+    .map(({ id, title }) => {
+      const detail = oneLine(source.slices.find((item) => item.id === id)?.brief ?? '');
+      const excerpt = detail && detail !== oneLine(title) ? ` ${fitted(detail, 144)}` : '';
+      return quoted(
+        `Pending slice ${id} depends on this work: ${fitted(oneLine(title), 72)}${excerpt}`,
+      );
+    });
+  const completed = others
+    .filter(({ status }) => status === 'done')
+    .map(({ id, title, readOnly }) =>
+      quoted(`${readOnly ? 'Completed' : 'Merged'} slice ${id}: ${fitted(oneLine(title), 72)}`),
+    );
+  const completedBytes =
+    pending.length && completed.length ? Math.floor(bytes / 4) : completed.length ? bytes : 0;
+  const scope = [
+    `Task: ${fitted(oneLine(slice.brief), Math.floor(bytes / 2))}`,
+    slice.files.length ? `Files:\n${sliceFiles(slice)}` : '',
+    `Goal: ${oneLine(source.goal)}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return [
+    `Scope of slice ${slice.id}`,
+    fitted(quoted(scope), bytes),
+    ...fitEvidenceLines(pending, bytes - completedBytes),
+    ...fitEvidenceLines(completed, completedBytes),
+    'Files listed in the slice guide where to look. Check related files when needed. A shared diff can include earlier slices. Before treating an interface as unused, check the planned consumers. Look for defects this slice introduces or inherits that affect its work.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 const FIXER_REVIEW_CHARACTERS = 16_000;
 
 /**
@@ -761,7 +814,9 @@ export function fixerBrief(
         ? `${review.slice(0, FIXER_REVIEW_CHARACTERS).toWellFormed()} [trimmed]`
         : review;
   return [
-    `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`,
+    evidenceBytes === undefined
+      ? `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`
+      : `Check the findings from the ${from} against this slice and its plan. Fix the defects that apply. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
     `The ${from}:\n\n${evidenceBytes === undefined ? quoted(text.trim()) : text}`,
   ].join('\n\n');

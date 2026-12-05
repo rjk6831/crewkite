@@ -10278,6 +10278,120 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
   }
 });
 
+test('Local review and repair see completed slices and the work that still depends on them', {
+  timeout: 10000,
+}, async (t) => {
+  const now = createTestClock().now();
+  const files = ['shared.txt', 'first-reader.txt', 'second-reader.txt'];
+  const plan = {
+    planId: 'p1',
+    goal: 'Add shared data and two readers.',
+    slices: [
+      'Add shared data',
+      'Add the first reader',
+      'Add a second reader of the shared data',
+    ].map((title, index) => ({
+      id: index + 1,
+      title,
+      brief: index === 2 ? 'Import the shared reader helper.' : title,
+      files: [files[index]],
+      depends: index === 0 ? [] : [index],
+      difficulty: 'easy',
+      readOnly: false,
+    })),
+  };
+  const write = (path: string, content: string): ChatScriptStep[] => [
+    {
+      kind: 'tool',
+      callId: 'w',
+      toolKind: 'edit',
+      title: `Write ${path}`,
+      write: { path, content },
+    },
+    ...textReply('Updated the reader.'),
+  ];
+  const pass = textReply('Findings: 0');
+  const findings = 'The first reader discards an input. The shared data looks unused.';
+  const local = createScriptedChatAdapter({
+    family: 'local',
+    turns: [
+      write(files[0], 'shared data\n'),
+      pass,
+      write(files[1], 'drops input\n'),
+      textReply(`${findings}\nFindings: 2`),
+      write(files[1], 'preserves input\n'),
+      pass,
+      write(files[2], 'uses shared data\n'),
+      pass,
+    ],
+  });
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``)],
+  });
+  const fixture = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([
+      ['openai', openai],
+      ['local', local],
+    ]),
+    catalog: () => ({
+      families: [familyEntry('openai', 50, null, now), familyEntry('local', 90, null, now)],
+    }),
+    localContext: () => 4096,
+    localSliceFits: () => true,
+  });
+  const { store, service, taskId, root } = fixture;
+  const choice = pick('local');
+  const configured = store.transaction(() =>
+    service.configure({
+      taskId,
+      crew: {
+        name: 'Tandem',
+        members: [
+          { role: 'orchestrator', selection: pick('openai') },
+          { role: 'builder', selection: choice },
+          { role: 'reviewer', selection: choice },
+        ],
+      },
+      flightMode: 'glide',
+      permissionPolicy: 'allow-all',
+    }),
+  );
+  assert.equal(configured.outcome, 'applied');
+  const ended = next(
+    fixture,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^(Crew finished|Plan stopped|Plan paused)/.test((event.payload as { text: string }).text),
+  );
+  assert.equal(fixture.send(plan.goal, choice).outcome, 'applied');
+  assert.match(((await ended).payload as { text: string }).text, /^Crew finished/);
+  const sliceTurns = new Set(
+    fixture
+      .read()
+      .turns.filter(({ slice }) => slice === 2)
+      .map(({ id }) => id),
+  );
+  const requests = local.requests.filter(({ turnId }) => sliceTurns.has(turnId));
+  assert.deepEqual(
+    requests.map(({ role }) => role),
+    ['assistant', 'reviewer', 'fixer', 'reviewer'],
+  );
+  for (const request of requests.slice(1)) {
+    assert.match(request.prompt, /Scope of slice 2.*first-reader\.txt/s);
+    assert.match(request.prompt, /Pending slice 3 depends on this work: Add a second reader/);
+    assert.match(request.prompt, /Import the shared reader helper/);
+    assert.match(request.prompt, /Merged slice 1: Add shared data/);
+    assert.match(request.prompt, /Check related files when needed/);
+  }
+  assert.match(requests[1].systemContext, /Review the current slice/);
+  assert.match(requests[2].prompt, /Fix the defects that apply/);
+  assert.ok(requests[2].prompt.includes(findings));
+  const scratch = chatScratchDirectory(dirname(root), taskId);
+  assert.equal(readFileSync(join(scratch, files[0]), 'utf8'), 'shared data\n');
+  assert.equal(readFileSync(join(scratch, files[1]), 'utf8'), 'preserves input\n');
+});
+
 test('Local slices keep planning, repair and review in the reported window', {
   timeout: 30000,
 }, async (t) => {
