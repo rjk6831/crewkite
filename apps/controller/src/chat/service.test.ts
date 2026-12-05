@@ -10052,7 +10052,7 @@ async function sideThread(t: TestContext, side: ChatScriptStep[], retry: ChatScr
   const families = (['openai', 'anthropic', 'google'] as const).map((family) =>
     familyEntry(family, 50, null, now),
   );
-  const google = scripted('google', [retry]);
+  const google = Object.assign(scripted('google', [retry]), { connectionModes: ['api'] as const });
   const thread = standalone(t, {
     adapters: new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
@@ -10060,6 +10060,7 @@ async function sideThread(t: TestContext, side: ChatScriptStep[], retry: ChatScr
       ['google', google],
     ]),
     catalog: () => ({ families }),
+    signedOut: (family) => family === 'google',
   });
   const free = settles(thread);
   thread.send('Implement netMinor.', pick('openai'));
@@ -10113,11 +10114,27 @@ test('a side question retried on another family answers in place and leaves the 
       ),
     );
   assert.equal(retryOn('anthropic', thread.side.id).reason, 'family-tried');
+  // The builder's connection cannot stand in for the signed-out subscription on a side question.
+  assignConnection(
+    thread.store,
+    thread.taskId,
+    'builder',
+    apiConnection('con_01KA0000000000000000000001', 'google', thread.clock.now()),
+  );
+  assert.equal(retryOn('google', thread.side.id).reason, 'provider-signed-out');
+  const connectionId = 'con_01KA0000000000000000000002';
+  assignConnection(
+    thread.store,
+    thread.taskId,
+    'thread',
+    apiConnection(connectionId, 'google', thread.clock.now()),
+  );
   const answered = turnReaches(thread, 'done');
   const retried = retryOn('google', thread.side.id);
   assert.equal(retried.outcome, 'applied', JSON.stringify(retried));
   const retry = await answered;
   const read = thread.read();
+  assert.equal(retry.connectionId, connectionId);
   assert.equal(retry.userMessageId, thread.side.userMessageId);
   assert.deepEqual(
     read.turns.map((turn) => [turn.role, turn.selection.family, turn.state]),

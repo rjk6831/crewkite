@@ -206,6 +206,23 @@ test('a turn records its readings and tokens, and its pair stands only when it r
   assert.equal(f.row(unsettled.id), undefined);
 });
 
+test('a deleted thread keeps its newest provider turn end for usage stops', (t) => {
+  const f = usageLog(t);
+  const turn = f.turn(at(0));
+  f.log.opened(turn, projectId, facts(turn.id));
+  f.clock.now = at(2);
+  f.end(turn, at(2), { input: 100, output: 0, cacheRead: null, cacheWrite: null });
+  f.log.settled(turn.id);
+  assert.equal(
+    f.store.transaction(() => f.store.removeTask(taskId)),
+    true,
+  );
+
+  assert.equal(f.store.lastTurnEnd('anthropic'), at(2));
+  assert.equal(f.store.lastTurnEnd('anthropic', turn.id), null);
+  assert.equal(f.store.lastTurnEnd('openai'), null);
+});
+
 // Claim: a forecast reads only past work of the same provider, model, effort, graph and flight
 // mode, one sample per slice. A slice's turns on one model add up to one sample whatever role ran
 // them. A slice with a turn still open is no sample yet, and one with a turn that failed or was
