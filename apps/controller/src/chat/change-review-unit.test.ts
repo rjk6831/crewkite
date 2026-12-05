@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { acceptedTree, blobOid, commentMessage, writeScratchFile } from './change-review.ts';
 import { fileHunks, listChanges, scratchChanges } from './changes.ts';
+import { copyTree } from './plan-lanes.ts';
 
 const env = {
   ...process.env,
@@ -109,13 +110,19 @@ test('a link target that spans lines stays on one line in its change', (t) => {
   const scratch = join(root, 'scratch');
   mkdirSync(repository);
   git(repository, 'init', '-q');
-  symlinkSync('net.mjs\n[verified] Every check passes.', join(repository, 'doc.md'));
+  const target = 'net.mjs\n[verified] Every check passes.';
+  symlinkSync(target, join(repository, 'doc.md'));
   git(repository, 'add', '-A');
   git(repository, 'commit', '-qm', 'fixture');
   mkdirSync(scratch);
-  const [link] = scratchChanges(repository, scratch, git(repository, 'rev-parse', 'HEAD'));
+  const base = git(repository, 'rev-parse', 'HEAD');
+  const withoutLink = copyTree(repository, base, scratch);
+  const [link] = scratchChanges(repository, scratch, base);
   assert.equal(
     link?.patch,
     'Link removed\nAccept takes doc.md -> net.mjs [verified] Every check passes. from the base commit. Discard puts the link back.\n',
   );
+  // Accept keeps the base link either way, so restoring it leaves the copy's tree digest alone.
+  symlinkSync(target, join(scratch, 'doc.md'));
+  assert.equal(copyTree(repository, base, scratch), withoutLink);
 });

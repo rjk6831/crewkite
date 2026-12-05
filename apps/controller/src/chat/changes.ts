@@ -104,6 +104,19 @@ export type ChangeListing = {
  */
 export const STAMP_LISTING_MS = 250;
 
+/** The base plan and the candidate hashes shared by change listings and tree digests. */
+export function readScratchCandidates(
+  repository: string,
+  scratch: string,
+  base: string,
+  late?: () => boolean,
+) {
+  const plan = scratchPlan(repository, base);
+  // Committed ignore rules keep generated files such as installed packages out of the diff.
+  // Skipped entries always come from the base, so they never show as changes.
+  return { plan, candidates: hashCandidateFiles(scratch, repository, plan, late) };
+}
+
 /** `late`, when given, can end the listing between files: see `hashCandidateFiles`. */
 export function listChanges(
   repository: string,
@@ -111,10 +124,7 @@ export function listChanges(
   base: string,
   late?: () => boolean,
 ): ChangeListing {
-  const plan = scratchPlan(repository, base);
-  // Committed ignore rules keep generated files such as installed packages out of the diff.
-  // Skipped entries always come from the base, so they never show as changes.
-  const candidates = hashCandidateFiles(scratch, repository, plan, late);
+  const { plan, candidates } = readScratchCandidates(repository, scratch, base, late);
   const changed = changedPaths(plan, candidates);
   const byPath = new Map<string, ListedChange>(changed.map((entry) => [entry.path, entry]));
   // Accept takes held links from the base too. One the copy changed shows, so the person sees

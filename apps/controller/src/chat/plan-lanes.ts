@@ -29,7 +29,7 @@ import {
   readPlannedBlobs,
   scratchPlan,
 } from '../host/source.ts';
-import { changedPaths } from './changes.ts';
+import { changedPaths, readScratchCandidates } from './changes.ts';
 import { copyScratch } from './scratch-copy.ts';
 
 // Parallel plan slices (ADR 0045, amendment of 2026-10-28). Each slice runs in its own scratch
@@ -155,7 +155,7 @@ export function treeDigest(files: Iterable<CandidateHash>): string {
 
 /** The thread copy's tree digest, read from disk. */
 export function copyTree(root: string, base: string, threadScratch: string): string {
-  return treeDigest(hashCandidateFiles(threadScratch, root, scratchPlan(root, base)));
+  return treeDigest(readScratchCandidates(root, threadScratch, base).candidates);
 }
 
 /**
