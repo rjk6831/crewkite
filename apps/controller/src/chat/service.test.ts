@@ -7118,7 +7118,8 @@ test('remove project deletes its threads, records and base refs and leaves its f
 }, async (t) => {
   const group = 4812;
   const thread = await checkCopy(t, { deps: { groupAbsent: (value) => value !== group } });
-  const { store, taskId, scratch, root, clock } = thread;
+  const { store, taskId, scratch, root, clock, built } = thread;
+  const endedAt = clock.now();
   const task = store.get('task', taskId) as Task;
   const projectId = task.projectId;
   store.db
@@ -7157,11 +7158,34 @@ test('remove project deletes its threads, records and base refs and leaves its f
         "INSERT INTO slice_results(id,project_id,task_id,anchor_turn_id,step,body,started_at) VALUES ('sr_1',?,?,'trn_1','build','{}',?)",
       )
       .run(projectId, taskId, clock.now());
+    const launch: ChatTurn = {
+      ...built,
+      id: `trn_${'1'.repeat(26)}`,
+      sequence: built.sequence + 1,
+      selection: { ...built.selection, family: 'google' },
+      state: 'failed',
+      assistantMessageId: null,
+      stopReason: 'error',
+      failure: {
+        stage: 'launch',
+        kind: 'client-missing',
+        message: 'The client did not start.',
+        nextAction: 'Check the connection.',
+        providerMessage: null,
+        method: null,
+        code: null,
+        resetsAt: null,
+      },
+    };
     store.db
-      .prepare(
-        "INSERT INTO turn_usage(turn_id,project_id,task_id,family,model,effort,flight,unit,anchor,account,pair,body,started_at) VALUES ('trn_1',?,?,'openai','m','default','glide','send','trn_1','openai:1','open','{}',?)",
-      )
-      .run(projectId, taskId, clock.now());
+      .prepare('INSERT INTO chat_turns(id,task_id,sequence,body) VALUES (?,?,?,?)')
+      .run(launch.id, taskId, launch.sequence, JSON.stringify(launch));
+    const usage = store.db.prepare(
+      `INSERT INTO turn_usage(turn_id,project_id,task_id,family,model,effort,flight,unit,anchor,account,pair,body,started_at,ended_at)
+       VALUES (?1,?2,?3,?4,'m','default','glide','send',?1,?4 || '#0','lost','{}',?5,?5)`,
+    );
+    usage.run('trn_1', projectId, taskId, 'anthropic', endedAt);
+    usage.run(launch.id, projectId, taskId, 'google', endedAt);
   });
   const repo = (...args: string[]) => git(root, args).toString();
   assert.match(repo('for-each-ref', 'refs/crewkite'), /threads/);
@@ -7234,6 +7258,15 @@ test('remove project deletes its threads, records and base refs and leaves its f
   );
   assert.equal(repo('for-each-ref', 'refs/crewkite'), '');
   assert.deepEqual(folder(), before);
+  // Keep the reading floor even for a deleted thread's usage row or a turn from before the log.
+  const reopened = new Store(join(dirname(root), 'state.sqlite'));
+  try {
+    assert.equal(reopened.readingFloor('openai'), built.endedAt);
+    assert.equal(reopened.readingFloor('anthropic'), endedAt);
+    assert.equal(reopened.readingFloor('google'), null);
+  } finally {
+    reopened.close();
+  }
   const restarted = thread.start();
   restarted.recover();
   await restarted.close();

@@ -196,12 +196,13 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-one new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-two new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
-  // each turn's usage and the sign-in epoch of each provider.
+  // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
+  // floors left by removed projects.
   const { database, before } = releasedHome(
     t,
     22,
@@ -241,6 +242,7 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'recipe_versions',
         'recipes',
         'remote_effects',
+        'removed_project_usage_floors',
         'repository_policies',
         'slice_results',
         'turn_usage',

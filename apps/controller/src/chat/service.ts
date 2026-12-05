@@ -3005,6 +3005,7 @@ export class ChatService {
     const later: (() => void)[] = [];
     try {
       this.deps.store.savepoint('remove_project', () => {
+        this.deps.store.preserveProjectUsageFloor(project.id);
         for (const [task, removal] of removals)
           if (!this.removeThread(task, removal, later)) throw new ProjectStays();
         if (!this.deps.store.removeProject(project.id)) throw new ProjectStays();
