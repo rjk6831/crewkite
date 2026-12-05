@@ -32,6 +32,37 @@ test('each family sends its own command for every card action', () => {
     sent('sign-out').map((command) => command.command),
     ['SignOutOpenAi', 'SignOutProvider', 'SignOutProvider'],
   );
+  // The fetch action is Check again with the press on it, which also fetches with no copy.
+  assert.deepEqual(actionCommand('fetch', 'openai', google), {
+    command: 'CheckProviderClient',
+    payload: { family: 'openai', fetch: true },
+  });
+});
+
+test('Check again and the fetch action say a fetch started only when the controller started one', () => {
+  const rows: [string, 'check' | 'fetch', string | undefined, string][] = [
+    ['Check again with nothing to fetch', 'check', undefined, 'Checked at 9:41.'],
+    [
+      'Check again that started a fetch',
+      'check',
+      'client-fetch-started',
+      'Checked at 9:41. A fetch of its own copy started. The card updates when it ends.',
+    ],
+    [
+      'a fetch press that started nothing',
+      'fetch',
+      undefined,
+      'Checked at 9:41. No fetch started. The line above says why.',
+    ],
+    [
+      'a fetch press while one runs',
+      'fetch',
+      'client-fetch-running',
+      'Checked at 9:41. A fetch of its own copy is still running. The card updates when it ends.',
+    ],
+  ];
+  for (const [name, id, reason, line] of rows)
+    assert.equal(actionResult(id, 'openai', { ok: true, reason }, '9:41'), line, name);
 });
 
 test('a Refresh models press sent on a Google setup a background read has moved past goes out again on the current setup, a second refusal is shown and Connect goes out once', async () => {

@@ -18,10 +18,12 @@ import {
 import { type NativeLaunch, startNativeTask } from './native-discovery.ts';
 import { turnInterruptParams, writableSandbox } from './protocol.ts';
 import {
+  diagnosticField,
   NoticeCensus,
   nativeTaskAdmitted,
   parseAdvisoryThreadStatus,
   type ReplacementDiagnostic,
+  writerSandbox,
 } from './replacement.ts';
 
 const text = (limit: number) =>
@@ -198,7 +200,10 @@ export class RepositoryTranscript {
     });
   }
   private readonly now: () => number;
-  private refuse(cause: ReplacementDiagnostic['cause'] = 'correlation'): never {
+  private refuse(
+    cause: ReplacementDiagnostic['cause'] = 'correlation',
+    field: ReplacementDiagnostic['field'] = null,
+  ): never {
     this.failure ??= Object.freeze({
       stage: this.step,
       site: this.site,
@@ -212,7 +217,7 @@ export class RepositoryTranscript {
       itemTypeHash: this.itemTypeHash,
       rpcCode: null,
       rpcField: null,
-      field: null,
+      field,
     });
     throw new Error('The native repository transcript was refused.');
   }
@@ -221,17 +226,10 @@ export class RepositoryTranscript {
     const now = this.now();
     if (!Number.isFinite(now) || now >= this.deadline) this.refuse('deadline');
   }
-  private sandbox(value: unknown) {
-    const policy = z
-      .object({
-        type: z.literal('workspaceWrite'),
-        writableRoots: z.array(text(4096)).max(1),
-        networkAccess: z.literal(false),
-        excludeTmpdirEnvVar: z.boolean().optional(),
-        excludeSlashTmp: z.boolean().optional(),
-      })
-      .parse(value);
-    if (policy.writableRoots.some((root) => resolve(root) !== this.plan.scratchPath))
+  private sandbox(value: unknown, field: 'sandbox' | 'sandboxPolicy') {
+    const policy = writerSandbox.workspaceWrite.safeParse(value);
+    if (!policy.success) this.refuse('validation', field);
+    if (policy.data.writableRoots.some((root) => resolve(root) !== this.plan.scratchPath))
       this.refuse('admission');
   }
   private activity(type: string, state: RepositoryActivity['state'], raw: unknown) {
@@ -379,7 +377,7 @@ export class RepositoryTranscript {
         this.message(z.record(z.string(), z.unknown()).parse(decoded));
       } catch (error) {
         if (this.failure) throw error;
-        this.refuse('validation');
+        this.refuse('validation', diagnosticField(error));
       }
     }
   }
@@ -435,6 +433,7 @@ export class RepositoryTranscript {
       }
       if (!this.waiting || value.id !== (this.step === 'thread' ? 10 : 11)) this.refuse();
       if (this.step === 'thread') {
+        this.site = 'thread-response';
         const response = z
           .object({
             thread: z.object({ id, ephemeral: z.literal(true) }),
@@ -446,9 +445,10 @@ export class RepositoryTranscript {
             serviceTier: z.literal('default'),
             reasoningEffort: z.literal(this.plan.effort),
             sandbox: z.unknown(),
+            activePermissionProfile: writerSandbox.profile,
           })
           .parse(value.result);
-        this.sandbox(response.sandbox);
+        this.sandbox(response.sandbox, 'sandbox');
         if (this.threadId && this.threadId !== response.thread.id) this.refuse();
         this.threadId = response.thread.id;
         this.step = 'turn';
@@ -512,6 +512,7 @@ export class RepositoryTranscript {
     const identity = z.object({ threadId: id }).parse(raw);
     if (!this.threadId || identity.threadId !== this.threadId) this.refuse();
     if (method === 'thread/settings/updated') {
+      this.site = 'thread-settings';
       const settings = z
         .object({
           threadSettings: z.object({
@@ -523,10 +524,11 @@ export class RepositoryTranscript {
             approvalPolicy: z.literal('never'),
             approvalsReviewer: z.literal('user'),
             sandboxPolicy: z.unknown(),
+            activePermissionProfile: writerSandbox.profile,
           }),
         })
         .parse(raw).threadSettings;
-      this.sandbox(settings.sandboxPolicy);
+      this.sandbox(settings.sandboxPolicy, 'sandboxPolicy');
       return;
     }
     if (method === 'thread/status/changed') {

@@ -20,22 +20,25 @@ import { clientRecord } from './client-record.ts';
 import { fileDigestSync } from './file-digest.ts';
 import { platformGate } from './platform.ts';
 
-// The chat path and the Google quota reader accept a range of client builds (ADR 0009, amendment
-// of 2026-10-31). The writer profiles keep their exact digest pins. Each row names the build I
-// tested, the oldest build CrewKite accepts and the command that updates the client.
+// Chat, the writers and the Google quota reader accept a range of client builds (ADR 0009,
+// amendment of 2026-10-31, and ADR 0072). Each row names the build I tested, the oldest build
+// CrewKite accepts and the command that updates the client.
 export const CLIENT_VERSIONS = {
   openai: {
     name: 'Codex',
     command: 'codex',
     tested: '0.163.0',
-    // For this client the version is information (ADR 0048). Every build runs; the replies and the
-    // connect-time probe decide what a turn may use. checkedOn is the day the protocol check last
-    // passed against the tested build. 0.133.0 is the oldest build whose read-only turns read
-    // through a permission profile; older ones ask before each command.
+    // For this client the version is information (ADR 0048). Chat runs every build; the replies
+    // and the connect-time probe decide what a turn may use. The writers need the minimum.
+    // checkedOn is the day the protocol check last passed against the tested build. 0.133.0 is
+    // the oldest build whose read-only turns read through a permission profile; older ones ask
+    // before each command, which a writer has no one to answer.
     checkedOn: '2 Nov 2026',
     information: true,
     minimum: '0.133.0',
     update: 'npm install -g @openai/codex@latest',
+    // The desktop app carries its own copy, which CrewKite finds and runs.
+    install: 'Install it with npm install -g @openai/codex@latest, or install the ChatGPT app',
     // The client inside the desktop app is 299 MB in 0.169.0-alpha.11.1, and the npm build of
     // 0.163.0 is 250 MB. A file over the bound is skipped without a word, and the card then names
     // an older copy. host/worker.ts refuses a command executable over 512 MiB, so a higher bound
@@ -190,30 +193,60 @@ export function clientVersionStatus(
   family: ClientFamily,
   found:
     | { state: 'missing' | 'unavailable'; detail?: string }
-    | { state: 'untrusted'; path: string; why: 'shared-write' | 'shared-folder' | 'foreign-owner' }
+    | {
+        state: 'untrusted';
+        path: string;
+        why: 'shared-write' | 'shared-folder' | 'foreign-owner';
+        /** The owner of the file or folder, so a fix for one root owns names sudo. */
+        owner?: number;
+        managed?: string | null;
+      }
     | { state: 'version'; path: string; version: string | null; managed?: string | null }
-    | { state: 'pinned'; version: string },
+    | {
+        /** A copy whose file and version pass and whose flags or replies did not. */
+        state: 'refused';
+        path: string;
+        version: string;
+        check: string;
+        reason: string;
+        managed?: string | null;
+      },
   override?: ClientRowOverride,
 ): ClientVersionStatus {
   const row = { ...CLIENT_VERSIONS[family], ...override };
   const parsed =
-    found.state === 'version' || found.state === 'pinned'
+    found.state === 'version' || found.state === 'refused'
       ? parseClientVersion(found.version ?? '')
       : null;
-  // A pinned writer profile matched the tested build by its digest, so it is the tested build.
   const state: ClientVersionState =
-    found.state === 'pinned'
-      ? 'tested'
-      : found.state === 'version'
-        ? clientVersionState(found.version, row)
+    found.state === 'version'
+      ? clientVersionState(found.version, row)
+      : found.state === 'refused'
+        ? 'untrusted'
         : found.state;
-  const version = parsed?.text ?? (found.state === 'pinned' ? found.version : null);
+  const version = parsed?.text ?? null;
   const checked = 'checkedOn' in row ? `Checked with ${row.tested} on ${row.checkedOn}` : null;
   // A row marked as information accepts every build and says what the probe decides. Other rows
   // refuse a build below the minimum.
   const information = 'information' in row;
   const informed = information && (state === 'older' || state === 'newer');
-  const named = `${row.name} ${version} found${found.state === 'version' ? (override?.where ?? place(family, found.path, found.managed)) : ''}`;
+  const where =
+    found.state === 'version' || found.state === 'refused'
+      ? (override?.where ?? place(family, found.path, found.managed))
+      : '';
+  const named = `${row.name} ${version} found${where}`;
+  // A refused copy outside the search path is named by where it sits, any other by its path.
+  const path = 'path' in found ? found.path : null;
+  const copy =
+    path === null
+      ? ''
+      : found.state === 'untrusted'
+        ? place(family, path, found.managed) || ` at ${path}`
+        : where || ` at ${path}`;
+  // The shell reads a path in single quotes as it is, apart from a single quote itself.
+  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  // A file root owns needs root to change, so the fix names sudo.
+  const sudo = found.state === 'untrusted' && found.owner === 0 ? 'sudo ' : '';
   const message = (() => {
     if (information && checked !== null)
       switch (state) {
@@ -236,27 +269,53 @@ export function clientVersionStatus(
         return `${named}. ${checked ?? `Tested with ${row.tested}`}; a newer build runs while its flags and replies match what CrewKite sends.`;
       case 'supported':
         return `${named}. ${checked ?? `Tested with ${row.tested}`}; builds from ${row.minimum} on are supported.`;
+      // Each refusal names the copy, the check it failed and the step that fixes it.
       case 'older':
-        return `${row.name} ${version} is older than the minimum ${row.minimum}. Update it with ${row.update}, then press Check again.`;
+        return `${row.name} ${version}${copy} failed the version check: it is older than the minimum ${row.minimum}. Update it with ${row.update}, then press Check again.`;
       case 'unreadable':
-        return `CrewKite could not read the version of ${row.name} at ${found.state === 'version' ? found.path : row.command}. Run ${row.command} --version in a terminal to see why, then check again.`;
+        return `${row.name}${copy} failed the version check: it gave no version CrewKite could read. Run ${quoted(found.state === 'version' ? found.path : row.command)} --version in a terminal to see why, then press Check again.`;
       case 'untrusted': {
+        if (found.state === 'refused')
+          return `${row.name} ${version}${copy} failed the ${found.check}. ${found.reason} CrewKite will not run it. Update it, then press Check again.`;
         const path = found.state === 'untrusted' ? found.path : row.command;
         const why = found.state === 'untrusted' ? found.why : 'shared-write';
         return why === 'foreign-owner'
-          ? `${row.name} at ${path} belongs to another account, so CrewKite will not run it.`
+          ? `${row.name}${copy} failed the owner check: it belongs to another account, so CrewKite will not run it. Install a copy of your own, then press Check again.`
           : why === 'shared-folder'
-            ? `${row.name} at ${path} is in a folder other users can change, so CrewKite will not run it.`
-            : `${row.name} at ${path} can be changed by other users, so CrewKite will not run it.`;
+            ? `${row.name}${copy} failed the folder check: other users can change its folder, so CrewKite will not run it. Remove their write access with ${sudo}chmod o-w ${quoted(dirname(path))}, then press Check again.`
+            : `${row.name}${copy} failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with ${sudo}chmod go-w ${quoted(path)}, then press Check again.`;
       }
+      // The fix is to install a copy. A controller that may fetch also offers its own (ADR 0072).
       case 'missing':
-        return `${row.name} was not found. Install it and sign in, then check again.`;
+        return 'install' in row
+          ? `${row.name} was not found on this computer. ${row.install}, then press Check again.`
+          : `${row.name} was not found on this computer. Install it and sign in, then press Check again.`;
       default:
         return found.state === 'unavailable' && found.detail
           ? found.detail
           : `${row.name} cannot run on this computer.`;
     }
   })();
+  // The copy and the check in one short sentence, for the coding line. The card keeps the full
+  // line with the fix.
+  const check =
+    found.state === 'refused'
+      ? found.check
+      : found.state === 'untrusted'
+        ? {
+            'foreign-owner': 'owner check',
+            'shared-folder': 'folder check',
+            'shared-write': 'file check',
+          }[found.why]
+        : 'version check';
+  const summary =
+    state === 'missing'
+      ? `${row.name} was not found on this computer.`
+      : state === 'older' && informed
+        ? `${row.name} ${version} is older than ${row.minimum}, the oldest build the writers run.`
+        : state === 'older' || state === 'unreadable' || state === 'untrusted'
+          ? `${row.name}${version ? ` ${version}` : ''}${copy} failed the ${check}.`
+          : null;
   return {
     state,
     accepted: informed || ACCEPTED.has(state),
@@ -264,6 +323,7 @@ export function clientVersionStatus(
     tested: row.tested,
     minimum: row.minimum,
     message: message.slice(0, 1024),
+    ...(summary ? { summary: summary.slice(0, 300) } : {}),
     ...('checkedOn' in row ? { checkedOn: row.checkedOn } : {}),
     ...recordFields(family, version),
   };
@@ -370,6 +430,8 @@ export type FindOptions = {
   timeoutMs?: number;
   /** Reads the file for its digest. Tests pass one that fails. */
   hash?: (path: string) => string;
+  /** Copies refused by digest. findClient reads them from CrewKite's folder when none are given. */
+  refused?: ManagedRecord['refused'];
   /**
    * Use only versions already read. A file that needs a fresh read counts as unreadable and is
    * not run, for callers inside a database transaction.
@@ -391,8 +453,22 @@ export function findClient(family: ClientFamily, options: FindOptions): FoundCli
   for (const found of accepted)
     if (!best?.client || newerClientVersion(found.client.version, best.client.version))
       best = found;
-  const found: FoundClient = best ??
+  let found: FoundClient = best ??
     first ?? { status: clientVersionStatus(family, { state: 'missing' }) };
+  // A copy that failed a file or version check could be the newer one, so the card names it and
+  // its fix beside the copy that runs. A copy below the minimum is older than any that runs. A
+  // cached-only read reports a file it has not read yet as unreadable, which says nothing.
+  const failed =
+    first?.status.state === 'untrusted' ||
+    (first?.status.state === 'unreadable' && !options.cachedOnly);
+  if (best && first && failed)
+    found = {
+      ...best,
+      status: {
+        ...best.status,
+        message: `${best.status.message} ${first.status.message}`.slice(0, 1024),
+      },
+    };
   return found.client && options.managed !== undefined
     ? {
         ...found,
@@ -402,6 +478,56 @@ export function findClient(family: ClientFamily, options: FindOptions): FoundCli
         },
       }
     : found;
+}
+
+const fetchLabel = (family: ClientFamily) => `Fetch CrewKite's own ${CLIENT_VERSIONS[family].name}`;
+
+/**
+ * The card's fetch action, for a status where no copy passes. OpenAI and Anthropic fetch into
+ * CrewKite's own folder on macOS on Apple silicon (ADR 0061, ADR 0072). Only a controller that may
+ * fetch calls this, so a bench that cannot fetch shows the fix alone. A copy that failed its file,
+ * owner or version check stays as it is. With no copy on the device the fetch waits for the
+ * person's press, and the install step stays beside it.
+ */
+export function offerClientFetch(
+  family: ClientFamily,
+  status: ClientVersionStatus,
+  host: { platform: string; arch: string } = process,
+): ClientVersionStatus {
+  if (
+    family === 'google' ||
+    status.accepted ||
+    !fetchesClients(host) ||
+    !['untrusted', 'older', 'unreadable', 'missing'].includes(status.state)
+  )
+    return status;
+  const label = fetchLabel(family);
+  // The status names a copy in CrewKite's own folder by these words. That copy is not left alone:
+  // a fetched build that fails goes.
+  const own = status.message.includes(" in CrewKite's own folder failed the ");
+  const offer =
+    status.state === 'missing'
+      ? `Or press ${label} to fetch the newest published build into CrewKite's own folder.`
+      : own
+        ? `Or press ${label} to fetch a newer build into CrewKite's own folder.`
+        : `Or press ${label}: it keeps a separate copy in CrewKite's folder and leaves this one alone.`;
+  return { ...status, message: `${status.message} ${offer}`.slice(0, 1024), fetchAction: label };
+}
+
+/**
+ * The version a fetch has to beat, or null when nothing is fetched. A copy whose version could
+ * not be read counts as the minimum, since a fetched build below it would not run either. With no
+ * copy on the device only the person's press fetches, and any published build is newer.
+ */
+export function clientFetchBase(
+  family: ClientFamily,
+  status: ClientVersionStatus,
+  pressed = false,
+) {
+  if (status.version) return status.version;
+  if (!status.fetchAction) return null;
+  if (status.state === 'missing') return pressed ? '0.0.0' : null;
+  return CLIENT_VERSIONS[family].minimum;
 }
 
 /**
@@ -417,8 +543,19 @@ export function inspectClients(
 
 function survey(
   family: ClientFamily,
-  options: FindOptions,
+  given: FindOptions,
 ): { accepted: Required<FoundClient>[]; first: FoundClient | null } {
+  // The Google route keeps its own refused agents. The quota client is not one of them.
+  const options =
+    given.refused || family === 'google'
+      ? given
+      : {
+          ...given,
+          refused: [
+            ...refusedThisRun[family].values(),
+            ...((given.managed && readManagedRecord(given.managed, family).refused) || []),
+          ],
+        };
   const row = CLIENT_VERSIONS[family];
   const cache = options.cache ?? reads;
   const now = options.now ?? Date.now;
@@ -443,15 +580,14 @@ function survey(
     try {
       // Where the client was found counts too: anyone who can write that folder can place a link
       // there to any trusted binary, and CrewKite would then run it.
-      if (
-        foundLocationTrust(lstatSync(directory), lstatSync(location), process.getuid?.()) !==
-        'trusted'
-      ) {
+      const folder = lstatSync(directory);
+      if (foundLocationTrust(folder, lstatSync(location), process.getuid?.()) !== 'trusted') {
         first ??= {
           status: clientVersionStatus(family, {
             state: 'untrusted',
             path: location,
             why: 'shared-folder',
+            owner: folder.uid,
           }),
         };
         continue;
@@ -467,15 +603,14 @@ function survey(
     // The same rule as a search-path entry: a link placed in a folder other users can change
     // could point anywhere, so the entry itself is checked before the link is followed.
     try {
-      if (
-        foundLocationTrust(lstatSync(dirname(copy)), lstatSync(copy), process.getuid?.()) !==
-        'trusted'
-      ) {
+      const folder = lstatSync(dirname(copy));
+      if (foundLocationTrust(folder, lstatSync(copy), process.getuid?.()) !== 'trusted') {
         first ??= {
           status: clientVersionStatus(family, {
             state: 'untrusted',
             path: copy,
             why: 'shared-folder',
+            owner: folder.uid,
           }),
         };
         continue;
@@ -533,6 +668,43 @@ export function managedClientRoot(environment: NodeJS.ProcessEnv): string | null
   return root && isAbsolute(root) ? join(root, 'clients') : null;
 }
 
+/**
+ * CrewKite's client folder for a controller on `home`. A controller on another home than the
+ * environment names, as the bench is, gets null: it fetches nothing and writes no refusal into
+ * the person's real state folder, where its own Check again could not clear it.
+ */
+export function controllerClientRoot(
+  home: string,
+  environment: NodeJS.ProcessEnv,
+  account = userInfo().homedir,
+): string | null {
+  return home === (environment.CREWKITE_HOME ?? join(account, '.crewkite'))
+    ? managedClientRoot(environment)
+    : null;
+}
+
+/** CrewKite fetches clients only for macOS on Apple silicon, the one build each vendor signs. */
+export const fetchesClients = (host: { platform: string; arch: string }) =>
+  host.platform === 'darwin' && host.arch === 'arm64';
+
+type Refusal = { sha256: string; version: string; check: string; reason: string };
+// Copies refused while CrewKite runs, by family. Discovery skips them even when the record could
+// not be written, so a copy that failed a check never runs on a folder CrewKite cannot write.
+const refusedThisRun = {
+  openai: new Map<string, Refusal>(),
+  anthropic: new Map<string, Refusal>(),
+};
+
+/** Skips a copy for the rest of the run, whatever happens to the record. */
+export function refuseForRun(family: 'openai' | 'anthropic', refusal: Refusal) {
+  refusedThisRun[family].set(refusal.sha256, refusal);
+}
+
+/** Check again: every copy refused this run is checked afresh. */
+export function forgetRunRefusals(family: 'openai' | 'anthropic') {
+  refusedThisRun[family].clear();
+}
+
 // A folder listing, newest version names first, bounded so a crowded folder costs little: each
 // copy is hashed and run once per build. Missing folders list nothing.
 const entries = (folder: string, limit = 4) => {
@@ -549,12 +721,14 @@ const entries = (folder: string, limit = 4) => {
 /**
  * Every copy of a client outside the search path: the one a provider's desktop app carries and
  * the ones CrewKite keeps in its own folder. Paths only. findClient applies the same checks to
- * each and runs the newest it accepts. Nothing here runs or changes a client.
+ * each and runs the newest it accepts. Nothing here runs or changes a client. `own` is CrewKite's
+ * folder, null for a controller that has none, such as the bench.
  */
 export function clientCopies(
   family: ClientFamily,
   environment: NodeJS.ProcessEnv,
   host: { platform: string } = process,
+  own: string | null = managedClientRoot(environment),
 ): string[] {
   const copies: string[] = [];
   const home = environment.HOME && isAbsolute(environment.HOME) ? environment.HOME : null;
@@ -568,7 +742,6 @@ export function clientCopies(
           copies.push(join(support, version, build, 'claude.app/Contents/MacOS/claude'));
     }
   }
-  const own = managedClientRoot(environment);
   // CrewKite's Google folder holds the chat agent from the agent registry, which the chat route
   // starts with its own launch line. The quota client never runs it.
   if (own && family !== 'google')
@@ -601,7 +774,12 @@ export type ManagedRecord = {
     /** The Google copy the note is about, by digest. */
     sha256?: string;
   } | null;
-  refused?: readonly { sha256: string; version: string }[];
+  /**
+   * Builds refused by digest. For Google these are agent builds. For OpenAI and Anthropic they are
+   * copies on the device that failed the compatibility check: `check` names it and `reason` says
+   * what the build answered. The file itself is never touched, and a changed file is new.
+   */
+  refused?: readonly { sha256: string; version: string; check?: string; reason?: string }[];
 };
 
 /** The most refused builds a record keeps, newest first. */
@@ -623,11 +801,19 @@ export function readManagedRecord(root: string, family: ClientFamily): ManagedRe
     // A record written before the list existed has none. A damaged entry is left out.
     const refused = (Array.isArray(raw.refused) ? raw.refused : [])
       .slice(0, MANAGED_REFUSED_LIMIT)
-      .flatMap((entry: { sha256?: unknown; version?: unknown } | null) => {
-        const sha256 = typeof entry?.sha256 === 'string' ? entry.sha256 : '';
-        const version = text(entry?.version, 200);
-        return /^[a-f0-9]{64}$/.test(sha256) && version ? [{ sha256, version }] : [];
-      });
+      .flatMap(
+        (
+          entry: { sha256?: unknown; version?: unknown; check?: unknown; reason?: unknown } | null,
+        ) => {
+          const sha256 = typeof entry?.sha256 === 'string' ? entry.sha256 : '';
+          const version = text(entry?.version, 200);
+          const check = text(entry?.check, 40);
+          const reason = text(entry?.reason, 300);
+          return /^[a-f0-9]{64}$/.test(sha256) && version
+            ? [{ sha256, version, ...(check && reason ? { check, reason } : {}) }]
+            : [];
+        },
+      );
     const fetched = { version: text(raw.fetched?.version, 200), at: text(raw.fetched?.at, 40) };
     const notUsed = {
       version: text(raw.notUsed?.version, 200),
@@ -728,7 +914,13 @@ function inspect(
   if (trust === 'not-a-client') return null;
   if (trust !== 'trusted')
     return {
-      status: clientVersionStatus(family, { state: 'untrusted', path: executable, why: trust }),
+      status: clientVersionStatus(family, {
+        state: 'untrusted',
+        path: executable,
+        why: trust,
+        owner: trust === 'shared-folder' ? folder.uid : stat.uid,
+        managed: options.managed,
+      }),
     };
   const key = identity(stat);
   const slot = `${family}\0${executable}`;
@@ -777,6 +969,21 @@ function inspect(
     version: read.version,
     managed: options.managed,
   });
+  // A copy that failed the compatibility check is named and skipped, so the next copy runs.
+  const refused = status.accepted
+    ? options.refused?.find((entry) => entry.sha256 === read.sha256 && entry.check)
+    : undefined;
+  if (refused?.check && refused.reason && status.version)
+    return {
+      status: clientVersionStatus(family, {
+        state: 'refused',
+        path: executable,
+        version: status.version,
+        check: refused.check,
+        reason: refused.reason,
+        managed: options.managed,
+      }),
+    };
   return status.accepted && read.sha256
     ? {
         status,
@@ -892,11 +1099,13 @@ export function clientHostGate(
   family: ClientFamily,
   environment: NodeJS.ProcessEnv,
   host: { platform: string; arch: string } = process,
+  /** The account's own home. Tests name a temporary one. */
+  accountHome = userInfo().homedir,
 ): { reason: 'unsupported-platform' | 'native-home-unavailable'; detail: string } | null {
   const name = CLIENT_VERSIONS[family].name;
   const platform = platformGate(family, host);
   if (!platform.allowed) return { reason: 'unsupported-platform', detail: platform.line };
-  if (!environment.HOME || environment.HOME !== userInfo().homedir)
+  if (!environment.HOME || environment.HOME !== accountHome)
     return {
       reason: 'native-home-unavailable',
       detail: `${name} needs HOME set to your own home folder.`,

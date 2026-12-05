@@ -273,7 +273,8 @@ const OpenAiNativeProfileSchema = z.strictObject({
   effort: z.literal('low'),
   accountClass: z.literal('pro'),
   serviceTier: z.literal('default'),
-  qualifiedAt: z.iso.date(),
+  /** The day the profile passed its qualification on this build, or null when it has not. */
+  qualifiedAt: z.iso.date().nullable(),
   creditPolicies: z
     .array(z.enum(['ordinary', 'existing-credits']))
     .min(1)

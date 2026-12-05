@@ -1,20 +1,22 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
-import { userInfo } from 'node:os';
-import { isAbsolute, join } from 'node:path';
 import { AnthropicNativeProfileSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { clientRecord, liveModelDefault } from '../client-record.ts';
 import {
+  CLIENT_VERSIONS,
   clientCopies,
   clientDirectories,
   clientHostGate,
   clientVersionStatus,
+  type FoundClient,
   findClient,
   managedClientRoot,
 } from '../client-versions.ts';
-import { fileDigestSync } from '../file-digest.ts';
-import type { ChatClientResolution, NativeProfileResolution } from '../openai/profile.ts';
+import {
+  type ChatClientResolution,
+  type NativeProfileResolution,
+  writerUnavailableReason,
+} from '../openai/profile.ts';
 import { probeClient } from './client-probe.ts';
 import { nativeAuthEnvironment, ownedClaudeConfigDir } from './native-discovery.ts';
 import { liveModelIds } from './protocol.ts';
@@ -23,7 +25,8 @@ const descriptor = {
   id: 'anthropic-file-v1',
   family: 'anthropic',
   displayName: 'Anthropic single-file proposal',
-  clientVersion: '2.1.302',
+  // The fallback label for a profile with no client. A found client names its own version.
+  clientVersion: CLIENT_VERSIONS.anthropic.tested,
   model: 'claude-sonnet-5-5',
   effort: 'medium',
   effectiveEffort: 'unknown',
@@ -54,7 +57,6 @@ function writerModel(fallback: string) {
     initialize?.models ? liveModelIds(initialize.models) : null,
   );
 }
-const clientHash = '5262ce9de86243fed0d21edc39b271555d56780d0112e2b194439fe1c6662d37';
 
 const subscriptionMetadata = z.strictObject({
   authMethod: z.literal('claude.ai'),
@@ -69,87 +71,93 @@ export function subscriptionAuth(metadata: unknown): boolean {
 }
 
 /**
- * Resolve a known build without executing it or reading authentication files. The digest pin
- * names the macOS arm64 build, so this writer profile stays on that computer. The Linux preview
- * takes the chat path below (ADR 0013, amendment of 2026-10-31).
+ * The writer profiles run the copy chat runs, after the same self-test of its flags: the newest
+ * copy on the device that passes, else CrewKite's own fetched copy (ADR 0072). The self-test
+ * reads every flag the writer passes (PASSED_FLAGS). No digest or version of one build decides
+ * it. The writers stay on macOS on Apple silicon until another computer has its own
+ * qualification (ADR 0013).
  */
-function resolve(
-  selected: typeof descriptor | typeof compactDescriptor,
-  environment: NodeJS.ProcessEnv,
+export function anthropicWriterProfile(
+  chat: ChatClientResolution,
+  selected: typeof descriptor | typeof compactDescriptor = descriptor,
+  host: { platform: string; arch: string } = process,
 ): NativeProfileResolution {
   const unavailable = (
     reason: ReturnType<typeof AnthropicNativeProfileSchema.parse>['reason'],
   ) => ({
     facts: AnthropicNativeProfileSchema.parse({ ...selected, available: false, reason }),
   });
-  if (process.platform !== 'darwin' || process.arch !== 'arm64')
+  if (host.platform !== 'darwin' || host.arch !== 'arm64')
     return unavailable('unsupported-platform');
-  if (!environment.HOME || environment.HOME !== userInfo().homedir)
-    return unavailable('native-home-unavailable');
-  if (
-    environment.CLAUDE_CONFIG_DIR !== undefined &&
-    environment.CREWKITE_CLAUDE_PROFILE === undefined
-  )
-    return unavailable('configuration-location-unsupported');
-  let found = false;
-  for (const directory of [
-    ...new Set([
-      ...(environment.PATH ?? '').split(':').filter(isAbsolute),
-      join(environment.HOME, '.local/bin'),
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-    ]),
-  ]) {
-    try {
-      const executable = realpathSync(join(directory, 'claude'));
-      const stat = lstatSync(executable);
-      if (!stat.isFile() || stat.size > 512 * 1024 * 1024) continue;
-      found = true;
-      if (fileDigestSync(executable) !== clientHash) continue;
-      return {
-        facts: AnthropicNativeProfileSchema.parse({
-          ...selected,
-          model: writerModel(selected.model),
-          available: true,
-          reason: 'qualification-pending',
-        }),
-        client: { executable, sha256: clientHash, version: selected.clientVersion },
-        environment: nativeAuthEnvironment(environment, '/tmp'),
-        locationHash: createHash('sha256')
-          .update(
-            JSON.stringify({
-              home: environment.HOME,
-              configurationHome: ownedClaudeConfigDir(environment),
-            }),
-          )
-          .digest('hex'),
-      };
-    } catch {}
-  }
-  return unavailable(found ? 'client-build-mismatch' : 'client-unavailable');
+  if (!chat.profile?.client) return unavailable(writerUnavailableReason(chat));
+  return {
+    ...chat.profile,
+    facts: AnthropicNativeProfileSchema.parse({
+      ...selected,
+      model: writerModel(selected.model),
+      clientVersion: chat.profile.client.version,
+      available: true,
+      reason: 'qualification-pending',
+    }),
+  };
 }
 
-export function resolveAnthropicNativeProfile(environment = process.env): NativeProfileResolution {
-  return resolve(descriptor, environment);
+/**
+ * `search` names the folders, the computer and the account's home for a test. The controller
+ * passes none of them.
+ */
+export function resolveAnthropicNativeProfile(
+  environment = process.env,
+  search: AnthropicSearch & { host?: { platform: string; arch: string } } = {},
+): NativeProfileResolution {
+  return anthropicWriterProfile(
+    resolveAnthropicChatClient(environment, search),
+    descriptor,
+    search.host,
+  );
 }
 
 export function resolveAnthropicCompactNativeProfile(
   environment = process.env,
+  search: AnthropicSearch = {},
 ): NativeProfileResolution {
-  return resolve(compactDescriptor, environment);
+  return anthropicWriterProfile(resolveAnthropicChatClient(environment, search), compactDescriptor);
 }
 
+/** Where a test or a controller points the search. The controller on its own home passes none. */
+type AnthropicSearch = {
+  /** Search only these folders, with no desktop app copies. */
+  directories?: string[];
+  /** The account's own home, which HOME has to name. Tests name a temporary one. */
+  accountHome?: string;
+  /**
+   * CrewKite's client folder, which lists its own copies and keeps a refused one. Null for a
+   * controller that may not write it, such as the bench. By default the environment's folder,
+   * or none when `directories` is given.
+   */
+  managed?: string | null;
+};
+
 /**
- * The chat path, the model read, the quota reader and the sign-in check take any accepted build
- * (ADR 0009, amendment of 2026-10-31). The search, real path, owner and mode checks match the
- * profile; only the digest pin is gone. The facts carry the found version.
+ * The chat path, the model read, the quota reader, the sign-in check and the writers take any
+ * accepted build (ADR 0009, amendment of 2026-10-31, and ADR 0072). The facts carry the found
+ * version.
  */
 export function resolveAnthropicChatClient(
   environment = process.env,
-  directories?: string[],
+  search: AnthropicSearch = {},
+  /** The digests that already failed the probe in this resolution. */
+  failed = new Set<string>(),
 ): ChatClientResolution {
+  const { directories, accountHome } = search;
+  const managed =
+    search.managed !== undefined
+      ? search.managed
+      : directories
+        ? null
+        : managedClientRoot(environment);
   const gate =
-    clientHostGate('anthropic', environment) ??
+    clientHostGate('anthropic', environment, process, accountHome) ??
     (environment.CLAUDE_CONFIG_DIR !== undefined &&
     environment.CREWKITE_CLAUDE_PROFILE === undefined
       ? {
@@ -166,29 +174,54 @@ export function resolveAnthropicChatClient(
   const found = findClient('anthropic', {
     directories: directories ?? clientDirectories('anthropic', environment),
     // A caller that names its directories, such as a test, searches only those.
-    copies: directories ? [] : clientCopies('anthropic', environment),
-    managed: directories ? undefined : managedClientRoot(environment),
+    copies: directories ? [] : clientCopies('anthropic', environment, process, managed),
+    managed,
     home: environment.HOME as string,
     path: environment.PATH,
   });
   if (!found.client) return { status: found.status };
+  // The refusal takes a failed copy out of the next search. If it comes back anyway, nothing
+  // runs, so the retries end with the copies whatever the refusal records say.
+  if (failed.has(found.client.sha256))
+    return {
+      status: clientVersionStatus('anthropic', {
+        state: 'unavailable',
+        detail: `Claude Code ${found.client.version} failed the flag check and could not be set aside. Check again on the Anthropic card.`,
+      }),
+    };
   // A changed build is probed once, before the first turn, and the card shows the result.
   const passed = probeClient({
     executable: found.client.executable,
     sha256: found.client.sha256,
     version: found.client.version,
     environment,
+    managed,
   });
-  // A fetched build that failed the probe is gone. The next search runs the copy before it.
-  if (!passed) return resolveAnthropicChatClient(environment, directories);
+  // A copy that failed the probe is removed or refused for the run at least, so the next search
+  // runs the copy before it.
+  if (!passed)
+    return resolveAnthropicChatClient(environment, search, failed.add(found.client.sha256));
+  return anthropicClientResolution(found, environment, managed);
+}
+
+/** A found client that passed its self-test, as the profile chat or a writer launches. */
+export function anthropicClientResolution(
+  found: FoundClient,
+  environment: NodeJS.ProcessEnv,
+  managed?: string | null,
+): ChatClientResolution {
+  if (!found.client) return { status: found.status };
+  // The status is read again for the probe line the self-test just wrote. The line keeps what
+  // findClient said, such as a newer copy that failed a check beside the one that runs.
   return {
     status: {
       ...clientVersionStatus('anthropic', {
         state: 'version',
         path: found.client.executable,
         version: found.client.version,
-        managed: directories ? undefined : managedClientRoot(environment),
+        managed: managed ?? undefined,
       }),
+      message: found.status.message,
       ...(found.status.copy ? { copy: found.status.copy } : {}),
     },
     profile: {

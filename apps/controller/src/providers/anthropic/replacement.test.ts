@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { userInfo } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { hashCanonical, sealHandoff } from '@crewkite/contracts/hash';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
+import { forgetFlags, OPTIONAL_FLAGS, PASSED_FLAGS, rememberFlags } from './protocol.ts';
 import {
   ReplacementError,
   ReplacementStream,
@@ -105,6 +106,48 @@ const sevenDay = (remainingPercent: number) => ({
   semantics: { scope: 'provider', periodSeconds: 604_800 },
   remainingPercent,
   resetsAt: '2026-10-20T12:40:00.000Z',
+});
+
+test('the writer drops the optional flags a newer build does not list, as chat does', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-writer-')));
+  t.after(() => {
+    forgetFlags();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const directory = join(root, 'task');
+  mkdirSync(directory, { mode: 0o700 });
+  const sha256 = createHash('sha256').update(readFileSync(process.execPath)).digest('hex');
+  rememberFlags(sha256, new Set(PASSED_FLAGS.filter((flag) => !OPTIONAL_FLAGS.has(flag))));
+  let launched: string[] = [];
+  assert.throws(
+    () =>
+      startReplacement(
+        {
+          executable: process.execPath,
+          sha256,
+          repositoryRoot: root,
+          directory,
+          environment: { HOME: root },
+          plan,
+        },
+        {
+          spawn: ((_executable: string, argv: string[]) => {
+            launched = argv;
+            throw Error('stop here');
+          }) as unknown as typeof spawn,
+        },
+      ),
+    (error: unknown) => error instanceof ReplacementError && error.reason === 'launch',
+  );
+  const optional = new Set(OPTIONAL_FLAGS.keys());
+  assert.deepEqual(
+    launched.filter((token) => optional.has(token)),
+    [],
+  );
+  assert.deepEqual(
+    launched,
+    plan.argv.filter((token, at) => !optional.has(token) && plan.argv[at - 1] !== '--effort'),
+  );
 });
 
 test('native text replacement stays bound to one proposal and owned task deadline', async () => {
@@ -906,6 +949,23 @@ test('native text replacement stays bound to one proposal and owned task deadlin
     { name: 'missing init', frames: [result] },
     { name: 'wrong model', frames: [{ ...init, model: 'other' }, result] },
     { name: 'MCP forbidden', frames: [{ ...init, mcp_servers: [{ name: secret }] }, result] },
+    // An untested build that starts in another mode or with a tool CrewKite did not allow ran
+    // with more than the launch line set.
+    {
+      name: 'init in another permission mode',
+      frames: [{ ...init, permissionMode: 'bypassPermissions' }, result],
+      diagnostic: { site: 'init', field: 'permissionMode' },
+    },
+    {
+      name: 'init in the default permission mode',
+      frames: [{ ...init, permissionMode: 'default' }, result],
+      pass: true,
+    },
+    {
+      name: 'init with a tool beyond structured output',
+      frames: [{ ...init, tools: ['StructuredOutput', 'Bash'] }, result],
+      diagnostic: { site: 'init', field: 'tools' },
+    },
     {
       name: 'reported plugins are metadata under native trust',
       frames: [{ ...init, plugins: [{ name: secret, path: secret }] }, result],

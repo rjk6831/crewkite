@@ -259,7 +259,6 @@ function releaseSetup(controller: Controller, settled: GoogleMetadataOperation[]
         : {}),
     }),
   );
-  controller.profiles = controller.resolveProfiles();
 }
 
 /** The person's Recover. A settled sign-in says that an old browser sign-in may still finish. */

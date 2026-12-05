@@ -40,7 +40,7 @@ export type DiagnosticsSource = {
   /** The controller home, which holds the log and the CLI settings. */
   home: string;
   controllerVersion: string;
-  /** The pinned provider clients the controller already resolved. */
+  /** The provider clients the controller already resolved. */
   clients: () => ProviderClientFact[];
   /** The newest events of a thread, oldest first, at most `count`. */
   events: (taskId: string, count: number) => Event[];

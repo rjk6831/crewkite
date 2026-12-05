@@ -17,7 +17,7 @@ const signInText = (state: string | undefined) =>
 
 export function AnthropicCard({ header, workspace, entry, now, actions, scopes }: CardProps) {
   const connection = header.nativeConnections.find(({ family }) => family === 'anthropic');
-  const { reader, clientReady, nextReadAt, cooldownSeconds } = clientFor(header, 'anthropic', now);
+  const { reader, ready, nextReadAt, cooldownSeconds } = clientFor(header, 'anthropic', now);
   const connected = workspace.connection === 'connected' && !workspace.preview;
   const busy = actions.busy.anthropic;
   const message = actions.messages.anthropic;
@@ -35,6 +35,7 @@ export function AnthropicCard({ header, workspace, entry, now, actions, scopes }
       family="anthropic"
       entry={entry}
       evidence={providerEvidence('anthropic', entry, header, now)}
+      client={entry?.client ?? reader?.client}
       cloud={{ header, workspace }}
       detail={connection?.state === 'signed-in' ? 'Signed in with a subscription' : undefined}
       main={
@@ -44,7 +45,7 @@ export function AnthropicCard({ header, workspace, entry, now, actions, scopes }
             family="anthropic"
             header={header}
             workspace={workspace}
-            connect={clientReady ? () => actions.checkAnthropic() : undefined}
+            connect={ready ? () => actions.checkAnthropic() : undefined}
           />
           <p role="status">{signInText(connection?.state)}</p>
           {/* The signed-in line above says enough. Other states carry the step to take. */}

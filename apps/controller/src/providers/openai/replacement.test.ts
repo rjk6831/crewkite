@@ -11,7 +11,12 @@ import { groupAbsent } from '../../host/worker.ts';
 import type { OpenAiUsage } from './discovery.ts';
 import { startNativeTask } from './native-discovery.ts';
 import { resolveRepositoryProfile } from './profile.ts';
-import { ReplacementTranscript, replacementPlan, startReplacement } from './replacement.ts';
+import {
+  ReplacementTranscript,
+  replacementPlan,
+  startReplacement,
+  writerSettingsRefusal,
+} from './replacement.ts';
 import {
   configuration,
   fixture,
@@ -1676,7 +1681,7 @@ test('new client fields, tiers and plans are admitted while the sandbox must sta
         serviceTier: 'priority',
         reasoningEffort: 'high',
         approvalsReviewer: 'auto_review',
-        sandbox: { type: 'readOnly', networkAccess: true, futureRule: ['a'] },
+        sandbox: { type: 'readOnly', networkAccess: true },
         futureField: { nested: true },
       },
     }),
@@ -1716,6 +1721,110 @@ test('new client fields, tiers and plans are admitted while the sandbox must sta
   );
   assert.equal(writable.diagnostic?.site, 'thread-response');
   assert.equal(writable.submitted, false);
+});
+
+test('a writer on an untested build refuses a sandbox key or a permission profile it did not set, and names it', () => {
+  const directory = resolve('internal/replacement-fixture');
+  const scratch = resolve(directory, 'scratch');
+  const readOnly = { type: 'readOnly', networkAccess: false };
+  const writable = { type: 'workspaceWrite', writableRoots: [scratch], networkAccess: false };
+  const thread = {
+    file: (patch: Record<string, unknown>) => {
+      const reader = new ReplacementTranscript(plan(directory), {
+        now: () => 1,
+        timeoutMs: 300_000,
+      });
+      metadata(reader);
+      return {
+        reader,
+        push: () =>
+          reader.push(bytes({ id: 10, result: { ...threadResult(directory), ...patch } })),
+      };
+    },
+    repository: (patch: Record<string, unknown>) => {
+      const reader = new RepositoryTranscript(repositoryTask(directory), {
+        now: () => 1,
+        timeoutMs: 300_000,
+        directory,
+      });
+      metadata(reader);
+      return {
+        reader,
+        push: () =>
+          reader.push(
+            bytes({
+              id: 10,
+              result: {
+                ...threadResult(scratch),
+                approvalPolicy: 'never',
+                sandbox: writable,
+                ...patch,
+              },
+            }),
+          ),
+      };
+    },
+  };
+  // The sentence the task and the coding line show for a refused setting, or null when admitted.
+  const said = (field: string) =>
+    `The client 9.9.9 answered thread/start with ${field} set to something CrewKite did not ask for, so the writer stopped there.`;
+  const rows: [string, keyof typeof thread, Record<string, unknown>, string | null][] = [
+    [
+      'file writer, legacy full read',
+      'file',
+      { sandbox: { ...readOnly, access: { type: 'fullAccess' } } },
+      null,
+    ],
+    ['file writer, no profile named', 'file', { activePermissionProfile: null }, null],
+    [
+      'file writer, unknown sandbox key',
+      'file',
+      { sandbox: { ...readOnly, extraRoots: ['/'] } },
+      said('sandbox'),
+    ],
+    [
+      'file writer, read access it did not ask for',
+      'file',
+      { sandbox: { ...readOnly, access: { type: 'restricted' } } },
+      said('sandbox'),
+    ],
+    [
+      'file writer, named profile',
+      'file',
+      { activePermissionProfile: { id: ':workspace' } },
+      said('activePermissionProfile'),
+    ],
+    [
+      'repository writer, legacy full read',
+      'repository',
+      { sandbox: { ...writable, readOnlyAccess: { type: 'fullAccess' } } },
+      null,
+    ],
+    [
+      'repository writer, unknown sandbox key',
+      'repository',
+      { sandbox: { ...writable, extraRoots: ['/'] } },
+      said('sandbox'),
+    ],
+    [
+      'repository writer, named profile',
+      'repository',
+      { activePermissionProfile: { id: ':workspace' } },
+      said('activePermissionProfile'),
+    ],
+  ];
+  for (const [name, kind, patch, refusal] of rows) {
+    const { reader, push } = thread[kind](patch);
+    if (refusal === null) assert.doesNotThrow(push, name);
+    else {
+      assert.throws(push, name);
+      assert.equal(
+        writerSettingsRefusal(reader.diagnostic, { name: 'The client', version: '9.9.9' }),
+        refusal,
+        name,
+      );
+    }
+  }
 });
 
 test('both task transcripts refuse every notice that carries authority', () => {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { clientRecord, recordClient } from '../client-record.ts';
 import { CLIENT_VERSIONS, managedClientRoot } from '../client-versions.ts';
-import { refuseManagedClient } from '../managed-client.ts';
+import { refuseDeviceCopy, refuseManagedClient } from '../managed-client.ts';
 import {
   flagsIn,
   OPTIONAL_FLAGS,
@@ -29,11 +29,14 @@ type Good = z.infer<typeof good>;
 
 const attempted = new Set<string>();
 const compared = new Set<string>();
+// Builds whose help lacks a flag that limits the client. They fail every probe this run.
+const failed = new Set<string>();
 
 /** Forgets what was probed, so the next resolution probes again. Tests and Check again use it. */
 export function forgetProbes() {
   attempted.clear();
   compared.clear();
+  failed.clear();
 }
 
 const goodFile = (home: string) => join(home, 'native', 'client-record-anthropic.json');
@@ -67,10 +70,11 @@ const list = (names: readonly string[]) => names.join(', ');
  * shortcut: the read is synchronous and runs --help once per changed build with a five second
  * bound, like the version read. Upgrade: an asynchronous probe with a pending state on the card.
  *
- * A build CrewKite fetched itself has to pass: when its help lacks a flag that limits the client,
- * the copy is removed and this returns false, so the caller finds the copy that ran before. A
- * help text that cannot be read proves nothing and removes nothing. A client the person installed
- * is never removed and keeps its card line.
+ * Every copy has to pass: when its help lacks a flag that limits the client, this returns false
+ * and the caller finds the next copy. A build CrewKite fetched is removed. A copy the person
+ * installed is refused by digest and left in place, and the card names it until Check again or an
+ * update. The answer does not wait on the record: a refusal that cannot be written holds for the
+ * run. A help text that cannot be read proves nothing and refuses nothing.
  */
 export function probeClient(input: {
   executable: string;
@@ -81,17 +85,33 @@ export function probeClient(input: {
   help?: (executable: string) => string | null;
   /** The time a refusal is recorded with. */
   now?: () => string;
+  /**
+   * CrewKite's client folder, which keeps the refusal. Null for a caller that may not write
+   * CrewKite's state folder, as the bench may not: a refusal then holds for the run, and the
+   * last good build is not recorded either.
+   */
+  managed?: string | null;
 }): boolean {
-  const refuse = (reason: string) =>
-    refuseManagedClient(
-      managedClientRoot(input.environment),
-      'anthropic',
-      input.executable,
-      reason,
-      input.now ?? (() => new Date().toISOString()),
-    );
-  const home = crewkiteHome(input.environment);
+  const root = input.managed === undefined ? managedClientRoot(input.environment) : input.managed;
+  const refuse = (reason: string) => {
+    failed.add(input.sha256);
+    // A fetched build is removed. Any other copy, or one whose removal failed, is skipped by
+    // digest for the run and recorded where the folder can be written.
+    if (
+      !root ||
+      !refuseManagedClient(
+        root,
+        'anthropic',
+        input.executable,
+        reason,
+        input.now ?? (() => new Date().toISOString()),
+      )
+    )
+      refuseDeviceCopy(root, 'anthropic', input, 'flag check', reason);
+  };
+  const home = root === null ? null : crewkiteHome(input.environment);
   const { sha256, version } = input;
+  if (failed.has(sha256)) return false;
   if (!attempted.has(sha256)) {
     attempted.add(sha256);
     const help = (input.help ?? ((path) => readHelp(path, input.environment)))(input.executable);
@@ -108,21 +128,18 @@ export function probeClient(input: {
       const missing = PASSED_FLAGS.filter((flag) => !flags.has(flag) && !UNLISTED_FLAGS.has(flag));
       const optional = missing.filter((flag) => OPTIONAL_FLAGS.has(flag));
       const required = missing.filter((flag) => !OPTIONAL_FLAGS.has(flag));
-      if (
-        required.length &&
-        refuse(`It does not list ${list(required)}, which CrewKite passes to limit the client.`)
-      )
+      if (required.length) {
+        refuse(`It does not list ${list(required)}, which CrewKite passes to limit the client.`);
         return false;
-      const before = readGood(home);
+      }
+      const before = home ? readGood(home) : null;
       const lost = before
         ? before.flags.filter((flag) => !flags.has(flag) && PASSED_FLAGS.includes(flag))
         : [];
       const lines = [
-        required.length
-          ? `${CLIENT_VERSIONS.anthropic.name} ${version} does not list ${list(required)}, which CrewKite passes. Turns that need them fail until you run ${CLIENT_VERSIONS.anthropic.update}.`
-          : optional.length
-            ? `Self-test of ${version}: runs without ${list(optional)}, which this build does not list.`
-            : `Self-test of ${version}: every flag CrewKite passes is listed.`,
+        optional.length
+          ? `Self-test of ${version}: runs without ${list(optional)}, which this build does not list.`
+          : `Self-test of ${version}: every flag CrewKite passes is listed.`,
         lost.length && before
           ? `The last good build, ${before.version}, listed ${list(lost)}.`
           : null,
@@ -132,7 +149,7 @@ export function probeClient(input: {
         build: sha256,
         probe: lines.filter(Boolean).join(' '),
       });
-      if (!required.length)
+      if (home)
         writeGood(home, {
           version,
           from: before?.from ?? version,
@@ -142,7 +159,7 @@ export function probeClient(input: {
         });
     }
   }
-  review(home, sha256, version);
+  if (home) review(home, sha256, version);
   return true;
 }
 

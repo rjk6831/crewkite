@@ -7,8 +7,8 @@ export type ChatClientFamily = 'openai' | 'anthropic';
 export class ChatClientRefused extends Error {}
 export type ChatClientResolvers = Partial<Record<ChatClientFamily, () => ChatClientResolution>>;
 
-// The writer profiles a chat turn could launch with before the chat path had its own resolution,
-// in the order the adapters preferred them.
+// The profiles a chat turn launches with on a controller built with fixed profiles and no chat
+// resolver, in the order the adapters prefer them.
 const PROFILE_IDS: Record<ChatClientFamily, readonly string[]> = {
   openai: ['openai-repository-v1', 'openai-file-v1'],
   anthropic: ['anthropic-file-v1', 'anthropic-file-compact-v1'],
@@ -38,7 +38,11 @@ export function chatClient(
     .find((value) => value?.facts.available && value.client);
   if (ready?.client)
     return {
-      status: clientVersionStatus(family, { state: 'pinned', version: ready.client.version }),
+      status: clientVersionStatus(family, {
+        state: 'version',
+        path: ready.client.executable,
+        version: ready.client.version,
+      }),
       profile: ready,
     };
   const reason = listed[0]?.facts.reason;
