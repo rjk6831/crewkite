@@ -182,6 +182,13 @@ export function commandWords(command: string): string[] | null {
  */
 export type CheckStage = { commands: readonly string[] | null; own: readonly string[] };
 
+/** Declared checks run even when the recipe's stage list leaves them out (ADR 0066). */
+export function withDeclaredChecks(stage: CheckStage, declared: readonly string[]): CheckStage {
+  return stage.commands === null || !declared.length
+    ? stage
+    : { ...stage, commands: [...new Set([...stage.commands, ...declared])] };
+}
+
 /**
  * The enabled checks one stage runs. A stage list narrows only the recipe's own checks, compared
  * by command the way the thread holds them. A check the person switched on in the thread is no

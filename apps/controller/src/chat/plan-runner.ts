@@ -28,6 +28,7 @@ import {
   selectGraph,
   type Task,
   type WebhookEventKind,
+  withDeclaredChecks,
   writesScratch,
 } from '@crewkite/contracts';
 import { z } from 'zod';
@@ -1905,10 +1906,10 @@ export class PlanRunner {
    * slice merges only once each of them passed (ADR 0066).
    */
   private withDeclared(thread: ChatThread, stage: CheckStage, id: number): CheckStage {
-    const declared = this.declared(thread, id).map((check) => check.command);
-    return stage.commands === null || !declared.length
-      ? stage
-      : { ...stage, commands: [...stage.commands, ...declared] };
+    return withDeclaredChecks(
+      stage,
+      this.declared(thread, id).map((check) => check.command),
+    );
   }
 
   /** Whether a writing turn of slice `id` runs its gate: outside Manual, with a check to run. */

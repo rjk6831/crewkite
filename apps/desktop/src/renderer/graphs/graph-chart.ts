@@ -14,6 +14,7 @@ import {
   type PlanRecipeGraph,
   resolveGraphPolicy,
   stageChecks,
+  withDeclaredChecks,
 } from '@crewkite/contracts';
 import { graphTurns, localHandOn, plural, ruleWords, stageList } from '../recipes/graph-model.ts';
 
@@ -34,8 +35,8 @@ export type GraphStepId =
   | 'challenge'
   | 'accept-checks';
 
-type GraphStep = {
-  id: GraphStepId;
+export type GraphStep<Id extends string = GraphStepId> = {
+  id: Id;
   /** A model turn, a check run, or a step the controller does itself. */
   kind: 'turn' | 'check' | 'effect';
   title: string;
@@ -45,7 +46,12 @@ type GraphStep = {
   perSlice: boolean;
 };
 
-type GraphEdge = { from: GraphStepId; to: GraphStepId; back: boolean; label: string | null };
+type GraphEdge<Id extends string = GraphStepId> = {
+  from: Id;
+  to: Id;
+  back: boolean;
+  label: string | null;
+};
 
 /** Names in a sentence: "A", "A and B", "A, B and C", or with "or". */
 export const listWords = (names: readonly string[], last: 'and' | 'or' = 'and') =>
@@ -70,12 +76,32 @@ function buildDetail(policy: GraphPolicy): string {
   return [who, ...rules, ...fallback].join(' ');
 }
 
+function sliceCheckDetail(policy: GraphPolicy | StagedPolicy): string {
+  if ('sliceGates' in policy && policy.sliceGates.slice) {
+    const { base } = policy.sliceGates.slice;
+    const added = policy.checks.slice.filter((command) => !base.includes(command));
+    const configured = base.length ? `${stageList(base)} at the slice gate. ` : '';
+    return `${configured}A writing slice runs its own declared checks after a build or fix. Declared checks include ${added.join(', ')}.`;
+  }
+  return `${stageList(policy.checks.slice)}, in the slice's copy after each build and fix.`;
+}
+
+function mergeCheckDetail(policy: GraphPolicy | StagedPolicy): string {
+  if ('sliceGates' in policy && policy.sliceGates.merge) {
+    const { base } = policy.sliceGates.merge;
+    const added = policy.checks.merge.filter((command) => !base.includes(command));
+    const configured = base.length ? `${stageList(base)} after each merge. ` : '';
+    return `${configured}After resolving a conflict, the controller runs the slice's declared checks on what merged. Declared checks include ${added.join(', ')}.`;
+  }
+  return `${stageList(policy.checks.merge)}, in the thread's copy after each merge.`;
+}
+
 /**
  * The steps a policy runs, in the order a slice meets them. A step the policy leaves out is not
  * drawn: no review with no rounds, no fix when nothing can ask for one, no check stage with an
  * empty list. The review and fix counts come from `graphTurns`, as on the Recipes page.
  */
-export function graphSteps(policy: GraphPolicy): GraphStep[] {
+export function graphSteps(policy: GraphPolicy | StagedPolicy): GraphStep[] {
   const { review: reviews, fix: fixes } = graphTurns(policy, 1);
   const steps: (GraphStep | null)[] = [
     {
@@ -101,7 +127,7 @@ export function graphSteps(policy: GraphPolicy): GraphStep[] {
           kind: 'check',
           title: 'Slice checks',
           short: 'Checks',
-          detail: `${stageList(policy.checks.slice)}, in the slice's copy after each build and fix.`,
+          detail: sliceCheckDetail(policy),
           perSlice: true,
         },
     reviews === 0
@@ -152,7 +178,7 @@ export function graphSteps(policy: GraphPolicy): GraphStep[] {
           kind: 'check',
           title: 'Merge checks',
           short: 'Checks',
-          detail: `${stageList(policy.checks.merge)}, in the thread's copy after each merge.`,
+          detail: mergeCheckDetail(policy),
           perSlice: true,
         },
     policy.challenge === 'end'
@@ -216,7 +242,7 @@ function graphEdges(steps: readonly GraphStep[], policy: GraphPolicy): GraphEdge
 }
 
 /** Where a step sits, in the chart's own units. */
-export type PlacedStep = GraphStep & {
+export type PlacedStep<Id extends string = GraphStepId> = GraphStep<Id> & {
   x: number;
   y: number;
   w: number;
@@ -225,11 +251,14 @@ export type PlacedStep = GraphStep & {
   /** A full chart of a plan of several slices keeps a line under the title for the slice count. */
   countLine: boolean;
 };
-type PlacedEdge = GraphEdge & { path: string; labelAt: { x: number; y: number } | null };
-export type GraphLayout = {
+type PlacedEdge<Id extends string = GraphStepId> = GraphEdge<Id> & {
+  path: string;
+  labelAt: { x: number; y: number } | null;
+};
+export type GraphLayout<Id extends string = GraphStepId> = {
   size: 'full' | 'compact';
-  steps: PlacedStep[];
-  edges: PlacedEdge[];
+  steps: PlacedStep<Id>[];
+  edges: PlacedEdge<Id>[];
   /** The box around the steps that run once per slice, with its label above it. */
   group: { x: number; y: number; w: number; h: number } | null;
   /** The chart draws at this size, so its smallest text stays at 12 px. A narrower column scrolls. */
@@ -238,7 +267,7 @@ export type GraphLayout = {
 };
 
 /** Greedy word wrap by characters. The chart's font is fixed, so a count is close enough. */
-function wrap(text: string, max: number): string[] {
+export function wrapStepDetail(text: string, max: number): string[] {
   const lines: string[] = [];
   let line = '';
   for (const word of text.split(/\s+/).filter(Boolean)) {
@@ -267,7 +296,7 @@ const LABEL_ROOM = 180;
  * step that repeats per slice for how many slices are past it.
  */
 export function graphLayout(
-  policy: GraphPolicy,
+  policy: GraphPolicy | StagedPolicy,
   size: 'full' | 'compact',
   counts = false,
 ): GraphLayout {
@@ -281,7 +310,7 @@ export function graphLayout(
       // The group label sits above the first step of a slice, and the box closes after the last.
       if (step.perSlice && !previous?.perSlice) y += 22;
       if (!step.perSlice && previous?.perSlice) y += GROUP_PAD;
-      const lines = wrap(step.detail, FULL.wrap);
+      const lines = wrapStepDetail(step.detail, FULL.wrap);
       const countLine = counts && step.perSlice;
       const h = FULL.head + (lines.length + (countLine ? 1 : 0)) * FULL.line + FULL.pad;
       placed.push({ ...step, x: FULL.x, y, w: FULL.w, h, lines, countLine });
@@ -413,24 +442,63 @@ export function chartPolicy(
   return resolveGraphPolicy(null, crew);
 }
 
+type SliceStage = 'slice' | 'merge';
+type BySlice = { base: string[]; bySlice: ReadonlyMap<number, string[]> };
+
+export type StagedPolicy = GraphPolicy & {
+  checks: Record<keyof GraphPolicy['checks'], string[]>;
+  /** A live chart draws the union. Each slice's verdict uses only its own commands. */
+  sliceGates: Partial<Record<SliceStage, BySlice>>;
+};
+
+function commandsForSlice(policy: StagedPolicy, stage: SliceStage, id: number): readonly string[] {
+  const gate = policy.sliceGates[stage];
+  return gate?.bySlice.get(id) ?? gate?.base ?? policy.checks[stage];
+}
+
 /**
  * The policy with each check stage narrowed to the checks the controller runs there on this
  * thread: the thread's enabled checks, by the stage rule in contracts. A check the person switched
  * on runs at every stage, and a stage that runs nothing has no gate to draw. `own` are the commands
  * of the recipe the run follows, or none outside a recipe run.
  */
-export type StagedPolicy = GraphPolicy & {
-  checks: Record<keyof GraphPolicy['checks'], string[]>;
-};
-
 export function stagePolicy(
   policy: GraphPolicy,
   items: readonly ChatCheck[],
   own: readonly string[],
+  slices: readonly Pick<Slice, 'id' | 'readOnly' | 'doneWhen'>[] = [],
+  resolved: readonly number[] = [],
 ): StagedPolicy {
-  const at = (stage: keyof GraphPolicy['checks']) =>
-    stageChecks(items, { commands: policy.checks[stage], own }).map((item) => item.command);
-  return { ...policy, checks: { slice: at('slice'), merge: at('merge'), accept: at('accept') } };
+  const at = (stage: keyof GraphPolicy['checks'], declared: readonly string[] = []) =>
+    stageChecks(items, withDeclaredChecks({ commands: policy.checks[stage], own }, declared)).map(
+      (item) => item.command,
+    );
+  const declared = slices.flatMap(({ id, readOnly, doneWhen }) => {
+    if (readOnly || !doneWhen?.length) return [];
+    const ids = new Set(doneWhen.map((check) => check.checkId));
+    const commands = items
+      .filter((item) => item.enabled && ids.has(item.id))
+      .map((item) => item.command);
+    return [{ id, commands }];
+  });
+  const sliceGates: StagedPolicy['sliceGates'] = {};
+  const aggregate = (stage: SliceStage) => {
+    const base = at(stage);
+    const bySlice = new Map<number, string[]>();
+    for (const { id, commands } of declared) {
+      if (stage === 'merge' && !resolved.includes(id)) continue;
+      const active = at(stage, commands);
+      if (active.length > base.length) bySlice.set(id, active);
+    }
+    if (!bySlice.size) return base;
+    sliceGates[stage] = { base, bySlice };
+    return [...new Set([...base, ...Array.from(bySlice.values()).flat()])];
+  };
+  return {
+    ...policy,
+    checks: { slice: aggregate('slice'), merge: aggregate('merge'), accept: at('accept') },
+    sliceGates,
+  };
 }
 
 /**
@@ -503,6 +571,7 @@ type PlanRecords = {
 };
 
 type Slice = ChatPlanState['slices'][number];
+
 /**
  * `seen` marks a state read from a record, and `past` a slice that has gone past the step. `lost`
  * marks a step a failed slice never reached, when no record says where it failed. `out` marks a
@@ -577,6 +646,27 @@ function gateState(runs: readonly ChatCheckRun[], commands: readonly string[]): 
 
 const STAGE = { 'slice-checks': 'slice', 'merge-checks': 'merge' } as const;
 
+function sliceAttempt(slice: Slice, turns: readonly PlanTurn[]) {
+  if (slice.turnId === null) return { build: null, attempt: [] };
+  const own = turns.filter((turn) => turn.slice === slice.id);
+  const build = own.findLast((turn) => BUILDS.has(turn.role)) ?? null;
+  return { build, attempt: build ? own.filter((turn) => turn.sequence >= build.sequence) : [] };
+}
+
+/** Declared merge checks apply only when this attempt finished a resolve turn. */
+export function resolvedGraphSlices(plan: ChatPlanState, turns: readonly PlanTurn[]): number[] {
+  const orchestrator = turns.find((turn) => turn.id === plan.orchestratorTurnId);
+  if (!orchestrator) return [];
+  const later = turns
+    .filter((turn) => turn.sequence > orchestrator.sequence)
+    .sort((a, b) => a.sequence - b.sequence);
+  return plan.slices.flatMap((slice) => {
+    const { attempt } = sliceAttempt(slice, later);
+    const resolve = attempt.findLast((turn) => turn.step === 'resolve');
+    return resolve?.state === 'done' ? [slice.id] : [];
+  });
+}
+
 /**
  * Where one slice stands on each step it runs. Everything comes from its newest attempt: the turns
  * from its newest build on and the check runs since that build started. A retry or a Local build
@@ -591,10 +681,7 @@ function sliceMarks(
   runs: readonly ChatCheckRun[],
   settled: boolean,
 ): Map<GraphStepId, Mark> {
-  const own = turns.filter((turn) => turn.slice === slice.id);
-  const build =
-    slice.turnId === null ? null : (own.filter((turn) => BUILDS.has(turn.role)).at(-1) ?? null);
-  const attempt = build ? own.filter((turn) => turn.sequence >= build.sequence) : [];
+  const { build, attempt } = sliceAttempt(slice, turns);
   const checked = build
     ? runs.filter((run) => run.slice === slice.id && run.startedAt >= build.startedAt)
     : [];
@@ -606,19 +693,42 @@ function sliceMarks(
     const turn = attempt.filter(match).at(-1);
     return turn ? { state: turnState(turn), turn } : null;
   };
-  // A gate reads its newest execution: the runs since the turn that wrote before its newest run. A
-  // check switched off between two executions then leaves no stale result behind.
+  // A declared gate verifies the latest write. If a fix's gate never starts, the build's runs
+  // cover earlier work. Legacy cards still show their last recorded execution.
   const gate = (id: keyof typeof STAGE) => {
     const mine = checked.filter((run) => run.trigger === TRIGGER[id]);
     const last = mine.at(-1)?.startedAt ?? '';
     const wrote =
       attempt.findLast(
-        (turn) => (BUILDS.has(turn.role) || turn.role === 'fixer') && turn.startedAt <= last,
+        (turn) =>
+          (BUILDS.has(turn.role) || turn.role === 'fixer') &&
+          (slice.doneWhen?.length
+            ? id === 'merge-checks' || turn.step !== 'resolve'
+            : turn.startedAt <= last),
       )?.startedAt ?? '';
     const state = gateState(
       mine.filter((run) => run.startedAt >= wrote),
-      records.policy.checks[STAGE[id]],
+      commandsForSlice(records.policy, STAGE[id], slice.id),
     );
+    // A change in settings can hold a run that passed. The current gate takes its verdict from
+    // the slice, since the held run verified nothing. A later review or merge leaves the older
+    // slice gate's verdict alone.
+    if (
+      state === 'passed' &&
+      slice.status === 'failed' &&
+      slice.doneWhen?.some((check) => check.status !== 'passed')
+    ) {
+      const current =
+        id === 'merge-checks'
+          ? resolve?.state === 'done'
+          : !resolve &&
+            !checked.some((run) => run.trigger === 'combined') &&
+            !attempt.some(
+              (turn) =>
+                turn.startedAt >= last && (turn.role === 'reviewer' || turn.role === 'challenger'),
+            );
+      if (current) return { state: 'failed' as const, turn: null };
+    }
     return state && { state, turn: null };
   };
   const lane = slice.lane;
@@ -748,10 +858,16 @@ export function planStates(
   const started = !beforeRun(plan);
   const settled = started && plan.phase !== 'running';
   const order = steps.filter((step) => step.perSlice).map((step) => step.id);
-  const per = plan.slices.map((slice) =>
+  const per = plan.slices.map((slice) => {
     // A slice that only reads takes no review, fix, check or merge of its own.
-    sliceMarks(slice, slice.readOnly ? ['build'] : order, records, turns, runs, settled),
-  );
+    const own = slice.readOnly
+      ? ['build' as const]
+      : order.filter((step) => {
+          if (step !== 'slice-checks' && step !== 'merge-checks') return true;
+          return commandsForSlice(records.policy, STAGE[step], slice.id).length > 0;
+        });
+    return sliceMarks(slice, own, records, turns, runs, settled);
+  });
   const result = {} as Record<GraphStepId, StepStatus>;
   for (const step of steps) {
     const status: StepStatus = { state: 'waiting', progress: null, turnId: null, work: false };

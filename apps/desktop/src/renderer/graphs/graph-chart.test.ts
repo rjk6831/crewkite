@@ -15,6 +15,7 @@ import {
   resolveGraphPolicy,
 } from '@crewkite/contracts';
 import { KINDS } from '../recipes/graph-model.ts';
+import { catalogPreview } from './catalog-preview.ts';
 import {
   catalogPolicy,
   chartPolicy,
@@ -24,6 +25,7 @@ import {
   graphSteps,
   type PlanTurn,
   planStates,
+  resolvedGraphSlices,
   stagePolicy,
 } from './graph-chart.ts';
 
@@ -359,6 +361,55 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
   );
 });
 
+test('catalog previews draw fixed gates, parallel reviews and a feature loop', () => {
+  const transitions = {
+    'stage-gates': [
+      'first-stage>first-gate',
+      'first-gate>second-stage',
+      'second-stage>second-gate',
+    ],
+    'parallel-reviewers': [
+      'build>security',
+      'build>style',
+      'build>tests',
+      'security>report',
+      'style>report',
+      'tests>report',
+    ],
+    'feature-list': [
+      'features>next',
+      'next>work',
+      'work>checks',
+      'checks>progress',
+      'progress>next (repeat)',
+    ],
+  };
+  for (const entry of catalogGraphs()) {
+    if (!entry.unsupported) continue;
+    const { needs } = entry.unsupported;
+    for (const size of ['full', 'compact'] as const) {
+      const chart = catalogPreview(needs, size);
+      assert.deepEqual(
+        chart.edges.map(({ from, to, back }) => `${from}>${to}${back ? ' (repeat)' : ''}`),
+        transitions[needs],
+        `${entry.name} at ${size} size`,
+      );
+      for (const step of chart.steps) {
+        assert.ok(step.x + step.w <= chart.width && step.y + step.h <= chart.height);
+      }
+      if (needs === 'parallel-reviewers') {
+        const reviewers = chart.steps.filter(({ id }) =>
+          ['security', 'style', 'tests'].includes(id),
+        );
+        const along = size === 'full' ? 'y' : 'x';
+        const across = size === 'full' ? 'x' : 'y';
+        assert.equal(new Set(reviewers.map((step) => step[along])).size, 1);
+        assert.equal(new Set(reviewers.map((step) => step[across])).size, 3);
+      }
+    }
+  }
+});
+
 const turn = (n: number) => `trn_0${String(n).padStart(25, '0')}`;
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 4, 9, minute)).toISOString();
 let minted = 0;
@@ -433,6 +484,122 @@ const lane = (step: NonNullable<Slice['lane']>['step'], build: number, fixes = 0
 const CHECKED = [check('npm test', true)];
 const TWO = [check('lint', true), check('types', true)];
 const EACH = PlanRecipeGraphSchema.parse({ steps: { challenge: { when: 'each-slice' } } });
+
+test('a slice gate shows the checks declared for that slice', () => {
+  const lint = check('lint', true);
+  const types = check('types', true);
+  const disabled = check('disabled', false);
+  const doneWhen = (item: ChatCheck) => ({
+    checkId: item.id,
+    label: item.label,
+    status: 'passed' as const,
+  });
+  const live = plan('finished', [
+    slice(1, 'done', { doneWhen: [doneWhen(lint), doneWhen(disabled)] }),
+    slice(2, 'done', { doneWhen: [doneWhen(types)] }),
+  ]);
+  for (const recipeSlice of [[], [lint.command]]) {
+    const graph = { checks: { slice: recipeSlice, merge: [] } };
+    const policy = stagePolicy(
+      resolveGraphPolicy({ graph }, tandem),
+      [lint, types, disabled],
+      [lint.command, types.command, disabled.command],
+      live.slices,
+    );
+    const steps = graphLayout(policy, 'full').steps;
+    const gate = steps.find(({ id }) => id === 'slice-checks');
+    assert.ok(gate);
+    assert.ok(gate.detail.includes(types.command));
+    assert.ok(!gate.detail.includes(disabled.command));
+    assert.deepEqual(policy.checks.merge, []);
+
+    const records = {
+      plan: live,
+      policy,
+      turns: [orch, t(10, 'assistant', 1), t(20, 'assistant', 2)],
+      runs: [
+        run('after-write', 'passed', 11, 1, lint.command),
+        run('after-write', 'passed', 21, 2, types.command),
+      ],
+      manual: false,
+    };
+    const getGate = (read: typeof records) => planStates(steps, read)?.['slice-checks'];
+    assert.equal(getGate(records)?.state, recipeSlice.length ? 'unkept' : 'passed');
+    const missingDeclared = {
+      ...records,
+      runs: [run('after-write', 'passed', 21, 2, lint.command)],
+    };
+    assert.equal(getGate(missingDeclared)?.state, 'unkept');
+    const held = plan('stopped', [
+      slice(1, 'done', { doneWhen: [doneWhen(lint)] }),
+      slice(2, 'failed', { doneWhen: [{ ...doneWhen(types), status: 'pending' }] }),
+    ]);
+    const passedLint = recipeSlice.length
+      ? [run('after-write', 'passed', 21, 2, lint.command)]
+      : [];
+    assert.equal(
+      getGate({ ...records, plan: held, runs: [...records.runs, ...passedLint] })?.state,
+      'failed',
+    );
+    const afterFix = {
+      ...records,
+      plan: held,
+      turns: [...records.turns, t(22, 'reviewer', 2), t(23, 'fixer', 2)],
+      runs: [...records.runs, ...passedLint],
+    };
+    assert.equal(getGate(afterFix)?.state, 'unkept');
+  }
+});
+
+test('merge checks include the declared checks after the current attempt resolves a conflict', () => {
+  const declared = check('types', true);
+  const doneWhen = [{ checkId: declared.id, label: declared.label, status: 'passed' as const }];
+  const live = plan('finished', [
+    slice(1, 'done', { doneWhen, turnId: turn(13) }),
+    slice(2, 'done', { doneWhen }),
+  ]);
+  const graph = { checks: { merge: [] } };
+  const turns = [
+    orch,
+    t(10, 'assistant', 1),
+    t(12, 'fixer', 1, 'done', 'resolve'),
+    t(13, 'assistant', 1),
+    t(20, 'assistant', 2),
+    t(22, 'fixer', 2, 'done', 'resolve'),
+  ];
+  const policy = stagePolicy(
+    resolveGraphPolicy({ graph }, tandem),
+    [declared],
+    [declared.command],
+    live.slices,
+    resolvedGraphSlices(live, turns),
+  );
+  const steps = graphLayout(policy, 'full').steps;
+  assert.ok(steps.find(({ id }) => id === 'merge-checks')?.detail.includes(declared.command));
+  const getStates = (runs: ChatCheckRun[], plan = live) =>
+    planStates(steps, { plan, policy, turns, runs, manual: false });
+  assert.equal(getStates([])?.['merge-checks'].state, 'unkept');
+  const kept = [
+    run('after-write', 'passed', 14, 1, declared.command),
+    run('after-write', 'passed', 21, 2, declared.command),
+    run('combined', 'passed', 23, 2, declared.command),
+  ];
+  assert.deepEqual(getStates(kept)?.['merge-checks'], {
+    state: 'passed',
+    progress: null,
+    turnId: null,
+    work: true,
+  });
+  const held = plan('stopped', [
+    slice(1, 'done', { doneWhen, turnId: turn(13) }),
+    slice(2, 'failed', {
+      doneWhen: [{ checkId: declared.id, label: declared.label, status: 'pending' }],
+    }),
+  ]);
+  const heldStates = getStates(kept, held);
+  assert.equal(heldStates?.['merge-checks'].state, 'failed');
+  assert.equal(heldStates?.['slice-checks'].state, 'passed');
+});
 
 test("each step's state comes from the plan card and the newest attempt at each slice", () => {
   // Claim: a step reads failed, running, stopped, waiting, done, passed, skipped, off in Manual or

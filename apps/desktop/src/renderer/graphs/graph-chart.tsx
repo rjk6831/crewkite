@@ -30,6 +30,7 @@ import {
   type PlacedStep,
   type PlanTurn,
   planStates,
+  resolvedGraphSlices,
   type StepState,
   type StepStatus,
   stagePolicy,
@@ -55,15 +56,15 @@ const ICONS: Record<StepState, typeof CircleCheck> = {
 };
 
 /** Where a step's button leads and what it says, or null for a step with nowhere to go. */
-export type StepOpen = (
-  step: PlacedStep,
+export type StepOpen<Id extends string = GraphStepId> = (
+  step: PlacedStep<Id>,
   status: StepStatus,
 ) => { label: string; open: () => void } | null;
 
 // The chart's fonts are fixed, so a word's width is close enough from its length.
 const textWidth = (text: string, size: number) => text.length * size * 0.52;
 
-function StepBox({ step, status }: { step: PlacedStep; status: StepStatus | null }) {
+function StepBox({ step, status }: { step: PlacedStep<string>; status: StepStatus | null }) {
   const full = step.lines.length > 0;
   const state = status?.state ?? null;
   const Icon = state ? ICONS[state] : null;
@@ -154,22 +155,25 @@ function useOverflows<T extends HTMLElement>() {
  * gives a step with somewhere to go a button over its box. The chart draws at its own size, so
  * its text stays at 12 px or more, and scrolls sideways in a narrower column.
  */
-export function GraphChart({
+export function GraphChart<Id extends string>({
   layout,
   title,
   states,
   open,
+  describeEdges = false,
 }: {
-  layout: GraphLayout;
+  layout: GraphLayout<Id>;
   /** Names the chart for screen readers. */
   title: string;
-  states?: Record<GraphStepId, StepStatus> | null;
-  open?: StepOpen;
+  states?: Record<Id, StepStatus> | null;
+  open?: StepOpen<Id>;
+  describeEdges?: boolean;
 }) {
   // An id from useId holds colons, which a url() reference does not take.
   const arrow = `gc-arrow-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const { width, height, steps, edges, group, size } = layout;
   const scroll = useOverflows<HTMLDivElement>();
+  const titles = describeEdges ? new Map(steps.map((step) => [step.id, step.title])) : null;
   const pct = (value: number, of: number) => `${(value / of) * 100}%`;
   const targets =
     open && states
@@ -258,6 +262,12 @@ export function GraphChart({
       <ol className="th-sr">
         {steps.map((step) => {
           const status = states?.[step.id];
+          const next = titles
+            ? edges
+                .filter((edge) => edge.from === step.id)
+                .map((edge) => `${titles.get(edge.to)}${edge.label ? ` (${edge.label})` : ''}`)
+                .join(', ')
+            : '';
           return (
             <li key={step.id}>
               {step.title}
@@ -265,6 +275,7 @@ export function GraphChart({
               {status &&
                 `: ${stateWords[status.state]}${status.progress ? `, ${status.progress}` : ''}`}
               . {step.detail}
+              {next && ` Next: ${next}.`}
             </li>
           );
         })}
@@ -375,8 +386,15 @@ function usePlanGraph(
 ) {
   const { plan, crew, checks, flightMode } = thread;
   const policy = useMemo(
-    () => stagePolicy(chartPolicy(plan, crew, recipe), checks?.items ?? [], own),
-    [plan, crew, recipe, checks?.items, own],
+    () =>
+      stagePolicy(
+        chartPolicy(plan, crew, recipe),
+        checks?.items ?? [],
+        own,
+        plan.slices,
+        resolvedGraphSlices(plan, turns),
+      ),
+    [plan, crew, recipe, checks?.items, own, turns],
   );
   // A full chart keeps a line for the slice count once a plan of several slices has started.
   const counts = size === 'full' && plan.slices.length > 1 && !beforeRun(plan);
