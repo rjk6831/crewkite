@@ -63,6 +63,18 @@ I repeated C on 1.0.0 candidate fc6e45f60c779cd7cf36e0b6d766ee667c77925c after t
 
 All three trials stopped at planning. The first and third exercised the precise retry feedback. The first named two disjoint ranges in the same CLI file, while the third kept oversized ranges after the feedback. The second returned raw model framing before the JSON. An offline schema read of that body also found four range violations. No trial started a builder or ran the declared syntax check.
 
+## Native structured correction rerun
+
+I repeated C on 1.0.0 candidate ac111ab4cb647122aa95cef5a39afb152f4b5b13 with native structured correction and disjoint source ranges. The model, 8,192-token window, frozen fixture, Tandem roles and protected grader stayed fixed. This candidate passed zero of three.
+
+| Trial | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| C.1 | 7/9 | 51.707 | 10 | 53,223 | 1,603 | 6,485 | Raw final Plan framing preceded a bare JSON object. No retry or plan followed. |
+| C.2 | 7/9 | 39.224 | 14 | 64,493 | 959 | 6,204 | Raw commentary framing held a file-read request. No retry or plan followed. |
+| C.3 | 7/9 | 50.556 | 10 | 53,767 | 1,452 | 6,722 | A bold Plan heading preceded a bare JSON object. No retry or plan followed. |
+
+All three trials ended at the first orchestrator reply. No structured correction, builder or declared check ran. In a separate unscored diagnostic, the same loaded model accepted a tools-free native SDK call with a two-field JSON schema. It returned `{"startLine":7,"lineCount":4}`. That request tested the engine with one simple range. The scored trials did not exercise a full structured plan.
+
 ## Runner diagnostics
 
 | Setup | Scored? | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Observed issue |

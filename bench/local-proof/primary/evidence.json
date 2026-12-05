@@ -1793,6 +1793,321 @@
         "exitStatus": 1
       },
       "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
+    },
+    {
+      "trial": "ac111 C.1",
+      "commit": "ac111ab4cb647122aa95cef5a39afb152f4b5b13",
+      "startedAt": "2026-12-05T22:18:37.420Z",
+      "finishedAt": "2026-12-05T22:19:29.127Z",
+      "wallMs": 51707,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 4
+      },
+      "checks": [],
+      "callsSubmitted": 10,
+      "completeTaskRequests": 10,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796509125842,
+          "tokensIn": 3027,
+          "tokensOut": 146,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509127381,
+          "tokensIn": 3254,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509129773,
+          "tokensIn": 4669,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509133257,
+          "tokensIn": 5407,
+          "tokensOut": 104,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509134686,
+          "tokensIn": 5616,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509136846,
+          "tokensIn": 6046,
+          "tokensOut": 62,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509138859,
+          "tokensIn": 6146,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509140462,
+          "tokensIn": 6240,
+          "tokensOut": 50,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509143609,
+          "tokensIn": 6333,
+          "tokensOut": 110,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509168977,
+          "tokensIn": 6485,
+          "tokensOut": 962,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Raw final Plan framing preceded a bare JSON object. No retry or plan followed.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 0
+    },
+    {
+      "trial": "ac111 C.2",
+      "commit": "ac111ab4cb647122aa95cef5a39afb152f4b5b13",
+      "startedAt": "2026-12-05T22:19:47.379Z",
+      "finishedAt": "2026-12-05T22:20:26.603Z",
+      "wallMs": 39224,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {},
+      "checks": [],
+      "callsSubmitted": 14,
+      "completeTaskRequests": 14,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796509192481,
+          "tokensIn": 3028,
+          "tokensOut": 67,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509193792,
+          "tokensIn": 3252,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509195089,
+          "tokensIn": 3317,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509197908,
+          "tokensIn": 3920,
+          "tokensOut": 75,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509199102,
+          "tokensIn": 4026,
+          "tokensOut": 35,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509200536,
+          "tokensIn": 4296,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509202012,
+          "tokensIn": 4361,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509203638,
+          "tokensIn": 4839,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509204873,
+          "tokensIn": 4914,
+          "tokensOut": 33,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509206278,
+          "tokensIn": 5008,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509217933,
+          "tokensIn": 5507,
+          "tokensOut": 415,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509219494,
+          "tokensIn": 5955,
+          "tokensOut": 34,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509220714,
+          "tokensIn": 6204,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509226481,
+          "tokensIn": 5866,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Raw commentary framing held a file-read request. No retry or plan followed.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 0
+    },
+    {
+      "trial": "ac111 C.3",
+      "commit": "ac111ab4cb647122aa95cef5a39afb152f4b5b13",
+      "startedAt": "2026-12-05T22:21:55.676Z",
+      "finishedAt": "2026-12-05T22:22:46.232Z",
+      "wallMs": 50556,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 4
+      },
+      "checks": [],
+      "callsSubmitted": 10,
+      "completeTaskRequests": 10,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796509321320,
+          "tokensIn": 3028,
+          "tokensOut": 88,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509322904,
+          "tokensIn": 3335,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509325717,
+          "tokensIn": 4750,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509327951,
+          "tokensIn": 5488,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509329370,
+          "tokensIn": 5683,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509331380,
+          "tokensIn": 6064,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509333114,
+          "tokensIn": 6145,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509335031,
+          "tokensIn": 6227,
+          "tokensOut": 55,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509345456,
+          "tokensIn": 6325,
+          "tokensOut": 356,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509366163,
+          "tokensIn": 6722,
+          "tokensOut": 725,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "A bold Plan heading preceded a bare JSON object. No retry or plan followed.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 0
+    },
+    {
+      "trial": "Native structured output diagnostic",
+      "scored": false,
+      "commit": "ac111ab4cb647122aa95cef5a39afb152f4b5b13",
+      "model": "openai/gpt-oss-20b",
+      "context": 8192,
+      "structured": true,
+      "accepted": true,
+      "output": {
+        "startLine": 7,
+        "lineCount": 4
+      },
+      "summary": "The native SDK returned non-reasoning JSON for a two-field range in one tools-free round."
     }
   ]
 }
