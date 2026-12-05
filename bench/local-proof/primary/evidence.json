@@ -1104,6 +1104,242 @@
         "failed": 2,
         "exitStatus": 1
       }
+    },
+    {
+      "trial": "461d C.1",
+      "commit": "461d3c98ee25ebe32270101e65898061fcb0e4aa",
+      "startedAt": "2026-12-05T21:52:37.121Z",
+      "finishedAt": "2026-12-05T21:53:57.618Z",
+      "wallMs": 80497,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {},
+      "checks": [],
+      "callsSubmitted": 2,
+      "completeTaskRequests": 1,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796507599309,
+          "tokensIn": 3002,
+          "tokensOut": 1224,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507637541,
+          "tokensIn": 3051,
+          "tokensOut": 1211,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The controller retried once. Both replies had an untagged JSON fence and invalid source ranges.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
+    },
+    {
+      "trial": "461d C.2",
+      "commit": "461d3c98ee25ebe32270101e65898061fcb0e4aa",
+      "startedAt": "2026-12-05T21:54:40.671Z",
+      "finishedAt": "2026-12-05T21:55:39.331Z",
+      "wallMs": 58660,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 3
+      },
+      "checks": [],
+      "callsSubmitted": 10,
+      "completeTaskRequests": 10,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796507686430,
+          "tokensIn": 3001,
+          "tokensOut": 89,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507688009,
+          "tokensIn": 3247,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507691024,
+          "tokensIn": 4478,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507692413,
+          "tokensIn": 4551,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507695130,
+          "tokensIn": 5381,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507696488,
+          "tokensIn": 5483,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507700903,
+          "tokensIn": 6070,
+          "tokensOut": 110,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507703252,
+          "tokensIn": 6221,
+          "tokensOut": 48,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507716984,
+          "tokensIn": 6309,
+          "tokensOut": 415,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507739209,
+          "tokensIn": 6767,
+          "tokensOut": 656,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "One untagged JSON fence held four schema-valid slices. The controller recorded no plan.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
+    },
+    {
+      "trial": "461d C.3",
+      "commit": "461d3c98ee25ebe32270101e65898061fcb0e4aa",
+      "startedAt": "2026-12-05T21:56:23.618Z",
+      "finishedAt": "2026-12-05T21:57:24.775Z",
+      "wallMs": 61157,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 4
+      },
+      "checks": [],
+      "callsSubmitted": 11,
+      "completeTaskRequests": 11,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796507788303,
+          "tokensIn": 3000,
+          "tokensOut": 56,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507789813,
+          "tokensIn": 3213,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507794105,
+          "tokensIn": 3806,
+          "tokensOut": 110,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507797413,
+          "tokensIn": 5291,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507801890,
+          "tokensIn": 5779,
+          "tokensOut": 112,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507803577,
+          "tokensIn": 5984,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507805406,
+          "tokensIn": 6101,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507807456,
+          "tokensIn": 6183,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507809542,
+          "tokensIn": 6271,
+          "tokensOut": 56,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507811889,
+          "tokensIn": 6369,
+          "tokensOut": 57,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796507844709,
+          "tokensIn": 6468,
+          "tokensOut": 1012,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "One untagged JSON fence held six schema-valid slices. The controller recorded no plan.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox."
     }
   ]
 }

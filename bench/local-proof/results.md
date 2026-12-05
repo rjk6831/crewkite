@@ -37,6 +37,20 @@ All three scored CrewKite trials ended at planning. The controller ran no builde
 
 The [machine-readable receipts](primary/evidence.json) retain per-call timing and token counts, controller turn states and which runs scored.
 
+## Protocol and source-range rerun
+
+I repeated C on 1.0.0 candidate 461d3c98ee25ebe32270101e65898061fcb0e4aa after the Local protocol retry and measured file-range changes. The rerun used the same fixture, task, model, grader, 8,192-token window and Tandem crew. It passed zero of three.
+
+| Trial | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| C.1 | 7/9 | 80.497 | 2 | 6,053 | 2,435 | 3,051 | The controller retried once. Both replies had an untagged JSON fence and invalid source ranges. |
+| C.2 | 7/9 | 58.660 | 10 | 51,508 | 1,497 | 6,767 | One untagged JSON fence held four schema-valid slices. The controller recorded no plan. |
+| C.3 | 7/9 | 61.157 | 11 | 58,465 | 1,592 | 6,468 | One untagged JSON fence held six schema-valid slices. The controller recorded no plan. |
+
+The first run exercised the new controller retry. The model returned an untagged JSON fence again, and both drafts also exceeded the 120-line source-range rule. In C.2 and C.3 the whole response was one ordinary JSON fence. The existing plan schema accepted the body of each in a read-only diagnostic. The normal entry point created no plan card and ran no builder or check in either trial.
+
+I also ran the existing assignment calculation against the exact proposed file scopes and original fixture bytes in memory. The four C.2 slices fit the 11,112-byte Local slice budget. Three of the six C.3 slices would remain unassigned because their unscoped files exceed it. These are assignment diagnostics. Neither experimental draft was submitted for execution.
+
 ## Runner diagnostics
 
 | Setup | Scored? | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Observed issue |
