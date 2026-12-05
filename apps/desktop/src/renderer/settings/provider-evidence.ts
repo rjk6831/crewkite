@@ -108,3 +108,60 @@ export function recoveryLine(result: GoogleMetadataRecovery) {
   );
   return [released, ...held].filter(Boolean).join(' ');
 }
+
+/**
+ * The Client row of a cloud card. Chat, the quota read, the sign-in check and the writers run the
+ * copy the controller found by version range, wherever it sits, and its status rides on the quota
+ * reader (ADR 0072). The row reads that status, so it agrees with the status line above it. When
+ * no copy passes, the coding line names the copy and the check it failed. A controller with fixed
+ * profiles sends no status, and its profiles decide both.
+ */
+export function clientRow(
+  header: Pick<WorkspaceState, 'nativeProfiles' | 'usageReaders'>,
+  family: 'openai' | 'anthropic' | 'google',
+): { ready: boolean; present: string; coding: string } {
+  const profiles = header.nativeProfiles.filter((profile) => profile.family === family);
+  const client = header.usageReaders.find((value) => value.family === family)?.client;
+  const writer = profiles.some((profile) => profile.available);
+  const reason = profiles[0]?.reason;
+  const ready =
+    family === 'anthropic'
+      ? !!header.usageReaders.find((value) => value.family === family)?.available
+      : family === 'openai' && client
+        ? client.accepted
+        : writer;
+  return {
+    ready,
+    // A copy CrewKite fetched is named here too, so the row and the status line agree.
+    present: !ready
+      ? 'Supported client unavailable'
+      : client?.copy?.place === 'crewkite' && client.version
+        ? `CrewKite's own copy, ${client.version}`
+        : 'Supported client present',
+    // One short sentence. The status line above keeps the fix and the fetch action.
+    coding: writer
+      ? 'Yes'
+      : `No. ${
+          reason === 'unsupported-platform'
+            ? WRITER_REASONS[reason]
+            : (client?.summary ??
+              (reason
+                ? (WRITER_REASONS[reason] ?? 'The writer is not ready yet.')
+                : 'CrewKite has no writer for this provider.'))
+        }`,
+  };
+}
+
+// Why a writer cannot run, for a profile whose client status says nothing more. Any other code
+// reads as the writer not being ready.
+const WRITER_REASONS: Partial<Record<WorkspaceState['nativeProfiles'][number]['reason'], string>> =
+  {
+    'not-configured': 'No writer is set up for this provider.',
+    'unsupported-platform': 'The writers run on macOS on Apple silicon only.',
+    'native-home-unavailable': 'CrewKite could not open its own client home.',
+    'configuration-location-unsupported':
+      "A setting points the client's configuration where CrewKite cannot use it.",
+    'client-unavailable': 'The client was not found.',
+    'client-build-mismatch': 'The writers do not run this build.',
+    'provider-policy-restricted': "The provider's terms restrict this route.",
+  };

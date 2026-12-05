@@ -29,6 +29,7 @@ import {
   nativeAuthEnvironment,
   nativeSynchronousHook,
 } from './native-discovery.ts';
+import { knownFlags, withKnownFlags } from './protocol.ts';
 
 const MAX_BYTES = 1_048_576;
 const MAX_CONTENT = 65_536;
@@ -174,7 +175,12 @@ const init = identity.extend({
   tools: z.array(z.string().max(200)).max(128),
   mcp_servers: z.array(z.unknown()).max(128),
   plugins: z.array(z.unknown()).max(128).optional(),
+  permissionMode: z.string().max(80).optional(),
 });
+// The writer passes --tools '' and a JSON schema, so the client may list its structured output
+// tool and nothing else. A build that lists another tool, or starts in another permission mode,
+// did not take the launch line as CrewKite wrote it.
+const WRITER_TOOLS = new Set(['StructuredOutput']);
 const result = identity.extend({
   type: z.literal('result'),
   subtype: z.literal('success'),
@@ -593,6 +599,10 @@ export class ReplacementStream {
           const message = init.parse(value);
           if (message.model !== this.plan.model) this.fail('protocol', 'correlation', 'model');
           if (message.mcp_servers.length) this.fail('protocol', 'unsupported', 'mcp_servers');
+          if (message.permissionMode !== undefined && message.permissionMode !== 'default')
+            this.fail('protocol', 'unsupported', 'permissionMode');
+          if (message.tools.some((tool) => !WRITER_TOOLS.has(tool)))
+            this.fail('protocol', 'unsupported', 'tools');
           this.toolsEmpty = message.tools.length === 0;
           this.pluginsEmpty = message.plugins ? message.plugins.length === 0 : null;
           this.initialized = true;
@@ -815,7 +825,10 @@ export function startReplacement(
   if (remaining() <= CLEANUP_MS) throw new ReplacementError('deadline');
   let child: ChildProcessWithoutNullStreams;
   try {
-    child = (options.spawn ?? spawn)(executable, plan.argv, {
+    // A build that does not list an optional flag runs without it, as a chat turn does. A flag
+    // that limits the client is never optional, and the probe refuses a build without one.
+    const argv = withKnownFlags(plan.argv, knownFlags(launch.sha256)).argv;
+    child = (options.spawn ?? spawn)(executable, argv, {
       cwd: directory,
       env: environment,
       detached: true,

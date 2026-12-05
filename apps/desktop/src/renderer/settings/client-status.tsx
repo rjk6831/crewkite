@@ -5,6 +5,7 @@ import { Fact } from '../components.tsx';
 import { usageReadLine, type Workspace } from '../source.ts';
 import { nativeUsageClients } from '../usage-presentation.ts';
 import type { ProviderActions } from './provider-actions.ts';
+import { clientRow } from './provider-evidence.ts';
 
 type Family = 'openai' | 'anthropic' | 'google';
 
@@ -35,10 +36,7 @@ export function clientFor(header: WorkspaceState, family: Family, now: number) {
         ? Math.max(1, Math.ceil((nextReadAt - now) / 1000))
         : 0,
     codingReady: profiles.some((profile) => profile.available),
-    // Anthropic chat, its quota reader and its sign-in check run the client found by version
-    // range. The pinned writer profiles are a separate route and go unavailable on any update.
-    clientReady:
-      family === 'anthropic' ? !!reader?.available : profiles.some((profile) => profile.available),
+    ...clientRow(header, family),
   };
 }
 
@@ -56,7 +54,7 @@ export function ClientStatus({
   facts?: boolean;
   children: ReactNode;
 }) {
-  const { label, codingReady, clientReady } = clientFor(header, family, now);
+  const { label, codingReady, present, coding } = clientFor(header, family, now);
   // While Google setup is still working, its client line would read as a failure. It shows once
   // discovery has ended.
   const googleState = header.googleAcpSetup?.state;
@@ -70,17 +68,13 @@ export function ClientStatus({
     <section className="st-block" aria-label={`${label} client status`}>
       <div className="st-subhead">
         <h3>Client</h3>
-        {!settling && (
-          <span>{clientReady ? 'Supported client present' : 'Supported client unavailable'}</span>
-        )}
+        {!settling && <span>{present}</span>}
       </div>
       {/* Profile codes read as errors here. The diagnostics export keeps them for a bug report. */}
       {facts && (
         <div className="facts-grid compact">
-          {/* The Anthropic writer profiles are a separate route, so its card leaves this out. */}
-          {family !== 'anthropic' && (
-            <Fact label="Coding setup ready" value={codingReady ? 'Yes' : 'No'} />
-          )}
+          {/* The writers run the copy chat runs, so this follows the line above (ADR 0072). */}
+          <Fact label="Coding setup ready" value={coding} />
         </div>
       )}
       {children}

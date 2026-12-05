@@ -23,8 +23,13 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import type { z } from 'zod';
+import { forgetProbes } from '../providers/anthropic/client-probe.ts';
 import { AnthropicUsageRefresh } from '../providers/anthropic/usage-refresh.ts';
-import { type ClientFamily, forgetClientReads } from '../providers/client-versions.ts';
+import {
+  type ClientFamily,
+  clientFetchBase,
+  forgetClientReads,
+} from '../providers/client-versions.ts';
 import {
   GoogleWriterError,
   googleUsageObservations,
@@ -35,6 +40,7 @@ import {
   googleUsageDescriptor,
   resolveGoogleUsageClient,
 } from '../providers/google/profile.ts';
+import { clearDeviceRefusals } from '../providers/managed-client.ts';
 import { OpenAiDiscovery, openAiCreditReading } from '../providers/openai/discovery.ts';
 import { startOpenAiAccountStep } from '../providers/openai/login.ts';
 import { startNativeSession } from '../providers/openai/native-discovery.ts';
@@ -111,16 +117,16 @@ export class UsageCommands {
 
   /**
    * The Anthropic client the quota reader and the sign-in check run: the chat client found by
-   * version range, or the pinned profile when the controller has no chat resolver. A build the
-   * range refuses stays refused here too.
+   * version range, or the writer profile the controller was built with when it has no chat
+   * resolver. A build the range refuses stays refused here too.
    */
   anthropicChatProfile(this: Controller): NativeProfileResolution {
-    const pinned = this.profileFor('anthropic-file-v1');
-    if (!this.options.chatClients?.anthropic) return pinned;
+    const fixed = this.profileFor('anthropic-file-v1');
+    if (!this.options.chatClients?.anthropic) return fixed;
     return (
       this.chatClientFor('anthropic').profile ?? {
         facts: NativeProfileSchema.parse({
-          ...pinned.facts,
+          ...fixed.facts,
           available: false,
           reason: 'client-unavailable',
         }),
@@ -144,9 +150,14 @@ export class UsageCommands {
 
   /**
    * Check again on a provider card: forget what was read about the family's client files and
-   * resolve them afresh. Nothing launches beyond each client's own version flag.
+   * resolve them afresh. Nothing launches beyond each client's own version and help flags. A copy
+   * on the device that failed the compatibility check is checked again too. The card's fetch
+   * action sends the same command with `fetch`, which also fetches when no copy is on the device.
+   * The reason says whether a fetch started, so the card claims none that did not. Check again
+   * also forgets how the last fetch ended and which copies a writer refused, so the card offers
+   * the fetch again and the writers try the copy again.
    */
-  checkProviderClient(this: Controller, family: ClientFamily): CommandResult {
+  checkProviderClient(this: Controller, family: ClientFamily, fetch = false): CommandResult {
     forgetClientReads(family);
     try {
       if (family === 'google') {
@@ -159,10 +170,20 @@ export class UsageCommands {
           ? { outcome: 'applied', next: status.message }
           : { outcome: 'applied', reason: this.usageResolution.reason };
       }
-      if (family === 'openai') this.options.openAiUsageClient?.();
+      clearDeviceRefusals(this.options.managedClients?.root ?? null, family);
+      this.forgetFetchEnd(family);
+      if (family === 'anthropic') forgetProbes();
+      if (family === 'openai') {
+        this.writerRefusals.clear();
+        this.options.openAiUsageClient?.();
+      }
       const status = this.chatClientFor(family).status;
-      this.fetchNewerClient(family, status.version);
-      return { outcome: 'applied', next: status.message };
+      const fetching = this.fetchNewerClient(family, clientFetchBase(family, status, fetch));
+      return {
+        outcome: 'applied',
+        next: status.message,
+        ...(fetching ? { reason: `client-fetch-${fetching}` } : {}),
+      };
     } catch {
       return { outcome: 'blocked', reason: 'client-check-failed' };
     }
@@ -374,12 +395,14 @@ export class UsageCommands {
     try {
       profile = this.options.openAiUsageClient?.();
     } catch {}
-    if (!profile?.facts.available || !profile.client || !profile.environment)
-      return {
-        outcome: 'blocked',
-        reason: 'openai-client-unavailable',
-        next: 'Install the OpenAI client, then press Connect again.',
-      };
+    if (!profile?.facts.available || !profile.client || !profile.environment) {
+      // Connect gives the same reason and fix as the card's client line.
+      let next = 'Install the OpenAI client, then press Connect again.';
+      try {
+        if (this.options.chatClients?.openai) next = this.chatClientFor('openai').status.message;
+      } catch {}
+      return { outcome: 'blocked', reason: 'openai-client-unavailable', next };
+    }
     // A new sign-in may be another account, so what threads allowed on it is dropped first.
     this.store.transaction(() => this.chat().dropGrants('openai'));
     let directory: string;

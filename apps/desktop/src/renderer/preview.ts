@@ -30,6 +30,7 @@ import {
   setupNotes,
   setupThread,
 } from './settings/preview-states.ts';
+import { firstRunCatalog, firstRunFacts } from './settings/providers/preview-first-run.ts';
 import type { DesktopCommand, DesktopSource } from './source.ts';
 import { acceptPreview } from './thread/preview-accept.ts';
 import { githubPreview } from './thread/preview-github.ts';
@@ -45,6 +46,8 @@ export function createPreviewSource(): DesktopSource {
   // A named state, such as ?preview=1&state=provider-stale, changes the facts it is named for.
   const named = new URLSearchParams(window.location.search).get('state');
   Object.assign(state, providerFacts(named, state, DEMO_TIME));
+  const { providerConnections, ...firstRun } = firstRunFacts(named, state, DEMO_TIME) ?? {};
+  Object.assign(state, firstRun);
   const id = createTestIds(DEMO_TIME, 1000n);
   const listeners = new Set<(event: Event) => void>();
   let cursor = 0n;
@@ -480,7 +483,11 @@ export function createPreviewSource(): DesktopSource {
       }
       const catalog = chat.data as ChatCatalogRead | undefined;
       if (input.command === 'ReadChatCatalog' && catalog)
-        catalog.families = providerCatalog(named, catalog.families);
+        catalog.families = firstRunCatalog(
+          named,
+          providerCatalog(named, catalog.families),
+          DEMO_TIME,
+        );
       return chat;
     }
     const connected = connections.command(name, input.payload as Record<string, unknown>);
@@ -559,6 +566,7 @@ export function createPreviewSource(): DesktopSource {
     nativeConnections: state.nativeConnections,
     localSetup: state.localSetup,
     localHardware,
+    ...(providerConnections ? { providerConnections } : {}),
   });
   const projectPage = async (input: Omit<ProjectPageRequest, 'limit'> & { limit?: number }) => ({
     kind: 'project-page' as const,

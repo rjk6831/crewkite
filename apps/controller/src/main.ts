@@ -22,7 +22,7 @@ import {
   resolveAnthropicCompactNativeProfile,
   resolveAnthropicNativeProfile,
 } from './providers/anthropic/profile.ts';
-import { managedClientRoot } from './providers/client-versions.ts';
+import { controllerClientRoot } from './providers/client-versions.ts';
 import { googleAcpCacheDirectory } from './providers/google/acp/install.ts';
 import { resolveGoogleNativeProfile } from './providers/google/profile.ts';
 import { refreshAvailableMemory, startGpuProbe } from './providers/local/hardware.ts';
@@ -107,31 +107,30 @@ export function resolvePackagedLocalInput(root: string) {
 }
 
 export async function startController(options: ControllerOptions) {
+  // CrewKite's own client folder, for a controller on the home the environment names. The bench
+  // runs on another home and gets none, so it neither fetches into nor records refusals in the
+  // person's real state folder.
+  const clients =
+    options.nativeProfile || options.nativeProfiles
+      ? null
+      : controllerClientRoot(options.home, process.env, homedir());
   const configuration = {
     openAiUsageClient:
       !options.nativeProfile && !options.nativeProfiles
         ? (resolution?: { cachedOnly?: boolean }) =>
-            resolveOpenAiUsageClient(process.env, resolution)
+            resolveOpenAiUsageClient(process.env, { ...resolution, managed: clients })
         : undefined,
-    // Chat finds each client by version range. The writer profiles below keep their exact pins.
+    // Chat finds each client by version range, and the writer profiles below run the same copy.
     chatClients:
       !options.nativeProfile && !options.nativeProfiles
         ? {
-            openai: () => resolveOpenAiChatClient(),
-            anthropic: () => resolveAnthropicChatClient(),
+            openai: () => resolveOpenAiChatClient(process.env, { managed: clients }),
+            anthropic: () => resolveAnthropicChatClient(process.env, { managed: clients }),
           }
         : undefined,
     // Check again may fetch a newer client into CrewKite's own folder. This is the only place
-    // that hands the controller a network fetch for it. A controller started on another home
-    // than the environment names, as the bench does, gets none, so it cannot fetch into the
-    // person's real state folder.
-    managedClients:
-      !options.nativeProfile &&
-      !options.nativeProfiles &&
-      options.home === (process.env.CREWKITE_HOME ?? join(homedir(), '.crewkite')) &&
-      managedClientRoot(process.env)
-        ? { root: managedClientRoot(process.env) as string, fetch }
-        : undefined,
+    // that hands the controller a network fetch for it.
+    managedClients: clients ? { root: clients, fetch } : undefined,
     registerGoogleAcp: !options.nativeProfile && !options.nativeProfiles,
     // Every home shares one verified copy of the Google client archive in the user's cache.
     googleAcpInstall:
@@ -141,11 +140,11 @@ export async function startController(options: ControllerOptions) {
     nativeProfiles: options.nativeProfile
       ? undefined
       : () => [
-          resolveNativeProfile(),
-          resolveAnthropicNativeProfile(),
-          resolveAnthropicCompactNativeProfile(),
+          resolveNativeProfile(process.env, { managed: clients }),
+          resolveAnthropicNativeProfile(process.env, { managed: clients }),
+          resolveAnthropicCompactNativeProfile(process.env, { managed: clients }),
           resolveGoogleNativeProfile(),
-          resolveRepositoryProfile(),
+          resolveRepositoryProfile(process.env, clients),
         ],
     localInputHelper: resolvePackagedLocalInput(
       fileURLToPath(new URL('../../../', import.meta.url)),

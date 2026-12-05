@@ -68,6 +68,7 @@ input.on('line', line => {
   let result = replies[message.method];
   if (message.method === 'config/read') result = {config:{...replies['config/read'].config,mcp_servers:{fixture_server:{enabled:phase === 'prepare',command:'private-diagnostic-canary',env:{secret:'private-diagnostic-canary'}},...(mode === 'mcp-drift' && phase === 'task' ? {new_server:{enabled:true}} : {})}}};
   if (message.method === 'thread/start') result = thread(process.cwd());
+  if (message.method === 'thread/start' && mode === 'profile-drift') result = {...result,activePermissionProfile:{id:':workspace'}};
   if (message.method === 'turn/start' && mode === 'rpc-error') {
     process.stdout.write(JSON.stringify({id:message.id,error:{code:-32602,message:'private-diagnostic-canary',data:{account:'private-diagnostic-canary'}}})+'\\n');
     return;

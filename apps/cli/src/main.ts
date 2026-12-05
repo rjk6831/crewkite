@@ -71,6 +71,7 @@ import {
 } from './chat/scripting.ts';
 import { runSearchCommand } from './chat/search.ts';
 import { runDiagnosticsCommand } from './diagnostics.ts';
+import { clientLine } from './interactive/theme.ts';
 import { crewkiteHome } from './settings.ts';
 
 const googleAcpLabel =
@@ -1104,7 +1105,7 @@ export async function runCli(
             [
               ...workspace.usageReaders.map(
                 (reader) =>
-                  `${reader.family} quota reader  ${reader.reason}${reader.readState ? `  ${reader.readState}, ${reader.readReason ?? 'no result'}${reader.lastRequest ? `, last request ${reader.lastRequest}` : ''}` : ''}  last attempt ${reader.lastAttemptAt ?? 'none'}  last observed ${reader.lastObservedAt ?? 'none'}${reader.client ? `\n  ${reader.client.message}` : ''}`,
+                  `${reader.family} quota reader  ${reader.reason}${reader.readState ? `  ${reader.readState}, ${reader.readReason ?? 'no result'}${reader.lastRequest ? `, last request ${reader.lastRequest}` : ''}` : ''}  last attempt ${reader.lastAttemptAt ?? 'none'}  last observed ${reader.lastObservedAt ?? 'none'}${reader.client ? `\n  ${clientLine(reader.client)}` : ''}`,
               ),
               ...workspace.usageReaders
                 .filter((reader) => reader.family === 'anthropic')

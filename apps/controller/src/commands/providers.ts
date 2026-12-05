@@ -62,6 +62,7 @@ import { type LocalInputResult, startLocalSecretInput } from '../providers/local
 import {
   type NativeProfileResolution,
   unavailableNativeProfile,
+  withoutRefusedWriters,
 } from '../providers/openai/profile.ts';
 import {
   LOCAL_SERVER_WANTS_TOKEN,
@@ -612,7 +613,6 @@ export class ProviderCommands {
             qualify,
           );
           this.finishMetadataReceipt(commandId, result);
-          this.profiles = this.resolveProfiles();
           return;
         }
         // The setup moves only while it still names this step at the revision the step began
@@ -708,8 +708,13 @@ export class ProviderCommands {
           data: { kind: 'google-acp-setup', setup },
         };
         this.finishMetadataReceipt(commandId, result);
-        this.profiles = this.resolveProfiles();
       });
+      // The writer profiles can read a changed client's version and help, so they resolve after
+      // the transaction and never hold the database while a client runs. The step's result is
+      // stored by then, and a failure here leaves the next read to resolve them.
+      try {
+        this.profiles = this.resolveProfiles();
+      } catch {}
     } catch (error) {
       try {
         this.store.transaction(() => {
@@ -2303,7 +2308,7 @@ export class ProviderCommands {
     )
       throw Error('Native profile identities are invalid.');
     for (const profile of profiles) NativeProfileSchema.parse(profile.facts);
-    return profiles;
+    return withoutRefusedWriters(profiles, this.writerRefusals);
   }
 
   profileFor(this: Controller, id: string): NativeProfileResolution {

@@ -5,7 +5,7 @@ import {
   GOOGLE_RECOVERY_HOLD_COPY,
   type WorkspaceState,
 } from '@crewkite/contracts';
-import { providerEvidence, recoveryLine } from './provider-evidence.ts';
+import { clientRow, providerEvidence, recoveryLine } from './provider-evidence.ts';
 
 const now = Date.parse('2026-11-18T12:00:00.000Z');
 const entry = (change: Partial<ChatCatalogEntry> = {}): ChatCatalogEntry => ({
@@ -163,4 +163,145 @@ test('each card states sign-in, models, quota age and a blocker as separate fact
     `Released one interrupted operation. Its result stays unknown. Sign-in: ${GOOGLE_RECOVERY_HOLD_COPY['authentication-needs-person']}`,
     'a held row keeps its own reason beside what was released',
   );
+});
+
+test('the Client row and Coding setup ready follow the copy that runs, in one short line', () => {
+  // What the controller sends from a fresh home. The writer profiles run the copy chat runs, so
+  // they follow its status, and the coding line carries the status summary alone.
+  const status = (
+    accepted: boolean,
+    patch: Partial<NonNullable<WorkspaceState['usageReaders'][number]['client']>> = {},
+  ) => ({
+    state: accepted ? ('newer' as const) : ('untrusted' as const),
+    accepted,
+    version: accepted ? '0.173.0-alpha.4.1' : null,
+    tested: '0.163.0',
+    minimum: '0.133.0',
+    message: 'The full line with the fix and the fetch action.',
+    ...patch,
+  });
+  const reader = (family: 'openai' | 'anthropic', client?: ReturnType<typeof status>) =>
+    ({
+      id: `${family}-usage-v1`,
+      family,
+      clientVersion: '0.173.0-alpha.4.1',
+      available: client?.accepted ?? false,
+      reason: client?.accepted ? 'available' : 'client-untrusted',
+      ...(client ? { client } : {}),
+      lastObservedAt: null,
+    }) as WorkspaceState['usageReaders'][number];
+  const writers = (family: 'openai' | 'anthropic', available: boolean, reason: string) =>
+    [
+      { id: `${family}-file-v1`, family, clientVersion: '0.173.0', available, reason },
+    ] as unknown as WorkspaceState['nativeProfiles'];
+  const summary = 'The client in the provider app failed the file check.';
+  const fetched = {
+    place: 'crewkite' as const,
+    path: '/home/.crewkite/clients/openai/0.174.0/client',
+    fetched: { version: '0.174.0', at: '2026-12-05T00:00:00.000Z' },
+    notUsed: null,
+  };
+  const present = 'Supported client present';
+  const cases: [string, Parameters<typeof clientRow>, ReturnType<typeof clientRow>][] = [
+    [
+      'OpenAI runs the newer app copy for chat and the writer',
+      [
+        {
+          nativeProfiles: writers('openai', true, 'available'),
+          usageReaders: [reader('openai', status(true))],
+        },
+        'openai',
+      ],
+      { ready: true, present, coding: 'Yes' },
+    ],
+    [
+      'with no copy that passes, the coding line names the copy and the check alone',
+      [
+        {
+          nativeProfiles: writers('openai', false, 'client-build-mismatch'),
+          usageReaders: [reader('openai', status(false, { summary }))],
+        },
+        'openai',
+      ],
+      { ready: false, present: 'Supported client unavailable', coding: `No. ${summary}` },
+    ],
+    [
+      'a build below the minimum runs chat and says why the writers wait',
+      [
+        {
+          nativeProfiles: writers('openai', false, 'client-build-mismatch'),
+          usageReaders: [
+            reader(
+              'openai',
+              status(true, {
+                state: 'older',
+                version: '0.120.0',
+                summary:
+                  'The client 0.120.0 is older than 0.133.0, the oldest build the writers run.',
+              }),
+            ),
+          ],
+        },
+        'openai',
+      ],
+      {
+        ready: true,
+        present,
+        coding: 'No. The client 0.120.0 is older than 0.133.0, the oldest build the writers run.',
+      },
+    ],
+    [
+      'the fetched copy is named in the Client row',
+      [
+        {
+          nativeProfiles: writers('openai', true, 'available'),
+          usageReaders: [reader('openai', status(true, { version: '0.174.0', copy: fetched }))],
+        },
+        'openai',
+      ],
+      { ready: true, present: "CrewKite's own copy, 0.174.0", coding: 'Yes' },
+    ],
+    [
+      'a controller with fixed profiles and no chat resolver reads the profiles',
+      [
+        { nativeProfiles: writers('openai', true, 'available'), usageReaders: [reader('openai')] },
+        'openai',
+      ],
+      { ready: true, present, coding: 'Yes' },
+    ],
+    [
+      'off macOS on Apple silicon the platform reason wins over a client summary',
+      [
+        {
+          nativeProfiles: writers('anthropic', false, 'unsupported-platform'),
+          usageReaders: [
+            reader(
+              'anthropic',
+              status(true, {
+                state: 'older',
+                version: '2.1.0',
+                summary:
+                  'The client 2.1.0 is older than 2.1.100, the oldest build the writers run.',
+              }),
+            ),
+          ],
+        },
+        'anthropic',
+      ],
+      { ready: true, present, coding: 'No. The writers run on macOS on Apple silicon only.' },
+    ],
+    [
+      'a writer reason with no line of its own and no client summary still reads as a sentence',
+      [
+        {
+          nativeProfiles: writers('anthropic', false, 'qualification-pending'),
+          usageReaders: [reader('anthropic', status(true))],
+        },
+        'anthropic',
+      ],
+      { ready: true, present, coding: 'No. The writer is not ready yet.' },
+    ],
+  ];
+  for (const [claim, input, expected] of cases)
+    assert.deepEqual(clientRow(...input), expected, claim);
 });

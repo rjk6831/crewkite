@@ -37,7 +37,15 @@ import type { Composer } from './composer-state.ts';
 import { defaultKeys, keyLabel, keysFor } from './keys.ts';
 import { Markdown } from './markdown.ts';
 import type { ModelGroup } from './pickers.ts';
-import { familyMarks, familyNames, gaugeBar, gaugeHex, type Palette, safeText } from './theme.ts';
+import {
+  clientLine,
+  familyMarks,
+  familyNames,
+  gaugeBar,
+  gaugeHex,
+  type Palette,
+  safeText,
+} from './theme.ts';
 
 // Every view of the interactive CLI as a pure function of its data. The app holds the state and
 // the keys; these only draw, so a test renders each one from a fixture.
@@ -971,7 +979,7 @@ export function SettingsView({
           ? h(
               Text,
               { color: entry.client.accepted ? colors.muted : colors.amber, wrap: 'wrap' },
-              safeText(entry.client.message),
+              clientLine(entry.client),
             )
           : null,
         UsageLine({ catalog, nowMs, colors, only: entry.family }),

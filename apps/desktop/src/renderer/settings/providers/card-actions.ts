@@ -2,8 +2,11 @@ import type { ClientVersionStatus, CommandResult } from '@crewkite/contracts';
 import type { DesktopCommand } from '../../source.ts';
 
 export type CardFamily = 'openai' | 'anthropic' | 'google';
-/** connect: the sign-in for a newer Google copy that waits for one, shown only then. */
-export type CardActionId = 'check' | 'models' | 'sign-out' | 'connect';
+/**
+ * connect: the sign-in for a newer Google copy that waits for one, shown only then. fetch: the
+ * fetch of CrewKite's own copy, shown when the controller names it because no copy passes.
+ */
+export type CardActionId = 'check' | 'models' | 'sign-out' | 'connect' | 'fetch';
 
 /** The actions every cloud card offers, in the order the card shows them. */
 export const CARD_ACTIONS: readonly { id: CardActionId; label: string; busy: string }[] = [
@@ -12,8 +15,15 @@ export const CARD_ACTIONS: readonly { id: CardActionId; label: string; busy: str
   { id: 'sign-out', label: 'Sign out', busy: 'Signing out…' },
 ];
 
+// A fetch runs in the background and can take minutes. The card reads again when it ends.
+const fetching = {
+  'client-fetch-started': 'A fetch of its own copy started. The card updates when it ends.',
+  'client-fetch-running':
+    'A fetch of its own copy is still running. The card updates when it ends.',
+} as const;
 const done = {
   check: (time: string) => `Checked at ${time}.`,
+  fetch: (time: string) => `Checked at ${time}. No fetch started. The line above says why.`,
   models: (time: string) => `Models read at ${time}.`,
   connect: (time: string) => `Signed in at ${time}.`,
 };
@@ -22,6 +32,7 @@ const refused = {
   models: 'The model list could not be read. Refresh models to try again.',
   'sign-out': 'Sign out did not go through. Try again.',
   connect: 'The sign-in did not finish. Press Connect to try again.',
+  fetch: 'The fetch did not start. Press Check again to try again.',
 };
 // OpenAI signs out of the home CrewKite owns. The other two end CrewKite's connection and leave
 // the client signed in, so the line says that.
@@ -30,14 +41,22 @@ const signedOut = (family: CardFamily) =>
     ? 'Signed out. Press Connect to connect again.'
     : 'Disconnected from CrewKite. The client stays signed in. Press Connect to use it again.';
 
-/** The line an action leaves behind. A refusal carries the controller's next step when it has one. */
+/**
+ * The line an action leaves behind. A refusal carries the controller's next step when it has one.
+ * Check again and the fetch action say a fetch started only when the controller's reason says so.
+ */
 export function actionResult(
   id: CardActionId,
   family: CardFamily,
-  outcome: { ok: boolean; next?: string },
+  outcome: { ok: boolean; next?: string; reason?: string },
   time: string,
 ): string {
   if (!outcome.ok) return outcome.next ?? refused[id];
+  const started =
+    outcome.reason === 'client-fetch-started' || outcome.reason === 'client-fetch-running'
+      ? fetching[outcome.reason]
+      : null;
+  if ((id === 'check' || id === 'fetch') && started) return `${done.check(time)} ${started}`;
   return id === 'sign-out' ? signedOut(family) : done[id](time);
 }
 
@@ -52,6 +71,9 @@ export function actionCommand(
   google: { revision: number; proofId: string },
 ): DesktopCommand {
   if (id === 'check') return { command: 'CheckProviderClient', payload: { family } };
+  // The fetch action is Check again with the person's press on it, the only press that fetches
+  // when no copy is on the device.
+  if (id === 'fetch') return { command: 'CheckProviderClient', payload: { family, fetch: true } };
   if (id === 'connect') return waitingSignInCommand(google);
   if (id === 'models')
     return family === 'google'

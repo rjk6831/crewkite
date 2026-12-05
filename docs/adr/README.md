@@ -66,6 +66,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0066](0066-a-slice-merges-only-on-its-declared-checks-and-its-recorded-base.md) | A slice merges only on its declared checks and its recorded base | Proposed |
 | [0067](0067-allow-for-this-thread-stays-with-the-provider-and-sign-in-it-was-given-on.md) | Allow for this thread stays with the provider and sign-in it was given on | Proposed |
 | [0069](0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) | A usage stop and a forecast use only what providers report | Proposed |
+| [0072](0072-writers-run-the-client-copy-chat-runs.md) | Writers run the client copy chat runs, and the card can fetch one with no copy on the device | Proposed |
 
 ## Writing a new record
 

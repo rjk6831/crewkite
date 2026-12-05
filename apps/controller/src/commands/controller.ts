@@ -30,6 +30,7 @@ import {
   CommandSchema,
   type Connection,
   canonicalJson,
+  clientFixLine,
   type Event,
   googleTermsCurrent,
   isOpenAiLocalEndpoint,
@@ -97,8 +98,10 @@ import {
 } from '../providers/anthropic/native-discovery.ts';
 import type { AnthropicUsageRefresh } from '../providers/anthropic/usage-refresh.ts';
 import {
+  fetchesClients,
   managedVersions,
   newestByVersion,
+  offerClientFetch,
   readManagedRecord,
 } from '../providers/client-versions.ts';
 import { fileChangedSinceDigest } from '../providers/file-digest.ts';
@@ -148,7 +151,9 @@ import { connectOpenAiModel } from '../providers/local/openai-compat.ts';
 import type { startLocalDiscovery, startLocalReplacement } from '../providers/local/replacement.ts';
 import type { LocalInputHelper, startLocalSecretInput } from '../providers/local/secure-input.ts';
 import {
+  afterFetch,
   connectReadEnded,
+  type FetchEnd,
   type FetchOptions,
   fetchNewerClient,
   type ManagedFamily,
@@ -343,6 +348,13 @@ export class Controller {
   artifacts!: ArtifactFiles;
   private readonly outputAbort = new AbortController();
   private readonly clientFetches = new Map<ManagedFamily, Promise<void>>();
+  /** How the last fetch this run ended, so a card where no copy runs can say what it got. */
+  private readonly clientFetchEnds = new Map<ManagedFamily, FetchEnd>();
+  /**
+   * OpenAI copies by digest whose thread a writer refused this run, with the sentence that says
+   * why. Chat keeps running them. The writers wait for Check again.
+   */
+  readonly writerRefusals = new Map<string, string>();
   private readonly outputPreparations = new Map<string, Promise<Artifact>>();
   private readonly outputReads = new Set<Promise<CommandResult>>();
   evidence!: CandidateEvidence;
@@ -1566,17 +1578,34 @@ export class Controller {
 
   /**
    * Check again looks for a newer published client, in the background. It runs only on that
-   * press, one at a time per family, and only when a copy is already on the device: the person
-   * asked CrewKite to look, and a download of some hundred megabytes should not start unasked.
+   * press or the card's fetch action, one at a time per family: the person asked CrewKite to
+   * look, and a download of some hundred megabytes should not start unasked. With no copy on the
+   * device only the fetch action starts one (ADR 0072).
    * The next read of the client status names the fetched copy or says why it is not used. Each
-   * attempt writes one line to the controller log, so a fetch that got nothing says why there.
+   * attempt writes one line to the controller log, so a fetch that got nothing says why there,
+   * and the card reads again when it ends. Started, still running from an earlier press, or null
+   * when nothing was fetched.
    */
-  fetchNewerClient(family: ManagedFamily, installed: string | null, inUse?: string) {
+  fetchNewerClient(
+    family: ManagedFamily,
+    installed: string | null,
+    inUse?: string,
+  ): 'started' | 'running' | null {
     const managed = this.options.managedClients;
-    if (!managed || !installed || this.closed || this.clientFetches.has(family)) return;
+    // Another computer gets no build, so no fetch starts and no card claims one.
+    if (!managed || !installed || this.closed || !fetchesClients(managed.host ?? process))
+      return null;
+    if (this.clientFetches.has(family)) return 'running';
+    this.clientFetchEnds.delete(family);
     const started = performance.now();
-    const ended = (outcome: Parameters<typeof fetchLine>[1]) =>
+    // The fetch leaves the running set before the card hears of its end, so a press that
+    // answers the card sees no fetch running.
+    const ended = (outcome: FetchEnd) => {
+      this.clientFetches.delete(family);
       logEvent(fetchLine(family, outcome, performance.now() - started));
+      this.clientFetchEnds.set(family, outcome);
+      if (family !== 'google') this.clientCardChanged(family);
+    };
     this.clientFetches.set(
       family,
       fetchNewerClient(family, {
@@ -1587,22 +1616,49 @@ export class Controller {
         signal: this.outputAbort.signal,
       })
         // A throw names no host or code. Its line still shows the attempt and how long it ran.
-        .then(ended, () => ended({ outcome: 'unavailable' }))
-        .finally(() => this.clientFetches.delete(family)),
+        .then(ended, () => ended({ outcome: 'unavailable' })),
     );
+    return 'started';
+  }
+
+  /** Check again: the card stops saying how the last fetch ended, unless one still runs. */
+  forgetFetchEnd(family: ManagedFamily) {
+    if (!this.clientFetches.has(family)) this.clientFetchEnds.delete(family);
+  }
+
+  /**
+   * The card, the rail and the picker read again on this event, so a card that said a fetch
+   * started shows the copy it got or why it got none without a press. The OpenAI event carries
+   * the last model read's line, which the card keeps.
+   */
+  private clientCardChanged(family: 'openai' | 'anthropic') {
+    if (this.closed) return;
+    try {
+      const reason = family === 'openai' ? (this.chatModelReadRecord()?.reason ?? null) : null;
+      this.store.transaction(() =>
+        this.event('chat.catalog', null, 0, { family, models: 0, reason }),
+      );
+    } catch {}
   }
 
   /**
    * How a client's connect-time reads ended, a sentence for a failure and null for a pass. A
    * fetched client that fails them twice in a row goes, so the copy before it runs.
    */
-  private connectReadEnded(family: ManagedFamily, executable: string, failure: string | null) {
+  private connectReadEnded(
+    family: ManagedFamily,
+    ran: { executable: string; sha256: string; version?: string },
+    failure: string | null,
+  ) {
+    // A copy on the device counts by the digest of the launch that read it.
+    const { executable, sha256, version } = ran;
     return connectReadEnded(
       this.options.managedClients?.root ?? null,
       family,
       executable,
       failure,
       this.now,
+      version === undefined ? undefined : { sha256, version },
     );
   }
 
@@ -1797,9 +1853,29 @@ export class Controller {
     void this.refreshGoogleAgents(false);
   }
 
-  /** The client a chat turn, model read or quota read launches, found by version range. */
+  /**
+   * The client a chat turn, model read or quota read launches, found by version range. Only a
+   * controller that may fetch offers the fetch action, so a bench shows the fix alone.
+   */
   chatClientFor(family: 'openai' | 'anthropic', profiles?: NativeProfileResolution[]) {
-    return chatClient(family, this.options.chatClients, () => profiles ?? this.resolveProfiles());
+    const resolved = chatClient(
+      family,
+      this.options.chatClients,
+      () => profiles ?? this.resolveProfiles(),
+    );
+    // A copy a writer refused still runs chat. The coding line says why the writers do not.
+    const refusal =
+      resolved.profile?.client && this.writerRefusals.get(resolved.profile.client.sha256);
+    const found = refusal
+      ? { ...resolved, status: { ...resolved.status, summary: refusal } }
+      : resolved;
+    const managed = this.options.managedClients;
+    if (!managed) return found;
+    const last = afterFetch(family, found.status, this.clientFetchEnds.get(family), managed.root);
+    return {
+      ...found,
+      status: last.hold ? last.status : offerClientFetch(family, last.status, managed.host),
+    };
   }
 
   /** The OpenAI profile a chat turn launches with. */
@@ -1982,12 +2058,12 @@ export class Controller {
       (answered || (failure.lastRequest === 'initialize' && failure.reason === 'protocol')) &&
       this.connectReadEnded(
         'openai',
-        profile.client.executable,
+        profile.client,
         answered ? null : 'It did not answer initialize when CrewKite read its models.',
       )
     )
       record.reason =
-        'The OpenAI client CrewKite fetched did not answer initialize and is no longer used. Refresh models to read from the copy before it.';
+        'This OpenAI client failed two connect-time reads in a row, so CrewKite no longer runs it. The OpenAI card names the copy that runs now, or how to get one.';
     if (this.chatModelRead === runtime) this.chatModelRead = undefined;
     const answer = !record.groups.length && !observation ? (failure.accountAnswer ?? null) : null;
     if (answer) record.accountAnswer = answer;
@@ -2077,7 +2153,8 @@ export class Controller {
     const threadTools = (request: ChatTurnRequest) => this.threadTools(request);
     const client = (family: 'openai' | 'anthropic') => {
       const found = this.chatClientFor(family);
-      if (!found.profile?.client) throw new ChatClientRefused(found.status.message);
+      // The turn's error has no card buttons, so it keeps the fix alone.
+      if (!found.profile?.client) throw new ChatClientRefused(clientFixLine(found.status));
       return found.profile.client;
     };
     const openai = openAiChatAdapter({
@@ -2100,8 +2177,7 @@ export class Controller {
         const reading = openAiCreditReading(usage);
         if (reading) this.openAiTurnCredits = { ...reading, observedAt: this.now() };
       },
-      onConnectRead: (executable, failure) =>
-        void this.connectReadEnded('openai', executable, failure),
+      onConnectRead: (ran, failure) => void this.connectReadEnded('openai', ran, failure),
       threadTools,
     });
     const anthropic = anthropicChatAdapter({
@@ -2277,8 +2353,13 @@ export class Controller {
       return acknowledged;
     }
     // Reading a client's version changes nothing, so it comes before the Google terms gate.
-    if (command.command === 'CheckProviderClient')
-      return this.checkProviderClient(command.payload.family);
+    if (command.command === 'CheckProviderClient') {
+      // A fetch downloads some hundred megabytes, so only the person's press on the card starts
+      // one with no copy on the device.
+      if (command.payload.fetch && command.actor.kind !== 'desktop')
+        return { outcome: 'denied', reason: 'desktop-actor-only' };
+      return this.checkProviderClient(command.payload.family, command.payload.fetch === true);
+    }
     const termsRefusal = googleTermsGate(this.store, command, (runId) => this.isPreparedAcp(runId));
     if (termsRefusal) return termsRefusal;
     if (command.command === 'RefreshGoogleAcpModels') {

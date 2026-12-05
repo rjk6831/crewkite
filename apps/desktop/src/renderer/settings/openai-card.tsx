@@ -26,6 +26,11 @@ export function OpenAiCard({
       family="openai"
       entry={entry}
       evidence={providerEvidence('openai', entry, header, now)}
+      // The quota reader carries the same client status, so the card can say why before the
+      // catalog is read.
+      client={
+        entry?.client ?? header.usageReaders.find((reader) => reader.family === 'openai')?.client
+      }
       cloud={{ header, workspace, modelNote: modelRead?.reason ?? null }}
       detail="Signs in through its own client"
       main={

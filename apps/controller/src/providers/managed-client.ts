@@ -23,8 +23,12 @@ import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
+import type { ClientVersionStatus } from '@crewkite/contracts';
 import {
   CLIENT_VERSIONS,
+  fetchesClients,
+  forgetRunRefusals,
+  MANAGED_REFUSED_LIMIT,
   type ManagedRecord,
   managedRecordFile,
   managedVersionOf,
@@ -32,6 +36,7 @@ import {
   newerClientVersion,
   parseClientVersion,
   readManagedRecord,
+  refuseForRun,
 } from './client-versions.ts';
 import { ACP_SIGNATURE_MS, signaturePhase } from './google/acp/import.ts';
 import { ACP_AGENT_ARGS, googleAcpDeveloperIdRequirement } from './google/acp/profile.ts';
@@ -378,8 +383,7 @@ async function fetchFrom(
   const command = CLIENT_VERSIONS[family].command;
   const host = options.host ?? process;
   // A Developer ID signature exists only on macOS, and arm64 is the build CrewKite runs there.
-  if (host.platform !== 'darwin' || host.arch !== 'arm64')
-    return { outcome: 'unavailable', code: 'platform' };
+  if (!fetchesClients(host)) return { outcome: 'unavailable', code: 'platform' };
   const stall = new AbortController();
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   const watch = () => {
@@ -458,8 +462,9 @@ async function fetchFrom(
     if (
       (before.notUsed?.sticky && before.notUsed.version === version) ||
       // A build the Google route refused would fail the same checks again. Its download would
-      // have a new digest, so the version decides here.
-      before.refused?.some((build) => build.version === version)
+      // have a new digest, so the version decides here. A copy on the device refused by its
+      // check is a different file: the vendor's build of the same version may pass.
+      before.refused?.some((build) => build.version === version && !build.check)
     )
       return { outcome: 'current', version, code: 'refused-before' };
     // A download takes minutes. The route may record a refusal or a sign-in meanwhile, so each
@@ -629,16 +634,120 @@ export function refuseManagedClient(
   }
 }
 
+// What a fetch that got nothing says on the card, by code. A throw has no code.
+const NOTHING: Record<UnavailableCode | 'error', string> = {
+  platform: 'CrewKite fetches clients on macOS on Apple silicon only',
+  prerelease: 'the newest published build is a prerelease',
+  registry: "the vendor's listing did not read as a build CrewKite can check",
+  unpublished: "the vendor's listing names no build CrewKite can check",
+  host: "the vendor's listing pointed at another host",
+  http: "the vendor's server did not send the build",
+  'too-large': 'the build is larger than CrewKite accepts',
+  network: 'the download failed on the way',
+  stalled: 'the download stalled or ran out of time',
+  'signature-unchecked': 'the signature check did not finish',
+  local: 'a step on this computer failed, such as writing the files',
+  error: 'the fetch stopped with an error',
+};
+
+/**
+ * What the last fetch this run left on the card, for a status where no copy runs. A fetch that
+ * got a build changes the copy itself and adds nothing. `hold` keeps the fetch action off the
+ * card when the same press would get the same answer: nothing newer published, or a build that
+ * failed a check it would fail again. A checksum mismatch may be a cut download, so the offer
+ * stays, as it does when nothing answered. Check again forgets the fetch end.
+ */
+export function afterFetch(
+  family: 'openai' | 'anthropic',
+  status: ClientVersionStatus,
+  ended: FetchEnd | undefined,
+  root: string | null,
+): { status: ClientVersionStatus; hold: boolean } {
+  if (status.accepted || !ended || ended.outcome === 'fetched') return { status, hold: false };
+  const name = CLIENT_VERSIONS[family].name;
+  const note = root ? readManagedRecord(root, family).notUsed : null;
+  const line =
+    ended.outcome === 'refused'
+      ? `CrewKite fetched ${name} ${ended.version} and did not keep it. ${ended.reason}`
+      : ended.outcome === 'current' && 'version' in ended
+        ? `The newest published ${name}, ${ended.version}, failed a check before, so CrewKite did not fetch it again.${note?.version === ended.version ? ` ${note.reason}` : ''}`
+        : ended.outcome === 'current'
+          ? `No ${name} newer than ${status.version ?? 'this copy'} is published, so the fetch got nothing.`
+          : `The last fetch got nothing: ${NOTHING[ended.code ?? 'error']}.`;
+  return {
+    status: { ...status, message: `${status.message} ${line}`.slice(0, 1024) },
+    hold: ended.outcome === 'current' || (ended.outcome === 'refused' && ended.code !== 'checksum'),
+  };
+}
+
+/** How a fetch ended, as the controller keeps it for the card. A throw has no code. */
+export type FetchEnd = Ended | { outcome: 'unavailable'; code?: undefined };
+
+/**
+ * A copy on the device failed a check its version cannot show: a flag its help does not list or a
+ * connect-time read. Discovery skips it for the rest of the run, and the record keeps its digest,
+ * the check and the reason, so the next run skips it too. The file stays as it is, since CrewKite
+ * does not own it, and a changed file is a new copy. True when the record was written. A null
+ * root, or one that cannot be written, keeps the refusal for this run alone.
+ */
+export function refuseDeviceCopy(
+  root: string | null,
+  family: 'openai' | 'anthropic',
+  copy: { sha256: string; version: string },
+  check: string,
+  reason: string,
+): boolean {
+  refuseForRun(family, {
+    sha256: copy.sha256,
+    version: copy.version,
+    check,
+    reason: reason.slice(0, 300),
+  });
+  if (!root) return false;
+  try {
+    const record = readManagedRecord(root, family);
+    const others = (record.refused ?? []).filter((entry) => entry.sha256 !== copy.sha256);
+    writeRecord(root, family, {
+      ...record,
+      refused: [
+        { sha256: copy.sha256, version: copy.version, check, reason: reason.slice(0, 300) },
+        ...others,
+      ].slice(0, MANAGED_REFUSED_LIMIT),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Check again: every device copy is checked afresh. A refused fetched build stays refused. */
+export function clearDeviceRefusals(root: string | null, family: 'openai' | 'anthropic') {
+  forgetRunRefusals(family);
+  if (!root) return;
+  const record = readManagedRecord(root, family);
+  const kept = (record.refused ?? []).filter((entry) => !entry.check);
+  if (kept.length === (record.refused ?? []).length) return;
+  const { refused: _refused, ...rest } = record;
+  try {
+    writeRecord(root, family, kept.length ? { ...rest, refused: kept } : rest);
+  } catch {
+    // A record that cannot be written keeps its refusals until the next press.
+  }
+}
+
 const strikes = new Map<string, number>();
 
 /**
- * One rule for how a client's start counts against a build CrewKite fetched, for the chat turn
+ * One rule for how a client's start counts against the copy that ran, for the chat turn
  * and the model read alike. A reason means the client itself failed a connect-time read: it
  * closed or crashed before it answered, or answered with a refusal. Null means the reads passed.
  * Stop, a deadline and a launch that never started are not reported here at all.
  *
- * The build goes on the second failure in a row. One failure can be a full disk or a home that
- * could not be written on that run, and removing a build is sticky. True when it was removed.
+ * The copy goes on the second failure in a row. One failure can be a full disk or a home that
+ * could not be written on that run, and a refusal holds until Check again. A fetched build is
+ * removed. A copy on the device is refused by digest and left in place. A controller with no
+ * folder of its own, such as the bench, still skips that copy for the run and writes nothing.
+ * True when the copy is no longer used.
  */
 export function connectReadEnded(
   root: string | null,
@@ -646,16 +755,23 @@ export function connectReadEnded(
   executable: string,
   failure: string | null,
   now: () => string,
+  /** The copy on the device that ran, by digest. A copy CrewKite holds needs none. */
+  device?: { sha256: string; version: string },
 ): boolean {
-  if (!root) return false;
-  const version = managedVersionOf(root, family, executable);
-  if (!version) return false;
-  const key = `${root}\0${family}\0${version}`;
+  const version = root ? managedVersionOf(root, family, executable) : null;
+  const copy = version === null && family !== 'google' ? device : undefined;
+  if (!version && !copy) return false;
+  const key = `${root ?? ''}\0${family}\0${version ?? copy?.sha256}`;
   if (failure === null || !strikes.has(key)) {
     if (failure === null) strikes.delete(key);
     else strikes.set(key, 1);
     return false;
   }
   strikes.delete(key);
-  return refuseManagedClient(root, family, executable, failure, now);
+  // A version means the copy sits in CrewKite's folder, so the root is set.
+  if (!copy || family === 'google')
+    return refuseManagedClient(root as string, family, executable, failure, now);
+  // The copy is skipped for the run even when its record cannot be written.
+  refuseDeviceCopy(root, family, copy, 'connect-time check', failure);
+  return true;
 }
