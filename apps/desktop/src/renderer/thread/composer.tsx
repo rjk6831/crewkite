@@ -105,6 +105,8 @@ const failureText = (failure: unknown, fallback: string) =>
 
 // Unsent text survives switching threads for as long as the window stays open.
 const drafts = new Map<string, string>();
+/** Whether the box of a thread not started yet holds text the person has not sent. */
+export const unsentNewThread = () => Boolean(drafts.get('new')?.trim());
 
 export function Composer({
   ref,

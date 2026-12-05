@@ -137,8 +137,8 @@ export function SettingsPage({
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   }, [onClose]);
-  // A rule, the design system or a note saved on this page reads the Harness card's Context row
-  // again. A version saved in the design system editor counts as well.
+  // A rule or a note saved on this page reads the Harness card's Context row again, and so does a
+  // version saved or a switch made on the Design page.
   const [contextSaves, setContextSaves] = useState(0);
   const contextSaved = () => setContextSaves((count) => count + 1);
   const { saved: designSaves } = useDesignSystems();
@@ -181,7 +181,6 @@ export function SettingsPage({
   const { projects } = workspace;
   const [chosen, setChosen] = useState(() => readSettingsProject());
   const projectId = settingsProject(projects, chosen);
-  const picked = projects.filter(({ id }) => id === projectId);
   return (
     <main ref={page} className="settings-page" aria-labelledby="settings-title">
       <div className="st-column">
@@ -337,15 +336,7 @@ export function SettingsPage({
                   projectId={projectId}
                   onChanged={contextSaved}
                 />
-                {/* The design system card keeps its own project list, so it gets only the picked
-                    project and shows the one the scope shows. It holds no typed text, so a new
-                    project starts it afresh and drops the status line of the last one. */}
-                <DesignSystemCard
-                  key={projectId}
-                  source={workspace.source}
-                  projects={picked}
-                  onChanged={contextSaved}
-                />
+                <DesignSystemCard source={workspace.source} projectId={projectId} />
                 <PromptsCard source={workspace.source} />
               </>
             )}

@@ -2,6 +2,7 @@ import type {
   Artifact,
   Command,
   CommandResult,
+  DesignFormat,
   DesktopNotice,
   Event,
   McpBridge,
@@ -79,6 +80,15 @@ export interface DesktopSource {
   sendFeedback?(input: { report: string; to: 'copy' | 'github' }): Promise<'done' | 'refused'>;
   /** Hide the line about the last unexpected close. */
   dismissCrash?(): Promise<void>;
+  /**
+   * Save the saved design system in a token format. Main reads the export from the controller and
+   * shows the save dialog for one file or a folder dialog for several, and answers the file count,
+   * the name of the file or folder and the version the files hold.
+   */
+  saveDesignExport?(input: {
+    projectId: string;
+    format: DesignFormat;
+  }): Promise<'cancelled' | { files: number; place: string; version: number }>;
   /** Save one project's notes as a Markdown file. Main reads them and shows the dialog. */
   saveNotes?(projectId: string): Promise<'saved' | 'cancelled'>;
   /**

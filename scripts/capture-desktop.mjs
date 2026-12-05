@@ -11,8 +11,9 @@
 //
 // Needs the Playwright Chromium build: `pnpm exec playwright install chromium` once per machine,
 // or CREWKITE_CHROMIUM set to an installed Chrome. Writes thread.png (dark) and settings.png (dark)
-// to docs/images by default. The design mode writes every named state of the design system editor
-// and the Design tab, in dark and light, plus the editor at 640 px wide. The github mode writes
+// to docs/images by default. The design mode writes every named state of the Design page, its
+// token sheet and editor, and the Design tab, in dark and light, plus the sheet and the editor at
+// 640 px wide. The github mode writes
 // every state of the GitHub part of the Changes tab, and the merge check on a remote that is not
 // GitHub, in dark and light, plus a narrow window. The work mode writes the Work tab on a queued, running, dependency blocked and finished plan, in dark
 // and light, with a row reached by the arrow keys, a thread held by a check with its release panel
@@ -63,7 +64,7 @@ const { port } = server.address();
 mkdirSync(output, { recursive: true });
 
 // Each step drives the preview the way a person would, so a shot proves the path works.
-const sheet = (page) => page.locator('dialog.ds-sheet');
+const sheet = (page) => page.locator('main.design-page');
 // Settings opens on the section used last, and a fresh window has none, so each step picks its
 // scope and then its section.
 const projectSections = ['Harness', 'Context', 'Usage'];
@@ -81,23 +82,32 @@ const settings = async (page) => {
   await page.locator('#settings-design-system').scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
 };
-const editor = async (page) => {
-  await settings(page);
-  await page.getByRole('button', { name: 'Open editor' }).click();
-  await sheet(page).locator('.ds-editor').waitFor();
-};
-const empty = (way) => async (page) => {
-  await settings(page);
-  await page.getByRole('button', { name: way }).click();
+// The rail opens the Design page on the project in view.
+const designPage = async (page) => {
+  await page.getByRole('button', { name: 'Design', exact: true }).click();
   await sheet(page).waitFor();
 };
-// A wide sheet lists the categories in its rail; a narrow one offers them in a Select.
+// The page opens on the token sheet; the editor is one click away.
+const tokensSheet = async (page) => {
+  await designPage(page);
+  // Uses show once the project scan answers.
+  await sheet(page).locator('.dp-tier-uses', { hasText: 'Uses' }).first().waitFor();
+};
+const editor = async (page) => {
+  await designPage(page);
+  await sheet(page).getByRole('button', { name: 'Edit tokens' }).click();
+  await sheet(page).locator('.ds-editor').waitFor();
+};
+const empty = async (page) => {
+  await designPage(page);
+  await sheet(page).locator('.ds-start').waitFor();
+};
+// A wide page lists the categories in its rail; a narrow one offers them in a Select, whose list
+// opens at the end of the document.
 const pick = async (page, name) => {
   const combobox = sheet(page).getByRole('combobox', { name: 'Category' });
   if (await combobox.isVisible()) await combobox.click();
-  await sheet(page)
-    .getByRole('option', { name: new RegExp(`^${name}`) })
-    .click();
+  await page.getByRole('option', { name: new RegExp(`^${name}`) }).click();
 };
 const category = (name) => async (page) => {
   await editor(page);
@@ -142,16 +152,16 @@ const states = [
     'sheet-empty',
     'design-empty',
     async (page) => {
-      await empty('Import from this project')(page);
+      await empty(page);
       await sheet(page).getByRole('list', { name: 'Files found in this project' }).waitFor();
     },
   ],
-  ['importing', 'design-probing', empty('Import from this project')],
+  ['importing', 'design-probing', empty],
   [
     'import-draft',
     'design-empty',
     async (page) => {
-      await empty('Import from this project')(page);
+      await empty(page);
       await sheet(page)
         .getByRole('button', { name: /src\/styles\/tokens\.css/ })
         .click();
@@ -161,7 +171,7 @@ const states = [
     'template-crewkite',
     'design-empty',
     async (page) => {
-      await empty('Start from a template')(page);
+      await empty(page);
       await sheet(page)
         .getByRole('button', { name: /CrewKite tokens/ })
         .click();
@@ -171,7 +181,7 @@ const states = [
     'describe',
     'design-empty',
     async (page) => {
-      await empty('Describe it')(page);
+      await empty(page);
       await sheet(page)
         .getByLabel('Describe colors, type and density.')
         .fill('Calm greys, one blue accent, dense tables.');
@@ -187,12 +197,111 @@ const states = [
     'describe-refused',
     'design-describe-refused',
     async (page) => {
-      await empty('Describe it')(page);
+      await empty(page);
       await sheet(page)
         .getByLabel('Describe colors, type and density.')
         .fill('Calm greys, one blue accent, dense tables.');
       await sheet(page).getByRole('button', { name: 'Draft', exact: true }).click();
       await sheet(page).getByText('Connect a provider in Settings, then draft again.').waitFor();
+    },
+  ],
+  [
+    'enforcement',
+    'findings',
+    async (page) => {
+      await designPage(page);
+      await sheet(page).getByRole('button', { name: 'Enforcement Refuse' }).click();
+      await page.getByRole('menu', { name: 'Enforcement' }).waitFor();
+      // The arrows move between modes and change nothing until one is picked.
+      await page.keyboard.press('ArrowUp');
+    },
+  ],
+  ['tokens-sheet', 'design-tiers', tokensSheet],
+  [
+    'mode-switch',
+    'design-tiers',
+    async (page) => {
+      await tokensSheet(page);
+      await sheet(page)
+        .getByRole('button', { name: /^View as/ })
+        .click();
+      const modes = page.getByRole('dialog', { name: 'View as' });
+      for (const name of ['Dark', 'High contrast', 'Compact', 'Reduced motion'])
+        await modes.locator('label', { hasText: new RegExp(`^${name}$`) }).click();
+    },
+  ],
+  [
+    'token-detail',
+    'design-tiers',
+    async (page) => {
+      await tokensSheet(page);
+      await sheet(page).locator('[data-token="color.button.background"]').click();
+      await page.getByRole('dialog', { name: 'color.button.background' }).waitFor();
+    },
+  ],
+  [
+    'ledger',
+    'findings',
+    async (page) => {
+      await designPage(page);
+      await sheet(page)
+        .getByRole('tab', { name: /^Findings/ })
+        .click();
+      await sheet(page).getByRole('button', { name: 'Places of #3b82f6' }).click();
+    },
+  ],
+  [
+    'preview-saved',
+    'design-tiers',
+    async (page) => {
+      await designPage(page);
+      await sheet(page).getByRole('tab', { name: 'Preview' }).click();
+      await sheet(page).locator('.pv-sample').first().waitFor();
+    },
+  ],
+  [
+    'preview-draft',
+    'design-record',
+    async (page) => {
+      await editor(page);
+      await token(page, 'color.accent').click();
+      await sheet(page).getByLabel('Value', { exact: true }).fill('#6d28d9');
+      await page.keyboard.press('Enter');
+      await sheet(page).getByRole('tab', { name: 'Preview' }).click();
+      await sheet(page).getByLabel('Sample sheet, unsaved draft').waitFor();
+    },
+  ],
+  // The import and export dialog: an export of one file, one of several, and an import read.
+  [
+    'transfer-export',
+    'design-tiers',
+    async (page) => {
+      await designPage(page);
+      await sheet(page).getByRole('button', { name: 'Import and export' }).click();
+      await page.getByRole('region', { name: /^tokens\.css/ }).waitFor();
+    },
+  ],
+  [
+    'transfer-files',
+    'design-tiers',
+    async (page) => {
+      await designPage(page);
+      await sheet(page).getByRole('button', { name: 'Import and export' }).click();
+      await page.getByText('W3C tokens', { exact: true }).click();
+      await page.getByRole('region', { name: /^design\.tokens\.json/ }).waitFor();
+    },
+  ],
+  [
+    'transfer-import',
+    'design-record',
+    async (page) => {
+      await designPage(page);
+      await sheet(page).getByRole('button', { name: 'Import and export' }).click();
+      await page.getByText('Import', { exact: true }).click();
+      await page.getByText('CSS custom properties', { exact: true }).click();
+      await page.getByLabel('File', { exact: true }).fill('src/styles/tokens.css');
+      await page.getByRole('button', { name: 'Read files' }).click();
+      await page.locator('.tx-result, .tx-pane .ds-field-error').first().waitFor();
     },
   ],
   ['colors', 'design-record', editor],
@@ -257,7 +366,7 @@ const states = [
     'design-record',
     async (page) => {
       await edits(page);
-      await sheet(page).getByRole('button', { name: 'Close design system' }).click();
+      await sheet(page).getByRole('button', { name: 'Back to threads' }).click();
     },
   ],
   ['findings', 'findings', inspector('Design')],
@@ -351,7 +460,7 @@ states.push(
     'path-refused',
     'design-empty',
     async (page) => {
-      await empty('Start from a template')(page);
+      await empty(page);
       await sheet(page)
         .getByRole('button', { name: /^Neutral/ })
         .click();
@@ -399,6 +508,7 @@ states.push(
 
 // The narrow layout: the rail becomes a Select and the diff a panel behind a button.
 const narrow = [
+  ['narrow-sheet', 'design-tiers', tokensSheet],
   ['narrow-editor', 'design-record', edits],
   [
     'narrow-changes',
@@ -414,7 +524,7 @@ const narrow = [
     'narrow-empty',
     'design-empty',
     async (page) => {
-      await empty('Import from this project')(page);
+      await empty(page);
       await sheet(page).getByRole('list', { name: 'Files found in this project' }).waitFor();
     },
   ],

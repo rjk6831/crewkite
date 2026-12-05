@@ -40,6 +40,7 @@ import { attachRequest } from '../shared/attach.ts';
 import { attachmentTarget, PREVIEW_EXTENSIONS } from '../shared/open-file.ts';
 import { ComposerFiles } from './attach.ts';
 import { takesWindowLock } from './command-lock.ts';
+import { saveDesignExport } from './design-export.ts';
 import { installDiagnostics } from './diagnostics.ts';
 import { ExportStage } from './export.ts';
 import { installFeedback } from './feedback.ts';
@@ -197,6 +198,8 @@ export async function installBridge(
     'attach',
     'open-attachment',
     'save-notes',
+    'save-results',
+    'save-design-export',
     'local-token-status',
     'local-token-remember',
     'local-token-forget',
@@ -614,6 +617,41 @@ export async function installBridge(
       throw new Error('The file could not be written there. Choose another place.');
     }
     return 'saved';
+  });
+  // A design system export is the controller's. Main reads it, so the page never supplies a byte
+  // or a path, and the person picks where the files go.
+  ipcMain.handle('crewkite:save-design-export', async (event, input: unknown) => {
+    assertSender(event, window);
+    if (!client) throw new Error('The controller is offline.');
+    return saveDesignExport(
+      {
+        read: (payload) =>
+          send(
+            CommandSchema.parse({
+              protocol: 1,
+              key: createCommandKey(),
+              actor: desktopActor,
+              command: 'ExportDesignSystem',
+              payload,
+            }),
+          ),
+        choose: async (options) => {
+          const choice = await dialog.showSaveDialog(window, options);
+          assertSender(event, window);
+          return choice;
+        },
+        folder: async ({ title }) => {
+          const choice = await dialog.showOpenDialog(window, {
+            title,
+            buttonLabel: 'Save here',
+            properties: ['openDirectory', 'createDirectory'],
+          });
+          assertSender(event, window);
+          return choice;
+        },
+      },
+      input,
+    );
   });
   // A project's notes are the controller's. Main reads them, so the page never supplies the text,
   // and the person picks where the Markdown file goes.
