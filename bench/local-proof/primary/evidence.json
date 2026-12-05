@@ -4261,6 +4261,461 @@
         }
       ],
       "summary": "The native SDK changed the requested absolute string when the pattern was present. Its matching result began with a space-only directory name."
+    },
+    {
+      "trial": "05528 C.1",
+      "commit": "05528e706475a8d4dc264ef94d1935eba7ddcf41",
+      "startedAt": "2026-12-05T22:59:24.203Z",
+      "finishedAt": "2026-12-05T22:59:30.657Z",
+      "wallMs": 6454,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {},
+      "checks": [],
+      "callsSubmitted": 1,
+      "completeTaskRequests": 1,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796511570598,
+          "tokensIn": 3029,
+          "tokensOut": 68,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The first reply declined the task. No source read or edit.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 0,
+      "toolsFreeRecoveryRequests": 0
+    },
+    {
+      "trial": "05528 C.2",
+      "commit": "05528e706475a8d4dc264ef94d1935eba7ddcf41",
+      "startedAt": "2026-12-05T22:59:34.737Z",
+      "finishedAt": "2026-12-05T23:01:14.655Z",
+      "wallMs": 99918,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "failed"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 6
+      },
+      "checks": [],
+      "callsSubmitted": 23,
+      "completeTaskRequests": 10,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796511578178,
+          "tokensIn": 3029,
+          "tokensOut": 53,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511579717,
+          "tokensIn": 3142,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511582018,
+          "tokensIn": 3899,
+          "tokensOut": 63,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511583643,
+          "tokensIn": 3979,
+          "tokensOut": 50,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511586121,
+          "tokensIn": 5345,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511588026,
+          "tokensIn": 5990,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511589769,
+          "tokensIn": 6104,
+          "tokensOut": 55,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511606451,
+          "tokensIn": 6200,
+          "tokensOut": 625,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511617291,
+          "tokensIn": 3085,
+          "tokensOut": 350,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511641282,
+          "tokensIn": 3393,
+          "tokensOut": 875,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511644446,
+          "tokensIn": 3637,
+          "tokensOut": 56,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511645851,
+          "tokensIn": 3719,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511653487,
+          "tokensIn": 4475,
+          "tokensOut": 271,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511655334,
+          "tokensIn": 5146,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511657705,
+          "tokensIn": 5918,
+          "tokensOut": 60,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511659287,
+          "tokensIn": 6040,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511660680,
+          "tokensIn": 6101,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511662250,
+          "tokensIn": 6186,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511664244,
+          "tokensIn": 6266,
+          "tokensOut": 67,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511665696,
+          "tokensIn": 6374,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511667330,
+          "tokensIn": 6458,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511669337,
+          "tokensIn": 6541,
+          "tokensOut": 60,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511674512,
+          "tokensIn": 2454,
+          "tokensOut": 131,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Native correction named a range in a file outside its own file list. Validation stopped the plan.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 1,
+      "toolsFreeRecoveryRequests": 0,
+      "nativePlanCorrection": {
+        "submittedAtMs": 1796511669387,
+        "completedAtMs": 1796511674512,
+        "stopReason": "eosFound",
+        "countedOutputTokens": 131,
+        "sliceCount": 1,
+        "filePaths": ["packages/bench/src/manifest.ts"],
+        "fileRange": {
+          "path": "packages/manifest?...",
+          "startLine": 70,
+          "lineCount": 120
+        },
+        "checkIds": ["custom:1"],
+        "validationFailure": "The range path does not name a file declared by the slice."
+      }
+    },
+    {
+      "trial": "05528 C.3",
+      "commit": "05528e706475a8d4dc264ef94d1935eba7ddcf41",
+      "startedAt": "2026-12-05T23:01:18.883Z",
+      "finishedAt": "2026-12-05T23:03:02.784Z",
+      "wallMs": 103901,
+      "compactOutcome": {
+        "outcome": "blocked",
+        "reason": "nothing-to-compact"
+      },
+      "planPhase": "proposed",
+      "slices": [
+        {
+          "id": 1,
+          "status": "queued",
+          "readOnly": false
+        }
+      ],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 9,
+        "Tool limit of 12 calls reached.": 1
+      },
+      "checks": [],
+      "callsSubmitted": 27,
+      "completeTaskRequests": 15,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796511682592,
+          "tokensIn": 3027,
+          "tokensOut": 71,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511684040,
+          "tokensIn": 3182,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511686176,
+          "tokensIn": 4588,
+          "tokensOut": 29,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511688788,
+          "tokensIn": 5273,
+          "tokensOut": 66,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511690523,
+          "tokensIn": 5356,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511692515,
+          "tokensIn": 5972,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511693702,
+          "tokensIn": 6068,
+          "tokensOut": 33,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511695457,
+          "tokensIn": 6127,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511697365,
+          "tokensIn": 6213,
+          "tokensOut": 53,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511699256,
+          "tokensIn": 6309,
+          "tokensOut": 58,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511701425,
+          "tokensIn": 6410,
+          "tokensOut": 66,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511703240,
+          "tokensIn": 6519,
+          "tokensOut": 62,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511705714,
+          "tokensIn": 6623,
+          "tokensOut": 81,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511712470,
+          "tokensIn": 6345,
+          "tokensOut": 72,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511743618,
+          "tokensIn": 2675,
+          "tokensOut": 1182,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511747748,
+          "tokensIn": 3516,
+          "tokensOut": 55,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511749060,
+          "tokensIn": 3728,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511751616,
+          "tokensIn": 4961,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511753102,
+          "tokensIn": 5036,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511755161,
+          "tokensIn": 5879,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511756449,
+          "tokensIn": 5949,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511757802,
+          "tokensIn": 6089,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511759539,
+          "tokensIn": 6169,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511761098,
+          "tokensIn": 6257,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511763347,
+          "tokensIn": 6348,
+          "tokensOut": 72,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511777496,
+          "tokensIn": 6460,
+          "tokensOut": 531,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796511782666,
+          "tokensIn": 2538,
+          "tokensOut": 126,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The corrected plan named a file absent from the fixture. There was no eligible Local worker.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "unassignedSliceIds": [1],
+      "nativePlanCorrectionRequests": 1,
+      "toolsFreeRecoveryRequests": 1,
+      "nativePlanCorrection": {
+        "submittedAtMs": 1796511777539,
+        "completedAtMs": 1796511782666,
+        "stopReason": "eosFound",
+        "countedOutputTokens": 126,
+        "sliceCount": 1,
+        "filePaths": ["packages/manifest.ts"],
+        "fileRange": {
+          "path": "packages/manifest.ts",
+          "startLine": 1,
+          "lineCount": 120
+        },
+        "checkIds": ["custom:1"],
+        "assignmentFailure": "The range path does not exist in the fixture."
+      }
     }
   ]
 }

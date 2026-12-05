@@ -103,6 +103,18 @@ C.1 and C.2 completed native structured corrections. Both prompts included earli
 
 I made one separate unscored comparison with a synthetic path and a small native SDK schema. With no pattern, the runtime returned the requested absolute path, `/draft folder/module.ts`. With a candidate path pattern, it returned ` /draft folder/module.ts` with a leading space. The second string matched the pattern. Its first segment would name a directory consisting of a space.
 
+## Source paging and planner recovery rerun
+
+I repeated C on 1.0.0 candidate 05528e706475a8d4dc264ef94d1935eba7ddcf41 with paged reads and a single tools-free recovery when the context guard blocks ordinary planning. The frozen task, model, 8,192-token window, Tandem roles and grader stayed fixed. This candidate passed zero of three.
+
+| Trial | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| C.1 | 7/9 | 6.454 | 1 | 3,029 | 68 | 3,029 | The first reply declined the task. No source read or edit. |
+| C.2 | 7/9 | 99.918 | 23 | 113,481 | 3,146 | 6,541 | Native correction named a range in a file outside its own file list. Validation stopped the plan. |
+| C.3 | 7/9 | 103.901 | 27 | 143,617 | 3,063 | 6,623 | The corrected plan named a file absent from the fixture. There was no eligible Local worker. |
+
+C.2 and C.3 both completed native structured corrections and named the available check. C.2 put the manifest in its file list and named a different path in its line range. The shared schema rejected the mismatch. C.3 ran a tools-free reply with earlier observations after the read guard intervened. Its subsequent correction proposed one slice for `packages/manifest.ts`. The source is at `packages/bench/src/manifest.ts`. The assignment check found no eligible Local worker, and the runner kept the plan without starting it. No builder, reviewer or check ran on this candidate.
+
 ## Runner diagnostics
 
 | Setup | Scored? | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Observed issue |
