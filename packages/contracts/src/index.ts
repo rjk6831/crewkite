@@ -4318,6 +4318,7 @@ export * from './export.ts';
 export * from './extensions.ts';
 export * from './github-effects.ts';
 export * from './google-terms.ts';
+export * from './graph-policy.ts';
 export * from './history-search.ts';
 export * from './mcp.ts';
 export * from './notes.ts';

@@ -1,12 +1,19 @@
 import { z } from 'zod';
 import {
+  ChatBuilderNameSchema,
+  type ChatCrew,
+  type ChatCrewRole,
   ChatCrewRoleSchema,
   ChatCrewSchema,
   ChatFamilySchema,
   ChatHandoffModeSchema,
   ChatPermissionPolicySchema,
+  ChatPlanDifficultySchema,
+  crewBuilders,
+  MAX_CREW_BUILDERS,
   MAX_PLAN_SLICES,
 } from './chat.ts';
+import { MAX_LANE_FIXES, MAX_LANE_ROUNDS } from './plan-lanes.ts';
 
 // A recipe keeps the setup of a plan run so it can run again: the crew, how the run asks, the
 // checks and, when it runs on a schedule, its trigger, budget and source of work. The canonical
@@ -15,9 +22,11 @@ import {
 // saved and its hash. Only a recorded version runs: an edit on disk never starts a run or arms a
 // schedule until the person reviews and saves it.
 //
-// A recipe is data. The plan runner decides the step order and which role takes each step, and
-// the orchestrator still splits each request into slices at run time. The file holds what the
-// runner honors and nothing it would ignore.
+// A recipe is data. The plan runner fixes the step order, and the orchestrator still splits each
+// request into slices at run time. Schema 2 adds a graph: how many reviews and fixes a lane runs,
+// who fixes, when the challenger runs, which builder takes which slice and which checks run at
+// each stage. The file holds what the runner honors and nothing it would ignore, so a runner that
+// cannot honor a field refuses the recipe.
 //
 // The older task path uses the word recipe for a fixed check command (ProjectCommandRecipeSchema,
 // and `recipeId` on its payloads). Schemas and types here carry Plan in their names. Commands,
@@ -145,22 +154,95 @@ export type PlanRecipeWork = z.infer<typeof PlanRecipeWorkSchema>;
 
 /**
  * One check the run turns on, as the command the person wrote. The thread labels it the way it
- * labels any check. The same set gates every stage. A command follows the rule a thread applies
- * to a check a person adds: plain words, no shell, wrapper or inline code. A save refuses one that
- * breaks it, and so does a run, since the file comes from the repository. Commands are compared
- * in the thread's normalized form. A thread holds 16 checks counting the ones it detects, so a
- * run whose recipe does not fit refuses with one line.
+ * labels any check. The same set gates every stage unless a schema 2 graph names a set per stage.
+ * A command follows the rule a thread applies to a check a person adds: plain words, no shell,
+ * wrapper or inline code. A save refuses one that breaks it, and so does a run, since the file
+ * comes from the repository. Commands are compared in the thread's normalized form. A thread
+ * holds 16 checks counting the ones it detects, so a run whose recipe does not fit refuses with
+ * one line.
  */
 export const PlanRecipeCheckSchema = z.strictObject({ command: line(500) });
+
+/** The most assignment rules one recipe holds. */
+export const MAX_PLAN_ASSIGN_RULES = 8;
+
+/**
+ * One assignment rule. It matches a slice on what the plan already says about it: its difficulty,
+ * whether it only reads and whether its files fit the Local window, so no rule needs a model's
+ * judgment at run time. A field left out matches any value. `to` names a builder of the crew, or
+ * `fixer`. The first rule that matches takes the slice.
+ */
+export const PlanAssignRuleSchema = z.strictObject({
+  when: z.strictObject({
+    difficulty: ChatPlanDifficultySchema.optional(),
+    readOnly: z.boolean().optional(),
+    fitsLocal: z.boolean().optional(),
+  }),
+  to: z.union([z.literal('fixer'), ChatBuilderNameSchema]),
+});
+export type PlanAssignRule = z.infer<typeof PlanAssignRuleSchema>;
+
+/** Checks of one stage, named by their command as `checks` holds it. */
+const checkStage = z.array(line(500)).max(MAX_PLAN_RECIPE_CHECKS);
+
+/**
+ * What a schema 2 recipe changes about the run. Every part is optional, and a part left out runs
+ * as a schema 1 recipe does: `resolveGraphPolicy` states each default.
+ *
+ * steps: the most reviews a slice gets, who fixes and how many fixes a slice may take, and when
+ * the challenger runs. A challenge of each slice is one read-only turn before the merge, and its
+ * findings go to the fixer inside the same fix limit.
+ * assign: rules in order. A slice no rule matches goes to the crew's builder member.
+ * local: whether a Local build that runs out of window goes to the crew's builder member once.
+ * checks: the checks of the slice gate, the merge and Accept. A stage left out runs every enabled
+ * check, and an empty list runs none.
+ */
+export const PlanRecipeGraphSchema = z.strictObject({
+  steps: z
+    .strictObject({
+      review: z.strictObject({ rounds: z.number().int().min(0).max(MAX_LANE_ROUNDS) }).optional(),
+      fix: z
+        .strictObject({
+          by: z.enum(['fixer', 'builder']),
+          fixes: z.number().int().min(0).max(MAX_LANE_FIXES),
+        })
+        .optional(),
+      challenge: z.strictObject({ when: z.enum(['end', 'each-slice', 'never']) }).optional(),
+    })
+    .optional(),
+  assign: z.array(PlanAssignRuleSchema).min(1).max(MAX_PLAN_ASSIGN_RULES).optional(),
+  local: z.strictObject({ fallback: z.boolean() }).optional(),
+  checks: z
+    .strictObject({
+      slice: checkStage.optional(),
+      merge: checkStage.optional(),
+      accept: checkStage.optional(),
+    })
+    .optional(),
+});
+export type PlanRecipeGraph = z.infer<typeof PlanRecipeGraphSchema>;
+
+const hasRole = (crew: ChatCrew, role: ChatCrewRole) =>
+  crew.members.some((member) => member.role === role);
+
+/** The selection an assignment rule sends slices to, or undefined when the crew has no such member. */
+const ruleTarget = (crew: ChatCrew, to: PlanAssignRule['to']) =>
+  to === 'fixer'
+    ? crew.members.find((member) => member.role === 'fixer')?.selection
+    : crewBuilders(crew).find((builder) => builder.name === to)?.selection;
 
 /**
  * The file. change: the crew edits files and the run ends ready for Accept. report: every slice
  * only reads, then the challenger argues against the findings and the orchestrator writes the
  * ones that stand into one message.
+ *
+ * Schema 1 has no graph and no named builders. Schema 2 may hold both, and without them it runs
+ * as schema 1 does. Every field schema 2 added is optional with no default, so a schema 1 file
+ * parses to the value and the hash it always had.
  */
 export const PlanRecipeSchema = z
   .strictObject({
-    schema: z.literal(1),
+    schema: z.literal([1, 2]),
     name: line(80),
     description: prose(0, 1000),
     shape: z.enum(['change', 'report']),
@@ -184,6 +266,7 @@ export const PlanRecipeSchema = z
     budget: PlanRecipeBudgetSchema.nullable(),
     /** Null for a manual recipe, which takes its request when it is run. */
     work: PlanRecipeWorkSchema.nullable(),
+    graph: PlanRecipeGraphSchema.optional(),
   })
   .refine(
     (recipe) => recipe.crew.members.some((member) => member.role === 'orchestrator'),
@@ -218,9 +301,59 @@ export const PlanRecipeSchema = z
     // A handoff can move a step to any family, so every metered one needs its limit then.
     const families = recipe.run.handoff.auto
       ? MeteredFamilySchema.options
-      : recipe.crew.members.map((member) => member.selection.family);
+      : [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map(
+          (member) => member.selection.family,
+        );
     return families.every((family) => family === 'local' || limits[family] !== undefined);
   }, 'A budget sets a limit for every metered provider a run can reach.')
+  .refine(
+    (recipe) =>
+      recipe.schema === 2 ||
+      (recipe.graph === undefined &&
+        recipe.crew.builders === undefined &&
+        recipe.crew.members.every((member) => member.name === undefined)),
+    'A graph or named builders need schema 2.',
+  )
+  .refine((recipe) => {
+    const steps = recipe.graph?.steps;
+    return (
+      (!steps?.review?.rounds || hasRole(recipe.crew, 'reviewer')) &&
+      (steps?.fix?.by !== 'fixer' || hasRole(recipe.crew, 'fixer')) &&
+      (steps?.challenge === undefined ||
+        steps.challenge.when === 'never' ||
+        hasRole(recipe.crew, 'challenger'))
+    );
+  }, 'Each step of the graph needs its role in the crew.')
+  .refine(
+    // A report run closes with one challenge of every finding, and nothing else reads them.
+    (recipe) =>
+      recipe.shape !== 'report' || (recipe.graph?.steps?.challenge?.when ?? 'end') === 'end',
+    'A report recipe challenges its findings once, at the end.',
+  )
+  .refine(
+    (recipe) =>
+      (recipe.graph?.assign ?? []).every((rule) => ruleTarget(recipe.crew, rule.to) !== undefined),
+    'An assignment rule names a builder or fixer the crew does not have.',
+  )
+  .refine(
+    // A hard slice is the one most likely to outgrow the Local window after its files fit.
+    (recipe) =>
+      recipe.graph?.local?.fallback !== false ||
+      !(recipe.graph.assign ?? []).some(
+        (rule) =>
+          (rule.when.difficulty ?? 'hard') === 'hard' &&
+          ruleTarget(recipe.crew, rule.to)?.family === 'local',
+      ),
+    'A rule sends hard slices to Local only while the Local fallback is on.',
+  )
+  .refine((recipe) => {
+    const commands = recipe.checks.map((check) => check.command);
+    return Object.values(recipe.graph?.checks ?? {}).every(
+      (stage = []) =>
+        new Set(stage).size === stage.length &&
+        stage.every((command) => commands.includes(command)),
+    );
+  }, 'A check stage names checks of the recipe, each once.')
   .refine(
     (recipe) => new TextEncoder().encode(JSON.stringify(recipe)).length <= PLAN_RECIPE_BYTES,
     'A recipe stays within its byte bound.',
@@ -552,6 +685,8 @@ export const SetRecipeFolderPayloadSchema = z.strictObject({
 /** Whether a crew member can take a turn now. */
 export const PlanRecipeReadinessSchema = z.strictObject({
   role: ChatCrewRoleSchema,
+  /** The builder's name, on the entries of a crew that names its builders. */
+  builder: ChatBuilderNameSchema.optional(),
   family: ChatFamilySchema,
   ready: z.boolean(),
   /**
@@ -588,8 +723,11 @@ export const PlanRecipeReadSchema = z.strictObject({
     .max(MAX_PLAN_RECIPE_VERSIONS),
   /** Older versions past the list bound. */
   moreVersions: count,
-  /** One entry per crew member of `recipe`, or of `saved` when the file does not read. */
-  readiness: z.array(PlanRecipeReadinessSchema).max(5),
+  /**
+   * One entry per crew member and named builder of `recipe`, or of `saved` when the file does not
+   * read. Five roles and the named builders beside the builder.
+   */
+  readiness: z.array(PlanRecipeReadinessSchema).max(5 + MAX_CREW_BUILDERS - 1),
   /** What the armed schedule approved. Empty for a recipe with no schedule. */
   approved: z.array(PlanScheduleApprovalSchema).max(MAX_PLAN_RECIPE_CHECKS),
 });

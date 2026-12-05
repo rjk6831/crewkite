@@ -4,9 +4,25 @@ import { z } from 'zod';
 // own scratch copy, its own builder turn and its own review chain. The controller keeps the lane
 // on the plan card, so a restart reads where each slice stood.
 
-/** Where a lane stands. `merge` waits for the slices before it in plan order to merge first. */
-export const ChatPlanLaneStepSchema = z.enum(['build', 'review', 'fix', 'merge', 'resolve']);
+/**
+ * Where a lane stands. `challenge` is one read-only turn between the fixes and the merge, for a
+ * recipe that challenges each slice. `merge` waits for the slices before it in plan order to
+ * merge first.
+ */
+export const ChatPlanLaneStepSchema = z.enum([
+  'build',
+  'review',
+  'fix',
+  'challenge',
+  'merge',
+  'resolve',
+]);
 export type ChatPlanLaneStep = z.infer<typeof ChatPlanLaneStepSchema>;
+
+/** The most reviews one lane runs: one after the build and one after each fix. */
+export const MAX_LANE_ROUNDS = 3;
+/** The most fixes one lane runs, whether a gate, a review or a challenge asked for them. */
+export const MAX_LANE_FIXES = 2;
 
 /** The most conflicting paths a blocked slice lists on the card. */
 export const MAX_PLAN_CONFLICTS = 16;
@@ -23,7 +39,7 @@ export const chatPlanLaneSchema = <T extends z.ZodType>(turnId: T) =>
   z.strictObject({
     step: ChatPlanLaneStepSchema,
     pending: z.boolean(),
-    rounds: z.number().int().min(0).max(3),
-    fixes: z.number().int().min(0).max(2),
+    rounds: z.number().int().min(0).max(MAX_LANE_ROUNDS),
+    fixes: z.number().int().min(0).max(MAX_LANE_FIXES),
     build: turnId.nullable(),
   });

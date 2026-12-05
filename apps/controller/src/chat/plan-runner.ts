@@ -1597,6 +1597,7 @@ const LANE_ROLE = {
   build: 'builder',
   review: 'reviewer',
   fix: 'fixer',
+  challenge: 'challenger',
   resolve: 'orchestrator',
   merge: null,
 } as const;

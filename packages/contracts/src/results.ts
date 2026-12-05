@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  ChatBuilderNameSchema,
   ChatCrewRoleSchema,
   ChatEffortSchema,
   ChatFamilySchema,
@@ -30,9 +31,9 @@ export const MAX_RESULT_RECORDS = 500;
 export const MAX_RESULT_RUNS = 250;
 
 /**
- * A step of a plan. The first five are a slice's lane steps. challenge and report belong to the
- * whole plan: the challenger's turn after the last slice, and the orchestrator's closing message
- * of a report run.
+ * A step of a plan. The first five are a slice's lane steps. report belongs to the whole plan: the
+ * orchestrator's closing message of a report run. challenge is the challenger's turn after the
+ * last slice, or a lane step when the recipe challenges each slice.
  */
 export const ResultStepSchema = z.enum([
   'build',
@@ -56,20 +57,23 @@ export const SliceResultSchema = z.strictObject({
   projectId: id('prj'),
   taskId: id('tsk'),
   /**
-   * The turn that anchors the attempt: the slice's builder turn for a lane step, and the plan's
-   * orchestrator turn for a challenge or a report, so a challenge that reruns after a usage limit
-   * stays one record. One record exists per anchor and step.
+   * The turn that anchors the attempt: the slice's builder turn for a lane step, a challenge of
+   * one slice included, and the plan's orchestrator turn for the challenge after the last slice
+   * or a report, so a challenge that reruns after a usage limit stays one record. One record
+   * exists per anchor and step.
    */
   anchorTurnId: ChatTurnIdSchema,
   recipeId: PlanRecipeIdSchema.nullable(),
   /** The recipe version the run used. */
   recipeHash: hash.nullable(),
   runId: PlanRecipeRunIdSchema.nullable(),
-  /** Null for a challenge or a report, which belong to the whole plan. */
+  /** Null for a report and for the challenge after the last slice, which belong to the plan. */
   slice: z.number().int().min(1).max(8).nullable(),
   step: ResultStepSchema,
   /** The crew role the step ran as, and the selection of its first turn. Null for a merge. */
   role: ChatCrewRoleSchema.nullable(),
+  /** The named builder whose turn it was. Absent where the crew names no builders. */
+  builder: ChatBuilderNameSchema.optional(),
   family: ChatFamilySchema.nullable(),
   model: z.string().min(1).max(200).nullable(),
   effort: ChatEffortSchema.nullable(),
@@ -167,15 +171,16 @@ export const ResultsReadSchema = z.strictObject({
     )
     .max(200),
   /**
-   * One row per role, family, model and effort, over recipe runs only: a plan thread that is no
-   * recipe run adds nothing here. `allowanceUsed` sums the steps whose reading was
-   * of the family's most common window in the row, `allowanceWindow` is that window's ID, and
-   * `allowanceUnknown` counts the rest.
+   * One row per role, named builder, family, model and effort, over recipe runs only: a plan
+   * thread that is no recipe run adds nothing here. Two builders on one model keep a row each.
+   * `allowanceUsed` sums the steps whose reading was of the family's most common window in the
+   * row, `allowanceWindow` is that window's ID, and `allowanceUnknown` counts the rest.
    */
   crew: z
     .array(
       z.strictObject({
         role: ChatCrewRoleSchema,
+        builder: ChatBuilderNameSchema.optional(),
         family: ChatFamilySchema,
         model: z.string().min(1).max(200),
         effort: ChatEffortSchema.nullable(),
