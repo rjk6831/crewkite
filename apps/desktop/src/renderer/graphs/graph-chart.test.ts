@@ -623,15 +623,19 @@ test('a running feature uses Long run steps and needs a verified merge', () => {
     phase: 'stopped',
     slices: [slice(1, 'failed', { doneWhen })],
   };
-  const states = planStates(steps, {
-    plan: held,
-    policy,
-    turns: [orch, t(10, 'assistant', 1)],
-    runs: [run('after-write', 'passed', 11, 1), run('combined', 'passed', 12, 1)],
-    manual: false,
-  });
-  assert.equal(states?.['slice-checks'].state, 'passed');
-  assert.equal(states?.['merge-checks'].state, 'failed');
+  const states = (plan: ChatPlanState) =>
+    planStates(steps, {
+      plan,
+      policy,
+      turns: [orch, t(10, 'assistant', 1)],
+      runs: [run('after-write', 'passed', 11, 1), run('combined', 'passed', 12, 1)],
+      manual: false,
+    });
+  assert.equal(states(live)?.['merge-checks'].state, 'running');
+  assert.equal(states({ ...live, phase: 'stopped' })?.['merge-checks'].state, 'stopped');
+  assert.equal(states({ ...live, phase: 'finished' })?.['merge-checks'].state, 'passed');
+  assert.equal(states(held)?.['slice-checks'].state, 'passed');
+  assert.equal(states(held)?.['merge-checks'].state, 'failed');
 });
 
 test("each step's state comes from the plan card and the newest attempt at each slice", () => {

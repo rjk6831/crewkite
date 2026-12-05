@@ -702,7 +702,7 @@ function sliceMarks(
   };
   // A declared gate verifies the latest write. If a fix's gate never starts, the build's runs
   // cover earlier work. Legacy cards still show their last recorded execution.
-  const gate = (id: keyof typeof STAGE) => {
+  const gate = (id: keyof typeof STAGE): Omit<Mark, 'seen' | 'past'> | null => {
     const mine = checked.filter((run) => run.trigger === TRIGGER[id]);
     const last = mine.at(-1)?.startedAt ?? '';
     const wrote =
@@ -719,16 +719,25 @@ function sliceMarks(
     );
     // A change in settings can hold a run that passed. The current gate takes its verdict from
     // the slice, since the held run verified nothing. A later review or merge leaves the older
-    // slice gate's verdict alone. A feature also needs a verification receipt for its merge.
-    const featureGate = id === 'merge-checks' && records.plan.graph?.rule === 'feature-loop';
+    // slice gate's verdict alone. A feature finishes only after its merge verification is saved.
+    if (
+      id === 'merge-checks' &&
+      records.plan.graph?.rule === 'feature-loop' &&
+      state === 'passed'
+    ) {
+      if (slice.status === 'failed') return { state: 'failed', turn: null };
+      const phase = records.plan.phase;
+      if (phase !== 'finished')
+        return { state: phase === 'running' ? 'running' : 'stopped', turn: null };
+    }
     if (
       state === 'passed' &&
       slice.status === 'failed' &&
-      (featureGate || slice.doneWhen?.some((check) => check.status !== 'passed'))
+      slice.doneWhen?.some((check) => check.status !== 'passed')
     ) {
       const current =
         id === 'merge-checks'
-          ? featureGate || resolve?.state === 'done'
+          ? resolve?.state === 'done'
           : !resolve &&
             !checked.some((run) => run.trigger === 'combined') &&
             !attempt.some(
