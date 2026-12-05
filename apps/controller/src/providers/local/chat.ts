@@ -56,6 +56,7 @@ import {
   attachedLine,
   attachedSection,
   byteSize,
+  quoted,
   withoutThreadToolsLine,
 } from '../../chat/prompt.ts';
 import { cachedRepoMap } from '../../chat/repo-map.ts';
@@ -371,15 +372,16 @@ async function buildPrompt(
   trim: boolean,
   warn: (message: string) => void,
   threads: boolean,
+  synthesis = false,
 ): Promise<Prompt> {
   const room = localPromptRoom(contextLength);
   const count = async (text: string) => (await model.countTokens(text)) + MESSAGE_TOKENS;
-  let system = systemPrompt(request, threads);
+  let system = synthesis ? request.systemContext : systemPrompt(request, threads);
   let left = room - (await count(system)) - (await count(message));
   if (left < 0) return { kind: 'too-large', tokens: room - left };
 
   const mapBudget = Math.min(Math.floor(contextLength * MAP_SHARE), left);
-  if (mapBudget >= 64) {
+  if (!synthesis && mapBudget >= 64) {
     try {
       const root = request.scratch.directory;
       const map = cachedRepoMap(join(request.work.home, 'chat', 'repo-maps'), {
@@ -738,6 +740,12 @@ export function parseTextToolCalls(text: string, tools: readonly LocalTool[] = L
 }
 
 const TEXT_CALL_OPENERS = ['<tool_call>', '<function='];
+const HARMONY_START = '<|start|>assistant<|channel|>';
+const HARMONY_CALL =
+  /^<\|start\|>assistant<\|channel\|>(?:analysis|commentary) to=functions\.[a-z_][\w-]*(?=\s|<\||$)/;
+const FINISH_PLAN =
+  'Finish the reply now using the original request and the observations here. Tools are unavailable. Follow the original response format, including the complete fenced json plan whenever it was required.';
+
 // A notice, so the words stay out of the reply that later prompts and handoffs carry. The model
 // gets its own error for the call.
 const UNREADABLE_CALL =
@@ -804,7 +812,8 @@ function startLocalTurn(
   const now = request.now ?? Date.now;
   const began = now();
   const { turnId } = request;
-  const scoped = request.slice !== undefined || request.role === 'orchestrator';
+  const planner = request.role === 'orchestrator';
+  const scoped = request.slice !== undefined || planner;
   const abort = new AbortController();
   const groups: number[] = [];
   const pending = new Map<
@@ -880,6 +889,11 @@ function startLocalTurn(
   let held = '';
   let holding = false;
   let nativeRound = false;
+  let roundHasText = false;
+  let lastRoundHasText = false;
+  let incompleteToolReply = false;
+  let finishingPlan = false;
+  let exhaustedReads = false;
   let written: TextToolCall[] = [];
   const speak = (chunk: string) => {
     if (holding) {
@@ -887,8 +901,21 @@ function startLocalTurn(
       return;
     }
     const value = held + chunk;
+    const lead = value.trimStart();
+    // Hold an opening runtime frame across chunks. A frame quoted in prose stays in the reply.
+    if (
+      planner &&
+      !roundHasText &&
+      (HARMONY_START.startsWith(lead) || lead.startsWith(HARMONY_START))
+    ) {
+      held = value;
+      holding = lead.startsWith(HARMONY_START);
+      return;
+    }
     const from = heldFrom(value);
-    say(value.slice(0, from.at));
+    const spoken = value.slice(0, from.at);
+    roundHasText ||= !!spoken.trim();
+    say(spoken);
     held = value.slice(from.at);
     holding = from.open;
   };
@@ -896,9 +923,15 @@ function startLocalTurn(
     const parsed = holding ? parseTextToolCalls(held, offered) : null;
     const value = held;
     const native = nativeRound;
+    const rawFrame = planner && !roundHasText && HARMONY_CALL.test(value.trimStart());
+    lastRoundHasText =
+      !native && !rawFrame && !parsed?.calls.length && (roundHasText || !!value.trim());
     held = '';
     holding = false;
     nativeRound = false;
+    roundHasText = false;
+    incompleteToolReply = !native && (rawFrame || (finishingPlan && !!parsed?.calls.length));
+    if (rawFrame || incompleteToolReply) return;
     if (!parsed?.calls.length) {
       say(value);
       return;
@@ -1047,14 +1080,18 @@ function startLocalTurn(
       emit({ type: 'tool.completed', turnId, callId, status, summary });
       return { refused };
     };
-    if (++toolCalls > MAX_TOOL_CALLS)
+    if (++toolCalls > MAX_TOOL_CALLS) {
+      exhaustedReads = true;
       return refuse(
         'denied',
         `Tool limit of ${MAX_TOOL_CALLS} calls reached.`,
         `The limit of ${MAX_TOOL_CALLS} tool calls for this turn is reached. Do not call tools again. Answer now with what you found.`,
       );
-    if (readBytes === 0 && READING_TOOLS.has(tool.name))
+    }
+    if (readBytes === 0 && READING_TOOLS.has(tool.name)) {
+      exhaustedReads = true;
       return refuse('denied', 'The context is full. The model answers now.', ROOM_FULL);
+    }
     if (tool.error !== null) {
       emit({ type: 'tool.output', turnId, callId, chunk: fitBytes(tool.error, OUTPUT_BYTES) });
       return refuse('error', tool.error.slice(0, 200), tool.error);
@@ -1347,7 +1384,7 @@ function startLocalTurn(
     ]
       .filter(Boolean)
       .join('\n\n');
-    const build = (summary: Summary | null, trim: boolean, text = message) =>
+    const build = (summary: Summary | null, trim: boolean, text = message, synthesis = false) =>
       bounded(
         buildPrompt(
           request,
@@ -1358,6 +1395,7 @@ function startLocalTurn(
           trim,
           (text) => notice('warning', text),
           threads !== null,
+          synthesis,
         ),
       );
     let prompt: Prompt;
@@ -1490,6 +1528,44 @@ function startLocalTurn(
       return true;
     };
 
+    // The native loop can end on a raw tool frame after its last allowed read. Make one
+    // fresh reply from the original request and actual read results, with no tools offered.
+    const finishPlan = async (): Promise<boolean> => {
+      const baseMessage = `${message}\n\n${FINISH_PLAN}`;
+      const base = await build(null, true, baseMessage, true);
+      if (base.kind !== 'fits') return false;
+      let next = base;
+      let evidence = '';
+      const room = Math.min(
+        localPromptRoom(contextLength),
+        base.tokens + Math.floor(localPromptRoom(contextLength) / 4),
+      );
+      for (const result of results.toReversed()) {
+        const bytes = Buffer.byteLength(result);
+        const samples =
+          bytes > 600 ? [result, `${fitBytes(result, 600)}\n[Read result shortened.]`] : [result];
+        for (const sample of samples) {
+          const section = [quoted(sample), evidence].filter(Boolean).join('\n\n');
+          const candidate = await build(
+            null,
+            true,
+            `${baseMessage}\n\nRead results [observation]:\n${section}`,
+            true,
+          );
+          if (candidate.kind !== 'fits' || candidate.tokens > room) continue;
+          next = candidate;
+          evidence = section;
+          break;
+        }
+      }
+      finishingPlan = true;
+      prompt = next;
+      chat = withImages(next.chat);
+      tail = [];
+      notice('info', 'Local: finishing the reply from the reads already made.');
+      return true;
+    };
+
     let current = budget;
     let from = 0;
     // True when the chat left no reply budget to call the model with.
@@ -1511,14 +1587,14 @@ function startLocalTurn(
         const appended: ChatInput = [];
         written = [];
         await bounded(
-          model.act(chat, tools, {
+          model.act(chat, finishingPlan ? [] : tools, {
             maxTokens: current.outputTokens,
             // A budget the runtime takes is capped at half of R. A thinking toggle stays as set.
             ...(current.reasoningTokens === null
               ? {}
               : { reasoningBudget: current.reasoningTokens }),
             contextOverflowPolicy: 'stopAtLimit',
-            maxPredictionRounds: MAX_ROUNDS - rounds.length,
+            maxPredictionRounds: finishingPlan ? 1 : MAX_ROUNDS - rounds.length,
             signal: abort.signal,
             onPredictionFragment: (fragment) => {
               spent += fragment.tokensCount;
@@ -1541,7 +1617,7 @@ function startLocalTurn(
               counted.push(counting);
               counting = { reasoning: 0, reply: 0 };
             },
-            guardToolCall,
+            ...(finishingPlan ? {} : { guardToolCall }),
             handleInvalidToolRequest: (error, call) => {
               notice('warning', 'Local: the model sent a tool call CrewKite could not read.');
               if (!call) return undefined;
@@ -1557,6 +1633,12 @@ function startLocalTurn(
         // A turn that read and then ran out of room folds what it read and goes on.
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
+        if (finishingPlan) break;
+        if (planner && (incompleteToolReply || (exhaustedReads && !lastRoundHasText))) {
+          if (await finishPlan()) continue;
+          incompleteToolReply = true;
+          break;
+        }
         if ((full || limited) && (await fold())) continue;
         if (ending || full || !written.length) break;
         if (rounds.length >= MAX_ROUNDS) {
@@ -1578,6 +1660,19 @@ function startLocalTurn(
     if (rounds.some((stats) => stats.stopReason === 'modelUnloaded'))
       return finish('error', streamFailure(new Error('The model was unloaded.')));
     const last = rounds.at(-1);
+    if (
+      incompleteToolReply ||
+      (finishingPlan && (!lastRoundHasText || last?.stopReason === 'maxPredictedTokensReached'))
+    )
+      return finish(
+        'error',
+        chatFailure({
+          stage: 'finish',
+          kind: 'protocol',
+          message: 'The Local planner did not finish a reply.',
+          nextAction: 'Retry the turn or pick another model.',
+        }),
+      );
     // The last call's rounds filled the window, or the chat left no reply budget to call with.
     if (starved || rounds.slice(from).some((stats) => stats.stopReason === 'contextLengthReached'))
       return finish(

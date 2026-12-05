@@ -969,6 +969,106 @@ test('a slice that reads past an 8,192 context folds its reads into the summary 
   }
 });
 
+test('the Local planner can finish after an unparsed tool frame without running that call', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    writeFileSync(join(scratch, 'src/f1.ts'), 'export const ready = true;\n');
+    const frame =
+      '<|start|>assistant<|channel|>analysis to=functions.write<|channel|>commentary json<|message|>';
+    const args = '{"path":"unexpected.txt","content":"must not be written"}';
+    const plan = {
+      planId: 'p1',
+      goal: 'Prepare the change',
+      slices: [
+        {
+          id: 1,
+          title: 'Rename the count',
+          brief: 'Rename n to count.',
+          files: ['src/a.ts'],
+          depends: [],
+          difficulty: 'easy',
+          readOnly: false,
+          doneWhen: [],
+        },
+      ],
+    };
+    const final = `\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``;
+    for (const recovery of ['plan', 'frame', 'truncated'] as const) {
+      const { model, calls } = fakeModel(
+        [
+          { steps: [readOf(1)], stats: {} },
+          {
+            steps: [{ text: frame.slice(0, 6) }, { text: frame.slice(6) }, { text: args }],
+            stats: {},
+          },
+          {
+            steps: [{ text: recovery === 'frame' ? frame + args : final }],
+            stats: recovery === 'truncated' ? { stopReason: 'maxPredictedTokensReached' } : {},
+          },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(model, 8192, request(0, { role: 'orchestrator', readOnly: true }));
+      const result = await turn.handle.result;
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1].tools, []);
+      assert.doesNotMatch(calls[1].chat[0].content ?? '', /You work through tools|Call one tool/);
+      const synthesis = calls[1].chat.at(-1)?.content ?? '';
+      assert.ok(synthesis.includes('Read results [observation]'));
+      assert.match(synthesis, /> .*export const ready = true/);
+      assert.doesNotMatch(synthesis, /functions.write|unexpected.txt/);
+      assert.equal(turn.events.filter((event) => event.type === 'tool.started').length, 1);
+      if (recovery !== 'plan') {
+        assert.equal(result.stopReason, 'error');
+        assert.equal(result.failure?.kind, 'protocol');
+      } else {
+        assert.equal(result.stopReason, 'done');
+        assert.equal(result.assistantText, final);
+      }
+      assert.ok(
+        turn.events
+          .filter((event) => event.type === 'text.delta')
+          .every((event) => !event.text.includes('functions.write')),
+      );
+    }
+
+    const exhausted = fakeModel(
+      [
+        { steps: [{ text: 'I will inspect the files.' }, readOf(1)], stats: {} },
+        ...Array.from({ length: 12 }, () => ({ steps: [readOf(1)], stats: {} })),
+        { steps: [{ text: '  ' }], stats: {} },
+        { steps: [{ text: final }], stats: {} },
+      ],
+      clock,
+      undefined,
+      true,
+    );
+    const before = start(
+      exhausted.model,
+      8192,
+      request(0, { role: 'orchestrator', readOnly: true }),
+    );
+    assert.equal((await before.handle.result).stopReason, 'done');
+    assert.equal(exhausted.calls.length, 2);
+    assert.deepEqual(exhausted.calls[1].tools, []);
+    assert.ok(
+      before.events.some(
+        (event) => event.type === 'tool.completed' && event.summary?.includes('Tool limit'),
+      ),
+    );
+
+    const discussion = `The protocol example starts with \`${frame}\`.`;
+    const { model, calls } = fakeModel([{ steps: [{ text: discussion }], stats: {} }], clock);
+    const turn = start(model, 8192, request(0, { role: 'orchestrator', readOnly: true }));
+    assert.equal((await turn.handle.result).assistantText, discussion);
+    assert.equal(calls.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('without a reasoning budget a read gets only the room above the reply floor, then the model answers', async () => {
   const { root, scratch, clock, request } = fixture();
   try {

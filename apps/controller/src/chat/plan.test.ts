@@ -419,6 +419,13 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     assert.deepEqual(ruledOut(message), families, message);
   // A reply with no plan block answered the person; one with a broken block goes back.
   assert.equal(hasPlanBlock('Halloween 2027 falls on a Sunday.'), false);
+  const untyped = '**Plan**\n\n```json\n{"planId":"p1", "goal":"Read source", "slices":[]}\n```';
+  assert.equal(hasPlanBlock(untyped, true), true);
+  assert.equal(hasPlanBlock(untyped), false);
+  assert.equal(hasPlanBlock(`The example would read:\n\n${untyped}`, true), false);
+  assert.deepEqual(parsePlan(untyped), {
+    error: 'The reply has no fenced json block tagged plan.',
+  });
   assert.equal(hasPlanBlock(block('{')), true);
   assert.equal(hasPlanBlock('```json plan\n{"planId": "p1"'), true);
   assert.deepEqual(parsePlan('No block.'), {

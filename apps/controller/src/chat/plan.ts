@@ -27,12 +27,20 @@ import { familyName } from './prompt.ts';
 /** The fence the orchestrator writes its plan in: a `json` block tagged `plan`. */
 const PLAN_FENCE = /^[ \t]*```json[ \t]+plan[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
+/** A clearly labeled Local plan draft with the wrong fence may get a retry. */
+const UNTYPED_PLAN_FENCE =
+  /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n[\s]*```json[ \t]*\r?\n\s*\{\s*"planId"\s*:/i;
+
 /**
- * Whether the orchestrator's reply holds a plan block at all. A reply without one answered the
- * person directly; a reply with one that does not parse goes back to the orchestrator.
+ * Whether the orchestrator proposed a plan. A Local draft with an untyped fence still goes
+ * through validation, which requires the canonical fence before the plan can run.
  */
-export function hasPlanBlock(reply: string): boolean {
-  return [...reply.matchAll(PLAN_FENCE)].length > 0 || /^[ \t]*```json[ \t]+plan\b/m.test(reply);
+export function hasPlanBlock(reply: string, local = false): boolean {
+  return (
+    [...reply.matchAll(PLAN_FENCE)].length > 0 ||
+    /^[ \t]*```json[ \t]+plan\b/m.test(reply) ||
+    (local && UNTYPED_PLAN_FENCE.test(reply.trimStart()))
+  );
 }
 
 /**

@@ -1142,7 +1142,7 @@ export class PlanRunner {
     }
     // A reply with no plan block answered the person directly, as the brief asks for a question
     // or a request that changes no file. Nothing more runs, so that reply ends the work.
-    if (!report && !feature && !hasPlanBlock(reply)) {
+    if (!report && !feature && !hasPlanBlock(reply, turn.selection.family === 'local')) {
       this.ended(task, 'finished', '');
       return this.host.notice('finished', task, '');
     }

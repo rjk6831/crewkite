@@ -37,6 +37,7 @@ export function fakeModel(
   rounds: Round[],
   clock: { now: number },
   countTokens: (text: string) => number = (text) => Math.ceil(text.length / 4),
+  generateWithoutTools = false,
 ) {
   const calls: {
     chat: ChatInput;
@@ -57,7 +58,7 @@ export function fakeModel(
         maxTokens: options.maxTokens,
         reasoningBudget: options.reasoningBudget,
       });
-      if (!tools.length) {
+      if (!tools.length && !generateWithoutTools) {
         const stats = { stopReason: 'eosFound' };
         options.onPredictionCompleted?.({
           nonReasoningContent: SUMMARY,
