@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
-import { clientRecord, forgetClientRecord } from '../client-record.ts';
+import { forgetClientRecord } from '../client-record.ts';
+import { readManagedRecord } from '../client-versions.ts';
 import { chatArguments } from './chat.ts';
 import { forgetProbes, probeClient } from './client-probe.ts';
 import { forgetFlags, knownFlags, PASSED_FLAGS } from './protocol.ts';
@@ -34,14 +35,16 @@ test('a build that does not list an optional flag runs without it and its value,
     forgetProbes();
     forgetClientRecord('anthropic');
   });
-  probeClient({
+  // --restricted is one the build lacks too. The probe refuses the copy by digest, and the
+  // argument list still keeps the flag.
+  const passed = probeClient({
     executable: '/never-executed/claude',
     sha256,
     version: '2.1.330',
     environment: { HOME: home, CREWKITE_HOME: home },
-    // --restricted is one the build lacks too. The probe says so and keeps it in the argument list.
     help: () => help(['--effort', '--include-partial-messages', '--restricted']),
   });
+  assert.equal(passed, false);
   const chat = chatArguments(request, null, [], null, () => '{}', knownFlags(sha256));
   assert.equal(chat.dropped.join(), '--include-partial-messages,--effort');
   assert.equal(chat.argv.includes('--include-partial-messages'), false);
@@ -58,5 +61,7 @@ test('a build that does not list an optional flag runs without it and its value,
   assert.equal(usage.includes('--no-chrome'), true);
   // A build nobody probed keeps every flag, and the client's own reply decides.
   assert.equal(chatArguments(request, null, [], null, () => '{}', null).dropped.length, 0);
-  assert.match(clientRecord('anthropic', '2.1.330')?.probe ?? '', /does not list --restricted/);
+  const refused = readManagedRecord(join(home, 'clients'), 'anthropic').refused?.[0];
+  assert.equal(refused?.sha256, sha256);
+  assert.match(refused?.reason ?? '', /does not list --restricted/);
 });

@@ -17,6 +17,8 @@ Provider adapters stay inside the controller until a second consumer needs them.
 
 ![Desktop conversation and CLI share durable state, authority gates and owned provider connections.](images/controller-overview.svg)
 
+A writer runs the client copy chat runs: the newest copy on the device that passes the trust checks and the connect-time reads, else CrewKite's own fetched copy ([Proposed ADR 0072](adr/0072-writers-run-the-client-copy-chat-runs.md)). The one-file Google writer keeps the 1.4.0 agent.
+
 A fresh normal workspace has no seeded project or fixture route catalog. Its prepared native profiles and explicit Local connection use their real provider protocols. Developer demo and preview modes remain explicit. A failed native operation retains its own refusal or uncertainty; it grants no fallback authority.
 
 ## Chat thread
@@ -220,7 +222,7 @@ These measures keep other clients and workers off the control channel. They do n
 
 The controller is one Node event loop, so anything slow on it holds every socket. Three rules keep it answering.
 
-- A client binary is hashed once per file identity: device, inode, size, mtime and ctime, read in nanoseconds. The pinned profiles, the version reads, every check before a client launch and the Google bundle check all read that one digest cache. A file that changed has a new identity and is hashed again before it runs. A filesystem with coarse timestamps could hide a same-size rewrite inside one tick; I accept that limit.
+- A client binary is hashed once per file identity: device, inode, size, mtime and ctime, read in nanoseconds. The version reads that chat and the writer profiles share, every check before a client launch and the Google bundle check all read that one digest cache. A file that changed has a new identity and is hashed again before it runs. A filesystem with coarse timestamps could hide a same-size rewrite inside one tick; I accept that limit.
 - A hash a caller can wait for, such as the Google import, runs in a worker thread when the file is over 16 MB. A synchronous check on a cold cache still hashes on the loop, once per identity.
 - Each connection answers its commands in order, except reads, Local setup and the long provider commands, which answer on their own. A slow read can't hold a write behind it. Most writes reach their transaction before their first wait, so they commit in arrival order. A Google start waits up to 30 seconds for a usage read and its context first, so a stop for that run is answered while the start waits. A command sent after the start can commit before it, and the start checks its setup, task, run, source and plan again before it commits. One workspace read resolves the profiles once.
 

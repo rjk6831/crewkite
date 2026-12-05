@@ -39,6 +39,30 @@ const advisoryThreadStatus = z.object({
   ]),
 });
 export const parseAdvisoryThreadStatus = (value: unknown) => advisoryThreadStatus.parse(value);
+
+// The sandbox a writer's thread reports, key by key. A build CrewKite has not tested can add a
+// key that widens what the thread reaches, so an unknown key ends the run before it submits.
+// Builds before permission profiles also report the read access, which for these threads is the
+// default full read. Later builds dropped it (0.173.0-alpha.4.1 calls it no longer supported).
+const legacyRead = z.strictObject({ type: z.literal('fullAccess') }).optional();
+export const writerSandbox = {
+  readOnly: z.strictObject({
+    type: z.literal('readOnly'),
+    networkAccess: z.boolean().optional(),
+    access: legacyRead,
+  }),
+  workspaceWrite: z.strictObject({
+    type: z.literal('workspaceWrite'),
+    writableRoots: z.array(z.string().min(1).max(4096)).max(1),
+    networkAccess: z.literal(false),
+    excludeTmpdirEnvVar: z.boolean().optional(),
+    excludeSlashTmp: z.boolean().optional(),
+    readOnlyAccess: legacyRead,
+  }),
+  // A writer asks for no permission profile. A reply that names one runs under rules CrewKite
+  // did not set, as chat's read-only check reads the same field.
+  profile: z.null().optional(),
+};
 const utf8 = (value: string) =>
   value.isWellFormed() && !value.includes('\0') && Buffer.byteLength(value, 'utf8') <= MAX_CONTENT;
 export const ReplacementPathSchema = NativeTargetPathSchema;
@@ -180,7 +204,41 @@ const fields = [
   'attemptId',
   'path',
   'baseHash',
+  'sandboxPolicy',
+  'activePermissionProfile',
 ] as const;
+// The thread settings a writer checks. A refusal inside one is named by the setting itself, so
+// the task can say which one the client changed.
+const settings = new Set<PropertyKey>(['sandbox', 'sandboxPolicy', 'activePermissionProfile']);
+
+/** The field a refused reply failed on: a thread setting it sits in, else its own key. */
+export function diagnosticField(error: unknown): ReplacementDiagnostic['field'] {
+  const path = error instanceof z.ZodError ? error.issues[0]?.path : undefined;
+  const segment = path?.find((key) => settings.has(key)) ?? path?.at(-1);
+  return segment === undefined ? null : (fields.find((value) => value === segment) ?? 'other');
+}
+
+/**
+ * One sentence for a writer whose thread reported a sandbox or a permission profile CrewKite did
+ * not ask for, naming the setting and the build. Null for any other refusal. The run stopped at
+ * that reply, so nothing it did is applied.
+ */
+export function writerSettingsRefusal(
+  diagnostic: unknown,
+  client: { name: string; version: string },
+): string | null {
+  const refused = z
+    .object({
+      cause: z.literal('validation'),
+      site: z.enum(['thread-response', 'thread-settings']),
+      field: z.enum(['sandbox', 'sandboxPolicy', 'activePermissionProfile']),
+    })
+    .safeParse(diagnostic);
+  if (!refused.success) return null;
+  const reply =
+    refused.data.site === 'thread-response' ? 'answered thread/start' : 'reported thread settings';
+  return `${client.name} ${client.version} ${reply} with ${refused.data.field} set to something CrewKite did not ask for, so the writer stopped there.`;
+}
 
 /** Ignored notices are counted by method hash so a completion record shows what arrived. */
 export class NoticeCensus {
@@ -373,10 +431,7 @@ export class StructuredTranscript<T extends Record<string, unknown>> {
   }
   private refuse(cause: Cause = 'correlation', error?: unknown): never {
     if (!this.failure) {
-      const path = error instanceof z.ZodError ? error.issues[0]?.path : undefined;
-      const segment = path?.at(-1);
-      const field =
-        segment === undefined ? null : (fields.find((value) => value === segment) ?? 'other');
+      const field = diagnosticField(error);
       this.failure = Object.freeze({
         stage: this.step,
         site: this.site,
@@ -535,10 +590,8 @@ export class StructuredTranscript<T extends Record<string, unknown>> {
                 modelProvider: z.literal('openai'),
                 cwd: z.literal(this.plan.directory),
                 approvalPolicy: z.literal('on-request'),
-                sandbox: z.object({
-                  type: z.literal('readOnly'),
-                  networkAccess: z.boolean().optional(),
-                }),
+                sandbox: writerSandbox.readOnly,
+                activePermissionProfile: writerSandbox.profile,
               })
               .parse(value.result);
             if (this.threadId && this.threadId !== response.thread.id) this.refuse();
@@ -595,10 +648,8 @@ export class StructuredTranscript<T extends Record<string, unknown>> {
             modelProvider: z.literal('openai'),
             cwd: z.literal(this.plan.directory),
             approvalPolicy: z.literal('on-request'),
-            sandboxPolicy: z.object({
-              type: z.literal('readOnly'),
-              networkAccess: z.boolean().optional(),
-            }),
+            sandboxPolicy: writerSandbox.readOnly,
+            activePermissionProfile: writerSandbox.profile,
           }),
         })
         .parse(params);

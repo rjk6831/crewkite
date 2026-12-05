@@ -20,6 +20,7 @@ import {
   replacementPlan as anthropicReplacementPlan,
   startReplacement as startAnthropicReplacement,
 } from '../providers/anthropic/replacement.ts';
+import { CLIENT_VERSIONS } from '../providers/client-versions.ts';
 import { googleAcpWriterPlan } from '../providers/google/acp/writer.ts';
 import {
   type GoogleNativeLifecycle,
@@ -31,6 +32,7 @@ import {
   replacementPlan,
   startReplacement,
   type WriterPlan,
+  writerSettingsRefusal,
 } from '../providers/openai/replacement.ts';
 import { repositoryPlan, startRepository } from '../providers/openai/repository.ts';
 import { repositoryReviewBudget } from '../providers/openai/review.ts';
@@ -465,6 +467,19 @@ export class NativeLaunchCommands {
           outcome?.quiescent === true &&
           phases.length > 0 &&
           phases.every((phase) => phase.state === 'quiescent');
+        // A writer whose thread came back with a sandbox or permission profile CrewKite did not
+        // ask for stopped at that reply. The task says so, and the writers stay off that copy.
+        const settingsRefused =
+          appointment.route.family === 'openai' && outcome?.reason === 'protocol'
+            ? writerSettingsRefusal(outcome.diagnostic, {
+                name: CLIENT_VERSIONS.openai.name,
+                version: appointment.client.version,
+              })
+            : null;
+        if (settingsRefused) this.writerRefusals.set(appointment.client.sha256, settingsRefused);
+        const refusedNext = settingsRefused
+          ? `${settingsRefused} The writers stay off this copy until Check again on the OpenAI card.`
+          : null;
         try {
           this.store.transaction(() => {
             const artifact = this.nativeArtifact({
@@ -601,7 +616,8 @@ export class NativeLaunchCommands {
                     ? 'Native work is retained. Checks and review remain pending.'
                     : captureFailed
                       ? 'Native capture failed. Inspect retained scratch; checks and acceptance are unavailable.'
-                      : 'Native work is unverified. Inspect retained changes and export.',
+                      : (refusedNext ??
+                        'Native work is unverified. Inspect retained changes and export.'),
                 });
               });
             } else {
@@ -615,7 +631,7 @@ export class NativeLaunchCommands {
                   waitingReason: null,
                   next: applied
                     ? 'Native work is retained. Checks and review remain pending.'
-                    : nativeFailureNext(outcome),
+                    : (refusedNext ?? nativeFailureNext(outcome)),
                 });
                 if (quotaDenied) {
                   const changed = this.store.db

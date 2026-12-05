@@ -814,7 +814,7 @@ test('an Anthropic quota read runs on any build in range and refuses one outside
   assert.deepEqual(newer.status()?.reading?.windows, reported);
 
   const line =
-    'Claude Code 1.9.0 is older than the minimum 2.1.259. Update it with claude update, then press Check again.';
+    'Claude Code 1.9.0 at /usr/local/bin/claude failed the version check: it is older than the minimum 2.1.259. Update it with claude update, then press Check again.';
   const older = refreshFixture(t, 'success', () => ({ status: found('1.9.0') }));
   const refused = older.status();
   assert.equal(refused?.available, false);

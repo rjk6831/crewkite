@@ -1,4 +1,4 @@
-import type { ChatFamily } from '@crewkite/contracts';
+import { type ChatFamily, clientFixLine } from '@crewkite/contracts';
 import { gaugeTone } from '../../../desktop/src/renderer/usage-presentation.ts';
 
 // The desktop's colour tokens in terminal form. The four kite panels keep their family colours:
@@ -129,6 +129,10 @@ export function gaugeBar(
     empty: (percent === null || dotted ? '┄' : '░').repeat(width - cells),
   };
 }
+
+/** A client status line for the terminal: the fix, without the desktop card's buttons. */
+export const clientLine = (status: { message: string; fetchAction?: string }) =>
+  safeText(clientFixLine(status));
 
 /** Text from a model, a tool or a provider. Control characters never reach the terminal. */
 export const safeText = (value: string) =>

@@ -128,9 +128,13 @@ export type OpenAiChatDeps = Readonly<{
    * How the client's connect-time reads ended. A sentence when the client failed them: it closed
    * or crashed before it answered initialize, answered it with an error, or runs with a setting
    * that decides access other than the one CrewKite set. Null when they passed. A turn that Stop
-   * or a deadline ended reports nothing.
+   * or a deadline ended reports nothing. The client is the copy this turn launched, by path and
+   * digest, so the caller counts the failure against that copy and no other.
    */
-  onConnectRead?: (executable: string, failure: string | null) => void;
+  onConnectRead?: (
+    client: { executable: string; sha256: string; version?: string },
+    failure: string | null,
+  ) => void;
 }>;
 
 export function openAiChatAdapter(deps: OpenAiChatDeps): ChatAdapter {
@@ -579,7 +583,8 @@ class OpenAiChatTurn {
   private readonly degraded = new Set<string>();
   /** True once the client answered initialize, so it accepted the settings it was started with. */
   private initialized = false;
-  private executable: string | undefined;
+  /** The copy this turn launched, once its identity checks passed. */
+  private launched: { executable: string; sha256: string; version?: string } | undefined;
   private nextId = 1;
   private readonly waiting = new Map<RpcId, (reply: Reply) => void>();
   private threadId: string | null = null;
@@ -740,7 +745,7 @@ class OpenAiChatTurn {
       this.version = launch.version;
       this.codex = features(launch.version);
       const executable = verifiedClient(launch);
-      this.executable = executable;
+      this.launched = { executable, sha256: launch.sha256, version: launch.version };
       step = 'storage';
       const env = withGitCeiling(
         nativeDiscoveryEnvironment(this.profileEnvironment(launch.environment)),
@@ -2174,7 +2179,7 @@ class OpenAiChatTurn {
 
   private connectRead(failure: string | null) {
     try {
-      if (this.executable) this.deps.onConnectRead?.(this.executable, failure);
+      if (this.launched) this.deps.onConnectRead?.(this.launched, failure);
     } catch {}
   }
 

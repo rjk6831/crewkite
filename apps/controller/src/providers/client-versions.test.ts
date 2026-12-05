@@ -11,9 +11,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir, userInfo } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { anthropicClientResolution, anthropicWriterProfile } from './anthropic/profile.ts';
 import {
   CLIENT_VERSIONS,
   type ClientReads,
@@ -21,6 +22,7 @@ import {
   clientFileTrust,
   clientVersionState,
   clientVersionStatus,
+  type FoundClient,
   findClient,
   forgetClientReads,
   foundLocationTrust,
@@ -28,8 +30,25 @@ import {
   parseClientVersion,
   unreadableRetryMs,
 } from './client-versions.ts';
+import { openAiClientResolution, openAiWriterProfile } from './openai/profile.ts';
 
 const row = { tested: '0.163.0', minimum: '0.150.0' };
+const mac = { platform: 'darwin', arch: 'arm64' };
+
+/** The single-file writer profile for a found client, as each family's resolver builds it. */
+function writerFor(
+  family: 'openai' | 'anthropic',
+  found: FoundClient,
+  environment: NodeJS.ProcessEnv,
+) {
+  return family === 'openai'
+    ? openAiWriterProfile(
+        openAiClientResolution(found, environment, 'openai-file-v1'),
+        'openai-file-v1',
+        mac,
+      )
+    : anthropicWriterProfile(anthropicClientResolution(found, environment), undefined, mac);
+}
 
 test('the chat path accepts a client at or above the minimum, a new major build included, and refuses an older one', () => {
   for (const [output, state] of [
@@ -182,7 +201,7 @@ test('Settings and the CLI name the found version and the state in plain words',
     [
       at('anthropic', '2.1.258 (Claude Code)'),
       false,
-      'Claude Code 2.1.258 is older than the minimum 2.1.259. Update it with claude update, then press Check again.',
+      'Claude Code 2.1.258 at /opt/homebrew/bin/client failed the version check: it is older than the minimum 2.1.259. Update it with claude update, then press Check again.',
     ],
     [
       at('anthropic', '2.1.259 (Claude Code)'),
@@ -207,12 +226,35 @@ test('Settings and the CLI name the found version and the state in plain words',
     [
       at('google', null),
       false,
-      'CrewKite could not read the version of Antigravity CLI at /opt/homebrew/bin/client. Run agy --version in a terminal to see why, then check again.',
+      "Antigravity CLI at /opt/homebrew/bin/client failed the version check: it gave no version CrewKite could read. Run '/opt/homebrew/bin/client' --version in a terminal to see why, then press Check again.",
     ],
     [
       clientVersionStatus('openai', { state: 'missing' }),
       false,
-      'Codex was not found. Install it and sign in, then check again.',
+      'Codex was not found on this computer. Install it with npm install -g @openai/codex@latest, or install the ChatGPT app, then press Check again.',
+    ],
+    // A path is quoted for the shell, quote included, and a file root owns needs sudo.
+    [
+      clientVersionStatus('openai', {
+        state: 'untrusted',
+        path: "/opt/it's/codex",
+        why: 'shared-write',
+        owner: 0,
+      }),
+      false,
+      "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with sudo chmod go-w '/opt/it'\\''s/codex', then press Check again.",
+    ],
+    // A copy that passed its file and version checks and failed a flag or reply check.
+    [
+      clientVersionStatus('anthropic', {
+        state: 'refused',
+        path: '/opt/homebrew/bin/claude',
+        version: '2.1.400',
+        check: 'flag check',
+        reason: 'It does not list --permission-prompts, which CrewKite passes to limit the client.',
+      }),
+      false,
+      'Claude Code 2.1.400 at /opt/homebrew/bin/claude failed the flag check. It does not list --permission-prompts, which CrewKite passes to limit the client. CrewKite will not run it. Update it, then press Check again.',
     ],
   ] as const) {
     assert.equal(status.accepted, accepted, message);
@@ -302,14 +344,13 @@ test('a client found through a folder other users can write is refused unless th
   const { root, bin, client, runs, link } = scratch();
   try {
     link(client('codex', "echo '0.170.2'"));
-    const find = () =>
-      findClient('openai', { directories: [bin], home: userInfo().homedir, cache: new Map() });
+    const find = () => findClient('openai', { directories: [bin], home: root, cache: new Map() });
     chmodSync(bin, 0o777);
     const refused = find();
     assert.equal(refused.status.state, 'untrusted');
     assert.equal(
       refused.status.message,
-      `Codex at ${join(bin, 'codex')} is in a folder other users can change, so CrewKite will not run it.`,
+      `Codex at ${join(bin, 'codex')} failed the folder check: other users can change its folder, so CrewKite will not run it. Remove their write access with chmod o-w '${bin}', then press Check again.`,
     );
     assert.equal(runs(), 0);
     // The same folder with the sticky bit and a link I own is safe to search.
@@ -326,7 +367,7 @@ test('finding a client runs its version flag once per build and refuses an unsaf
   try {
     const cache: ClientReads = new Map();
     const find = () =>
-      findClient('openai', { directories: [bin], home: userInfo().homedir, cache, now: () => 0 });
+      findClient('openai', { directories: [bin], home: root, cache, now: () => 0 });
 
     assert.equal(find().status.state, 'missing');
 
@@ -342,9 +383,9 @@ test('finding a client runs its version flag once per build and refuses an unsaf
     assert.equal(runs(), 1, 'an unchanged build is not run again');
 
     for (const [mode, folder, message] of [
-      [0o757, 0o755, 'can be changed by other users'],
-      [0o775, 0o755, 'can be changed by other users'],
-      [0o755, 0o757, 'is in a folder other users can change'],
+      [0o757, 0o755, 'failed the file check: other users can change it'],
+      [0o775, 0o755, 'failed the file check: other users can change it'],
+      [0o755, 0o757, 'failed the folder check: other users can change its folder'],
     ] as const) {
       chmodSync(newer, mode);
       chmodSync(store, folder);
@@ -387,7 +428,7 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
       findClient('openai', {
         directories: [bin],
         copies: [own, unsafe, app],
-        home: userInfo().homedir,
+        home: root,
         cache,
         now: () => 0,
       });
@@ -402,7 +443,7 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
       inspectClients('openai', {
         directories: [bin],
         copies: [own, unsafe, app],
-        home: userInfo().homedir,
+        home: root,
         cache,
         now: () => 0,
       }).map((found) => [found.executable, found.version]),
@@ -477,6 +518,103 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
   }
 });
 
+test('a fresh home whose only client is a newer desktop app copy runs that copy for chat and the writer, or names the check it failed and the fix', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-first-run-')));
+  try {
+    // The layouts and version replies are those of the desktop apps on 4 Dec 2026: the OpenAI app
+    // carries 0.173.0-alpha.4.1 and the Google app 1.5.5. The Anthropic app keeps its copy in its
+    // support folder. CrewKite's own folder is empty and nothing is on the search path.
+    const environment = { HOME: root, CREWKITE_HOME: join(root, '.crewkite') };
+    const support = 'Library/Application Support/Claude/claude-code/2.1.340/b1';
+    const cases = [
+      [
+        'openai',
+        'Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+        'codex-cli 0.173.0-alpha.4.1',
+        'Codex 0.173.0-alpha.4.1 found in ChatGPT.app.',
+        'Codex in ChatGPT.app failed the file check',
+      ],
+      [
+        'anthropic',
+        `${support}/claude.app/Contents/MacOS/claude`,
+        '2.1.340 (Claude Code)',
+        "Claude Code 2.1.340 found in Claude.app's own folder.",
+        "Claude Code in Claude.app's own folder failed the file check",
+      ],
+      [
+        'google',
+        'Applications/Gemini.app/Contents/Helpers/agy',
+        '1.5.5',
+        'Antigravity CLI 1.5.5 found in Gemini.app.',
+        'Antigravity CLI in Gemini.app failed the file check',
+      ],
+    ] as const;
+    for (const [family, inside, reply, runs, refused] of cases) {
+      const path = join(root, inside);
+      mkdirSync(join(path, '..'), { recursive: true, mode: 0o755 });
+      writeFileSync(path, `#!/bin/sh\necho '${reply}'\n`);
+      chmodSync(path, 0o755);
+      const find = () =>
+        findClient(family, {
+          directories: [],
+          // The real /Applications stays out of the test.
+          copies: clientCopies(family, environment, { platform: 'darwin' }).filter((copy) =>
+            copy.startsWith(root),
+          ),
+          managed: join(root, '.crewkite/clients'),
+          home: root,
+          cache: new Map(),
+        });
+      const found = find();
+      assert.equal(found.client?.executable, path, family);
+      assert.equal(found.status.accepted, true, family);
+      assert(found.status.message.startsWith(runs), found.status.message);
+      assert.equal(found.status.copy?.place, 'provider-app', family);
+      // The writer runs the copy chat runs, newer than any build CrewKite was tested with.
+      if (family !== 'google') {
+        const writer = writerFor(family, found, environment);
+        assert.equal(writer.facts.available, true, family);
+        assert.equal(writer.client?.executable, path, family);
+        assert.equal(writer.client?.version, found.client?.version, family);
+      }
+      // The same copy, writable by its group, never runs. The card says which check and the fix.
+      chmodSync(path, 0o775);
+      const status = find().status;
+      assert.equal(status.accepted, false, family);
+      assert.equal(
+        status.message,
+        `${refused}: other users can change it, so CrewKite will not run it. Remove their write access with chmod go-w '${path}', then press Check again.`,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a copy that fails a check is named beside the copy that runs', () => {
+  const { root, bin, store, client, link } = scratch();
+  try {
+    link(client('codex', "echo 'codex-cli 0.163.0'"));
+    const app = join(store, 'ChatGPT.app/Contents/MacOS/codex');
+    mkdirSync(join(app, '..'), { recursive: true, mode: 0o755 });
+    writeFileSync(app, "#!/bin/sh\necho 'codex-cli 0.173.0-alpha.4.1'\n");
+    chmodSync(app, 0o775);
+    const found = findClient('openai', {
+      directories: [bin],
+      copies: [app],
+      home: root,
+      cache: new Map(),
+    });
+    assert.equal(found.client?.version, '0.163.0');
+    assert.equal(
+      found.status.message,
+      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex in ChatGPT.app failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with chmod go-w '${app}', then press Check again.`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a client file CrewKite cannot read is unreadable and never stops the search or its caller', () => {
   const { root, bin, client, runs, link } = scratch();
   try {
@@ -484,7 +622,7 @@ test('a client file CrewKite cannot read is unreadable and never stops the searc
     for (const code of ['EACCES', 'ENOENT']) {
       const found = findClient('openai', {
         directories: [bin],
-        home: userInfo().homedir,
+        home: root,
         cache: new Map(),
         hash: () => {
           throw Object.assign(new Error(code), { code });
@@ -513,7 +651,7 @@ test('an unreadable version is read again after a backoff, at once when the file
     const find = (cachedOnly = false) =>
       findClient('openai', {
         directories: [bin],
-        home: userInfo().homedir,
+        home: root,
         cache,
         now: () => now,
         cachedOnly,
@@ -572,7 +710,7 @@ test('the version read is bounded, kills its whole process group and passes a mi
     const started = Date.now();
     const hung = findClient('openai', {
       directories: [bin],
-      home: userInfo().homedir,
+      home: root,
       cache: new Map(),
       timeoutMs: 300,
     });
@@ -595,7 +733,7 @@ test('the version read is bounded, kills its whole process group and passes a mi
     try {
       const found = findClient('openai', {
         directories: [bin],
-        home: userInfo().homedir,
+        home: root,
         path: '/usr/bin:/bin',
         cache: new Map(),
       });
@@ -614,7 +752,7 @@ test('the version read is bounded, kills its whole process group and passes a mi
     assert.deepEqual(passed, ['CODEX_HOME', 'HOME', 'LANG', 'NO_COLOR', 'PATH']);
     // The person's ~/.codex is never the client's home: the read gets an empty private folder
     // outside the home folder, gone once the read ends.
-    const personal = join(userInfo().homedir, '.codex');
+    const personal = join(root, '.codex');
     assert.ok(report.home !== personal && !report.home.startsWith(`${personal}/`), report.home);
     assert.equal(report.mode, 0o700);
     assert.deepEqual(report.entries, []);
@@ -624,7 +762,7 @@ test('the version read is bounded, kills its whole process group and passes a mi
     link(client('codex-changing', `echo '# touched' >> "$0"\necho '0.170.2'`));
     const swapped = findClient('openai', {
       directories: [bin],
-      home: userInfo().homedir,
+      home: root,
       cache: new Map(),
     });
     assert.equal(swapped.status.state, 'unreadable');

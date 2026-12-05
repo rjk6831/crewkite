@@ -17,7 +17,7 @@ import { defaultSettings } from '../settings.ts';
 process.env.FORCE_COLOR = '3';
 const { renderToString } = await import('ink');
 const views = await import('./views.ts');
-const { gaugeHex, palette } = await import('./theme.ts');
+const { clientLine, gaugeHex, palette } = await import('./theme.ts');
 const { modelList } = await import('./pickers.ts');
 
 const esc = String.fromCharCode(27);
@@ -405,4 +405,15 @@ test('each interactive view draws a scripted thread in colour and without it und
   assert.notEqual(spin(0, 'full'), spin(1, 'full'));
   assert.equal(spin(0, 'reduced'), spin(1, 'reduced'));
   assert.equal(spin(2, 'off'), spin(3, 'off'));
+});
+
+test('the terminal client line keeps the fix and leaves out the desktop card buttons', () => {
+  const fetchAction = "Fetch CrewKite's own client";
+  assert.equal(
+    clientLine({
+      message: `The client was not found on this computer. Install it with the vendor's installer, then press Check again. Or press ${fetchAction} to fetch the newest published build into CrewKite's own folder.`,
+      fetchAction,
+    }),
+    "The client was not found on this computer. Install it with the vendor's installer.",
+  );
 });

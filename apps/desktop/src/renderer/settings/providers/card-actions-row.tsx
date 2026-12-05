@@ -55,6 +55,7 @@ export function CardActions({
         (googleReady && !googleRefreshing && stuckHolds(header).length === 0)),
     'sign-out': once,
     connect: waiting && googleReady && !googleRefreshing && stuckHolds(header).length === 0,
+    fetch: true,
   };
   async function run(id: CardActionId) {
     const source = workspace.source;
@@ -75,6 +76,7 @@ export function CardActions({
         {
           ok: outcome.outcome === 'applied' || outcome.outcome === 'already-applied',
           next: outcome.next,
+          reason: outcome.reason,
         },
         new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
       );
@@ -104,6 +106,17 @@ export function CardActions({
             {busy === id ? busyLabel : label}
           </button>
         ))}
+        {/* The controller names this action, in the provider's words, only when it can run. */}
+        {status.fetchAction && (
+          <button
+            type="button"
+            className="button secondary"
+            disabled={!live || busy !== null}
+            onClick={() => void run('fetch')}
+          >
+            {busy === 'fetch' ? 'Starting…' : status.fetchAction}
+          </button>
+        )}
         {waiting && (
           <button
             type="button"
