@@ -2108,6 +2108,1696 @@
         "lineCount": 4
       },
       "summary": "The native SDK returned non-reasoning JSON for a two-field range in one tools-free round."
+    },
+    {
+      "trial": "ad4d C.1",
+      "commit": "ad4d3c3659456d502170b456b0bdecc1b5e61920",
+      "startedAt": "2026-12-05T22:26:07.589Z",
+      "finishedAt": "2026-12-05T22:28:09.835Z",
+      "wallMs": 122246,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 5
+      },
+      "checks": [],
+      "callsSubmitted": 19,
+      "completeTaskRequests": 16,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796509574364,
+          "tokensIn": 3029,
+          "tokensOut": 148,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509575883,
+          "tokensIn": 3334,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509579513,
+          "tokensIn": 4317,
+          "tokensOut": 97,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509580853,
+          "tokensIn": 4496,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509583694,
+          "tokensIn": 5902,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509585263,
+          "tokensIn": 6009,
+          "tokensOut": 53,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509587451,
+          "tokensIn": 6096,
+          "tokensOut": 72,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509590731,
+          "tokensIn": 6210,
+          "tokensOut": 110,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509603547,
+          "tokensIn": 6361,
+          "tokensOut": 470,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509606517,
+          "tokensIn": 6872,
+          "tokensOut": 89,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509609189,
+          "tokensIn": 7004,
+          "tokensOut": 82,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509637149,
+          "tokensIn": 7127,
+          "tokensOut": 1065,
+          "stopReason": "maxPredictedTokensReached"
+        },
+        {
+          "recordedAtMs": 1796509648610,
+          "tokensIn": 3015,
+          "tokensOut": 370,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509653594,
+          "tokensIn": 3408,
+          "tokensOut": 93,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509659023,
+          "tokensIn": 4050,
+          "tokensOut": 79,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509680910,
+          "tokensIn": 2475,
+          "tokensOut": 833,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509684525,
+          "tokensIn": 3125,
+          "tokensOut": 48,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509685771,
+          "tokensIn": 3330,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509689699,
+          "tokensIn": 1721,
+          "tokensOut": 113,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Native correction returned JSON for one write slice with no files or check. Admission stopped the plan.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 1,
+      "nativePlanCorrection": {
+        "submittedAtMs": 1796509685798,
+        "completedAtMs": 1796509689699,
+        "stopReason": "eosFound",
+        "countedOutputTokens": 113,
+        "sliceCount": 1,
+        "firstSlice": {
+          "readOnly": false,
+          "files": [],
+          "doneWhen": null
+        },
+        "admission": "Slice 1 changes files and names no check in doneWhen."
+      }
+    },
+    {
+      "trial": "ad4d C.2",
+      "commit": "ad4d3c3659456d502170b456b0bdecc1b5e61920",
+      "startedAt": "2026-12-05T22:28:14.054Z",
+      "finishedAt": "2026-12-05T22:44:06.025Z",
+      "wallMs": 951971,
+      "compactOutcome": {
+        "outcome": "blocked",
+        "reason": "nothing-to-compact"
+      },
+      "planPhase": "running",
+      "slices": [
+        {
+          "id": 1,
+          "status": "done",
+          "readOnly": false
+        },
+        {
+          "id": 2,
+          "status": "done",
+          "readOnly": false
+        },
+        {
+          "id": 3,
+          "status": "done",
+          "readOnly": false
+        },
+        {
+          "id": 4,
+          "status": "done",
+          "readOnly": false
+        },
+        {
+          "id": 5,
+          "status": "running",
+          "readOnly": false
+        },
+        {
+          "id": 6,
+          "status": "queued",
+          "readOnly": false
+        }
+      ],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        },
+        {
+          "role": "assistant",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "assistant",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "assistant",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "assistant",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "assistant",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "done"
+        },
+        {
+          "role": "fixer",
+          "state": "done"
+        },
+        {
+          "role": "reviewer",
+          "state": "running"
+        }
+      ],
+      "turnToolNotices": {
+        "The context is full. The model answers now.": 12,
+        "Tool limit of 12 calls reached.": 9
+      },
+      "checks": [
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed",
+        "passed"
+      ],
+      "callsSubmitted": 218,
+      "completeTaskRequests": 9,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796509697816,
+          "tokensIn": 3032,
+          "tokensOut": 64,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509699151,
+          "tokensIn": 3253,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509701488,
+          "tokensIn": 4083,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509704152,
+          "tokensIn": 5513,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509711682,
+          "tokensIn": 6027,
+          "tokensOut": 258,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509713660,
+          "tokensIn": 6324,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509715161,
+          "tokensIn": 6410,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509717072,
+          "tokensIn": 6494,
+          "tokensOut": 65,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509745818,
+          "tokensIn": 6599,
+          "tokensOut": 1041,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509748993,
+          "tokensIn": 2354,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509751124,
+          "tokensIn": 3011,
+          "tokensOut": 57,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509752365,
+          "tokensIn": 3155,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509761997,
+          "tokensIn": 3624,
+          "tokensOut": 356,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509766550,
+          "tokensIn": 4187,
+          "tokensOut": 155,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509769851,
+          "tokensIn": 4582,
+          "tokensOut": 109,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509773828,
+          "tokensIn": 1931,
+          "tokensOut": 53,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509778149,
+          "tokensIn": 2317,
+          "tokensOut": 127,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509780640,
+          "tokensIn": 2477,
+          "tokensOut": 81,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509784182,
+          "tokensIn": 2370,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509785134,
+          "tokensIn": 2444,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509788327,
+          "tokensIn": 3008,
+          "tokensOut": 103,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509789574,
+          "tokensIn": 3213,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509791730,
+          "tokensIn": 3699,
+          "tokensOut": 59,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509792954,
+          "tokensIn": 3836,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509795348,
+          "tokensIn": 4297,
+          "tokensOut": 64,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509796967,
+          "tokensIn": 4520,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509798624,
+          "tokensIn": 5018,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509800273,
+          "tokensIn": 5199,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509809561,
+          "tokensIn": 5847,
+          "tokensOut": 335,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509830199,
+          "tokensIn": 6308,
+          "tokensOut": 765,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509833558,
+          "tokensIn": 7106,
+          "tokensOut": 78,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509844760,
+          "tokensIn": 6664,
+          "tokensOut": 217,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509847854,
+          "tokensIn": 1944,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509849500,
+          "tokensIn": 2317,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509858200,
+          "tokensIn": 2469,
+          "tokensOut": 340,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509862392,
+          "tokensIn": 2660,
+          "tokensOut": 88,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509864812,
+          "tokensIn": 3278,
+          "tokensOut": 63,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509866185,
+          "tokensIn": 3358,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509867163,
+          "tokensIn": 3430,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509868969,
+          "tokensIn": 4008,
+          "tokensOut": 48,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509870314,
+          "tokensIn": 4125,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509874822,
+          "tokensIn": 4499,
+          "tokensOut": 162,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509876207,
+          "tokensIn": 4752,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509887420,
+          "tokensIn": 5041,
+          "tokensOut": 419,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509902729,
+          "tokensIn": 5639,
+          "tokensOut": 512,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509907924,
+          "tokensIn": 6587,
+          "tokensOut": 146,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509909556,
+          "tokensIn": 6771,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509910705,
+          "tokensIn": 6837,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509918356,
+          "tokensIn": 6345,
+          "tokensOut": 106,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509921528,
+          "tokensIn": 1944,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509923069,
+          "tokensIn": 2320,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509925538,
+          "tokensIn": 2873,
+          "tokensOut": 75,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509926750,
+          "tokensIn": 3026,
+          "tokensOut": 33,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509928301,
+          "tokensIn": 3086,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509930443,
+          "tokensIn": 3563,
+          "tokensOut": 59,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509932101,
+          "tokensIn": 3690,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509947703,
+          "tokensIn": 4189,
+          "tokensOut": 526,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509951651,
+          "tokensIn": 2765,
+          "tokensOut": 58,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509953873,
+          "tokensIn": 3255,
+          "tokensOut": 62,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509955384,
+          "tokensIn": 3352,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509957723,
+          "tokensIn": 3782,
+          "tokensOut": 69,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509960003,
+          "tokensIn": 4405,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509961430,
+          "tokensIn": 4484,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509966288,
+          "tokensIn": 4815,
+          "tokensOut": 164,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509968090,
+          "tokensIn": 5018,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509971230,
+          "tokensIn": 5195,
+          "tokensOut": 101,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509980012,
+          "tokensIn": 5335,
+          "tokensOut": 315,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509984299,
+          "tokensIn": 5689,
+          "tokensOut": 116,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509987557,
+          "tokensIn": 5976,
+          "tokensOut": 89,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796509994493,
+          "tokensIn": 6104,
+          "tokensOut": 227,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510006530,
+          "tokensIn": 5811,
+          "tokensOut": 219,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510009827,
+          "tokensIn": 1944,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510011509,
+          "tokensIn": 2322,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510026626,
+          "tokensIn": 2875,
+          "tokensOut": 543,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510030870,
+          "tokensIn": 2350,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510033659,
+          "tokensIn": 3709,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510036378,
+          "tokensIn": 4891,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510038721,
+          "tokensIn": 5725,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510040167,
+          "tokensIn": 5801,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510042266,
+          "tokensIn": 6093,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510044018,
+          "tokensIn": 6251,
+          "tokensOut": 36,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510045876,
+          "tokensIn": 6326,
+          "tokensOut": 56,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510057936,
+          "tokensIn": 6424,
+          "tokensOut": 446,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510059855,
+          "tokensIn": 6907,
+          "tokensOut": 48,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510066966,
+          "tokensIn": 6997,
+          "tokensOut": 249,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510068688,
+          "tokensIn": 7282,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510074284,
+          "tokensIn": 7370,
+          "tokensOut": 194,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510088158,
+          "tokensIn": 7041,
+          "tokensOut": 293,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510091318,
+          "tokensIn": 1944,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510093035,
+          "tokensIn": 2325,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510098102,
+          "tokensIn": 2878,
+          "tokensOut": 172,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510099873,
+          "tokensIn": 3117,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510101690,
+          "tokensIn": 3621,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510113539,
+          "tokensIn": 3689,
+          "tokensOut": 468,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510117284,
+          "tokensIn": 2845,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510118359,
+          "tokensIn": 2974,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510120586,
+          "tokensIn": 3560,
+          "tokensOut": 61,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510121857,
+          "tokensIn": 3657,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510125307,
+          "tokensIn": 4124,
+          "tokensOut": 102,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510129460,
+          "tokensIn": 4622,
+          "tokensOut": 111,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510134721,
+          "tokensIn": 5024,
+          "tokensOut": 180,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510138181,
+          "tokensIn": 5221,
+          "tokensOut": 112,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510139522,
+          "tokensIn": 5420,
+          "tokensOut": 33,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510141280,
+          "tokensIn": 5760,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510142585,
+          "tokensIn": 5865,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510156287,
+          "tokensIn": 6070,
+          "tokensOut": 471,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510158607,
+          "tokensIn": 6582,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510174649,
+          "tokensIn": 6113,
+          "tokensOut": 429,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510177651,
+          "tokensIn": 1944,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510179631,
+          "tokensIn": 2319,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510187200,
+          "tokensIn": 2884,
+          "tokensOut": 283,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510190698,
+          "tokensIn": 2659,
+          "tokensOut": 47,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510191775,
+          "tokensIn": 2733,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510193164,
+          "tokensIn": 3295,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510196501,
+          "tokensIn": 3951,
+          "tokensOut": 98,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510197790,
+          "tokensIn": 4127,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510203546,
+          "tokensIn": 4588,
+          "tokensOut": 172,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510205759,
+          "tokensIn": 4798,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510210707,
+          "tokensIn": 4984,
+          "tokensOut": 148,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510215713,
+          "tokensIn": 5170,
+          "tokensOut": 155,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510218763,
+          "tokensIn": 5365,
+          "tokensOut": 93,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510223484,
+          "tokensIn": 5591,
+          "tokensOut": 151,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510229358,
+          "tokensIn": 5782,
+          "tokensOut": 215,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510237048,
+          "tokensIn": 6035,
+          "tokensOut": 274,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510245657,
+          "tokensIn": 5786,
+          "tokensOut": 144,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510248997,
+          "tokensIn": 1944,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510250817,
+          "tokensIn": 2326,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510253755,
+          "tokensIn": 2879,
+          "tokensOut": 77,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510255180,
+          "tokensIn": 3193,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510257153,
+          "tokensIn": 3662,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510268957,
+          "tokensIn": 4299,
+          "tokensOut": 376,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510272943,
+          "tokensIn": 2368,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510274489,
+          "tokensIn": 2796,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510278449,
+          "tokensIn": 3658,
+          "tokensOut": 79,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510279751,
+          "tokensIn": 3825,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510284372,
+          "tokensIn": 4211,
+          "tokensOut": 131,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510286047,
+          "tokensIn": 4500,
+          "tokensOut": 32,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510288299,
+          "tokensIn": 4902,
+          "tokensOut": 50,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510295365,
+          "tokensIn": 6235,
+          "tokensOut": 189,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510321435,
+          "tokensIn": 6464,
+          "tokensOut": 964,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510323922,
+          "tokensIn": 7467,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510332854,
+          "tokensIn": 7553,
+          "tokensOut": 328,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510336295,
+          "tokensIn": 1944,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510338574,
+          "tokensIn": 2334,
+          "tokensOut": 56,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510340126,
+          "tokensIn": 2426,
+          "tokensOut": 54,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510361086,
+          "tokensIn": 2995,
+          "tokensOut": 727,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510366548,
+          "tokensIn": 3093,
+          "tokensOut": 76,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510367965,
+          "tokensIn": 3203,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510369483,
+          "tokensIn": 3270,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510373645,
+          "tokensIn": 4051,
+          "tokensOut": 123,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510374957,
+          "tokensIn": 4250,
+          "tokensOut": 27,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510389812,
+          "tokensIn": 4711,
+          "tokensOut": 501,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510392077,
+          "tokensIn": 5250,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510396402,
+          "tokensIn": 5436,
+          "tokensOut": 146,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510401529,
+          "tokensIn": 5620,
+          "tokensOut": 175,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510405671,
+          "tokensIn": 5835,
+          "tokensOut": 133,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510407555,
+          "tokensIn": 6001,
+          "tokensOut": 53,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510415315,
+          "tokensIn": 6194,
+          "tokensOut": 276,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510421750,
+          "tokensIn": 6508,
+          "tokensOut": 228,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510435439,
+          "tokensIn": 6213,
+          "tokensOut": 333,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510438485,
+          "tokensIn": 1944,
+          "tokensOut": 40,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510440174,
+          "tokensIn": 2320,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510454252,
+          "tokensIn": 2873,
+          "tokensOut": 512,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510458094,
+          "tokensIn": 2879,
+          "tokensOut": 58,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510459242,
+          "tokensIn": 3021,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510461083,
+          "tokensIn": 3490,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510462274,
+          "tokensIn": 3603,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510465270,
+          "tokensIn": 4089,
+          "tokensOut": 92,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510466618,
+          "tokensIn": 4260,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510470316,
+          "tokensIn": 4721,
+          "tokensOut": 120,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510472846,
+          "tokensIn": 5226,
+          "tokensOut": 70,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510474186,
+          "tokensIn": 5386,
+          "tokensOut": 31,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510476677,
+          "tokensIn": 5772,
+          "tokensOut": 74,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510479220,
+          "tokensIn": 5863,
+          "tokensOut": 80,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510480524,
+          "tokensIn": 5973,
+          "tokensOut": 30,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510482009,
+          "tokensIn": 1944,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510483805,
+          "tokensIn": 2324,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510496673,
+          "tokensIn": 2877,
+          "tokensOut": 489,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510499680,
+          "tokensIn": 2339,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510501517,
+          "tokensIn": 3272,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510516460,
+          "tokensIn": 4538,
+          "tokensOut": 536,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510519569,
+          "tokensIn": 1944,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510521379,
+          "tokensIn": 2319,
+          "tokensOut": 37,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510525918,
+          "tokensIn": 2872,
+          "tokensOut": 154,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510527457,
+          "tokensIn": 3093,
+          "tokensOut": 43,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510532380,
+          "tokensIn": 3591,
+          "tokensOut": 172,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510534337,
+          "tokensIn": 2526,
+          "tokensOut": 57,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510536519,
+          "tokensIn": 3579,
+          "tokensOut": 38,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510539367,
+          "tokensIn": 4845,
+          "tokensOut": 49,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510541001,
+          "tokensIn": 4911,
+          "tokensOut": 46,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510544037,
+          "tokensIn": 4974,
+          "tokensOut": 110,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510547674,
+          "tokensIn": 5101,
+          "tokensOut": 123,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510549155,
+          "tokensIn": 5384,
+          "tokensOut": 28,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510551019,
+          "tokensIn": 6186,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510553099,
+          "tokensIn": 6303,
+          "tokensOut": 67,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510556069,
+          "tokensIn": 6411,
+          "tokensOut": 99,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510557545,
+          "tokensIn": 6548,
+          "tokensOut": 41,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510562224,
+          "tokensIn": 6631,
+          "tokensOut": 161,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510564118,
+          "tokensIn": 6830,
+          "tokensOut": 50,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510572232,
+          "tokensIn": 6359,
+          "tokensOut": 114,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510575263,
+          "tokensIn": 1944,
+          "tokensOut": 39,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510578133,
+          "tokensIn": 2319,
+          "tokensOut": 76,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510587196,
+          "tokensIn": 2911,
+          "tokensOut": 337,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510590629,
+          "tokensIn": 2718,
+          "tokensOut": 44,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510591729,
+          "tokensIn": 2815,
+          "tokensOut": 27,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510595498,
+          "tokensIn": 3429,
+          "tokensOut": 122,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510596982,
+          "tokensIn": 3566,
+          "tokensOut": 42,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510604194,
+          "tokensIn": 3623,
+          "tokensOut": 268,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510605922,
+          "tokensIn": 3929,
+          "tokensOut": 48,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510610866,
+          "tokensIn": 4239,
+          "tokensOut": 169,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510616692,
+          "tokensIn": 4450,
+          "tokensOut": 213,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510618561,
+          "tokensIn": 4701,
+          "tokensOut": 53,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510623952,
+          "tokensIn": 4910,
+          "tokensOut": 193,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510625976,
+          "tokensIn": 5141,
+          "tokensOut": 62,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510627336,
+          "tokensIn": 5220,
+          "tokensOut": 45,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510631859,
+          "tokensIn": 5299,
+          "tokensOut": 159,
+          "stopReason": "eosFound"
+        },
+        {
+          "recordedAtMs": 1796510645233,
+          "tokensIn": 4938,
+          "tokensOut": 370,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "Four slices merged. Slice 5 was still in review at the deadline and slice 6 had no assignment. Three test files failed on import.",
+      "scored": true,
+      "grade": {
+        "passed": 0,
+        "failed": 3,
+        "exitStatus": 1,
+        "behaviorCasesRun": 0,
+        "suiteImportFailures": 3
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "unassignedSliceIds": [6],
+      "planDeadlineReached": true,
+      "frozenSyntaxCheckStatusOnGradedManifest": 0,
+      "nativePlanCorrectionRequests": 0
+    },
+    {
+      "trial": "ad4d C.3",
+      "commit": "ad4d3c3659456d502170b456b0bdecc1b5e61920",
+      "startedAt": "2026-12-05T22:44:09.599Z",
+      "finishedAt": "2026-12-05T22:44:13.200Z",
+      "wallMs": 3601,
+      "compactOutcome": null,
+      "planPhase": null,
+      "slices": [],
+      "turns": [
+        {
+          "role": "orchestrator",
+          "state": "done"
+        }
+      ],
+      "turnToolNotices": {},
+      "checks": [],
+      "callsSubmitted": 1,
+      "completeTaskRequests": 1,
+      "predictionStats": [
+        {
+          "recordedAtMs": 1796510653028,
+          "tokensIn": 3028,
+          "tokensOut": 51,
+          "stopReason": "eosFound"
+        }
+      ],
+      "summary": "The first reply declined the request. No edit.",
+      "scored": true,
+      "grade": {
+        "passed": 7,
+        "failed": 2,
+        "exitStatus": 1
+      },
+      "isolationGuard": "Both acceptance-file paths and candidate Git metadata refused by the OS sandbox.",
+      "nativePlanCorrectionRequests": 0
     }
   ]
 }
