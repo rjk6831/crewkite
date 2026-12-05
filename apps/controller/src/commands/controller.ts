@@ -3151,18 +3151,15 @@ export class Controller {
         return this.chat().cancelAcceptance(command.payload, effects);
       case 'ReadChatThread':
       case 'ReadChatChanges': {
-        if (!this.store.get<Task>('task', command.payload.taskId))
-          return { outcome: 'blocked', reason: 'task-not-found' };
+        const task = this.store.get<Task>('task', command.payload.taskId);
+        if (!task) return { outcome: 'blocked', reason: 'task-not-found' };
         if (command.command === 'ReadChatChanges') {
           const page = this.chat().readChanges(command.payload);
           return 'outcome' in page
             ? page
             : { outcome: 'applied', data: { kind: 'chat-changes', ...page } };
         }
-        return {
-          outcome: 'applied',
-          data: { kind: 'chat-thread', ...this.chat().readThread(command.payload) },
-        };
+        return this.chat().readThreadResult(task, command.payload);
       }
       case 'SearchChatHistory':
         return {

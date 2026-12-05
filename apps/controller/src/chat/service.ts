@@ -924,10 +924,7 @@ export class ChatService {
     if (free && waiting) {
       const queued = this.enqueue(task, message);
       return queued.outcome === 'applied'
-        ? {
-            ...queued,
-            next: `${familyName[waiting]} is answering in another thread. This message starts when that reply ends.`,
-          }
+        ? { ...queued, next: this.queueWaitLine(task, this.thread(task.id)) }
         : queued;
     }
     // A paused queue holds its messages for Send now, so a new message starts on its own.
@@ -3665,6 +3662,15 @@ export class ChatService {
     };
   }
 
+  readThreadResult(task: Task, payload: Payload<'ReadChatThread'>): CommandResult {
+    const read = this.readThread(payload);
+    return {
+      outcome: 'applied',
+      data: { kind: 'chat-thread', ...read },
+      next: this.queueWaitLine(task, read.thread),
+    };
+  }
+
   readThread(payload: Payload<'ReadChatThread'>): ChatThreadRead {
     // Reads run synchronously on the one connection, so nothing lands between this and the rows.
     const cursor = this.deps.store.cursor();
@@ -5001,6 +5007,14 @@ export class ChatService {
       )
       .get(task.id, selection.family);
     return busy ? selection.family : null;
+  }
+
+  private queueWaitLine(task: Task, thread: ChatThread): string | undefined {
+    if (this.queueHeld(task, thread)) return undefined;
+    const family = this.waitsOnFamily(task, thread, this.plans.route(thread, thread.queued[0]));
+    return family
+      ? `${familyName[family]} is answering in another thread. This message starts when that reply ends.`
+      : undefined;
   }
 
   private settle(turnId: string, end: Ending) {

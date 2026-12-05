@@ -926,6 +926,13 @@ test('a message sent during a turn waits and starts when the turn ends', {
     [queued.outcome, queued.next],
     ['applied', 'OpenAI is answering in another thread. This message starts when that reply ends.'],
   );
+  const readSecond = () => one.service.readThreadResult(second, { taskId: second.id, limit: 100 });
+  const waiting = readSecond();
+  assert.equal(waiting.next, queued.next);
+  assert.equal(
+    waiting.data?.kind === 'chat-thread' && waiting.data.thread.queued[0]?.text,
+    'Second thread.',
+  );
   assert.equal(shared.requests.length, 1);
   const google = { family: 'google', model: 'google-model', effort: 'default' } as const;
   const elsewhere = turnReaches(one, 'failed');
@@ -968,6 +975,7 @@ test('a message sent during a turn waits and starts when the turn ends', {
     one.service.stopTurn({ taskId: one.taskId, turnId: held.id }, effects),
   );
   await freed;
+  assert.equal(readSecond().next, undefined);
   assert.deepEqual(
     shared.requests.map((request) => [request.role, request.prompt.split('\n').at(-1)]),
     [

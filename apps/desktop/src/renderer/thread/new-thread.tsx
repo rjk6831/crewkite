@@ -33,7 +33,6 @@ import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { Inspector, type InspectorTab } from './inspector.tsx';
 import { defaultSelection } from './model-picker.tsx';
-import { queuedWait } from './thread-state.ts';
 import type { FirstSend } from './thread-view.tsx';
 import './thread.css';
 import { Select } from '../select.tsx';
@@ -258,7 +257,7 @@ export function NewThread({
     const stored: ChatAttachment[] = [];
     for (const item of files)
       stored.push(item.file ?? (await importAttachment(source, taskId, item.path ?? '')));
-    const result = await sendDraftMessage(
+    await sendDraftMessage(
       source,
       { taskId, text, files: stored, ...(selection ? { selection } : {}) },
       billing,
@@ -270,7 +269,6 @@ export function NewThread({
       selection,
       answeredBy: firstAnswer(draft, selection),
       at: new Date().toISOString(),
-      wait: queuedWait(text, [], result),
     });
   }
 

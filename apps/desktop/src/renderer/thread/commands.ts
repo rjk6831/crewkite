@@ -27,7 +27,6 @@ import {
   type ChatModelSelection,
   type ChatSearchResult,
   ChatSearchResultSchema,
-  type ChatThreadRead,
   ChatThreadReadSchema,
   type ChatTurnEventsRead,
   ChatTurnEventsReadSchema,
@@ -163,7 +162,7 @@ import {
 import type { DesktopCommand, DesktopSource } from '../source.ts';
 import { inDisplayOrder } from '../usage-presentation.ts';
 import { reviewBrief } from './github-writes.ts';
-import { THREAD_PAGE_SIZE } from './thread-state.ts';
+import { THREAD_PAGE_SIZE, type ThreadRead } from './thread-state.ts';
 
 // The chat commands are listed in CommandSchema. The cast stays in `dispatch`, so no view spells
 // a command envelope itself. The Recipes page sends its own commands through the same three
@@ -216,6 +215,10 @@ export async function read<T>(
   schema: { parse(data: unknown): T },
 ): Promise<T> {
   const { data } = await run(source, command, payload);
+  return readData(data, schema);
+}
+
+function readData<T>(data: CommandResult['data'], schema: { parse(data: unknown): T }): T {
   if (data === undefined) throw new Error('The controller returned no data for this request.');
   const { kind: _kind, ...rest } = data as Record<string, unknown>;
   return schema.parse(rest);
@@ -225,17 +228,18 @@ export async function read<T>(
 export const draftRecipe = (source: ThreadSource, taskId: string): Promise<PlanRecipeDraft> =>
   read(source, 'DraftRecipe', DraftRecipePayloadSchema.parse({ taskId }), PlanRecipeDraftSchema);
 
-export const readThread = (
+export async function readThread(
   source: ThreadSource,
   taskId: string,
   beforeCursor?: string,
-): Promise<ChatThreadRead> =>
-  read(
+): Promise<ThreadRead> {
+  const { data, next } = await run(
     source,
     'ReadChatThread',
     ReadChatThreadPayloadSchema.parse({ taskId, limit: THREAD_PAGE_SIZE, beforeCursor }),
-    ChatThreadReadSchema,
   );
+  return { ...readData(data, ChatThreadReadSchema), queueWait: next ?? null };
+}
 /** Search over every thread's titles, messages, tool cards and file paths. */
 export const searchHistory = (source: ThreadSource, query: string): Promise<ChatSearchResult> =>
   read(

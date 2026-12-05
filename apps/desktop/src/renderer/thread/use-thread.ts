@@ -1,4 +1,4 @@
-import type { AgentEvent } from '@crewkite/contracts';
+import type { AgentEvent, ChatThread, ChatTurn } from '@crewkite/contracts';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { isThreadEvent, readThread, readTurnEvents, type ThreadSource } from './commands.ts';
 import {
@@ -24,6 +24,20 @@ const browserClock: ReadClock = {
 const isTurnEnd = (event: ThreadEvent) =>
   event.type === 'agent.event' &&
   (event.payload as { type?: string } | null)?.type === 'turn.completed';
+const freeQueue = (thread: ChatThread | null) =>
+  thread && thread.queued.length > 0 && !thread.activeTurnId && !thread.queuePaused;
+const refreshesQueue = (event: ThreadEvent, taskId: string, thread: ChatThread | null) => {
+  if (event.type === 'chat.thread')
+    return event.taskId === taskId && freeQueue(event.payload as ChatThread);
+  if (!freeQueue(thread)) return false;
+  if (event.type === 'chat.catalog' || event.type === 'task.removed') return true;
+  // Another thread can release the family. The stored state changes after its stream ends.
+  return (
+    event.type === 'chat.turn' &&
+    event.taskId !== taskId &&
+    !['queued', 'running', 'waiting-permission'].includes((event.payload as ChatTurn).state)
+  );
+};
 const message = (failure: unknown) =>
   failure instanceof Error ? failure.message : 'The thread could not be loaded.';
 // 64 pages of 512 KiB. A turn past that shows what was read, and its stored reply.
@@ -52,21 +66,30 @@ export function useThread(
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const reading = useRef(false);
+  const readAgain = useRef(false);
   const histories = useRef(new Set<string>());
   const [earlierNote, setEarlierNote] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
-    if (reading.current) return;
+    if (reading.current) {
+      readAgain.current = true;
+      return;
+    }
     reading.current = true;
     try {
-      const read = await retryRead(() => readThread(source, taskId), clock, {
-        delays: [FIRST_READ_BACKOFF[2]],
-        giveUpAfter: 0,
-      });
-      dispatch({ type: 'loaded', read });
-      setError(null);
-    } catch (failure) {
-      setError(message(failure));
+      do {
+        readAgain.current = false;
+        try {
+          const read = await retryRead(() => readThread(source, taskId), clock, {
+            delays: [FIRST_READ_BACKOFF[2]],
+            giveUpAfter: 0,
+          });
+          dispatch({ type: 'loaded', read });
+          setError(null);
+        } catch (failure) {
+          setError(message(failure));
+        }
+      } while (readAgain.current);
     } finally {
       reading.current = false;
     }
@@ -91,16 +114,23 @@ export function useThread(
       const events = buffer.splice(0);
       if (!active || events.length === 0) return;
       dispatch({ type: 'events', events });
-      if (events.some(isTurnEnd)) void reload();
+      if (
+        events.some(
+          (event) => isTurnEnd(event) || refreshesQueue(event, taskId, latest.current.thread),
+        )
+      )
+        void reload();
     };
     const unsubscribe = source.subscribe((event) => {
-      if (!active || !isThreadEvent(event.type)) return;
+      if (!active) return;
       const entry: ThreadEvent = {
         type: event.type,
         cursor: event.cursor,
         taskId: event.taskId,
         payload: event.payload,
       };
+      if (!isThreadEvent(event.type) && !refreshesQueue(entry, taskId, latest.current.thread))
+        return;
       if (!ready) {
         held.push(entry);
         return;
@@ -122,7 +152,18 @@ export function useThread(
         setError(null);
         // The reducer drops what the read covers by cursor, so every held event goes in and the
         // ones emitted while the read was in flight are kept.
-        if (held.length > 0) dispatch({ type: 'events', events: held.splice(0) });
+        if (held.length > 0) {
+          const events = held.splice(0);
+          dispatch({ type: 'events', events });
+          if (
+            events.some(
+              (event) =>
+                BigInt(event.cursor) > BigInt(read.cursor) &&
+                refreshesQueue(event, taskId, read.thread),
+            )
+          )
+            readAgain.current = true;
+        }
         ready = true;
       })
       .catch((failure: unknown) => {
@@ -130,6 +171,7 @@ export function useThread(
       })
       .finally(() => {
         reading.current = false;
+        if (active && readAgain.current) void reload();
       });
     return () => {
       active = false;

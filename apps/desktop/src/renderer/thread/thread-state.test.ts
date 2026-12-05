@@ -20,6 +20,7 @@ import type {
   ChatTurn,
   ChatTurnStats,
 } from '@crewkite/contracts';
+import { readThread, type ThreadSource } from './commands.ts';
 import { adjacentThread, canSend, shortcutFor } from './composer-rules.ts';
 import { acceptsType, deliveryNote, deliveryOf, tryWithChoices } from './file-fit.ts';
 import { limitOffer, offerChoices } from './handoff-offer.ts';
@@ -27,7 +28,6 @@ import { outputLimitLine, outputSplit, statsSplit } from './output-limit.ts';
 import { planCard, planlessText, planOverrides, planRow } from './plan-card.ts';
 import {
   announcements,
-  bindWait,
   earlierCursor,
   FIRST_READ_BACKOFF,
   initialThreadState,
@@ -37,7 +37,6 @@ import {
   lastUserMessage,
   liveSignals,
   newestTurnId,
-  queuedWait,
   reduceThread,
   retryRead,
   storedHistory,
@@ -47,7 +46,6 @@ import {
   TRY_AGAIN_AFTER_MS,
   threadItems,
   triedFamilies,
-  waitLine,
 } from './thread-state.ts';
 import {
   type Block,
@@ -724,39 +722,72 @@ test('a message the controller queued leaves no pending bubble', () => {
   assert.equal(lastUserMessage(initialThreadState(task)), null);
 });
 
-// The controller can queue a message on a free thread when its provider answers in another one,
-// and only its answer says why. New thread and an open thread both keep that line beside the
-// queued message while it waits, and drop it once the message leaves the queue. The line follows
-// the message by ID, so neither an earlier nor a later message with the same text takes it.
-test('a queued send keeps the reason it waits only while that message is queued', () => {
-  const text = 'Clamp the discount.';
+test('a reopened thread shows its queue reason until a newer snapshot replaces the queue', async () => {
   const line =
     'Anthropic is answering in another thread. This message starts when that reply ends.';
-  const message = (n: number, value: string) => ({
-    id: id('msg', n),
+  const message = {
+    id: id('msg', 1),
     at: stamp,
-    text: value,
+    text: 'Clamp the discount.',
     role: 'assistant' as const,
     attachments: [],
     files: [],
+  };
+  const thread: ChatThread = {
+    taskId: task,
+    scratchReady: true,
+    base: null,
+    selection: null,
+    permissionPolicy: 'ask',
+    sessions: [],
+    activeTurnId: null,
+    autoHandoff: false,
+    handoffMode: 'most-left',
+    crew: null,
+    flightMode: 'manual',
+    crewChain: null,
+    queued: [message],
+  };
+  const data = {
+    kind: 'chat-thread' as const,
+    thread,
+    turns: [],
+    messages: [],
+    liveEvents: [],
+    cursor: '30',
+  };
+  const read = (next?: string) => {
+    const source = {
+      command: async () => ({ outcome: 'applied', data, next }),
+      subscribe: () => () => {},
+    } satisfies ThreadSource;
+    return readThread(source, task);
+  };
+  const reopened = reduceThread(initialThreadState(task), {
+    type: 'loaded',
+    read: await read(line),
   });
-  const earlier = message(1, text);
-  const sent = message(2, text);
-  const later = message(3, text);
-  const waiting = queuedWait(text, [earlier.id], { outcome: 'applied', next: line });
-  const bound = bindWait(waiting, [earlier, sent]);
-  const rows = [
-    { name: 'queued', wait: bound, queued: [earlier, sent], line },
-    { name: 'started', wait: bound, queued: [earlier], line: null },
-    { name: 'same text sent later', wait: bound, queued: [later], line: null },
-    {
-      name: 'no reason',
-      wait: queuedWait(text, [], { outcome: 'applied' }),
-      queued: [sent],
-      line: null,
-    },
-  ];
-  for (const row of rows) assert.equal(waitLine(row.wait, row.queued), row.line, row.name);
+  assert.equal(reopened.queueWait, line);
+  const fromEarlierController = reduceThread(initialThreadState(task), {
+    type: 'loaded',
+    read: await read(),
+  });
+  assert.equal(fromEarlierController.queueWait, null);
+  assert.deepEqual(fromEarlierController.thread?.queued, [message]);
+  const replaced = reduceThread(reopened, {
+    type: 'events',
+    events: [
+      {
+        type: 'chat.thread',
+        cursor: '31',
+        taskId: task,
+        payload: { ...thread, queued: [{ ...message, id: id('msg', 2) }] },
+      },
+    ],
+  });
+  const late = reduceThread(replaced, { type: 'loaded', read: await read(line) });
+  assert.equal(late.queueWait, null);
+  assert.equal(late.thread?.queued[0]?.id, id('msg', 2));
 });
 
 test('the limit offer shows only while the newest turn is the one that hit a limit', () => {
