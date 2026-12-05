@@ -247,7 +247,6 @@ import {
   deltaPacket,
   earlierFileLine,
   earlierReach,
-  entryHeading,
   familyName,
   fitWritingRules,
   fixerBrief,
@@ -3294,6 +3293,7 @@ export class ChatService {
         reply: null,
         replied: true,
         running: null,
+        base: '',
         files: [],
         patches: [],
         earlier: [],
@@ -8272,27 +8272,26 @@ export class ChatService {
       window,
       systemBytes: Buffer.byteLength(input.system),
       threadTools: input.threadTools,
-      person: person < 0 ? null : main[person].text,
-      // A brief CrewKite wrote for a crew role never reads as the person's (ADR 0068).
-      personBrief: person >= 0 ? briefHeading(main[person]) : undefined,
-      reply: reply < 0 ? null : main[reply].text,
+      person: main[person] ?? null,
+      reply: main[reply] ?? null,
       replied: reply > person,
       running: this.runningLine(turn.taskId),
+      base: input.base,
       // The brief cuts the list to its room, so every file goes in here.
       files:
         changes === null
-          ? [this.unreadable.get(turn.taskId) ?? 'The scratch changes could not be read.']
+          ? []
           : changes.length
-            ? changes.map((file) => `${oneLine(file.path)} +${file.additions} -${file.deletions}`)
+            ? changes.map((file) => `- ${oneLine(file.path)} +${file.additions} -${file.deletions}`)
             : ['No files changed yet.'],
+      unreadable:
+        changes === null
+          ? (this.unreadable.get(turn.taskId) ?? 'The scratch changes could not be read.')
+          : undefined,
       patches: (changes ?? []).flatMap((file) =>
         file.patch === null ? [] : [{ path: file.path, patch: file.patch }],
       ),
-      earlier: main.flatMap((entry, index) =>
-        index === person || index === reply
-          ? []
-          : [{ role: entry.role, text: entry.text, brief: briefHeading(entry) }],
-      ),
+      earlier: main.filter((_entry, index) => index !== person && index !== reply),
       leftOut,
     });
     if (brief.kind === 'brief') return brief.text;
@@ -8344,8 +8343,8 @@ export class ChatService {
     );
     const who = turn.role === 'assistant' ? 'builder' : turn.role;
     return [
-      `The ${who} is running now on ${familyName[turn.selection.family]} (${turn.selection.model}).`,
-      ...(open?.type === 'tool.started' ? [`In progress: ${clip(open.title, 200)}.`] : []),
+      `The ${who} is running now on ${familyName[turn.selection.family]} (${oneLine(turn.selection.model)}).`,
+      ...(open?.type === 'tool.started' ? [`In progress: ${oneLine(clip(open.title, 200))}.`] : []),
     ].join(' ');
   }
 
@@ -9420,11 +9419,6 @@ const designLine = (family: ChatFamily) =>
 
 const droppedLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The thread moved past what the old session could carry.`;
-
-/** The heading of a brief CrewKite wrote, without its colon, or undefined for any other entry. */
-function briefHeading(entry: BriefEntry): string | undefined {
-  return entry.role === 'user' && entry.brief ? entryHeading(entry).slice(0, -1) : undefined;
-}
 
 /** The families a compact line names. Any other line names none. */
 function compactedFamilies(text: string): ChatFamily[] {

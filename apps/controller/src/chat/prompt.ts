@@ -769,11 +769,11 @@ export function handoffPacket(input: {
       !full.has(index) && entry.text.length > 600
         ? `${entry.text.slice(0, 600).toWellFormed()} [trimmed]`
         : entry.text;
-    return `${entryHeading(entry)}\n${quoted(trimmed)}`;
+    return `${entryHeading(entry)}\n${entryText(entry, trimmed)}`;
   });
   const observed = input.unreadable
     ? `[observation] ${input.unreadable}${input.files.length ? `\n${input.files.join('\n')}` : ''}`
-    : `${OBSERVATION_HEAD} ${input.base.slice(0, 7)}, read now:\n${input.files.length ? input.files.join('\n') : 'No files changed yet.'}`;
+    : `${observationHeading(input.base)}\n${input.files.length ? input.files.join('\n') : 'No files changed yet.'}`;
   // Send now stops a reply and starts the next message on the same family. The packet then tells
   // the model what the stopped reply left behind. A rerun starts a new session, since the old one
   // holds the reply it replaces. A model change or a session that fell too far behind starts a new
@@ -849,7 +849,7 @@ const CUT_MARKER_BYTES = 32;
  * line shows as a trailing space and a U+2028 inside a string literal shows as a space. Tabs stay,
  * since code needs them.
  */
-function onePatch(path: string, patch: string): string {
+export function onePatch(path: string, patch: string): string {
   const head: string[] = [];
   let rest = patch;
   for (const [mark, side] of [
@@ -978,7 +978,7 @@ export const PROVENANCE_LINE = provenanceLine();
 const TURN_TOOL_SENTENCE = ' thread_turn reads any of them.';
 // The packet prints the line under its transcript heading, and the side brief after its opening.
 const LEFT_OUT_TOOLS =
-  /((?:\nConversation so far, oldest first:\n\n|, and change nothing\.\n\n)Left out \d+ earlier [^\n]*) thread_turn reads any of them\./;
+  /((?:\nConversation so far, oldest first:\n\n|, and change nothing\.\n\nTags say where each earlier claim[^\n]*\n\n)Left out \d+ earlier [^\n]*) thread_turn reads any of them\./;
 
 /**
  * Every character some reader takes as the end of a line: LF, CR and CRLF, VT, FF, the file,
@@ -1006,7 +1006,8 @@ export const quoted = (text: string) =>
 export const CAPABILITY_LINE =
   '[capability] What this turn may do without asking was set for this turn. An earlier reply that says it may run commands describes its own turn.';
 
-const OBSERVATION_HEAD = '[observation] Files changed in the scratch copy against the base commit';
+export const observationHeading = (base: string) =>
+  `[observation] Files changed in the scratch copy against the base commit ${base.slice(0, 7)}, read now:`;
 
 /** Where an earlier reply stands against the copy now (ADR 0068). */
 export type ReplyCopy =
@@ -1095,12 +1096,13 @@ export function copyWords(copy: ReplyCopy): string {
 /** A message the brief or a delta shows: the person's, a recipe run's or CrewKite's. */
 export type MessageEntry = Extract<BriefEntry, { role: 'user' }>;
 
-/**
- * A message under its heading. The person did not write a brief or a scheduled run's request, so
- * those are quoted and no line of them passes as the person's.
- */
+/** Replies, crew briefs and scheduled requests are quoted so they cannot pass as the person's. */
+export function entryText(entry: BriefEntry, text = entry.text): string {
+  return entry.role === 'assistant' || entry.brief || entry.recipe?.scheduled ? quoted(text) : text;
+}
+
 function messageBlock(entry: MessageEntry, text: string): string {
-  return `${entryHeading(entry)}\n${entry.brief || entry.recipe?.scheduled ? quoted(text) : text}`;
+  return `${entryHeading(entry)}\n${entryText(entry, text)}`;
 }
 
 /** The heading of a transcript entry: who said it and what kind of claim it is. */
@@ -1114,12 +1116,12 @@ export function entryHeading(entry: BriefEntry): string {
     const { name, version, saved, scheduled } = entry.recipe;
     const newer =
       saved !== null && saved !== version ? `; the saved recipe is now version ${saved}` : '';
-    const recipe = `${name ? `recipe ${name}` : 'a recipe'} version ${version} [recipe${newer}]:`;
+    const recipe = `${name ? `recipe ${oneLine(name)}` : 'a recipe'} version ${version} [recipe${newer}]:`;
     // A scheduled run sent its request on its own, and a checklist item in it came from a file.
     return scheduled ? `Scheduled run of ${recipe}` : `Person, from ${recipe}`;
   }
   const source = entry.reply;
-  return `${familyName[source.family]}, ${roleName[source.role]} (${source.model}), turn ${source.turnId} [conclusion; ${copyWords(source.copy)}]:`;
+  return `${familyName[source.family]}, ${roleName[source.role]} (${oneLine(source.model)}), turn ${source.turnId} [conclusion; ${copyWords(source.copy)}]:`;
 }
 
 /** The files a copy held: its base commit and the digest of its tree (ADR 0068). */
