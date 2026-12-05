@@ -20,6 +20,7 @@ import {
   ChatFamilySchema,
   type ChatModelSelection,
   type ChatPlan,
+  type ChatPlanSlice,
   type ChatPlanSliceRecord,
   type ChatPlanState,
   type ChatQueuedMessage,
@@ -60,6 +61,7 @@ import {
   stageChecks,
 } from './checks.ts';
 import { detectType } from './files.ts';
+import { localFileRangeBytes } from './local-tools.ts';
 import {
   type AssignedRoute,
   assignPlan,
@@ -697,9 +699,21 @@ export class PlanRunner {
         threadScratch: this.host.scratchDirectory(task.id),
         folder,
       });
+    const copy = laneCopy(folder);
+    if (own?.step === 'build' && turn.selection.family === 'local' && thread.plan) {
+      const brief = this.source(task.id, thread.plan)?.slices.find((row) => row.id === turn.slice);
+      if (brief?.fileRanges?.length) {
+        const measured = scopedFileSizes(copy, brief);
+        const context = this.host.localContext(turn.selection.model);
+        if (!measured || context === null || !this.host.localSliceFits(measured, context, false))
+          throw Error(
+            'The declared ranges no longer fit the Local slice. Ask for a new plan or retry this slice on another provider.',
+          );
+      }
+    }
     if (feature && (turn.role === 'assistant' || turn.role === 'fixer'))
       writeFileSync(owner, turn.id, { mode: 0o600 });
-    return laneCopy(folder);
+    return copy;
   }
 
   /** After any turn settles and the crew chain has moved: read a plan, or move a lane on. */
@@ -1180,6 +1194,13 @@ export class PlanRunner {
       return;
     }
     const plan = parsed.plan;
+    const scratch = this.host.scratchDirectory(task.id);
+    const files = this.files(task.id, plan);
+    const scope = new Map(
+      plan.slices
+        .filter((slice) => slice.fileRanges?.length)
+        .map((slice) => [slice.id, scopedFileSizes(scratch, slice, files)] as const),
+    );
     const { rows, unassigned } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
@@ -1194,7 +1215,8 @@ export class PlanRunner {
       localContext: this.host.localContext(),
       localContextFor: (model) => this.host.localContext(model),
       localSliceFits: this.host.localSliceFits,
-      files: this.files(task.id, plan),
+      files,
+      scopedFiles: scope,
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
     });
     const slices = rows.map((row) => this.declaredRow(thread, plan, row));
@@ -3126,6 +3148,25 @@ const find = (plan: Pick<ChatPlanState, 'slices'>, id: number) =>
 
 /** Every slice is done and nothing waits to run. */
 const ended = (plan: ChatPlanState) => plan.slices.every((slice) => slice.status === 'done');
+
+/** Size the proposed sections. Every other file still uses its full size. */
+function scopedFileSizes(
+  scratch: string,
+  slice: ChatPlanSlice,
+  known?: Readonly<Record<string, PlanFile>>,
+) {
+  const ranges = new Map<string, number>();
+  for (const range of slice.fileRanges ?? []) {
+    const bytes = localFileRangeBytes(scratch, range);
+    if (bytes === null) return null;
+    ranges.set(range.path, bytes);
+  }
+  const files = slice.files.map((path) => {
+    const file = known?.[path] ?? readFile(join(scratch, path), path);
+    return { path, bytes: ranges.get(path) ?? file.bytes, image: file.image };
+  });
+  return files.some((file) => file.image) ? null : files;
+}
 
 function readFile(path: string, name: string): PlanFile {
   try {

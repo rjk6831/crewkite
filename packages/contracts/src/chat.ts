@@ -268,12 +268,23 @@ export const MAX_PLAN_SLICES = 8;
 export const MAX_DONE_WHEN = 16;
 export const ChatPlanSliceIdSchema = z.number().int().min(1).max(MAX_PLAN_SLICES);
 export const ChatPlanDifficultySchema = z.enum(['easy', 'medium', 'hard']);
+export const MAX_PLAN_FILE_RANGE_LINES = 120;
+export const MAX_PLAN_FILE_RANGES = 8;
+const planFileRange = z.strictObject({
+  path: scratchPath,
+  start: z.number().int().min(1).max(10_000_000),
+  end: z.number().int().min(1).max(10_000_000),
+});
+export type ChatPlanFileRange = z.infer<typeof planFileRange>;
+
 /** One slice of an orchestrator plan. The controller assigns it; `hint` only breaks ties. */
 export const ChatPlanSliceSchema = z.strictObject({
   id: ChatPlanSliceIdSchema,
   title: z.string().min(1).max(120),
   brief: z.string().min(1).max(4000),
   files: z.array(scratchPath).max(40),
+  /** A bounded section of an existing named file that the slice needs. */
+  fileRanges: z.array(planFileRange).max(MAX_PLAN_FILE_RANGES).optional(),
   depends: z.array(ChatPlanSliceIdSchema).max(MAX_PLAN_SLICES - 1),
   difficulty: ChatPlanDifficultySchema,
   hint: z
@@ -326,6 +337,23 @@ export const ChatPlanSchema = z
     slices: z.array(ChatPlanSliceSchema).min(1).max(MAX_PLAN_SLICES),
   })
   .superRefine((plan, context) => {
+    for (const [index, slice] of plan.slices.entries()) {
+      const paths = new Set<string>();
+      for (const [offset, range] of (slice.fileRanges ?? []).entries()) {
+        if (
+          !slice.files.includes(range.path) ||
+          paths.has(range.path) ||
+          range.start > range.end ||
+          range.end - range.start >= MAX_PLAN_FILE_RANGE_LINES
+        )
+          context.addIssue({
+            code: 'custom',
+            path: ['slices', index, 'fileRanges', offset],
+            message: `Use one inclusive range of up to ${MAX_PLAN_FILE_RANGE_LINES} lines per named file.`,
+          });
+        paths.add(range.path);
+      }
+    }
     if (new Set(plan.slices.map((slice) => slice.id)).size !== plan.slices.length)
       context.addIssue({ code: 'custom', message: 'Each slice needs its own id.' });
     else if (

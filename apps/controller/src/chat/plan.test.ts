@@ -478,6 +478,43 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     assert.equal(doneWhenProblem(slices, enabled, needsOne), problem, name);
 });
 
+test('a plan range names an existing file entry once and has inclusive bounds', () => {
+  const parse = (fileRanges: unknown) =>
+    parsePlan(
+      `\`\`\`json plan
+${JSON.stringify({
+  planId: 'p1',
+  goal: 'Read the source.',
+  slices: [
+    {
+      id: 1,
+      title: 'Read the source',
+      brief: 'Read the source.',
+      files: ['src/code.ts'],
+      fileRanges,
+      depends: [],
+      difficulty: 'easy',
+      readOnly: true,
+    },
+  ],
+})}
+\`\`\``,
+    );
+  const range = { path: 'src/code.ts', start: 10, end: 129 };
+  assert.ok('plan' in parse([range]));
+  assert.ok('plan' in parse([]));
+  for (const invalid of [
+    [{ ...range, path: 'src/other.ts' }],
+    [range, range],
+    [{ ...range, end: 130 }],
+    [{ ...range, end: 9 }],
+  ])
+    assert.match(
+      (parse(invalid) as { error: string }).error,
+      /one inclusive range of up to 120 lines per named file/,
+    );
+});
+
 test('a matching rule picks the named builder or fixer, an unmatched slice goes to the builder member, and the fit check and ranking still apply', () => {
   const main = { family: 'openai', model: 'openai-model', effort: 'high' } as const;
   const quick = { family: 'local', model: 'local-model', effort: 'default' } as const;

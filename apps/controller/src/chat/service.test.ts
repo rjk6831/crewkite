@@ -74,7 +74,7 @@ import { DesignSystems } from '../design/service.ts';
 import { RemoteEffects } from '../github/effects.ts';
 import { DependencyPreparer, detectDependencies } from '../host/dependencies.ts';
 import { git } from '../host/source.ts';
-import { localPromptRoom } from '../providers/local/budget.ts';
+import { localPromptRoom, localSliceFileBytes } from '../providers/local/budget.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { fakeModel } from '../providers/local/chat-fake.ts';
 import { unavailableNativeProfile } from '../providers/openai/profile.ts';
@@ -10160,14 +10160,24 @@ test('Local slices keep planning, repair and review in the reported window', {
   timeout: 30000,
 }, async (t) => {
   const rows = [
-    { window: 4096, planner: 'local' },
-    { window: 8192, planner: 'local' },
-    { window: 8192, planner: 'openai' },
+    { window: 4096, planner: 'local', scoped: false, stale: false },
+    { window: 8192, planner: 'local', scoped: false, stale: false },
+    { window: 8192, planner: 'openai', scoped: false, stale: false },
+    { window: 8192, planner: 'local', scoped: true, stale: false },
+    { window: 8192, planner: 'local', scoped: true, stale: true },
   ] as const;
-  for (const { window, planner } of rows) {
-    await t.test(`${window} with ${planner} planning`, { timeout: 10000 }, async (t) => {
+  for (const { window, planner, scoped, stale } of rows) {
+    const name = stale
+      ? 'a range that becomes unreadable before Run holds the Local worker'
+      : `${window} with ${planner} planning${scoped ? ' and a scoped large file' : ''}`;
+    await t.test(name, { timeout: 10000 }, async (t) => {
       const now = createTestClock().now();
-      const task = 'Write a file that reads ready.';
+      const task = 'Set the status to ready.';
+      const path = 'state.txt';
+      const line = 80;
+      const padding = `${'A line in the file that is unrelated to the status. '.repeat(2)}\n`;
+      const original = `${padding.repeat(line - 1)}waiting\n${padding.repeat(100)}`;
+      const scope = { path, start: line - 1, end: line + 1 };
       const plan = {
         planId: 'p1',
         goal: task,
@@ -10175,8 +10185,9 @@ test('Local slices keep planning, repair and review in the reported window', {
           {
             id: 1,
             title: 'Write the status',
-            brief: 'Write state.txt.',
-            files: ['state.txt'],
+            brief: scoped ? 'Read the status line and update it.' : 'Write state.txt.',
+            files: [path],
+            ...(scoped ? { fileRanges: [scope] } : {}),
             depends: [],
             difficulty: 'easy',
             readOnly: false,
@@ -10189,8 +10200,13 @@ test('Local slices keep planning, repair and review in the reported window', {
       const { model, calls } = fakeModel(
         [
           ...(planner === 'local' ? [{ steps: [{ text: answer }], stats: {} }] : []),
+          ...(scoped ? [{ steps: [{ call: 'read_range', args: scope }], stats: {} }] : []),
           {
-            steps: [{ call: 'write', args: { path: 'state.txt', content: 'pending\n' } }],
+            steps: [
+              scoped
+                ? { call: 'edit', args: { path, old: 'waiting', new: 'pending' } }
+                : { call: 'write', args: { path, content: 'pending\n' } },
+            ],
             stats: {},
           },
           { steps: [{ text: 'Wrote the status.' }], stats: {} },
@@ -10248,14 +10264,20 @@ test('Local slices keep planning, repair and review in the reported window', {
         join(root, 'gate.mjs'),
         [
           "import { readFileSync } from 'node:fs';",
-          "if (readFileSync('state.txt', 'utf8') !== 'ready\\n') {",
+          scoped
+            ? `if (readFileSync('${path}', 'utf8').split('\\n')[${line - 1}] !== 'ready') {`
+            : "if (readFileSync('state.txt', 'utf8') !== 'ready\\n') {",
           "  console.log('trace '.repeat(3000));",
           "  console.error('The status must read ready.');",
           '  process.exitCode = 1;',
           '}',
         ].join('\n'),
       );
-      git(root, ['add', '--', 'gate.mjs']);
+      if (scoped) {
+        assert.ok(Buffer.byteLength(original) > localSliceFileBytes(window));
+        writeFileSync(join(root, path), original);
+      }
+      git(root, ['add', '--', 'gate.mjs', ...(scoped ? [path] : [])]);
       git(root, ['commit', '-qm', 'Add the status check.'], undefined, {
         name: 'Fixture',
         email: 'fixture@example.invalid',
@@ -10277,7 +10299,7 @@ test('Local slices keep planning, repair and review in the reported window', {
               { role: 'orchestrator', selection: pick(planner) },
             ],
           },
-          flightMode: 'glide',
+          flightMode: stale ? 'balanced' : 'glide',
           permissionPolicy: 'allow-all',
           checks: { add: 'node gate.mjs' },
         }),
@@ -10291,7 +10313,33 @@ test('Local slices keep planning, repair and review in the reported window', {
             (event.payload as { text: string }).text,
           ),
       );
+      const proposed = stale
+        ? next(
+            fixture,
+            (event) =>
+              event.type === 'chat.thread' &&
+              (event.payload as ChatThread).plan?.phase === 'proposed',
+          )
+        : null;
+      const planned = stale ? settles(fixture) : null;
       assert.equal(fixture.send(task, choice).outcome, 'applied');
+      if (proposed && planned) {
+        await proposed;
+        await planned;
+        assert.equal(fixture.read().thread.plan?.slices[0].assignment?.family, 'local');
+        const scratch = chatScratchDirectory(dirname(root), taskId);
+        writeFileSync(join(scratch, path), original.replace('waiting', 'x'.repeat(501)));
+        const failure = turnReaches(fixture, 'failed');
+        assert.equal(
+          act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects)).outcome,
+          'applied',
+        );
+        const turn = await failure;
+        assert.match(turn.failure?.message ?? '', /declared ranges no longer fit/);
+        await ended;
+        assert.equal(calls.length, 1);
+        return;
+      }
       const failed = turnReaches(fixture, 'failed').then((turn) => {
         assert.fail(`${turn.role}: ${turn.failure?.message ?? 'failed'}`);
       });
@@ -10307,7 +10355,7 @@ test('Local slices keep planning, repair and review in the reported window', {
       );
       assert.equal(
         readFileSync(join(chatScratchDirectory(dirname(root), taskId), 'state.txt'), 'utf8'),
-        'ready\n',
+        scoped ? original.replace('waiting', 'ready') : 'ready\n',
       );
       assert.equal(calls.length, planner === 'local' ? 4 : 3);
       const [building, repairing, reviewing] = calls.slice(-3);
@@ -10326,6 +10374,15 @@ test('Local slices keep planning, repair and review in the reported window', {
         assert.ok(!calls[0].chat.at(-1)?.content?.includes(prior));
       }
       assert.ok(!building.chat.some((message) => message.content?.includes(prior)));
+      if (scoped) {
+        assert.match(system ?? '', /read its lines.*fileRanges/s);
+        assert.match(building.chat.at(-1)?.content ?? '', /state\.txt lines 79-81/);
+        assert.ok(
+          agentEvents(fixture).some(
+            (event) => event.type === 'tool.output' && event.chunk.includes('80: waiting'),
+          ),
+        );
+      }
       assert.match(
         repairing.chat.at(-1)?.content ?? '',
         /Earlier output omitted.*\n.*The status must read ready/s,

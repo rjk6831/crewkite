@@ -12,6 +12,7 @@ import {
   read,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   statSync,
   writeSync,
@@ -30,7 +31,9 @@ import {
 import { StringDecoder } from 'node:string_decoder';
 import {
   type ChatFileDiffSchema,
+  type ChatPlanFileRange,
   type ChatToolKind,
+  MAX_PLAN_FILE_RANGE_LINES,
   ThreadChecksResultSchema,
   ThreadDiffArgsSchema,
   ThreadDiffResultSchema,
@@ -49,7 +52,7 @@ import type { ThreadReads } from './thread-reader.ts';
 // bounded so a small context window survives a few calls, and the model is told the bounds.
 // Paths stay inside the scratch copy; .git is off limits because the controller runs git there.
 
-export const READ_LINES = 120;
+export const READ_LINES = MAX_PLAN_FILE_RANGE_LINES;
 export const SEARCH_HITS = 30;
 export const RUN_SECONDS = 120;
 export const RUN_TAIL_LINES = 60;
@@ -387,23 +390,38 @@ const bound = (text: string, bytes = OUTPUT_BYTES) =>
 type ScratchFile = ReturnType<typeof scratchPath>;
 
 /** Text of an open file. The size and type come from the open file, so a swap cannot change them. */
-function readOpen(fd: number, stat: ReturnType<typeof fstatSync>, shown: string) {
+function readOpen(
+  fd: number,
+  stat: ReturnType<typeof fstatSync>,
+  shown: string,
+  limit = READ_BYTES,
+) {
   if (!stat.isFile()) throw new ToolError(`${shown} is not a file.`);
-  if (stat.size > READ_BYTES) throw new ToolError(`${shown} is too large to read.`);
-  const raw = readFileSync(fd);
+  const size = Number(stat.size);
+  if (size > limit) throw new ToolError(`${shown} is too large to read.`);
+  // Read one extra byte so a file that grows after stat cannot bypass this size cap.
+  const buffer = Buffer.allocUnsafe(size + 1);
+  let used = 0;
+  while (used < buffer.length) {
+    const readNow = readSync(fd, buffer, used, buffer.length - used, used);
+    if (!readNow) break;
+    used += readNow;
+  }
+  if (used !== size) throw new ToolError(`${shown} changed while reading. Read it again.`);
+  const raw = buffer.subarray(0, used);
   const text = raw.toString('utf8');
   if (raw.subarray(0, 8000).includes(0) || !Buffer.from(text).equals(raw))
     throw new ToolError(`${shown} is not UTF-8 text.`);
   return text;
 }
 
-function readText(file: ScratchFile) {
+function readText(file: ScratchFile, limit = READ_BYTES) {
   // A link at the last step is refused before the open, which would follow it.
   if (!lstatSync(file.full, { throwIfNoEntry: false })?.isFile())
     throw new ToolError(`${file.relative} is not a file.`);
   const { fd, stat } = openInside(file.root, file.full, file.relative, constants.O_RDONLY);
   try {
-    return readOpen(fd, stat, file.relative);
+    return readOpen(fd, stat, file.relative, limit);
   } finally {
     closeSync(fd);
   }
@@ -506,6 +524,45 @@ function writeAll(fd: number, text: string) {
 }
 
 const lines = (text: string) => (text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/));
+
+function rangeOutput(
+  path: string,
+  start: number,
+  total: number,
+  rows: readonly string[],
+  shortened?: readonly boolean[],
+): string {
+  const shown = rows.map((row, index) => {
+    const text =
+      row.length > LINE_CHARS || shortened?.[index]
+        ? `${row.slice(0, LINE_CHARS)} [line cut]`
+        : row;
+    return `${start + index}: ${text}`;
+  });
+  return [`${path} lines ${start}-${start + rows.length - 1} of ${total}`, ...shown].join('\n');
+}
+
+/** The full bytes of an existing range the Local tool can read without cutting any line. */
+export function localFileRangeBytes(scratch: string, range: ChatPlanFileRange): number | null {
+  try {
+    // Admission runs in the controller transaction. Eight ranges per slice keep this scan
+    // bounded before the adapter gets its token and tool budgets.
+    const file = scratchPath(scratch, range.path);
+    const text = readText(file, 64 * 1024);
+    const all = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+    const raw = all.slice(range.start - 1, range.end);
+    const rows = raw.map((row) => row.replace(/\r?\n$/, ''));
+    if (
+      rows.length !== range.end - range.start + 1 ||
+      rows.some((row) => row.includes('\0') || row.length > LINE_CHARS) ||
+      Buffer.byteLength(rangeOutput(file.relative, range.start, all.length, rows)) > OUTPUT_BYTES
+    )
+      return null;
+    return Buffer.byteLength(raw.join(''));
+  } catch {
+    return null;
+  }
+}
 
 /** One hunk with `context` lines around the changed span. A single replacement makes one span. */
 export function unifiedDiff(file: string, before: string, after: string, context = 3): FileDiff {
@@ -942,18 +999,8 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
           if (call.start > total) throw new ToolError(`${file.relative} has ${total} lines.`);
           const end = Math.min(wanted, total);
           const picked = large ? large.rows : (all as string[]).slice(call.start - 1, end);
-          const shown = picked.map((row, index) => {
-            const cut =
-              row.length > LINE_CHARS || large?.cut[index]
-                ? `${row.slice(0, LINE_CHARS)} [line cut]`
-                : row;
-            return `${call.start + index}: ${cut}`;
-          });
-          const header = `${file.relative} lines ${call.start}-${end} of ${total}`;
-          return {
-            status: 'ok',
-            output: cutToRoom(bound([header, ...shown].join('\n')), roomBytes),
-          };
+          const output = rangeOutput(file.relative, call.start, total, picked, large?.cut);
+          return { status: 'ok', output: cutToRoom(bound(output), roomBytes) };
         });
       }
       case 'search': {

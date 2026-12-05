@@ -13,8 +13,12 @@ import {
   type ChatAttachment,
   type ChatCheck,
   type ChatFamily,
+  type ChatPlanFileRange,
+  type ChatPlanSlice,
   type ChatRole,
   familyName,
+  MAX_PLAN_FILE_RANGE_LINES,
+  MAX_PLAN_FILE_RANGES,
   MAX_PLAN_SLICES,
   PROJECT_NOTES_BYTES,
   PROJECT_NOTES_MAX,
@@ -582,9 +586,14 @@ const checkName = (check: Pick<ChatCheck, 'id' | 'label'>) =>
  * The example in the orchestrator brief. Its slices declare the first check switched on, or none
  * when the project has none, as the brief's doneWhen rule says.
  */
-const planExample = (check: string | undefined) => {
+const planExample = (check: string | undefined, scoped: boolean, local: boolean) => {
   const doneWhen = JSON.stringify(check ? [check] : []);
-  return `{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false, "doneWhen": ${doneWhen}}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"], "depends": [1], "difficulty": "medium", "readOnly": false, "doneWhen": ${doneWhen}}]}`;
+  const ranges = scoped
+    ? ', "fileRanges": [{"path": "src/totals.ts", "start": 15, "end": 32}]'
+    : '';
+  if (local)
+    return `{"planId":"p1","goal":"Apply tax","slices":[{"id":1,"title":"Apply tax","brief":"Add tax to orderTotal.","files":["src/totals.ts"]${ranges},"depends":[],"difficulty":"easy","readOnly":false,"doneWhen":${doneWhen}}]}`;
+  return `{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false, "doneWhen": ${doneWhen}}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"]${ranges}, "depends": [1], "difficulty": "medium", "readOnly": false, "doneWhen": ${doneWhen}}]}`;
 };
 
 /**
@@ -623,19 +632,24 @@ export function orchestratorContext(
         ]),
     ...(localWorker
       ? [
-          `A Local worker reports a ${localWorker.context.toLocaleString('en-US')}-token window. Aim for under ${localWorker.fileBytes.toLocaleString('en-US')} UTF-8 bytes of source across a slice's named files. This is an estimate before tokenization. Leave room for the brief, edits and tool results. Split large changes at dependency boundaries and use narrow reads when inspecting the project.`,
+          `A Local worker reports a ${localWorker.context.toLocaleString('en-US')}-token window. The slice budget is ${localWorker.fileBytes.toLocaleString('en-US')} bytes of source. Files count whole. To scope a large file, find the function, read its lines and name the lines the task needs in fileRanges.`,
         ]
       : []),
     local
       ? 'Summarize the slices briefly. End with one fenced code block opened by ```json plan and containing one JSON object:'
       : 'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
-    planExample(listed[0]?.id),
+    planExample(listed[0]?.id, !!localWorker, local),
     'Rules:',
     '- planId: letters, digits, dot, underscore or hyphen, at most 64 characters.',
     '- goal: at most 2,000 characters.',
     `- slices: 1 to ${sliceCap}. Each id is a number from 1 to ${sliceCap}, used once.`,
     '- title: at most 120 characters. brief: at most 4,000 characters, written so a model can do the slice without reading this reply.',
     '- files: at most 40 paths the slice reads or changes, relative to the root of the scratch copy, with forward slashes, no leading slash and no `..`. Name a file the slice creates by the path it will have.',
+    ...(localWorker
+      ? [
+          `- fileRanges is optional. Give up to ${MAX_PLAN_FILE_RANGES} entries with path, start and end. Use one range per path in files, up to ${MAX_PLAN_FILE_RANGE_LINES} inclusive lines from your reads. Leave a file unscoped when the slice needs it whole.`,
+        ]
+      : []),
     '- depends: ids of the slices that must finish first. No cycles.',
     local
       ? '- difficulty: easy, medium or hard.'
@@ -667,13 +681,24 @@ export const planRetryText = (error: string, request: string) =>
     quoted(request.trim()),
   ].join('\n\n');
 
+type BriefFiles = { files: readonly string[]; fileRanges?: readonly ChatPlanFileRange[] };
+
+function sliceFiles({ files, fileRanges }: BriefFiles): string {
+  return files
+    .map((path) => {
+      const scope = fileRanges?.find((range) => range.path === path);
+      return scope ? `${path} lines ${scope.start}-${scope.end}` : path;
+    })
+    .join('\n');
+}
+
 /**
  * The message a slice's builder turn answers. It may resume the builder's native session, which
  * skips the system context, so the slice travels in the message with its assignment line.
  */
 export function sliceBrief(
   plan: { planId: string; goal: string; slices: readonly unknown[] },
-  slice: { id: number; title: string; brief: string; files: readonly string[]; readOnly: boolean },
+  slice: Pick<ChatPlanSlice, 'id' | 'title' | 'brief' | 'readOnly'> & BriefFiles,
   assignment: string,
   report = false,
 ): string {
@@ -683,7 +708,7 @@ export function sliceBrief(
     assignment,
     slice.brief,
     slice.files.length
-      ? `Files for this slice, relative to the scratch copy:\n${slice.files.join('\n')}`
+      ? `Files for this slice, relative to the scratch copy:\n${sliceFiles(slice)}`
       : '',
     slice.readOnly
       ? 'This slice only reads. Read and search the files it needs, change none of them, and report what you found.'
@@ -701,13 +726,13 @@ export function sliceBrief(
  */
 export function localSliceBrief(
   plan: { goal: string },
-  slice: { brief: string; files: readonly string[]; readOnly: boolean },
+  slice: Pick<ChatPlanSlice, 'brief' | 'readOnly'> & BriefFiles,
   report = false,
 ): string {
   return [
     `Goal: ${plan.goal.replace(/\s+/g, ' ').trim()}`,
     `Task: ${slice.brief}${slice.readOnly ? ' Read only and change no file.' : ''}`,
-    slice.files.length ? `Files:\n${slice.files.join('\n')}` : '',
+    slice.files.length ? `Files:\n${sliceFiles(slice)}` : '',
     report ? REPORT_SLICE_ENDING : '',
   ]
     .filter(Boolean)

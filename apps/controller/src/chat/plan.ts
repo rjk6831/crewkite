@@ -18,7 +18,7 @@ import {
   planOrder,
   rankFamilies,
 } from '@crewkite/contracts';
-import { localPromptRoom } from '../providers/local/budget.ts';
+import { localPromptRoom, localSliceFileBytes } from '../providers/local/budget.ts';
 import { familyName } from './prompt.ts';
 
 // The orchestrator proposes a plan and the controller assigns it (ADR 0045). Everything here is a
@@ -217,6 +217,8 @@ export type PlanInputs = {
   ) => boolean;
   /** Each named file, by scratch path. A file the slice will create counts as empty text. */
   files: Readonly<Record<string, PlanFile>>;
+  /** File sizes with declared ranges measured on the copy. Null means a range could not be read. */
+  scopedFiles?: ReadonlyMap<number, readonly { path: string; bytes: number }[] | null>;
   /**
    * The connection assigned for a role on a family. A crew member on one takes a slice while that
    * connection can run, whatever the family's allowance, since the catalog reads only the family's
@@ -305,10 +307,13 @@ function assignSlice(
   const rank = (entries: readonly ChatCatalogEntry[], exclude: ChatFamily[] = []) =>
     rankFamilies(entries, exclude, modelFor, mode, now);
   const ranked = rank(inputs.families);
-  const files = slice.files.map((path) => ({ path, bytes: inputs.files[path]?.bytes ?? 0 }));
+  const files = slice.fileRanges?.length
+    ? (inputs.scopedFiles?.get(slice.id) ?? null)
+    : slice.files.map((path) => ({ path, bytes: inputs.files[path]?.bytes ?? 0 }));
   const image = slice.files.some((path) => inputs.files[path]?.image === true);
   const context = inputs.localContext;
-  const localFits = context !== null && !image && inputs.localSliceFits(files, context, image);
+  const localFits =
+    context !== null && files !== null && !image && inputs.localSliceFits(files, context, image);
   const head = `Slice ${slice.id} (${slice.difficulty}) assigned to`;
   const label = (selection: { family: ChatFamily; model: string }) =>
     inputs.families
@@ -325,18 +330,25 @@ function assignSlice(
     const name = familyName[selection.family];
     if (inputs.excluded.includes(selection.family)) return `your message rules out ${name}`;
     const route = assigned(member);
-    if (route) return route.ready ? null : `${name}'s assigned connection is not ready`;
-    if (!entry?.connected) return `${name} is not connected`;
-    if (!ranked.includes(entry)) return `${name} has no allowance left`;
+    if (route) {
+      if (!route.ready) return `${name}'s assigned connection is not ready`;
+      if (selection.family !== 'local' || !slice.fileRanges?.length) return null;
+    } else {
+      if (!entry?.connected) return `${name} is not connected`;
+      if (!ranked.includes(entry)) return `${name} has no allowance left`;
+    }
     if (selection.family !== 'local') return null;
     const selectedContext = inputs.localContextFor
       ? inputs.localContextFor(selection.model)
       : context;
     if (selectedContext === null) return 'Local reports no context length';
     if (image) return 'Local takes no image file';
+    if (files === null) return 'Local could not read a complete declared file range';
     return inputs.localSliceFits(files, selectedContext, false)
       ? null
-      : `the files do not fit Local's ${count(localPromptRoom(selectedContext))} token room`;
+      : slice.fileRanges?.length
+        ? `the scoped source does not fit Local's ${count(localSliceFileBytes(selectedContext))}-byte slice budget`
+        : `the files do not fit Local's ${count(localPromptRoom(selectedContext))} token room`;
   };
   const pick = (member: Member): ChatPlanAssignment => ({
     family: member.selection.family,
