@@ -148,7 +148,11 @@ import {
   treeFromScratch,
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
-import { localSliceFits } from '../providers/local/budget.ts';
+import {
+  localEvidenceBytes,
+  localSliceFileBytes,
+  localSliceFits,
+} from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
 import type { LaunchIdentity, Store, WorkHolding } from '../store/index.ts';
@@ -248,6 +252,7 @@ import {
   earlierFileLine,
   earlierReach,
   familyName,
+  fitEvidenceLines,
   fitWritingRules,
   fixerBrief,
   type HandoffReason,
@@ -412,7 +417,7 @@ export type ChatServiceDeps = {
    */
   onImportProgress?: (taskId: string, progress: ImportProgress) => void;
   /** The context length of the loaded Local model, or null. A plan sends easy slices by it. */
-  localContext?: () => number | null;
+  localContext?: (model?: string) => number | null;
   /** Whether a slice's files fit a Local prompt. The default is the Local budget rule. */
   localSliceFits?: PlanInputs['localSliceFits'];
   /** The most one project check may run. The default is ten minutes. */
@@ -3339,7 +3344,7 @@ export class ChatService {
    * stats the adapter kept, else its last `usage.context` event. Null when none reported one.
    */
   private reportedWindow(selection: ChatModelSelection): number | null {
-    if (selection.family === 'local') return this.deps.localContext?.() ?? null;
+    if (selection.family === 'local') return this.deps.localContext?.(selection.model) ?? null;
     const rows = this.deps.store.db
       .prepare(
         "SELECT body FROM chat_turns WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt') IS NOT NULL AND json_extract(body,'$.selection.model')=? ORDER BY json_extract(body,'$.endedAt') DESC LIMIT 5",
@@ -3645,7 +3650,7 @@ export class ChatService {
       },
       sliceRecords: (taskId, turnId) => this.deps.store.planSlices(taskId, turnId),
       putSliceRecord: (record) => this.deps.store.putPlanSlice(record),
-      localContext: () => this.deps.localContext?.() ?? null,
+      localContext: (model) => this.deps.localContext?.(model) ?? null,
       localSliceFits: this.deps.localSliceFits ?? localSliceFits,
       sliceCap: (taskId) => this.deps.store.recipeSliceCap(taskId),
       recipe: (taskId) => this.recipeOf(taskId),
@@ -4408,8 +4413,9 @@ export class ChatService {
     // A side question reads a brief sized to its model's window. The packet is for handoffs.
     const side = asked && !lane;
     const planning = turn.role === 'orchestrator' && !lane;
-    let carries = !!turn.handoffFrom || rerun || asked || planning;
     const family = turn.selection.family;
+    const localLane = lane && family === 'local';
+    let carries = !!turn.handoffFrom || rerun || (asked && !localLane) || planning;
     // One answer per turn. The packet, the client's MCP config and the notice all follow it.
     // Local reads the thread through functions, and its adapter drops the line when it has no reader.
     const threadTools = family === 'local' || !this.deps.threadToolsDown?.();
@@ -4579,6 +4585,7 @@ export class ChatService {
             reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
             stop: pending,
             compact,
+            localPlan: planning && family === 'local',
           })
         : (caught?.prompt ?? prompt);
     const entry = this.deps
@@ -4608,7 +4615,7 @@ export class ChatService {
       systemContext,
       // The packet carries the transcript, so a turn with a packet sends no separate history. With a
       // delta, the history stops where the delta starts, for an adapter that has to start over.
-      history: carries ? [] : (caught?.history ?? history),
+      history: carries || localLane ? [] : (caught?.history ?? history),
       session,
       // The finish keeps a session only for a writer outside a plan slice. Every other turn's
       // session is never resumed.
@@ -8063,7 +8070,16 @@ export class ChatService {
           : challengeContext(name, directory, family, answer, turn.slice !== undefined),
         notes,
       );
-    if (role === 'orchestrator')
+    if (role === 'orchestrator') {
+      const windows = [...(thread.crew?.members ?? []), ...(thread.crew?.builders ?? [])]
+        .filter(
+          (member) =>
+            member.selection.family === 'local' &&
+            (!('role' in member) || member.role === 'builder' || member.role === 'fixer'),
+        )
+        .map(({ selection }) => this.reportedWindow(selection))
+        .filter((window) => window !== null);
+      const window = windows.length ? Math.min(...windows) : null;
       return withNotes(
         this.plans.isReportTurn(turn)
           ? reportContext(name, directory, family)
@@ -8074,15 +8090,30 @@ export class ChatService {
               this.deps.store.recipeSliceCap(turn.taskId),
               !!this.reportThread(turn.taskId),
               thread.flightMode === 'manual' ? 'manual' : enabledChecks(thread),
+              window === null
+                ? undefined
+                : { context: window, fileBytes: localSliceFileBytes(window) },
             ),
         notes,
       );
+    }
     if (role !== 'reviewer') return systemContext(name, directory, family, notes, rules);
     const base = thread.base ?? '';
     // The brief says why the changes could not be read, and the model works from the files.
     const files = this.scratchDiff(turn.taskId, root, base, directory);
     return withNotes(
-      reviewContext(name, directory, base, files, family, crew, this.unreadable.get(turn.taskId)),
+      reviewContext(
+        name,
+        directory,
+        base,
+        files,
+        family,
+        crew,
+        this.unreadable.get(turn.taskId),
+        family === 'local' && turn.slice !== undefined
+          ? localEvidenceBytes(this.reportedWindow(turn.selection) ?? 4096)
+          : undefined,
+      ),
       notes,
     );
   }
@@ -8171,8 +8202,11 @@ export class ChatService {
       stop?: Pick<Handoff, 'left' | 'effects'> | null;
       /** Leave out the replies whose copy changed, was not recorded or was a slice's own, after /i-compact. */
       compact?: boolean;
+      localPlan?: boolean;
     },
   ): string {
+    const local = input.localPlan === true;
+    const evidence = local ? localEvidenceBytes(this.reportedWindow(turn.selection) ?? 4096) : 0;
     const cap = PACKET_BYTES - (input.reserve ?? 0);
     // Each earlier reply and check run is dated against the files the copy holds now (ADR 0068).
     const { files: changes, stamp: now } = this.readCopy(
@@ -8185,6 +8219,11 @@ export class ChatService {
     const checks = verifiedLines(this.thread(turn.taskId).checks?.runs ?? [], now);
     const message = this.findEntry(turn.taskId, turn.userMessageId);
     const entries = message ? this.briefEntries(turn.taskId, message.cursor, now) : [];
+    const listed = [
+      ...(changes ? changeList(changes) : []),
+      ...stopped,
+      ...(checks.length ? ['', ...checks] : []),
+    ];
     const build = (history: readonly BriefEntry[], patches: readonly string[]) =>
       handoffPacket({
         from: input.from,
@@ -8193,26 +8232,32 @@ export class ChatService {
         history,
         base: input.base,
         compact: input.compact,
+        bounded: local,
         ...(changes
           ? {}
           : {
               unreadable:
                 this.unreadable.get(turn.taskId) ?? 'The scratch changes could not be read.',
             }),
-        files: [
-          ...(changes ? changeList(changes) : []),
-          ...stopped,
-          ...patches,
-          ...(checks.length ? ['', ...checks] : []),
-        ],
+        files: local
+          ? fitEvidenceLines(listed, Math.floor(evidence / 3))
+          : [
+              ...(changes ? changeList(changes) : []),
+              ...stopped,
+              ...patches,
+              ...(checks.length ? ['', ...checks] : []),
+            ],
         prompt: input.prompt,
         brief: briefRole(message, turn),
         threadTools: input.threadTools,
-        plan: input.plan ?? null,
+        plan:
+          local && input.plan
+            ? fitEvidenceLines(input.plan.split('\n'), Math.floor(evidence / 3)).join('\n')
+            : (input.plan ?? null),
         ...(input.stop?.left === undefined ? {} : { left: input.stop.left }),
         ...(input.stop?.effects ? { effects: input.stop.effects } : {}),
         instructions: presentInstructions(input.directory),
-        earlier: input.files.flatMap((file) =>
+        earlier: (local ? [] : input.files).flatMap((file) =>
           file.earlier
             ? [
                 {
@@ -8224,7 +8269,15 @@ export class ChatService {
             : [],
         ),
       });
-    const room = cap - Buffer.byteLength(build([], []));
+    const baseBytes = Buffer.byteLength(build([], []));
+    if (local) {
+      const history = fitHistory(
+        entries,
+        (kept) => Buffer.byteLength(build(kept, [])) <= baseBytes + Math.floor(evidence / 3),
+      );
+      return build(history, []);
+    }
+    const room = cap - baseBytes;
     const patches = changes
       ? patchSections(changes, Math.min(PACKET_PATCH_BYTES, room - PACKET_TRANSCRIPT_BYTES))
       : [];

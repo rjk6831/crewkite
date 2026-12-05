@@ -32,6 +32,7 @@ import {
   writesScratch,
 } from '@crewkite/contracts';
 import { z } from 'zod';
+import { localEvidenceBytes } from '../providers/local/budget.ts';
 import { isLocalFitFailure } from '../providers/local/chat.ts';
 import {
   type PlanEnding,
@@ -40,7 +41,13 @@ import {
   stepTurn,
 } from '../recipes/events.ts';
 import { listChanges } from './changes.ts';
-import { type CheckStage, type ChecksOutcome, enabledChecks, stageChecks } from './checks.ts';
+import {
+  type CheckStage,
+  type ChecksOutcome,
+  checkFixBrief,
+  enabledChecks,
+  stageChecks,
+} from './checks.ts';
 import { detectType } from './files.ts';
 import {
   type AssignedRoute,
@@ -324,7 +331,7 @@ export type PlanHost = {
   sliceRecords: (taskId: string, orchestratorTurnId?: string) => ChatPlanSliceRecord[];
   putSliceRecord: (record: ChatPlanSliceRecord) => void;
   /** The loaded Local model's context length, or null. */
-  localContext: () => number | null;
+  localContext: (model?: string) => number | null;
   localSliceFits: PlanInputs['localSliceFits'];
 };
 
@@ -411,7 +418,7 @@ export class PlanRunner {
    */
   private readonly combining = new Map<string, symbol>();
   /** The checks' output for a slice's fix, by the turn whose gate sent it. */
-  private readonly briefs = new Map<string, string>();
+  private readonly briefs = new Map<string, ChecksOutcome>();
   /** The model and effort a Retry picked for a slice, by task and slice, until the slice starts. */
   private readonly retried = new Map<string, ChatModelSelection>();
   /**
@@ -1112,6 +1119,7 @@ export class PlanRunner {
       // The message the orchestrator answered, or on its retry the request it quotes.
       excluded: ruledOut(this.host.message(turn) ?? ''),
       localContext: this.host.localContext(),
+      localContextFor: (model) => this.host.localContext(model),
       localSliceFits: this.host.localSliceFits,
       files: this.files(task.id, plan),
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
@@ -1560,12 +1568,21 @@ export class PlanRunner {
       const checked = slice.turnId ? this.briefs.get(slice.turnId) : undefined;
       if (slice.turnId) this.briefs.delete(slice.turnId);
       const last = slice.turnId ? this.host.turn(slice.turnId) : undefined;
+      const evidence =
+        selection.family === 'local'
+          ? localEvidenceBytes(this.host.localContext(selection.model) ?? 4096)
+          : undefined;
       text =
-        checked ??
+        (evidence !== undefined && checked?.failures
+          ? checkFixBrief(checked.failures, evidence)
+          : checked?.brief) ??
         fixerBrief(
           (last && this.host.reply(last)) ?? '',
           last?.role === 'challenger' ? 'challenge' : 'review',
+          evidence,
         );
+      if (selection.family === 'local' && source && brief)
+        text = `${text}\n\nScope of the original slice:\n${localSliceBrief(source, brief)}`;
     } else
       text = resolveBrief({
         slice,
@@ -2375,7 +2392,7 @@ export class PlanRunner {
         task,
         `Checks failed in slice ${id}: ${failed}. ${fixer} runs on their output.`,
       );
-      if (slice.turnId) this.briefs.set(slice.turnId, outcome.brief ?? '');
+      if (slice.turnId) this.briefs.set(slice.turnId, outcome);
       this.put(task, thread, plan, {
         [id]: { ...verdict, lane: { ...lane, step: 'fix', pending: true, fixes } },
       });

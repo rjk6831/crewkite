@@ -62,7 +62,7 @@ import { cachedRepoMap } from '../../chat/repo-map.ts';
 import type { ThreadReads } from '../../chat/thread-reader.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { withGitCeiling } from '../../host/git-ceiling.ts';
-import { localPromptRoom, localThreadReadBytes } from './budget.ts';
+import { localEvidenceBytes, localPromptRoom, localThreadReadBytes } from './budget.ts';
 
 // Local chat over the LM Studio SDK. The model has no agent loop of its own, so CrewKite runs
 // it: a small prompt (framing, a repo map, a rolling summary, the recent turns), the SDK's
@@ -270,6 +270,7 @@ const READING_TOOLS = new Set<string>([
   'search',
   ...THREAD_TOOLS.map((tool) => tool.function.name),
 ]);
+const TOOL_RESULT_CUT = '\n[Tool output shortened to fit. Read a smaller range for more detail.]';
 const ROOM_FULL =
   'The context has room only for your answer now. Do not call tools again. Answer from what you have read.';
 
@@ -329,6 +330,7 @@ function saveSummary(
   summary: string,
   count: number,
   covered = request.history.length,
+  persist = true,
 ) {
   const file = summaryFile(request);
   const value: Summary = {
@@ -339,6 +341,7 @@ function saveSummary(
     summary: summary.slice(-16_384),
     count,
   };
+  if (!persist) return value;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
   renameSync(`${file}.tmp`, file);
@@ -402,7 +405,11 @@ async function buildPrompt(
   let history = request.history;
   let carried = false;
   if (summary) {
-    const section = `\n\nSummary of earlier turns in this thread:\n${summary.summary}`;
+    const heading =
+      request.slice !== undefined || request.role === 'orchestrator'
+        ? 'Summary of tool results from this turn'
+        : 'Summary of earlier turns in this thread';
+    const section = `\n\n${heading}:\n${summary.summary}`;
     const tokens = await model.countTokens(section);
     if (tokens <= left) {
       system += section;
@@ -797,6 +804,7 @@ function startLocalTurn(
   const now = request.now ?? Date.now;
   const began = now();
   const { turnId } = request;
+  const scoped = request.slice !== undefined || request.role === 'orchestrator';
   const abort = new AbortController();
   const groups: number[] = [];
   const pending = new Map<
@@ -962,6 +970,16 @@ function startLocalTurn(
     return answer;
   };
 
+  // The SDK serializes native tool responses before placing them in the next prompt.
+  const resultTokens = (model: LoadedModelLike, text: string) =>
+    bounded(model.countTokens(JSON.stringify(text)));
+
+  const resultRoom = () =>
+    Math.min(
+      Math.floor(localEvidenceBytes(window) / TEXT_BYTES_PER_RESULT),
+      localPromptRoom(window) - spent - 2 * MESSAGE_TOKENS,
+    );
+
   /**
    * Check, gate and plan one call. Native calls and calls written as text both come through here,
    * so they share the call limit, the permission prompt and the tool card.
@@ -982,11 +1000,28 @@ function startLocalTurn(
     }
     // Without a reasoning budget nothing holds the reasoning back, so a read gets only the room
     // left above the smallest reply, and none once that room is gone.
-    const room = budgeted ? null : Math.max(0, localPromptRoom(window) - spent);
+    const room = budgeted && !scoped ? null : Math.max(0, localPromptRoom(window) - spent);
+    const readBytes =
+      scoped && budgeted
+        ? Math.min(
+            localEvidenceBytes(window),
+            Math.max(0, (room ?? 0) - MESSAGE_TOKENS) * TEXT_BYTES_PER_RESULT,
+          )
+        : room === null
+          ? undefined
+          : room * TEXT_BYTES_PER_RESULT;
     // A per-call context: `permitted` turns true only after the person allows a command.
     const context = {
       ...(threads ? { threads, threadBytes } : {}),
-      ...(room === null ? {} : { readBytes: room * TEXT_BYTES_PER_RESULT }),
+      ...(readBytes === undefined ? {} : { readBytes }),
+      ...(name === 'thread_diff' && scoped && budgeted
+        ? {
+            fitsDiff: async (text: string) => {
+              const model = (await connecting)?.model;
+              return model !== undefined && (await resultTokens(model, text)) <= resultRoom();
+            },
+          }
+        : {}),
       scratch: request.scratch.directory,
       environment,
       signal: abort.signal,
@@ -1018,7 +1053,7 @@ function startLocalTurn(
         `Tool limit of ${MAX_TOOL_CALLS} calls reached.`,
         `The limit of ${MAX_TOOL_CALLS} tool calls for this turn is reached. Do not call tools again. Answer now with what you found.`,
       );
-    if (room !== null && room <= 0 && READING_TOOLS.has(tool.name))
+    if (readBytes === 0 && READING_TOOLS.has(tool.name))
       return refuse('denied', 'The context is full. The model answers now.', ROOM_FULL);
     if (tool.error !== null) {
       emit({ type: 'tool.output', turnId, callId, chunk: fitBytes(tool.error, OUTPUT_BYTES) });
@@ -1059,8 +1094,28 @@ function startLocalTurn(
     if (tool.name !== 'run')
       emit({ type: 'tool.output', turnId, callId, chunk: fitBytes(outcome.output, OUTPUT_BYTES) });
     if (outcome.changedPath) changed.add(outcome.changedPath);
-    results.push(`${tool.title}:\n${outcome.output}`);
-    spent += Math.ceil(Buffer.byteLength(outcome.output) / TEXT_BYTES_PER_RESULT) + MESSAGE_TOKENS;
+    let output = outcome.output;
+    const fit = scoped && (budgeted || !READING_TOOLS.has(tool.name));
+    const model = fit ? (await connecting)?.model : undefined;
+    if (model) {
+      // Tool calls and their wrappers need space too. Keep the full result in the tool card.
+      const room = resultRoom();
+      let tokens = await resultTokens(model, output);
+      if (tokens > room && tool.name !== 'thread_diff') {
+        output = `${fitBytes(output, room * TEXT_BYTES_PER_RESULT - Buffer.byteLength(TOOL_RESULT_CUT))}${TOOL_RESULT_CUT}`;
+        tokens = await resultTokens(model, output);
+        while (tokens > room && output !== TOOL_RESULT_CUT) {
+          output = `${fitBytes(output, Math.floor(Buffer.byteLength(output) / 2) - Buffer.byteLength(TOOL_RESULT_CUT))}${TOOL_RESULT_CUT}`;
+          tokens = await resultTokens(model, output);
+        }
+        if (tokens > room) {
+          output = '';
+          tokens = 0;
+        }
+      }
+      spent += tokens + 2 * MESSAGE_TOKENS;
+    } else spent += Math.ceil(Buffer.byteLength(output) / TEXT_BYTES_PER_RESULT) + MESSAGE_TOKENS;
+    results.push(`${tool.title}:\n${output}`);
     emit({
       type: 'tool.completed',
       turnId,
@@ -1069,7 +1124,7 @@ function startLocalTurn(
       ...(outcome.diff ? { diff: outcome.diff } : {}),
       summary: outcome.output.split('\n', 1)[0].slice(0, 200),
     });
-    return outcome.output;
+    return output;
   };
 
   const prepared = new Map<number, PreparedTool>();
@@ -1268,7 +1323,7 @@ function startLocalTurn(
         );
         if (!text) return null;
         summaries = (previous?.count ?? 0) + 1;
-        const saved = saveSummary(request, text, summaries);
+        const saved = saveSummary(request, text, summaries, request.history.length, !scoped);
         emit({
           type: 'context.compacted',
           turnId,
@@ -1307,7 +1362,7 @@ function startLocalTurn(
       );
     let prompt: Prompt;
     try {
-      const saved = loadSummary(request);
+      const saved = scoped ? null : loadSummary(request);
       prompt = await build(saved, false);
       // The whole conversation leaves less than the reply needs. Earlier turns fold into the
       // summary first, and the prompt is built again with the oldest turns dropping if needed.
@@ -1328,7 +1383,7 @@ function startLocalTurn(
       const counts = `This request takes ${figure(prompt.tokens)} tokens of the Local model's ${figure(contextLength)} token context and leaves ${figure(Math.max(0, left))} for the reply, short of the ${figure(localReplyFloor(contextLength))} it needs.`;
       // A plan slice fails, so the plan can hand it to a family with more room. So does a side
       // question, so it reads as refused and offers Retry on another family.
-      if (request.slice !== undefined || request.role === 'ask')
+      if (scoped || request.role === 'ask')
         return finish(
           'error',
           chatFailure({
@@ -1415,6 +1470,7 @@ function startLocalTurn(
         previous ? `${previous.summary}\n${notes}` : notes,
         summaries,
         covered,
+        !scoped,
       );
       results.length = 0;
       emit({
@@ -1562,7 +1618,7 @@ function startLocalTurn(
     // Measured on the first round, which carries the whole conversation without tool results.
     const carried =
       (rounds[0]?.promptTokensCount ?? 0) + Math.ceil(texts.join('').length / 4) + MESSAGE_TOKENS;
-    if (carried > contextLength * SUMMARY_SHARE) {
+    if (!scoped && carried > contextLength * SUMMARY_SHARE) {
       await compact(prompt.summary);
       if (ending) return ended();
     }

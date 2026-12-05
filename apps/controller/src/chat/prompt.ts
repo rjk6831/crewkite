@@ -360,6 +360,7 @@ export function reviewContext(
   statesFindings = false,
   /** Why the changes could not be read, when the cause was their size. */
   unreadable?: string,
+  localEvidence?: number,
 ): string {
   const lines = [
     `You are reviewing changes in the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
@@ -375,6 +376,13 @@ export function reviewContext(
   if (files === null) return [...lines, unreadable ?? 'The changes could not be read.'].join('\n');
   if (files.length === 0)
     return [...lines, 'No files have changed since the base commit.'].join('\n');
+  if (localEvidence !== undefined)
+    return [
+      ...lines,
+      'Changed files [observation]:',
+      ...fitEvidenceLines(changeList(files), localEvidence),
+      'Read the changes with thread_diff in small pages when available. Use targeted file reads to check the surrounding code.',
+    ].join('\n');
   let budget = REVIEW_PATCH_BYTES;
   const shown: string[] = [];
   const left: string[] = [];
@@ -511,6 +519,21 @@ function fitted(text: string, limit: number): string {
   return `${kept}${TRIMMED}`;
 }
 
+/** Keep a prefix of complete observation lines and count the line that names the cut. */
+export function fitEvidenceLines(lines: readonly string[], limit: number): string[] {
+  if (utf8(lines.join('\n')) <= limit) return [...lines];
+  const cut = '[More observations omitted.]';
+  const kept: string[] = [];
+  let left = limit - utf8(cut);
+  for (const line of lines) {
+    const bytes = utf8(line) + 1;
+    if (bytes > left) break;
+    kept.push(line);
+    left -= bytes;
+  }
+  return limit < utf8(cut) ? [] : [...kept, cut];
+}
+
 /** What each slice of a report run answered, in plan order, within `limit` bytes in all. */
 function sliceFindings(
   slices: readonly { id: number; title: string; findings: string }[],
@@ -576,19 +599,36 @@ export function orchestratorContext(
   sliceCap: number = MAX_PLAN_SLICES,
   report = false,
   checks: readonly Pick<ChatCheck, 'id' | 'label'>[] | 'manual' = [],
+  localWorker?: { context: number; fileBytes: number },
 ): string {
   // Manual runs no check after a turn, so its plans declare none (ADR 0066).
   const listed = checks === 'manual' ? [] : checks;
+  const local = family === 'local';
   return [
     `You are the orchestrator in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
     readOnlyRules(family, 'plan the work'),
     // A report run always plans, so its brief opens with that and has no work to point back to.
     report
       ? REPORT_PLAN_RULES
-      : 'Answer a question, or a request that changes no file, yourself in plain sentences and write no plan block. A plan costs a turn per slice, so propose one only for work that changes files or splits into independent parts.',
-    `${report ? 'Split' : 'For that work, split'} the request into slices that one model can each finish in one turn. CrewKite checks the plan and assigns each slice inside the crew: every slice runs on the crew builder, and a hard slice runs on the crew fixer when the crew has one. No provider outside the crew takes a slice, and Local takes one only when a crew role is Local. When the crew builder reaches its usage limit and Continue on another provider is on, the handoff rule may still move a slice to another provider. A provider the person rules out in the message, such as "do not assign anything to Local", takes no slice, and CrewKite reads that from the message itself. Slices whose dependencies are done start together, each in its own copy of the project, with at most one turn per provider at a time. Each slice that changes files gets a review.`,
-    'The slices are the parallel workers, and CrewKite starts them after your turn. Your own turn only reads and plans, so you start no agent to do the work. When the person asks for a number of agents or subagents, split the work into that many slices where it divides that way, leave the independent ones without depends, and say in your summary which slices run side by side.',
-    'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
+      : local
+        ? 'Answer questions in plain text. Plan work that changes files or needs independent parts.'
+        : 'Answer a question, or a request that changes no file, yourself in plain sentences and write no plan block. A plan costs a turn per slice, so propose one only for work that changes files or splits into independent parts.',
+    ...(local
+      ? [
+          'Split work into self-contained slices. Put prerequisites in depends, name only the files each slice needs, and keep each brief short. CrewKite assigns and runs the slices.',
+        ]
+      : [
+          `${report ? 'Split' : 'For that work, split'} the request into slices that one model can each finish in one turn. CrewKite checks the plan and assigns each slice inside the crew: every slice runs on the crew builder, and a hard slice runs on the crew fixer when the crew has one. No provider outside the crew takes a slice, and Local takes one only when a crew role is Local. When the crew builder reaches its usage limit and Continue on another provider is on, the handoff rule may still move a slice to another provider. A provider the person rules out in the message, such as "do not assign anything to Local", takes no slice, and CrewKite reads that from the message itself. Slices whose dependencies are done start together, each in its own copy of the project, with at most one turn per provider at a time. Each slice that changes files gets a review.`,
+          'The slices are the parallel workers, and CrewKite starts them after your turn. Your own turn only reads and plans, so you start no agent to do the work. When the person asks for a number of agents or subagents, split the work into that many slices where it divides that way, leave the independent ones without depends, and say in your summary which slices run side by side.',
+        ]),
+    ...(localWorker
+      ? [
+          `A Local worker reports a ${localWorker.context.toLocaleString('en-US')}-token window. Aim for under ${localWorker.fileBytes.toLocaleString('en-US')} UTF-8 bytes of source across a slice's named files. This is an estimate before tokenization. Leave room for the brief, edits and tool results. Split large changes at dependency boundaries and use narrow reads when inspecting the project.`,
+        ]
+      : []),
+    local
+      ? 'Summarize the slices briefly. End with one fenced code block opened by ```json plan and containing one JSON object:'
+      : 'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
     planExample(listed[0]?.id),
     'Rules:',
     '- planId: letters, digits, dot, underscore or hyphen, at most 64 characters.',
@@ -597,7 +637,9 @@ export function orchestratorContext(
     '- title: at most 120 characters. brief: at most 4,000 characters, written so a model can do the slice without reading this reply.',
     '- files: at most 40 paths the slice reads or changes, relative to the root of the scratch copy, with forward slashes, no leading slash and no `..`. Name a file the slice creates by the path it will have.',
     '- depends: ids of the slices that must finish first. No cycles.',
-    '- difficulty: easy for a small change a small local model can make from the named files alone; medium for a change across a few files that needs judgment; hard for design work or a change that needs much of the codebase in view.',
+    local
+      ? '- difficulty: easy, medium or hard.'
+      : '- difficulty: easy for a small change a small local model can make from the named files alone; medium for a change across a few files that needs judgment; hard for design work or a change that needs much of the codebase in view.',
     '- readOnly: true when the slice only reads, such as an investigation, and changes no file.',
     // ADR 0066: the controller runs these and merges a slice only once each one passed.
     checks === 'manual'
@@ -605,7 +647,11 @@ export function orchestratorContext(
       : listed.length
         ? `- doneWhen: the ids of the project checks that must pass in the slice's own copy before its work merges. CrewKite runs them itself. A slice that changes files names at least one, and a slice that only reads names none. The checks switched on, by id and name: ${listed.map((check) => `${check.id} (${checkName(check)})`).join(', ')}.`
         : '- doneWhen: the project has no check switched on, so leave it empty on every slice. The plan card then says no checks are declared.',
-    '- hint is optional and can be left out. hint.family only breaks a tie when the handoff rule moves a slice out of the crew.',
+    ...(local
+      ? []
+      : [
+          '- hint is optional and can be left out. hint.family only breaks a tie when the handoff rule moves a slice out of the crew.',
+        ]),
   ].join('\n');
 }
 
@@ -675,15 +721,21 @@ const FIXER_REVIEW_CHARACTERS = 16_000;
  * session, which skips the system context. The findings therefore travel in the message itself.
  * `from` names the turn that found them: a review, or the challenge of a plan slice.
  */
-export function fixerBrief(review: string, from: 'review' | 'challenge' = 'review'): string {
+export function fixerBrief(
+  review: string,
+  from: 'review' | 'challenge' = 'review',
+  evidenceBytes?: number,
+): string {
   const text =
-    review.length > FIXER_REVIEW_CHARACTERS
-      ? `${review.slice(0, FIXER_REVIEW_CHARACTERS).toWellFormed()} [trimmed]`
-      : review;
+    evidenceBytes !== undefined
+      ? fitted(quoted(review.trim()), evidenceBytes)
+      : review.length > FIXER_REVIEW_CHARACTERS
+        ? `${review.slice(0, FIXER_REVIEW_CHARACTERS).toWellFormed()} [trimmed]`
+        : review;
   return [
     `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
-    `The ${from}:\n\n${quoted(text.trim())}`,
+    `The ${from}:\n\n${evidenceBytes === undefined ? quoted(text.trim()) : text}`,
   ].join('\n\n');
 }
 
@@ -738,6 +790,8 @@ export function handoffPacket(input: {
   base: string;
   /** The person's /i-compact still applies to this family, so stale replies stay out. */
   compact?: boolean;
+  /** A bounded packet points the model to the separate thread reads for omitted evidence. */
+  bounded?: boolean;
   files: readonly string[];
   /** Why the copy could not be read. The brief says it once in place of the file list. */
   unreadable?: string;
@@ -800,6 +854,11 @@ export function handoffPacket(input: {
     provenanceLine(!!input.brief),
     ...(input.threadTools ? [THREAD_TOOLS_LINE] : []),
     CAPABILITY_LINE,
+    ...(input.bounded
+      ? [
+          'This brief keeps only some evidence. Read specific earlier turns, diff pages or checks when needed.',
+        ]
+      : []),
     `Conversation so far, oldest first:\n\n${[leftOut, ...transcript].filter(Boolean).join('\n\n') || 'No earlier messages.'}`,
     input.plan ? `The last plan in this thread:\n${input.plan}` : '',
     observed,

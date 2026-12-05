@@ -197,6 +197,7 @@ export type PlanInputs = {
   excluded: readonly ChatFamily[];
   /** The loaded Local model's context length, or null when Local has none to offer. */
   localContext: number | null;
+  localContextFor?: (model: string) => number | null;
   /**
    * Whether files of these sizes fit a Local prompt of this context. The controller passes the
    * Local budget rule, which leaves the outline and the summary their share of the room.
@@ -320,11 +321,14 @@ function assignSlice(
     if (!entry?.connected) return `${name} is not connected`;
     if (!ranked.includes(entry)) return `${name} has no allowance left`;
     if (selection.family !== 'local') return null;
-    if (context === null) return 'Local reports no context length';
+    const selectedContext = inputs.localContextFor
+      ? inputs.localContextFor(selection.model)
+      : context;
+    if (selectedContext === null) return 'Local reports no context length';
     if (image) return 'Local takes no image file';
-    return localFits
+    return inputs.localSliceFits(files, selectedContext, false)
       ? null
-      : `the files do not fit Local's ${count(localPromptRoom(context))} token room`;
+      : `the files do not fit Local's ${count(localPromptRoom(selectedContext))} token room`;
   };
   const pick = (member: Member): ChatPlanAssignment => ({
     family: member.selection.family,

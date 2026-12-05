@@ -41,7 +41,9 @@ import {
 import { defaultSchedule, type Schedule } from '../host/worker.ts';
 import { createIds } from '../store/ids.ts';
 import type { LaunchIdentity, Store } from '../store/index.ts';
+import { fitBytes } from './local-tools.ts';
 import { treeDigest } from './plan-lanes.ts';
+import { oneLine, quoted } from './prompt.ts';
 import { redact } from './thread-reader.ts';
 
 // Project checks in the loop (ADR 0038 chain, ADR 0002 authority). The controller detects the
@@ -497,6 +499,8 @@ export type ChecksOutcome = Readonly<{
   runs: readonly ChatCheckRun[];
   /** The message for a fix turn, or null when nothing failed. */
   brief: string | null;
+  /** Structured failures let the plan size a repair after it chooses the fixer. */
+  failures?: readonly Finished[];
 }>;
 
 export type ChecksHost = {
@@ -618,7 +622,32 @@ function eager(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Array) => v
   return { stream, abandon };
 }
 
-export function checkFixBrief(runs: readonly Finished[]): string {
+export function checkFixBrief(runs: readonly Finished[], evidenceBytes?: number): string {
+  const intro =
+    'The project checks failed in the scratch copy. Fix what they report, then say what you changed. Read a file before you change it. Do not edit the checks to make them pass.';
+  if (evidenceBytes !== undefined) {
+    const share = Math.floor(evidenceBytes / Math.max(1, runs.length)) - 2;
+    const cut = '\n> [Earlier output omitted.]\n> ';
+    return [
+      intro,
+      'Check runs in this slice [observation].',
+      ...runs.map(({ run, output }) => {
+        const head = fitBytes(
+          oneLine(`Check ${run.id}: ${run.label}. ${run.reason ?? 'It failed.'}`),
+          Math.floor(share / 2),
+        );
+        const text = quoted(output || '(no output)');
+        const room = share - Buffer.byteLength(head) - 1;
+        if (Buffer.byteLength(text) <= room) return `${head}\n${text}`;
+        if (room <= Buffer.byteLength(cut)) return head;
+        // Keep the newest output, where checks usually print the failure. The first line
+        // may be partial, so it gets a quote mark of its own.
+        const tail = Buffer.from(text).subarray(-(room - Buffer.byteLength(cut)));
+        const first = tail.findIndex((byte) => (byte & 0xc0) !== 0x80);
+        return `${head}${cut}${first < 0 ? '' : tail.subarray(first).toString('utf8')}`;
+      }),
+    ].join('\n\n');
+  }
   const parts = runs.map(({ run, output }) =>
     [
       `Check: ${run.label}. Command: ${run.command}. ${run.reason ?? 'It failed.'}`,
@@ -627,10 +656,7 @@ export function checkFixBrief(runs: readonly Finished[]): string {
       '```',
     ].join('\n'),
   );
-  return [
-    'The project checks failed in the scratch copy. Fix what they report, then say what you changed. Read a file before you change it. Do not edit the checks to make them pass.',
-    ...parts,
-  ].join('\n\n');
+  return [intro, ...parts].join('\n\n');
 }
 
 /** The thread with the run added, or in place of its earlier state. The newest runs are kept. */
@@ -1018,7 +1044,7 @@ export class ThreadChecks {
       if (entry.stopped || finished.some(({ run }) => run.status === 'stopped'))
         return { outcome: 'stopped', runs, brief: null };
       return failed.length
-        ? { outcome: 'failed', runs, brief: checkFixBrief(failed) }
+        ? { outcome: 'failed', runs, brief: checkFixBrief(failed), failures: failed }
         : { outcome: 'passed', runs, brief: null };
     } finally {
       cancel?.();

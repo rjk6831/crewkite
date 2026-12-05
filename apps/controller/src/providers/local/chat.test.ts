@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
 import type { FileHandle, LLM } from '@lmstudio/sdk';
@@ -915,6 +915,9 @@ test('a slice that reads past an 8,192 context folds its reads into the summary 
       ],
       clock,
     );
+    const summary = join(home, 'chat', taskId, 'local-summary.json');
+    mkdirSync(dirname(summary), { recursive: true });
+    writeFileSync(summary, 'Existing thread summary.');
     const turn = start(model, 8192, request(0, { prompt: BRIEF, slice: 3 }), {
       reasoningBudget: true,
     });
@@ -941,7 +944,7 @@ test('a slice that reads past an 8,192 context folds its reads into the summary 
     // The turn goes on with the summary in place of the raw results.
     const again = calls[2].chat;
     assert.equal(again.length, 2);
-    assert.ok(again[0].content?.includes(`Summary of earlier turns in this thread:\n${SUMMARY}`));
+    assert.ok(again[0].content?.includes(`Summary of tool results from this turn:\n${SUMMARY}`));
     assert.ok(again[1].content?.startsWith(BRIEF));
     assert.ok(
       again[1].content?.endsWith('Go on from it: read only what is still missing, then answer.'),
@@ -960,11 +963,7 @@ test('a slice that reads past an 8,192 context folds its reads into the summary 
     });
     const stats = events.find((event) => event.type === 'turn.stats');
     assert.equal(stats?.type === 'turn.stats' && stats.stats.summaries, 1);
-    // The next turn reads the same summary.
-    const saved = JSON.parse(
-      readFileSync(join(home, 'chat', taskId, 'local-summary.json'), 'utf8'),
-    );
-    assert.deepEqual([saved.covered, saved.summary, saved.count], [0, SUMMARY, 1]);
+    assert.equal(readFileSync(summary, 'utf8'), 'Existing thread summary.');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

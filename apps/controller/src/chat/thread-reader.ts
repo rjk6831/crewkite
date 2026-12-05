@@ -44,7 +44,7 @@ export type ThreadChecksResult = z.output<typeof ThreadChecksResultSchema>;
 export type ThreadReads = {
   turns(args: z.output<typeof ThreadTurnsArgsSchema>): ThreadTurnsResult;
   turn(args: z.output<typeof ThreadTurnArgsSchema>): ThreadTurnResult;
-  diff(args: z.output<typeof ThreadDiffArgsSchema>): ThreadDiffResult;
+  diff(args: z.output<typeof ThreadDiffArgsSchema>, maxBytes?: number): ThreadDiffResult;
   checks(): ThreadChecksResult;
   live(): ThreadLiveResult;
 };
@@ -313,7 +313,8 @@ export function createThreadReader(
       });
     },
 
-    diff(args) {
+    diff(args, maxBytes = DIFF_BYTES) {
+      const pageBytes = Math.max(4, Math.min(maxBytes, DIFF_BYTES));
       const commit = base();
       const project = root();
       if (!commit || !project) return ThreadDiffResultSchema.parse({ diff: '', more: null });
@@ -350,10 +351,10 @@ export function createThreadReader(
       // shift it, and the next page then starts on another line.
       const start = Math.min(Number(args.cursor ?? 0) || 0, Buffer.byteLength(text));
       const rest = Buffer.from(text).subarray(start);
-      if (rest.length <= DIFF_BYTES)
+      if (rest.length <= pageBytes)
         return ThreadDiffResultSchema.parse({ diff: rest.toString('utf8'), more: null });
-      const cut = rest.lastIndexOf(10, DIFF_BYTES - 1);
-      const page = head(rest.toString('utf8'), cut > 0 ? cut + 1 : DIFF_BYTES);
+      const cut = rest.lastIndexOf(10, pageBytes - 1);
+      const page = head(rest.toString('utf8'), cut > 0 ? cut + 1 : pageBytes);
       return ThreadDiffResultSchema.parse({
         diff: page,
         more: String(start + Buffer.byteLength(page)),

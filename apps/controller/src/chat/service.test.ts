@@ -10156,6 +10156,198 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
   }
 });
 
+test('Local slices keep planning, repair and review in the reported window', {
+  timeout: 30000,
+}, async (t) => {
+  const rows = [
+    { window: 4096, planner: 'local' },
+    { window: 8192, planner: 'local' },
+    { window: 8192, planner: 'openai' },
+  ] as const;
+  for (const { window, planner } of rows) {
+    await t.test(`${window} with ${planner} planning`, { timeout: 10000 }, async (t) => {
+      const now = createTestClock().now();
+      const task = 'Write a file that reads ready.';
+      const plan = {
+        planId: 'p1',
+        goal: task,
+        slices: [
+          {
+            id: 1,
+            title: 'Write the status',
+            brief: 'Write state.txt.',
+            files: ['state.txt'],
+            depends: [],
+            difficulty: 'easy',
+            readOnly: false,
+            doneWhen: ['custom:1'],
+          },
+        ],
+      };
+      const answer = `\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``;
+      const tokenCount = (value: string) => Math.ceil(Buffer.byteLength(value) / 3);
+      const { model, calls } = fakeModel(
+        [
+          ...(planner === 'local' ? [{ steps: [{ text: answer }], stats: {} }] : []),
+          {
+            steps: [{ call: 'write', args: { path: 'state.txt', content: 'pending\n' } }],
+            stats: {},
+          },
+          { steps: [{ text: 'Wrote the status.' }], stats: {} },
+          {
+            steps: [
+              {
+                call: 'edit',
+                args: { path: 'state.txt', old: 'pending', new: 'ready' },
+              },
+            ],
+            stats: {},
+          },
+          { steps: [{ text: 'Fixed the status.' }], stats: {} },
+          {
+            steps: [{ call: 'thread_diff', args: { path: 'state.txt' } }],
+            stats: {},
+          },
+          { steps: [{ text: 'Findings: 0' }], stats: {} },
+        ],
+        { now: Date.parse(now) },
+        tokenCount,
+      );
+      const prior = 'Evidence about another step. '.repeat(1200);
+      const openai = createScriptedChatAdapter({
+        family: 'openai',
+        turns: [textReply(prior), ...(planner === 'openai' ? [textReply(answer)] : [])],
+      });
+      let fixture: ReturnType<typeof standalone>;
+      const local = localChatAdapter({
+        threadReader: (request) =>
+          fixture.service.threadReads(request.taskId, request.scratch.directory, request.turnId),
+        connect: async () => ({
+          model,
+          contextLength: window,
+          modelKey: 'local-model',
+          fellBack: false,
+          vision: false,
+          reasoningBudget: true,
+          files: { prepareImageBase64: async () => ({}) as never },
+          dispose: async () => {},
+        }),
+      });
+      fixture = standalone(t, {
+        adapters: new Map<ChatFamily, ChatAdapter>([
+          ['openai', openai],
+          ['local', local],
+        ]),
+        catalog: () => ({
+          families: [familyEntry('openai', 50, null, now), familyEntry('local', 90, null, now)],
+        }),
+        localContext: (model) => (model === 'local-model' ? window : null),
+      });
+      const { store, service, taskId, root } = fixture;
+      writeFileSync(
+        join(root, 'gate.mjs'),
+        [
+          "import { readFileSync } from 'node:fs';",
+          "if (readFileSync('state.txt', 'utf8') !== 'ready\\n') {",
+          "  console.log('trace '.repeat(3000));",
+          "  console.error('The status must read ready.');",
+          '  process.exitCode = 1;',
+          '}',
+        ].join('\n'),
+      );
+      git(root, ['add', '--', 'gate.mjs']);
+      git(root, ['commit', '-qm', 'Add the status check.'], undefined, {
+        name: 'Fixture',
+        email: 'fixture@example.invalid',
+        at: now,
+      });
+      const free = settles(fixture);
+      assert.equal(fixture.send('Read the prior state.', pick('openai')).outcome, 'applied');
+      await free;
+      const choice = pick('local');
+      const configured = store.transaction(() =>
+        service.configure({
+          taskId,
+          autoHandoff: false,
+          crew: {
+            name: 'Tandem',
+            members: [
+              { role: 'builder', selection: choice },
+              { role: 'reviewer', selection: choice },
+              { role: 'orchestrator', selection: pick(planner) },
+            ],
+          },
+          flightMode: 'glide',
+          permissionPolicy: 'allow-all',
+          checks: { add: 'node gate.mjs' },
+        }),
+      );
+      assert.equal(configured.outcome, 'applied');
+      const ended = next(
+        fixture,
+        (event) =>
+          event.type === 'conversation.entry' &&
+          /^(Crew finished|Plan stopped|Plan paused)/.test(
+            (event.payload as { text: string }).text,
+          ),
+      );
+      assert.equal(fixture.send(task, choice).outcome, 'applied');
+      const failed = turnReaches(fixture, 'failed').then((turn) => {
+        assert.fail(`${turn.role}: ${turn.failure?.message ?? 'failed'}`);
+      });
+      const finished = (await Promise.race([ended, failed])).payload as { text: string };
+      assert.equal(finished.text, 'Crew finished: 1 slice, 1 review, 1 fix.');
+      assert.deepEqual(
+        fixture.read().thread.checks?.runs.map(({ trigger, status }) => [trigger, status]),
+        [
+          ['after-write', 'failed'],
+          ['after-write', 'passed'],
+          ['combined', 'passed'],
+        ],
+      );
+      assert.equal(
+        readFileSync(join(chatScratchDirectory(dirname(root), taskId), 'state.txt'), 'utf8'),
+        'ready\n',
+      );
+      assert.equal(calls.length, planner === 'local' ? 4 : 3);
+      const [building, repairing, reviewing] = calls.slice(-3);
+      for (const call of calls) {
+        const input = call.chat.reduce(
+          (sum, message) => sum + tokenCount(message.content ?? '') + 8,
+          0,
+        );
+        assert.ok(input <= localPromptRoom(window), `${input} tokens`);
+      }
+      const system =
+        planner === 'local' ? calls[0].chat[0].content : openai.requests.at(-1)?.systemContext;
+      assert.ok(system?.includes(`${window.toLocaleString('en-US')}-token window`));
+      if (planner === 'local') {
+        assert.ok(calls[0].chat.at(-1)?.content?.endsWith(task));
+        assert.ok(!calls[0].chat.at(-1)?.content?.includes(prior));
+      }
+      assert.ok(!building.chat.some((message) => message.content?.includes(prior)));
+      assert.match(
+        repairing.chat.at(-1)?.content ?? '',
+        /Earlier output omitted.*\n.*The status must read ready/s,
+      );
+      assert.match(reviewing.chat[0].content ?? '', /Changed files \[observation\].*state\.txt/s);
+      assert.ok(!reviewing.tools.some(({ name }) => name === 'edit' || name === 'run'));
+      const diff = agentEvents(fixture).find(
+        (event) => event.type === 'tool.output' && event.chunk.includes('+ready'),
+      );
+      assert.ok(diff?.type === 'tool.output');
+      assert.ok(
+        agentEvents(fixture).some(
+          (event) =>
+            event.type === 'tool.completed' &&
+            event.callId === diff.callId &&
+            event.status === 'ok',
+        ),
+      );
+    });
+  }
+});
+
 // Claim: a side question to Local reads a brief sized to the window the model reported, so a
 // thread far past that window still gets an answer (ADR 0070). The handoff packet once sent 13,034
 // tokens to an 8,192 window and the model refused. Project notes that fill Local's estimate leave

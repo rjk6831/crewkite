@@ -44,6 +44,19 @@ const BYTES_PER_TOKEN = BYTES_PER_TOKEN_ESTIMATE;
 const OUTLINE_SHARE = LOCAL_OUTLINE_SHARE;
 const SUMMARY_TOKENS = LOCAL_SUMMARY_TOKENS;
 
+/** Keep most of the input room for instructions and targeted tool reads. */
+export function localEvidenceBytes(contextLength: number): number {
+  return Math.min(8192, Math.floor(localPromptRoom(contextLength) / 4) * BYTES_PER_TOKEN);
+}
+
+/** An estimate for planning before the model's tokenizer is available. */
+export function localSliceFileBytes(contextLength: number): number {
+  const room = localPromptRoom(contextLength);
+  return (
+    Math.max(0, room - Math.floor(contextLength * OUTLINE_SHARE) - SUMMARY_TOKENS) * BYTES_PER_TOKEN
+  );
+}
+
 /**
  * Whether a slice naming these files can run on Local: no image among them, and the files fit in
  * the prompt room once the outline and the summary have their share.
@@ -54,8 +67,10 @@ export function localSliceFits(
   hasImage: boolean,
 ): boolean {
   if (hasImage || !Number.isFinite(contextLength) || contextLength <= 0) return false;
-  const usable =
-    localPromptRoom(contextLength) - Math.floor(contextLength * OUTLINE_SHARE) - SUMMARY_TOKENS;
-  const tokens = files.reduce((sum, file) => sum + Math.ceil(file.bytes / BYTES_PER_TOKEN), 0);
-  return usable > 0 && tokens <= usable;
+  const usable = localSliceFileBytes(contextLength);
+  const bytes = files.reduce(
+    (sum, file) => sum + Math.ceil(file.bytes / BYTES_PER_TOKEN) * BYTES_PER_TOKEN,
+    0,
+  );
+  return usable > 0 && bytes <= usable;
 }

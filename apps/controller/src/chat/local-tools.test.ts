@@ -189,6 +189,32 @@ test('thread tools read through the reader, are cut to the Local room and fail w
     assert.equal(Buffer.byteLength(tiny.output), 20);
     assert.doesNotMatch(tiny.output, /cut to fit/);
     assert.match((await run('thread_diff', {})).output, /cursor "c1"/);
+    const dense = `+${'()[]{}'.repeat(16)}é\n+last changed line`;
+    const page = (cursor?: string) =>
+      runTool(
+        'thread_diff',
+        { cursor },
+        {
+          ...context,
+          threadBytes: 256,
+          threads: {
+            ...threads,
+            diff: (args) => ({
+              diff: Buffer.from(dense)
+                .subarray(Number(args.cursor ?? 0))
+                .toString(),
+              more: null,
+            }),
+          },
+          fitsDiff: async (text) => Buffer.byteLength(text) <= 96,
+        },
+      );
+    const first = (await page()).output;
+    const more = /\n\[more: call thread_diff with cursor "(\d+)"\]$/.exec(first);
+    assert.ok(more);
+    const second = (await page(more[1])).output;
+    assert.equal(first.slice(0, more.index) + second, dense);
+
     assert.match((await run('thread_checks', {})).output, /lint ok/);
     assert.equal((await run('thread_live', {})).output, 'No turn is running.');
     const bad = await run('thread_turn', { id: 'nope' });

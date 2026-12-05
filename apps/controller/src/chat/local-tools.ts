@@ -81,6 +81,8 @@ export type ToolContext = Readonly<{
    * above the smallest reply. Absent means only the usual bounds apply.
    */
   readBytes?: number;
+  /** The selected model's token check for a diff page and its cursor together. */
+  fitsDiff?: (text: string) => Promise<boolean>;
   scratch: string;
   environment: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -810,7 +812,13 @@ const cutToRoom = (text: string, bytes: number) => {
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** One thread read as compact text. Each result is checked against its contract first. */
-async function readThread(name: string, args: Record<string, unknown>, threads: ThreadReads) {
+async function readThread(
+  name: string,
+  args: Record<string, unknown>,
+  threads: ThreadReads,
+  limit: number,
+  fitsDiff?: ToolContext['fitsDiff'],
+) {
   switch (name) {
     case 'thread_turns': {
       const { turns } = ThreadTurnsResultSchema.parse(
@@ -842,10 +850,29 @@ async function readThread(name: string, args: Record<string, unknown>, threads: 
       ].join('\n');
     }
     case 'thread_diff': {
-      const result = ThreadDiffResultSchema.parse(
-        await threads.diff(ThreadDiffArgsSchema.parse(args)),
-      );
-      return `${result.diff || 'No changes.'}${result.more ? `\n[more: call thread_diff with cursor "${result.more}"]` : ''}`;
+      // Keep enough room to return a cursor with the page.
+      const cursorRoom = 64;
+      const noRoom = 'The Local context has no room for another diff page.';
+      if (limit <= cursorRoom) return noRoom;
+      const parsed = ThreadDiffArgsSchema.parse(args);
+      const result = ThreadDiffResultSchema.parse(await threads.diff(parsed, limit - cursorRoom));
+      const render = (diff: string, more: string | null) =>
+        `${diff || 'No changes.'}${more ? `\n[more: call thread_diff with cursor "${more}"]` : ''}`;
+      const whole = render(result.diff, result.more);
+      if (!fitsDiff || (await fitsDiff(whole))) return whole;
+      // A dense page can exceed the byte estimate. Advance only by the bytes actually returned.
+      const start = Math.max(0, Number(parsed.cursor ?? 0) || 0);
+      for (
+        let bytes = Math.floor(Buffer.byteLength(result.diff) / 2);
+        bytes > 0;
+        bytes = Math.floor(bytes / 2)
+      ) {
+        const prefix = fitBytes(result.diff, bytes);
+        if (!prefix) break;
+        const page = render(prefix, String(start + Buffer.byteLength(prefix)));
+        if (await fitsDiff(page)) return page;
+      }
+      return (await fitsDiff(noRoom)) ? noRoom : '';
     }
     case 'thread_checks': {
       const { lines } = ThreadChecksResultSchema.parse(await threads.checks());
@@ -1032,7 +1059,10 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
         const limit = Math.min(context.threadBytes ?? OUTPUT_BYTES, roomBytes);
         return ready(null, async () => ({
           status: 'ok',
-          output: cutToRoom(await readThread(name, threadArguments(args), threads), limit),
+          output: cutToRoom(
+            await readThread(name, threadArguments(args), threads, limit, context.fitsDiff),
+            limit,
+          ),
         }));
       }
       case 'run': {
