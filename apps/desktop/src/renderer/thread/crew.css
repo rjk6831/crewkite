@@ -126,6 +126,16 @@
   color: var(--amber);
 }
 
+/* The crew pill names the API connections in use. A long name is cut here and read in full in the
+   pill's title and in the Crew tab. */
+.th-flight-billing {
+  max-width: 96px;
+  /* The pill's gap is wider than a space, and the dot belongs to the text before it. */
+  margin-left: calc(var(--space-2) - var(--space-4));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* The add or remove button for the optional orchestrator sits under its row. */
 .th-crew-toggle {
   grid-column: 2;

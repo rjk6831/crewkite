@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Connection, ConnectionsRead } from '@crewkite/contracts';
-import { readyApiConnections } from './connection-view.ts';
+import { billingSummary, readyApiConnections } from './connection-view.ts';
 
 const at = '2026-11-18T08:00:00.000Z';
 const id = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
@@ -59,4 +59,29 @@ test('Use API billing offers only ready API connections on the role family', () 
       expected,
       name,
     );
+});
+
+// Claim: the crew pill names each connection a turn bills through once, and nothing while every
+// turn runs on its subscription. The routing itself is covered with routeFor in contracts.
+test('the crew pill names each billing connection once', () => {
+  const thread = { role: 'thread' as const, connectionId: id(2) };
+  const reviewer = { role: 'reviewer' as const, connectionId: id(1) };
+  const rows: [string, Parameters<typeof billingSummary>, string | null][] = [
+    ['every turn on its subscription', [read, [], [['assistant', 'anthropic']]], null],
+    [
+      'two roles on the thread connection and one on its own',
+      [
+        read,
+        [thread, reviewer],
+        [
+          ['assistant', 'anthropic'],
+          ['fixer', 'anthropic'],
+          ['reviewer', 'openai'],
+        ],
+      ],
+      'Anthropic API billing, OpenAI API billing',
+    ],
+  ];
+  for (const [name, input, expected] of rows)
+    assert.equal(billingSummary(...input), expected, name);
 });

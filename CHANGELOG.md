@@ -10,6 +10,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - Changing the composer model or effort on a new thread sets the Builder to the same choice. A saved crew uses that Builder when assigning its unpinned roles.
 - `crewkite thread watch` shows a permission request that was already open, with the commands that answer it, and says once that it waits for an answer.
 - A message queued on a free thread because its provider answers in another thread says why it waits until it starts, while the window stays open. Enter while files are still adding says to wait for them.
+- The composer crew control names the API connection a turn bills through, and its accessible name says provider charges apply. It opens the Crew tab, which offers the choice. The control and the controller route billing with one shared rule.
 
 ### 0.3.0
 

@@ -167,6 +167,8 @@ export function NewThread({
       return next;
     });
   }
+  // The composer and the Crew tab read and change the same choices.
+  const draftBilling = { choices: billing, onChange: changeBilling, disabled: sending };
   // The project's crew, else the default crew, once the catalog says which families are
   // connected. A crew or mode the person picks in the panel stays, and so does the model picked
   // in the composer, so this runs once per project.
@@ -358,13 +360,14 @@ export function NewThread({
           onHandoff={async () => {}}
           onOpenCrew={() => setPanel({ open: true, tab: 'crew' })}
           onCatalog={setCatalog}
+          draftBilling={draftBilling}
           localState={refresh ? { setup: localSetup, refresh } : undefined}
         />
       </section>
       {panel.open && (
         <Inspector
           draft
-          draftBilling={{ choices: billing, onChange: changeBilling, disabled: sending }}
+          draftBilling={draftBilling}
           source={source}
           taskId=""
           title="New thread"

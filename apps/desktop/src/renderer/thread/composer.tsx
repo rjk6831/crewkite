@@ -37,7 +37,9 @@ import { familyName } from '../components.tsx';
 import { ContextGauge } from '../context-gauge.tsx';
 import { lastSeen, observeOpenConnection } from '../local-setup-flow.ts';
 import { provide } from '../palette/actions.ts';
+import { CHARGES_APPLY } from '../settings/connection-view.ts';
 import { flightModes, preferredSelection } from '../settings/preferences.ts';
+import { useCrewBilling } from './api-billing.tsx';
 import { type ChipFile, chipOf, FileChips, keepThumbnail } from './attach.tsx';
 import {
   completeMention,
@@ -49,6 +51,7 @@ import {
 } from './commands.ts';
 import { CompleteMenu, type MenuItem } from './composer-menu.tsx';
 import { canSend, isMacPlatform, shortcutFor } from './composer-rules.ts';
+import type { DraftBillingControls } from './draft-billing.ts';
 import { deliveryNote, deliveryOf } from './file-fit.ts';
 import { InstructionChip } from './instruction-chip.tsx';
 import { defaultSelection, ModelPicker } from './model-picker.tsx';
@@ -124,6 +127,7 @@ export function Composer({
   onNewThread,
   onOpenSettings,
   onOpenChanges,
+  draftBilling,
 }: {
   ref?: Ref<ComposerHandle>;
   source: ThreadSource;
@@ -160,6 +164,8 @@ export function Composer({
   onOpenSettings?: () => void;
   /** Opens the inspector on the Changes tab. A new thread has no changes and leaves it out. */
   onOpenChanges?: () => void;
+  /** A new thread's billing choices, the ones its Crew tab edits, so the crew pill can name them. */
+  draftBilling?: DraftBillingControls;
 }) {
   const draftKey = taskId ?? 'new';
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
@@ -277,6 +283,9 @@ export function Composer({
           }));
   const menuOpen = menuItems.length > 0;
   const flight = flightModes.find(({ id }) => id === thread?.flightMode) ?? flightModes[0];
+  // The crew pill names any API connection a role bills through, so nobody sends on one unseen.
+  // The Crew tab it opens changes the same assignments.
+  const billed = useCrewBilling(source, thread, taskId === null, draftBilling).summary;
   const roles = useRoleRun({
     source,
     taskId,
@@ -746,10 +755,16 @@ export function Composer({
               type="button"
               className="th-pill th-flight"
               data-mode={flight.id}
-              title={`${flight.title} Open Crew to change it.`}
+              title={`${flight.title}${billed ? ` ${billed}.` : ''} Open Crew to change it.`}
               onClick={onOpenCrew}
             >
               {thread.crew ? `${flight.label} · ${thread.crew.name}` : flight.label}
+              {billed && (
+                <>
+                  <span className="th-flight-billing">· {billed}</span>
+                  <span className="th-sr">. {CHARGES_APPLY}</span>
+                </>
+              )}
             </button>
           )}
           <div className="th-bar-end">

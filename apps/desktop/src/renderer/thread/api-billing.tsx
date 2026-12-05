@@ -1,13 +1,78 @@
-import { type ChatFamily, CONNECTION_COPY, type ConnectionsRead } from '@crewkite/contracts';
+import {
+  ChatCrewRoleSchema,
+  type ChatFamily,
+  type ChatThread,
+  CONNECTION_COPY,
+  type ConnectionRole,
+  type ConnectionsRead,
+} from '@crewkite/contracts';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { familyName } from '../family-name.ts';
 import { Select } from '../select.tsx';
 import {
+  billingSummary,
   CHARGES_APPLY,
   connectionAttention,
   connectionName,
   readyApiConnections,
+  roleFamily,
 } from '../settings/connection-view.ts';
+import { connectionsChanged, useConnections } from '../settings/use-catalog.ts';
+import { assignConnection, type ThreadSource, unassignConnection } from './commands.ts';
+import type { DraftBillingControls } from './draft-billing.ts';
+
+/**
+ * The billing the Crew tab changes and the composer's crew control names. A saved thread's
+ * assignments live in the controller, and every open read takes a change at once through
+ * `connectionsChanged`. A new thread's choices live in its view until the first send applies them.
+ * `summary` names the connections this thread's turns bill through.
+ */
+export function useCrewBilling(
+  source: ThreadSource,
+  thread: ChatThread | null,
+  draft: boolean,
+  draftBilling?: DraftBillingControls,
+) {
+  const billingTask = !draft && thread ? thread.taskId : null;
+  const read = useConnections(source, null, billingTask);
+  function assignedId(role: ConnectionRole) {
+    return draftBilling
+      ? (draftBilling.choices?.get(role) ?? null)
+      : (read?.assignments.find((value) => value.role === role)?.connectionId ?? null);
+  }
+  async function change(role: ConnectionRole, connectionId: string | null) {
+    if (draftBilling) return draftBilling.onChange(role, connectionId);
+    if (!billingTask) return;
+    try {
+      if (connectionId) await assignConnection(source, { taskId: billingTask, role, connectionId });
+      else await unassignConnection(source, billingTask, role);
+    } finally {
+      connectionsChanged();
+    }
+  }
+  const offered = !!(billingTask || draftBilling);
+  // The roles that take turns in this thread, each with the family it runs on. A builder turn is
+  // the assistant role.
+  const roles = thread
+    ? ChatCrewRoleSchema.options.flatMap((role) => {
+        const family = roleFamily(thread, role);
+        return family ? [[role === 'builder' ? 'assistant' : role, family] as const] : [];
+      })
+    : [];
+  const assignments = draftBilling
+    ? [...(draftBilling.choices ?? [])].flatMap(([role, connectionId]) =>
+        connectionId ? [{ role, connectionId }] : [],
+      )
+    : (read?.assignments ?? []);
+  return {
+    read,
+    offered,
+    assignedId,
+    change,
+    disabled: draftBilling?.disabled,
+    summary: offered ? billingSummary(read, assignments, roles) : null,
+  };
+}
 
 /**
  * Use API billing for one crew role, or for the whole thread. It offers the ready API connections

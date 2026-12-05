@@ -10,7 +10,6 @@ import {
   type ChatRole,
   type ChatThread,
   type ChatTurn,
-  type ConnectionRole,
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { ArrowRightLeft, RefreshCw, X } from 'lucide-react';
@@ -52,20 +51,14 @@ import {
   permissionPolicies,
 } from '../settings/preferences.ts';
 import { useProviderActions } from '../settings/provider-actions.ts';
-import { connectionsChanged, useCatalog, useConnections } from '../settings/use-catalog.ts';
+import { useCatalog } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
 import { projectUsagePresentation, usageCardFamily } from '../usage-presentation.ts';
-import { ApiBilling } from './api-billing.tsx';
+import { ApiBilling, useCrewBilling } from './api-billing.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
-import {
-  assignConnection,
-  configureThread,
-  runTests,
-  type ThreadSource,
-  unassignConnection,
-} from './commands.ts';
-import type { DraftBilling } from './draft-billing.ts';
+import { configureThread, runTests, type ThreadSource } from './commands.ts';
+import type { DraftBillingControls } from './draft-billing.ts';
 import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
@@ -610,12 +603,6 @@ function chainLine(chain: ChatCrewChain | null): string {
   }
 }
 
-type DraftBillingControls = {
-  choices: DraftBilling | null;
-  disabled: boolean;
-  onChange: (role: ConnectionRole, connectionId: string | null) => void;
-};
-
 function CrewTab({
   source,
   thread,
@@ -644,23 +631,7 @@ function CrewTab({
   const { choices } = useCrewChoices();
   const current = choiceNamed(choices, crew?.name);
   const idBase = useId();
-  const billingTask = !draft && thread ? thread.taskId : null;
-  const connections = useConnections(source, null, billingTask);
-  function assignedId(role: ConnectionRole) {
-    return draftBilling
-      ? (draftBilling.choices?.get(role) ?? null)
-      : (connections?.assignments.find((value) => value.role === role)?.connectionId ?? null);
-  }
-  async function changeBilling(role: ConnectionRole, connectionId: string | null) {
-    if (draftBilling) return draftBilling.onChange(role, connectionId);
-    if (!billingTask) return;
-    try {
-      if (connectionId) await assignConnection(source, { taskId: billingTask, role, connectionId });
-      else await unassignConnection(source, billingTask, role);
-    } finally {
-      connectionsChanged();
-    }
-  }
+  const billing = useCrewBilling(source, thread, draft, draftBilling);
   // Builder turns run on the thread's selection, which the composer follows. Moving it in the same
   // configure call keeps the builder row and the composer on one model.
   function assign(role: string, selection: ChatModelSelection | null) {
@@ -751,12 +722,12 @@ function CrewTab({
       <p className="th-muted">
         {current?.hint ?? 'Pick a preset or a crew you saved in Settings > App > Crews.'}
       </p>
-      {(billingTask || draftBilling) && (
+      {billing.offered && (
         <ApiBilling
-          read={connections}
-          assignedId={assignedId('thread')}
-          disabled={draftBilling?.disabled}
-          onChange={(id) => changeBilling('thread', id)}
+          read={billing.read}
+          assignedId={billing.assignedId('thread')}
+          disabled={billing.disabled}
+          onChange={(id) => billing.change('thread', id)}
           family={null}
           label="Whole thread"
           heading="Billing for the whole thread"
@@ -807,12 +778,12 @@ function CrewTab({
               ) : (
                 <span className="th-muted">{fallback ?? 'Not in this crew'}</span>
               )}
-              {(billingTask || draftBilling) && member && (
+              {billing.offered && member && (
                 <ApiBilling
-                  read={connections}
-                  assignedId={assignedId(role)}
-                  disabled={draftBilling?.disabled}
-                  onChange={(id) => changeBilling(role, id)}
+                  read={billing.read}
+                  assignedId={billing.assignedId(role)}
+                  disabled={billing.disabled}
+                  onChange={(id) => billing.change(role, id)}
                   family={member.selection.family}
                   label={crewRoleNames[role]}
                   onNote={setNote}

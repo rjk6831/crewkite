@@ -7,10 +7,10 @@ import {
   type Command,
   type CommandResult,
   type Connection,
-  type ConnectionAssignment,
   type ConnectionRole,
   type ConnectionsRead,
   MAX_CONNECTIONS,
+  routeFor,
   type Spend,
   SpendSchema,
 } from '@crewkite/contracts';
@@ -21,36 +21,6 @@ import type { Store } from '../store/index.ts';
 // person assigned it to. The catalog never counts one as connected, so no ranking, default or
 // preselect reaches it, and an automatic move never lands on one. The client keeps the
 // credential; nothing here holds a key.
-
-/**
- * The assignment a turn of this role reads besides the thread's. A builder turn is the assistant
- * role. An advisor and a side question have no slot of their own, so only the thread's reaches
- * them.
- */
-export function connectionRole(role: ChatRole): ConnectionRole | null {
-  if (role === 'assistant') return 'builder';
-  if (role === 'advisor' || role === 'ask') return null;
-  return role;
-}
-
-/**
- * The connection a turn of this role on this family runs on, or null for the family's own route.
- * The role's own assignment comes before the thread's. An assignment on another family never
- * reaches this one, and one role's assignment never reaches another role.
- */
-export function routeFor(
-  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId'>[],
-  connection: (connectionId: string) => Connection | undefined,
-  role: ChatRole,
-  family: ChatFamily,
-): Connection | null {
-  for (const slot of [connectionRole(role), 'thread'] as const) {
-    const assigned = slot && assignments.find((value) => value.role === slot);
-    const found = assigned ? connection(assigned.connectionId) : undefined;
-    if (found?.family === family) return found;
-  }
-  return null;
-}
 
 type Refusal = Extract<ChatAdmission, { outcome: 'refused' }>;
 const NEXT = 'Reconnect it in Settings, or clear its assignment for this thread or role.';

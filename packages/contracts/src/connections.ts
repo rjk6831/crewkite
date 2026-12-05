@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { ChatCrewRoleSchema, ChatFamilySchema, SpendSchema } from './chat.ts';
+import {
+  ChatCrewRoleSchema,
+  type ChatFamily,
+  ChatFamilySchema,
+  type ChatRole,
+  SpendSchema,
+} from './chat.ts';
 
 // Billing connections. A subscription stays the default. An API connection spends only for the
 // exact thread or role the person assigned it to, and a subscription limit never moves work onto
@@ -68,6 +74,36 @@ export const ConnectionAssignmentSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
 });
 export type ConnectionAssignment = z.infer<typeof ConnectionAssignmentSchema>;
+
+/**
+ * The assignment a turn of this role reads besides the thread's. A builder turn is the assistant
+ * role. An advisor and a side question have no slot of their own, so only the thread's reaches
+ * them.
+ */
+export function connectionRole(role: ChatRole): ConnectionRole | null {
+  if (role === 'assistant') return 'builder';
+  if (role === 'advisor' || role === 'ask') return null;
+  return role;
+}
+
+/**
+ * The connection a turn of this role on this family runs on, or null for the family's own route.
+ * The role's own assignment comes before the thread's. An assignment on another family never
+ * reaches this one, and one role's assignment never reaches another role.
+ */
+export function routeFor(
+  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId'>[],
+  connection: (connectionId: string) => Connection | undefined,
+  role: ChatRole,
+  family: ChatFamily,
+): Connection | null {
+  for (const slot of [connectionRole(role), 'thread'] as const) {
+    const assigned = slot && assignments.find((value) => value.role === slot);
+    const found = assigned ? connection(assigned.connectionId) : undefined;
+    if (found?.family === family) return found;
+  }
+  return null;
+}
 
 /** Only the person's choice assigns a connection. No automatic path sends this. */
 export const AssignConnectionPayloadSchema = z.strictObject({

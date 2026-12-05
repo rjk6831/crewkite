@@ -68,6 +68,7 @@ import {
   MAX_CHAT_TURN_EVENTS_BYTES,
   type Project,
   rankFamilies,
+  routeFor,
   SpendSchema,
   scrubSecrets,
   suggestedSubject,
@@ -187,7 +188,7 @@ import {
   watchCopy,
   withRun,
 } from './checks.ts';
-import { connectionRefusal, routeFor, UNREPORTED } from './connections.ts';
+import { connectionRefusal, UNREPORTED } from './connections.ts';
 import {
   dropStaged,
   FileRefused,
