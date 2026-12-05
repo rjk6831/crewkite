@@ -360,8 +360,13 @@ export type ChatServiceDeps = {
   /**
    * Check an explicit selection against the catalog, or pick the default when none is given.
    * Null means nothing usable: the service blocks the send and asks for a pick.
+   * A recorded selection uses observations already held by the controller.
    */
-  resolveSelection: (taskId: string, selection?: ChatModelSelection) => ChatModelSelection | null;
+  resolveSelection: (
+    taskId: string,
+    selection?: ChatModelSelection,
+    mode?: 'recorded',
+  ) => ChatModelSelection | null;
   /**
    * One entry per family. `connected` reports what CrewKite observed about the client or
    * connection. `models` holds observed or profile-fixed models only; empty means unknown.
@@ -548,6 +553,7 @@ type LiveTurn = {
       callId: string | null;
       question: string;
       deletes: boolean;
+      editTarget?: () => string | null;
     }
   >;
   /**
@@ -924,10 +930,7 @@ export class ChatService {
     if (free && waiting) {
       const queued = this.enqueue(task, message);
       return queued.outcome === 'applied'
-        ? {
-            ...queued,
-            next: `${familyName[waiting]} is answering in another thread. This message starts when that reply ends.`,
-          }
+        ? { ...queued, next: this.queueWaitLine(task, this.thread(task.id)) }
         : queued;
     }
     // A paused queue holds its messages for Send now, so a new message starts on its own.
@@ -3665,6 +3668,15 @@ export class ChatService {
     };
   }
 
+  readThreadResult(task: Task, payload: Payload<'ReadChatThread'>): CommandResult {
+    const read = this.readThread(payload);
+    return {
+      outcome: 'applied',
+      data: { kind: 'chat-thread', ...read },
+      next: this.queueWaitLine(task, read.thread, 'recorded'),
+    };
+  }
+
   readThread(payload: Payload<'ReadChatThread'>): ChatThreadRead {
     // Reads run synchronously on the one connection, so nothing lands between this and the rows.
     const cursor = this.deps.store.cursor();
@@ -4278,8 +4290,8 @@ export class ChatService {
     this.usageOpened(turn);
     // A secret of a server this turn started never reaches the thread, the trace or a prompt card.
     const secrets = request.mcp?.secrets ?? [];
-    live.handle = adapter.startTurn(request, (event) =>
-      this.record(turn, live, scrubSecrets(event, secrets)),
+    live.handle = adapter.startTurn(request, (event, editTarget) =>
+      this.record(turn, live, scrubSecrets(event, secrets), false, editTarget),
     );
     try {
       this.deps.store.transaction(() => this.saveGroups(turn.id, live));
@@ -4696,7 +4708,13 @@ export class ChatService {
     }
   }
 
-  private record(turn: ChatTurn, live: LiveTurn, value: AgentEvent, settling = false) {
+  private record(
+    turn: ChatTurn,
+    live: LiveTurn,
+    value: AgentEvent,
+    settling = false,
+    editTarget?: () => string | null,
+  ) {
     if (live.finished) return;
     const parsed = AgentEventSchema.safeParse(value);
     let event: AgentEvent;
@@ -4754,6 +4772,7 @@ export class ChatService {
         callId: event.callId,
         question: event.question,
         deletes: event.deletes === true,
+        editTarget,
       });
     if (event.type === 'permission.resolved') live.permissions.delete(event.requestId);
     try {
@@ -4857,7 +4876,13 @@ export class ChatService {
     if (live.google || (live.mcp && (kind === undefined || kind === 'other'))) return null;
     const words = `${open.question}\n${call?.title ?? ''}`;
     if (/\bnetwork\b/i.test(words)) return null;
+    // An adapter that tracks edit targets through permission time supplies the live check.
+    // A changed kind or target leaves the ask with the person.
+    const target = open.editTarget?.();
+    if (open.editTarget && (kind !== 'edit' || !target)) return null;
     const scratch = live.scratch;
+    const editInside = () =>
+      target ? inScratch(scratch, target) : editsInside(call?.input, scratch);
     // Balanced and Glide run a read-only command inside the scratch copy without asking, on every
     // family and under every policy. Other commands follow the policy.
     const mode = { choice: allow.id, by: 'flight-mode' } as const;
@@ -4866,12 +4891,11 @@ export class ChatService {
       if (readOnlyCommand(call?.input, scratch)) return mode;
     if (balanced) {
       // A delete or move is marked by the adapter from the client's own change type.
-      if (kind === 'edit') return !open.deletes && editsInside(call?.input, scratch) ? mode : null;
+      if (kind === 'edit') return !open.deletes && editInside() ? mode : null;
       return null;
     }
     if (fresh && policy === live.applied.policy) return null;
-    if (kind === 'edit')
-      return policy !== 'ask' && editsInside(call?.input, scratch) ? policed : null;
+    if (kind === 'edit') return policy !== 'ask' && editInside() ? policed : null;
     return policy === 'allow-all' ? policed : null;
   }
 
@@ -4992,8 +5016,9 @@ export class ChatService {
     task: Task,
     thread: ChatThread,
     message: Partial<Pick<Message, 'selection' | 'role'>>,
+    mode?: 'recorded',
   ): ChatFamily | null {
-    const selection = this.pick(task, thread, message.selection, message.role);
+    const selection = this.pick(task, thread, message.selection, message.role, mode);
     if ('outcome' in selection) return null;
     const busy = this.deps.store.db
       .prepare(
@@ -5001,6 +5026,19 @@ export class ChatService {
       )
       .get(task.id, selection.family);
     return busy ? selection.family : null;
+  }
+
+  private queueWaitLine(task: Task, thread: ChatThread, mode?: 'recorded'): string | undefined {
+    if (this.queueHeld(task, thread)) return undefined;
+    const family = this.waitsOnFamily(
+      task,
+      thread,
+      this.plans.route(thread, thread.queued[0]),
+      mode,
+    );
+    return family
+      ? `${familyName[family]} is answering in another thread. This message starts when that reply ends.`
+      : undefined;
   }
 
   private settle(turnId: string, end: Ending) {
@@ -6832,11 +6870,12 @@ export class ChatService {
     thread: ChatThread,
     wanted: ChatModelSelection | undefined,
     role: ChatRole = 'assistant',
+    mode?: 'recorded',
   ): ChatModelSelection | CommandResult {
     const selection = wanted
-      ? this.deps.resolveSelection(task.id, wanted)
-      : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection)) ??
-        this.deps.resolveSelection(task.id));
+      ? this.deps.resolveSelection(task.id, wanted, mode)
+      : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
+        this.deps.resolveSelection(task.id, undefined, mode));
     if (!selection)
       return wanted
         ? blocked('selection-unavailable', 'Pick a provider and model in the composer.')

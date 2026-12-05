@@ -7,13 +7,11 @@ import {
   type ChatMessage,
   ChatMessageSchema,
   type ChatModelSelection,
-  type ChatQueuedMessage,
   type ChatThread,
   type ChatThreadRead,
   ChatThreadSchema,
   type ChatTurn,
   ChatTurnSchema,
-  type CommandResult,
   ConversationEntrySchema,
 } from '@crewkite/contracts';
 import { sideLine, sideRequest, sideWord } from './side-question.ts';
@@ -39,6 +37,29 @@ export type { Block, FileDiff, ToolBlock, TurnView } from './turn-fold.ts';
 //   chat.thread          payload: ChatThread
 //   conversation.entry   payload: ChatMessage, or a user message in the older entry shape
 export type ThreadEvent = { type: string; cursor: string; taskId: string | null; payload: unknown };
+export type ThreadRead = ChatThreadRead & { queueWait?: string | null };
+
+const freeQueue = (thread: ChatThread | null) =>
+  !!thread?.queued.length && !thread.activeTurnId && !thread.queuePaused;
+
+/** A catalog change or deleted thread can change what the queue waits for. */
+export function changesQueueEnvironment(type: string) {
+  return type === 'chat.catalog' || type === 'task.removed';
+}
+
+export function refreshesQueue(event: ThreadEvent, taskId: string, thread: ChatThread | null) {
+  // The read can be back before React renders it, so these events cannot use the rendered queue.
+  if (changesQueueEnvironment(event.type)) return true;
+  if (event.type === 'chat.thread')
+    return event.taskId === taskId && freeQueue(event.payload as ChatThread);
+  // Another thread can release the family. The stored state changes after its stream ends.
+  return (
+    event.type === 'chat.turn' &&
+    event.taskId !== taskId &&
+    freeQueue(thread) &&
+    !['queued', 'running', 'waiting-permission'].includes((event.payload as ChatTurn).state)
+  );
+}
 
 type Stamped = { cursor: bigint | null; event: AgentEvent };
 /** `settled` marks a finished turn rebuilt from its stored events. The stream adds nothing more. */
@@ -54,6 +75,9 @@ export type ThreadState = {
   taskId: string;
   loaded: boolean;
   thread: ChatThread | null;
+  queueWait: string | null;
+  /** A thread update may arrive while its read is still in flight. */
+  threadCursor: bigint | null;
   messages: ChatMessage[];
   turnMeta: Record<string, ChatTurn>;
   turns: Record<string, TurnRecord>;
@@ -67,7 +91,7 @@ export type ThreadState = {
 };
 
 export type ThreadAction =
-  | { type: 'loaded'; read: ChatThreadRead }
+  | { type: 'loaded'; read: ThreadRead }
   /** A page of older messages, read with the oldest loaded cursor as `beforeCursor`. */
   | { type: 'earlier'; read: ChatThreadRead }
   /** Every stored event of one finished turn, oldest first. `partial` when the paging stopped early. */
@@ -87,6 +111,8 @@ export const initialThreadState = (taskId: string): ThreadState => ({
   taskId,
   loaded: false,
   thread: null,
+  queueWait: null,
+  threadCursor: null,
   messages: [],
   turnMeta: {},
   turns: {},
@@ -218,7 +244,13 @@ function applyOne(state: ThreadState, event: ThreadEvent): ThreadState {
     case 'chat.thread': {
       const parsed = ChatThreadSchema.safeParse(event.payload);
       return parsed.success && parsed.data.taskId === state.taskId
-        ? { ...state, thread: parsed.data, pending: unqueued(state.pending, parsed.data) }
+        ? {
+            ...state,
+            thread: parsed.data,
+            queueWait: null,
+            threadCursor: parseCursor(event.cursor),
+            pending: unqueued(state.pending, parsed.data),
+          }
         : state;
     }
     case 'conversation.entry': {
@@ -237,14 +269,22 @@ export function reduceThread(state: ThreadState, action: ThreadAction): ThreadSt
     case 'loaded': {
       const { read } = action;
       if (read.thread.taskId !== state.taskId) return state;
+      const readCursor = parseCursor(read.cursor);
+      const freshThread = key(readCursor) >= key(state.threadCursor);
       const next = addMessages(
         {
           ...state,
           loaded: true,
-          thread: read.thread,
-          pending: unqueued(state.pending, read.thread),
+          ...(freshThread
+            ? {
+                thread: read.thread,
+                queueWait: read.queueWait ?? null,
+                threadCursor: readCursor,
+                pending: unqueued(state.pending, read.thread),
+              }
+            : {}),
           turnMeta: Object.fromEntries(read.turns.map((turn) => [turn.id, turn])),
-          readCursor: parseCursor(read.cursor),
+          readCursor,
         },
         read.messages,
         true,
@@ -576,51 +616,6 @@ export function pausedQueueLine(count: number): string | null {
   if (count <= 0) return null;
   return `Stopped. ${count} queued ${count === 1 ? 'message is' : 'messages are'} waiting.`;
 }
-
-/**
- * A sent message the controller queued, with the line its answer gave for why it waits. The answer
- * names no message, so `before` holds the queue's ids at send, and `id` is the first new queued
- * message with the same text once a snapshot shows it.
- */
-export type QueuedWait = {
-  text: string;
-  line: string;
-  before: readonly string[];
-  id: string | null;
-};
-
-// The controller queues a message on a free thread when its provider answers in another thread.
-// It applies the send and says why only in `next`, so the view has to keep that line itself.
-export const queuedWait = (
-  text: string,
-  before: readonly string[],
-  result: Pick<CommandResult, 'outcome' | 'next'>,
-): QueuedWait | null =>
-  result.outcome === 'applied' && result.next
-    ? { text, line: result.next, before, id: null }
-    : null;
-
-/**
- * The wait tied to its queued message by ID, so a later message with the same text never takes
- * its line. Null once that message has left the queue.
- */
-export function bindWait(
-  wait: QueuedWait | null,
-  queued: readonly ChatQueuedMessage[],
-): QueuedWait | null {
-  if (!wait) return null;
-  if (wait.id) return queued.some((message) => message.id === wait.id) ? wait : null;
-  const found = queued.find(
-    (message) => message.text === wait.text && !wait.before.includes(message.id),
-  );
-  return found ? { ...wait, id: found.id } : wait;
-}
-
-/** The line for a queued message while it is still in the queue. Once it starts, it goes. */
-export const waitLine = (wait: QueuedWait | null, queued: readonly ChatQueuedMessage[]) => {
-  const bound = bindWait(wait, queued);
-  return bound?.id ? bound.line : null;
-};
 
 export function activeTurnId(state: ThreadState): string | null {
   const candidates = [state.thread?.activeTurnId ?? null, ...Object.keys(state.turns)];

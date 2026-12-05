@@ -77,6 +77,7 @@ import { git } from '../host/source.ts';
 import { localPromptRoom } from '../providers/local/budget.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { fakeModel } from '../providers/local/chat-fake.ts';
+import { unavailableNativeProfile } from '../providers/openai/profile.ts';
 import type { PlanEvent } from '../recipes/events.ts';
 import { installedTools, setup } from '../store/controller-fixture.ts';
 import { type LaunchIdentity, Store } from '../store/index.ts';
@@ -926,6 +927,13 @@ test('a message sent during a turn waits and starts when the turn ends', {
     [queued.outcome, queued.next],
     ['applied', 'OpenAI is answering in another thread. This message starts when that reply ends.'],
   );
+  const readSecond = () => one.service.readThreadResult(second, { taskId: second.id, limit: 100 });
+  const waiting = readSecond();
+  assert.equal(waiting.next, queued.next);
+  assert.equal(
+    waiting.data?.kind === 'chat-thread' && waiting.data.thread.queued[0]?.text,
+    'Second thread.',
+  );
   assert.equal(shared.requests.length, 1);
   const google = { family: 'google', model: 'google-model', effort: 'default' } as const;
   const elsewhere = turnReaches(one, 'failed');
@@ -968,6 +976,7 @@ test('a message sent during a turn waits and starts when the turn ends', {
     one.service.stopTurn({ taskId: one.taskId, turnId: held.id }, effects),
   );
   await freed;
+  assert.equal(readSecond().next, undefined);
   assert.deepEqual(
     shared.requests.map((request) => [request.role, request.prompt.split('\n').at(-1)]),
     [
@@ -976,6 +985,47 @@ test('a message sent during a turn waits and starts when the turn ends', {
       ['assistant', 'Second thread.'],
     ],
   );
+});
+
+test('a thread read explains a provider wait without resolving clients', {
+  timeout: 30000,
+}, async (t) => {
+  const adapter = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [[{ kind: 'wait' }]],
+  });
+  let resolutions = 0;
+  const { controller, draft, command } = await setup(t, {
+    chatAdapters: new Map([['openai', adapter]]),
+    nativeProfile: () => {
+      resolutions++;
+      return unavailableNativeProfile();
+    },
+  });
+  const run = (name: string, payload: object, revision?: number) =>
+    controller.execute(command(name, payload, revision), 'local-owner');
+  const first = (await controller.execute(draft, 'local-owner')).entity as Task;
+  const second = (
+    await run('CreateTask', { ...(draft.payload as object), title: 'Queued thread' }, 0)
+  ).entity as Task;
+  const send = (task: Task, text: string) =>
+    run('SendChatMessage', { taskId: task.id, selection, text }, task.revision);
+  const running = turnReaches(controller, 'running');
+  assert.equal((await send(first, 'Keep answering.')).outcome, 'applied');
+  await running;
+  const queued = await send(second, 'Wait here.');
+  assert.equal(
+    queued.next,
+    'OpenAI is answering in another thread. This message starts when that reply ends.',
+  );
+  const before = resolutions;
+  assert.ok(before > 0);
+  const read = await run('ReadChatThread', { taskId: second.id });
+  assert.equal(read.next, queued.next);
+  assert.equal(resolutions, before);
+  const earlier = await run('ReadChatThread', { taskId: second.id, beforeCursor: '1' });
+  assert.equal(earlier.next, queued.next);
+  assert.equal(resolutions, before);
 });
 
 test('a thread read returns messages in cursor order and the live events of the open turn', {
@@ -1601,8 +1651,9 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
 // Like a real adapter it answers a kind its request grants on its own. It keeps every request.
 function editingAdapter(
   asks: readonly (ChatToolKind | null | { first: ChatToolKind })[],
-  input?: unknown,
+  inputSource?: unknown,
   family: ChatFamily = 'openai',
+  editTarget?: () => string | null,
 ) {
   const requests: ChatTurnRequest[] = [];
   const adapter: ChatAdapter = {
@@ -1623,6 +1674,7 @@ function editingAdapter(
           role: request.role,
         });
         if (ask !== undefined) {
+          const input = typeof inputSource === 'function' ? inputSource(request) : inputSource;
           const choice = new Promise<string>((resolve) => {
             answer = resolve;
           });
@@ -1635,24 +1687,27 @@ function editingAdapter(
               title: 'net',
               input,
             });
-          emit({
-            type: 'permission.requested',
-            turnId,
-            requestId: 'edit-1',
-            callId: ask ? 'call-1' : null,
-            ...(ask && typeof ask === 'object' ? { kind: ask.first } : {}),
-            question: 'Go ahead?',
-            detail: null,
-            ...((input as { deletes?: boolean } | undefined)?.deletes ? { deletes: true } : {}),
-            ...((input as { reason?: string } | undefined)?.reason
-              ? { reason: (input as { reason: string }).reason }
-              : {}),
-            options: [
-              { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
-              { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
-              { id: 'deny', label: 'Deny', kind: 'deny' },
-            ],
-          });
+          emit(
+            {
+              type: 'permission.requested',
+              turnId,
+              requestId: 'edit-1',
+              callId: ask ? 'call-1' : null,
+              ...(ask && typeof ask === 'object' ? { kind: ask.first } : {}),
+              question: 'Go ahead?',
+              detail: null,
+              ...((input as { deletes?: boolean } | undefined)?.deletes ? { deletes: true } : {}),
+              ...((input as { reason?: string } | undefined)?.reason
+                ? { reason: (input as { reason: string }).reason }
+                : {}),
+              options: [
+                { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
+                { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
+                { id: 'deny', label: 'Deny', kind: 'deny' },
+              ],
+            },
+            editTarget,
+          );
           const kind = typeof ask === 'string' ? ask : ask?.first;
           if (kind && request.permissionGrants?.includes(kind))
             emit({
@@ -4161,6 +4216,33 @@ test('a policy change acts on the running turn, and balanced answers only safe a
       policy: null,
       answered: true,
     },
+    {
+      kind: 'edit',
+      input: ({ scratch }: ChatTurnRequest) => ({
+        Path: join(scratch.directory, 'smoke-balanced.txt'),
+        Content: 'hello\n',
+      }),
+      mode: 'balanced',
+      policy: null,
+      answered: true,
+    },
+    {
+      kind: 'edit',
+      input: ({ scratch }: ChatTurnRequest) => ({
+        Path: join(dirname(scratch.directory), 'outside.mjs'),
+        Content: 'hello\n',
+      }),
+      mode: 'balanced',
+      policy: null,
+      answered: false,
+    },
+    {
+      kind: 'edit',
+      input: { path: 'net.mjs', Path: '../outside.mjs' },
+      mode: 'balanced',
+      policy: null,
+      answered: false,
+    },
     // A path field CrewKite cannot read could name any file, so it is judged outside.
     {
       kind: 'edit',
@@ -4199,7 +4281,6 @@ test('a policy change acts on the running turn, and balanced answers only safe a
     );
     if (row.mode === 'manual')
       store.transaction(() => service.configure({ taskId, permissionPolicy: 'ask' }));
-    const name = `${row.mode} ${row.policy} ${JSON.stringify(row.input)}`;
     const parked = turnReaches(thread, 'waiting-permission');
     const idle = settles(thread);
     // A balanced thread has a reviewer. Its review turn starts after the builder settles, so the
@@ -4215,6 +4296,8 @@ test('a policy change acts on the running turn, and balanced answers only safe a
         : null;
     thread.send('Go.');
     const turn = await parked;
+    const input = typeof row.input === 'function' ? row.input(adapter.requests[0]) : row.input;
+    const name = `${row.mode} ${row.policy} ${JSON.stringify(input)}`;
     assert.equal(adapter.requests[0].permissionPolicy, 'ask', name);
     if (row.policy) {
       const effects: (() => void)[] = [];
@@ -4241,6 +4324,55 @@ test('a policy change acts on the running turn, and balanced answers only safe a
       resolved?.type === 'permission.resolved' && resolved.choice,
       row.answered ? 'allow-once' : 'deny',
       name,
+    );
+  }
+});
+
+test('balanced answers an edit using the adapter target at the ask', async (t) => {
+  const crew: ChatCrew = {
+    name: 'Pair',
+    members: [
+      { role: 'builder', selection },
+      { role: 'reviewer', selection },
+    ],
+  };
+  const cases = [
+    { input: {}, target: 'net.mjs', answered: true },
+    { input: { Path: 'net.mjs' }, target: null, answered: false },
+  ];
+  for (const { input, target, answered } of cases) {
+    const adapter = editingAdapter(['edit'], input, 'openai', () => target);
+    const thread = standalone(t, { adapters: new Map([['openai', adapter]]) });
+    const { store, service, taskId } = thread;
+    store.transaction(() => service.configure({ taskId, crew, flightMode: 'balanced' }));
+    const parked = turnReaches(thread, 'waiting-permission');
+    const idle = settles(thread);
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        (event.payload as { text: string }).text.startsWith('Crew '),
+    );
+    thread.send('Go.');
+    const turn = await parked;
+    await new Promise((resolve) => setImmediate(resolve));
+    const open = thread.read().turns[0].state === 'waiting-permission';
+    if (open) {
+      const effects: (() => void)[] = [];
+      store.transaction(() =>
+        service.resolvePermission(
+          { taskId, turnId: turn.id, requestId: 'edit-1', choice: 'deny' },
+          effects,
+        ),
+      );
+      for (const effect of effects) effect();
+    }
+    await idle;
+    await ended;
+    const resolved = agentEvents(thread).find((event) => event.type === 'permission.resolved');
+    assert.equal(
+      resolved?.type === 'permission.resolved' && resolved.choice,
+      answered ? 'allow-once' : 'deny',
     );
   }
 });

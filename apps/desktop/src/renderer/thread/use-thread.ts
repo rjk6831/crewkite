@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { isThreadEvent, readThread, readTurnEvents, type ThreadSource } from './commands.ts';
 import {
   activeTurnId,
+  changesQueueEnvironment,
   earlierCursor,
   FIRST_READ_BACKOFF,
   historyWanted,
   initialThreadState,
   type ReadClock,
   reduceThread,
+  refreshesQueue,
   retryRead,
   THREAD_PAGE_SIZE,
   type ThreadEvent,
@@ -52,21 +54,30 @@ export function useThread(
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const reading = useRef(false);
+  const readAgain = useRef(false);
   const histories = useRef(new Set<string>());
   const [earlierNote, setEarlierNote] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
-    if (reading.current) return;
+    if (reading.current) {
+      readAgain.current = true;
+      return;
+    }
     reading.current = true;
     try {
-      const read = await retryRead(() => readThread(source, taskId), clock, {
-        delays: [FIRST_READ_BACKOFF[2]],
-        giveUpAfter: 0,
-      });
-      dispatch({ type: 'loaded', read });
-      setError(null);
-    } catch (failure) {
-      setError(message(failure));
+      do {
+        readAgain.current = false;
+        try {
+          const read = await retryRead(() => readThread(source, taskId), clock, {
+            delays: [FIRST_READ_BACKOFF[2]],
+            giveUpAfter: 0,
+          });
+          dispatch({ type: 'loaded', read });
+          setError(null);
+        } catch (failure) {
+          setError(message(failure));
+        }
+      } while (readAgain.current);
     } finally {
       reading.current = false;
     }
@@ -91,10 +102,15 @@ export function useThread(
       const events = buffer.splice(0);
       if (!active || events.length === 0) return;
       dispatch({ type: 'events', events });
-      if (events.some(isTurnEnd)) void reload();
+      if (
+        events.some(
+          (event) => isTurnEnd(event) || refreshesQueue(event, taskId, latest.current.thread),
+        )
+      )
+        void reload();
     };
     const unsubscribe = source.subscribe((event) => {
-      if (!active || !isThreadEvent(event.type)) return;
+      if (!active || (!isThreadEvent(event.type) && !changesQueueEnvironment(event.type))) return;
       const entry: ThreadEvent = {
         type: event.type,
         cursor: event.cursor,
@@ -118,11 +134,18 @@ export function useThread(
     })
       .then((read) => {
         if (!active) return;
-        dispatch({ type: 'loaded', read });
+        const events = held.splice(0);
+        const queueMoved = events.some(
+          (event) =>
+            BigInt(event.cursor) > BigInt(read.cursor) &&
+            refreshesQueue(event, taskId, read.thread),
+        );
+        dispatch({ type: 'loaded', read: queueMoved ? { ...read, queueWait: null } : read });
         setError(null);
         // The reducer drops what the read covers by cursor, so every held event goes in and the
         // ones emitted while the read was in flight are kept.
-        if (held.length > 0) dispatch({ type: 'events', events: held.splice(0) });
+        if (events.length > 0) dispatch({ type: 'events', events });
+        if (queueMoved) readAgain.current = true;
         ready = true;
       })
       .catch((failure: unknown) => {
@@ -130,6 +153,7 @@ export function useThread(
       })
       .finally(() => {
         reading.current = false;
+        if (active && readAgain.current) void reload();
       });
     return () => {
       active = false;

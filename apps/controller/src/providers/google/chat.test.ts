@@ -142,7 +142,11 @@ type Frame = { method?: string; id?: unknown; params?: Record<string, unknown>; 
 async function run(
   f: Rig,
   req: ChatTurnRequest,
-  react: (event: AgentEvent, handle: ChatTurnHandle) => void = () => {},
+  react: (
+    event: AgentEvent,
+    handle: ChatTurnHandle,
+    editTarget?: () => string | null,
+  ) => void = () => {},
   threadTools?: Parameters<typeof googleChatAdapter>[0]['threadTools'],
   gated?: { earned: boolean; onGate: (executable: string, reason: string) => void },
 ) {
@@ -177,10 +181,10 @@ async function run(
       spawn,
     }),
   });
-  const handle: ChatTurnHandle = adapter.startTurn(req, (event) => {
+  const handle: ChatTurnHandle = adapter.startTurn(req, (event, editTarget) => {
     AgentEventSchema.parse(event);
     events.push(event);
-    react(event, handle);
+    react(event, handle, editTarget);
   });
   const result = await handle.result;
   assert(handle.groups.length > 0 && handle.groups.every(groupAbsent));
@@ -764,6 +768,55 @@ test('a permission request parks the turn until answered, and the policy answers
       );
       assert.equal(turn.result.stopReason, 'done', label);
       assert.deepEqual(turn.result.changedPaths, row.changed, label);
+    } finally {
+      f.dispose();
+    }
+  }
+});
+
+test('an edit ask exposes one consistent scratch target', async () => {
+  for (const row of [
+    { name: 'same target', patch: {}, target: 'net.mjs' },
+    { name: 'new path', patch: { rawInput: { Path: 'other.mjs' } }, target: null },
+    {
+      name: 'earlier conflicting update',
+      patch: { rawInput: { Path: 'net.mjs' } },
+      update: { rawInput: { Path: 'other.mjs' } },
+      target: null,
+    },
+    { name: 'outside location', patch: { locations: [{ path: '../outside.md' }] }, target: null },
+    {
+      name: 'different diff path',
+      patch: { content: [{ type: 'diff', path: 'other.mjs', newText: 'sample' }] },
+      target: null,
+    },
+  ]) {
+    const f = rig(
+      'chat-permission',
+      rewrite(`(line)=>{
+        const frame=JSON.parse(line);
+        if(frame.params?.update?.sessionUpdate==='tool_call') {
+          const update=frame.params.update;
+          update.rawInput={Path:update.rawInput.TargetFile,Content:'sample'};
+        }
+        if(frame.method==='session/request_permission') {
+          Object.assign(frame.params.toolCall,${JSON.stringify(row.patch)});
+          const update=${JSON.stringify('update' in row ? row.update : null)};
+          if(update) return [JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{
+            sessionId:frame.params.sessionId,update:{sessionUpdate:'tool_call_update',
+              toolCallId:frame.params.toolCall.toolCallId,...update}}}),JSON.stringify(frame)];
+        }
+        return [JSON.stringify(frame)];
+      }`),
+    );
+    try {
+      const targets: (string | null | undefined)[] = [];
+      await run(f, request(f), (event, handle, editTarget) => {
+        if (event.type !== 'permission.requested') return;
+        targets.push(editTarget?.());
+        handle.respondPermission(event.requestId, 'deny');
+      });
+      assert.deepEqual(targets, [row.target], row.name);
     } finally {
       f.dispose();
     }

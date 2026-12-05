@@ -55,7 +55,6 @@ import { QueuedList } from './queued-list.tsx';
 import { SideBlock, SidePanel } from './side-block.tsx';
 import {
   announcements,
-  bindWait,
   type LiveSignals,
   lastFamily,
   lastReply,
@@ -63,15 +62,12 @@ import {
   liveSignals,
   newestTurnId,
   pausedQueueLine,
-  type QueuedWait,
-  queuedWait,
   reportedWindow,
   storedHistory,
   type ThreadItem,
   type ThreadSettings,
   triedFamilies,
   turnFiles,
-  waitLine,
 } from './thread-state.ts';
 import { ThreadTitle } from './thread-title.tsx';
 import type { TurnIdentity, TurnView } from './turn-fold.ts';
@@ -95,8 +91,6 @@ export type FirstSend = {
   /** Who answers the message: the orchestrator when the crew has one, else the builder. */
   answeredBy: TurnIdentity | null;
   at: string;
-  /** Why the controller queued the message, when it queued it on a free thread. */
-  wait: QueuedWait | null;
 };
 
 // Grey lines where the conversation will be while the thread opens. A read that is only slow
@@ -112,9 +106,6 @@ export function OpeningThread() {
 }
 
 // A change in the number of edited files or finished turns asks the Changes tab to read again.
-// The reason a queued send waits survives switching threads for as long as the window stays open.
-const queuedWaits = new Map<string, QueuedWait>();
-
 function changeCount(items: ReturnType<typeof useThread>['items']) {
   let count = 0;
   for (const item of items)
@@ -205,16 +196,6 @@ function ThreadBody({
     side?: string | null;
   }>({ open: false, tab: 'changes', focus: null });
   const [notice, setNotice] = useState<string | null>(null);
-  // shortcut: the reason a queued send waits lives in this window, so a reload while the message
-  // waits drops it. Upgrade: the controller records the family each queued message waits on in
-  // ChatQueuedMessage, and the view reads it from the snapshot.
-  const [wait, setWait] = useState(
-    () => (first?.task.id === task.id ? first.wait : null) ?? queuedWaits.get(task.id) ?? null,
-  );
-  useEffect(() => {
-    if (wait) queuedWaits.set(task.id, wait);
-    else queuedWaits.delete(task.id);
-  }, [task.id, wait]);
   const [sharing, setSharing] = useState(false);
   // The thread's own dependency copy. The Checks card, the Work tab and Accept's refusal share
   // one Prepare dependencies, so a click in one shows as running in the others.
@@ -301,12 +282,6 @@ function ThreadBody({
   );
 
   const queued = thread?.queued;
-  // The first snapshot that shows the queued message ties the wait to it, and the wait goes once
-  // that message leaves the queue.
-  useEffect(() => {
-    const bound = bindWait(wait, queued ?? []);
-    if (bound !== wait) setWait(bound);
-  }, [wait, queued]);
   // The controller queues a message while the thread is busy. The queued list shows that one, so
   // the pending bubble is only for a message that starts now.
   const waits = activeTurn !== null || !!queued?.length || !!thread?.ownershipUnknown;
@@ -316,27 +291,25 @@ function ThreadBody({
       const localId = `local-${counter.current}`;
       // The composer stores each file under the thread as it is added.
       const files = added.flatMap((item) => (item.file ? [item.file] : []));
-      const before = queued?.map((message) => message.id) ?? [];
       if (!waits)
         dispatch({
           type: 'sending',
           pending: { localId, text, files, at: new Date().toISOString() },
         });
       try {
-        const result = await sendMessage(source, {
+        await sendMessage(source, {
           taskId: task.id,
           text,
           files,
           ...(selection ? { selection } : {}),
         });
-        setWait(queuedWait(text, before, result));
         setNotice(null);
       } catch (failure) {
         dispatch({ type: 'dismiss', localId });
         throw failure;
       }
     },
-    [source, task.id, dispatch, waits, queued],
+    [source, task.id, dispatch, waits],
   );
   // Stop ends the reply and keeps the queue, paused. Nothing goes into the composer.
   const stop = useCallback(async () => {
@@ -691,7 +664,7 @@ function ThreadBody({
   const paused = !!thread?.queuePaused && activeTurn === null;
   // A provider busy in another thread holds a free thread only. Once a turn runs here, that turn
   // is what the queue waits on.
-  const elsewhere = activeTurn === null ? waitLine(wait, queued ?? []) : null;
+  const elsewhere = activeTurn === null ? state.queueWait : null;
   // The Work tab shows what holds the thread, and the release beside it.
   const held = thread?.ownershipUnknown
     ? `${HELD.join(' ')} Open the Work tab to see what holds it.`

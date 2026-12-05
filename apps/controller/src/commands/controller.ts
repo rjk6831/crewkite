@@ -173,7 +173,7 @@ import {
   prepareCodexHome,
   type startNativeSession,
 } from '../providers/openai/native-discovery.ts';
-import type { NativeProfileResolution } from '../providers/openai/profile.ts';
+import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { startReplacement } from '../providers/openai/replacement.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
@@ -1210,7 +1210,11 @@ export class Controller {
       projectPath: (projectId) => this.projectPath(projectId),
       projectNotes: (projectId) => this.projectNotes().texts(projectId),
       writingRules: () => this.store.writingRules(),
-      resolveSelection: (_taskId, selection) => this.chatSelection(selection),
+      resolveSelection: (_taskId, selection, mode) =>
+        this.chatSelection(
+          selection,
+          mode === 'recorded' ? this.chatCatalog('recorded').families : undefined,
+        ),
       catalog: () => this.chatCatalog(),
       localContext: () => this.localContext(),
       // A start at reset reads the window again before it runs anything. Local has no window.
@@ -1381,15 +1385,44 @@ export class Controller {
         };
   }
 
-  private chatCatalog(): ChatCatalogRead {
+  private catalogClients?: {
+    profiles: NativeProfileResolution[];
+    clients: Partial<Record<'openai' | 'anthropic', ChatClientResolution>>;
+    openAi?: NativeProfileResolution;
+  };
+
+  /** Keep the last host resolution so a thread read can use it without looking for clients. */
+  private resolveCatalogClients() {
     const profiles = this.resolveProfiles();
     this.refreshAnthropicModels(profiles);
-    const openAiList = this.latestOpenAiModels(profiles);
+    const clients = {
+      openai: this.options.chatClients?.openai ? this.chatClientFor('openai', profiles) : undefined,
+      anthropic: this.options.chatClients?.anthropic
+        ? this.chatClientFor('anthropic', profiles)
+        : undefined,
+    };
+    return {
+      profiles,
+      clients,
+      openAi: this.chatOpenAiProfile(profiles, clients.openai),
+    };
+  }
+
+  private chatCatalog(mode?: 'recorded'): ChatCatalogRead {
+    if (mode !== 'recorded') this.catalogClients = this.resolveCatalogClients();
+    const { profiles, clients, openAi } = this.catalogClients ?? {
+      profiles: this.profiles,
+      clients: {},
+      openAi: undefined,
+    };
+    const openAiList = this.latestOpenAiModels(profiles, openAi);
     let openAiModelRead = null;
-    try {
-      openAiModelRead = this.chatModelReadRecord();
-    } catch {
-      // A damaged read record says nothing about the list. The catalog still reads.
+    if (mode !== 'recorded') {
+      try {
+        openAiModelRead = this.chatModelReadRecord();
+      } catch {
+        // A damaged read record says nothing about the list. The catalog still reads.
+      }
     }
     return buildChatCatalog({
       profiles: profiles.map((profile) => profile.facts),
@@ -1397,21 +1430,20 @@ export class Controller {
       openAiListedAt: openAiList?.observedAt ?? null,
       openAiModelRead,
       // A controller built with fixed profiles and no chat resolver lets those profiles decide.
-      clients: Object.fromEntries(
-        (['openai', 'anthropic'] as const)
-          .filter((family) => this.options.chatClients?.[family])
-          .map((family) => [family, this.chatClientFor(family, profiles)]),
-      ),
+      clients,
       anthropicModel: this.anthropicUsage().clientModel(),
       anthropicModels: this.anthropicModelRows,
       googlePrompt: this.googlePrompt,
-      ...this.googleAgentView(),
+      ...(mode === 'recorded' ? {} : this.googleAgentView()),
       local: this.localSetup(),
       connectedOnce: (['openai', 'anthropic', 'google', 'local'] as const).filter((family) =>
         this.store.hasConnectedOnce(family),
       ),
       localVision: this.localVision,
-      credits: { openai: this.openAiCredits(), anthropic: this.anthropicCredits() },
+      credits:
+        mode === 'recorded'
+          ? undefined
+          : { openai: this.openAiCredits(), anthropic: this.anthropicCredits() },
       creditSpending: {
         openai: this.store.creditSpending('openai'),
         anthropic: this.store.creditSpending('anthropic'),
@@ -1512,7 +1544,10 @@ export class Controller {
    * The newest OpenAI model list observed with the same client and profile as now. The chat read
    * keeps its own record, read first. Lists the removed task and planning flows kept still count.
    */
-  private latestOpenAiModels(profiles: NativeProfileResolution[]) {
+  private latestOpenAiModels(
+    profiles: NativeProfileResolution[],
+    openAi: NativeProfileResolution | undefined,
+  ) {
     let latest: ModelCatalogObservation | OpenAiModelCatalogObservation | undefined;
     const keys = this.store.db
       .prepare(
@@ -1527,7 +1562,7 @@ export class Controller {
             ? OpenAiModelCatalogObservationSchema.parse(value)
             : ModelCatalogObservationSchema.parse(value);
         // The chat client first, so a list read with the build found by range still counts.
-        const profile = [this.chatOpenAiProfile(profiles), ...profiles].find(
+        const profile = [openAi, ...profiles].find(
           (value) => value?.facts.id === catalog.profileId,
         );
         if (
@@ -1555,9 +1590,10 @@ export class Controller {
       // The model read starts the OpenAI client, so it waits for the first OpenAI connect on this device.
       if (this.closed || this.chatModelRead || !this.store.hasConnectedOnce('openai')) return;
       const profiles = this.resolveProfiles();
-      if (!this.chatOpenAiProfile(profiles)) return;
+      const openAi = this.chatOpenAiProfile(profiles);
+      if (!openAi) return;
       const now = Date.parse(this.now());
-      const observed = this.latestOpenAiModels(profiles);
+      const observed = this.latestOpenAiModels(profiles, openAi);
       const last = this.chatModelReadRecord();
       // A read that found no sign-in is stale once the person connects again, whatever its age.
       const signedOut = last?.accountAnswer === 'no-account';
@@ -1879,8 +1915,11 @@ export class Controller {
   }
 
   /** The OpenAI profile a chat turn launches with. */
-  private chatOpenAiProfile(profiles?: NativeProfileResolution[]) {
-    const profile = this.chatClientFor('openai', profiles).profile;
+  private chatOpenAiProfile(
+    profiles?: NativeProfileResolution[],
+    client = this.chatClientFor('openai', profiles),
+  ) {
+    const profile = client.profile;
     if (profile?.facts.available && profile.client && profile.environment && profile.locationHash)
       return profile;
   }
@@ -3151,18 +3190,15 @@ export class Controller {
         return this.chat().cancelAcceptance(command.payload, effects);
       case 'ReadChatThread':
       case 'ReadChatChanges': {
-        if (!this.store.get<Task>('task', command.payload.taskId))
-          return { outcome: 'blocked', reason: 'task-not-found' };
+        const task = this.store.get<Task>('task', command.payload.taskId);
+        if (!task) return { outcome: 'blocked', reason: 'task-not-found' };
         if (command.command === 'ReadChatChanges') {
           const page = this.chat().readChanges(command.payload);
           return 'outcome' in page
             ? page
             : { outcome: 'applied', data: { kind: 'chat-changes', ...page } };
         }
-        return {
-          outcome: 'applied',
-          data: { kind: 'chat-thread', ...this.chat().readThread(command.payload) },
-        };
+        return this.chat().readThreadResult(task, command.payload);
       }
       case 'SearchChatHistory':
         return {
