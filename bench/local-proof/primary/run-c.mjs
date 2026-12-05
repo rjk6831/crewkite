@@ -79,6 +79,7 @@ const smoke = readFileSync(new URL('./smoke-source.txt', import.meta.url), 'utf8
 let taskId;
 let startedAt;
 let compactOutcome;
+let unassignedSliceIds;
 let readThread;
 const save = (name, content) =>
   writeFileSync(join(trial, name), `${JSON.stringify(content, null, 2)}\n`);
@@ -190,6 +191,18 @@ try {
       throw new Error(`CompactChatThread: ${compact.next ?? compact.reason ?? compact.outcome}`);
     }
     await ask('SetChatPlanGraph', { taskId, planId, graphId: 'tandem' });
+    const selected = await readThread();
+    save('plan.json', selected);
+    const assigned = selected.thread.plan;
+    if (assigned?.planId !== planId || assigned.phase !== 'proposed') {
+      throw new Error('The recorded Tandem plan changed before it could start.');
+    }
+    unassignedSliceIds = assigned.slices
+      .filter(({ assignment }) => !assignment)
+      .map(({ id }) => id);
+    if (unassignedSliceIds.length) {
+      throw new Error(`Blocked by unassigned slice IDs ${unassignedSliceIds.join(', ')}.`);
+    }
     await ask('RunChatPlan', { taskId, planId, graphId: 'tandem' });
     const granted = new Set();
     const finished = await until(
@@ -244,6 +257,7 @@ try {
     startedAt,
     exitedAt: new Date().toISOString(),
     compactOutcome,
+    unassignedSliceIds,
     taskId,
     scratch: taskId ? chatScratchDirectory(home, taskId) : undefined,
   });
