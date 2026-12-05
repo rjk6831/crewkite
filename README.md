@@ -24,15 +24,15 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 
 ## Status
 
-CrewKite 0.4.0 is the current release. Five words name the parts of a project's setup:
+In CrewKite 1.0.0, five words name the parts of a project's setup:
 
 - Context: project notes for every turn, plus writing rules and the project's design system for turns that write.
 - Hooks: the project's checks, which run after each writing turn and again at Accept.
 - Loops: runs that start on their own, on a schedule or when an allowance resets, inside the limits you set.
-- Graphs: who runs each step of a plan. CrewKite runs the built-in Solo, Tandem and Balanced graphs, or the graph saved in a recipe. The plan card draws the graph and shows each step's state.
+- Graphs: who runs each step of a plan. The ordinary plan picker offers Solo, Tandem and Balanced. Harness draws all six built-ins, and the plan card shows each step's state as it runs.
 - Results: one record per plan step of what ran, what it used and what became of the change, kept on this device.
 
-A recipe is the file in the project that saves a graph with its hooks and its loop. The Recipes page edits assignment rules and checks for each stage. A crew can name up to two builders beside its main builder. The Design page edits project tokens and shows how often the project reads each one. [Releases](docs/releases.md#version-040) records the 0.4.0 checks, downloads and upgrade from 0.3.0. I ran all four families, Google, OpenAI, Anthropic and Local, live through development.
+A recipe is the file in the project that saves a graph with its hooks and its loop. The Recipes page edits assignment rules and checks for each stage. A crew can name up to two builders beside its main builder. Choose [Long run](docs/preview.md#run-a-feature-loop) in a recurring recipe to work through features in separate copies, verify each merged candidate and leave Accept to you. The Design page shows which committed style files read a token and captures the views you declare from a running local preview. The [changelog](CHANGELOG.md#100) lists the 1.0.0 changes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/crew-finished-dark.png">
@@ -49,7 +49,7 @@ Download the [latest release](https://github.com/rjk6831/crewkite/releases/lates
 - Ubuntu and Debian: [crewkite_amd64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_amd64.deb) or [crewkite_arm64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_arm64.deb), then `sudo apt install ./crewkite_amd64.deb`.
 - Fedora: [crewkite.x86_64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.x86_64.rpm) or [crewkite.aarch64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.aarch64.rpm), then `sudo dnf install ./crewkite.x86_64.rpm`.
 
-Linux is a preview. The DEB was tested on Ubuntu 24.04 with desktop launch. The RPM was tested on Fedora 45 for install, headless runtime and the CLI. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. A first install starts with fresh state. Quit CrewKite 0.3.0 before opening 0.4.0 on the same home, and see the [upgrade notes](docs/releases.md#version-040). Directory-preview import waits for a later release.
+Linux is a preview. The [release ledger](docs/releases.md) records package and platform checks for each release. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. Before opening 1.0.0 on an existing home, [quit 0.4.0 and back up the home](docs/preview.md#upgrade-from-040). Directory-preview import waits for a later release.
 
 From source:
 
@@ -94,7 +94,7 @@ Google's third-party access FAQ says that third-party access through its coding 
 
 ## Roadmap
 
-The [roadmap](docs/roadmap.md) tracks work after 0.4.0. Checklist work for loops and report runs are in the build and switched off.
+The [roadmap](docs/roadmap.md) tracks work after 1.0.0. Checklist work for loops and report runs are in the build and switched off.
 
 - A Google API route inside Google's terms, and the full model list for Anthropic.
 - Grok (xAI) as the other choice for the G row. Grok's own coding client speaks the same protocol as the Google route and signs in with your xAI subscription, so it would bring a fourth subscription family to Linux and to people who skip the Google route. It ships after I review xAI's terms and qualify Grok on macOS and Linux.
