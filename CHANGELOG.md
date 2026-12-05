@@ -12,6 +12,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - A message queued on a free thread because its provider answers in another thread says why it waits until it starts, while the window stays open. Enter while files are still adding says to wait for them.
 - The composer crew control names the API connection a turn bills through, and its accessible name says provider charges apply. It opens the Crew tab, which offers the choice. The control and the controller route billing with one shared rule.
 - The OpenAI API sign-in is a short block that asks for the key in the terminal with echo off and pipes it to the login command. It needs no variable set first, so it works in a terminal opened while CrewKite runs from the Dock.
+- A second launch on a profile the same version already holds prints why and exits, and the open window comes forward. When an older or newer CrewKite holds the home, the launch shows the reason in a dialog and ends within a minute if nobody answers. A refused launch never stays running.
 
 ### 0.3.0
 

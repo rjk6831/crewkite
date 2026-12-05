@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, screen, session } from 'electron';
 import { installThreadAttention } from './attention.ts';
@@ -7,6 +8,7 @@ import { watchRendererCrashes } from './diagnostics.ts';
 import { installOnboarding } from './onboarding-ipc.ts';
 import { OnboardingStore } from './onboarding-store.ts';
 import {
+  ALREADY_OPEN,
   DesktopController,
   prepareStateDirectory,
   resolveRuntime,
@@ -34,12 +36,17 @@ async function start() {
   app.setPath('crashDumps', join(paths.profile, 'crashes'));
   app.setAppLogsPath(join(paths.profile, 'logs'));
   if (!app.requestSingleInstanceLock()) {
-    // Another CrewKite holds this profile. A silent quit reads as a launch that did nothing, so
-    // this one says which app holds it. It starts no controller and signals nothing.
+    // Another CrewKite holds this profile. This launch starts no controller. The lock call has
+    // already told the running app, which brings its window forward, and that window answers the
+    // plain sentence. A dialog here would open behind it. An older or newer app holding the home
+    // cannot say why it refuses, so those sentences get a dialog.
     const message = await secondLaunchMessage(paths);
     console.error(message);
-    await tell('info', message);
-    app.quit();
+    if (message === ALREADY_OPEN) app.exit(0);
+    else {
+      exitWithinAMinute();
+      await leave('info', message, 0);
+    }
   } else {
     const controller = new DesktopController(paths);
     ownedController = controller;
@@ -142,14 +149,33 @@ async function start() {
   }
 }
 /**
- * A dialog for a launch that ends before its window opens. On Linux a dialog shown before ready
- * only prints, so it waits for ready. The running app brings its own window forward on the same
- * launch, so this one takes focus to stay in view.
+ * A dialog nobody answers would keep the process alive with a Dock icon and nothing to do. It can
+ * sit behind the running app's window, or wait on a locked screen. A minute is enough to read it.
+ * The macOS error box blocks the main thread, which also handles SIGTERM, so a worker ends the
+ * process with SIGKILL. By then the process holds no state.
  */
-async function tell(type: 'info' | 'error', message: string) {
-  await app.whenReady();
-  app.focus({ steal: true });
-  await dialog.showMessageBox({ type, message, buttons: ['OK'] });
+function exitWithinAMinute() {
+  new Worker("setTimeout(() => process.kill(process.pid, 'SIGKILL'), 60_000)", { eval: true });
+}
+/**
+ * Says why a launch ends before its window opens, then exits. After a refused single-instance
+ * lock, macOS never reaches ready, and the error box is the one dialog Electron shows before
+ * ready. On Linux a dialog shown before ready only prints, so it waits a few seconds for ready
+ * and exits without one if ready does not come. Stderr already has the sentence.
+ */
+async function leave(type: 'info' | 'error', message: string, code: number) {
+  if (process.platform === 'darwin') dialog.showErrorBox(message, '');
+  else {
+    const ready = await Promise.race([
+      app.whenReady().then(() => true),
+      new Promise<false>((settle) => setTimeout(() => settle(false), 3000)),
+    ]);
+    if (ready) {
+      app.focus({ steal: true });
+      await dialog.showMessageBox({ type, message, buttons: ['OK'] });
+    }
+  }
+  app.exit(code);
 }
 
 void start().catch(async (error: unknown) => {
@@ -160,7 +186,7 @@ void start().catch(async (error: unknown) => {
       ? (error.message.trim().split('\n').at(-1) ?? '').slice(0, 512)
       : 'unknown error';
   console.error(`Desktop startup failed: ${reason}`);
+  exitWithinAMinute();
   await ownedController?.close();
-  await tell('error', `CrewKite could not start. ${reason}`).catch(() => {});
-  app.exit(1);
+  await leave('error', `CrewKite could not start. ${reason}`, 1).catch(() => app.exit(1));
 });
