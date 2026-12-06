@@ -255,6 +255,41 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
   }
 });
 
+test('a 0.4.0 home keeps its saved graph picks and gains the feature run index', (t) => {
+  const { directory, database, before } = releasedHome(
+    t,
+    32,
+    `INSERT INTO plan_graphs
+      (orchestrator_turn_id, project_id, task_id, plan_id, graph_id, rule, reason, picked_at)
+    VALUES
+      ('turn_recipe', 'prj_ledger', 'tsk_rounding', 'plan_recipe', NULL, 'recipe',
+       'The recipe supplies its own graph.', '${at}'),
+      ('turn_crew', 'prj_ledger', 'tsk_rounding', 'plan_crew', 'tandem', 'crew',
+       'The crew uses Tandem.', '${at}'),
+      ('turn_steps', 'prj_ledger', 'tsk_rounding', 'plan_steps', NULL, 'crew-steps',
+       'The crew supplies its own steps.', '${at}'),
+      ('turn_person', 'prj_ledger', 'tsk_rounding', 'plan_person', 'solo', 'person',
+       'The person picked Solo.', '${at}');`,
+  );
+  assert.equal(before.version, 32);
+
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrationsThrough(directory, 34));
+    const after = dump(store.db);
+    assert.equal(after.version, 34);
+    assertIntact(before, after);
+    assert.equal(
+      store.db
+        .prepare("SELECT partial FROM pragma_index_list('recipe_runs') WHERE name = ?")
+        .get('recipe_runs_feature')?.partial,
+      1,
+    );
+  } finally {
+    store.close();
+  }
+});
+
 // Claim: a project that saved a design system before enforcement existed keeps refuse, the
 // behaviour it already had, and a project that saves its first version afterwards starts in report.
 // A version 0.3.0 stored with braces in its values still reads, with the braces as plain text, so
