@@ -1272,6 +1272,7 @@ test('a Local planner resolves one path while preserving its draft', async () =>
     const raw = `<|channel|>final <|constrain|>Plan<|message|>${JSON.stringify(draft)}`;
     const { model, calls } = fakeModel(
       [
+        { steps: [{ text: 'I will read the existing file.' }, readOf(1)], stats: {} },
         { steps: [{ text: raw }], stats: {} },
         { steps: [{ text: '{"choice":1}' }], stats: {} },
       ],

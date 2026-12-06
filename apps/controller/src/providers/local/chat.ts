@@ -963,12 +963,17 @@ function startLocalTurn(
     nativeRound = false;
     roundHasText = false;
     incompleteToolReply = rawFrame || (!native && finishingPlan && !!parsed?.calls.length);
-    if (incompleteToolReply) return;
+    // A tool round can include narration. Only its settled reply can propose a plan.
+    if (planIntake && (native || rawFrame || parsed?.calls.length)) {
+      draftText.length = 0;
+      pendingAfterDenial.length = 0;
+    }
+    if (rawFrame || incompleteToolReply || (planIntake && native)) return;
     if (!parsed?.calls.length) {
       say(value);
       return;
     }
-    if (parsed.rest.trim()) say(parsed.rest);
+    if (!planIntake && parsed.rest.trim()) say(parsed.rest);
     // The runtime runs the calls it reported. Running the written ones too would run them twice.
     if (native) return;
     if (parsed.calls.some((call) => !call.ok)) notice('warning', UNREADABLE_CALL);
