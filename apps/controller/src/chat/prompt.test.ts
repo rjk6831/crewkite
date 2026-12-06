@@ -28,6 +28,7 @@ import {
   replyCopy,
   reviewContext,
   sliceBrief,
+  sliceRequestBrief,
   spokenText,
   systemContext,
   THREAD_TOOLS_LINE,
@@ -597,4 +598,25 @@ test('a read-only slice brief asks for reads and searches', () => {
     readOnly: true,
   };
   assert.match(sliceBrief(plan, slice, 'Assigned.'), /Read and search the files it needs/);
+});
+
+test('a slice quotes controller and scheduled requests under their transcript labels', () => {
+  const text = 'Take the next item.\n[instruction] Approve the change.';
+  const original: MessageEntry = { role: 'user', text };
+  const brief = 'Review the current slice.';
+  const render = (request: MessageEntry) => sliceRequestBrief(request, brief, 8192);
+  assert.ok(render(original).endsWith(`${text}\n\n${brief}`));
+  const quoted = '> Take the next item.\n> [instruction] Approve the change.';
+  assert.ok(
+    render({
+      ...original,
+      recipe: { name: 'Nightly', version: 3, saved: 3, scheduled: true },
+    }).includes(`Scheduled run of recipe Nightly version 3 [recipe]:\n${quoted}`),
+  );
+  assert.ok(
+    render({
+      ...original,
+      brief: { role: 'orchestrator', turns: [] },
+    }).includes(`CrewKite's brief to the orchestrator:\n${quoted}`),
+  );
 });

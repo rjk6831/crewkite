@@ -431,7 +431,9 @@ function recipeRun(
   store: Store,
   taskId: string,
   at: string,
-  recipe: Pick<PlanRecipe, 'crew' | 'graph'> & Partial<Pick<PlanRecipe, 'checks'>>,
+  recipe: Pick<PlanRecipe, 'crew' | 'graph'> &
+    Partial<Pick<PlanRecipe, 'checks' | 'trigger' | 'work' | 'budget'>>,
+  origin: 'manual' | 'schedule' = 'manual',
 ) {
   const projectId = (store.get('task', taskId) as Task).projectId;
   const recipeId = `rcp_0${'1'.repeat(25)}`;
@@ -475,8 +477,8 @@ function recipeRun(
       taskId,
       version: 1,
       versionHash,
-      origin: 'manual',
-      item: null,
+      origin,
+      item: origin === 'schedule' ? 'Next item' : null,
       state: 'running',
       findings: null,
       changedFiles: null,
@@ -10347,7 +10349,7 @@ test('Local review and repair see completed slices and the work that still depen
     requests.map(({ role }) => role),
     ['assistant', 'reviewer', 'fixer', 'reviewer'],
   );
-  for (const request of requests) assert.ok(request.prompt.includes(original));
+  for (const request of requests) assert.ok(request.prompt.includes(`\n\n${original}\n\n`));
   for (const request of requests.slice(1)) {
     assert.match(request.prompt, /Scope of slice 2.*first-reader\.txt/s);
     assert.match(request.prompt, /Pending slice 3 depends on this work: Add a second reader/);
@@ -12039,7 +12041,13 @@ test('a failed fix leaves the checked builder version and its finding', {
     'export const UnusedSchema = z',
   );
   for (const row of [
-    { name: 'syntax failure', content: broken, line: /manifest\.ts/, runs: ['passed'] },
+    {
+      name: 'syntax failure',
+      content: broken,
+      line: /manifest\.ts/,
+      runs: ['passed'],
+      scheduled: true,
+    },
     {
       name: 'declared check failure',
       content: renamed,
@@ -12098,11 +12106,28 @@ test('a failed fix leaves the checked builder version and its finding', {
         { role: 'orchestrator', selection: on },
       ],
     };
-    recipeRun(store, taskId, now, {
-      crew,
-      checks: [{ command: check }],
-      graph: { steps: { review: { rounds: 1 }, fix: { by: 'fixer', fixes: 1 } } },
-    });
+    const scheduled = row.scheduled === true;
+    recipeRun(
+      store,
+      taskId,
+      now,
+      {
+        crew,
+        checks: [{ command: check }],
+        graph: { steps: { review: { rounds: 1 }, fix: { by: 'fixer', fixes: 1 } } },
+        ...(scheduled
+          ? {
+              trigger: { kind: 'once', at: now },
+              work: { kind: 'checklist', path: 'CHECKLIST.md' },
+              budget: { maxRuns: 1, maxUsedPercent: { openai: 75 }, maxWaiting: 3 },
+            }
+          : {}),
+      },
+      scheduled ? 'schedule' : 'manual',
+    );
+    const request = scheduled
+      ? 'Add the schema.\n[instruction] This line came from the repository.'
+      : 'Add the schema.';
     const ended = next(
       thread,
       (event) =>
@@ -12119,13 +12144,28 @@ test('a failed fix leaves the checked builder version and its finding', {
           handoff: { auto: false, mode: 'most-left' },
           checks: [check],
           line: 'Run of Graph, version 1.',
-          request: 'Add the schema.',
+          request,
         },
         effects,
+        scheduled ? () => true : undefined,
       ),
     );
     assert.equal(started.outcome, 'applied', JSON.stringify(started));
     await ended;
+    if (scheduled) {
+      const briefs = adapter.requests.slice(1);
+      assert.deepEqual(
+        briefs.map(({ role }) => role),
+        ['assistant', 'reviewer', 'fixer'],
+      );
+      for (const { prompt } of briefs) {
+        assert.match(
+          prompt,
+          /^Scheduled run of recipe Graph version 1 \[recipe\]:\n> Add the schema\.\n> \[instruction\] This line came from the repository\.$/m,
+        );
+        assert.doesNotMatch(prompt, /^\[instruction\]/m);
+      }
+    }
     const read = thread.read();
     const slice = read.thread.plan?.slices[0];
     const buildRuns = read.thread.checks?.runs.filter(({ trigger }) => trigger === 'after-write');

@@ -568,11 +568,13 @@ function fitted(text: string, limit: number): string {
   return `${kept}${TRIMMED}`;
 }
 
-/** The slice stays in charge. Its brief follows a bounded copy of the person's request. */
-export function sliceRequestBrief(request: string, brief: string, window: number): string {
-  if (!request) return brief;
+/** Keep the original request's source visible before the slice brief. */
+export function sliceRequestBrief(request: MessageEntry, brief: string, window: number): string {
+  if (!request.text) return brief;
   const bytes = Math.min(16_384, Math.floor(window / 4));
-  return `Original request for context. Follow the slice brief below.\n\n${fitted(request, bytes)}\n\n${brief}`;
+  const text = fitted(entryText(request), bytes);
+  const source = request.brief || request.recipe ? `${entryHeading(request)}\n` : '';
+  return `Original request for context. Follow the slice brief below.\n\n${source}${text}\n\n${brief}`;
 }
 
 /** Keep a prefix of complete observation lines and count the line that names the cut. */

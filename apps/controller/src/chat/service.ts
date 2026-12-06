@@ -4445,7 +4445,7 @@ export class ChatService {
     const copy = this.plans.laneScratch(task, turn);
     const directory = copy ?? this.scratchDirectory(task.id);
     const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
-    const original = lane && turn.role !== 'challenger' ? this.planRequest(task.id, thread) : '';
+    const original = lane && turn.role !== 'challenger' ? this.planRequest(task.id, thread) : null;
     // Check output can print the lane's physical directory even when the copy has an alias.
     const text =
       copy && turn.selection.family === 'local'
@@ -8232,15 +8232,18 @@ export class ChatService {
   }
 
   /** Use the message that started the plan, including when validation opened a correction turn. */
-  private planRequest(taskId: string, thread: ChatThread): string {
+  private planRequest(taskId: string, thread: ChatThread): MessageEntry | null {
     const planner = thread.plan && this.turn(thread.plan.orchestratorTurnId);
-    if (!planner) return '';
-    const message = this.findEntry(taskId, planner.userMessageId);
-    if (!isPlanCorrection(message)) return message?.text ?? '';
-    const previous = this.turns(taskId).findLast(
-      (turn) => turn.role === 'orchestrator' && turn.sequence < planner.sequence,
-    );
-    return previous ? (this.findEntry(taskId, previous.userMessageId)?.text ?? '') : '';
+    if (!planner) return null;
+    let message = this.findEntry(taskId, planner.userMessageId);
+    if (isPlanCorrection(message)) {
+      const previous = this.turns(taskId).findLast(
+        (turn) => turn.role === 'orchestrator' && turn.sequence < planner.sequence,
+      );
+      message = previous ? this.findEntry(taskId, previous.userMessageId) : undefined;
+    }
+    if (message?.kind !== 'user-message') return null;
+    return { ...this.messageSource(taskId)(message), text: message.text };
   }
 
   /**
