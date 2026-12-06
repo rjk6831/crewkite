@@ -4666,7 +4666,8 @@ export class ChatService {
       systemContext,
       // The packet carries the transcript, so a turn with a packet sends no separate history. With a
       // delta, the history stops where the delta starts, for an adapter that has to start over.
-      history: carries || localLane ? [] : (caught?.history ?? history),
+      history:
+        carries || localLane || this.plans.freshBuild(turn) ? [] : (caught?.history ?? history),
       session,
       // The finish keeps a session only for a writer outside a plan slice. Every other turn's
       // session is never resumed.

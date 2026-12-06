@@ -4,6 +4,7 @@
 //   and turn.completed { stopReason, failure } before the result settles.
 // On stop it reports only completed items, like a native client that drops the open item.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
@@ -4086,7 +4087,7 @@ test('a restart during a plan shows the plan stopped with a line', {
                 chunks: [`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``],
               },
             ],
-            [{ kind: 'text', itemId: 'r', chunks: ['Built.'] }],
+            writes('a.txt', 'Built.\n'),
           ],
         }),
       ],
@@ -6107,7 +6108,11 @@ test('a queued main message starts after the plan finishes its end challenge', {
   const now = createTestClock().now();
   const openai = createScriptedChatAdapter({
     family: 'openai',
-    turns: [ownershipPlan(false), textReply('Built it.'), textReply('Answered the follow-up.')],
+    turns: [
+      ownershipPlan(false),
+      writes('a.txt', 'Built it.\n'),
+      textReply('Answered the follow-up.'),
+    ],
   });
   const anthropic = createScriptedChatAdapter({
     family: 'anthropic',
@@ -11788,6 +11793,204 @@ test('a rule sends a slice to a named builder on Local whose turn carries its na
       needs,
     );
   }
+});
+
+test('an empty writing slice gets one fresh turn before it can finish', {
+  timeout: 30000,
+}, async (t) => {
+  const on: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'default' };
+  const plan = {
+    planId: 'p1',
+    goal: 'Add a file.',
+    slices: [
+      {
+        id: 1,
+        title: 'Add a.txt',
+        brief: 'Add a.txt.',
+        files: [],
+        depends: [],
+        difficulty: 'medium',
+        readOnly: false,
+        doneWhen: [],
+      },
+    ],
+  };
+  for (const changes of [false, true]) {
+    const now = createTestClock().now();
+    const adapter = createScriptedChatAdapter({
+      family: 'openai',
+      turns: [
+        textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
+        textReply('I made the change.'),
+        changes ? writes('a.txt', 'written\n') : textReply('I made the change again.'),
+      ],
+    });
+    const thread = standalone(t, {
+      adapters: new Map([['openai', adapter]]),
+      catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+    });
+    const { store, service, taskId } = thread;
+    store.transaction(() =>
+      service.configure({
+        taskId,
+        crew: {
+          name: 'Plan crew',
+          members: [
+            { role: 'builder', selection: on },
+            { role: 'orchestrator', selection: on },
+          ],
+        },
+        flightMode: 'glide',
+      }),
+    );
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+    );
+    thread.send('Add a.txt.', on);
+    await ended;
+    assert.deepEqual(
+      adapter.requests.map(({ role }) => role),
+      ['orchestrator', 'assistant', 'assistant'],
+    );
+    assert.deepEqual(adapter.requests[2]?.history, []);
+    assert.equal(adapter.requests[2]?.session, null);
+    const read = thread.read();
+    assert.equal(read.thread.plan?.slices[0]?.status, changes ? 'done' : 'failed');
+    assert.equal(read.thread.plan?.phase, changes ? 'finished' : 'stopped');
+    assert.equal(
+      read.messages.filter(
+        ({ text }) => text === 'Slice 1 made no file changes. The builder gets one fresh attempt.',
+      ).length,
+      1,
+    );
+    assert.equal(
+      read.messages.some(({ text }) => text.includes('0 files merged.')),
+      false,
+    );
+  }
+});
+
+test('a syntax-broken fixer leaves the checked builder version and its finding', {
+  timeout: 30000,
+}, async (t) => {
+  // A six-line reduction of a repair that left the schema's method chain on its own.
+  const source = [
+    "import { z } from 'zod';",
+    'export const TaskSchema = z.object({});',
+    'export const TagFilterSchema = z',
+    '  .array(z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/))',
+    '  .max(8)',
+    '  .default([]);',
+    '',
+  ].join('\n');
+  const broken = source.replace(
+    'export const TagFilterSchema = z',
+    '// export const TagFilterSchema was unused and removed',
+  );
+  const check = 'node slice-check.mjs';
+  const on: ChatModelSelection = { family: 'openai', model: 'openai-model', effort: 'default' };
+  const now = createTestClock().now();
+  const plan = {
+    planId: 'p1',
+    goal: 'Add the schema.',
+    slices: [
+      {
+        id: 1,
+        title: 'Add the schema',
+        brief: 'Add the schema.',
+        files: [],
+        depends: [],
+        difficulty: 'medium',
+        readOnly: false,
+        doneWhen: ['custom:1'],
+      },
+    ],
+  };
+  const adapter = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [
+      textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
+      writes('manifest.ts', source),
+      textReply('The schema export is unused.\nFindings: 1'),
+      [...writes('manifest.ts', broken), ...writes('fix-only.txt', 'Discard this change.\n')],
+    ],
+  });
+  const thread = standalone(t, {
+    adapters: new Map([['openai', adapter]]),
+    catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+  });
+  const { store, service, taskId, root } = thread;
+  writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+  writeFileSync(join(root, 'manifest.ts'), broken);
+  assert.equal(spawnSync(process.execPath, ['--check', join(root, 'manifest.ts')]).status, 0);
+  rmSync(join(root, 'manifest.ts'));
+  writeFileSync(
+    join(root, 'slice-check.mjs'),
+    `import { readFileSync } from 'node:fs';
+if (!readFileSync('manifest.ts', 'utf8').includes('export const TagFilterSchema = z')) process.exit(1);
+`,
+  );
+  git(root, ['add', '--', 'package.json', 'slice-check.mjs']);
+  git(root, ['commit', '-qm', 'Declare the slice check'], undefined, {
+    name: 'Fixture',
+    email: 'fixture@example.invalid',
+    at: now,
+  });
+  const crew: ChatCrew = {
+    name: 'Plan crew',
+    members: [
+      { role: 'builder', selection: on },
+      { role: 'reviewer', selection: on },
+      { role: 'fixer', selection: on },
+      { role: 'orchestrator', selection: on },
+    ],
+  };
+  recipeRun(store, taskId, now, {
+    crew,
+    checks: [{ command: check }],
+    graph: { steps: { review: { rounds: 1 }, fix: { by: 'fixer', fixes: 1 } } },
+  });
+  const ended = next(
+    thread,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+  );
+  const started = act(store, (effects) =>
+    service.startRecipeThread(
+      store.get('task', taskId) as Task,
+      {
+        crew,
+        flightMode: 'glide',
+        permissionPolicy: 'allow-all',
+        handoff: { auto: false, mode: 'most-left' },
+        checks: [check],
+        line: 'Run of Graph, version 1.',
+        request: 'Add the schema.',
+      },
+      effects,
+    ),
+  );
+  assert.equal(started.outcome, 'applied', JSON.stringify(started));
+  await ended;
+  const read = thread.read();
+  const slice = read.thread.plan?.slices[0];
+  assert.equal(slice?.status, 'done', read.messages.at(-1)?.text);
+  assert.match(slice?.openFinding ?? '', /manifest\.ts.*The schema export is unused/);
+  assert.equal(slice.doneWhen?.[0]?.status, 'passed');
+  const buildRuns = read.thread.checks?.runs.filter(({ trigger }) => trigger === 'after-write');
+  assert.deepEqual(
+    buildRuns?.map(({ status }) => status),
+    ['passed'],
+  );
+  const build = store.planSlices(taskId)[0]?.merged;
+  assert.deepEqual(build?.paths, ['manifest.ts']);
+  const directory = chatScratchDirectory(dirname(root), taskId);
+  assert.equal(readFileSync(join(directory, 'manifest.ts'), 'utf8'), source);
+  assert.equal(existsSync(join(directory, 'fix-only.txt')), false);
 });
 
 test("a slice's lane takes the review rounds, the fixer and the fix limit its recipe sets", {

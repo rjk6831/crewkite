@@ -6,6 +6,7 @@ import {
   readFileSync,
   readSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -77,7 +78,9 @@ import {
   type SliceRole,
 } from './plan.ts';
 import {
+  checkpointLane,
   copyTree,
+  type LaneCheckpoint,
   laneCopy,
   laneFolder,
   listedConflicts,
@@ -95,11 +98,13 @@ import {
   handoffReason,
   localSliceBrief,
   localSliceReviewContext,
+  oneLine,
   planRetryText,
   reportBrief,
   reportChallengeBrief,
   sliceBrief,
 } from './prompt.ts';
+import { SliceSyntaxError } from './slice-syntax.ts';
 import {
   NO_TAKER_WHY,
   openEffectsLine,
@@ -117,6 +122,12 @@ type Slice = ChatPlanState['slices'][number];
 /** A thread a report recipe's run started. `going` says that run has not ended yet. */
 type ReportThread = { going: boolean };
 type Lane = NonNullable<Slice['lane']>;
+type CheckedLane = {
+  checkpoint?: LaneCheckpoint;
+  base: string;
+  tree: string;
+  doneWhen: NonNullable<Slice['doneWhen']>;
+};
 
 /**
  * A plan with more slices than a recipe run allows fails the way one with more than the schema's
@@ -461,6 +472,8 @@ export class PlanRunner {
   private readonly combining = new Map<string, symbol>();
   /** The checks' output for a slice's fix, by the turn whose gate sent it. */
   private readonly briefs = new Map<string, ChecksOutcome>();
+  private readonly emptyBuilds = new Map<string, Set<number>>();
+  private readonly checkedLanes = new Map<string, Map<number, CheckedLane>>();
   /** The model and effort a Retry picked for a slice, by task and slice, until the slice starts. */
   private readonly retried = new Map<string, ChatModelSelection>();
   /**
@@ -725,6 +738,15 @@ export class PlanRunner {
     return copy;
   }
 
+  /** The replacement for an empty build starts without the earlier attempt in its history. */
+  freshBuild(turn: ChatTurn): boolean {
+    return (
+      turn.role === 'assistant' &&
+      turn.slice !== undefined &&
+      (this.emptyBuilds.get(turn.taskId)?.has(turn.slice) ?? false)
+    );
+  }
+
   /** After any turn settles and the crew chain has moved: read a plan, or move a lane on. */
   settled(turnId: string) {
     this.work((effects) => {
@@ -889,6 +911,8 @@ export class PlanRunner {
     );
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'stopped', slices } });
     this.recipes.delete(task.id);
+    this.emptyBuilds.delete(task.id);
+    this.checkedLanes.delete(task.id);
     this.forgetStops(task.id);
     if (!line) return;
     const text = `Plan stopped: ${cause}.`;
@@ -1055,6 +1079,7 @@ export class PlanRunner {
                 lane: undefined,
                 conflicts: undefined,
                 replan: undefined,
+                openFinding: undefined,
                 ...(slice.doneWhen
                   ? { doneWhen: slice.doneWhen.map((check) => ({ ...check, status: 'pending' })) }
                   : {}),
@@ -1406,38 +1431,47 @@ export class PlanRunner {
       effects.push(() => this.combine(task.id, id, declared));
       return false;
     }
-    // A slice's own changes are what its builder and fixes changed. What only a review or a
-    // challenge changed, such as another slice's merged work in this copy, stays out of the replay.
-    // Every build records. The crew is read live, so a reviewer added before the build's gate ends
-    // still reviews this lane, and the replay needs the build's paths.
+    // A slice owns its builder and fixer edits. An edit made only during a review stays out.
+    const writer = !slice.readOnly && (lane.step === 'build' || lane.step === 'fix');
+    let tree: string;
     try {
       const root = this.host.projectPath(task);
       if (!root || !thread.base) throw Error('The project is no longer registered.');
-      recordStep({
+      const version = recordStep({
         root,
         base: thread.base,
         folder: laneFolder(this.host.scratchDirectory(task.id), id),
-        writer: lane.step === 'build' || lane.step === 'fix',
+        writer,
+        syntax: writer,
       });
+      tree = version.tree;
+      if (writer && !version.paths && !this.keptFeaturePaths(task, thread, plan, id).length) {
+        if (lane.step === 'build') return this.emptyBuild(task, thread, slice);
+        throw new SliceSyntaxError('The repair left the slice with no file changes.');
+      }
+      if (lane.step === 'build') {
+        const attempts = this.emptyBuilds.get(task.id);
+        attempts?.delete(id);
+        if (attempts?.size === 0) this.emptyBuilds.delete(task.id);
+      }
     } catch (error) {
-      this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
-      const why = error instanceof Error ? ` ${error.message}` : '';
-      this.halt(
-        task,
-        `slice ${id} could not record its changes.${why}`.replace(/\.$/, ''),
-        true,
-        'failed',
-      );
-      return false;
+      const why =
+        error instanceof Error ? error.message : 'The slice could not record its changes.';
+      if (
+        lane.step === 'fix' &&
+        error instanceof SliceSyntaxError &&
+        this.keepCheckedLane(task, thread, slice, turn, why)
+      )
+        return true;
+      return this.failWrite(task, thread, id, why);
     }
     if (lane.step === 'build' || lane.step === 'fix') {
-      // The writing turn changed the slice's final state, so no declared check has run on it.
+      // Only the controller's checks may verify a writer's new tree.
       const pending = this.verdicts(task.id, plan, id, null);
-      // The slice's writing turn passes its gate in its own copy before the lane moves on.
-      if (!slice.readOnly && this.gated(thread, id)) {
+      if (writer && this.gated(thread, id)) {
         if (pending) this.put(task, thread, plan, { [id]: pending });
         const step = lane.step;
-        effects.push(() => this.gate(task.id, id, turn.id, step));
+        effects.push(() => this.gate(task.id, id, turn.id, step, tree));
         return true;
       }
       // A slice that declared a check no gate runs now, as in Manual or with the check switched
@@ -1451,6 +1485,10 @@ export class PlanRunner {
       }
       // A crew with no reviewer gets a fix only from the gate. With the checks switched off
       // since, that fix merges.
+      if (writer) {
+        const problem = this.saveCheckedLane(task, thread, slice, tree);
+        if (problem) return this.failWrite(task, thread, id, problem);
+      }
       const fixes = lane.fixes + (lane.step === 'fix' ? 1 : 0);
       const onward = { ...this.onward(thread, slice, lane), fixes };
       this.put(task, thread, plan, { [id]: { ...pending, lane: { ...lane, ...onward } } });
@@ -1480,6 +1518,126 @@ export class PlanRunner {
       ),
     );
     return true;
+  }
+
+  private emptyBuild(task: Task, thread: ChatThread, slice: Slice): boolean {
+    const id = slice.id;
+    const tried = this.emptyBuilds.get(task.id) ?? new Set<number>();
+    if (tried.has(id))
+      return this.failWrite(
+        task,
+        thread,
+        id,
+        'The builder made no file changes in either attempt.',
+      );
+    tried.add(id);
+    this.emptyBuilds.set(task.id, tried);
+    this.host.line(task, `Slice ${id} made no file changes. The builder gets one fresh attempt.`);
+    this.put(task, thread, thread.plan as ChatPlanState, {
+      [id]: { lane: { ...(slice.lane as Lane), pending: true } },
+    });
+    return true;
+  }
+
+  private failWrite(task: Task, thread: ChatThread, id: number, why: string): false {
+    this.put(task, thread, thread.plan as ChatPlanState, {
+      [id]: { status: 'failed', lane: undefined },
+    });
+    this.halt(task, `slice ${id} could not finish. ${why.replace(/\.$/, '')}`, true, 'failed');
+    return false;
+  }
+
+  private saveCheckedLane(
+    task: Task,
+    thread: ChatThread,
+    slice: Slice,
+    tree: string,
+  ): string | null {
+    const root = this.host.projectPath(task);
+    if (!root || !thread.base) return 'The project is no longer registered.';
+    const folder = laneFolder(this.host.scratchDirectory(task.id), slice.id);
+    try {
+      const checkpoint =
+        this.policy(thread).fixLimit > 0
+          ? checkpointLane({ root, base: thread.base, folder, tree })
+          : undefined;
+      const checked = this.checkedLanes.get(task.id) ?? new Map<number, CheckedLane>();
+      const prior = checked.get(slice.id);
+      const record = this.sliceRecord(task.id, thread.plan as ChatPlanState, slice.id);
+      checked.set(slice.id, {
+        ...(checkpoint ? { checkpoint } : {}),
+        base: thread.base,
+        tree,
+        doneWhen: record?.doneWhen ?? [],
+      });
+      this.checkedLanes.set(task.id, checked);
+      if (prior?.checkpoint) rmSync(prior.checkpoint.copy, { recursive: true, force: true });
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'The checked slice could not be saved.';
+    }
+  }
+
+  private keepCheckedLane(
+    task: Task,
+    thread: ChatThread,
+    slice: Slice,
+    turn: ChatTurn,
+    why: string,
+  ): boolean {
+    const checked = this.checkedLanes.get(task.id)?.get(slice.id);
+    if (!checked?.checkpoint || checked.base !== thread.base) return false;
+    const plan = thread.plan as ChatPlanState;
+    const record = this.sliceRecord(task.id, plan, slice.id);
+    if (record)
+      this.host.putSliceRecord({
+        ...record,
+        doneWhen: checked.doneWhen,
+        updatedAt: this.host.now(),
+      });
+    const lane = slice.lane as Lane;
+    const build = lane.build ? this.host.turn(lane.build) : undefined;
+    const review = this.host
+      .turns(task.id)
+      .findLast(
+        (previous) =>
+          previous.slice === slice.id &&
+          (previous.role === 'reviewer' || previous.role === 'challenger') &&
+          build &&
+          previous.sequence > build.sequence &&
+          previous.sequence < turn.sequence,
+      );
+    const quoted = oneLine((review && this.host.reply(review)) ?? '').trim();
+    const openFinding =
+      `The fix was discarded. ${why}${quoted ? ` Finding still open: ${quoted}` : ''}`
+        .slice(0, 400)
+        .toWellFormed();
+    this.host.line(task, `Slice ${slice.id} kept its last checked version. ${openFinding}`);
+    this.put(task, thread, plan, {
+      [slice.id]: {
+        ...(record ? { doneWhen: checked.doneWhen } : {}),
+        openFinding,
+        lane: { ...lane, ...merge, fixes: lane.fixes + 1 },
+      },
+    });
+    return true;
+  }
+
+  /** A Long run retry can recheck its own earlier merge on the current copy. */
+  private keptFeaturePaths(
+    task: Task,
+    thread: ChatThread,
+    plan: ChatPlanState,
+    id: number,
+  ): string[] {
+    if (!this.host.feature?.(task.id)) return [];
+    const retained = this.sliceRecord(task.id, plan, id)?.merged?.paths;
+    if (!retained?.length) return [];
+    const root = this.host.projectPath(task);
+    if (!root || !thread.base) return [];
+    const copy = listChanges(root, this.host.scratchDirectory(task.id), thread.base);
+    const changed = new Set(copy.entries.filter(({ link }) => !link).map(({ path }) => path));
+    return retained.filter((path) => changed.has(path));
   }
 
   /**
@@ -1615,6 +1773,7 @@ export class PlanRunner {
       this.halt(task, `slice ${slice.id} has no family to run on`, true, 'failed');
       return this.host.thread(task.id);
     }
+    this.checkedLanes.get(task.id)?.delete(slice.id);
     const lane: Lane = { step: 'build', pending: true, rounds: 0, fixes: 0, build: null };
     const saved = this.put(task, thread, plan, { [slice.id]: { status: 'running', lane } });
     // A Retry keeps the effort the person picked with the model.
@@ -1708,6 +1867,8 @@ export class PlanRunner {
         evidence !== undefined
           ? localSliceBrief(source, brief, report)
           : sliceBrief(source, brief, slice.assignment.reason, report);
+      if (this.emptyBuilds.get(task.id)?.has(id))
+        text = `The last attempt left no file changes. Make the required edits in this fresh copy.\n\n${text}`;
     } else if (lane.step === 'review') text = this.host.reviewBrief;
     else if (lane.step === 'challenge') text = this.host.challengeBrief;
     else if (lane.step === 'fix') {
@@ -1731,6 +1892,9 @@ export class PlanRunner {
         brief: brief?.brief ?? null,
         folder: laneFolder(this.host.scratchDirectory(task.id), id),
         conflicts: slice.conflicts ?? [],
+        checkpoint: slice.openFinding
+          ? this.checkedLanes.get(task.id)?.get(id)?.checkpoint
+          : undefined,
       });
     if (
       evidence !== undefined &&
@@ -1835,8 +1999,16 @@ export class PlanRunner {
         ),
       );
     let replay: Replay;
+    let kept: string[] = [];
     try {
       if (!root || !thread.base) throw Error('The project is no longer registered.');
+      const checked = this.checkedLanes.get(task.id)?.get(id);
+      const checkpoint = slice.openFinding ? checked?.checkpoint : undefined;
+      if ((slice.openFinding && !checkpoint) || (record?.doneWhen.length && !checked))
+        return refuse(
+          'its last checked version is no longer available. Run it again from the plan card',
+        );
+      kept = this.keptFeaturePaths(task, thread, plan, id);
       replay = slice.readOnly
         ? {
             applied: [],
@@ -1854,8 +2026,11 @@ export class PlanRunner {
             folder,
             resolved,
             ...(record ? { expected: record.base.tree } : {}),
+            ...(checkpoint ? { checkpoint } : {}),
+            ...(!checkpoint && checked?.doneWhen.length ? { expectedLane: checked.tree } : {}),
           });
     } catch (error) {
+      if (resolved) this.rebase(task, thread, plan, slice);
       const failed = this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
       step('failed');
       const why = error instanceof Error ? ` ${error.message}` : '';
@@ -1866,9 +2041,8 @@ export class PlanRunner {
     if (replay.stale) return refuse(...moved(id, 'the thread copy changed outside the plan'));
     const { applied, conflicts, dropped, skipped } = replay;
     if (!conflicts.length) {
-      // A retry can keep the previous candidate and run its checks again without editing it.
-      const kept =
-        this.host.feature?.(task.id) && !replay.paths.length ? (record?.merged?.paths ?? []) : [];
+      if (!slice.readOnly && !replay.paths.length && !kept.length && !resolved)
+        return refuse('the slice has no file changes. Run it again from the plan card');
       const card =
         slice.readOnly || !thread.base
           ? null
@@ -1877,7 +2051,7 @@ export class PlanRunner {
               plan,
               id,
               { commit: thread.base, tree: replay.tree },
-              kept.length ? kept : replay.paths,
+              replay.paths.length ? replay.paths : kept,
               resolved,
             );
       const saved = this.put(task, thread, plan, {
@@ -1890,6 +2064,9 @@ export class PlanRunner {
         },
       });
       step('done');
+      const checked = this.checkedLanes.get(task.id);
+      checked?.delete(id);
+      if (checked?.size === 0) this.checkedLanes.delete(task.id);
       const named = (paths: readonly string[]) =>
         `${listedConflicts(paths).join(', ')}${paths.length > listedConflicts(paths).length ? ' and more' : ''}`;
       const left = [
@@ -2488,7 +2665,7 @@ export class PlanRunner {
    * The gate after a slice's builder or fixer turn, in the slice's own copy. It waits behind the
    * plan's other checks and runs only while the slice still stands on that turn.
    */
-  private gate(taskId: string, id: number, turnId: string, step: 'build' | 'fix') {
+  private gate(taskId: string, id: number, turnId: string, step: 'build' | 'fix', tree: string) {
     const current = () => {
       const plan = this.host.thread(taskId).plan;
       const slice = plan?.phase === 'running' ? find(plan, id) : undefined;
@@ -2504,7 +2681,7 @@ export class PlanRunner {
       this.work((effects) => {
         const task = this.host.task(taskId);
         const slice = current();
-        if (task && slice) this.gateEnded(task, slice, step, result, effects);
+        if (task && slice) this.gateEnded(task, slice, step, tree, result, effects);
       });
       this.host.wakeQueues();
     });
@@ -2519,6 +2696,7 @@ export class PlanRunner {
     task: Task,
     slice: Slice,
     step: 'build' | 'fix',
+    tree: string,
     result: PlanChecks | null,
     effects: Effects,
   ) {
@@ -2543,6 +2721,15 @@ export class PlanRunner {
         result: gateResult(outcome),
       });
     if (typeof outcome === 'string') return fail(outcome);
+    if (
+      outcome.runs.some(
+        (run) =>
+          run.status === 'passed' && (run.copy?.base !== thread.base || run.copy?.tree !== tree),
+      )
+    )
+      return fail(
+        'the checks ran on a different slice tree. Run the slice again from the plan card',
+      );
     // Only the controller's own runs on this state stand for the slice's declared checks.
     verdict = this.verdicts(task.id, plan, id, outcome.runs);
     const policy = this.policy(thread);
@@ -2578,6 +2765,8 @@ export class PlanRunner {
     );
     if (unmet?.length)
       return fail(`${unmetWords(unmet)}. Run slice ${id} again from the plan card`);
+    const problem = this.saveCheckedLane(task, thread, slice, tree);
+    if (problem) return fail(problem);
     const next = this.onward(thread, slice, lane);
     this.put(task, thread, plan, { [id]: { ...verdict, lane: { ...lane, ...next, fixes } } });
     this.pump(task, effects);
@@ -3036,12 +3225,13 @@ export class PlanRunner {
   ): ChatThread {
     // A field set to undefined leaves the record, so the card never carries a stale lane.
     const slices = plan.slices.map((slice) => {
-      const { lane, conflicts, replan, ...rest } = { ...slice, ...changes[slice.id] };
+      const { lane, conflicts, replan, openFinding, ...rest } = { ...slice, ...changes[slice.id] };
       return {
         ...rest,
         ...(lane ? { lane } : {}),
         ...(conflicts ? { conflicts } : {}),
         ...(replan ? { replan } : {}),
+        ...(openFinding ? { openFinding } : {}),
       };
     });
     return this.host.putThread(task, { ...thread, plan: { ...plan, slices } });

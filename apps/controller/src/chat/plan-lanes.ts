@@ -7,6 +7,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -31,6 +32,7 @@ import {
 } from '../host/source.ts';
 import { changedPaths, readScratchCandidates } from './changes.ts';
 import { copyScratch } from './scratch-copy.ts';
+import { checkSliceSyntax } from './slice-syntax.ts';
 
 // Parallel plan slices (ADR 0045, amendment of 2026-10-28). Each slice runs in its own scratch
 // copy, and a finished slice replays onto the thread's copy in plan order. Files compare by blob
@@ -123,7 +125,8 @@ export function recordStep(input: {
   base: string;
   folder: string;
   writer: boolean;
-}): void {
+  syntax?: boolean;
+}): { tree: string; paths: number } {
   const { folder } = input;
   const { lane, startOf, changed } = laneState(input.root, input.base, folder);
   const owned: Owned = existsSync(ownFile(folder))
@@ -139,8 +142,54 @@ export function recordStep(input: {
   const own = input.writer
     ? [...new Set([...owned.own, ...moved])].filter((path) => differs.has(path)).sort()
     : owned.own;
+  if (input.syntax) {
+    for (const path of moved) {
+      const file = lane.get(path);
+      if (file) checkSliceSyntax(laneCopy(folder), file);
+    }
+  }
   const seen = Object.fromEntries(changed.map((path) => [path, stateOf(lane.get(path))]));
   writeFileSync(ownFile(folder), JSON.stringify({ own, seen } satisfies Owned), { mode: 0o600 });
+  return { tree: treeDigest(lane.values()), paths: own.length };
+}
+
+export type LaneCheckpoint = {
+  copy: string;
+  files: CandidateHash[];
+  paths: string[];
+};
+
+/** Keep the slice's delta outside the writing copy. A rejected fixer never supplies replay bytes. */
+export function checkpointLane(input: {
+  root: string;
+  base: string;
+  folder: string;
+  tree: string;
+}): LaneCheckpoint {
+  const { root, base, folder, tree } = input;
+  const { plan, lane, changed } = laneState(root, base, folder);
+  if (treeDigest(lane.values()) !== tree)
+    throw Error('The slice copy changed after the syntax gate.');
+  const own = new Set((JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned).own);
+  const paths = changed.filter((path) => own.has(path));
+  const files = paths.flatMap((path) => {
+    const file = lane.get(path);
+    return file ? [file] : [];
+  });
+  const copy = mkdtempSync(join(folder, 'checked-'));
+  try {
+    for (const file of files) {
+      const source = laneCopy(folder);
+      if (!inside(source, file.path)) throw Error('A checked slice path leads outside its copy.');
+      put(copy, file.path, join(source, file.path), file.mode, constants.COPYFILE_FICLONE);
+    }
+    if (treeDigest(hashCandidateFiles(copy, root, plan)) !== treeDigest(files))
+      throw Error('The checked slice changed while it was saved.');
+    return { copy, files, paths };
+  } catch (error) {
+    rmSync(copy, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /**
@@ -193,13 +242,20 @@ export function replayLane(input: {
   folder: string;
   resolved?: boolean;
   expected?: string;
+  checkpoint?: LaneCheckpoint;
+  expectedLane?: string;
 }): Replay {
   const { root, base, threadScratch, folder } = input;
-  const { plan, lane, startOf, changed } = laneState(root, base, folder);
+  const checkpoint = input.checkpoint;
+  const { plan, lane, startOf, changed } = laneState(root, base, folder, checkpoint);
+  if (input.expectedLane !== undefined && treeDigest(lane.values()) !== input.expectedLane)
+    throw Error('The slice copy changed after its declared checks.');
+  const copy = checkpoint?.copy ?? laneCopy(folder);
   // A lane with no review chain records nothing, and all it changed is its own.
-  const own = existsSync(ownFile(folder))
-    ? new Set((JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned).own)
-    : null;
+  const own =
+    !checkpoint && existsSync(ownFile(folder))
+      ? new Set((JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned).own)
+      : null;
   const thread = byPath(hashCandidateFiles(threadScratch, root, plan));
   const before = treeDigest(thread.values());
   if (input.expected !== undefined && input.expected !== before)
@@ -235,7 +291,17 @@ export function replayLane(input: {
   }
   if (conflicts.length)
     return { applied: [], conflicts, dropped, skipped, paths: [], stale: false, tree: before };
-  const copy = laneCopy(folder);
+  // The projection is the thread's tree with these exact files replaced. Check it before replay
+  // writes anything. A resolve already wrote its paths into the thread copy, so check those too.
+  const projected = new Map(thread);
+  for (const path of clean) {
+    const mine = lane.get(path);
+    if (mine) projected.set(path, mine);
+    else projected.delete(path);
+  }
+  const fromLane = new Set(clean);
+  for (const { path, next } of changedPaths(plan, [...projected.values()]))
+    if (next) checkSliceSyntax(fromLane.has(path) ? copy : threadScratch, next);
   for (const path of clean) {
     const mine = lane.get(path);
     put(threadScratch, path, mine ? join(copy, path) : null, mine?.mode);
@@ -254,7 +320,7 @@ export function replayLane(input: {
 }
 
 /** The lane copy by path, where it started, and the paths it changed since, sorted. */
-function laneState(root: string, base: string, folder: string) {
+function laneState(root: string, base: string, folder: string, checkpoint?: LaneCheckpoint) {
   const plan = scratchPlan(root, base);
   const start = new Map(
     Object.entries(JSON.parse(readFileSync(startFile(folder), 'utf8')) as Record<string, State>),
@@ -265,6 +331,12 @@ function laneState(root: string, base: string, folder: string) {
     const file = baseOf.get(path);
     return file ? { oid: file.oid, mode: file.mode } : null;
   };
+  if (checkpoint) {
+    const files = hashCandidateFiles(checkpoint.copy, root, plan);
+    if (treeDigest(files) !== treeDigest(checkpoint.files))
+      throw Error('The checked slice copy changed.');
+    return { plan, lane: byPath(files), startOf, changed: checkpoint.paths };
+  }
   const lane = byPath(hashCandidateFiles(laneCopy(folder), root, plan));
   const paths = new Set([
     ...changedPaths(plan, [...lane.values()]).map((entry) => entry.path),
@@ -286,8 +358,9 @@ export function resolveBrief(input: {
   brief: string | null;
   folder: string;
   conflicts: readonly string[];
+  checkpoint?: LaneCheckpoint | undefined;
 }): string {
-  const copy = laneCopy(input.folder);
+  const copy = input.checkpoint?.copy ?? laneCopy(input.folder);
   let room = TOTAL_CHARACTERS;
   const files = input.conflicts.map((path) => {
     const text = readText(join(copy, path));
@@ -338,14 +411,14 @@ function inside(root: string, path: string): boolean {
 }
 
 /** Write one regular file from `from` at `path` under `root`, or remove it when `from` is null. */
-function put(root: string, path: string, from: string | null, mode?: string) {
+function put(root: string, path: string, from: string | null, mode?: string, flags = 0) {
   const target = join(root, path);
   rmSync(target, { recursive: true, force: true });
   if (from === null) return;
   const state = lstatSync(from);
   if (!state.isFile()) throw new Error(`${path} is not a regular file.`);
   mkdirSync(dirname(target), { recursive: true });
-  copyFileSync(from, target);
+  copyFileSync(from, target, flags);
   chmodSync(target, mode === '100755' ? 0o755 : 0o644);
 }
 

@@ -484,6 +484,8 @@ export const ChatPlanStateSchema = z
           doneWhen: z.array(ChatPlanDoneWhenSchema).max(MAX_DONE_WHEN).optional(),
           /** Why the slice's write was refused, and the step that runs it on the copy as it is. */
           replan: z.string().min(1).max(400).optional(),
+          /** A finding kept open when the slice merged its last checked version. */
+          openFinding: z.string().min(1).max(400).optional(),
         }),
       )
       .min(1)

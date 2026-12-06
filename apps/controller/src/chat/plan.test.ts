@@ -955,6 +955,24 @@ test('a slice replays only its own changes, and a blocked slice writes nothing u
 // credit spending for its family and the provider reports credits it can spend. Without that
 // permission, or without usable credits, the slice moves on as before. Credits never outrank a
 // family with allowance left, whatever the mode.
+test('a syntax failure in the projected merge leaves clean paths unapplied', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-merge-syntax-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const threadScratch = join(directory, 'chat', 'scratch');
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  const folder = laneFolder(threadScratch, 1);
+  const input = { root, base, threadScratch, folder };
+  prepareLaneCopy(input);
+  writeFileSync(join(laneCopy(folder), 'net.mjs'), 'export const net = 1;\n');
+  writeFileSync(join(laneCopy(folder), 'clean.txt'), 'change\n');
+  writeFileSync(join(threadScratch, 'net.mjs'), 'export const net = 2;\n');
+  assert.deepEqual(replayLane(input).conflicts, ['net.mjs']);
+  writeFileSync(join(threadScratch, 'net.mjs'), 'export const net = ;\n');
+  assert.throws(() => replayLane({ ...input, resolved: true }), /net\.mjs.*syntax gate/);
+  assert.equal(existsSync(join(threadScratch, 'clean.txt')), false);
+});
+
 test('a crew model at zero allowance keeps its slices when credits it may spend carry it', () => {
   const sol = { family: 'openai' as const, model: 'openai-model', effort: 'high' as const };
   const argon = { family: 'google' as const, model: 'google-model', effort: 'default' as const };
