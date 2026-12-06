@@ -4,6 +4,7 @@ import { ChatPlanSliceSchema } from '@crewkite/contracts';
 type Draft = Record<string, unknown>;
 
 const MAX_REPLY_BYTES = 65_000;
+const MAX_PATH_CHOICES = 12;
 const FINAL =
   /(?:^(?:<\|start\|>assistant)?|<\|end\|>\s*(?:<\|start\|>assistant)?)<\|channel\|>final(?:[ \t]+<\|constrain\|>[^<>]*)?<\|message\|>/;
 const HEADING = /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*$/im;
@@ -124,7 +125,8 @@ export function normalizeLocalPlan(
   choices: readonly LocalPathChoice[] = [],
 ): { draft: Draft; questions: LocalPathQuestion[] } {
   const known = new Set(paths);
-  const folders = Map.groupBy(paths, (path) => posix.dirname(path));
+  const folders = Map.groupBy(known, (path) => posix.dirname(path));
+  const basenames = Map.groupBy(known, (path) => posix.basename(path));
   const questions: LocalPathQuestion[] = [];
   const slices = Array.isArray(draft.slices)
     ? draft.slices.map((slice: unknown, index) => {
@@ -149,15 +151,26 @@ export function normalizeLocalPlan(
               if (typeof path !== 'string' || known.has(path) || !validPath.safeParse(path).success)
                 return path;
               const folder = posix.dirname(path);
-              const candidates = folders.get(folder) ?? [];
+              const siblings = folders.get(folder) ?? [];
               const stem = posix.basename(path, posix.extname(path));
-              const near = candidates.filter(
+              const near = siblings.filter(
                 (candidate) =>
                   posix.extname(candidate) === posix.extname(path) &&
                   posix.basename(candidate).startsWith(stem),
               );
               const exact = namedSymbol(slice, near, symbols);
               if (exact) return exact;
+              // An invented directory can still have a real basename elsewhere in the copy.
+              const sameName = basenames.get(posix.basename(path)) ?? [];
+              const grounded = near.length
+                ? near
+                : [
+                    ...sameName.filter((candidate) => candidate.startsWith(`${folder}/`)),
+                    ...sameName,
+                  ];
+              const candidates = [...new Set([...grounded, ...siblings])]
+                .filter((candidate) => validPath.safeParse(candidate).success)
+                .slice(0, MAX_PATH_CHOICES);
               const allowNew = slice.readOnly === false;
               const chosen = choices.find(
                 (choice) => choice.slice === index && choice.path === path,

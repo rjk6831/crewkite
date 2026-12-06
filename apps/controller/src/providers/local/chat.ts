@@ -1649,8 +1649,10 @@ function startLocalTurn(
       if (question.allowNew) options.push(null);
       if (!options.length) return null;
       const choices = options.map((path, index) => [index + 1, path ?? 'Create the named file']);
+      const unresolved = choices.length + 1;
+      choices.push([unresolved, 'Path unresolved']);
       const system =
-        'Choose one listed option for this plan path. Reply with an object containing only the choice number.';
+        'Choose the existing file this slice needs. Choose create only when the slice calls for a new file at the named path. Choose unresolved if you cannot tell. Reply with an object containing only the choice number.';
       const message = JSON.stringify({
         request: planIntake?.request,
         path: question.path,
@@ -1716,9 +1718,9 @@ function startLocalTurn(
         return null;
       }
       const checked = z
-        .strictObject({ choice: z.number().int().min(1).max(options.length) })
+        .strictObject({ choice: z.number().int().min(1).max(choices.length) })
         .safeParse(chosen);
-      if (!checked.success) return null;
+      if (!checked.success || checked.data.choice === unresolved) return null;
       return {
         slice: question.slice,
         path: question.path,

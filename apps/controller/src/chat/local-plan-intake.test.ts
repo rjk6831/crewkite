@@ -67,7 +67,7 @@ test('Local intake keeps an archived-style draft through framing and scope error
         {
           slice: 1,
           path: 'src/run.ts',
-          files: options.paths,
+          files: ['src/runner.ts', 'src/run.test.ts', 'src/manifest.ts'],
           allowNew: true,
         },
       ]);
@@ -95,6 +95,39 @@ test('Local intake keeps an archived-style draft through framing and scope error
     assert.deepEqual(normalized.questions, [], row.name);
     assert.deepEqual(validatePlan(normalized.draft, true), { plan: draft }, row.name);
   }
+
+  // The recorded correction dropped the directory containing the existing manifest.
+  const missing = 'packages/manifest.ts';
+  const existing = 'packages/bench/src/manifest.ts';
+  const wrongDirectory = { ...draft, slices: [{ ...draft.slices[0], files: [missing] }] };
+  const tree = {
+    ...options,
+    paths: [...options.paths, existing, 'packages/README.md'],
+  };
+  const grounded = normalizeLocalPlan(wrongDirectory, tree);
+  assert.deepEqual(grounded.questions, [
+    {
+      slice: 0,
+      path: missing,
+      files: [existing, 'src/manifest.ts', 'packages/README.md'],
+      allowNew: true,
+    },
+  ]);
+  const selected = (chosen: string | null) =>
+    normalizeLocalPlan(wrongDirectory, tree, [{ slice: 0, path: missing, chosen }]);
+  assert.deepEqual(selected(existing), {
+    draft: { ...wrongDirectory, slices: [{ ...draft.slices[0], files: [existing] }] },
+    questions: [],
+  });
+  assert.deepEqual(selected('other/manifest.ts'), grounded);
+  assert.deepEqual(selected(null), { draft: wrongDirectory, questions: [] });
+  const crowded = {
+    ...tree,
+    paths: [existing, ...Array.from({ length: 20 }, (_, index) => `pkg${index}/manifest.ts`)],
+  };
+  const [question] = normalizeLocalPlan(wrongDirectory, crowded).questions;
+  assert.equal(question.files.length, 12);
+  assert.equal(question.files[0], existing);
 
   const content = JSON.stringify(draft);
   assert.equal(readLocalPlan(`<|channel|>commentary to=functions.edit<|message|>${content}`), null);

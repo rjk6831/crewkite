@@ -1282,7 +1282,8 @@ test('a Local planner resolves one path while preserving its draft', async () =>
   const { root, scratch, clock, request } = fixture();
   try {
     writeFileSync(join(scratch, 'src/f1.ts'), 'export const found = true;\n');
-    const slices = ['src/f1.ts', 'src/missing.ts'].map((path, index) => ({
+    const missing = 'other/f1.ts';
+    const slices = ['src/f1.ts', missing].map((path, index) => ({
       id: index + 1,
       title: `Change slice ${index + 1}`,
       brief: 'Make the requested change.',
@@ -1293,43 +1294,54 @@ test('a Local planner resolves one path while preserving its draft', async () =>
     }));
     const draft = { planId: 'p1', goal: 'Change the first file.', slices };
     const raw = `<|channel|>final <|constrain|>Plan<|message|>${JSON.stringify(draft)}`;
-    const { model, calls } = fakeModel(
-      [
-        { steps: [{ text: 'I will read the existing file.' }, readOf(1)], stats: {} },
-        { steps: [{ text: raw }], stats: {} },
-        { steps: [{ text: '{"choice":1}' }], stats: {} },
-      ],
-      clock,
-      undefined,
-      true,
-    );
-    const turn = start(
-      model,
-      8192,
-      request(0, {
-        role: 'orchestrator',
-        readOnly: true,
-        localPlan: { request: draft.goal, checks: ['custom:4'], required: false },
-      }),
-      { structuredOutput: true },
-    );
-    const result = await turn.handle.result;
-    assert.equal(result.stopReason, 'done', JSON.stringify(result.failure));
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1].tools, []);
-    assert.ok(calls[1].structured);
-    assert.match(calls[1].chat.at(-1)?.content ?? '', /src\/f1\.ts.*Create the named file/);
-    const decoded: {
-      planId: string;
-      slices: ((typeof slices)[number] & { doneWhen: string[] })[];
-    } = JSON.parse(result.assistantText.split('\n')[1]);
-    assert.equal(decoded.planId, draft.planId);
-    assert.deepEqual(
-      decoded.slices.map(({ id, title, brief, depends }) => ({ id, title, brief, depends })),
-      slices.map(({ id, title, brief, depends }) => ({ id, title, brief, depends })),
-    );
-    assert.ok(decoded.slices[1].files.every((path: string) => path !== 'src/missing.ts'));
-    assert.deepEqual(decoded.slices[1].doneWhen, ['custom:4']);
+    for (const [index, expected] of ['src/f1.ts', missing, null].entries()) {
+      const { model, calls } = fakeModel(
+        [
+          { steps: [{ text: 'I will read the existing file.' }, readOf(1)], stats: {} },
+          { steps: [{ text: raw }], stats: {} },
+          { steps: [{ text: JSON.stringify({ choice: index + 1 }) }], stats: {} },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, {
+          role: 'orchestrator',
+          readOnly: true,
+          localPlan: { request: draft.goal, checks: ['custom:4'], required: false },
+        }),
+        { structuredOutput: true },
+      );
+      const result = await turn.handle.result;
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1].tools, []);
+      assert.ok(calls[1].structured);
+      assert.match(
+        calls[1].chat.at(-1)?.content ?? '',
+        /src\/f1\.ts.*Create the named file.*Path unresolved/,
+      );
+      if (expected === null) {
+        assert.equal(result.stopReason, 'error');
+        assert.match(result.failure?.message ?? '', /unresolved path: "other\/f1\.ts"/);
+        assert.equal(result.assistantText, '');
+        continue;
+      }
+      assert.equal(result.stopReason, 'done', JSON.stringify(result.failure));
+      const decoded: {
+        planId: string;
+        slices: ((typeof slices)[number] & { doneWhen: string[] })[];
+      } = JSON.parse(result.assistantText.split('\n')[1]);
+      assert.equal(decoded.planId, draft.planId);
+      assert.deepEqual(
+        decoded.slices.map(({ id, title, brief, depends }) => ({ id, title, brief, depends })),
+        slices.map(({ id, title, brief, depends }) => ({ id, title, brief, depends })),
+      );
+      assert.deepEqual(decoded.slices[1].files, [expected]);
+      assert.deepEqual(decoded.slices[1].doneWhen, ['custom:4']);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
