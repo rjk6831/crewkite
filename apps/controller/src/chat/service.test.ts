@@ -8159,20 +8159,17 @@ const writes = (path: string, content: string): ChatScriptStep[] => [
 const released = (home: string, seconds: number) =>
   [
     `const release = ${JSON.stringify(join(home, 'release'))};`,
-    "const { watch } = await import('node:fs');",
     'await new Promise((resolve) => {',
     '  const timer = setTimeout(() => {',
     `    console.log('gate: nobody released this check within ${seconds} seconds');`,
     '    process.exit(3);',
     `  }, ${seconds * 1000});`,
-    `  const watcher = watch(${JSON.stringify(home)}, () => go());`,
-    // A watch can miss a file made just after it starts, so a slow poll backs it up.
+    // The release file is the gate. The command sandbox can refuse a filesystem watcher.
     '  const poll = setInterval(() => go(), 100);',
     '  const go = () => {',
     '    if (!existsSync(release)) return;',
     '    clearTimeout(timer);',
     '    clearInterval(poll);',
-    '    watcher.close();',
     '    resolve();',
     '  };',
     '  go();',
@@ -9272,7 +9269,11 @@ test('two slices in parallel gate in their own copies with their own dependency 
   assert.equal(granted.outcome, 'applied');
   assert.deepEqual(plan.read().thread.grants, [{ kind: 'command', route: 'local' }]);
   writeFileSync(join(dirname(plan.root), 'release'), '');
-  assert.equal(await plan.ended, 'Crew finished: 2 slices, 0 reviews, 0 fixes.');
+  assert.equal(
+    await plan.ended,
+    'Crew finished: 2 slices, 0 reviews, 0 fixes.',
+    plan.lines().join('\n'),
+  );
   const runs = plan.runs();
   assert.deepEqual(
     runs
