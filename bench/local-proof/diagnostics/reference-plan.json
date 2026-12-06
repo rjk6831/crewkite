@@ -24,7 +24,11 @@
       "id": 3,
       "title": "cli.ts main and usage",
       "brief": "Add an optional repeatable --tag argument to the bench CLI run command, for example --tag composer --tag client. Match tags exactly using the existing task-manifest tag syntax. Move that validation into one exported schema in manifest.ts and use it at the CLI boundary. Preserve first appearance order and deduplicate repeated flags. Invalid spellings must be usage errors with exit status 2. The verify and report subcommands must reject --tag with usage status 2. Pass the normalized tags into runBench. A filter that excludes all eligible tasks still produces the normal run report and keeps the existing no-tasks run exit status.\n\nUpdate tests for the new behavior. Keep existing selection, output, and verification behavior when no filter is supplied. Use no new dependencies. Run node --test packages/bench/src/manifest.test.ts packages/bench/src/run.test.ts and leave the completed changes in the checkout.\n\npackages/bench/src/cli.ts main usage",
-      "files": ["packages/bench/src/cli.ts", "packages/bench/src/manifest.test.ts", "packages/bench/src/run.test.ts"],
+      "files": [
+        "packages/bench/src/cli.ts",
+        "packages/bench/src/manifest.test.ts",
+        "packages/bench/src/run.test.ts"
+      ],
       "depends": [1, 2],
       "difficulty": "medium",
       "readOnly": false
