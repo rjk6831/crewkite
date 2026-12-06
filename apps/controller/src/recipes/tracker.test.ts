@@ -726,8 +726,8 @@ test('a run that changes nothing reads no-change, and a failed or stopped plan r
   };
   const rows: Row[] = [
     {
-      name: 'a plan that changes nothing',
-      openai: [planOf(1), reply('Nothing needs to change.')],
+      name: 'a read-only plan that changes nothing',
+      openai: [planOf(1, true), reply('Nothing needs to change.')],
       act: toEnd,
       expect: ['no-change', 0, null, true],
     },
@@ -1052,8 +1052,8 @@ test('a restart recomputes a run that was running or asked', { timeout: 60000 },
       expect: ['asked', null, null],
     },
     {
-      name: 'a stopped plan that changed nothing',
-      openai: [planOf(2), reply('Nothing to change.')],
+      name: 'a paused read-only plan that changed nothing',
+      openai: [planOf(2, true), reply('Nothing to change.')],
       mode: 'balanced',
       before: pause,
       expect: ['stopped', null, 'Plan paused: 1 slice has not run. Run it from the plan card.'],
@@ -1708,7 +1708,7 @@ test('a report run refuses a plan with a writing slice', { timeout: 60000 }, asy
   const change = harness(t, {
     crew: crewOf('orchestrator', 'builder'),
     request: lead,
-    openai: [planOf(1, false), reply('Built.')],
+    openai: [planOf(1, false), write('export const net = 1;\n', 'Built.')],
   });
   await change.until(reportEnds);
   await change.quiet();
@@ -1720,7 +1720,7 @@ test('a report run refuses a plan with a writing slice', { timeout: 60000 }, asy
   assert.equal(entries(change).at(-1)?.text, crewLine);
   assert.deepEqual(ended(change), [`finished: ${crewLine}`]);
   assert.deepEqual(change.notices, [{ kind: 'finished', line: crewLine }]);
-  assert.equal(change.run().state, 'no-change');
+  assert.deepEqual([change.run().state, change.run().changedFiles], ['ready', 1]);
   assert.equal(change.store.chatThread(change.taskId)?.plan?.report, undefined);
   const reportLine = 'Report finished: 1 finding stands.';
   const report = harness(t, {
