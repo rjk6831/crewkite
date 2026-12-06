@@ -11,7 +11,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { receipt } from './receipt.mjs';
+import { receipt, trackModelLog } from './receipt.mjs';
 
 const [arm, candidateArg, trialArg, mode] = process.argv.slice(2);
 if (
@@ -125,37 +125,34 @@ const childExit = (child) =>
     child.once('exit', (status, signal) => done({ status, signal }));
   });
 let observer;
-let observerExit;
 let run;
+let launchError;
 try {
   if (!preflight) {
     const log = openSync(join(trial, 'model-log.jsonl'), 'wx');
     try {
-      observer = spawn(
-        process.env.LOCAL_PROOF_LMS ?? join(home, '.lmstudio/bin/lms'),
-        ['log', 'stream', '--source', 'model', '--stats', '--json'],
-        { stdio: ['ignore', log, 'pipe'] },
+      observer = trackModelLog(
+        spawn(
+          process.env.LOCAL_PROOF_LMS ?? join(home, '.lmstudio/bin/lms'),
+          ['log', 'stream', '--source', 'model', '--stats', '--json'],
+          { stdio: ['ignore', log, 'pipe'] },
+        ),
       );
     } finally {
       closeSync(log);
     }
-    observerExit = childExit(observer);
-    const ready = Promise.withResolvers();
+    const deadline = Promise.withResolvers();
     const timeout = setTimeout(
-      () => ready.reject(new Error('Model log stream did not open.')),
+      () => deadline.reject(new Error('Model log stream did not open.')),
       10_000,
     );
-    let stderr = '';
-    observer.stderr.on('data', (chunk) => {
-      stderr = (stderr + chunk.toString()).slice(-4096);
-      if (stderr.includes('Streaming logs from LM Studio')) ready.resolve();
-    });
     try {
       await Promise.race([
-        ready.promise,
-        observerExit.then(({ status }) => {
-          throw new Error(`Model log stream closed: ${status}`);
+        observer.ready,
+        observer.exited.then(({ status, signal, error }) => {
+          throw new Error(`Model log stream closed: ${error ?? signal ?? status}`);
         }),
+        deadline.promise,
       ]);
     } finally {
       clearTimeout(timeout);
@@ -167,15 +164,36 @@ try {
     { cwd: trial, env: environment, stdio: 'inherit' },
   );
   run = await childExit(controller);
+} catch (error) {
+  launchError = error.message;
 } finally {
-  if (observer) {
-    observer.kill('SIGINT');
-    await observerExit;
-  }
+  await observer?.stop();
 }
 
+const checkoutSeed = join(trial, 'checkout');
+const writeReceipt = (grading) => {
+  const result = receipt(trial, {
+    arm,
+    commit,
+    scored: false,
+    preflight,
+    run: run ?? null,
+    launchError: launchError ?? null,
+    observer: observer?.state ?? null,
+    ...grading,
+  });
+  writeFileSync(join(trial, 'receipt.json'), `${JSON.stringify(result, null, 2)}\n`, {
+    flag: 'wx',
+  });
+  console.log(`Receipt: ${join(trial, 'receipt.json')}`);
+  return result;
+};
+if (launchError || run.signal) {
+  writeReceipt({ checkout: checkoutSeed, gradeStatus: null });
+  console.error(launchError ?? `The controller exited on ${run.signal}; grading withheld.`);
+  process.exit(1);
+}
 if (preflight && run.status !== 0) process.exit(run.status ?? 1);
-if (run.signal) throw new Error(`The controller exited on ${run.signal}; grading withheld.`);
 
 // The controller has exited. Only the protected grading process gets the public suite dependencies.
 const dependencies = join(candidate, 'packages/bench/node_modules');
@@ -189,7 +207,7 @@ if (
 ) {
   throw new Error('The runner reported a scratch path outside its trial home.');
 }
-const checkout = !preflight && scratch && existsSync(scratch) ? scratch : join(trial, 'checkout');
+const checkout = !preflight && scratch && existsSync(scratch) ? scratch : checkoutSeed;
 const grade = spawnSync(node, [join(primary, 'run-grade.mjs'), checkout, candidate], {
   cwd: trial,
   encoding: 'utf8',
@@ -197,18 +215,11 @@ const grade = spawnSync(node, [join(primary, 'run-grade.mjs'), checkout, candida
 });
 const gradeLog = (grade.stdout ?? '') + (grade.stderr ?? '');
 writeFileSync(join(trial, 'grade.log'), gradeLog, { flag: 'wx' });
-const result = receipt(trial, {
-  arm,
-  commit,
-  scored: false,
-  preflight,
-  run,
+const result = writeReceipt({
   checkout,
   gradeStatus: grade.status,
   gradeError: grade.error?.message ?? null,
 });
-writeFileSync(join(trial, 'receipt.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });
-console.log(`Receipt: ${join(trial, 'receipt.json')}`);
 process.exitCode = preflight
   ? Number(
       grade.status !== 1 ||
@@ -217,4 +228,4 @@ process.exitCode = preflight
         result.grade.failed !== 2 ||
         !result.grade.originalsPassed,
     )
-  : Number(run.status !== 0 || !result.grade.passedGate);
+  : Number(!result.passed);

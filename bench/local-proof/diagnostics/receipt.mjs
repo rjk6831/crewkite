@@ -41,6 +41,40 @@ function gradeResult(log, status) {
   };
 }
 
+export function trackModelLog(child) {
+  const at = () => new Date().toISOString();
+  const state = { startedAt: at(), readyAt: null, stopRequestedAt: null, exit: null };
+  const ready = Promise.withResolvers();
+  const exited = Promise.withResolvers();
+  const finish = (status, signal, error = null) => {
+    if (state.exit) return;
+    state.exit = { at: at(), status, signal, error };
+    exited.resolve(state.exit);
+  };
+  child.once('exit', (status, signal) => finish(status, signal));
+  child.once('error', (error) => finish(null, null, error.message));
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    if (state.readyAt) return;
+    stderr = (stderr + chunk.toString()).slice(-4096);
+    if (stderr.includes('Streaming logs from LM Studio')) {
+      state.readyAt = at();
+      ready.resolve();
+    }
+  });
+  return {
+    state,
+    ready: ready.promise,
+    exited: exited.promise,
+    async stop() {
+      if (!state.exit && child.exitCode === null && child.signalCode === null) {
+        if (child.kill('SIGINT')) state.stopRequestedAt = at();
+      }
+      await exited.promise;
+    },
+  };
+}
+
 export function receipt(trial, details = {}) {
   const from = (name) => read(join(trial, name));
   const json = (name) => JSON.parse(from(name) || 'null');
@@ -53,28 +87,51 @@ export function receipt(trial, details = {}) {
     /^Slice \d+ finished: [1-9]\d* files? merged\./.test(text),
   );
   const modelCalls = [];
+  let invalidLogEntries = 0;
   for (const line of from('model-log.jsonl').split('\n').filter(Boolean)) {
     let entry;
     try {
       entry = JSON.parse(line);
     } catch {
-      // The stream can be interrupted in the middle of its last record.
+      invalidLogEntries++;
       continue;
     }
-    if (entry.data?.type === 'llm.prediction.input') modelCalls.push(entry.timestamp);
+    if (entry?.data?.type === 'llm.prediction.input') {
+      if (Number.isFinite(entry.timestamp)) modelCalls.push(entry.timestamp);
+      else invalidLogEntries++;
+    }
   }
   const start = Date.parse(runner?.startedAt);
+  const observer = details.observer ?? null;
+  const coverageComplete = Boolean(
+    observer?.stopRequestedAt &&
+      observer.exit &&
+      !observer.exit.error &&
+      Date.parse(observer.readyAt) <= start &&
+      Date.parse(observer.exit.at) >= Date.parse(runner?.exitedAt) &&
+      invalidLogEntries === 0 &&
+      (!runner?.finishedAt ||
+        modelCalls.some((at) => at >= start && at <= Date.parse(runner.finishedAt))),
+  );
   const milestone = (at) => {
     if (!at || !Number.isFinite(start)) return null;
     const end = Date.parse(at);
     return {
       at,
       seconds: (end - start) / 1000,
-      calls: modelCalls.filter((call) => call >= start && call <= end).length,
+      calls: details.preflight
+        ? 0
+        : coverageComplete
+          ? modelCalls.filter((call) => call >= start && call <= end).length
+          : null,
     };
   };
+  const grade = gradeResult(from('grade.log'), details.gradeStatus);
   return {
     ...details,
+    passed: details.preflight
+      ? null
+      : details.run?.status === 0 && grade.passedGate && coverageComplete,
     runner,
     milestones: {
       admittedPlan: milestone(runner?.admittedAt),
@@ -82,6 +139,7 @@ export function receipt(trial, details = {}) {
       finished: milestone(runner?.finishedAt),
       stopped: runner?.finishedAt ? null : milestone(runner?.exitedAt),
     },
+    observer: observer && { ...observer, coverageComplete, invalidLogEntries },
     modelCallsObserved: modelCalls.length,
     phase: state?.thread.plan?.phase ?? null,
     slices: (state?.thread.plan?.slices ?? []).map(
@@ -109,6 +167,6 @@ export function receipt(trial, details = {}) {
     stopLines: messages
       .filter(({ text }) => /\b(?:stopped|halted)\b/i.test(text))
       .map(({ text }) => text),
-    grade: gradeResult(from('grade.log'), details.gradeStatus),
+    grade,
   };
 }
