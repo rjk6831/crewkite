@@ -21,9 +21,7 @@ const { readLocalPlan, normalizeLocalPlan } = await load(
 const { assignPlan, doneWhenProblem, ruledOut, validatePlan } = await load(
   'apps/controller/src/chat/plan.ts',
 );
-const { resolveLocalSliceScope, sourceSymbols } = await load(
-  'apps/controller/src/chat/repo-map.ts',
-);
+const { outlineRepo, resolveLocalSliceScope } = await load('apps/controller/src/chat/repo-map.ts');
 const { localSliceFits } = await load('apps/controller/src/providers/local/budget.ts');
 const model = { family: 'local', model: 'openai/gpt-oss-20b', effort: 'default' };
 const checks = ['custom:1'];
@@ -36,8 +34,15 @@ const paths = [...contents.keys()];
 const files = Object.fromEntries(
   paths.map((path) => [path, { bytes: Buffer.byteLength(contents.get(path)), image: false }]),
 );
+const outline = outlineRepo({
+  files: paths.map((path) => ({ path, bytes: files[path].bytes })),
+  read: (path) => contents.get(path),
+});
 const symbols = new Map(
-  paths.map((path) => [path, sourceSymbols(path, contents.get(path)).map(({ name }) => name)]),
+  outline.map(([path, ...lines]) => [
+    path,
+    lines.flatMap((line) => /^ {2}\S+ ([\w$]+)/.exec(line)?.[1] ?? []),
+  ]),
 );
 const excluded = ruledOut(readPrimary('task.md'));
 const targets = ['manifest.ts', 'cli.ts', 'runner.ts', 'report.ts'].map(
@@ -78,9 +83,9 @@ function replay(trial) {
     symbols: (path) => symbols.get(path),
   });
   const row = { trial, draftCall: first.call, slices: draft.slices.length };
-  if (questions.length) return { ...row, admitted: false, questions };
   const checked = validatePlan(draft, true);
   if (checked.error) return { ...row, admitted: false, reason: checked.error };
+  if (questions.length) return { ...row, admitted: false, questions };
   const { plan } = checked;
   const checkProblem = doneWhenProblem(plan.slices, checks);
   if (checkProblem) return { ...row, admitted: false, reason: checkProblem };
