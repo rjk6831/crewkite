@@ -774,6 +774,8 @@ const HARMONY_OPENERS = [
 ];
 const HARMONY_CALL =
   /^(?:(?:<\|start\|>assistant)?(?:<\|channel\|>(?:analysis|commentary))? )?to=functions\.[a-z_][\w-]*(?=(?: code)?<\||\s*$)/;
+const FENCE_OPENERS = ['```', '~~~'];
+const FENCE_ROW = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n?$/;
 const DECLINED_PLAN =
   /^(?:Plan incomplete[.!]?|(?:(?:I['’]m )?sorry, but )?I (?:can['’]t|cannot|couldn['’]t) (?:complete|do|plan) (?:this|that|the) (?:task|work|request)(?: right now)?[.!]?)$/i;
 
@@ -948,22 +950,12 @@ function startLocalTurn(
   let finishingPlan = false;
   let exhaustedReads = false;
   let written: TextToolCall[] = [];
-  const speak = (chunk: string) => {
+  const speakText = (chunk: string) => {
     if (holding) {
       held += chunk;
       return;
     }
     const value = held + chunk;
-    const lead = value.trimStart();
-    // Hold an opening runtime frame across chunks. A frame quoted in prose stays in the reply.
-    if (
-      !roundHasText &&
-      HARMONY_OPENERS.some((open) => open.startsWith(lead) || lead.startsWith(open))
-    ) {
-      held = value;
-      holding = HARMONY_OPENERS.some((open) => lead.startsWith(open));
-      return;
-    }
     const from = heldFrom(value);
     const spoken = value.slice(0, from.at);
     roundHasText ||= !!spoken.trim();
@@ -971,10 +963,54 @@ function startLocalTurn(
     held = value.slice(from.at);
     holding = from.open;
   };
+  let atLineStart = true;
+  let fence = '';
+  let frameTail = '';
+  let rawFrame = false;
+  const speak = (chunk: string) => {
+    if (rawFrame) return;
+    const value = frameTail + chunk;
+    frameTail = '';
+    let end = 0;
+    // A runtime call can follow narration. Hold a possible header across fragments, and
+    // leave examples in quoted prose and fenced code intact.
+    for (const row of value.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+      const line = row[0];
+      const complete = line.endsWith('\n');
+      if (atLineStart) {
+        const lead = line.trimStart();
+        const runtime =
+          !fence && HARMONY_OPENERS.some((open) => open.startsWith(lead) || lead.startsWith(open));
+        const fenceLead = line.replace(/^ {0,3}/, '');
+        const couldFence = FENCE_OPENERS.some(
+          (open) => open.startsWith(fenceLead) || fenceLead.startsWith(open),
+        );
+        if (!complete && (runtime || couldFence)) {
+          frameTail = line;
+          break;
+        }
+        if (runtime && HARMONY_CALL.test(lead)) {
+          rawFrame = true;
+          break;
+        }
+        const mark = couldFence ? FENCE_ROW.exec(line) : null;
+        if (mark) {
+          const [, marker, rest] = mark;
+          if (!fence && (marker[0] === '~' || !rest.includes('`'))) fence = marker;
+          else if (marker[0] === fence[0] && marker.length >= fence.length && !rest.trim())
+            fence = '';
+        }
+      }
+      atLineStart = complete;
+      end = row.index + line.length;
+    }
+    if (end) speakText(value.slice(0, end));
+  };
   const settleRound = () => {
+    rawFrame ||= !fence && HARMONY_CALL.test(frameTail.trimStart());
+    if (!rawFrame && frameTail) speakText(frameTail);
     const value = held;
     const native = nativeRound;
-    const rawFrame = !roundHasText && HARMONY_CALL.test(value.trimStart());
     const parsed = holding && !rawFrame ? parseTextToolCalls(value, offered) : null;
     lastRoundHasText =
       !native && !rawFrame && !parsed?.calls.length && (roundHasText || !!value.trim());
@@ -988,7 +1024,11 @@ function startLocalTurn(
       draftText.length = 0;
       pendingAfterDenial.length = 0;
     }
-    if (rawFrame || incompleteToolReply || (planIntake && native)) return;
+    atLineStart = true;
+    fence = '';
+    frameTail = '';
+    rawFrame = false;
+    if (incompleteToolReply || (planIntake && native)) return;
     if (!parsed?.calls.length) {
       say(value);
       return;

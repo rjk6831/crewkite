@@ -440,18 +440,39 @@ test('a raw Local tool frame fails the turn and stays out of the reply', async (
     const read =
       'to=functions.read_range<|channel|>commentary json<|message|>' +
       '{"path":"packages/bench/src/runner.ts","start":110,"end":140}';
-    const cases: [Partial<ChatTurnRequest>, string][] = [
+    const lead = 'The first edit is in place.\n';
+    const fencedExample = `A call looks like this.\n\`\`\`text\n${edit}\n\`\`\``;
+    const cases: [
+      request: Partial<ChatTurnRequest>,
+      frame: string,
+      before?: string,
+      withEdit?: boolean,
+    ][] = [
       [{ role: 'fixer' }, edit],
       [{ role: 'assistant', slice: 1 }, edit],
       [{ role: 'assistant' }, edit],
       [{ role: 'reviewer', readOnly: true }, read],
       [{ role: 'fixer' }, read],
+      [{ role: 'assistant', slice: 1 }, edit, lead, true],
+      [{ role: 'fixer' }, read, 'I checked the file.\r\n'],
+      [{ role: 'assistant' }, read, `${fencedExample}\n`],
     ];
-    for (const [overrides, frame] of cases) {
+    for (const [overrides, frame, before = '', withEdit = false] of cases) {
+      const firstEdit: Round = {
+        steps: [
+          { call: 'edit', args: { path: 'src/a.ts', old: 'const n = 1', new: 'const count = 1' } },
+        ],
+        stats: {},
+      };
       const { model, calls } = fakeModel(
         [
+          ...(withEdit ? [firstEdit] : []),
           {
-            steps: [{ text: '  ' }, { text: frame.slice(0, 6) }, { text: frame.slice(6) }],
+            steps: [
+              { text: before.slice(0, -1) },
+              { text: `${before.slice(-1)}  ${frame.slice(0, 6)}` },
+              { text: frame.slice(6) },
+            ],
             stats: {},
           },
         ],
@@ -462,12 +483,33 @@ test('a raw Local tool frame fails the turn and stays out of the reply', async (
       assert.equal(result.stopReason, 'error', overrides.role);
       assert.equal(result.failure?.kind, 'protocol', overrides.role);
       assert.match(result.failure?.message ?? '', /tool call/);
-      assert.equal(result.assistantText, '');
-      assert.deepEqual(result.changedPaths, []);
+      assert.equal(result.assistantText, before);
+      assert.deepEqual(result.changedPaths, withEdit ? ['src/a.ts'] : []);
       assert.equal(calls.length, 1);
-      assert.ok(
-        turn.events.every((event) => event.type !== 'tool.started' && event.type !== 'text.delta'),
+      assert.equal(
+        turn.events.filter((event) => event.type === 'tool.started').length,
+        Number(withEdit),
       );
+      assert.equal(
+        turn.events.flatMap((event) => (event.type === 'text.delta' ? [event.text] : [])).join(''),
+        before,
+      );
+    }
+    for (const quote of [
+      `A call looks like this.\n> ${edit}`,
+      fencedExample,
+      `A call looks like this.\n~~~text\n${read}\n~~~`,
+    ]) {
+      const { model } = fakeModel(
+        [{ steps: Array.from(quote, (text) => ({ text })), stats: {} }],
+        clock,
+      );
+      const turn = start(model, 8192, request(0));
+      const result = await turn.handle.result;
+      assert.equal(result.stopReason, 'done');
+      assert.equal(result.assistantText, quote);
+      assert.deepEqual(result.changedPaths, []);
+      assert.ok(turn.events.every((event) => event.type !== 'tool.started'));
     }
     assert.equal(readFileSync(path, 'utf8'), source);
   } finally {
