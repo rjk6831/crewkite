@@ -1083,10 +1083,17 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
         const before = readText(file);
         // Models write \n. A CRLF file only matches when the edit uses its line endings.
         const crlf = before.includes('\r\n');
-        const old = crlf ? call.old.replace(/\r?\n/g, '\r\n') : call.old;
-        const next = crlf ? call.new.replace(/\r?\n/g, '\r\n') : call.new;
+        let old = crlf ? call.old.replace(/\r?\n/g, '\r\n') : call.old;
+        let next = crlf ? call.new.replace(/\r?\n/g, '\r\n') : call.new;
         if (!old) return failed('old must not be empty.');
-        const first = before.indexOf(old);
+        let first = before.indexOf(old);
+        if (first < 0) {
+          // A numbered read adds display prefixes. Strip them only when the literal edit misses.
+          const numbers = /^\d+: /gm;
+          old = old.replace(numbers, '');
+          next = next.replace(numbers, '');
+          if (old) first = before.indexOf(old);
+        }
         if (first < 0)
           return failed(
             `old text was not found in ${file.relative}. Read the lines again and copy them exactly.`,

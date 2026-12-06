@@ -423,6 +423,100 @@ test('tool calls written as text run through the same gate and their results go 
   }
 });
 
+test('a raw Local tool frame fails the turn and stays out of the reply', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    mkdirSync(join(scratch, 'packages/bench/src'), { recursive: true });
+    const path = join(scratch, 'packages/bench/src/report.ts');
+    const source = "reason: z.enum(['unverified', 'unknown-task']),";
+    writeFileSync(path, source);
+    const edit =
+      '<|start|>assistant<|channel|>commentary to=functions.edit<|constrain|>json<|message|>' +
+      JSON.stringify({
+        path: 'packages/bench/src/report.ts',
+        old: source,
+        new: "reason: z.enum(['unverified', 'unknown-task', 'tag-mismatch']),",
+      });
+    const read =
+      'to=functions.read_range<|channel|>commentary json<|message|>' +
+      '{"path":"packages/bench/src/runner.ts","start":110,"end":140}';
+    const cases: [Partial<ChatTurnRequest>, string][] = [
+      [{ role: 'fixer' }, edit],
+      [{ role: 'assistant', slice: 1 }, edit],
+      [{ role: 'assistant' }, edit],
+      [{ role: 'reviewer', readOnly: true }, read],
+      [{ role: 'fixer' }, read],
+    ];
+    for (const [overrides, frame] of cases) {
+      const { model, calls } = fakeModel(
+        [
+          {
+            steps: [{ text: '  ' }, { text: frame.slice(0, 6) }, { text: frame.slice(6) }],
+            stats: {},
+          },
+        ],
+        clock,
+      );
+      const turn = start(model, 8192, request(0, overrides));
+      const result = await turn.handle.result;
+      assert.equal(result.stopReason, 'error', overrides.role);
+      assert.equal(result.failure?.kind, 'protocol', overrides.role);
+      assert.match(result.failure?.message ?? '', /tool call/);
+      assert.equal(result.assistantText, '');
+      assert.deepEqual(result.changedPaths, []);
+      assert.equal(calls.length, 1);
+      assert.ok(
+        turn.events.every((event) => event.type !== 'tool.started' && event.type !== 'text.delta'),
+      );
+    }
+    assert.equal(readFileSync(path, 'utf8'), source);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('refused and failed calls leave room for twelve successful calls', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    const read = { call: 'read_range', args: { path: 'src/a.ts', start: 1, end: 2 } };
+    const { model } = fakeModel(
+      [
+        {
+          steps: [
+            { ...read, args: { ...read.args, path: '../outside.ts' } },
+            { ...read, args: { ...read.args, path: 'src/missing.ts' } },
+            ...Array.from({ length: 11 }, () => read),
+            {
+              call: 'edit',
+              args: { path: 'src/a.ts', old: 'const n = 1', new: 'const count = 1' },
+            },
+            read,
+          ],
+          stats: {},
+        },
+        { steps: [{ text: 'Renamed n to count.' }], stats: {} },
+      ],
+      clock,
+    );
+    const turn = start(model, 8192, request(0));
+    const result = await turn.handle.result;
+    const finished = turn.events.filter((event) => event.type === 'tool.completed');
+    assert.equal(result.stopReason, 'done');
+    assert.deepEqual(result.changedPaths, ['src/a.ts']);
+    assert.equal(finished.length, 15);
+    assert.equal(finished[0].status, 'error');
+    assert.match(finished[0].summary ?? '', /outside the project/);
+    assert.equal(finished[1].status, 'error');
+    assert.match(finished[1].summary ?? '', /is not a file/);
+    assert.ok(finished.slice(2, 14).every((event) => event.status === 'ok'));
+    assert.equal(finished[14].status, 'denied');
+    assert.match(finished[14].summary ?? '', /Tool limit of 12/);
+    assert.match(readFileSync(join(scratch, 'src/a.ts'), 'utf8'), /const count = 1/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('stop cancels the model mid-turn and ends the turn as stopped', async () => {
   const { root, clock, request } = fixture();
   try {

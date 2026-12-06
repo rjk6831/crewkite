@@ -220,7 +220,7 @@ function openStored(path: string) {
 }
 
 const MAX_TOOL_CALLS = 12;
-// Each round gets tools until the last one, which must answer in text.
+// Refusals and failures still use prediction rounds. The last round must answer in text.
 const MAX_ROUNDS = MAX_TOOL_CALLS + 2;
 const CHANGING_TOOLS = new Set<string>(['edit', 'write', 'run']);
 // Review and advice turns read only. The thread reads join the list when the controller gave
@@ -756,9 +756,14 @@ export function parseTextToolCalls(text: string, tools: readonly LocalTool[] = L
 }
 
 const TEXT_CALL_OPENERS = ['<tool_call>', '<function='];
-const HARMONY_START = '<|start|>assistant';
+const HARMONY_OPENERS = [
+  '<|start|>assistant',
+  '<|channel|>analysis to=functions.',
+  '<|channel|>commentary to=functions.',
+  'to=functions.',
+];
 const HARMONY_CALL =
-  /^<\|start\|>assistant(?:<\|channel\|>(?:analysis|commentary))? to=functions\.[a-z_][\w-]*(?=\s|<\||$)/;
+  /^(?:(?:<\|start\|>assistant)?(?:<\|channel\|>(?:analysis|commentary))? )?to=functions\.[a-z_][\w-]*(?=(?: code)?<\||\s*$)/;
 // The grammar can cap a count. The shared schema checks the resulting inclusive range and
 // the relationships between slices.
 const planSlice = ChatPlanSchema.shape.slices.element;
@@ -1007,12 +1012,11 @@ function startLocalTurn(
     const lead = value.trimStart();
     // Hold an opening runtime frame across chunks. A frame quoted in prose stays in the reply.
     if (
-      planner &&
       !roundHasText &&
-      (HARMONY_START.startsWith(lead) || lead.startsWith(HARMONY_START))
+      HARMONY_OPENERS.some((open) => open.startsWith(lead) || lead.startsWith(open))
     ) {
       held = value;
-      holding = lead.startsWith(HARMONY_START);
+      holding = HARMONY_OPENERS.some((open) => lead.startsWith(open));
       return;
     }
     const from = heldFrom(value);
@@ -1023,18 +1027,18 @@ function startLocalTurn(
     holding = from.open;
   };
   const settleRound = () => {
-    const parsed = holding ? parseTextToolCalls(held, offered) : null;
     const value = held;
     const native = nativeRound;
-    const rawFrame = planner && !roundHasText && HARMONY_CALL.test(value.trimStart());
+    const rawFrame = !roundHasText && HARMONY_CALL.test(value.trimStart());
+    const parsed = holding && !rawFrame ? parseTextToolCalls(value, offered) : null;
     lastRoundHasText =
       !native && !rawFrame && !parsed?.calls.length && (roundHasText || !!value.trim());
     held = '';
     holding = false;
     nativeRound = false;
     roundHasText = false;
-    incompleteToolReply = !native && (rawFrame || (finishingPlan && !!parsed?.calls.length));
-    if (rawFrame || incompleteToolReply) return;
+    incompleteToolReply = rawFrame || (!native && finishingPlan && !!parsed?.calls.length);
+    if (incompleteToolReply) return;
     if (!parsed?.calls.length) {
       say(value);
       return;
@@ -1181,7 +1185,7 @@ function startLocalTurn(
       emit({ type: 'tool.completed', turnId, callId, status, summary });
       return { refused };
     };
-    if (++toolCalls > MAX_TOOL_CALLS) {
+    if (toolCalls >= MAX_TOOL_CALLS) {
       exhaustedReads = true;
       return refuse(
         'denied',
@@ -1230,6 +1234,7 @@ function startLocalTurn(
   /** Run an admitted call and return what the model reads. */
   const execute = async (callId: string, tool: PreparedTool) => {
     const outcome = await tool.execute();
+    if (outcome.status === 'ok') toolCalls++;
     if (tool.name !== 'run')
       emit({ type: 'tool.output', turnId, callId, chunk: fitBytes(outcome.output, OUTPUT_BYTES) });
     if (outcome.changedPath) changed.add(outcome.changedPath);
@@ -1769,7 +1774,7 @@ function startLocalTurn(
         // A turn that read and then ran out of room folds what it read and goes on.
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
-        if (finishingPlan) break;
+        if (finishingPlan || (!planner && incompleteToolReply)) break;
         const recoverRead =
           planner && !constrainedPlan && deniedForRoom && !triedRoomFold && hasReadEvidence;
         if (recoverRead) {
@@ -1834,7 +1839,9 @@ function startLocalTurn(
         chatFailure({
           stage: 'finish',
           kind: 'protocol',
-          message: 'The Local planner did not finish a reply.',
+          message: planner
+            ? 'The Local planner did not finish a reply.'
+            : 'The Local model returned a tool call CrewKite could not run.',
           nextAction: 'Retry the turn or pick another model.',
         }),
       );

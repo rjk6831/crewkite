@@ -113,6 +113,44 @@ test('edit refuses a missing or repeated match and applies a unique one with a d
   }
 });
 
+test('edit can use copied line numbers when the unnumbered text matches once', async () => {
+  const { root, scratch, context } = fixture();
+  try {
+    const first = "        'tasks-dir': { type: 'string', multiple: true },";
+    const last = "        'timeout-minutes': { type: 'string' },";
+    const tag = "        tag: { type: 'string', multiple: true },";
+    const old = `${first}\n85: ${last}`;
+    const next = `${first}\n85: ${tag}\n86: ${last}`;
+    const source = `${first}\n${last}\n`;
+    const edited = `${first}\n${tag}\n${last}\n`;
+    const path = 'cli.ts';
+    const file = join(scratch, path);
+    for (const { name, before, after, status } of [
+      { name: 'numbered excerpt', before: source, after: edited, status: 'ok' },
+      {
+        name: 'CRLF source',
+        before: source.replaceAll('\n', '\r\n'),
+        after: edited.replaceAll('\n', '\r\n'),
+        status: 'ok',
+      },
+      {
+        name: 'ambiguous excerpt',
+        before: source + source,
+        after: source + source,
+        status: 'error',
+      },
+      { name: 'literal match', before: `${old}\n`, after: `${next}\n`, status: 'ok' },
+    ]) {
+      writeFileSync(file, before);
+      const result = await runTool('edit', { path, old, new: next }, context);
+      assert.equal(result.status, status, name);
+      assert.equal(readFileSync(file, 'utf8'), after, name);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('search lists a copy that sits in an ignored folder of another repository', async () => {
   const { root, scratch, context } = fixture();
   try {
