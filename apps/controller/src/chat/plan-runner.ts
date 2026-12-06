@@ -2102,7 +2102,7 @@ export class PlanRunner {
           ? ` Left out ${plural(dropped.length, 'path', 'paths')} the review chain changed outside the slice's own changes: ${named(dropped)}.`
           : '',
         skipped.length
-          ? ` Left out ${plural(skipped.length, 'path', 'paths')} that lead out of the thread copy through a link: ${named(skipped)}.`
+          ? ` Left out ${plural(skipped.length, 'path', 'paths')} the replay could not write safely in the thread copy: ${named(skipped)}.`
           : '',
       ].join('');
       this.host.line(

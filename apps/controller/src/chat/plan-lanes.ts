@@ -9,8 +9,10 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -28,6 +30,7 @@ import {
   hashCandidateFiles,
   type PlannedFile,
   readPlannedBlobs,
+  safePath,
   scratchPlan,
 } from '../host/source.ts';
 import {
@@ -116,10 +119,12 @@ export function prepareLaneCopy(input: {
   const moved = changedPaths(plan, hashCandidateFiles(threadScratch, root, plan));
   const start: Record<string, StartState> = Object.create(null);
   let room = DIFF_READ_BYTES;
+  for (const { path, next } of moved) if (!next) put(copy, path, null);
   for (const { path, next } of moved) {
     start[path] = next ? { oid: next.oid, mode: next.mode, bytes: next.bytes } : null;
-    put(copy, path, next ? join(threadScratch, path) : null, next?.mode);
-    if (!next || next.bytes > room) continue;
+    if (!next) continue;
+    put(copy, path, join(threadScratch, path), next.mode);
+    if (next.bytes > room) continue;
     const target = join(startBytes(folder), next.oid);
     if (existsSync(target)) continue;
     try {
@@ -234,8 +239,8 @@ export function copyTree(root: string, base: string, threadScratch: string): str
 
 /**
  * `dropped` holds the paths only a review changed, outside the slice's own changes. `skipped`
- * holds the paths the replay after a resolve turn left out because they lead out of the thread
- * copy through a link. `stale` says the thread copy did not hold the expected tree, so nothing was
+ * holds paths the replay after a resolve turn could not write safely in the thread copy.
+ * `stale` says the thread copy did not hold the expected tree, so nothing was
  * written. `tree` is the thread copy's tree digest once the replay ends.
  */
 export type Replay = {
@@ -252,13 +257,13 @@ export type Replay = {
 /**
  * Put a slice's changes on the thread copy. A path the slice changed is written when the thread
  * copy still holds what the slice started from, skipped when the thread copy already matches the
- * slice, and a conflict otherwise. A path that would lead out of the thread copy through a link
- * counts as a conflict. A slice with any conflict writes nothing, so a resolve turn that fails
+ * slice, and a conflict otherwise. Links and file-directory collisions can also block a replay.
+ * A slice with any conflict writes nothing, so a resolve turn that fails
  * leaves the thread copy as the finished slices left it. After the resolve turn, `resolved`
  * writes the clean paths and leaves each path the thread copy changed as the orchestrator left
  * it. A path only a review changed, outside the slice's own changes, is dropped. With `expected`,
- * a thread copy whose tree digest differs writes nothing and reads as stale. The digest comes from
- * the read the replay compares against, so it costs no second pass over the copy.
+ * a thread copy whose tree digest differs writes nothing and reads as stale. A replay that writes
+ * verifies its projected tree against the copy on disk before recording the result.
  */
 export function replayLane(input: {
   root: string;
@@ -324,33 +329,52 @@ export function replayLane(input: {
     throw Error(
       "The declared checks read changes outside the slice's own paths. Run the slice again.",
     );
+  const blocked = blockedDestinations(threadScratch, thread, lane, clean);
+  let writable = clean;
+  if (input.resolved && blocked.length) {
+    const affected = changed.filter((path) => blocked.some((other) => relatedPaths(path, other)));
+    const left = new Set(affected);
+    skipped.push(...affected.filter((path) => !skipped.includes(path)));
+    writable = clean.filter((path) => !left.has(path));
+  } else conflicts.push(...blocked);
   if (conflicts.length)
-    return { applied: [], conflicts, dropped, skipped, paths: [], stale: false, tree: before };
+    return {
+      applied: [],
+      conflicts: conflicts.sort(),
+      dropped,
+      skipped,
+      paths: [],
+      stale: false,
+      tree: before,
+    };
   // The projection is the thread's tree with these exact files replaced. Check it before replay
   // writes anything. A resolve already wrote its paths into the thread copy, so check those too.
   const projected = new Map(thread);
-  for (const path of clean) {
+  for (const path of writable) {
     const mine = lane.get(path);
     if (mine) projected.set(path, mine);
     else projected.delete(path);
   }
-  const fromLane = new Set(clean);
+  const fromLane = new Set(writable);
   for (const { path, next } of changedPaths(plan, [...projected.values()]))
     if (next) checkSliceSyntax(fromLane.has(path) ? copy : threadScratch, next);
-  for (const path of clean) {
+  // A legitimate shape change removes the old files before creating the new ones.
+  for (const path of writable) if (!lane.has(path)) put(threadScratch, path, null);
+  for (const path of writable) {
     const mine = lane.get(path);
-    put(threadScratch, path, mine ? join(copy, path) : null, mine?.mode);
-    if (mine) thread.set(path, mine);
-    else thread.delete(path);
+    if (mine) put(threadScratch, path, join(copy, path), mine.mode);
   }
+  const tree = writable.length ? treeDigest(hashCandidateFiles(threadScratch, root, plan)) : before;
+  if (tree !== treeDigest(projected.values()))
+    throw Error('The thread copy does not match the replayed slice.');
   return {
-    applied: clean,
+    applied: writable,
     conflicts,
     dropped,
     skipped,
     paths: changed.filter((path) => (!own || own.has(path)) && !skipped.includes(path)),
     stale: false,
-    tree: treeDigest(thread.values()),
+    tree,
   };
 }
 
@@ -430,7 +454,7 @@ export function resolveBrief(input: {
     return `${path}, as the slice left it:\n\n\`\`\`\n${text.replace(/\n$/, '')}\n\`\`\``;
   });
   return [
-    `Slice ${input.slice.id} (${input.slice.title}) finished, and the thread copy changed the same files after the slice started. Its other files merge into the scratch copy when your turn ends.`,
+    `Slice ${input.slice.id} (${input.slice.title}) finished, and paths in the thread copy conflict with its changes. Its other files merge into the scratch copy when your turn ends.`,
     'Merge these files by hand in the scratch copy. Keep what the scratch copy holds now and add what the slice changed. Read each file before you change it.',
     input.brief ? `The slice's brief:\n\n${input.brief}` : '',
     files.join('\n\n'),
@@ -469,13 +493,90 @@ function inside(root: string, path: string): boolean {
   }
 }
 
+const pathKey = (path: string) => path.normalize('NFC').toLowerCase();
+
+function relatedPaths(left: string, right: string): boolean {
+  const a = pathKey(left);
+  const b = pathKey(right);
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function blockedDestinations(
+  root: string,
+  thread: ReadonlyMap<string, CandidateHash>,
+  lane: ReadonlyMap<string, CandidateHash>,
+  clean: readonly string[],
+): string[] {
+  if (!clean.some((path) => lane.has(path))) return [];
+  const changing = new Set(clean);
+  const removing = new Set(clean.filter((path) => !lane.has(path)).map(pathKey));
+  const seen = new Set<string>();
+  const prefixes = new Map<string, string>();
+  for (const path of thread.keys()) if (!changing.has(path)) safePath(path, seen, prefixes);
+  return clean.filter((path) => {
+    if (!lane.has(path)) return false;
+    if (!destinationFits(root, path, removing, thread.has(path))) return true;
+    try {
+      safePath(path, seen, prefixes);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** A directory can give way only if every file below it has its own replay deletion. */
+function directoryClears(root: string, path: string, removing: ReadonlySet<string>): boolean {
+  return readdirSync(join(root, path), { withFileTypes: true }).every((entry) => {
+    const child = `${path}/${entry.name}`;
+    return entry.isDirectory()
+      ? directoryClears(root, child, removing)
+      : entry.isFile() && removing.has(pathKey(child));
+  });
+}
+
+function destinationFits(
+  root: string,
+  path: string,
+  removing: ReadonlySet<string>,
+  replacingFile: boolean,
+): boolean {
+  const parts = path.split('/');
+  for (let end = 1; end < parts.length; end++) {
+    const ancestor = parts.slice(0, end).join('/');
+    const state = lstatSync(join(root, ancestor), { throwIfNoEntry: false });
+    if (!state) return true;
+    if (!state.isDirectory()) return state.isFile() && removing.has(pathKey(ancestor));
+  }
+  const state = lstatSync(join(root, path), { throwIfNoEntry: false });
+  if (!state) return true;
+  if (state.isFile()) return replacingFile || removing.has(pathKey(path));
+  return state.isDirectory() && directoryClears(root, path, removing);
+}
+
+/** Replay has already removed the regular files. A leftover file must never be discarded here. */
+function removeEmptyDirectory(path: string) {
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (!entry.isDirectory()) throw Error('A directory still holds a file outside the replay.');
+    removeEmptyDirectory(join(path, entry.name));
+  }
+  rmdirSync(path);
+}
+
 /** Write one regular file from `from` at `path` under `root`, or remove it when `from` is null. */
 function put(root: string, path: string, from: string | null, mode?: string, flags = 0) {
   const target = join(root, path);
-  rmSync(target, { recursive: true, force: true });
-  if (from === null) return;
+  const prior = lstatSync(target, { throwIfNoEntry: false });
+  if (from === null) {
+    if (prior && !prior.isFile()) throw Error(`${path} changed shape before replay.`);
+    rmSync(target, { force: true });
+    return;
+  }
   const state = lstatSync(from);
   if (!state.isFile()) throw new Error(`${path} is not a regular file.`);
+  if (prior?.isDirectory()) removeEmptyDirectory(target);
+  else if (prior?.isFile()) rmSync(target);
+  else if (prior) throw Error(`${path} changed shape before replay.`);
   mkdirSync(dirname(target), { recursive: true });
   copyFileSync(from, target, flags);
   chmodSync(target, mode === '100755' ? 0o755 : 0o644);

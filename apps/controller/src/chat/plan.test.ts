@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { ChatCatalogEntry, ChatFamily, ChatPlan, ChatPlanSlice } from '@crewkite/contracts';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
@@ -16,6 +24,7 @@ import {
 } from './plan.ts';
 import {
   checkpointLane,
+  copyTree,
   laneCopy,
   laneFolder,
   prepareLaneCopy,
@@ -949,6 +958,75 @@ test('a slice replays only its own changes, and a blocked slice writes nothing u
     for (const [path, text] of saved)
       if (text === null) rmSync(join(threadScratch, path), { force: true });
       else writeFileSync(join(threadScratch, path), text);
+  });
+});
+
+test('a path collision between slices preserves the merged file or directory', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-replay-paths-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const write = (copy: string, path: string, text: string) => {
+    const file = join(copy, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const rows = [
+    { first: 'shape/nested/keep.txt', second: 'shape', checked: false },
+    { first: 'shape', second: 'shape/nested/keep.txt', checked: true },
+  ];
+  rows.forEach(({ first, second, checked }, index) => {
+    const threadScratch = join(directory, String(index), 'scratch');
+    cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+    const inputs = [1, 2].map((id) => {
+      const input = { root, base, threadScratch, folder: laneFolder(threadScratch, id) };
+      prepareLaneCopy(input);
+      return input;
+    });
+    const [prior, next] = inputs;
+    write(laneCopy(prior.folder), first, 'first slice\n');
+    write(laneCopy(next.folder), second, 'second slice\n');
+    write(laneCopy(next.folder), 'clean.txt', 'independent edit\n');
+    const { tree } = recordStep({ ...next, writer: true });
+    const input = checked
+      ? { ...next, expectedLane: tree, checkpoint: checkpointLane({ ...next, tree }) }
+      : next;
+
+    const merged = replayLane(prior);
+    assert.deepEqual(merged.applied, [first]);
+    const actualTree = () => copyTree(root, base, threadScratch);
+    assert.equal(merged.tree, actualTree());
+    const blocked = replayLane({ ...input, expected: merged.tree });
+    assert.deepEqual(blocked.conflicts, [second]);
+    assert.deepEqual(blocked.applied, []);
+    assert.equal(blocked.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, first), 'utf8'), 'first slice\n');
+    assert.equal(existsSync(join(threadScratch, 'clean.txt')), false);
+
+    const partial = replayLane({ ...input, resolved: true, expected: blocked.tree });
+    assert.deepEqual(partial.applied, ['clean.txt']);
+    assert.deepEqual(partial.skipped, [second]);
+    assert.deepEqual(partial.paths, ['clean.txt']);
+    assert.equal(partial.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, first), 'utf8'), 'first slice\n');
+
+    rmSync(join(threadScratch, first));
+    const stale = replayLane({ ...input, resolved: true, expected: partial.tree });
+    assert.equal(stale.stale, true);
+    assert.equal(stale.tree, actualTree());
+    const retried = replayLane({ ...input, resolved: true, expected: stale.tree });
+    assert.deepEqual(retried.applied, [second]);
+    assert.equal(retried.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, second), 'utf8'), 'second slice\n');
+
+    const dependent = { root, base, threadScratch, folder: laneFolder(threadScratch, 3) };
+    prepareLaneCopy(dependent);
+    const copy = laneCopy(dependent.folder);
+    rmSync(join(copy, 'shape'), { recursive: true });
+    write(copy, first, 'replacement slice\n');
+    const replacement = replayLane(dependent);
+    assert.deepEqual(replacement.applied, [first, second].sort());
+    assert.equal(replacement.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, first), 'utf8'), 'replacement slice\n');
   });
 });
 
