@@ -4602,20 +4602,14 @@ export class ChatService {
       notes,
       section ?? '',
     );
-    const planCorrection =
-      planning && isPlanCorrection(message)
+    const localPlan =
+      planning && family === 'local' && !this.plans.isReportTurn(turn)
         ? {
-            systemContext: withNotes(
-              [
-                `You are correcting a plan for ${project.name}.`,
-                'Plan the original request from the observations available. Give each slice a concrete task and the files it needs. Name scope from observed lines, and use dependencies where work must finish first.',
-                ...(this.reportThread(task.id) ? ['Every report slice is read-only.'] : []),
-              ].join('\n'),
-              notes,
-            ),
             checks:
               thread.flightMode === 'manual' ? [] : enabledChecks(thread).map((check) => check.id),
-            readOnly: !!this.reportThread(task.id),
+            required:
+              !!this.reportThread(task.id) || !!this.deps.store.recipeRunOf(task.id)?.feature,
+            request: message.text,
           }
         : undefined;
     const body = side
@@ -4666,7 +4660,7 @@ export class ChatService {
           }
         : {}),
       prompt: turnNotes ? `${turnNotes}\n\n${body}` : body,
-      ...(planCorrection ? { planCorrection } : {}),
+      ...(localPlan ? { localPlan } : {}),
       files,
       threadTools,
       systemContext,

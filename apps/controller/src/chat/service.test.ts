@@ -10156,7 +10156,7 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
   }
 });
 
-test('a Local JSON proposal waits for Run plan and keeps its source after correction', {
+test('a Local JSON proposal waits for Run plan and keeps its source', {
   timeout: 20000,
 }, async (t) => {
   const choice = pick('local');
@@ -10178,104 +10178,60 @@ test('a Local JSON proposal waits for Run plan and keeps its source after correc
     ],
   };
   const json = (value: unknown) => `\`\`\`json\n${JSON.stringify(value)}\n\`\`\``;
-  const tooWide = {
-    ...plan,
-    slices: [{ ...plan.slices[0], fileRanges: [{ path: 'net.mjs', start: 1, end: 121 }] }],
-  };
-  for (const correction of [false, true]) {
-    const local = createScriptedChatAdapter({
-      family: 'local',
-      turns: [
-        textReply(json(plan)),
-        ...(correction
-          ? [
-              textReply(`<|channel|>final <|constrain|>Plan<|message|>${JSON.stringify(tooWide)}`),
-              textReply(`Here is the revision.\n\n${json(plan)}`),
-            ]
-          : [textReply(json(plan))]),
-        textReply('Read the operation.'),
-      ],
-    });
-    const corrections: boolean[] = [];
-    const adapter: ChatAdapter = {
-      family: 'local',
-      startTurn(request, emit) {
-        corrections.push(request.planCorrection !== undefined);
-        if (correction && request.role === 'orchestrator' && !request.planCorrection) {
-          const turnId = request.turnId;
-          const callId = `${turnId}:file-facts`;
-          emit({
-            type: 'tool.started',
-            turnId,
-            callId,
-            kind: 'read',
-            title: 'Read net.mjs',
-            input: { path: 'net.mjs', start: 1, end: 1 },
-          });
-          emit({
-            type: 'tool.output',
-            turnId,
-            callId,
-            chunk: '1: Observed source from the initial read.',
-          });
-          emit({ type: 'tool.completed', turnId, callId, status: 'ok' });
-        }
-        return local.startTurn(request, emit);
-      },
-    };
-    const thread = standalone(t, {
-      adapters: new Map([['local', adapter]]),
-      catalog: () => ({ families: [familyEntry('local', 90, null, createTestClock().now())] }),
-      localContext: () => 8192,
-    });
-    const { store, service, taskId } = thread;
-    const configure = (flightMode: 'manual' | 'balanced') =>
-      store.transaction(() =>
-        service.configure({
-          taskId,
-          flightMode,
-          crew: {
-            name: 'Solo',
-            members: [
-              { role: 'orchestrator', selection: choice },
-              { role: 'builder', selection: choice },
-            ],
-          },
-        }),
-      );
-    assert.equal(configure('manual').outcome, 'applied');
-    const ordinary = settles(thread);
-    assert.equal(thread.send('Show a JSON example.', choice).outcome, 'applied');
-    await ordinary;
-    assert.equal(thread.read().thread.plan ?? null, null);
+  const local = createScriptedChatAdapter({
+    family: 'local',
+    turns: [
+      textReply('The total is calculated in net.mjs.'),
+      textReply(json(plan)),
+      textReply('Read the operation.'),
+    ],
+  });
+  const thread = standalone(t, {
+    adapters: new Map([['local', local]]),
+    catalog: () => ({ families: [familyEntry('local', 90, null, createTestClock().now())] }),
+    localContext: () => 8192,
+  });
+  const { store, service, taskId } = thread;
+  const configure = (flightMode: 'manual' | 'balanced') =>
+    store.transaction(() =>
+      service.configure({
+        taskId,
+        flightMode,
+        crew: {
+          name: 'Solo',
+          members: [
+            { role: 'orchestrator', selection: choice },
+            { role: 'builder', selection: choice },
+          ],
+        },
+      }),
+    );
+  assert.equal(configure('manual').outcome, 'applied');
+  const ordinary = settles(thread);
+  assert.equal(thread.send('Show a JSON example.', choice).outcome, 'applied');
+  await ordinary;
+  assert.equal(thread.read().thread.plan ?? null, null);
 
-    assert.equal(configure('balanced').outcome, 'applied');
-    const proposed = next(
-      thread,
-      (event) =>
-        event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'proposed',
-    );
-    assert.equal(thread.send('Plan the investigation.', choice).outcome, 'applied');
-    await proposed;
-    assert.ok(local.requests.every((request) => request.role !== 'ask'));
-    assert.deepEqual(corrections, correction ? [false, false, true] : [false, false]);
-    if (correction) {
-      assert.match(local.requests[2].prompt, /"net\.mjs": lines 1-121 cover 121 lines/);
-      assert.match(local.requests[2].prompt, /Earlier file reads from Local turn/);
-      assert.match(local.requests[2].prompt, /> 1: Observed source from the initial read/);
-    }
-    const finished = next(
-      thread,
-      (event) =>
-        event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'finished',
-    );
-    assert.equal(
-      act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects)).outcome,
-      'applied',
-    );
-    await finished;
-    assert.match(local.requests.at(-1)?.prompt ?? '', /Read and explain the operation/);
-  }
+  assert.equal(configure('balanced').outcome, 'applied');
+  const proposed = next(
+    thread,
+    (event) =>
+      event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'proposed',
+  );
+  assert.equal(thread.send('Plan the investigation.', choice).outcome, 'applied');
+  await proposed;
+  assert.ok(local.requests.every((request) => request.role !== 'ask'));
+  const finished = next(
+    thread,
+    (event) =>
+      event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'finished',
+  );
+  assert.equal(
+    act(store, (effects) => service.runPlan({ taskId, planId: 'p1' }, effects)).outcome,
+    'applied',
+  );
+  await finished;
+  assert.match(local.requests.at(-1)?.prompt ?? '', /Read and explain the operation/);
 });
 
 test('Local review and repair see completed slices and the work that still depends on them', {
@@ -10399,8 +10355,8 @@ test('Local slices keep planning, repair and review in the reported window', {
     { window: 4096, planner: 'local', scoped: false, stale: false },
     { window: 8192, planner: 'local', scoped: false, stale: false },
     { window: 8192, planner: 'openai', scoped: false, stale: false },
-    { window: 8192, planner: 'local', scoped: true, stale: false },
-    { window: 8192, planner: 'local', scoped: true, stale: true },
+    { window: 8192, planner: 'openai', scoped: true, stale: false },
+    { window: 8192, planner: 'openai', scoped: true, stale: true },
   ] as const;
   for (const { window, planner, scoped, stale } of rows) {
     const name = stale
@@ -10441,11 +10397,7 @@ test('Local slices keep planning, repair and review in the reported window', {
             ? [scope, support].map((args) => ({ steps: [{ call: 'read_range', args }], stats: {} }))
             : []),
           {
-            steps: [
-              scoped
-                ? { call: 'edit', args: { path, old: 'waiting', new: 'pending' } }
-                : { call: 'write', args: { path, content: 'pending\n' } },
-            ],
+            steps: [{ call: 'edit', args: { path, old: 'waiting', new: 'pending' } }],
             stats: {},
           },
           { steps: [{ text: 'Wrote the status.' }], stats: {} },
@@ -10515,8 +10467,8 @@ test('Local slices keep planning, repair and review in the reported window', {
       if (scoped) {
         assert.ok(Buffer.byteLength(original) > localSliceFileBytes(window));
         writeFileSync(join(root, path), original);
-      }
-      git(root, ['add', '--', 'gate.mjs', ...(scoped ? [path] : [])]);
+      } else writeFileSync(join(root, path), 'waiting\n');
+      git(root, ['add', '--', 'gate.mjs', path]);
       git(root, ['commit', '-qm', 'Add the status check.'], undefined, {
         name: 'Fixture',
         email: 'fixture@example.invalid',
@@ -10583,7 +10535,7 @@ test('Local slices keep planning, repair and review in the reported window', {
         const turn = await failure;
         assert.match(turn.failure?.message ?? '', /declared ranges no longer fit/);
         await ended;
-        assert.equal(calls.length, 1);
+        assert.equal(calls.length, 0);
         return;
       }
       const failed = turnReaches(fixture, 'failed').then((turn) => {
@@ -10627,7 +10579,19 @@ test('Local slices keep planning, repair and review in the reported window', {
           event.type === 'tool.output' ? [event.chunk] : [],
         );
         assert.ok(results.some((text) => text.includes('80: waiting')));
-        assert.ok(results.some((text) => text.includes('state.txt lines 110-149')));
+        assert.ok(
+          agentEvents(fixture).some(
+            (event) =>
+              event.type === 'tool.started' &&
+              event.title.includes('state.txt') &&
+              typeof event.input === 'object' &&
+              event.input !== null &&
+              'start' in event.input &&
+              event.input.start === support.start &&
+              'end' in event.input &&
+              event.input.end === support.end,
+          ),
+        );
       }
       assert.match(
         repairing.chat.at(-1)?.content ?? '',
@@ -10651,222 +10615,97 @@ test('Local slices keep planning, repair and review in the reported window', {
   }
 });
 
-test('Local planning corrects unassignable source scope once before starting any worker', {
+test('Local planning holds an unassignable draft before starting a worker', {
   timeout: 30000,
 }, async (t) => {
   const source = 'source.txt';
   const filler = `${'Background context outside the requested edit. '.repeat(3)}\n`;
   const original = `${filler.repeat(79)}waiting\n${filler.repeat(60)}`;
   const request = 'Set the status line to ready.';
-  const fileRanges = [{ path: source, start: 79, end: 81 }];
-  const draft = (planId: string, scoped: boolean, reader = false, beyondEnd = false) =>
-    '```json plan\n' +
-    JSON.stringify({
-      planId,
-      goal: request,
-      slices: [
-        {
-          id: 1,
-          title: 'Update the status line',
-          brief: 'Change waiting to ready in source.txt.',
-          files: [source],
-          ...(scoped ? { fileRanges } : {}),
-          depends: [],
-          difficulty: 'easy',
-          readOnly: false,
-        },
-        ...(reader || beyondEnd
-          ? [
-              {
-                id: 2,
-                title: 'Read the entire source',
-                brief: 'Read source.txt for surrounding context.',
-                files: [source],
-                ...(beyondEnd ? { fileRanges: [{ path: source, start: 200, end: 310 }] } : {}),
-                depends: [1],
-                difficulty: 'easy',
-                readOnly: !beyondEnd,
-              },
-            ]
-          : []),
-      ],
-    }) +
-    '\n```';
-
-  for (const row of [
-    { name: 'a fitting initial draft runs immediately', first: true, next: null, worker: true },
-    {
-      name: 'a corrected draft assigns its measured range',
-      first: false,
-      next: true,
-      worker: true,
-    },
-    { name: 'an oversized correction remains proposed', first: false, next: false, worker: false },
-    {
-      name: 'a dependent range past EOF gets the observed line count before any worker starts',
-      first: 'eof',
-      next: true,
-      worker: true,
-    },
-    {
-      name: 'a corrected draft still past EOF starts no worker',
-      first: 'eof',
-      next: 'eof',
-      worker: false,
-    },
-    {
-      name: 'an unassigned reader holds the corrected plan',
-      first: false,
-      next: 'mixed',
-      worker: false,
-    },
-    {
-      name: 'an invalid correction keeps the original draft',
-      first: false,
-      next: 'invalid',
-      worker: false,
-    },
-  ] as const) {
-    await t.test(row.name, { timeout: 8000 }, async (t) => {
-      const fitting = row.first === true;
-      const now = createTestClock().now();
-      const { model, calls } = fakeModel(
-        [
-          { steps: [{ text: draft('first', !!row.first, false, row.first === 'eof') }], stats: {} },
-          ...(row.next === null
-            ? []
-            : [
-                {
-                  steps: [
-                    {
-                      text:
-                        row.next === 'invalid'
-                          ? 'Unable to find the lines.'
-                          : draft(
-                              'second',
-                              row.next !== false,
-                              row.next === 'mixed',
-                              row.next === 'eof',
-                            ),
-                    },
-                  ],
-                  stats: {},
-                },
-              ]),
-          ...(row.worker
-            ? [
-                { steps: [{ call: 'read_range', args: fileRanges[0] }], stats: {} },
-                {
-                  steps: [{ call: 'edit', args: { path: source, old: 'waiting', new: 'ready' } }],
-                  stats: {},
-                },
-                { steps: [{ text: 'Updated the status.' }], stats: {} },
-              ]
-            : []),
+  const draft = `\`\`\`json plan\n${JSON.stringify({
+    planId: 'first',
+    goal: request,
+    slices: [
+      {
+        id: 1,
+        title: 'Update the status line',
+        brief: 'Change waiting to ready in source.txt.',
+        files: [source],
+        depends: [],
+        difficulty: 'easy',
+        readOnly: false,
+      },
+    ],
+  })}\n\`\`\``;
+  const now = createTestClock().now();
+  const { model, calls } = fakeModel([{ steps: [{ text: draft }], stats: {} }], {
+    now: Date.parse(now),
+  });
+  const local = localChatAdapter({
+    connect: async () => ({
+      model,
+      contextLength: 8192,
+      modelKey: 'local-model',
+      fellBack: false,
+      vision: false,
+      reasoningBudget: true,
+      files: { prepareImageBase64: async () => ({}) as never },
+      dispose: async () => {},
+    }),
+  });
+  const fixture = standalone(t, {
+    adapters: new Map([['local', local]]),
+    catalog: () => ({
+      families: [familyEntry('local', 90, null, now), familyEntry('openai', 90, null, now)],
+    }),
+    localContext: () => 8192,
+  });
+  const { store, service, taskId, root } = fixture;
+  writeFileSync(join(root, source), original);
+  git(root, ['add', '--', source]);
+  git(root, ['commit', '-qm', 'Add a source file.'], undefined, {
+    name: 'Fixture',
+    email: 'fixture@example.invalid',
+    at: now,
+  });
+  const choice = pick('local');
+  store.transaction(() =>
+    service.configure({
+      taskId,
+      autoHandoff: false,
+      flightMode: 'glide',
+      permissionPolicy: 'allow-all',
+      crew: {
+        name: 'Local crew',
+        members: [
+          { role: 'builder', selection: choice },
+          { role: 'orchestrator', selection: choice },
         ],
-        { now: Date.parse(now) },
-        (text) => Math.ceil(Buffer.byteLength(text) / 3),
-      );
-      const local = localChatAdapter({
-        connect: async () => ({
-          model,
-          contextLength: 8192,
-          modelKey: 'local-model',
-          fellBack: false,
-          vision: false,
-          reasoningBudget: true,
-          files: { prepareImageBase64: async () => ({}) as never },
-          dispose: async () => {},
-        }),
-      });
-      const fixture = standalone(t, {
-        adapters: new Map([['local', local]]),
-        catalog: () => ({
-          families: [familyEntry('local', 90, null, now), familyEntry('openai', 90, null, now)],
-        }),
-        localContext: () => 8192,
-      });
-      const { store, service, taskId, root } = fixture;
-      writeFileSync(join(root, source), original);
-      git(root, ['add', '--', source]);
-      git(root, ['commit', '-qm', 'Add a source file.'], undefined, {
-        name: 'Fixture',
-        email: 'fixture@example.invalid',
-        at: now,
-      });
-      const choice = pick('local');
-      store.transaction(() =>
-        service.configure({
-          taskId,
-          autoHandoff: false,
-          flightMode: 'glide',
-          permissionPolicy: 'allow-all',
-          crew: {
-            name: 'Local crew',
-            members: [
-              { role: 'builder', selection: choice },
-              { role: 'orchestrator', selection: choice },
-            ],
-          },
-        }),
-      );
-      const handoff = store.transaction(() => service.configure({ taskId, autoHandoff: false }));
-      assert.equal(handoff.outcome, 'applied');
-      assert.equal(fixture.read().thread.autoHandoff, false);
-      const ended = next(
-        fixture,
-        (event) =>
-          event.type === 'conversation.entry' &&
-          /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
-      );
-      assert.equal(fixture.send(request, choice).outcome, 'applied');
-      await ended;
-      const { thread, turns, messages } = fixture.read();
-      assert.equal(
-        turns.filter(({ role }) => role === 'orchestrator').length,
-        fitting ? 1 : 2,
-        messages.map(({ text }) => text).join('\n'),
-      );
-      const scratches = chatScratchDirectory(dirname(root), taskId);
-      assert.equal(
-        readFileSync(join(scratches, source), 'utf8'),
-        row.worker ? original.replace('waiting', 'ready') : original,
-      );
-      assert.deepEqual(
-        turns.map(({ role, selection }) => [role, selection.family]),
-        [
-          ['orchestrator', 'local'],
-          ...(fitting ? [] : [['orchestrator', 'local']]),
-          ...(row.worker ? [['assistant', 'local']] : []),
-        ],
-      );
-      assert.equal(thread.plan?.phase, row.worker ? 'finished' : 'proposed');
-      assert.equal(thread.plan?.planId, fitting || row.next === 'invalid' ? 'first' : 'second');
-      assert.equal(
-        thread.plan?.slices[0]?.assignment?.family ?? null,
-        row.worker || row.next === 'mixed' || row.next === 'eof' ? 'local' : null,
-      );
-      if (row.next === 'mixed' || row.next === 'eof')
-        assert.equal(thread.plan?.slices[1]?.assignment, null);
-      if (!fitting) {
-        const correction = calls[1]?.chat.at(-1)?.content ?? '';
-        if (row.first === 'eof')
-          assert.match(
-            correction,
-            /Slice 2\. "source\.txt" lines 200-310 goes past the file's 140 lines/,
-          );
-        else
-          assert.match(
-            correction,
-            new RegExp(
-              `Slice 1 needs ${Math.ceil(Buffer.byteLength(original) / 3) * 3} estimated source bytes against a 11112-byte budget`,
-            ),
-          );
-        assert.match(correction, /"source\.txt".*fileRanges/s);
-        assert.ok(correction.includes(request));
-      }
-    });
-  }
+      },
+    }),
+  );
+  const handoff = store.transaction(() => service.configure({ taskId, autoHandoff: false }));
+  assert.equal(handoff.outcome, 'applied');
+  assert.equal(fixture.read().thread.autoHandoff, false);
+  const ended = next(
+    fixture,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+  );
+  assert.equal(fixture.send(request, choice).outcome, 'applied');
+  await ended;
+  const { thread, turns } = fixture.read();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    turns.map(({ role, selection }) => [role, selection.family]),
+    [['orchestrator', 'local']],
+  );
+  const scratch = chatScratchDirectory(dirname(root), taskId);
+  assert.equal(readFileSync(join(scratch, source), 'utf8'), original);
+  assert.equal(thread.plan?.phase, 'proposed');
+  assert.equal(thread.plan?.planId, 'first');
+  assert.equal(thread.plan?.slices[0]?.assignment ?? null, null);
 });
 
 // Claim: a side question to Local reads a brief sized to the window the model reported, so a

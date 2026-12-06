@@ -15,15 +15,11 @@ import {
   type ChatFailure,
   type ChatOutputLimit,
   type ChatPermissionOption,
-  ChatPlanSchema,
+  type ChatPlanSlice,
   type ChatTurnStats,
   LOCAL_REPLY_MARGIN,
   localBudget,
   localReplyFloor,
-  MAX_DONE_WHEN,
-  MAX_PLAN_FILE_RANGE_LINES,
-  MAX_PLAN_FILE_RANGES,
-  MAX_PLAN_SLICES,
 } from '@crewkite/contracts';
 import type {
   ChatInput,
@@ -45,6 +41,13 @@ import {
   chatFailure,
 } from '../../chat/adapter.ts';
 import {
+  type LocalPathChoice,
+  type LocalPathQuestion,
+  localPlanMarked,
+  normalizeLocalPlan,
+  readLocalPlan,
+} from '../../chat/local-plan-intake.ts';
+import {
   fitBytes,
   LOCAL_TOOLS,
   listFiles,
@@ -57,7 +60,7 @@ import {
   SEARCH_HITS,
   THREAD_TOOLS,
 } from '../../chat/local-tools.ts';
-import { parsePlan, validatePlan } from '../../chat/plan.ts';
+import { validatePlan } from '../../chat/plan.ts';
 import {
   attachedLine,
   attachedSection,
@@ -65,7 +68,7 @@ import {
   quoted,
   withoutThreadToolsLine,
 } from '../../chat/prompt.ts';
-import { cachedRepoMap } from '../../chat/repo-map.ts';
+import { cachedRepoMap, outlineRepo } from '../../chat/repo-map.ts';
 import type { ThreadReads } from '../../chat/thread-reader.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { withGitCeiling } from '../../host/git-ceiling.ts';
@@ -380,19 +383,11 @@ async function buildPrompt(
   trim: boolean,
   warn: (message: string) => void,
   threads: boolean,
-  synthesis?: 'plain' | 'structured',
+  synthesis = false,
 ): Promise<Prompt> {
   const room = localPromptRoom(contextLength);
   const count = async (text: string) => (await model.countTokens(text)) + MESSAGE_TOKENS;
   let system = synthesis ? request.systemContext : systemPrompt(request, threads);
-  if (synthesis === 'structured' && request.planCorrection) {
-    const { checks, systemContext } = request.planCorrection;
-    system = `${systemContext}\n\nReturn the corrected plan as one bare JSON object. Tools are unavailable. Use paths relative to the repository root in files and fileRanges. The files array contains only file paths. Put line details only in fileRanges, as path, startLine and lineCount. Use 1 to ${MAX_PLAN_FILE_RANGE_LINES} lines observed in the file, counting the starting line.\n${
-      checks.length
-        ? `Each writing slice names at least one of these checks in doneWhen: ${checks.join(', ')}. Read-only slices name none.`
-        : 'There are no automatic done-when checks for this plan.'
-    }`;
-  }
   let left = room - (await count(system)) - (await count(message));
   if (left < 0) return { kind: 'too-large', tokens: room - left };
 
@@ -764,84 +759,8 @@ const HARMONY_OPENERS = [
 ];
 const HARMONY_CALL =
   /^(?:(?:<\|start\|>assistant)?(?:<\|channel\|>(?:analysis|commentary))? )?to=functions\.[a-z_][\w-]*(?=(?: code)?<\||\s*$)/;
-// The grammar can cap a count. The shared schema checks the resulting inclusive range and
-// the relationships between slices.
-const planSlice = ChatPlanSchema.shape.slices.element;
-const planRange = planSlice.shape.fileRanges.unwrap().element;
-// This positive pattern gives the native grammar the slash and drive-prefix rules. The shared
-// path refinement still checks dot segments, control characters and Unicode.
-const correctionPath = planRange.shape.path.regex(
-  /^(?:[A-Za-z](?:[^:/\\][^/\\]*)?|[^A-Za-z/\\][^/\\]*)(?:\/[^/\\]+)*$/,
-  'Use a repository-relative path with forward slashes.',
-);
-const correctionFiles = planSlice.shape.files.clone({
-  ...planSlice.shape.files.def,
-  element: correctionPath,
-});
-const correctionRange = planRange.omit({ start: true, end: true }).extend({
-  path: correctionPath,
-  startLine: planRange.shape.start,
-  lineCount: z.number().int().min(1).max(MAX_PLAN_FILE_RANGE_LINES),
-});
-function correctionSchema(correction: NonNullable<ChatTurnRequest['planCorrection']>) {
-  const slice = planSlice.extend({
-    files: correctionFiles,
-    fileRanges: z.array(correctionRange).max(MAX_PLAN_FILE_RANGES).optional(),
-  });
-  const noChecks = z.array(z.string()).max(0).optional();
-  const read = slice.extend({ readOnly: z.literal(true), doneWhen: noChecks });
-  const write = slice.extend({
-    readOnly: z.literal(false),
-    files: slice.shape.files.min(1),
-    doneWhen: correction.checks.length
-      ? z.array(z.enum(correction.checks)).min(1).max(MAX_DONE_WHEN)
-      : noChecks,
-  });
-  return z.strictObject({
-    ...ChatPlanSchema.shape,
-    slices: z
-      .array(correction.readOnly ? read : z.union([read, write]))
-      .min(1)
-      .max(MAX_PLAN_SLICES),
-  });
-}
-
-function correctedPlan(text: string, schema: ReturnType<typeof correctionSchema>) {
-  if (Buffer.byteLength(text) > 65_000 || !text.isWellFormed())
-    return { error: 'The Local planner returned a response outside the plan size limit.' };
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return { error: 'The Local planner did not return one complete JSON object.' };
-  }
-  const parsed = schema.safeParse(value);
-  if (!parsed.success)
-    return { error: 'The Local planner returned JSON outside the correction schema.' };
-  return validatePlan(
-    {
-      ...parsed.data,
-      slices: parsed.data.slices.map(({ fileRanges, ...slice }) => ({
-        ...slice,
-        ...(fileRanges === undefined
-          ? {}
-          : {
-              fileRanges: fileRanges.map(({ path, startLine, lineCount }) => ({
-                path,
-                start: startLine,
-                end: startLine + lineCount - 1,
-              })),
-            }),
-      })),
-    },
-    true,
-  );
-}
-
-const READ_CORRECTION =
-  'Gather only the file facts needed to correct the plan. When you have them, reply Ready. A separate prediction will write the corrected plan.';
-const FINISH_PLAN =
-  'Finish the reply now using the original request and the observations here. Tools are unavailable. Follow the original response format, including the complete fenced json plan whenever it was required.';
+const DECLINED_PLAN =
+  /^(?:Plan incomplete[.!]?|(?:(?:I['’]m )?sorry, but )?I (?:can['’]t|cannot|couldn['’]t) (?:complete|do|plan) (?:this|that|the) (?:task|work|request)(?: right now)?[.!]?)$/i;
 
 // A notice, so the words stay out of the reply that later prompts and handoffs carry. The model
 // gets its own error for the call.
@@ -909,6 +828,7 @@ function startLocalTurn(
   const now = request.now ?? Date.now;
   const began = now();
   const { turnId } = request;
+  const planIntake = request.localPlan;
   const planner = request.role === 'orchestrator';
   const scoped = request.slice !== undefined || planner;
   const abort = new AbortController();
@@ -942,7 +862,7 @@ function startLocalTurn(
   let window = 0;
   // What the tool calls returned since the last fold, as the summary call reads them.
   const results: string[] = [];
-  const correctionReads: string[] = [];
+  const draftText: string[] = [];
   let hasReadEvidence = false;
   let connecting: ReturnType<LocalConnect> | null = null;
   let items = 0;
@@ -971,11 +891,18 @@ function startLocalTurn(
   let triedRoomFold = false;
   const pendingAfterDenial: string[] = [];
   const say = (chunk: string) => {
-    if (!chunk || constrainedPlan) return;
+    if (!chunk) return;
     if (planner && deniedForRoom && !triedRoomFold && hasReadEvidence && !finishingPlan) {
       pendingAfterDenial.push(chunk);
       return;
     }
+    if (planIntake) {
+      draftText.push(chunk);
+      return;
+    }
+    publish(chunk);
+  };
+  const publish = (chunk: string) => {
     closeThinking();
     if (text && text.value.length + chunk.length > 65_536) closeText();
     text ??= { id: `${turnId}:item-${++items}`, value: '' };
@@ -999,8 +926,6 @@ function startLocalTurn(
   let lastRoundHasText = false;
   let incompleteToolReply = false;
   let finishingPlan = false;
-  let constrainedPlan = false;
-  let correctedJson = '';
   let exhaustedReads = false;
   let written: TextToolCall[] = [];
   const speak = (chunk: string) => {
@@ -1267,7 +1192,6 @@ function startLocalTurn(
     results.push(result);
     if (tool.kind === 'read' && outcome.status === 'ok' && output) {
       if (output !== TOOL_RESULT_CUT) hasReadEvidence = true;
-      if (constrainedPlan) correctionReads.push(result);
     }
     emit({
       type: 'tool.completed',
@@ -1404,13 +1328,6 @@ function startLocalTurn(
     }
     if (ending) return ended();
     const { model, contextLength, modelKey, fellBack } = connection;
-    const correction = planner && connection.structuredOutput ? request.planCorrection : undefined;
-    constrainedPlan = correction !== undefined;
-    const schema = correction && correctionSchema(correction);
-    const { $schema: _schemaVersion, ...jsonSchema } = schema
-      ? z.toJSONSchema(schema, { target: 'draft-7' })
-      : {};
-    const structured = schema && { type: 'json' as const, jsonSchema };
     budgeted = connection.reasoningBudget === true;
     window = contextLength;
     if (connection.connectedWithoutToken !== undefined) {
@@ -1507,12 +1424,7 @@ function startLocalTurn(
     ]
       .filter(Boolean)
       .join('\n\n');
-    const build = (
-      summary: Summary | null,
-      trim: boolean,
-      text = message,
-      synthesis?: 'plain' | 'structured',
-    ) =>
+    const build = (summary: Summary | null, trim: boolean, text = message, synthesis = false) =>
       bounded(
         buildPrompt(
           request,
@@ -1529,11 +1441,7 @@ function startLocalTurn(
     let prompt: Prompt;
     try {
       const saved = scoped ? null : loadSummary(request);
-      prompt = await build(
-        saved,
-        false,
-        constrainedPlan ? `${message}\n\n${READ_CORRECTION}` : message,
-      );
+      prompt = await build(saved, false);
       // The whole conversation leaves less than the reply needs. Earlier turns fold into the
       // summary first, and the prompt is built again with the oldest turns dropping if needed.
       if (prompt.kind === 'over') {
@@ -1661,45 +1569,136 @@ function startLocalTurn(
       return true;
     };
 
-    // The native loop can end on a raw tool frame after its last allowed read. Make one
-    // fresh reply from the original request and actual read results, with no tools offered.
+    let inventory: ReturnType<typeof listFiles> | undefined;
+    const projectFiles = () =>
+      (inventory ??= listFiles(request.scratch.directory, request.environment));
+
+    // The retry asks about files first and leaves room for an ordinary answer.
     const finishPlan = async (): Promise<boolean> => {
-      const mode = constrainedPlan ? 'structured' : 'plain';
-      const baseMessage = constrainedPlan
-        ? withoutThreadToolsLine(message)
-        : `${message}\n\n${FINISH_PLAN}`;
-      const base = await build(null, true, baseMessage, mode);
-      if (base.kind !== 'fits') return false;
-      let next = base;
-      let evidence = '';
-      const room = Math.min(
-        localPromptRoom(contextLength),
-        base.tokens + Math.floor(localPromptRoom(contextLength) / 4),
-      );
-      for (const result of (constrainedPlan ? correctionReads : results).toReversed()) {
-        const bytes = Buffer.byteLength(result);
-        const samples =
-          bytes > 600 ? [result, `${fitBytes(result, 600)}\n[Read result shortened.]`] : [result];
-        for (const sample of samples) {
-          const section = [quoted(sample), evidence].filter(Boolean).join('\n\n');
-          const candidate = await build(
-            null,
-            true,
-            `${baseMessage}\n\nRead results [observation]:\n${section}`,
-            mode,
-          );
-          if (candidate.kind !== 'fits' || candidate.tokens > room) continue;
-          next = candidate;
-          evidence = section;
-          break;
-        }
+      const known = new Set(projectFiles().map(({ path }) => path));
+      const outline =
+        (prompt.kind === 'fits' ? prompt.chat[0]?.content : '')
+          ?.split('\n')
+          .filter((line) => known.has(line))
+          .slice(0, 32) ?? [];
+      const listed = outline.length ? outline : [...known].slice(0, 32);
+      const stage = planIntake
+        ? [
+            'First decide which of these project files the request touches.',
+            JSON.stringify(listed),
+            planIntake.required
+              ? 'Give the full plan using those choices and any other files you know the request needs.'
+              : 'If the request asks a question, answer it directly. For work, give the full plan using those choices and any other files you know it needs.',
+          ].join('\n')
+        : 'Finish the reply using the request and observations. Follow the original response format.';
+      const base = `${message}\n\n${stage}`;
+      let next = await build(null, true, base, true);
+      if (next.kind !== 'fits') return false;
+      const evidence = results
+        .slice(-3)
+        .map((result) => quoted(fitBytes(result, 600)))
+        .join('\n\n');
+      if (evidence) {
+        const more = await build(
+          null,
+          true,
+          `${base}\n\nRead results [observation]:\n${evidence}`,
+          true,
+        );
+        if (more.kind === 'fits') next = more;
       }
       finishingPlan = true;
+      draftText.length = 0;
       prompt = next;
       chat = withImages(next.chat);
       tail = [];
-      notice('info', 'Local: finishing the reply from the reads already made.');
+      notice('info', 'Local: retrying the reply with project file choices.');
       return true;
+    };
+
+    const choosePath = async (
+      question: LocalPathQuestion,
+      slice: ChatPlanSlice,
+    ): Promise<LocalPathChoice | null> => {
+      const options: (string | null)[] = [...question.files];
+      if (question.allowNew) options.push(null);
+      if (!options.length) return null;
+      const choices = options.map((path, index) => [index + 1, path ?? 'Create the named file']);
+      const system =
+        'Choose one listed option for this plan path. Reply with an object containing only the choice number.';
+      const message = JSON.stringify({
+        request: planIntake?.request,
+        path: question.path,
+        slice: { title: slice.title, brief: slice.brief },
+        choices,
+      });
+      const tokens =
+        (await bounded(model.countTokens(system))) +
+        (await bounded(model.countTokens(message))) +
+        2 * MESSAGE_TOKENS;
+      const allowance = localBudget(contextLength, tokens, budgeted);
+      if (!allowance) return null;
+      let reply = '';
+      let reasoning = 0;
+      let output = 0;
+      let stopReason: LLMPredictionStats['stopReason'] | undefined;
+      await bounded(
+        model.act(
+          [
+            { role: 'system', content: system },
+            { role: 'user', content: message },
+          ],
+          [],
+          {
+            maxTokens: Math.min(allowance.outputTokens, 256),
+            ...(allowance.reasoningTokens === null
+              ? {}
+              : { reasoningBudget: Math.min(allowance.reasoningTokens, 128) }),
+            contextOverflowPolicy: 'stopAtLimit',
+            maxPredictionRounds: 1,
+            signal: abort.signal,
+            ...(connection.structuredOutput
+              ? {
+                  structured: {
+                    type: 'json' as const,
+                    jsonSchema: {
+                      type: 'object',
+                      properties: { choice: { enum: choices.map(([number]) => number) } },
+                      required: ['choice'],
+                      additionalProperties: false,
+                    },
+                  },
+                }
+              : {}),
+            onPredictionFragment: (fragment) => {
+              if (fragment.reasoningType === 'none') output += fragment.tokensCount;
+              else reasoning += fragment.tokensCount;
+            },
+            onPredictionCompleted: (result) => {
+              reply = result.nonReasoningContent ?? '';
+              stopReason = result.stats.stopReason;
+              rounds.push(result.stats);
+              counted.push({ reasoning, reply: output });
+            },
+          },
+        ),
+      );
+      if (ending || !stopReason || !LOCAL_FINISHED.has(stopReason)) return null;
+      let chosen: unknown;
+      try {
+        chosen = JSON.parse(reply);
+      } catch {
+        return null;
+      }
+      const checked = z
+        .strictObject({ choice: z.number().int().min(1).max(options.length) })
+        .safeParse(chosen);
+      if (!checked.success) return null;
+      return {
+        slice: question.slice,
+        path: question.path,
+        chosen: options[checked.data.choice - 1],
+      };
     };
 
     let current = budget;
@@ -1713,7 +1712,6 @@ function startLocalTurn(
           tokens += (await bounded(model.countTokens(entry.content ?? ''))) + MESSAGE_TOKENS;
         const next = localBudget(contextLength, tokens, budgeted);
         if (!next) {
-          if (constrainedPlan && !finishingPlan && (await finishPlan())) continue;
           if (await fold()) continue;
           starved = true;
           break;
@@ -1731,7 +1729,6 @@ function startLocalTurn(
               ? {}
               : { reasoningBudget: current.reasoningTokens }),
             contextOverflowPolicy: 'stopAtLimit',
-            ...(structured && finishingPlan ? { structured } : {}),
             maxPredictionRounds: finishingPlan ? 1 : MAX_ROUNDS - rounds.length,
             signal: abort.signal,
             onPredictionFragment: (fragment) => {
@@ -1740,8 +1737,7 @@ function startLocalTurn(
               else counting.reasoning += fragment.tokensCount;
               if (ending || fragment.isStructural) return;
               if (fragment.reasoningType === 'reasoning') think(fragment.content);
-              else if (fragment.reasoningType === 'none' && !(constrainedPlan && finishingPlan))
-                speak(fragment.content);
+              else if (fragment.reasoningType === 'none') speak(fragment.content);
             },
             onMessage: (message) => {
               appended.push(plainMessage(message));
@@ -1752,8 +1748,6 @@ function startLocalTurn(
               closeThinking();
             },
             onPredictionCompleted: (result) => {
-              if (constrainedPlan && finishingPlan)
-                correctedJson = result.nonReasoningContent ?? '';
               rounds.push(result.stats);
               counted.push(counting);
               counting = { reasoning: 0, reply: 0 };
@@ -1775,19 +1769,15 @@ function startLocalTurn(
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
         if (finishingPlan || (!planner && incompleteToolReply)) break;
-        const recoverRead =
-          planner && !constrainedPlan && deniedForRoom && !triedRoomFold && hasReadEvidence;
+        const recoverRead = planner && deniedForRoom && !triedRoomFold && hasReadEvidence;
         if (recoverRead) {
           triedRoomFold = true;
-          const draft = [...texts, pendingAfterDenial.join('')].filter(Boolean).join('\n\n');
+          const draft = [...texts, ...draftText, ...pendingAfterDenial].join('');
           // An explicit guard denial need not fill the native call's context. Preserve a
           // complete plan or ordinary prose if the tighter prompt cannot be built.
-          if (
-            'error' in parsePlan(draft, { local: true }) &&
-            toolCalls < MAX_TOOL_CALLS &&
-            (await fold())
-          ) {
+          if (!readLocalPlan(draft) && toolCalls < MAX_TOOL_CALLS && (await fold())) {
             pendingAfterDenial.length = 0;
+            draftText.length = 0;
             exhaustedReads = false;
             continue;
           }
@@ -1797,11 +1787,19 @@ function startLocalTurn(
             closeText();
           }
         }
-        const readyToConstrain =
-          constrainedPlan && (full || limited || !written.length || rounds.length >= MAX_ROUNDS);
+        const reply = draftText.join('').trim();
+        const endedWithoutPlan =
+          planIntake &&
+          !written.length &&
+          !readLocalPlan(reply) &&
+          (planIntake.required ||
+            !lastRoundHasText ||
+            !reply ||
+            DECLINED_PLAN.test(reply) ||
+            localPlanMarked(reply));
         if (
-          readyToConstrain ||
-          (planner && (incompleteToolReply || (exhaustedReads && !lastRoundHasText)))
+          planner &&
+          (incompleteToolReply || (exhaustedReads && !lastRoundHasText) || endedWithoutPlan)
         ) {
           if (await finishPlan()) continue;
           incompleteToolReply = true;
@@ -1828,22 +1826,24 @@ function startLocalTurn(
     if (rounds.some((stats) => stats.stopReason === 'modelUnloaded'))
       return finish('error', streamFailure(new Error('The model was unloaded.')));
     const last = rounds.at(-1);
-    if (
-      incompleteToolReply ||
-      (finishingPlan &&
-        ((!constrainedPlan && !lastRoundHasText) ||
-          last?.stopReason === 'maxPredictedTokensReached'))
-    )
-      return finish(
+    const planFailure = (reason: string) =>
+      finish(
         'error',
         chatFailure({
           stage: 'finish',
           kind: 'protocol',
-          message: planner
-            ? 'The Local planner did not finish a reply.'
-            : 'The Local model returned a tool call CrewKite could not run.',
+          message: reason.slice(0, 2048).toWellFormed(),
           nextAction: 'Retry the turn or pick another model.',
         }),
+      );
+    if (
+      incompleteToolReply ||
+      (finishingPlan && (!lastRoundHasText || last?.stopReason === 'maxPredictedTokensReached'))
+    )
+      return planFailure(
+        planner
+          ? 'The Local planner did not finish a reply.'
+          : 'The Local model returned a tool call CrewKite could not run.',
       );
     // The last call's rounds filled the window, or the chat left no reply budget to call with.
     if (starved || rounds.slice(from).some((stats) => stats.stopReason === 'contextLengthReached'))
@@ -1870,24 +1870,58 @@ function startLocalTurn(
             : 'The local server ended the turn without a reason CrewKite could read.',
         }),
       );
-    if (schema) {
-      const parsed = correctedPlan(correctedJson, schema);
-      if ('error' in parsed)
-        return finish(
-          'error',
-          chatFailure({
-            stage: 'finish',
-            kind: 'protocol',
-            message: parsed.error.slice(0, 2048).toWellFormed(),
-            nextAction: 'Retry the turn or pick another model.',
-          }),
+    if (planIntake) {
+      const reply = draftText.join('').trim();
+      const original = readLocalPlan(reply);
+      if (original) {
+        const files = projectFiles();
+        const sizes = new Map(files.map(({ path, bytes }) => [path, bytes]));
+        const options = {
+          directory: request.scratch.directory,
+          paths: files.map(({ path }) => path),
+          checks: planIntake.checks,
+          symbols: (path: string) =>
+            (
+              outlineRepo({
+                files: [{ path, bytes: sizes.get(path) ?? 0 }],
+                read: (path) => readScratchFile(request.scratch.directory, path),
+              })[0] ?? []
+            )
+              .slice(1)
+              .flatMap((line) => /^ {2}\S+ ([\w$]+)/.exec(line)?.[1] ?? []),
+        };
+        let { draft, questions } = normalizeLocalPlan(original.draft, options);
+        const initial = validatePlan(draft, true);
+        if ('error' in initial) return planFailure(initial.error);
+        if (questions.length) {
+          const choices: LocalPathChoice[] = [];
+          for (const question of questions) {
+            const choice = await choosePath(question, initial.plan.slices[question.slice]);
+            if (ending) return ended();
+            if (!choice)
+              return planFailure(
+                `The Local plan names an unresolved path: ${JSON.stringify(question.path)}.`,
+              );
+            choices.push(choice);
+          }
+          ({ draft, questions } = normalizeLocalPlan(original.draft, options, choices));
+          if (questions.length) return planFailure('The Local plan still has unresolved paths.');
+        }
+        const parsed = validatePlan(draft, true);
+        if ('error' in parsed) return planFailure(parsed.error);
+        publish(
+          [original.summary, `\`\`\`json plan\n${JSON.stringify(parsed.plan)}\n\`\`\``]
+            .filter(Boolean)
+            .join('\n\n'),
         );
-      const text = `\`\`\`json plan\n${JSON.stringify(parsed.plan)}\n\`\`\``;
-      // Publish only the canonical plan after the single structured prediction passes validation.
-      texts.push(text);
-      const itemId = `${turnId}:item-${++items}`;
-      emit({ type: 'text.delta', turnId, itemId, text });
-      emit({ type: 'text.completed', turnId, itemId, text });
+      } else if (
+        planIntake.required ||
+        !reply ||
+        DECLINED_PLAN.test(reply) ||
+        localPlanMarked(reply)
+      ) {
+        return planFailure('The Local planner did not finish a plan.');
+      } else publish(reply);
     }
 
     // The service turns these counts into the output limit line and offers Continue.

@@ -47,11 +47,11 @@ export type ChatTurnRequest = Readonly<{
   }>;
   /** The user's text for this turn. A handoff packet is prepended by the controller. */
   prompt: string;
-  /** A recorded controller correction expects a plan. Ordinary discussion leaves this unset. */
-  planCorrection?: Readonly<{
-    systemContext: string;
+  /** A Local orchestrator proposing a plan or answering a question in the thread. */
+  localPlan?: Readonly<{
     checks: readonly string[];
-    readOnly: boolean;
+    required: boolean;
+    request: string;
   }>;
   /**
    * Files the person attached to this message, stored under the controller home. Each adapter

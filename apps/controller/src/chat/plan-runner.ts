@@ -68,7 +68,6 @@ import {
   doneWhenProblem,
   graphMissing,
   hasPlanBlock,
-  type PlanAssigned,
   type PlanFile,
   type PlanInputs,
   parsePlan,
@@ -1183,7 +1182,7 @@ export class PlanRunner {
       thread,
     );
     if ('error' in parsed) {
-      if (this.correctDraft(task, thread, turn, parsed.error, effects)) return;
+      if (!format.local && this.correctDraft(task, thread, turn, parsed.error, effects)) return;
       const text = `Plan stopped: the plan did not pass validation. ${parsed.error}`;
       this.host.line(task, text);
       this.ended(task, 'failed', text);
@@ -1263,9 +1262,6 @@ export class PlanRunner {
     if (unread) state = { ...state, phase: 'proposed', started: false };
     const shown = { ...thread, plan: state };
     this.host.putThread(task, shown);
-    // Keep the last validated draft in case the correction ends without a usable replacement.
-    if (needsScope && this.correctDraft(task, shown, turn, scopeCorrection(scopeProblems), effects))
-      return;
     if (unread)
       this.host.line(task, `The plan did not start. ${unread} Choose Run plan to try again.`);
     if (state.phase === 'running') this.started(thread, state);
@@ -3219,20 +3215,6 @@ function scopedFileSizes(
     return { path, bytes: ranges.get(path) ?? file.bytes, image: file.image };
   });
   return files.some((file) => file.image) ? null : { files };
-}
-
-function scopeCorrection(problems: PlanAssigned['scopeProblems']): string {
-  const affected = problems.map((problem) => {
-    if ('range' in problem) return `Slice ${problem.slice}. ${rangeIssue(problem.range)}.`;
-    const { slice, bytes, budget, whole } = problem;
-    const largest = whole.reduce((a, b) => (a.bytes >= b.bytes ? a : b));
-    const path = largest.path.length <= 80 ? largest.path : `...${largest.path.slice(-77)}`;
-    return `Slice ${slice} needs ${bytes} estimated source bytes against a ${budget}-byte budget. Largest whole file ${JSON.stringify(path)} (${largest.bytes} bytes).`;
-  });
-  return [
-    ...affected,
-    'Find the needed lines. Give bounded fileRanges or split the work. Keep the requested work and checks.',
-  ].join(' ');
 }
 
 function readFile(path: string, name: string): PlanFile {
