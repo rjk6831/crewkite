@@ -544,7 +544,7 @@ type Entry = {
   /** Called with each change to a run of this entry, inside the transaction that saves it. */
   saw?: (run: ChatCheckRun) => void;
 };
-type Finished = { run: ChatCheckRun; output: string };
+type Finished = { run: ChatCheckRun; output: string; nonzeroExit: boolean };
 
 const clip = (text: string, characters: number) =>
   text.length > characters ? text.slice(-characters).toWellFormed() : text;
@@ -1088,7 +1088,7 @@ export class ThreadChecks {
       if (kept.length > KEPT_BYTES) kept = kept.subarray(kept.length - KEPT_BYTES);
     };
     const artifacts: Artifact[] = [];
-    const end = (patch: Partial<ChatCheckRun>): Finished => {
+    const end = (patch: Partial<ChatCheckRun>, nonzeroExit = false): Finished => {
       const output = readable(kept.toString('utf8'));
       const done: ChatCheckRun = {
         ...run,
@@ -1098,7 +1098,7 @@ export class ThreadChecks {
         ...patch,
       };
       this.save(task.id, done, entry);
-      return { run: done, output };
+      return { run: done, output, nonzeroExit };
     };
     if (entry.expired) return end({ status: 'failed', reason: over });
     if (entry.unconfirmed) return end({ status: 'failed', reason: AFTER_UNCONFIRMED });
@@ -1321,12 +1321,15 @@ export class ThreadChecks {
           ...saved,
         });
       if (result.reason === 'launch') copy = null;
-      return end({
-        status: 'failed',
-        reason: reasons[result.reason] ?? 'The command failed.',
-        exitCode: result.code,
-        ...saved,
-      });
+      return end(
+        {
+          status: 'failed',
+          reason: reasons[result.reason] ?? 'The command failed.',
+          exitCode: result.code,
+          ...saved,
+        },
+        result.reason === 'nonzero-exit',
+      );
     } catch (error) {
       // The process may still own a group the journal has not seen closed.
       const record = this.journal.get(operationId);

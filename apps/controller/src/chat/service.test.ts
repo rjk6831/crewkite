@@ -11998,7 +11998,7 @@ test('an empty writing slice gets one fresh turn before it can finish', {
   }
 });
 
-test('a syntax-broken fixer leaves the checked builder version and its finding', {
+test('a failed fix leaves the checked builder version and its finding', {
   timeout: 30000,
 }, async (t) => {
   // A six-line reduction of a repair that left the schema's method chain on its own.
@@ -12034,88 +12034,126 @@ test('a syntax-broken fixer leaves the checked builder version and its finding',
       },
     ],
   };
-  const adapter = createScriptedChatAdapter({
-    family: 'openai',
-    turns: [
-      textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
-      writes('manifest.ts', source),
-      textReply('The schema export is unused.\nFindings: 1'),
-      [...writes('manifest.ts', broken), ...writes('fix-only.txt', 'Discard this change.\n')],
-    ],
-  });
-  const thread = standalone(t, {
-    adapters: new Map([['openai', adapter]]),
-    catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
-  });
-  const { store, service, taskId, root } = thread;
-  writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
-  writeFileSync(join(root, 'manifest.ts'), broken);
-  assert.equal(spawnSync(process.execPath, ['--check', join(root, 'manifest.ts')]).status, 0);
-  rmSync(join(root, 'manifest.ts'));
-  writeFileSync(
-    join(root, 'slice-check.mjs'),
-    `import { readFileSync } from 'node:fs';
-if (!readFileSync('manifest.ts', 'utf8').includes('export const TagFilterSchema = z')) process.exit(1);
-`,
+  const renamed = source.replace(
+    'export const TagFilterSchema = z',
+    'export const UnusedSchema = z',
   );
-  git(root, ['add', '--', 'package.json', 'slice-check.mjs']);
-  git(root, ['commit', '-qm', 'Declare the slice check'], undefined, {
-    name: 'Fixture',
-    email: 'fixture@example.invalid',
-    at: now,
-  });
-  const crew: ChatCrew = {
-    name: 'Plan crew',
-    members: [
-      { role: 'builder', selection: on },
-      { role: 'reviewer', selection: on },
-      { role: 'fixer', selection: on },
-      { role: 'orchestrator', selection: on },
-    ],
-  };
-  recipeRun(store, taskId, now, {
-    crew,
-    checks: [{ command: check }],
-    graph: { steps: { review: { rounds: 1 }, fix: { by: 'fixer', fixes: 1 } } },
-  });
-  const ended = next(
-    thread,
-    (event) =>
-      event.type === 'conversation.entry' &&
-      /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
-  );
-  const started = act(store, (effects) =>
-    service.startRecipeThread(
-      store.get('task', taskId) as Task,
-      {
-        crew,
-        flightMode: 'glide',
-        permissionPolicy: 'allow-all',
-        handoff: { auto: false, mode: 'most-left' },
-        checks: [check],
-        line: 'Run of Graph, version 1.',
-        request: 'Add the schema.',
-      },
-      effects,
-    ),
-  );
-  assert.equal(started.outcome, 'applied', JSON.stringify(started));
-  await ended;
-  const read = thread.read();
-  const slice = read.thread.plan?.slices[0];
-  assert.equal(slice?.status, 'done', read.messages.at(-1)?.text);
-  assert.match(slice?.openFinding ?? '', /manifest\.ts.*The schema export is unused/);
-  assert.equal(slice.doneWhen?.[0]?.status, 'passed');
-  const buildRuns = read.thread.checks?.runs.filter(({ trigger }) => trigger === 'after-write');
-  assert.deepEqual(
-    buildRuns?.map(({ status }) => status),
-    ['passed'],
-  );
-  const build = store.planSlices(taskId)[0]?.merged;
-  assert.deepEqual(build?.paths, ['manifest.ts']);
-  const directory = chatScratchDirectory(dirname(root), taskId);
-  assert.equal(readFileSync(join(directory, 'manifest.ts'), 'utf8'), source);
-  assert.equal(existsSync(join(directory, 'fix-only.txt')), false);
+  for (const row of [
+    { name: 'syntax failure', content: broken, line: /manifest\.ts/, runs: ['passed'] },
+    {
+      name: 'declared check failure',
+      content: renamed,
+      line: /node slice-check\.mjs/,
+      runs: ['passed', 'failed'],
+    },
+    {
+      name: 'the failing check changed the copy',
+      content: renamed,
+      line: null,
+      runs: ['passed', 'failed'],
+    },
+  ]) {
+    const adapter = createScriptedChatAdapter({
+      family: 'openai',
+      turns: [
+        textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
+        writes('manifest.ts', source),
+        textReply('The schema export is unused.\nFindings: 1'),
+        [
+          ...writes('manifest.ts', row.content),
+          ...writes('fix-only.txt', 'Discard this change.\n'),
+        ],
+      ],
+    });
+    const thread = standalone(t, {
+      adapters: new Map([['openai', adapter]]),
+      catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+    });
+    const { store, service, taskId, root } = thread;
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(root, 'manifest.ts'), broken);
+    assert.equal(spawnSync(process.execPath, ['--check', join(root, 'manifest.ts')]).status, 0);
+    rmSync(join(root, 'manifest.ts'));
+    writeFileSync(
+      join(root, 'slice-check.mjs'),
+      [
+        "import { readFileSync, writeFileSync } from 'node:fs';",
+        "if (readFileSync('manifest.ts', 'utf8').includes('export const TagFilterSchema = z')) process.exit(0);",
+        ...(row.line === null ? ["writeFileSync('fix-only.txt', 'changed by check');"] : []),
+        'process.exit(1);',
+      ].join('\n'),
+    );
+    git(root, ['add', '--', 'package.json', 'slice-check.mjs']);
+    git(root, ['commit', '-qm', 'Declare the slice check'], undefined, {
+      name: 'Fixture',
+      email: 'fixture@example.invalid',
+      at: now,
+    });
+    const crew: ChatCrew = {
+      name: 'Plan crew',
+      members: [
+        { role: 'builder', selection: on },
+        { role: 'reviewer', selection: on },
+        { role: 'fixer', selection: on },
+        { role: 'orchestrator', selection: on },
+      ],
+    };
+    recipeRun(store, taskId, now, {
+      crew,
+      checks: [{ command: check }],
+      graph: { steps: { review: { rounds: 1 }, fix: { by: 'fixer', fixes: 1 } } },
+    });
+    const ended = next(
+      thread,
+      (event) =>
+        event.type === 'conversation.entry' &&
+        /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+    );
+    const started = act(store, (effects) =>
+      service.startRecipeThread(
+        store.get('task', taskId) as Task,
+        {
+          crew,
+          flightMode: 'glide',
+          permissionPolicy: 'allow-all',
+          handoff: { auto: false, mode: 'most-left' },
+          checks: [check],
+          line: 'Run of Graph, version 1.',
+          request: 'Add the schema.',
+        },
+        effects,
+      ),
+    );
+    assert.equal(started.outcome, 'applied', JSON.stringify(started));
+    await ended;
+    const read = thread.read();
+    const slice = read.thread.plan?.slices[0];
+    const buildRuns = read.thread.checks?.runs.filter(({ trigger }) => trigger === 'after-write');
+    assert.deepEqual(
+      buildRuns?.map(({ status }) => status),
+      row.runs,
+      row.name,
+    );
+    const build = store.planSlices(taskId)[0]?.merged;
+    const directory = chatScratchDirectory(dirname(root), taskId);
+    assert.equal(
+      slice?.status,
+      row.line ? 'done' : 'failed',
+      `${row.name}: ${read.messages.at(-1)?.text}`,
+    );
+    if (!row.line) {
+      assert.equal(build, null);
+      assert.equal(slice.openFinding, undefined);
+      assert.equal(existsSync(join(directory, 'manifest.ts')), false);
+      continue;
+    }
+    assert.match(slice.openFinding ?? '', row.line, row.name);
+    assert.match(slice.openFinding ?? '', /The schema export is unused/, row.name);
+    assert.equal(slice.doneWhen?.[0]?.status, 'passed');
+    assert.deepEqual(build?.paths, ['manifest.ts']);
+    assert.equal(readFileSync(join(directory, 'manifest.ts'), 'utf8'), source);
+    assert.equal(existsSync(join(directory, 'fix-only.txt')), false);
+  }
 });
 
 test("a slice's lane takes the review rounds, the fixer and the fix limit its recipe sets", {

@@ -43,6 +43,7 @@ import {
   withDeclaredChecks,
   writesScratch,
 } from '@crewkite/contracts';
+import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
 import { localEvidenceBytes } from '../providers/local/budget.ts';
 import { isLocalFitFailure } from '../providers/local/chat.ts';
@@ -127,6 +128,7 @@ type CheckedLane = {
   checkpoint?: LaneCheckpoint;
   base: string;
   tree: string;
+  declaredChecks: string;
   doneWhen: NonNullable<Slice['doneWhen']>;
 };
 
@@ -1585,6 +1587,7 @@ export class PlanRunner {
         ...(checkpoint ? { checkpoint } : {}),
         base: thread.base,
         tree,
+        declaredChecks: hashCanonical(this.declared(thread, slice.id)),
         doneWhen: record?.doneWhen ?? [],
       });
       this.checkedLanes.set(task.id, checked);
@@ -1606,6 +1609,14 @@ export class PlanRunner {
     if (!checked?.checkpoint || checked.base !== thread.base) return false;
     const plan = thread.plan as ChatPlanState;
     const record = this.sliceRecord(task.id, plan, slice.id);
+    const declared = this.declared(thread, slice.id);
+    if (
+      (record?.doneWhen.length ?? 0) !== declared.length ||
+      hashCanonical(declared) !== checked.declaredChecks ||
+      checked.doneWhen.some(({ status }) => status !== 'passed') ||
+      (declared.length > 0 && thread.flightMode === 'manual')
+    )
+      return false;
     if (record)
       this.host.putSliceRecord({
         ...record,
@@ -2706,8 +2717,8 @@ export class PlanRunner {
 
   /**
    * A slice's gate ended. A failure goes to the slice's fixer while fixes remain, with the checks'
-   * output as its message. A slice that still fails, or whose checks say nothing about its copy,
-   * stops the plan before anything it left reaches the thread copy.
+   * output as its message. If a repair fails a declared check on its exact tree, keep the last
+   * version that passed. A result that cannot stand keeps the slice from merging.
    */
   private gateEnded(
     task: Task,
@@ -2738,12 +2749,9 @@ export class PlanRunner {
         result: gateResult(outcome),
       });
     if (typeof outcome === 'string') return fail(outcome);
-    if (
-      outcome.runs.some(
-        (run) =>
-          run.status === 'passed' && (run.copy?.base !== thread.base || run.copy?.tree !== tree),
-      )
-    )
+    const ranHere = (run: ChatCheckRun) =>
+      run.copy?.base === thread.base && run.copy?.tree === tree;
+    if (outcome.runs.some((run) => run.status === 'passed' && !ranHere(run)))
       return fail(
         'the checks ran on a different slice tree. Run the slice again from the plan card',
       );
@@ -2753,6 +2761,19 @@ export class PlanRunner {
     const fixes = lane.fixes + (step === 'fix' ? 1 : 0);
     if (outcome.outcome === 'failed') {
       const failed = labels(outcome, 'failed');
+      const writer = step === 'fix' && slice.turnId ? this.host.turn(slice.turnId) : undefined;
+      const declared = verdict?.doneWhen ?? [];
+      const failures = outcome.failures ?? [];
+      if (
+        writer &&
+        failures.some(({ run }) => declared.some(({ checkId }) => checkId === run.checkId)) &&
+        failures.every(({ run, nonzeroExit }) => nonzeroExit && ranHere(run)) &&
+        declared.every(({ checkId }) =>
+          outcome.runs.some((run) => run.checkId === checkId && ranHere(run)),
+        ) &&
+        this.keepCheckedLane(task, thread, slice, writer, `The project checks failed: ${failed}.`)
+      )
+        return this.pump(task, effects);
       if (fixes >= policy.fixLimit)
         return fail(
           `${failed} ${fixes ? `still failed after ${plural(fixes, 'fix', 'fixes')}` : 'failed, and the recipe allows no fix'}. Run slice ${id} again from the plan card`,
