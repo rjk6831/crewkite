@@ -82,12 +82,12 @@ I repeated C on 1.0.0 candidate ad4d3c3659456d502170b456b0bdecc1b5e61920 with re
 | Trial | Tests | Wall seconds | Local calls | Tokens in | Tokens out | Largest input | Result |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | C.1 | 7/9 | 122.246 | 19 | 87,881 | 3,857 | 7,127 | Native correction returned JSON for one write slice with no files or check. Admission stopped the plan. |
-| C.2 | 0 ran | 951.971 | 218 | 938,258 | 27,770 | 7,553 | Four slices merged. Slice 5 was still in review at the deadline and slice 6 had no assignment. Three test files failed on import. |
+| C.2 | 0 ran | 951.971 | 218 | 938,258 | 27,770 | 7,553 | Two slices merged files and two merged none. Slice 5 was still in review at the deadline and slice 6 had no assignment. Three test files failed on import. |
 | C.3 | 7/9 | 3.601 | 1 | 3,028 | 51 | 3,028 | The first reply declined the request. No edit. |
 
 In C.1 the controller rejected malformed JSON and asked for one correction. The native structured call returned one write slice with an empty file list and no check. Its brief was mostly punctuation. The controller reached normal plan admission and reported the missing declared check. C.3 returned a generic refusal before proposing a plan.
 
-C.2 started from a plan with five assigned slices and one unassigned slice. The sixth slice asked for lines 200 to 310 in a 126-line file. The controller merged four slices after Local build, review and repair. The runner reached its 900-second execution deadline during slice 5. The token totals cover 217 completed calls. One call had no final counts. The runner recorded nine passed syntax checks in its final thread view. The protected grader loaded three test files, and all three reported the same parse error in the changed manifest. Zero behavior cases ran. The bundled Node returned success for `--check` on that exact file. The protected import raised `ERR_INVALID_TYPESCRIPT_SYNTAX`. A repair had commented out the schema declaration and left its method chain behind.
+C.2 started from a plan with five assigned slices and one unassigned slice. The sixth slice asked for lines 200 to 310 in a 126-line file. Two slices merged files after Local build, review and repair. Two more finished with zero files merged. The runner reached its 900-second execution deadline during slice 5. The token totals cover 217 completed calls. One call had no final counts. The runner recorded nine passed syntax checks in its final thread view. The protected grader loaded three test files, and all three reported the same parse error in the changed manifest. Zero behavior cases ran. The bundled Node returned success for `--check` on that exact file. The protected import raised `ERR_INVALID_TYPESCRIPT_SYNTAX`. A repair had commented out the schema declaration and left its method chain behind.
 
 ## Assignment feedback and scoped review rerun
 
