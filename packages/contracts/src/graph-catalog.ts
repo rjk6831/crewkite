@@ -30,6 +30,7 @@ export type CatalogGraph = {
   graph: PlanRecipeGraph;
   /** What the runner cannot do yet that the graph needs, or null when it runs the graph whole. */
   unsupported: { needs: GraphGap; reason: string } | null;
+  featureLoopOnly?: true;
 };
 
 /** One build, no review and no challenge: the runner's steps for a crew with no other roles. */
@@ -114,11 +115,8 @@ export const GRAPH_CATALOG: Readonly<Record<GraphId, CatalogGraph>> = {
     roles: ['orchestrator', 'builder'],
     preset: null,
     graph: alone,
-    unsupported: {
-      needs: 'feature-list',
-      reason:
-        'The run record holds no feature list. The runner cannot keep one, take the next failing feature on each run or mark a feature passing only when its checks pass.',
-    },
+    featureLoopOnly: true,
+    unsupported: null,
   },
 };
 
@@ -129,7 +127,7 @@ export const catalogGraphs = (): CatalogGraph[] =>
 /** What the selector reads, all of it held by the controller when a plan starts. */
 export type GraphFacts = {
   /** The saved recipe version a recipe run started the thread from, or null for any other thread. */
-  recipe: { name: string; graph?: PlanRecipeGraph } | null;
+  recipe: { name: string; graph?: PlanRecipeGraph; feature?: string } | null;
   /** The thread's crew as it stands when the plan starts, or null when it has none. */
   crew: Pick<ChatCrew, 'name' | 'members'> | null;
 };
@@ -142,13 +140,14 @@ const stepRoles = (roles: readonly ChatCrewRole[]) =>
 /**
  * The graph a plan runs and why. The rules run in order and the first that fires decides:
  *
- * 1. recipe: a recipe run follows its saved version. A version with a graph runs that graph, and
+ * 1. feature-loop: a saved feature run starts Long run with its selected feature.
+ * 2. recipe: a recipe run follows its saved version. A version with a graph runs that graph, and
  *    one with none runs each role of its crew, as a recipe always has. Either way the plan card
  *    offers no other graph.
- * 2. crew: the catalog graph the runner can run whose review, fix and challenge roles are exactly
+ * 3. crew: the catalog graph the runner can run whose review, fix and challenge roles are exactly
  *    the crew's. Each such graph resolves to the policy the crew runs with no graph at all, so a
  *    thread runs as it did before graphs had names.
- * 3. crew-steps: no catalog graph has the crew's roles, so each role the crew has runs its step.
+ * 4. crew-steps: no catalog graph has the crew's roles, so each role the crew has runs its step.
  *
  * A graph the runner cannot run is never picked. The pick reads only the recipe and the crew. A
  * rule over the checks or the providers connected would make the same crew run differently from
@@ -156,6 +155,12 @@ const stepRoles = (roles: readonly ChatCrewRole[]) =>
  */
 export function selectGraph(facts: GraphFacts): GraphPick {
   const { recipe, crew } = facts;
+  if (recipe?.feature)
+    return {
+      graphId: 'long-run',
+      rule: 'feature-loop',
+      reason: `The saved loop selected feature ${recipe.feature}.`,
+    };
   if (recipe)
     return {
       graphId: null,
@@ -167,7 +172,7 @@ export function selectGraph(facts: GraphFacts): GraphPick {
   if (!crew) return { graphId: null, rule: 'crew-steps', reason: 'The thread has no crew.' };
   const roles = stepRoles(crew.members.map((member) => member.role));
   const match = catalogGraphs().find(
-    (entry) => !entry.unsupported && stepRoles(entry.roles) === roles,
+    (entry) => !entry.unsupported && !entry.featureLoopOnly && stepRoles(entry.roles) === roles,
   );
   if (match)
     return {

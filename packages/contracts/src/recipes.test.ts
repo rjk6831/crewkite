@@ -334,6 +334,7 @@ test('every schedule note reads as one plain line', () => {
     { code: 'dry-runs', at },
     { code: 'once-done', at },
     { code: 'checklist-done', at, path: 'TODO.md' },
+    { code: 'features-verified', at },
     { code: 'by-person', at },
     { code: 'waiting-limit', at, waiting: 1 },
     { code: 'waiting-limit', at, waiting: 3 },

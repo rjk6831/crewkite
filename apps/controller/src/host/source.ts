@@ -771,7 +771,7 @@ export type CandidateHash = { path: string; mode: FileEntry['mode']; oid: string
 /**
  * The candidate files of a scratch copy by blob oid, with the rules `readCandidateFiles` applies
  * to links, special files, ignored paths and collisions. Each file streams through the hash, so no
- * byte limit applies and memory holds one chunk. `late` is asked before each file, and a true
+ * byte limit applies and memory holds one chunk. `late` is asked before each file and chunk. A true
  * answer ends the walk with an error, so a caller on the event loop can bound how long it blocks.
  */
 export function hashCandidateFiles(
@@ -797,6 +797,7 @@ export function hashCandidateFiles(
       const hash = createHash(algorithm).update(`blob ${size}\0`);
       let read = 0;
       for (let count = 1; count > 0; ) {
+        if (late?.()) throw new Error('The copy took too long to list.');
         count = readSync(fd, chunk, 0, chunk.length, null);
         hash.update(chunk.subarray(0, count));
         read += count;

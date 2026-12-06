@@ -14,6 +14,8 @@ import { delimiter, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  type ChatFamily,
+  type ChatModelSelection,
   type ChatThread,
   ChatThreadSchema,
   type ChatTurn,
@@ -24,6 +26,7 @@ import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/te
 import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
+import type { ChatAdapter } from '../chat/adapter.ts';
 import {
   type ChatGitHost,
   pushChatBranch,
@@ -33,6 +36,7 @@ import {
   type ToolRunner,
   toolRunner,
 } from '../chat/git.ts';
+import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import { ChatService } from '../chat/service.ts';
 import { RemoteEffects } from '../github/effects.ts';
 import { WebhookNotifier } from '../notices/webhook.ts';
@@ -81,7 +85,8 @@ function world(t: TestContext, chat = false) {
   const { task } = createDemoFixtures(clock.now());
   const taskId = task.id;
   const projectId = task.projectId;
-  const store = new Store(join(directory, 'state.sqlite'));
+  const database = join(directory, 'state.sqlite');
+  let store = new Store(database);
   store.applyMigrations(migrations);
   t.after(() => store.close());
   let thread: ChatThread = ChatThreadSchema.parse({
@@ -256,7 +261,7 @@ function world(t: TestContext, chat = false) {
       .all(taskId)
       .map((row) => `${row.kind} ${row.state}`);
   /** A thread service on this store. A restart is a new one with the old one closed. */
-  const service = () => {
+  const service = (adapters?: Map<ChatFamily, ChatAdapter>) => {
     const chatService = new ChatService({
       store,
       artifacts: new ArtifactFiles(join(directory, 'artifacts')),
@@ -275,26 +280,28 @@ function world(t: TestContext, chat = false) {
           type,
           payload,
         }),
-      adapters: new Map([
-        [
-          'openai',
-          createScriptedChatAdapter({
-            family: 'openai',
-            turns: [
-              [
-                {
-                  kind: 'tool',
-                  callId: 'edit-1',
-                  toolKind: 'edit',
-                  title: 'ledger.txt',
-                  write: { path: 'ledger.txt', content: 'one row a write\n' },
-                },
-                { kind: 'text', itemId: 'reply', chunks: ['Done.'] },
+      adapters:
+        adapters ??
+        new Map([
+          [
+            'openai',
+            createScriptedChatAdapter({
+              family: 'openai',
+              turns: [
+                [
+                  {
+                    kind: 'tool',
+                    callId: 'edit-1',
+                    toolKind: 'edit',
+                    title: 'ledger.txt',
+                    write: { path: 'ledger.txt', content: 'one row a write\n' },
+                  },
+                  { kind: 'text', itemId: 'reply', chunks: ['Done.'] },
+                ],
               ],
-            ],
-          }),
-        ],
-      ]),
+            }),
+          ],
+        ]),
       resolveEnvironment: () => ({}),
       projectPath: () => root,
       resolveSelection: (_taskId, value) => value ?? null,
@@ -349,7 +356,16 @@ function world(t: TestContext, chat = false) {
     plain,
     taskId,
     clock,
-    store,
+    get store() {
+      return store;
+    },
+    reopenStore: () => {
+      store.close();
+      store = new Store(database);
+    },
+    get scratch() {
+      return chatScratchDirectory(directory, taskId);
+    },
     journal,
     restart,
     push,
@@ -456,6 +472,169 @@ const hookScript = (path: string, body: string) => {
 /** The ID of the first ledger row, the only one in most rows. */
 const onlyRow = (w: World) =>
   String(w.store.db.prepare('SELECT id FROM effect_ledger ORDER BY rowid').get()?.id);
+
+test('after a lost push result, a provider switch keeps copy evidence and a check reads the ref', {
+  timeout: 30_000,
+}, async (t) => {
+  for (const crash of ['before', 'after'] as const) {
+    const w = world(t, true);
+    const { taskId } = w;
+    git(w.root, 'config', 'protocol.allow', 'never');
+    git(w.root, 'config', 'protocol.file.allow', 'always');
+    const act = (run: (effects: (() => void)[]) => CommandResult) => {
+      const effects: (() => void)[] = [];
+      const result = w.store.transaction(() => run(effects));
+      for (const effect of effects) effect();
+      return result;
+    };
+    const turnAt = (state: ChatTurn['state']) =>
+      new Promise<ChatTurn>((resolve) => {
+        const stop = w.store.subscribe((event) => {
+          if (event.type !== 'chat.turn') return;
+          const turn = event.payload as ChatTurn;
+          if (turn.taskId !== taskId || turn.state !== state) return;
+          stop();
+          resolve(turn);
+        });
+      });
+    const send = (chat: ChatService, text: string, pick?: ChatModelSelection) =>
+      act((effects) =>
+        chat.sendMessage(
+          {
+            taskId,
+            text,
+            role: 'assistant',
+            attachments: [],
+            files: [],
+            ...(pick && { selection: pick }),
+          },
+          effects,
+        ),
+      );
+    const edit = (family: 'openai' | 'anthropic') => {
+      const scripted = createScriptedChatAdapter({
+        family,
+        turns: [
+          [
+            { kind: 'permission', requestId: 'write', question: 'Write the draft?' },
+            {
+              kind: 'tool',
+              callId: 'edit',
+              toolKind: 'edit',
+              title: 'Write draft.txt',
+              write: { path: 'draft.txt', content: family },
+            },
+            { kind: 'text', itemId: 'reply', chunks: ['I reviewed the draft.'] },
+          ],
+        ],
+      });
+      const startTurn: ChatAdapter['startTurn'] = (request, emit) =>
+        scripted.startTurn(request, (event) => {
+          if (event.type === 'permission.requested')
+            emit({
+              ...event,
+              options: [
+                ...event.options,
+                { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
+              ],
+            });
+          else emit(event);
+        });
+      return { ...scripted, startTurn };
+    };
+    const answer = (chat: ChatService, turnId: string, choice: 'allow-thread' | 'deny') =>
+      act((effects) =>
+        chat.resolvePermission({ taskId, turnId, requestId: 'write', choice }, effects),
+      );
+    const read = (chat: ChatService) => chat.readThread({ taskId, limit: 20 });
+
+    const initial = w.service();
+    await w.change(initial);
+    assert.equal(w.accept(initial).outcome, 'applied');
+    const accepted = w.tip(w.root);
+    assert.ok(accepted);
+    await initial.close();
+
+    const source = w.service(new Map([['openai', edit('openai')]]));
+    const grant = turnAt('waiting-permission');
+    assert.equal(send(source, 'Draft the next change.', selection).outcome, 'applied');
+    const written = turnAt('done');
+    assert.equal(answer(source, (await grant).id, 'allow-thread').outcome, 'applied');
+    const { id: replyId } = await written;
+    assert.equal(read(source).turns.find((turn) => turn.id === replyId)?.copy?.base, accepted);
+    const review = source.readChanges({ taskId, limit: 20 });
+    assert.ok('listing' in review && review.listing);
+    const { listing } = review;
+
+    w.acceptTo(branch, accepted);
+    git(w.plain, 'config', 'core.logAllRefUpdates', 'true');
+    await assert.rejects(w.push(w.journal(), 'plain', { crash, sending: accepted }), stopped());
+    await source.close();
+    w.reopenStore();
+    const journal = w.restart();
+    const push = journal.ledger.openOf('push', taskId)[0];
+    assert.equal(push?.state, 'unresolved');
+
+    const incoming = edit('anthropic');
+    const current = w.service(new Map([['anthropic', incoming]]));
+    current.recover();
+    current.showOpenPushes();
+    assert.equal(read(current).thread.openPushes?.[0]?.id, push.id);
+    assert.deepEqual(read(current).thread.grants, [{ kind: 'edit', route: 'openai' }]);
+    if (crash === 'before') writeFileSync(join(w.scratch, 'draft.txt'), 'edited after review');
+    assert.equal(
+      act((effects) =>
+        current.handoff(
+          {
+            taskId,
+            selection: { ...selection, family: 'anthropic' },
+            reason: 'manual',
+          },
+          effects,
+        ),
+      ).outcome,
+      'applied',
+    );
+    const asksAgain = turnAt('waiting-permission');
+    assert.equal(send(current, 'Continue with the draft.').outcome, 'applied');
+    const permission = await asksAgain;
+    const request = incoming.requests[0];
+    assert.equal(request?.session, null);
+    assert.deepEqual(request?.permissionGrants, []);
+    const copy =
+      crash === 'before' ? 'the copy changed after this reply' : 'the copy is unchanged since';
+    assert.ok(request?.prompt.includes(`turn ${replyId} [conclusion; ${copy}]:`));
+    const finished = turnAt('done');
+    assert.equal(answer(current, permission.id, 'deny').outcome, 'applied');
+    await finished;
+    assert.equal(
+      readFileSync(join(w.scratch, 'draft.txt'), 'utf8'),
+      crash === 'before' ? 'edited after review' : 'openai',
+    );
+
+    if (crash === 'before') {
+      const stale = act((effects) =>
+        current.accept({ taskId, branch: 'feat/stale', listing }, identity, effects),
+      );
+      assert.equal(stale.reason, 'listing-changed');
+      assert.equal(git(w.root, 'for-each-ref', '--format=%(refname)', 'refs/heads/feat/stale'), '');
+    }
+    const checked = await current.reconcilePush({ effectId: push.id });
+    assert.equal(checked.outcome, crash === 'before' ? 'blocked' : 'applied');
+    assert.equal(
+      journal.ledger.get(push.id)?.state,
+      crash === 'before' ? 'unresolved' : 'verified',
+    );
+    assert.equal(read(current).thread.openPushes?.length, crash === 'before' ? 1 : 0);
+    assert.equal(w.tip(w.plain), crash === 'before' ? null : accepted);
+    if (crash === 'after')
+      assert.equal(git(w.plain, 'reflog', 'show', '--format=%H', ref), accepted);
+    assert.equal(
+      w.store.db.prepare("SELECT count(*) AS n FROM effect_ledger WHERE kind = 'push'").get()?.n,
+      1,
+    );
+  }
+});
 
 // Claim: when the controller dies just before or just after an effect lands, the next start and
 // the next try read the authority first. An effect the authority shows is never sent a second

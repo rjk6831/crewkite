@@ -200,7 +200,10 @@ function Runs({
                 <td data-label="Started">{when(run.startedAt)}</td>
                 <td data-label="By">{run.origin === 'manual' ? 'By you' : 'Loop'}</td>
                 <td data-label="State" className={`rc-run-state is-${run.state}`}>
-                  {runWords[run.state]}
+                  {run.feature && run.state === 'ready'
+                    ? 'Verification recorded'
+                    : runWords[run.state]}
+                  {run.feature ? <small>Feature {run.feature.id}</small> : null}
                   {run.reason ? <small>{run.reason}</small> : null}
                 </td>
                 <td data-label="Changed">{filesWords(run.changedFiles)}</td>
@@ -748,7 +751,12 @@ export function RecipeEditor({
   const crewLine = Object.values(readiness)[0] ?? null;
   const fileBlock = file !== null && file !== 'current';
   // The controller refuses to run a report recipe while report runs are off, so Run is off too.
-  const runOff = base ? offLines(base, available).run : null;
+  const runOff =
+    base?.work?.kind === 'long-run'
+      ? 'This recipe runs its next feature on the saved loop.'
+      : base
+        ? offLines(base, available).run
+        : null;
   // A run starts the version on screen, so it is off whenever the record names another one.
   const canRun =
     record !== null &&

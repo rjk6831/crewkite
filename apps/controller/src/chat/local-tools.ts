@@ -12,6 +12,7 @@ import {
   read,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   statSync,
   writeSync,
@@ -30,7 +31,9 @@ import {
 import { StringDecoder } from 'node:string_decoder';
 import {
   type ChatFileDiffSchema,
+  type ChatPlanFileRange,
   type ChatToolKind,
+  MAX_PLAN_FILE_RANGE_LINES,
   ThreadChecksResultSchema,
   ThreadDiffArgsSchema,
   ThreadDiffResultSchema,
@@ -49,7 +52,7 @@ import type { ThreadReads } from './thread-reader.ts';
 // bounded so a small context window survives a few calls, and the model is told the bounds.
 // Paths stay inside the scratch copy; .git is off limits because the controller runs git there.
 
-export const READ_LINES = 120;
+export const READ_LINES = MAX_PLAN_FILE_RANGE_LINES;
 export const SEARCH_HITS = 30;
 export const RUN_SECONDS = 120;
 export const RUN_TAIL_LINES = 60;
@@ -81,6 +84,10 @@ export type ToolContext = Readonly<{
    * above the smallest reply. Absent means only the usual bounds apply.
    */
   readBytes?: number;
+  /** The selected model's token check for a diff page and its cursor together. */
+  fitsDiff?: (text: string) => Promise<boolean>;
+  /** The selected model's token check for a numbered file page and its next line. */
+  fitsRange?: (text: string) => Promise<boolean>;
   scratch: string;
   environment: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -363,8 +370,9 @@ export function scratchPath(scratch: string, value: string) {
 }
 
 /** A file in the copy as text, read through the same checks the tools use. */
-export function readScratchFile(scratch: string, value: string) {
+export function readScratchFile(scratch: string, value: string, maxBytes?: number) {
   const file = scratchPath(scratch, value);
+  if (maxBytes !== undefined) return readText(file, maxBytes);
   const { fd } = openInside(file.root, file.full, file.relative, constants.O_RDONLY);
   try {
     return readFileSync(fd, 'utf8');
@@ -385,23 +393,38 @@ const bound = (text: string, bytes = OUTPUT_BYTES) =>
 type ScratchFile = ReturnType<typeof scratchPath>;
 
 /** Text of an open file. The size and type come from the open file, so a swap cannot change them. */
-function readOpen(fd: number, stat: ReturnType<typeof fstatSync>, shown: string) {
+function readOpen(
+  fd: number,
+  stat: ReturnType<typeof fstatSync>,
+  shown: string,
+  limit = READ_BYTES,
+) {
   if (!stat.isFile()) throw new ToolError(`${shown} is not a file.`);
-  if (stat.size > READ_BYTES) throw new ToolError(`${shown} is too large to read.`);
-  const raw = readFileSync(fd);
+  const size = Number(stat.size);
+  if (size > limit) throw new ToolError(`${shown} is too large to read.`);
+  // Read one extra byte so a file that grows after stat cannot bypass this size cap.
+  const buffer = Buffer.allocUnsafe(size + 1);
+  let used = 0;
+  while (used < buffer.length) {
+    const readNow = readSync(fd, buffer, used, buffer.length - used, used);
+    if (!readNow) break;
+    used += readNow;
+  }
+  if (used !== size) throw new ToolError(`${shown} changed while reading. Read it again.`);
+  const raw = buffer.subarray(0, used);
   const text = raw.toString('utf8');
   if (raw.subarray(0, 8000).includes(0) || !Buffer.from(text).equals(raw))
     throw new ToolError(`${shown} is not UTF-8 text.`);
   return text;
 }
 
-function readText(file: ScratchFile) {
+function readText(file: ScratchFile, limit = READ_BYTES) {
   // A link at the last step is refused before the open, which would follow it.
   if (!lstatSync(file.full, { throwIfNoEntry: false })?.isFile())
     throw new ToolError(`${file.relative} is not a file.`);
   const { fd, stat } = openInside(file.root, file.full, file.relative, constants.O_RDONLY);
   try {
-    return readOpen(fd, stat, file.relative);
+    return readOpen(fd, stat, file.relative, limit);
   } finally {
     closeSync(fd);
   }
@@ -504,6 +527,96 @@ function writeAll(fd: number, text: string) {
 }
 
 const lines = (text: string) => (text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/));
+
+function rangeOutput(
+  path: string,
+  start: number,
+  total: number,
+  rows: readonly string[],
+  shortened?: readonly boolean[],
+): string {
+  const shown = rows.map((row, index) => {
+    const text =
+      row.length > LINE_CHARS || shortened?.[index]
+        ? `${row.slice(0, LINE_CHARS)} [line cut]`
+        : row;
+    return `${start + index}: ${text}`;
+  });
+  return [`${path} lines ${start}-${start + rows.length - 1} of ${total}`, ...shown].join('\n');
+}
+
+async function rangePage(
+  path: string,
+  start: number,
+  requestedEnd: number,
+  total: number,
+  rows: readonly string[],
+  shortened: readonly boolean[] | undefined,
+  roomBytes: number,
+  fitsRange?: (text: string) => Promise<boolean>,
+): Promise<Pick<ToolOutcome, 'status' | 'output'>> {
+  const cap = Math.min(OUTPUT_BYTES, roomBytes);
+  const fits = async (text: string) =>
+    Buffer.byteLength(text) <= cap && (!fitsRange || (await fitsRange(text)));
+  const page = (count: number) => {
+    const body = rangeOutput(path, start, total, rows.slice(0, count), shortened);
+    const next = start + count;
+    return next <= Math.min(requestedEnd, total) ? `${body}\nNext start: ${next}` : body;
+  };
+
+  const full = page(rows.length);
+  if (await fits(full)) return { status: 'ok', output: full };
+  // Every retained row and its continuation must fit as one result.
+  let low = 1;
+  let high = rows.length - 1;
+  let best = '';
+  while (low <= high) {
+    const count = Math.floor((low + high) / 2);
+    const candidate = page(count);
+    if (await fits(candidate)) {
+      best = candidate;
+      low = count + 1;
+    } else high = count - 1;
+  }
+  if (best) return { status: 'ok', output: best };
+  const empty = `No whole line fits in the Local context. Next start: ${start}`;
+  return { status: 'error', output: (await fits(empty)) ? empty : '' };
+}
+
+type FileSpan = Pick<ChatPlanFileRange, 'start' | 'end'>;
+export type LocalRangeIssue = { path: string; span?: FileSpan; lines?: number };
+
+/** Read the named file once so every validated range is measured on the same bytes. */
+export function measureLocalFileRanges(
+  scratch: string,
+  path: string,
+  ranges: readonly FileSpan[],
+): { bytes: number } | { range: LocalRangeIssue } {
+  try {
+    // Admission runs in the controller transaction. Eight ranges per slice keep this scan
+    // bounded before the adapter gets its token and tool budgets.
+    const file = scratchPath(scratch, path);
+    const text = readText(file, 64 * 1024);
+    const all = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+    let bytes = 0;
+    for (const span of ranges) {
+      const { start, end } = span;
+      if (end > all.length) return { range: { path, span, lines: all.length } };
+      const raw = all.slice(start - 1, end);
+      const rows = raw.map((row) => row.replace(/\r?\n$/, ''));
+      if (
+        rows.length !== end - start + 1 ||
+        rows.some((row) => row.includes('\0') || row.length > LINE_CHARS) ||
+        Buffer.byteLength(rangeOutput(file.relative, start, all.length, rows)) > OUTPUT_BYTES
+      )
+        return { range: { path, span } };
+      bytes += Buffer.byteLength(raw.join(''));
+    }
+    return { bytes };
+  } catch {
+    return { range: { path } };
+  }
+}
 
 /** One hunk with `context` lines around the changed span. A single replacement makes one span. */
 export function unifiedDiff(file: string, before: string, after: string, context = 3): FileDiff {
@@ -810,7 +923,13 @@ const cutToRoom = (text: string, bytes: number) => {
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /** One thread read as compact text. Each result is checked against its contract first. */
-async function readThread(name: string, args: Record<string, unknown>, threads: ThreadReads) {
+async function readThread(
+  name: string,
+  args: Record<string, unknown>,
+  threads: ThreadReads,
+  limit: number,
+  fitsDiff?: ToolContext['fitsDiff'],
+) {
   switch (name) {
     case 'thread_turns': {
       const { turns } = ThreadTurnsResultSchema.parse(
@@ -842,10 +961,29 @@ async function readThread(name: string, args: Record<string, unknown>, threads: 
       ].join('\n');
     }
     case 'thread_diff': {
-      const result = ThreadDiffResultSchema.parse(
-        await threads.diff(ThreadDiffArgsSchema.parse(args)),
-      );
-      return `${result.diff || 'No changes.'}${result.more ? `\n[more: call thread_diff with cursor "${result.more}"]` : ''}`;
+      // Keep enough room to return a cursor with the page.
+      const cursorRoom = 64;
+      const noRoom = 'The Local context has no room for another diff page.';
+      if (limit <= cursorRoom) return noRoom;
+      const parsed = ThreadDiffArgsSchema.parse(args);
+      const result = ThreadDiffResultSchema.parse(await threads.diff(parsed, limit - cursorRoom));
+      const render = (diff: string, more: string | null) =>
+        `${diff || 'No changes.'}${more ? `\n[more: call thread_diff with cursor "${more}"]` : ''}`;
+      const whole = render(result.diff, result.more);
+      if (!fitsDiff || (await fitsDiff(whole))) return whole;
+      // A dense page can exceed the byte estimate. Advance only by the bytes actually returned.
+      const start = Math.max(0, Number(parsed.cursor ?? 0) || 0);
+      for (
+        let bytes = Math.floor(Buffer.byteLength(result.diff) / 2);
+        bytes > 0;
+        bytes = Math.floor(bytes / 2)
+      ) {
+        const prefix = fitBytes(result.diff, bytes);
+        if (!prefix) break;
+        const page = render(prefix, String(start + Buffer.byteLength(prefix)));
+        if (await fitsDiff(page)) return page;
+      }
+      return (await fitsDiff(noRoom)) ? noRoom : '';
     }
     case 'thread_checks': {
       const { lines } = ThreadChecksResultSchema.parse(await threads.checks());
@@ -906,7 +1044,8 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
         const call = ArgumentSchemas.read_range.parse(args);
         const file = scratchPath(context.scratch, call.path);
         return ready(null, async () => {
-          const wanted = Math.min(Math.max(call.start, call.end), call.start + READ_LINES - 1);
+          const requestedEnd = Math.max(call.start, call.end);
+          const wanted = Math.min(requestedEnd, call.start + READ_LINES - 1);
           const size = lstatSync(file.full, { throwIfNoEntry: false })?.size ?? 0;
           // A file past the whole-file read limit is read in steps, so only the asked lines load.
           const large = size > READ_BYTES ? await readLargeRange(file, call.start, wanted) : null;
@@ -915,18 +1054,16 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
           if (call.start > total) throw new ToolError(`${file.relative} has ${total} lines.`);
           const end = Math.min(wanted, total);
           const picked = large ? large.rows : (all as string[]).slice(call.start - 1, end);
-          const shown = picked.map((row, index) => {
-            const cut =
-              row.length > LINE_CHARS || large?.cut[index]
-                ? `${row.slice(0, LINE_CHARS)} [line cut]`
-                : row;
-            return `${call.start + index}: ${cut}`;
-          });
-          const header = `${file.relative} lines ${call.start}-${end} of ${total}`;
-          return {
-            status: 'ok',
-            output: cutToRoom(bound([header, ...shown].join('\n')), roomBytes),
-          };
+          return rangePage(
+            file.relative,
+            call.start,
+            requestedEnd,
+            total,
+            picked,
+            large?.cut,
+            roomBytes,
+            context.fitsRange,
+          );
         });
       }
       case 'search': {
@@ -947,10 +1084,17 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
         const before = readText(file);
         // Models write \n. A CRLF file only matches when the edit uses its line endings.
         const crlf = before.includes('\r\n');
-        const old = crlf ? call.old.replace(/\r?\n/g, '\r\n') : call.old;
-        const next = crlf ? call.new.replace(/\r?\n/g, '\r\n') : call.new;
+        let old = crlf ? call.old.replace(/\r?\n/g, '\r\n') : call.old;
+        let next = crlf ? call.new.replace(/\r?\n/g, '\r\n') : call.new;
         if (!old) return failed('old must not be empty.');
-        const first = before.indexOf(old);
+        let first = before.indexOf(old);
+        if (first < 0) {
+          // A numbered read adds display prefixes. Strip them only when the literal edit misses.
+          const numbers = /^\d+: /gm;
+          old = old.replace(numbers, '');
+          next = next.replace(numbers, '');
+          if (old) first = before.indexOf(old);
+        }
         if (first < 0)
           return failed(
             `old text was not found in ${file.relative}. Read the lines again and copy them exactly.`,
@@ -1032,7 +1176,10 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
         const limit = Math.min(context.threadBytes ?? OUTPUT_BYTES, roomBytes);
         return ready(null, async () => ({
           status: 'ok',
-          output: cutToRoom(await readThread(name, threadArguments(args), threads), limit),
+          output: cutToRoom(
+            await readThread(name, threadArguments(args), threads, limit, context.fitsDiff),
+            limit,
+          ),
         }));
       }
       case 'run': {

@@ -3,6 +3,8 @@ import type {
   Command,
   CommandResult,
   DesignFormat,
+  DesignScreenshotRequest,
+  DesignScreenshots,
   DesktopNotice,
   Event,
   McpBridge,
@@ -89,6 +91,8 @@ export interface DesktopSource {
     projectId: string;
     format: DesignFormat;
   }): Promise<'cancelled' | { files: number; place: string; version: number }>;
+  /** Capture the saved preview views from a local server the person already started. */
+  captureDesignScreenshots?(input: DesignScreenshotRequest): Promise<DesignScreenshots>;
   /** Save one project's notes as a Markdown file. Main reads them and shows the dialog. */
   saveNotes?(projectId: string): Promise<'saved' | 'cancelled'>;
   /**

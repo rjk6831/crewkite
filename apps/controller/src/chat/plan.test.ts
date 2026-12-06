@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { ChatCatalogEntry, ChatFamily, ChatPlan, ChatPlanSlice } from '@crewkite/contracts';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
@@ -15,6 +23,8 @@ import {
   ruledOut,
 } from './plan.ts';
 import {
+  checkpointLane,
+  copyTree,
   laneCopy,
   laneFolder,
   prepareLaneCopy,
@@ -419,6 +429,82 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     assert.deepEqual(ruledOut(message), families, message);
   // A reply with no plan block answered the person; one with a broken block goes back.
   assert.equal(hasPlanBlock('Halloween 2027 falls on a Sunday.'), false);
+  const localFormat = { local: true };
+  const correction = { local: true, correction: true };
+  const fenced = `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``;
+  const labeled = `**Plan**\n\n${fenced}`;
+  const reordered = JSON.stringify({ goal: plan.goal, slices: plan.slices, planId: plan.planId });
+  assert.deepEqual(parsePlan(`**Plan**\n\n\`\`\`json\n${reordered}\n\`\`\``, localFormat), {
+    plan,
+  });
+  const example = `The example would read:\n\n${fenced}`;
+  assert.equal(hasPlanBlock(labeled, localFormat), true);
+  for (const draft of [fenced, labeled]) {
+    assert.deepEqual(parsePlan(draft, localFormat), { plan });
+    assert.ok('error' in parsePlan(draft));
+  }
+  assert.ok('error' in parsePlan(example, localFormat));
+  assert.deepEqual(parsePlan(example, correction), { plan });
+  const frame = '<|channel|>final <|constrain|>Plan<|message|>';
+  for (const heading of [frame, '**Plan**\n\n', '## Plan\n\n']) {
+    for (const payload of [
+      JSON.stringify(plan),
+      fenced,
+      fenced.replace(/^```json/, '```json plan'),
+    ]) {
+      const framed = heading + payload;
+      assert.equal(hasPlanBlock(framed, localFormat), true);
+      assert.deepEqual(parsePlan(framed, localFormat), { plan });
+      const quoted = framed
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n');
+      assert.ok('error' in parsePlan(`A quoted runtime example:\n${quoted}`, localFormat));
+    }
+  }
+  assert.ok(
+    'error' in parsePlan(`A runtime example:\n${frame}${JSON.stringify(plan)}`, localFormat),
+  );
+  assert.deepEqual(
+    parsePlan(`The plan follows:\n${fenced.replace(/^```json/, '```json plan')}`, localFormat),
+    { plan },
+  );
+  assert.equal(hasPlanBlock('**Plan**\n\nA plan is a sequence of decisions.', localFormat), false);
+  assert.equal(hasPlanBlock('**Plan**\n\n{', localFormat), true);
+  assert.ok('error' in parsePlan('**Plan**\n\n{', localFormat));
+  assert.equal(hasPlanBlock(`${frame}{`, localFormat), true);
+  assert.ok('error' in parsePlan(`${frame}{`, localFormat));
+  assert.ok('error' in parsePlan(`${frame + fenced}\n${fenced}`, correction));
+  assert.ok('error' in parsePlan(`${frame + JSON.stringify(plan)}\nHere is why.`, localFormat));
+  assert.ok('error' in parsePlan(`<|channel|>analysis<|message|>Evidence\n${fenced}`, correction));
+  assert.ok(
+    'error' in
+      parsePlan(
+        `<|channel|>analysis<|message|>Evidence\n${block(JSON.stringify(plan))}`,
+        correction,
+      ),
+  );
+
+  assert.ok('error' in parsePlan(`${fenced}\n\n${fenced}`, correction));
+  const oversized = {
+    ...plan,
+    slices: [
+      {
+        ...slice(1, 'easy', ['src/a.ts']),
+        fileRanges: [{ path: 'src/a.ts', start: 20, end: 140 }],
+      },
+    ],
+  };
+  const range = parsePlan(
+    `**Plan**\n\n\`\`\`json\n${JSON.stringify(oversized)}\n\`\`\``,
+    localFormat,
+  );
+  assert.ok('error' in range);
+  assert.deepEqual(parsePlan(frame + JSON.stringify(oversized), localFormat), range);
+  assert.match(
+    range.error,
+    /Slice 1, "src\/a.ts": lines 20-140 cover 121 lines\. Use disjoint ranges of at most 120 lines/,
+  );
   assert.equal(hasPlanBlock(block('{')), true);
   assert.equal(hasPlanBlock('```json plan\n{"planId": "p1"'), true);
   assert.deepEqual(parsePlan('No block.'), {
@@ -469,6 +555,55 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
   ];
   for (const [name, slices, enabled, needsOne, problem] of doneWhen)
     assert.equal(doneWhenProblem(slices, enabled, needsOne), problem, name);
+});
+
+test('a plan can name disjoint bounded ranges in an existing file entry', () => {
+  const parse = (fileRanges: unknown) =>
+    parsePlan(
+      `\`\`\`json plan
+${JSON.stringify({
+  planId: 'p1',
+  goal: 'Read the source.',
+  slices: [
+    {
+      id: 1,
+      title: 'Read the source',
+      brief: 'Read the source.',
+      files: ['src/code.ts'],
+      fileRanges,
+      depends: [],
+      difficulty: 'easy',
+      readOnly: true,
+    },
+  ],
+})}
+\`\`\``,
+    );
+  const range = { path: 'src/code.ts', start: 10, end: 129 };
+  const adjacent = { ...range, start: 130, end: 229 };
+  assert.ok('plan' in parse([adjacent, range]));
+  assert.ok('plan' in parse([]));
+  for (const invalid of [
+    [{ ...range, path: 'src/other.ts' }],
+    [{ ...range, end: 130 }],
+    [{ ...range, end: 9 }],
+  ])
+    assert.match(
+      (parse(invalid) as { error: string }).error,
+      /an inclusive range of up to 120 lines in a named file/,
+    );
+  for (const invalid of [
+    [range, range],
+    [range, { ...adjacent, start: 129 }],
+    [{ ...adjacent, start: 129 }, range],
+  ])
+    assert.match((parse(invalid) as { error: string }).error, /must not overlap/);
+  const tooMany = Array.from({ length: 9 }, (_, index) => ({
+    ...range,
+    start: index + 1,
+    end: index + 1,
+  }));
+  assert.match((parse(tooMany) as { error: string }).error, /fileRanges.*8/);
 });
 
 test('a matching rule picks the named builder or fixer, an unmatched slice goes to the builder member, and the fit check and ranking still apply', () => {
@@ -826,10 +961,129 @@ test('a slice replays only its own changes, and a blocked slice writes nothing u
   });
 });
 
+test('a path collision between slices preserves the merged file or directory', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-replay-paths-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const write = (copy: string, path: string, text: string) => {
+    const file = join(copy, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const rows = [
+    { first: 'shape/nested/keep.txt', second: 'shape', checked: false },
+    { first: 'shape', second: 'shape/nested/keep.txt', checked: true },
+  ];
+  rows.forEach(({ first, second, checked }, index) => {
+    const threadScratch = join(directory, String(index), 'scratch');
+    cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+    const inputs = [1, 2].map((id) => {
+      const input = { root, base, threadScratch, folder: laneFolder(threadScratch, id) };
+      prepareLaneCopy(input);
+      return input;
+    });
+    const [prior, next] = inputs;
+    write(laneCopy(prior.folder), first, 'first slice\n');
+    write(laneCopy(next.folder), second, 'second slice\n');
+    write(laneCopy(next.folder), 'clean.txt', 'independent edit\n');
+    const { tree } = recordStep({ ...next, writer: true });
+    const input = checked
+      ? { ...next, expectedLane: tree, checkpoint: checkpointLane({ ...next, tree }) }
+      : next;
+
+    const merged = replayLane(prior);
+    assert.deepEqual(merged.applied, [first]);
+    const actualTree = () => copyTree(root, base, threadScratch);
+    assert.equal(merged.tree, actualTree());
+    const blocked = replayLane({ ...input, expected: merged.tree });
+    assert.deepEqual(blocked.conflicts, [second]);
+    assert.deepEqual(blocked.applied, []);
+    assert.equal(blocked.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, first), 'utf8'), 'first slice\n');
+    assert.equal(existsSync(join(threadScratch, 'clean.txt')), false);
+
+    const partial = replayLane({ ...input, resolved: true, expected: blocked.tree });
+    assert.deepEqual(partial.applied, ['clean.txt']);
+    assert.deepEqual(partial.skipped, [second]);
+    assert.deepEqual(partial.paths, ['clean.txt']);
+    assert.equal(partial.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, first), 'utf8'), 'first slice\n');
+
+    rmSync(join(threadScratch, first));
+    const stale = replayLane({ ...input, resolved: true, expected: partial.tree });
+    assert.equal(stale.stale, true);
+    assert.equal(stale.tree, actualTree());
+    const retried = replayLane({ ...input, resolved: true, expected: stale.tree });
+    assert.deepEqual(retried.applied, [second]);
+    assert.equal(retried.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, second), 'utf8'), 'second slice\n');
+
+    const dependent = { root, base, threadScratch, folder: laneFolder(threadScratch, 3) };
+    prepareLaneCopy(dependent);
+    const copy = laneCopy(dependent.folder);
+    rmSync(join(copy, 'shape'), { recursive: true });
+    write(copy, first, 'replacement slice\n');
+    const replacement = replayLane(dependent);
+    assert.deepEqual(replacement.applied, [first, second].sort());
+    assert.equal(replacement.tree, actualTree());
+    assert.equal(readFileSync(join(threadScratch, first), 'utf8'), 'replacement slice\n');
+  });
+});
+
 // Claim: a crew model out of included allowance still takes its slices when the person allowed
 // credit spending for its family and the provider reports credits it can spend. Without that
 // permission, or without usable credits, the slice moves on as before. Credits never outrank a
 // family with allowance left, whatever the mode.
+test('a syntax failure in the projected merge leaves clean paths unapplied', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-merge-syntax-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const threadScratch = join(directory, 'chat', 'scratch');
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  const folder = laneFolder(threadScratch, 1);
+  const input = { root, base, threadScratch, folder };
+  prepareLaneCopy(input);
+  writeFileSync(join(laneCopy(folder), 'net.mjs'), 'export const net = 1;\n');
+  writeFileSync(join(laneCopy(folder), 'clean.txt'), 'change\n');
+  writeFileSync(join(threadScratch, 'net.mjs'), 'export const net = 2;\n');
+  assert.deepEqual(replayLane(input).conflicts, ['net.mjs']);
+  writeFileSync(join(threadScratch, 'net.mjs'), 'export const net = ;\n');
+  assert.throws(() => replayLane({ ...input, resolved: true }), /net\.mjs.*syntax gate/);
+  assert.equal(existsSync(join(threadScratch, 'clean.txt')), false);
+});
+
+test('a checked replay refuses to drop a path its declared check read', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-merge-review-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const threadScratch = join(directory, 'chat', 'scratch');
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  for (const id of [1, 2]) {
+    const folder = laneFolder(threadScratch, id);
+    const input = { root, base, threadScratch, folder };
+    prepareLaneCopy(input);
+    const copy = laneCopy(folder);
+    writeFileSync(join(copy, 'a.txt'), 'build\n');
+    recordStep({ ...input, writer: true });
+    writeFileSync(join(copy, 'b.txt'), 'review\n');
+    recordStep({ ...input, writer: false });
+    writeFileSync(join(copy, 'a.txt'), 'fix\n');
+    const { tree } = recordStep({ ...input, writer: true });
+    const checked = {
+      ...input,
+      expectedLane: tree,
+      ...(id === 2 ? { checkpoint: checkpointLane({ ...input, tree }) } : {}),
+    };
+    assert.throws(() => replayLane(checked), /declared checks read changes outside the slice/);
+    assert.equal(existsSync(join(threadScratch, 'a.txt')), false);
+    assert.equal(existsSync(join(threadScratch, 'b.txt')), false);
+    writeFileSync(join(threadScratch, 'b.txt'), 'review\n');
+    assert.deepEqual(replayLane(checked).applied, ['a.txt']);
+    rmSync(join(threadScratch, 'a.txt'));
+    rmSync(join(threadScratch, 'b.txt'));
+  }
+});
+
 test('a crew model at zero allowance keeps its slices when credits it may spend carry it', () => {
   const sol = { family: 'openai' as const, model: 'openai-model', effort: 'high' as const };
   const argon = { family: 'google' as const, model: 'google-model', effort: 'default' as const };

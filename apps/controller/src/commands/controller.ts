@@ -1216,7 +1216,7 @@ export class Controller {
           mode === 'recorded' ? this.chatCatalog('recorded').families : undefined,
         ),
       catalog: () => this.chatCatalog(),
-      localContext: () => this.localContext(),
+      localContext: (model) => this.localContext(model),
       // A start at reset reads the window again before it runs anything. Local has no window.
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
@@ -1283,14 +1283,17 @@ export class Controller {
   }
 
   /** The context of the Local model a turn would run on, when Local is connected. */
-  private localContext(): number | null {
+  private localContext(model?: string): number | null {
     const setup = this.localSetup();
     if (setup.connected !== true || setup.observationStale) return null;
     const loaded = (setup.observation?.models ?? []).filter(
       (choice) => choice.state === 'loaded-eligible',
     );
     const chosen =
-      loaded.find((choice) => choice.selectionId === setup.selection?.selectionId) ?? loaded[0];
+      model === undefined
+        ? (loaded.find((choice) => choice.selectionId === setup.selection?.selectionId) ??
+          loaded[0])
+        : loaded.find((choice) => choice.identity.modelKey === model);
     return chosen?.contextLength ?? null;
   }
 

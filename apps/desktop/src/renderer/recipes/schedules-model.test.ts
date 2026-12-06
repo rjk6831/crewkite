@@ -60,6 +60,7 @@ const NOTES: PlanScheduleNote[] = [
   { code: 'dry-runs', at: at(-10) },
   { code: 'once-done', at: at(-10) },
   { code: 'checklist-done', at: at(-10), path: 'docs/TODO.md' },
+  { code: 'features-verified', at: at(-10) },
   { code: 'by-person', at: at(-10) },
   { code: 'waiting-limit', at: at(-10), waiting: 3 },
   { code: 'recipe-changed', at: at(-10) },

@@ -103,6 +103,7 @@ function SliceRow({
       {view.conflicts && <p className="th-plan-conflicts">{view.conflicts}.</p>}
       {view.doneWhen && <p className="th-plan-reason">{view.doneWhen}.</p>}
       {view.replan && <p className="th-plan-conflicts">{view.replan}</p>}
+      {slice.openFinding && <p className="th-plan-conflicts">{slice.openFinding}</p>}
     </li>
   );
 }

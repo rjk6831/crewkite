@@ -4,6 +4,7 @@ import {
   ArtifactVerificationSchema,
   ChatExportSchema,
   CommandResultSchema,
+  DesignScreenshotsSchema,
   DesktopNoticeSchema,
   EventSchema,
   McpStateSchema,
@@ -156,6 +157,8 @@ const bridge: DesktopSource = {
     const value: unknown = await invoke('crewkite:feedback-send', input);
     return value === 'done' ? 'done' : 'refused';
   },
+  captureDesignScreenshots: async (input) =>
+    DesignScreenshotsSchema.parse(await invoke('crewkite:capture-design-screenshots', input)),
   saveDesignExport: async (input) => {
     const value: unknown = await invoke('crewkite:save-design-export', input);
     if (

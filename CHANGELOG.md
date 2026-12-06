@@ -4,6 +4,18 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## Unreleased
 
+### 1.0.0
+
+- A side question now gets the same provenance headings as a handoff. Earlier replies are quoted and show whether they describe the current copy. File lists and patches are observations against the named base commit. The headings count against the model's context budget. [Proposed ADR 0068](docs/adr/0068-the-handoff-brief-says-where-each-item-came-from.md) records the provenance rules.
+- Settings > Project > Harness opens all six built-in graphs as diagrams. Solo, Tandem and Balanced are available in the ordinary plan picker. Pipeline and Fan-out review are previews. Long run starts from a saved feature loop. Plan charts show declared checks at the slice gate and after conflict resolution, and an older pass cannot verify a newer fix. [Proposed ADR 0065](docs/adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md) records the rules.
+- The Design page lists the committed style files that read a token with `var()`, with the count per file and the total. In Preview, the saved and draft sample sheets sit beside screenshots of the project views you declare. Start your local preview and choose Refresh to capture those views. The capture reads the saved address in an isolated window and starts no command.
+- Removing a project removes its usage samples. CrewKite keeps the latest completed turn time per metered provider so a usage stop still waits for a reading taken after that turn. [Proposed ADR 0069](docs/adr/0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) records the measurement rules.
+- CrewKite keeps the Local planner's first draft while it checks paths and fills in missing check IDs. It chooses source from the current copy when each Local slice starts. Builders, reviewers and fixers see the original request up to the brief's limit. Slice reviews see the changes made by that slice. [Local provider setup](docs/providers.md#local) describes those limits.
+- A writing slice that changes no files gets one fresh attempt before the plan stops. CrewKite parses changed JavaScript, TypeScript and JSON as a slice runs and before it merges. If a repair breaks syntax, the last version that passed the slice gates can merge with the finding still open. [Proposed ADR 0073](docs/adr/0073-verify-slice-syntax-before-replay.md) records the gate.
+- A standalone crew keeps its scratch copy while a check waits for permission. Run plan waits for the crew to finish. A main message queued during a plan waits until its end challenge settles.
+- Long run is an opt-in work source for a recurring Glide change recipe. Each feature starts from project HEAD in its own copy. The declared checks must pass on the exact merged candidate before it can be accepted. Accept remains a person's decision. A dependent feature waits for the previous verified tree to reach project HEAD after acceptance. The recipe's limits still apply, and an automatic handoff waits for a boundary between turns. Interrupted checks leave the feature available for retry. [Long run setup](docs/preview.md#run-a-feature-loop) shows how to arm the loop.
+- The first open of a 0.4.0 home moves the database from schema 32 to 34. Update scripts that read the CLI's `--json` lines to accept `v` 21. See [upgrading from 0.4.0](docs/preview.md#upgrade-from-040).
+
 ### 0.4.0
 
 - A refused branch push prints the reason and next step in the CLI. Changes shows push success only for the currently accepted commit.

@@ -52,21 +52,30 @@ const write = (content: string, text: string, ...paths: string[]): ChatScriptSte
   ...reply(text),
 ];
 /** Each writing slice names the checks in `doneWhen`, the recipe's check when it has one. */
-const planOf = (count: number, planId = 'p1', readOnly = false, doneWhen: string[] = []) =>
+const planOf = (
+  count: number,
+  planId = 'p1',
+  readOnly: boolean | readonly number[] = false,
+  doneWhen: string[] = [],
+) =>
   reply(
     `\`\`\`json plan\n${JSON.stringify({
       planId,
       goal: 'Split it.',
-      slices: Array.from({ length: count }, (_, at) => ({
-        id: at + 1,
-        title: `Part ${at + 1}`,
-        brief: `Do part ${at + 1}.`,
-        files: [],
-        depends: [],
-        difficulty: 'medium',
-        readOnly,
-        ...(readOnly ? {} : { doneWhen }),
-      })),
+      slices: Array.from({ length: count }, (_, at) => {
+        const id = at + 1;
+        const reads = typeof readOnly === 'boolean' ? readOnly : readOnly.includes(id);
+        return {
+          id,
+          title: `Part ${id}`,
+          brief: `Do part ${id}.`,
+          files: [],
+          depends: [],
+          difficulty: 'medium',
+          readOnly: reads,
+          ...(reads ? {} : { doneWhen }),
+        };
+      }),
     })}\n\`\`\``,
   );
 const wait: ChatScriptStep[] = [{ kind: 'wait' }];
@@ -222,12 +231,16 @@ function harness(t: TestContext, setup: Setup) {
     for (const effect of effects) effect();
     return later ?? result;
   };
-  const until = (match: (event: Event) => boolean) =>
-    new Promise<Event>((resolve) => {
+  const until = (match: (event: Event) => boolean, stopped?: (event: Event) => boolean) =>
+    new Promise<Event>((resolve, reject) => {
       const stop = store.subscribe((event) => {
-        if (!match(event)) return;
-        stop();
-        resolve(event);
+        if (match(event)) {
+          stop();
+          resolve(event);
+        } else if (event.type === 'conversation.entry' && stopped?.(event)) {
+          stop();
+          reject(new Error(event.payload.text));
+        }
       });
     });
   const quiet = async () => {
@@ -616,6 +629,7 @@ test("a record's final state moves once, from waiting to what the person decided
   const remove = (h: H) => {
     h.act((effects) => h.chat.deleteThread({ taskId: h.taskId }, effects));
   };
+  const stopped = lineIs(/^Plan stopped/);
   const pause = async (h: H) => {
     await h.until(
       (event) =>
@@ -624,7 +638,7 @@ test("a record's final state moves once, from waiting to what the person decided
         event.payload.state === 'done',
     );
     await h.quiet();
-    const paused = h.until(lineIs(/^Plan paused/));
+    const paused = h.until(lineIs(/^Plan paused/), stopped);
     h.act((effects) => h.chat.runPlan({ taskId: h.taskId, planId: 'p1', sliceId: 1 }, effects));
     await paused;
   };
@@ -677,8 +691,8 @@ test("a record's final state moves once, from waiting to what the person decided
       steps: [['a delete', remove, 'discarded']],
     },
     {
-      name: 'a plan with no change',
-      openai: [planOf(1), reply('Nothing needs to change.')],
+      name: 'a read-only plan with no change',
+      openai: [planOf(1, 'p1', true), reply('Nothing needs to change.')],
       before: 'none',
       steps: [
         [
@@ -725,6 +739,7 @@ test("a record's final state moves once, from waiting to what the person decided
             event.type === 'chat.turn' &&
             event.payload.role === 'assistant' &&
             event.payload.state === 'running',
+          stopped,
         );
       },
       before: 'unknown',
@@ -733,15 +748,17 @@ test("a record's final state moves once, from waiting to what the person decided
     },
     {
       name: 'a plan at work with one slice done and one at work, its copy emptied',
-      openai: [planOf(2), reply('Nothing needs to change.'), wait],
+      openai: [planOf(2, 'p1', [1]), reply('Nothing needs to change.'), wait],
       begin: async (h) => {
         await h.until(
           (event) =>
             event.type === 'chat.turn' &&
             event.payload.role === 'assistant' &&
             event.payload.state === 'running' &&
-            h.records().filter((record) => record.step === 'build').length === 2,
+            event.payload.slice === 2,
+          stopped,
         );
+        assert.equal(h.store.chatThread(h.taskId)?.plan?.slices[0]?.status, 'done');
       },
       before: 'unknown',
       // The done slice's build and merge settle. The slice at work waits for the plan's end.
@@ -764,7 +781,7 @@ test("a record's final state moves once, from waiting to what the person decided
       mode: row.mode,
     });
     if (row.begin) await row.begin(h);
-    else await h.until(finished);
+    else await h.until(finished, stopped);
     await h.quiet();
     const seen = [finals(h)];
     for (const [, act] of row.steps) {

@@ -188,6 +188,7 @@ export const dispatch = (source: ThreadSource, command: string, payload: unknown
     command === 'SearchChatHistory' ||
     command === 'ImportDesignSystem' ||
     command === 'ExportDesignSystem' ||
+    command === 'ScanDesignProject' ||
     command === 'DraftRecipe' ||
     command === 'ResolveRecipeChecks'
       ? {}

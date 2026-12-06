@@ -672,14 +672,32 @@ export function RecipeForm({
                 aria-describedby={off.work && !has('work') ? `${ids}-work-off` : undefined}
                 onChange={(event) =>
                   change((next) => {
-                    next.work =
-                      event.target.value === 'checklist'
-                        ? { kind: 'checklist', path: '' }
-                        : { kind: 'request', text: '' };
+                    if (event.target.value === 'long-run') {
+                      next.run.flightMode = 'glide';
+                      next.work = {
+                        kind: 'long-run',
+                        features: [{ id: '', request: '', checks: [] }],
+                      };
+                    } else {
+                      next.work =
+                        event.target.value === 'checklist'
+                          ? { kind: 'checklist', path: '' }
+                          : { kind: 'request', text: '' };
+                    }
                   })
                 }
               >
                 <option value="request">A fixed request</option>
+                <option
+                  value="long-run"
+                  disabled={
+                    draft.shape !== 'change' ||
+                    draft.trigger.kind === 'once' ||
+                    draft.graph !== undefined
+                  }
+                >
+                  Long run
+                </option>
                 <option value="checklist" disabled={off.work !== null}>
                   A checklist file
                 </option>
@@ -710,6 +728,113 @@ export function RecipeForm({
                   })
                 }
               />
+            ) : draft.work.kind === 'long-run' ? (
+              <div className="rc-features">
+                <p className="rc-note">
+                  Each feature starts at project HEAD. Passing checks verify its isolated candidate.
+                  Accept and commit a candidate at project HEAD before a feature that depends on it.
+                </p>
+                {draft.work.features.map((feature, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: the draft ID is still being edited
+                  <fieldset className="rc-feature" key={index} aria-label={`Feature ${index + 1}`}>
+                    <label>
+                      Feature ID
+                      <input
+                        className="rc-command"
+                        value={feature.id}
+                        maxLength={40}
+                        onChange={(event) =>
+                          change((next) => {
+                            if (next.work?.kind === 'long-run')
+                              next.work.features[index].id = event.target.value;
+                          })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Request
+                      <textarea
+                        className="rc-text"
+                        rows={2}
+                        maxLength={1000}
+                        value={feature.request}
+                        onChange={(event) =>
+                          change((next) => {
+                            if (next.work?.kind === 'long-run')
+                              next.work.features[index].request = event.target.value;
+                          })
+                        }
+                      />
+                    </label>
+                    <fieldset>
+                      <legend>Declared checks</legend>
+                      {draft.checks
+                        .map(({ command }) => command.trim())
+                        .filter(Boolean)
+                        .filter((command, index, all) => all.indexOf(command) === index)
+                        .map((command) => (
+                          <label key={command}>
+                            <input
+                              type="checkbox"
+                              checked={feature.checks.includes(command)}
+                              onChange={(event) =>
+                                change((next) => {
+                                  if (next.work?.kind !== 'long-run') return;
+                                  const selected = next.work.features[index].checks;
+                                  next.work.features[index].checks = event.target.checked
+                                    ? [...selected, command]
+                                    : selected.filter((value) => value !== command);
+                                })
+                              }
+                            />
+                            {command}
+                          </label>
+                        ))}
+                    </fieldset>
+                    {index > 0 && (
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={feature.afterPrevious ?? false}
+                          onChange={(event) =>
+                            change((next) => {
+                              if (next.work?.kind === 'long-run')
+                                next.work.features[index].afterPrevious = event.target.checked;
+                            })
+                          }
+                        />
+                        Depends on the previous feature
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      className="button secondary"
+                      onClick={() =>
+                        change((next) => {
+                          if (next.work?.kind !== 'long-run') return;
+                          next.work.features.splice(index, 1);
+                          if (next.work.features[0]) delete next.work.features[0].afterPrevious;
+                        })
+                      }
+                    >
+                      Remove feature
+                    </button>
+                  </fieldset>
+                ))}
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={draft.work.features.length >= 24}
+                  onClick={() =>
+                    change((next) => {
+                      if (next.work?.kind === 'long-run')
+                        next.work.features.push({ id: '', request: '', checks: [] });
+                    })
+                  }
+                >
+                  Add feature
+                </button>
+              </div>
             ) : (
               <>
                 <input

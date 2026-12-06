@@ -12,14 +12,16 @@ import {
   type ChatPlanState,
   type GraphBuilder,
   graphGaps,
+  MAX_PLAN_FILE_RANGE_LINES,
   type PlanAssignRule,
   type PlanRecipe,
   pickByRules,
   planOrder,
   rankFamilies,
 } from '@crewkite/contracts';
-import { localPromptRoom } from '../providers/local/budget.ts';
-import { familyName } from './prompt.ts';
+import { localPromptRoom, localSliceFileBytes } from '../providers/local/budget.ts';
+import type { LocalRangeIssue } from './local-tools.ts';
+import { familyName, oneLine } from './prompt.ts';
 
 // The orchestrator proposes a plan and the controller assigns it (ADR 0045). Everything here is a
 // pure function of what it is given, so an assignment replays from the recorded inputs.
@@ -27,22 +29,85 @@ import { familyName } from './prompt.ts';
 /** The fence the orchestrator writes its plan in: a `json` block tagged `plan`. */
 const PLAN_FENCE = /^[ \t]*```json[ \t]+plan[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
 
-/**
- * Whether the orchestrator's reply holds a plan block at all. A reply without one answered the
- * person directly; a reply with one that does not parse goes back to the orchestrator.
- */
-export function hasPlanBlock(reply: string): boolean {
-  return [...reply.matchAll(PLAN_FENCE)].length > 0 || /^[ \t]*```json[ \t]+plan\b/m.test(reply);
+/** Local may identify the plan with a leading heading or its runtime frame. */
+const LABELED_PLAN_FRAME = /^(?:\*\*Plan\*\*|#{1,6}[ \t]+Plan)[ \t]*\r?\n\s*(?=\{|```json\b)/i;
+const JSON_FENCE = /^[ \t]*```json[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/gm;
+
+type PlanFormat = { local?: boolean; correction?: boolean };
+const LOCAL_PLAN_FRAME = /^<\|channel\|>final[ \t]+<\|constrain\|>Plan<\|message\|>\s*/;
+const FRAMED_JSON_FENCE = /^```json(?:[ \t]+plan)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/;
+
+/** Whether the orchestrator explicitly proposed a plan or was asked to correct one. */
+export function hasPlanBlock(reply: string, format: PlanFormat = {}): boolean {
+  return (
+    /^[ \t]*```json[ \t]+plan\b/m.test(reply) ||
+    (format.local === true &&
+      (format.correction === true ||
+        LABELED_PLAN_FRAME.test(reply.trimStart()) ||
+        LOCAL_PLAN_FRAME.test(reply.trimStart())))
+  );
 }
 
-/**
- * The plan in the orchestrator's reply, or the reason it cannot be used, in words the orchestrator
- * reads on its second try. The last plan block counts, so a reply that corrects itself works.
- */
-export function parsePlan(reply: string): { plan: ChatPlan } | { error: string } {
+/** Read one complete JSON block without guessing which of several examples is the plan. */
+function localPlanBody(reply: string, format: PlanFormat): string | undefined {
+  if (!format.local) return undefined;
+  const clean = reply.trim();
+  const blocks = [...clean.matchAll(JSON_FENCE)];
+  if (blocks.length !== 1) return undefined;
+  const [block] = blocks;
+  const whole = block[0].trim() === clean;
+  return whole || format.correction ? block[1] : undefined;
+}
+
+/** An oversized range gets named by file and slice so the planner can find it in the draft. */
+function rangeProblem(value: unknown, path: readonly PropertyKey[]): string | undefined {
+  const [root, index, type, offset] = path;
+  if (
+    root !== 'slices' ||
+    typeof index !== 'number' ||
+    type !== 'fileRanges' ||
+    typeof offset !== 'number' ||
+    path.length !== 4
+  )
+    return undefined;
+  const slice = (value as Partial<ChatPlan> | null)?.slices?.[index];
+  const range = slice?.fileRanges?.[offset];
+  if (
+    !range ||
+    typeof range.path !== 'string' ||
+    !Number.isInteger(range.start) ||
+    !Number.isInteger(range.end)
+  )
+    return undefined;
+  const count = range.end - range.start + 1;
+  if (count <= MAX_PLAN_FILE_RANGE_LINES) return undefined;
+  return `Slice ${slice.id}, ${JSON.stringify(oneLine(range.path))}: lines ${range.start}-${range.end} cover ${count} lines. Use disjoint ranges of at most ${MAX_PLAN_FILE_RANGE_LINES} lines from your reads, or split the work across slices.`;
+}
+
+/** The reply proposes a plan. Only the shared schema can validate it. */
+export function parsePlan(
+  reply: string,
+  format: PlanFormat = {},
+): { plan: ChatPlan } | { error: string } {
+  const leading = reply.trimStart();
+  if (format.local) {
+    const frame = LOCAL_PLAN_FRAME.exec(leading) ?? LABELED_PLAN_FRAME.exec(leading);
+    if (frame) {
+      const payload = leading.slice(frame[0].length).trim();
+      return parsePlanJson(FRAMED_JSON_FENCE.exec(payload)?.[1] ?? payload, true);
+    }
+    if (leading.startsWith('<|'))
+      return { error: 'The Local planner returned an unrecognized runtime frame.' };
+  }
   const blocks = [...reply.matchAll(PLAN_FENCE)];
-  const body = blocks.at(-1)?.[1];
+  // A malformed canonical fence goes back for correction without trying another block.
+  const canonical = /^[ \t]*```json[ \t]+plan\b/m.test(reply);
+  const body = blocks.at(-1)?.[1] ?? (canonical ? undefined : localPlanBody(reply, format));
   if (body === undefined) return { error: 'The reply has no fenced json block tagged plan.' };
+  return parsePlanJson(body, format.local);
+}
+
+function parsePlanJson(body: string, local = false): { plan: ChatPlan } | { error: string } {
   let value: unknown;
   try {
     value = JSON.parse(body);
@@ -52,11 +117,23 @@ export function parsePlan(reply: string): { plan: ChatPlan } | { error: string }
         `The plan block is not valid JSON. ${error instanceof Error ? error.message : ''}`.trim(),
     };
   }
+  return validatePlan(value, local);
+}
+
+/** Check the canonical plan after decoding it from a provider's own response format. */
+export function validatePlan(
+  value: unknown,
+  local = false,
+): { plan: ChatPlan } | { error: string } {
   const parsed = ChatPlanSchema.safeParse(value);
   if (parsed.success) return { plan: parsed.data };
   const issues = parsed.error.issues
     .slice(0, 8)
-    .map((issue) => `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`);
+    .map(
+      (issue) =>
+        (local && issue.code === 'custom' ? rangeProblem(value, issue.path) : undefined) ??
+        `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`,
+    );
   return { error: `The plan does not match the schema. ${issues.join('; ')}` };
 }
 
@@ -197,6 +274,7 @@ export type PlanInputs = {
   excluded: readonly ChatFamily[];
   /** The loaded Local model's context length, or null when Local has none to offer. */
   localContext: number | null;
+  localContextFor?: (model: string) => number | null;
   /**
    * Whether files of these sizes fit a Local prompt of this context. The controller passes the
    * Local budget rule, which leaves the outline and the summary their share of the room.
@@ -208,6 +286,13 @@ export type PlanInputs = {
   ) => boolean;
   /** Each named file, by scratch path. A file the slice will create counts as empty text. */
   files: Readonly<Record<string, PlanFile>>;
+  /** File sizes with declared ranges measured on the copy. Null means a range could not be read. */
+  scopedFiles?: ReadonlyMap<number, ScopedSources>;
+  /** Evidence the controller can fit on Local for a slice that names files without ranges. */
+  localScope?: (
+    slice: ChatPlanSlice,
+    contextLength: number,
+  ) => { files: readonly SourceSize[] } | null;
   /**
    * The connection assigned for a role on a family. A crew member on one takes a slice while that
    * connection can run, whatever the family's allowance, since the catalog reads only the family's
@@ -219,8 +304,20 @@ export type PlanInputs = {
 
 export type PlanSliceRow = ChatPlanState['slices'][number];
 
-/** The card rows, and for each slice no model can take, the reason in words for the thread. */
-export type PlanAssigned = { rows: PlanSliceRow[]; unassigned: Record<number, string> };
+type SourceSize = { path: string; bytes: number };
+export type ScopedSources = { files: SourceSize[] } | { range: LocalRangeIssue } | null;
+export function rangeIssue({ path, span, lines }: LocalRangeIssue): string {
+  const name = path.length <= 80 ? path : `...${path.slice(-77)}`;
+  const location = span ? ` lines ${span.start}-${span.end}` : '';
+  return lines === undefined
+    ? `Local could not read the declared range in ${JSON.stringify(name)}${location}`
+    : `${JSON.stringify(name)}${location} goes past the file's ${lines} lines`;
+}
+
+export type PlanAssigned = {
+  rows: PlanSliceRow[];
+  unassigned: Record<number, string>;
+};
 
 const modeName: Record<ChatHandoffMode, string> = {
   'most-left': 'Most allowance left',
@@ -247,11 +344,8 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
   );
   const unassigned: Record<number, string> = {};
   const rows = plan.slices.map((slice): PlanSliceRow => {
-    const { assignment, candidates, missing } = assigned.get(slice.id) ?? {
-      assignment: null,
-      candidates: [],
-      missing: null,
-    };
+    const row = assigned.get(slice.id);
+    const { assignment = null, candidates = [], missing } = row ?? {};
     if (!assignment && missing) unassigned[slice.id] = missing;
     return {
       id: slice.id,
@@ -296,10 +390,27 @@ function assignSlice(
   const rank = (entries: readonly ChatCatalogEntry[], exclude: ChatFamily[] = []) =>
     rankFamilies(entries, exclude, modelFor, mode, now);
   const ranked = rank(inputs.families);
-  const files = slice.files.map((path) => ({ path, bytes: inputs.files[path]?.bytes ?? 0 }));
+  const declared = !!slice.fileRanges?.length;
+  const scoped = inputs.scopedFiles?.get(slice.id);
+  const files = declared
+    ? scoped && 'files' in scoped
+      ? scoped.files
+      : null
+    : slice.files.map((path) => ({ path, bytes: inputs.files[path]?.bytes ?? 0 }));
+  const measured = new Map<number, readonly SourceSize[] | null>();
+  const localFiles = (window: number) => {
+    if (declared || !inputs.localScope) return files;
+    if (!measured.has(window))
+      measured.set(window, inputs.localScope(slice, window)?.files ?? null);
+    return measured.get(window) ?? null;
+  };
   const image = slice.files.some((path) => inputs.files[path]?.image === true);
   const context = inputs.localContext;
-  const localFits = context !== null && !image && inputs.localSliceFits(files, context, image);
+  const fits = (window: number | null) => {
+    if (window === null || image) return false;
+    const source = localFiles(window);
+    return source !== null && inputs.localSliceFits(source, window, false);
+  };
   const head = `Slice ${slice.id} (${slice.difficulty}) assigned to`;
   const label = (selection: { family: ChatFamily; model: string }) =>
     inputs.families
@@ -309,22 +420,35 @@ function assignSlice(
     `${familyName[selection.family]} (${label(selection)})`;
   const build: SliceRole = slice.readOnly ? 'ask' : 'assistant';
   const assigned = (member: Member) => inputs.assigned?.(member.selection.family, build) ?? null;
-  // Why a member's model cannot take the slice, or null when it can.
   const blockedBy = (member: Member): string | null => {
     const { selection } = member;
     const entry = inputs.families.find((value) => value.family === selection.family);
     const name = familyName[selection.family];
     if (inputs.excluded.includes(selection.family)) return `your message rules out ${name}`;
     const route = assigned(member);
-    if (route) return route.ready ? null : `${name}'s assigned connection is not ready`;
-    if (!entry?.connected) return `${name} is not connected`;
-    if (!ranked.includes(entry)) return `${name} has no allowance left`;
+    if (route) {
+      if (!route.ready) return `${name}'s assigned connection is not ready`;
+      if (selection.family !== 'local' || (!declared && !inputs.localScope)) return null;
+    } else {
+      if (!entry?.connected) return `${name} is not connected`;
+      if (!ranked.includes(entry)) return `${name} has no allowance left`;
+    }
     if (selection.family !== 'local') return null;
-    if (context === null) return 'Local reports no context length';
+    const selectedContext = inputs.localContextFor
+      ? inputs.localContextFor(selection.model)
+      : context;
+    if (selectedContext === null) return 'Local reports no context length';
     if (image) return 'Local takes no image file';
-    return localFits
-      ? null
-      : `the files do not fit Local's ${count(localPromptRoom(context))} token room`;
+    if (fits(selectedContext)) return null;
+    if (declared && files === null)
+      return scoped && 'range' in scoped
+        ? rangeIssue(scoped.range)
+        : 'Local could not read a complete declared file range';
+    if (declared)
+      return `the scoped source does not fit Local's ${count(localSliceFileBytes(selectedContext))}-byte slice budget`;
+    if (inputs.localScope)
+      return `the scoped source could not be read within Local's ${count(localSliceFileBytes(selectedContext))}-byte slice budget`;
+    return `the files do not fit Local's ${count(localPromptRoom(selectedContext))} token room`;
   };
   const pick = (member: Member): ChatPlanAssignment => ({
     family: member.selection.family,
@@ -342,7 +466,7 @@ function assignSlice(
   // The fixer takes a hard slice when the crew has its own fixer model. Otherwise the builder.
   const ownFixer = fixer && !sameModel(fixer, builder) ? fixer : null;
   const order: Member[] = inputs.assign
-    ? ruled(slice, inputs.assign, localFits, member, builders, fixer)
+    ? ruled(slice, inputs.assign, fits(context), member, builders, fixer)
     : slice.difficulty === 'hard' && ownFixer
       ? [{ role: 'Fixer', name: null, selection: ownFixer, why: 'Fixer, hard slice' }, member]
       : [
@@ -358,25 +482,28 @@ function assignSlice(
               ]
             : []),
         ];
-  const open = order.filter((member) => blockedBy(member) === null);
-  const first = order[0] as Member;
-  const firstWhy = blockedBy(first);
+  const rankedMembers = order.map((member) => ({ member, block: blockedBy(member) }));
+  const open = rankedMembers.filter(({ block }) => !block).map(({ member }) => member);
+  const [first] = rankedMembers;
   const chosen = open[0];
   if (chosen) {
     const why =
-      chosen === first ? chosen.why : `${chosen.name ?? chosen.role}, since ${firstWhy as string}`;
+      chosen === first?.member
+        ? chosen.why
+        : `${chosen.name ?? chosen.role}, since ${first?.block}`;
     const assignment = pick({ ...chosen, why });
     const candidates = open.map((member) => (member === chosen ? assignment : pick(member)));
     return { assignment, candidates, missing: null };
   }
   // No model of the crew can take it. The handoff rule may move it when the thread allows that.
-  const out = order.map((member) => blockedBy(member) as string).join(', and ');
-  if (!inputs.autoHandoff)
+  const out = rankedMembers.map(({ block }) => block).join(', and ');
+  if (!inputs.autoHandoff) {
     return {
       assignment: null,
       candidates: [],
       missing: `Slice ${slice.id} (${slice.difficulty}) has no model in the crew to run on: ${out}. Continue on another provider is off.`,
     };
+  }
   // The handoff rule moves a slice for a limit or a missing provider, so it never lands where its
   // build, or its fix when the crew has no fixer, would run on API billing (ADR 0056).
   const away: SliceRole[] = fixer ? [build] : [build, 'fixer'];
@@ -385,7 +512,7 @@ function assignSlice(
     ...inputs.excluded,
   ]).filter(
     (entry) =>
-      (entry.family !== 'local' || localFits) &&
+      (entry.family !== 'local' || fits(context)) &&
       modelOf(entry) !== null &&
       !away.some((role) => inputs.assigned?.(entry.family, role)?.billingMode === 'api'),
   );

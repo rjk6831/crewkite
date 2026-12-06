@@ -19,6 +19,8 @@ import {
 } from '@crewkite/contracts';
 import { type ChatScriptStep, createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
 import { chatFailure } from '../chat/adapter.ts';
+import { laneCopy, laneFolder } from '../chat/plan-lanes.ts';
+import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import { Controller, type ControllerOptions } from '../commands/controller.ts';
 import { git } from '../host/source.ts';
 import { installedTools, setup } from '../store/controller-fixture.ts';
@@ -79,11 +81,11 @@ const parks: ChatScriptStep[] = [{ kind: 'wait' }];
 type Timer = { work: () => void; ms: number; cancelled: boolean; fired: boolean };
 type Post = { event: string; schedule?: string; text: string };
 
-/** Only git on PATH, so nothing a test runs can find gh or a provider client. */
+/** Git and the fixture check interpreter are the only programs on PATH. */
 function lockPath(t: TestContext) {
   const tools = mkdtempSync(join(tmpdir(), 'ck-schedule-path-'));
   const saved = process.env.PATH;
-  process.env.PATH = installedTools(tools, 'git');
+  process.env.PATH = installedTools(tools, 'git', 'node');
   t.after(() => {
     process.env.PATH = saved;
     rmSync(tools, { recursive: true, force: true });
@@ -239,12 +241,29 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
     expectedVersion = 0,
     recipeId?: string,
   ): Promise<PlanRecipeRecord> => {
+    const commands = body.checks.map(({ command }) => command);
+    const resolution = commands.length
+      ? await controller.execute(
+          command('ResolveRecipeChecks', { projectId, commands }),
+          'local-owner',
+        )
+      : null;
+    if (resolution)
+      assert.equal(resolution.data?.kind, 'recipe-checks', JSON.stringify(resolution));
+    const seen =
+      resolution?.data?.kind === 'recipe-checks'
+        ? resolution.data.resolved.map(({ command, digest }) => {
+            assert(digest, command);
+            return { command, digest };
+          })
+        : undefined;
     const saved = await run('SaveRecipe', {
       projectId,
       ...(recipeId ? { recipeId } : {}),
       path,
       body,
       expectedVersion,
+      ...(seen ? { seen } : {}),
       confirm: 'explicit',
     });
     assert(saved.data?.kind === 'recipe-saved', JSON.stringify(saved));
@@ -1416,5 +1435,286 @@ test('saving arms, a file change pauses, saving again lifts the pause, and forge
   assert.equal(
     kept?.note && planScheduleLine(kept.note),
     'Paused. The run could not start. Checklist work is not available in this version. Give the loop a fixed request.',
+  );
+});
+
+test('a feature loop retains its verified copy across restart and waits for a dependency at HEAD', {
+  timeout: 30000,
+}, async (t) => {
+  const h = await open(t, [plan, builds('export const net = 1;\n')]);
+  const root = h.source.directory;
+  const check = 'node feature-check.mjs';
+  writeFileSync(join(root, 'feature-check.mjs'), "import './net.mjs';\n");
+  git(root, ['add', 'feature-check.mjs']);
+  git(root, [
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '-m',
+    'Declare a feature check',
+  ]);
+  const record = await h.save(
+    h.recipeOf(
+      { kind: 'interval', everyMinutes: 30 },
+      {
+        schema: 2,
+        checks: [{ command: check }],
+        work: {
+          kind: 'long-run',
+          features: [
+            { id: 'first', request: 'Update net.', checks: [check] },
+            { id: 'second', request: 'Extend net.', checks: [check], afterPrevious: true },
+          ],
+        },
+      },
+    ),
+  );
+  const tick = async () => {
+    h.clock.advance(30 * MINUTE);
+    await h.fire(h.pending()[0]);
+  };
+  h.controller().clientsChanged(1);
+  await tick();
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  const [first] = h.runs(record.id);
+  assert.equal(first.state, 'ready', JSON.stringify(first));
+  assert.equal(first.changedFiles, 1);
+  assert(first.feature?.verified);
+  const head = git(root, ['rev-parse', 'HEAD']).toString().trim();
+  assert.equal(first.feature.verified.base, head);
+  assert.equal(first.feature.verified.runs.length, 1);
+  assert.equal(h.controller().store.chatThread(first.taskId)?.plan?.graph?.graphId, 'long-run');
+
+  const reopened = await h.restart({
+    chatAdapters: new Map([
+      [
+        'openai',
+        createScriptedChatAdapter({
+          family: 'openai',
+          turns: [plan, builds('export const net = 2;\n')],
+        }),
+      ],
+    ]),
+  });
+  t.after(() => reopened.close());
+  reopened.clientsChanged(1);
+  assert.deepEqual(h.runs(record.id), [first]);
+  await tick();
+  assert.equal(h.schedule(record.id)?.note?.code, 'start-refused');
+  assert.equal(h.runs(record.id).length, 1);
+
+  const accept = () =>
+    h.run(
+      'AcceptChatChanges',
+      { taskId: first.taskId, branch: 'feat/first' },
+      reopened.store.get<Task>('task', first.taskId)?.revision ?? 0,
+    );
+  const file = join(chatScratchDirectory(reopened.home, first.taskId), 'net.mjs');
+  const verifiedBytes = readFileSync(file);
+  const amendment = 'export const net = 9;\n';
+  writeFileSync(file, amendment);
+  assert.deepEqual(await accept(), {
+    outcome: 'blocked',
+    reason: 'feature-unverified',
+    next: 'This candidate changed after verification. Restore the verified candidate to accept it, or start a new thread for the amended request.',
+  });
+  assert.equal(readFileSync(file, 'utf8'), amendment);
+  assert.deepEqual(h.runs(record.id), [first]);
+  writeFileSync(file, verifiedBytes);
+  const accepted = await accept();
+  assert.equal(accepted.outcome, 'applied', JSON.stringify(accepted));
+  await h.when(() => h.runs(record.id)[0]?.state === 'accepted');
+  assert.equal(git(root, ['rev-parse', 'HEAD']).toString().trim(), head);
+  const resume = () => h.run('SetRecipeSchedule', { recipeId: record.id, action: 'resume' });
+  assert.equal((await resume()).outcome, 'applied');
+  await tick();
+  assert.equal(h.runs(record.id).length, 1);
+  assert.equal(h.schedule(record.id)?.state, 'paused');
+
+  git(root, ['checkout', 'feat/first']);
+  assert.equal((await resume()).outcome, 'applied');
+  await tick();
+  await h.when(() => !!h.runs(record.id)[1]?.endedAt);
+  const [kept, second] = h.runs(record.id);
+  assert.equal(kept.state, 'accepted');
+  assert.deepEqual(kept.feature?.verified, first.feature.verified);
+  assert.equal(second.feature?.id, 'second');
+  assert.equal(second.state, 'ready');
+  assert.equal(second.feature?.verified?.base, git(root, ['rev-parse', 'HEAD']).toString().trim());
+});
+
+test('a merged check failure holds the feature until an explicit retry passes', {
+  timeout: 30000,
+}, async (t) => {
+  const candidate = builds('export const net = 1;\n');
+  const h = await open(t, [plan, candidate, candidate]);
+  const root = h.source.directory;
+  const check = 'node feature-check.mjs';
+  const permit = join(h.directory, 'check-retry');
+  writeFileSync(
+    join(root, 'feature-check.mjs'),
+    `import { existsSync } from 'node:fs';\nif (!process.cwd().split('/').includes('slices') && !existsSync(${JSON.stringify(permit)})) process.exit(1);\n`,
+  );
+  git(root, ['add', 'feature-check.mjs']);
+  git(root, [
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '-m',
+    'Declare a feature check',
+  ]);
+  const record = await h.save(
+    h.recipeOf(
+      { kind: 'interval', everyMinutes: 30 },
+      {
+        schema: 2,
+        checks: [{ command: check }],
+        work: {
+          kind: 'long-run',
+          features: [{ id: 'first', request: 'Update net.', checks: [check] }],
+        },
+      },
+    ),
+  );
+  let atMerge: string[] = [];
+  const merged = h.when(() => {
+    const taskId = h.runs(record.id)[0]?.taskId;
+    const staged = taskId && h.controller().store.planSlices(taskId)[0]?.merged;
+    if (!staged) return false;
+    atMerge = staged.doneWhen.map(({ status }) => status);
+    return true;
+  });
+  h.controller().clientsChanged(1);
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  await merged;
+  assert.deepEqual(atMerge, ['pending']);
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  const [failed] = h.runs(record.id);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.feature?.verified, null);
+  const checks = h.controller().store.chatThread(failed.taskId)?.checks?.runs;
+  assert(checks);
+  assert(checks.some((run) => run.trigger === 'after-write' && run.status === 'passed'));
+  assert(checks.some((run) => run.trigger === 'combined' && run.status === 'failed'));
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  assert.equal(h.runs(record.id).length, 1);
+  assert.equal(h.schedule(record.id)?.state, 'paused');
+
+  writeFileSync(permit, 'ready');
+  const taskId = failed.taskId;
+  const revision = h.controller().store.get<Task>('task', taskId)?.revision ?? 0;
+  const retry = await h.run(
+    'RunChatPlan',
+    { taskId, planId: 'p1', sliceId: 1, graphId: 'long-run' },
+    revision,
+  );
+  assert.equal(retry.outcome, 'applied', JSON.stringify(retry));
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  const [verified] = h.runs(record.id);
+  assert.equal(verified.state, 'ready', JSON.stringify(verified));
+  assert.equal(verified.id, failed.id);
+  assert(verified.feature?.verified);
+});
+
+test('a provider limit leaves its draft isolated through an explicit feature retry', {
+  timeout: 30000,
+}, async (t) => {
+  const partial = builds('export const net = 1;\n')[0];
+  const h = await open(t, [
+    plan,
+    [
+      partial,
+      {
+        kind: 'fail',
+        stopReason: 'limit',
+        failure: chatFailure({ stage: 'stream', kind: 'usage-limit', message: 'Limit reached.' }),
+      },
+    ],
+    builds('export const net = 2;\n'),
+  ]);
+  const root = h.source.directory;
+  const check = 'node feature-check.mjs';
+  writeFileSync(join(root, 'feature-check.mjs'), "import './net.mjs';\n");
+  git(root, ['add', 'feature-check.mjs']);
+  git(root, [
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '-m',
+    'Declare a feature check',
+  ]);
+  const recipe = h.recipeOf({ kind: 'interval', everyMinutes: 30 });
+  const record = await h.save({
+    ...recipe,
+    schema: 2,
+    run: { ...recipe.run, handoff: { auto: true, mode: 'most-left' } },
+    budget: {
+      maxRuns: 3,
+      maxUsedPercent: { openai: 80, anthropic: 80, google: 80 },
+      maxWaiting: 3,
+    },
+    checks: [{ command: check }],
+    work: {
+      kind: 'long-run',
+      features: [{ id: 'first', request: 'Update net.', checks: [check] }],
+    },
+  });
+  h.controller().clientsChanged(1);
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  const [held] = h.runs(record.id);
+  assert.equal(held.state, 'stopped', JSON.stringify(held));
+  assert.equal(held.feature?.verified, null);
+  assert.match(held.reason ?? '', /draft stays isolated/);
+  const { taskId } = held;
+  const store = h.controller().store;
+  const slice = store.chatThread(taskId)?.plan?.slices[0];
+  assert(slice?.turnId);
+  const folder = laneFolder(chatScratchDirectory(h.controller().home, taskId), 1);
+  assert.equal(readFileSync(join(laneCopy(folder), 'net.mjs'), 'utf8'), 'export const net = 1;\n');
+
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  assert.equal(h.runs(record.id).length, 1);
+  assert.equal(h.schedule(record.id)?.state, 'paused');
+
+  const retry = async () => {
+    const revision = store.get<Task>('task', taskId)?.revision ?? 0;
+    const result = await h.run(
+      'RunChatPlan',
+      { taskId, planId: 'p1', sliceId: 1, graphId: 'long-run' },
+      revision,
+    );
+    assert.equal(result.outcome, 'applied', JSON.stringify(result));
+  };
+  h.window.percent = null;
+  const release = h.gate();
+  try {
+    await retry();
+    await h.quiet();
+    await stopped(h, taskId);
+  } finally {
+    release();
+  }
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  assert.equal(h.runs(record.id)[0].state, 'stopped');
+  assert.equal(readFileSync(join(laneCopy(folder), 'net.mjs'), 'utf8'), 'export const net = 1;\n');
+  h.window.percent = 60;
+
+  await retry();
+  await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+  assert.equal(h.runs(record.id)[0].state, 'ready');
+  assert.equal(
+    readFileSync(join(laneCopy(`${folder}-${slice.turnId}`), 'net.mjs'), 'utf8'),
+    'export const net = 1;\n',
   );
 });

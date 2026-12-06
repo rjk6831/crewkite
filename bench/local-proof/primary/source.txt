@@ -1,0 +1,14 @@
+e8829aa0493411b959521527395ac00e984392ea
+packages/bench/package.json
+packages/bench/src/checks.ts
+packages/bench/src/cli.ts
+packages/bench/src/manifest.test.ts
+packages/bench/src/manifest.ts
+packages/bench/src/report.ts
+packages/bench/src/run.test.ts
+packages/bench/src/runner.ts
+packages/bench/src/scripted.ts
+packages/bench/src/verify.ts
+packages/bench/src/workspace.ts
+packages/bench/tasks/mention-skips-backtick-paths.json
+packages/bench/tasks/slash-message-is-not-a-command.json

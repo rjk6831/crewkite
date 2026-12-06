@@ -36,6 +36,7 @@ export type SheetEntry = {
   variable: string;
   /** var() reads in the project's committed style files. Null before a scan. */
   reads: number | null;
+  sources: DesignTokenUsage['sources'];
   /** Tokens that refer to this one, in the base tokens or in any mode. */
   referrers: string[];
   /** Reads and referrers together. Null before a scan, so nothing is called unused on a guess. */
@@ -95,6 +96,7 @@ export function sheetEntries(
       text: valueText(value),
       variable: read?.variable ?? `--${path.replaceAll('.', '-')}`,
       reads: read ? read.reads : null,
+      sources: read?.sources,
       referrers: refs,
       uses: read ? read.reads + refs.length : null,
       moved: canonicalJson(value.$value) !== canonicalJson(was.$value),

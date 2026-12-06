@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runTool } from './local-tools.ts';
+import { measureLocalFileRanges, runTool } from './local-tools.ts';
 import type { ThreadReads } from './thread-reader.ts';
 
 function fixture() {
@@ -24,6 +24,51 @@ function fixture() {
   writeFileSync(join(outside, 'secret.txt'), 'outside\n');
   return { root, scratch, outside, context: { scratch, environment: { PATH: process.env.PATH } } };
 }
+
+test('Local range sizing counts complete source and refuses unreadable sections', () => {
+  const { root, scratch, outside } = fixture();
+  try {
+    const utf8 = 'é\r\nleave this gap out\nnext';
+    writeFileSync(join(scratch, 'utf8.txt'), utf8);
+    writeFileSync(join(scratch, 'long-line.txt'), 'a'.repeat(501));
+    writeFileSync(join(scratch, 'too-large.txt'), 'abcd\n'.repeat(14_000));
+    const wide = `${'é'.repeat(45)}${'x'.repeat(455)}\n`.repeat(120);
+    writeFileSync(join(scratch, 'wide.txt'), wide);
+    symlinkSync(outside, join(scratch, 'outside'));
+    const range = (path: string, end = 1) =>
+      measureLocalFileRanges(scratch, path, [{ start: 1, end }]);
+    assert.deepEqual(range('utf8.txt'), { bytes: Buffer.byteLength('é\r\n') });
+    assert.deepEqual(range('utf8.txt', 3), { bytes: Buffer.byteLength(utf8) });
+    assert.deepEqual(
+      measureLocalFileRanges(scratch, 'utf8.txt', [
+        { start: 3, end: 3 },
+        { start: 1, end: 1 },
+      ]),
+      { bytes: Buffer.byteLength('é\r\nnext') },
+    );
+    assert.deepEqual(
+      measureLocalFileRanges(scratch, 'utf8.txt', [
+        { start: 1, end: 1 },
+        { start: 4, end: 4 },
+      ]),
+      { range: { path: 'utf8.txt', span: { start: 4, end: 4 }, lines: 3 } },
+    );
+    for (const file of ['too-large.txt', 'outside/secret.txt', 'new.txt'])
+      assert.deepEqual(range(file), { range: { path: file } }, file);
+    assert.deepEqual(range('long-line.txt'), {
+      range: { path: 'long-line.txt', span: { start: 1, end: 1 } },
+    });
+    assert.deepEqual(range('utf8.txt', 4), {
+      range: { path: 'utf8.txt', span: { start: 1, end: 4 }, lines: 3 },
+    });
+    assert.ok(Buffer.byteLength(wide) < 64 * 1024);
+    assert.deepEqual(range('wide.txt', 120), {
+      range: { path: 'wide.txt', span: { start: 1, end: 120 } },
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('edit refuses a missing or repeated match and applies a unique one with a diff', async () => {
   const { root, scratch, context } = fixture();
@@ -63,6 +108,44 @@ test('edit refuses a missing or repeated match and applies a unique one with a d
         '',
       ].join('\n'),
     });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('edit can use copied line numbers when the unnumbered text matches once', async () => {
+  const { root, scratch, context } = fixture();
+  try {
+    const first = "        'tasks-dir': { type: 'string', multiple: true },";
+    const last = "        'timeout-minutes': { type: 'string' },";
+    const tag = "        tag: { type: 'string', multiple: true },";
+    const old = `${first}\n85: ${last}`;
+    const next = `${first}\n85: ${tag}\n86: ${last}`;
+    const source = `${first}\n${last}\n`;
+    const edited = `${first}\n${tag}\n${last}\n`;
+    const path = 'cli.ts';
+    const file = join(scratch, path);
+    for (const { name, before, after, status } of [
+      { name: 'numbered excerpt', before: source, after: edited, status: 'ok' },
+      {
+        name: 'CRLF source',
+        before: source.replaceAll('\n', '\r\n'),
+        after: edited.replaceAll('\n', '\r\n'),
+        status: 'ok',
+      },
+      {
+        name: 'ambiguous excerpt',
+        before: source + source,
+        after: source + source,
+        status: 'error',
+      },
+      { name: 'literal match', before: `${old}\n`, after: `${next}\n`, status: 'ok' },
+    ]) {
+      writeFileSync(file, before);
+      const result = await runTool('edit', { path, old, new: next }, context);
+      assert.equal(result.status, status, name);
+      assert.equal(readFileSync(file, 'utf8'), after, name);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -189,6 +272,32 @@ test('thread tools read through the reader, are cut to the Local room and fail w
     assert.equal(Buffer.byteLength(tiny.output), 20);
     assert.doesNotMatch(tiny.output, /cut to fit/);
     assert.match((await run('thread_diff', {})).output, /cursor "c1"/);
+    const dense = `+${'()[]{}'.repeat(16)}é\n+last changed line`;
+    const page = (cursor?: string) =>
+      runTool(
+        'thread_diff',
+        { cursor },
+        {
+          ...context,
+          threadBytes: 256,
+          threads: {
+            ...threads,
+            diff: (args) => ({
+              diff: Buffer.from(dense)
+                .subarray(Number(args.cursor ?? 0))
+                .toString(),
+              more: null,
+            }),
+          },
+          fitsDiff: async (text) => Buffer.byteLength(text) <= 96,
+        },
+      );
+    const first = (await page()).output;
+    const more = /\n\[more: call thread_diff with cursor "(\d+)"\]$/.exec(first);
+    assert.ok(more);
+    const second = (await page(more[1])).output;
+    assert.equal(first.slice(0, more.index) + second, dense);
+
     assert.match((await run('thread_checks', {})).output, /lint ok/);
     assert.equal((await run('thread_live', {})).output, 'No turn is running.');
     const bad = await run('thread_turn', { id: 'nope' });
@@ -197,6 +306,41 @@ test('thread tools read through the reader, are cut to the Local room and fail w
     assert.equal(without.status, 'error');
     assert.match(without.output, /not available/);
     assert.equal(existsSync(scratch), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a bounded file read returns complete numbered lines and the next start', async () => {
+  const { root, scratch, context } = fixture();
+  try {
+    writeFileSync(
+      join(scratch, 'notes.txt'),
+      ['one', 'tŵo', 'three', 'four', 'five', 'six', ''].join('\n'),
+    );
+    const first = 'notes.txt lines 2-3 of 6\n2: tŵo\n3: three\nNext start: 4';
+    for (const limit of [
+      { readBytes: Buffer.byteLength(first) },
+      {
+        fitsRange: async (text: string) =>
+          Buffer.byteLength(JSON.stringify(text)) <= Buffer.byteLength(JSON.stringify(first)),
+      },
+    ]) {
+      const page = await runTool(
+        'read_range',
+        { path: 'notes.txt', start: 2, end: 6 },
+        { ...context, ...limit },
+      );
+      assert.equal(page.output, first);
+      const next = await runTool('read_range', { path: 'notes.txt', start: 4, end: 6 }, context);
+      assert.equal(next.output, 'notes.txt lines 4-6 of 6\n4: four\n5: five\n6: six');
+    }
+    const tiny = await runTool(
+      'read_range',
+      { path: 'notes.txt', start: 2, end: 6 },
+      { ...context, readBytes: 5 },
+    );
+    assert.equal(tiny.output, '');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

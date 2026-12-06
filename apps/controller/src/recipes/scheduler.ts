@@ -694,9 +694,11 @@ export class Scheduler {
       const request =
         work?.kind === 'request'
           ? work.text
-          : work?.kind === 'checklist' && text
-            ? checklistRequest(work.path, text)
-            : null;
+          : work?.kind === 'long-run'
+            ? ''
+            : work?.kind === 'checklist' && text
+              ? checklistRequest(work.path, text)
+              : null;
       if (answer.action === 'start' && request !== null)
         try {
           const run = this.deps.runs.startRun(
@@ -715,7 +717,12 @@ export class Scheduler {
           // The run wrote nothing. Its refusal says why, in a note of its own when no other
           // note names that reason.
           const refused = this.refused(failure, recipe, now);
-          after = refused.action === 'skip' ? skip(refused.note) : hold('paused', refused.note);
+          after =
+            failure.reason === 'features-verified'
+              ? hold('stopped', { code: 'features-verified', at: now })
+              : refused.action === 'skip'
+                ? skip(refused.note)
+                : hold('paused', refused.note);
         }
       else if (answer.action === 'start') after = skip(null);
       else if (answer.action === 'skip') after = skip(answer.note);

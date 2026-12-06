@@ -22,6 +22,7 @@ import {
   CommandResultSchema,
   CommandSchema,
   canonicalJson,
+  DesignScreenshotRequestSchema,
   type DesktopNotice,
   DesktopNoticeSchema,
   type Event,
@@ -40,6 +41,7 @@ import { attachRequest } from '../shared/attach.ts';
 import { attachmentTarget, PREVIEW_EXTENSIONS } from '../shared/open-file.ts';
 import { ComposerFiles } from './attach.ts';
 import { takesWindowLock } from './command-lock.ts';
+import { designCapture } from './design-capture.ts';
 import { saveDesignExport } from './design-export.ts';
 import { installDiagnostics } from './diagnostics.ts';
 import { ExportStage } from './export.ts';
@@ -221,6 +223,7 @@ export async function installBridge(
     'save-notes',
     'save-results',
     'save-design-export',
+    'capture-design-screenshots',
     'local-token-status',
     'local-token-remember',
     'local-token-forget',
@@ -653,6 +656,36 @@ export async function installBridge(
     }
     return 'saved';
   });
+  const capture = designCapture();
+  ipcMain.handle('crewkite:capture-design-screenshots', async (event, input: unknown) => {
+    assertSender(event, window);
+    const { projectId, expected } = DesignScreenshotRequestSchema.parse(input);
+    const result = await send(
+      CommandSchema.parse({
+        protocol: 1,
+        key: createCommandKey(),
+        actor: desktopActor,
+        command: 'ReadDesignSystem',
+        payload: { projectId },
+      }),
+    );
+    assertSender(event, window);
+    if (!applied(result)) throw Error(result.next ?? 'The preview declaration could not be read.');
+    if (
+      result.data?.kind !== 'design-system' ||
+      result.data.projectId !== projectId ||
+      !result.data.preview
+    )
+      throw Error('This project has no saved preview views.');
+    const declaration = result.data.preview;
+    if (
+      canonicalJson({ url: declaration.url, views: declaration.views }) !== canonicalJson(expected)
+    )
+      throw Error('The preview views changed. Reload the Design page and refresh again.');
+    const images = await capture.run(declaration);
+    assertSender(event, window);
+    return images;
+  });
   // A design system export is the controller's. Main reads it, so the page never supplies a byte
   // or a path, and the person picks where the files go.
   ipcMain.handle('crewkite:save-design-export', async (event, input: unknown) => {
@@ -850,6 +883,7 @@ export async function installBridge(
   });
   window.once('closed', () => {
     verifications.get(window)?.abort.abort();
+    capture.close();
     files.close();
     for (const channel of handlers) ipcMain.removeHandler(`crewkite:${channel}`);
   });

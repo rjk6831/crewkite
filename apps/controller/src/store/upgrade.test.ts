@@ -196,12 +196,13 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-one new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-two new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
-  // each turn's usage and the sign-in epoch of each provider.
+  // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
+  // floors left by removed projects.
   const { database, before } = releasedHome(
     t,
     22,
@@ -241,12 +242,48 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'recipe_versions',
         'recipes',
         'remote_effects',
+        'removed_project_usage_floors',
         'repository_policies',
         'slice_results',
         'turn_usage',
         'usage_accounts',
         'writing_rules',
       ],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test('a 0.4.0 home keeps its saved graph picks and gains the feature run index', (t) => {
+  const { directory, database, before } = releasedHome(
+    t,
+    32,
+    `INSERT INTO plan_graphs
+      (orchestrator_turn_id, project_id, task_id, plan_id, graph_id, rule, reason, picked_at)
+    VALUES
+      ('turn_recipe', 'prj_ledger', 'tsk_rounding', 'plan_recipe', NULL, 'recipe',
+       'The recipe supplies its own graph.', '${at}'),
+      ('turn_crew', 'prj_ledger', 'tsk_rounding', 'plan_crew', 'tandem', 'crew',
+       'The crew uses Tandem.', '${at}'),
+      ('turn_steps', 'prj_ledger', 'tsk_rounding', 'plan_steps', NULL, 'crew-steps',
+       'The crew supplies its own steps.', '${at}'),
+      ('turn_person', 'prj_ledger', 'tsk_rounding', 'plan_person', 'solo', 'person',
+       'The person picked Solo.', '${at}');`,
+  );
+  assert.equal(before.version, 32);
+
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrationsThrough(directory, 34));
+    const after = dump(store.db);
+    assert.equal(after.version, 34);
+    assertIntact(before, after);
+    assert.equal(
+      store.db
+        .prepare("SELECT partial FROM pragma_index_list('recipe_runs') WHERE name = ?")
+        .get('recipe_runs_feature')?.partial,
+      1,
     );
   } finally {
     store.close();

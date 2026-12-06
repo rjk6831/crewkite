@@ -71,7 +71,24 @@ const ENDING = new Set<PlanEvent['kind']>([
  * readings, and later moves keep them.
  */
 export function nextRun(run: PlanRecipeRun, event: PlanEvent, facts: RunFacts): PlanRecipeRun {
-  if (FINAL.has(run.state)) return run;
+  if (FINAL.has(run.state)) {
+    if (!run.feature || (run.state !== 'failed' && run.state !== 'stopped')) return run;
+    if (event.kind === 'plan-started')
+      return {
+        ...run,
+        state: 'running',
+        reason: null,
+        feature: { ...run.feature, verified: null },
+        endedAt: null,
+        allowance: { ...run.allowance, end: null },
+      };
+    if (
+      event.kind === 'thread-deleted' ||
+      (event.kind === 'changes-discarded' && facts.changedFiles === 0)
+    )
+      return { ...run, state: 'discarded' };
+    return run;
+  }
   const going = run.state === 'running' || run.state === 'asked';
   const to = (state: PlanRecipeRunState, change: Partial<PlanRecipeRun> = {}): PlanRecipeRun =>
     state === 'running' || state === 'asked' || run.endedAt !== null
@@ -98,6 +115,8 @@ export function nextRun(run: PlanRecipeRun, event: PlanEvent, facts: RunFacts): 
       if (event.outcome === 'paused') return run.state === 'running' ? to('asked') : run;
       if (event.outcome === 'failed' || event.outcome === 'stopped')
         return to(event.outcome, { reason: reason(event.line) });
+      if (run.feature && (!run.feature.verified || !facts.changedFiles))
+        return to('failed', { reason: 'The feature has no verified change.' });
       if (facts.shape === 'report') return to('reported', { findings: event.findings });
       // A copy whose changes could not be listed may hold some, so the person decides.
       return to(facts.changedFiles === 0 ? 'no-change' : 'ready', {
@@ -197,7 +216,7 @@ export class RunTracker {
 
   private apply(run: PlanRecipeRun, event: PlanEvent) {
     // A run that cannot move reads nothing, so a final run never lists its copy.
-    if (FINAL.has(run.state)) return;
+    if (FINAL.has(run.state) && !run.feature) return;
     const next = nextRun(run, event, this.facts(run, event));
     if (next === run) return;
     this.deps.store.updateRecipeRun(next);
@@ -216,7 +235,12 @@ export class RunTracker {
       event.kind === 'changes-discarded';
     return {
       shape: recipe?.shape ?? 'change',
-      changedFiles: counted ? this.changedFiles(run) : null,
+      changedFiles:
+        run.feature && event.kind === 'plan-ended'
+          ? run.changedFiles
+          : counted
+            ? this.changedFiles(run)
+            : null,
       readings: ENDING.has(event.kind) && run.endedAt === null ? this.readings(run, recipe) : [],
       phase: this.deps.store.chatThread(run.taskId)?.plan?.phase ?? null,
     };

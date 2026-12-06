@@ -13,11 +13,16 @@ import {
   type ChatAttachment,
   type ChatCheck,
   type ChatFamily,
+  type ChatPlan,
+  type ChatPlanFileRange,
+  type ChatPlanSlice,
+  type ChatPlanState,
   type ChatRole,
   familyName,
   MAX_PLAN_SLICES,
   PROJECT_NOTES_BYTES,
   PROJECT_NOTES_MAX,
+  planOrder,
   projectNotesBytes,
   renderProjectNotes,
   WRITING_RULES,
@@ -30,6 +35,11 @@ import { anthropicInstructionFile } from '../providers/anthropic/instructions.ts
 import { googleInstructionFile } from '../providers/google/instructions.ts';
 
 export { familyName };
+
+const copyLocation = (family: ChatFamily, directory: string) =>
+  family === 'local'
+    ? 'Its files are in a scratch copy.'
+    : `Its files are in a scratch copy at ${directory}.`;
 
 // rerun: Retry or Regenerate on the family that already answered the message, in a new session.
 // model: the person picked another model of the same family, which starts a new native session.
@@ -89,10 +99,16 @@ export function systemContext(
   rules = '',
 ): string {
   const framing = [
-    `You are working on the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
-    'Read and edit files only inside that copy. The person reviews every change in Changes before it reaches their repository.',
-    'When you change files, say which files you changed and why.',
-    'The scratch copy has no `.git` folder and no installed dependencies, so git commands and tests may fail there.',
+    `You are working on the project ${projectName}. ${copyLocation(family, directory)}`,
+    ...(family === 'local'
+      ? [
+          'Stay inside the copy. The person reviews changes. Git metadata and dependencies may be absent.',
+        ]
+      : [
+          'Read and edit files only inside that copy. The person reviews every change in Changes before it reaches their repository.',
+          'When you change files, say which files you changed and why.',
+          'The scratch copy has no `.git` folder and no installed dependencies, so git commands and tests may fail there.',
+        ]),
   ].join('\n');
   const section = notesSection(notes);
   const instructions =
@@ -115,6 +131,21 @@ export const MANDATORY_OBLIGATIONS =
   'Whatever else applies, validate input at trust boundaries, handle errors so no data is lost, keep security and accessibility intact, stay inside the permissions this turn was given, and follow the architecture decisions the project records.';
 
 const RULES_HEAD = 'Writing rules for this work:';
+const LOCAL_OBLIGATIONS =
+  'Validate inputs, prevent data loss, preserve security and accessibility, and follow permissions and architecture decisions.';
+const LOCAL_WRITING_RULES: Readonly<Record<string, string>> = {
+  ladder: 'Reuse existing code, libraries and platform features before adding code.',
+  'search-first': 'Search first. Read the lines and surrounding code you need.',
+  'survey-delegation': 'Delegate broad surveys only when allowed. Cite locations.',
+  'response-contents': 'Say what changed and why. Quote files or diffs only when needed.',
+  'settled-decisions': 'Report new evidence or conflicts.',
+  'concise-replies': 'Keep replies short. Keep Findings counts and failure evidence.',
+  testing: 'Run focused checks and required validation when allowed.',
+  rereads: 'Reread when the source changed or evidence is missing.',
+  'bounded-output': 'Keep exit status and failure detail. Bound other output.',
+  'stop-at-scope': 'Stay on task. Report open failures.',
+  'independent-calls': 'Batch independent work. Order dependent work and approvals.',
+};
 
 /** The rules a writing turn receives and the section that carries them. */
 export type WritingRuleTurn = Readonly<{ set: WritingRuleSet; section: string }>;
@@ -126,6 +157,7 @@ export type WritingRuleTurn = Readonly<{ set: WritingRuleSet; section: string }>
  */
 export function resolveWritingRules(
   rows: readonly { ruleId: string; enabled: boolean }[] = [],
+  family?: ChatFamily,
 ): WritingRuleTurn {
   const chosen = new Map(rows.map((row) => [row.ruleId, row.enabled]));
   const picked = WRITING_RULES.filter(
@@ -137,8 +169,10 @@ export function resolveWritingRules(
     enabled,
     digest: writingRuleDigest(enabled),
   };
-  const lines = picked.map((rule) => `- ${rule.text}`);
-  return { set, section: [RULES_HEAD, ...lines, MANDATORY_OBLIGATIONS].join('\n') };
+  const local = family === 'local';
+  const lines = picked.map((rule) => `- ${(local && LOCAL_WRITING_RULES[rule.id]) || rule.text}`);
+  const obligations = local ? LOCAL_OBLIGATIONS : MANDATORY_OBLIGATIONS;
+  return { set, section: [RULES_HEAD, ...lines, obligations].join('\n') };
 }
 
 /** What ReadWritingRules answers: every catalogue rule with the switch that applies now. */
@@ -360,10 +394,14 @@ export function reviewContext(
   statesFindings = false,
   /** Why the changes could not be read, when the cause was their size. */
   unreadable?: string,
+  localEvidence?: number,
+  slice = false,
 ): string {
   const lines = [
-    `You are reviewing changes in the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
-    `Review the current changes in that copy against the base commit ${base}.`,
+    `You are reviewing changes in the project ${projectName}. ${copyLocation(family, directory)}`,
+    slice
+      ? 'Review the current slice. Later slices may use its exports. Check planned consumers before flagging an unused export.'
+      : `Review the current changes in that copy against the base commit ${base}.`,
     readOnlyRules(family, 'check a change against the code around it'),
     'List your findings ordered by severity, most severe first. For each one, name the file and the line, say what is wrong and why it matters, and say what you would change. If you find nothing worth reporting, say so in one sentence.',
     ...(statesFindings
@@ -374,7 +412,26 @@ export function reviewContext(
   ];
   if (files === null) return [...lines, unreadable ?? 'The changes could not be read.'].join('\n');
   if (files.length === 0)
-    return [...lines, 'No files have changed since the base commit.'].join('\n');
+    return [
+      ...lines,
+      slice ? 'No files changed in this slice.' : 'No files have changed since the base commit.',
+    ].join('\n');
+  if (localEvidence !== undefined) {
+    const listed = fitEvidenceLines(changeList(files), Math.floor(localEvidence / 4));
+    const patches = fitEvidenceLines(
+      files.flatMap(({ path, patch }) =>
+        patch === null ? [] : quoted(onePatch(path, patch).trimEnd()).split('\n'),
+      ),
+      localEvidence - Buffer.byteLength(listed.join('\n')),
+    );
+    return [
+      ...lines,
+      'Changed files [observation]:',
+      ...listed,
+      ...(patches.length ? ['Slice patch [observation]:', ...patches] : []),
+      'Read more with thread_diff in small pages when available. Read surrounding lines as needed.',
+    ].join('\n');
+  }
   let budget = REVIEW_PATCH_BYTES;
   const shown: string[] = [];
   const left: string[] = [];
@@ -413,7 +470,7 @@ export function adviceContext(
   answer: string | null,
 ): string {
   const lines = [
-    `You are giving a second opinion in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
+    `You are giving a second opinion in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'check the answer'),
     'Say what holds up, what is wrong or missing, and what you would do next. Keep it under 300 words.',
   ];
@@ -428,7 +485,7 @@ export function adviceContext(
 /** Brief for an ask turn: a read-only answer to one side question about the thread. */
 export function askContext(projectName: string, directory: string, family: ChatFamily): string {
   return [
-    `You are answering a side question in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
+    `You are answering a side question in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'answer'),
     'Answer the question directly. The thread goes on without you, so do not offer to make changes.',
   ].join('\n');
@@ -446,7 +503,7 @@ export function challengeContext(
   statesFindings = false,
 ): string {
   const lines = [
-    `You are challenging the last answer in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
+    `You are challenging the last answer in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'check an assumption'),
     'Name the assumptions the answer rests on, starting with the one that would change it most if it were wrong. For each, say whether it is verified, unverified or wrong, and what evidence would settle it. Keep it under 300 words.',
     ...(statesFindings
@@ -478,7 +535,7 @@ export function reportChallengeContext(
   family: ChatFamily,
 ): string {
   return [
-    `You are challenging the findings of a report in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
+    `You are challenging the findings of a report in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'check a finding'),
     'The message lists the findings of each slice, one per line, each with the file and line it rests on. Argue against every finding. Open the file at that line and say whether the finding stands, and why. Say so when a line does not hold what the finding claims, or when you could not verify it. Add no finding of your own.',
   ].join('\n');
@@ -487,7 +544,7 @@ export function reportChallengeContext(
 /** Brief for the orchestrator's closing turn of a report run: one message with what stands. */
 export function reportContext(projectName: string, directory: string, family: ChatFamily): string {
   return [
-    `You are the orchestrator writing the report of a run in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
+    `You are the orchestrator writing the report of a run in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'check a finding'),
     "The message holds the findings of each slice and the challenger's answer to them. Write one message with the findings that stand, one per line, each with the file and line it rests on. Leave out a finding the challenger showed does not hold. End with a last line that reads Findings: followed by how many you listed, such as Findings: 3, or Findings: 0 when none stand.",
   ].join('\n');
@@ -509,6 +566,30 @@ function fitted(text: string, limit: number): string {
     kept += point;
   }
   return `${kept}${TRIMMED}`;
+}
+
+/** Keep the original request's source visible before the slice brief. */
+export function sliceRequestBrief(request: MessageEntry, brief: string, window: number): string {
+  if (!request.text) return brief;
+  const bytes = Math.min(16_384, Math.floor(window / 4));
+  const text = fitted(entryText(request), bytes);
+  const source = request.brief || request.recipe ? `${entryHeading(request)}\n` : '';
+  return `Original request for context. Follow the slice brief below.\n\n${source}${text}\n\n${brief}`;
+}
+
+/** Keep a prefix of complete observation lines and count the line that names the cut. */
+export function fitEvidenceLines(lines: readonly string[], limit: number): string[] {
+  if (utf8(lines.join('\n')) <= limit) return [...lines];
+  const cut = '[More observations omitted.]';
+  const kept: string[] = [];
+  let left = limit - utf8(cut);
+  for (const line of lines) {
+    const bytes = utf8(line) + 1;
+    if (bytes > left) break;
+    kept.push(line);
+    left -= bytes;
+  }
+  return limit < utf8(cut) ? [] : [...kept, cut];
 }
 
 /** What each slice of a report run answered, in plan order, within `limit` bytes in all. */
@@ -559,8 +640,10 @@ const checkName = (check: Pick<ChatCheck, 'id' | 'label'>) =>
  * The example in the orchestrator brief. Its slices declare the first check switched on, or none
  * when the project has none, as the brief's doneWhen rule says.
  */
-const planExample = (check: string | undefined) => {
+const planExample = (check: string | undefined, local: boolean) => {
   const doneWhen = JSON.stringify(check ? [check] : []);
+  if (local)
+    return `{"planId":"p1","goal":"Apply tax","slices":[{"id":1,"title":"Apply tax","brief":"Add tax to orderTotal.","files":["src/totals.ts"],"depends":[],"difficulty":"easy","readOnly":false,"doneWhen":${doneWhen}}]}`;
   return `{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false, "doneWhen": ${doneWhen}}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"], "depends": [1], "difficulty": "medium", "readOnly": false, "doneWhen": ${doneWhen}}]}`;
 };
 
@@ -576,20 +659,44 @@ export function orchestratorContext(
   sliceCap: number = MAX_PLAN_SLICES,
   report = false,
   checks: readonly Pick<ChatCheck, 'id' | 'label'>[] | 'manual' = [],
+  localWorkerContext?: number,
 ): string {
   // Manual runs no check after a turn, so its plans declare none (ADR 0066).
   const listed = checks === 'manual' ? [] : checks;
+  if (family === 'local')
+    return [
+      `You are the orchestrator for ${projectName}. ${copyLocation(family, directory)}`,
+      readOnlyRules(family, 'plan the work'),
+      report
+        ? REPORT_PLAN_RULES
+        : 'Answer standalone questions in plain text. Plan work that changes files or needs independent parts.',
+      'When work needs a plan and you cannot finish it, reply Plan incomplete.',
+      'Split work into concrete slices. Brief each worker on its own edit or investigation. Name project-relative paths and any relevant symbols. Use depends for prerequisites.',
+      ...(localWorkerContext
+        ? [`A Local worker has a ${localWorkerContext.toLocaleString('en-US')}-token window.`]
+        : []),
+      'Return one JSON object in a ```json plan fence:',
+      planExample(listed[0]?.id, true),
+      `Use unique slice ids from 1 to ${sliceCap}. Keep the goal, titles and briefs short. Use easy, medium or hard for difficulty and set readOnly for slices that only read.`,
+      listed.length
+        ? `Use these check ids in doneWhen for writing slices: ${listed.map(({ id }) => id).join(', ')}. Read-only slices leave it empty.`
+        : 'Leave doneWhen empty.',
+    ].join('\n');
   return [
-    `You are the orchestrator in a thread about the project ${projectName}. Its files are in a scratch copy at ${directory}.`,
+    `You are the orchestrator in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'plan the work'),
-    // A report run always plans, so its brief opens with that and has no work to point back to.
     report
       ? REPORT_PLAN_RULES
       : 'Answer a question, or a request that changes no file, yourself in plain sentences and write no plan block. A plan costs a turn per slice, so propose one only for work that changes files or splits into independent parts.',
     `${report ? 'Split' : 'For that work, split'} the request into slices that one model can each finish in one turn. CrewKite checks the plan and assigns each slice inside the crew: every slice runs on the crew builder, and a hard slice runs on the crew fixer when the crew has one. No provider outside the crew takes a slice, and Local takes one only when a crew role is Local. When the crew builder reaches its usage limit and Continue on another provider is on, the handoff rule may still move a slice to another provider. A provider the person rules out in the message, such as "do not assign anything to Local", takes no slice, and CrewKite reads that from the message itself. Slices whose dependencies are done start together, each in its own copy of the project, with at most one turn per provider at a time. Each slice that changes files gets a review.`,
     'The slices are the parallel workers, and CrewKite starts them after your turn. Your own turn only reads and plans, so you start no agent to do the work. When the person asks for a number of agents or subagents, split the work into that many slices where it divides that way, leave the independent ones without depends, and say in your summary which slices run side by side.',
+    ...(localWorkerContext
+      ? [
+          `A Local worker reports a ${localWorkerContext.toLocaleString('en-US')}-token window. Name relevant symbols in each slice brief. CrewKite finds their lines in the copy the worker receives.`,
+        ]
+      : []),
     'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
-    planExample(listed[0]?.id),
+    planExample(listed[0]?.id, false),
     'Rules:',
     '- planId: letters, digits, dot, underscore or hyphen, at most 64 characters.',
     '- goal: at most 2,000 characters.',
@@ -617,9 +724,23 @@ export const PLAN_RETRY = 'The plan did not pass validation.';
 export const planRetryText = (error: string, request: string) =>
   [
     `${PLAN_RETRY} ${oneLine(error)}`,
-    'Reply again with one corrected plan block for this request:',
+    'Send the corrected plan for this request:',
     quoted(request.trim()),
   ].join('\n\n');
+
+type BriefFiles = { files: readonly string[]; fileRanges?: readonly ChatPlanFileRange[] };
+
+function sliceFiles({ files, fileRanges }: BriefFiles): string {
+  return files
+    .map((path) => {
+      const spans = fileRanges?.filter((range) => range.path === path) ?? [];
+      const lines = spans
+        .sort((a, b) => a.start - b.start)
+        .map(({ start, end }) => `${start}-${end}`);
+      return lines.length ? `${path} lines ${lines.join(', ')}` : path;
+    })
+    .join('\n');
+}
 
 /**
  * The message a slice's builder turn answers. It may resume the builder's native session, which
@@ -627,7 +748,7 @@ export const planRetryText = (error: string, request: string) =>
  */
 export function sliceBrief(
   plan: { planId: string; goal: string; slices: readonly unknown[] },
-  slice: { id: number; title: string; brief: string; files: readonly string[]; readOnly: boolean },
+  slice: Pick<ChatPlanSlice, 'id' | 'title' | 'brief' | 'readOnly'> & BriefFiles,
   assignment: string,
   report = false,
 ): string {
@@ -637,7 +758,7 @@ export function sliceBrief(
     assignment,
     slice.brief,
     slice.files.length
-      ? `Files for this slice, relative to the scratch copy:\n${slice.files.join('\n')}`
+      ? `Files for this slice, relative to the scratch copy:\n${sliceFiles(slice)}`
       : '',
     slice.readOnly
       ? 'This slice only reads. Read and search the files it needs, change none of them, and report what you found.'
@@ -655,14 +776,62 @@ export function sliceBrief(
  */
 export function localSliceBrief(
   plan: { goal: string },
-  slice: { brief: string; files: readonly string[]; readOnly: boolean },
+  slice: Pick<ChatPlanSlice, 'brief' | 'readOnly'> & BriefFiles,
   report = false,
 ): string {
   return [
     `Goal: ${plan.goal.replace(/\s+/g, ' ').trim()}`,
     `Task: ${slice.brief}${slice.readOnly ? ' Read only and change no file.' : ''}`,
-    slice.files.length ? `Files:\n${slice.files.join('\n')}` : '',
+    slice.files.length ? `Files:\n${sliceFiles(slice)}` : '',
     report ? REPORT_SLICE_ENDING : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** The review and repair get the active slice and the titles of completed and dependent work. */
+export function localSliceReviewContext(
+  source: Pick<ChatPlan, 'goal' | 'slices'>,
+  slice: ChatPlanSlice,
+  plan: Pick<ChatPlanState, 'slices'>,
+  bytes: number,
+): string {
+  const byId = new Map(plan.slices.map((item) => [item.id, item]));
+  const downstream = new Set([slice.id]);
+  for (const id of planOrder(plan.slices) ?? []) {
+    if (byId.get(id)?.depends.some((dependency) => downstream.has(dependency))) downstream.add(id);
+  }
+  const others = plan.slices.filter(({ id }) => id !== slice.id);
+  const pending = others
+    .filter(({ id, status }) => status !== 'done' && downstream.has(id))
+    .sort((a, b) => Number(b.depends.includes(slice.id)) - Number(a.depends.includes(slice.id)))
+    .map(({ id, title }) => {
+      const detail = oneLine(source.slices.find((item) => item.id === id)?.brief ?? '');
+      const excerpt = detail && detail !== oneLine(title) ? ` ${fitted(detail, 144)}` : '';
+      return quoted(
+        `Pending slice ${id} depends on this work: ${fitted(oneLine(title), 72)}${excerpt}`,
+      );
+    });
+  const completed = others
+    .filter(({ status }) => status === 'done')
+    .map(({ id, title, readOnly }) =>
+      quoted(`${readOnly ? 'Completed' : 'Merged'} slice ${id}: ${fitted(oneLine(title), 72)}`),
+    );
+  const completedBytes =
+    pending.length && completed.length ? Math.floor(bytes / 4) : completed.length ? bytes : 0;
+  const scope = [
+    `Task: ${fitted(oneLine(slice.brief), Math.floor(bytes / 2))}`,
+    slice.files.length ? `Files:\n${sliceFiles(slice)}` : '',
+    `Goal: ${oneLine(source.goal)}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return [
+    `Scope of slice ${slice.id}`,
+    fitted(quoted(scope), bytes),
+    ...fitEvidenceLines(pending, bytes - completedBytes),
+    ...fitEvidenceLines(completed, completedBytes),
+    "Check related files when needed. Later slices may use this slice's exports. Check planned consumers before flagging an unused export.",
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -675,15 +844,23 @@ const FIXER_REVIEW_CHARACTERS = 16_000;
  * session, which skips the system context. The findings therefore travel in the message itself.
  * `from` names the turn that found them: a review, or the challenge of a plan slice.
  */
-export function fixerBrief(review: string, from: 'review' | 'challenge' = 'review'): string {
+export function fixerBrief(
+  review: string,
+  from: 'review' | 'challenge' = 'review',
+  evidenceBytes?: number,
+): string {
   const text =
-    review.length > FIXER_REVIEW_CHARACTERS
-      ? `${review.slice(0, FIXER_REVIEW_CHARACTERS).toWellFormed()} [trimmed]`
-      : review;
+    evidenceBytes !== undefined
+      ? fitted(quoted(review.trim()), evidenceBytes)
+      : review.length > FIXER_REVIEW_CHARACTERS
+        ? `${review.slice(0, FIXER_REVIEW_CHARACTERS).toWellFormed()} [trimmed]`
+        : review;
   return [
-    `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`,
+    evidenceBytes === undefined
+      ? `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`
+      : `Check the findings from the ${from} against this slice and its plan. Fix the defects that apply. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
-    `The ${from}:\n\n${quoted(text.trim())}`,
+    `The ${from}:\n\n${evidenceBytes === undefined ? quoted(text.trim()) : text}`,
   ].join('\n\n');
 }
 
@@ -738,6 +915,8 @@ export function handoffPacket(input: {
   base: string;
   /** The person's /i-compact still applies to this family, so stale replies stay out. */
   compact?: boolean;
+  /** A bounded packet points the model to the separate thread reads for omitted evidence. */
+  bounded?: boolean;
   files: readonly string[];
   /** Why the copy could not be read. The brief says it once in place of the file list. */
   unreadable?: string;
@@ -769,11 +948,11 @@ export function handoffPacket(input: {
       !full.has(index) && entry.text.length > 600
         ? `${entry.text.slice(0, 600).toWellFormed()} [trimmed]`
         : entry.text;
-    return `${entryHeading(entry)}\n${quoted(trimmed)}`;
+    return `${entryHeading(entry)}\n${entryText(entry, trimmed)}`;
   });
   const observed = input.unreadable
     ? `[observation] ${input.unreadable}${input.files.length ? `\n${input.files.join('\n')}` : ''}`
-    : `${OBSERVATION_HEAD} ${input.base.slice(0, 7)}, read now:\n${input.files.length ? input.files.join('\n') : 'No files changed yet.'}`;
+    : `${observationHeading(input.base)}\n${input.files.length ? input.files.join('\n') : 'No files changed yet.'}`;
   // Send now stops a reply and starts the next message on the same family. The packet then tells
   // the model what the stopped reply left behind. A rerun starts a new session, since the old one
   // holds the reply it replaces. A model change or a session that fell too far behind starts a new
@@ -800,6 +979,11 @@ export function handoffPacket(input: {
     provenanceLine(!!input.brief),
     ...(input.threadTools ? [THREAD_TOOLS_LINE] : []),
     CAPABILITY_LINE,
+    ...(input.bounded
+      ? [
+          'This brief keeps only some evidence. Read specific earlier turns, diff pages or checks when needed.',
+        ]
+      : []),
     `Conversation so far, oldest first:\n\n${[leftOut, ...transcript].filter(Boolean).join('\n\n') || 'No earlier messages.'}`,
     input.plan ? `The last plan in this thread:\n${input.plan}` : '',
     observed,
@@ -849,7 +1033,7 @@ const CUT_MARKER_BYTES = 32;
  * line shows as a trailing space and a U+2028 inside a string literal shows as a space. Tabs stay,
  * since code needs them.
  */
-function onePatch(path: string, patch: string): string {
+export function onePatch(path: string, patch: string): string {
   const head: string[] = [];
   let rest = patch;
   for (const [mark, side] of [
@@ -978,7 +1162,7 @@ export const PROVENANCE_LINE = provenanceLine();
 const TURN_TOOL_SENTENCE = ' thread_turn reads any of them.';
 // The packet prints the line under its transcript heading, and the side brief after its opening.
 const LEFT_OUT_TOOLS =
-  /((?:\nConversation so far, oldest first:\n\n|, and change nothing\.\n\n)Left out \d+ earlier [^\n]*) thread_turn reads any of them\./;
+  /((?:\nConversation so far, oldest first:\n\n|, and change nothing\.\n\nTags say where each earlier claim[^\n]*\n\n)Left out \d+ earlier [^\n]*) thread_turn reads any of them\./;
 
 /**
  * Every character some reader takes as the end of a line: LF, CR and CRLF, VT, FF, the file,
@@ -1006,7 +1190,8 @@ export const quoted = (text: string) =>
 export const CAPABILITY_LINE =
   '[capability] What this turn may do without asking was set for this turn. An earlier reply that says it may run commands describes its own turn.';
 
-const OBSERVATION_HEAD = '[observation] Files changed in the scratch copy against the base commit';
+export const observationHeading = (base: string) =>
+  `[observation] Files changed in the scratch copy against the base commit ${base.slice(0, 7)}, read now:`;
 
 /** Where an earlier reply stands against the copy now (ADR 0068). */
 export type ReplyCopy =
@@ -1095,12 +1280,13 @@ export function copyWords(copy: ReplyCopy): string {
 /** A message the brief or a delta shows: the person's, a recipe run's or CrewKite's. */
 export type MessageEntry = Extract<BriefEntry, { role: 'user' }>;
 
-/**
- * A message under its heading. The person did not write a brief or a scheduled run's request, so
- * those are quoted and no line of them passes as the person's.
- */
+/** Replies, crew briefs and scheduled requests are quoted so they cannot pass as the person's. */
+export function entryText(entry: BriefEntry, text = entry.text): string {
+  return entry.role === 'assistant' || entry.brief || entry.recipe?.scheduled ? quoted(text) : text;
+}
+
 function messageBlock(entry: MessageEntry, text: string): string {
-  return `${entryHeading(entry)}\n${entry.brief || entry.recipe?.scheduled ? quoted(text) : text}`;
+  return `${entryHeading(entry)}\n${entryText(entry, text)}`;
 }
 
 /** The heading of a transcript entry: who said it and what kind of claim it is. */
@@ -1114,12 +1300,12 @@ export function entryHeading(entry: BriefEntry): string {
     const { name, version, saved, scheduled } = entry.recipe;
     const newer =
       saved !== null && saved !== version ? `; the saved recipe is now version ${saved}` : '';
-    const recipe = `${name ? `recipe ${name}` : 'a recipe'} version ${version} [recipe${newer}]:`;
+    const recipe = `${name ? `recipe ${oneLine(name)}` : 'a recipe'} version ${version} [recipe${newer}]:`;
     // A scheduled run sent its request on its own, and a checklist item in it came from a file.
     return scheduled ? `Scheduled run of ${recipe}` : `Person, from ${recipe}`;
   }
   const source = entry.reply;
-  return `${familyName[source.family]}, ${roleName[source.role]} (${source.model}), turn ${source.turnId} [conclusion; ${copyWords(source.copy)}]:`;
+  return `${familyName[source.family]}, ${roleName[source.role]} (${oneLine(source.model)}), turn ${source.turnId} [conclusion; ${copyWords(source.copy)}]:`;
 }
 
 /** The files a copy held: its base commit and the digest of its tree (ADR 0068). */

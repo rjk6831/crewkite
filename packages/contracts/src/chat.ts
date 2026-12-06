@@ -268,12 +268,23 @@ export const MAX_PLAN_SLICES = 8;
 export const MAX_DONE_WHEN = 16;
 export const ChatPlanSliceIdSchema = z.number().int().min(1).max(MAX_PLAN_SLICES);
 export const ChatPlanDifficultySchema = z.enum(['easy', 'medium', 'hard']);
+export const MAX_PLAN_FILE_RANGE_LINES = 120;
+export const MAX_PLAN_FILE_RANGES = 8;
+const planFileRange = z.strictObject({
+  path: scratchPath,
+  start: z.number().int().min(1).max(10_000_000),
+  end: z.number().int().min(1).max(10_000_000),
+});
+export type ChatPlanFileRange = z.infer<typeof planFileRange>;
+
 /** One slice of an orchestrator plan. The controller assigns it; `hint` only breaks ties. */
 export const ChatPlanSliceSchema = z.strictObject({
   id: ChatPlanSliceIdSchema,
   title: z.string().min(1).max(120),
   brief: z.string().min(1).max(4000),
   files: z.array(scratchPath).max(40),
+  /** A bounded section of an existing named file that the slice needs. */
+  fileRanges: z.array(planFileRange).max(MAX_PLAN_FILE_RANGES).optional(),
   depends: z.array(ChatPlanSliceIdSchema).max(MAX_PLAN_SLICES - 1),
   difficulty: ChatPlanDifficultySchema,
   hint: z
@@ -326,6 +337,32 @@ export const ChatPlanSchema = z
     slices: z.array(ChatPlanSliceSchema).min(1).max(MAX_PLAN_SLICES),
   })
   .superRefine((plan, context) => {
+    for (const [index, slice] of plan.slices.entries()) {
+      const ranges = new Map<string, ChatPlanFileRange[]>();
+      for (const [offset, range] of (slice.fileRanges ?? []).entries()) {
+        const issuePath = ['slices', index, 'fileRanges', offset];
+        if (
+          !slice.files.includes(range.path) ||
+          range.start > range.end ||
+          range.end - range.start >= MAX_PLAN_FILE_RANGE_LINES
+        ) {
+          context.addIssue({
+            code: 'custom',
+            path: issuePath,
+            message: `Use an inclusive range of up to ${MAX_PLAN_FILE_RANGE_LINES} lines in a named file.`,
+          });
+          continue;
+        }
+        const earlier = ranges.get(range.path) ?? [];
+        if (earlier.some(({ start, end }) => start <= range.end && range.start <= end))
+          context.addIssue({
+            code: 'custom',
+            path: issuePath,
+            message: 'Ranges in the same file must not overlap.',
+          });
+        ranges.set(range.path, [...earlier, range]);
+      }
+    }
     if (new Set(plan.slices.map((slice) => slice.id)).size !== plan.slices.length)
       context.addIssue({ code: 'custom', message: 'Each slice needs its own id.' });
     else if (
@@ -377,7 +414,7 @@ export type GraphId = z.infer<typeof GraphIdSchema>;
  * whose roles are the crew's. crew-steps: no catalog graph has the crew's roles, so each role the
  * crew has runs its step. person: picked on the plan card before Run.
  */
-export const GraphRuleSchema = z.enum(['recipe', 'crew', 'crew-steps', 'person']);
+export const GraphRuleSchema = z.enum(['recipe', 'crew', 'crew-steps', 'person', 'feature-loop']);
 export type GraphRule = z.infer<typeof GraphRuleSchema>;
 /**
  * The graph a plan runs, the rule that picked it and why, in words for the person. `graphId` is
@@ -392,6 +429,10 @@ export const GraphPickSchema = z
   .refine(
     (pick) => (pick.graphId === null) === (pick.rule === 'recipe' || pick.rule === 'crew-steps'),
     'A recipe and the crew steps name no catalog graph, and the other rules name one.',
+  )
+  .refine(
+    (pick) => (pick.graphId === 'long-run') === (pick.rule === 'feature-loop'),
+    'Long run belongs to a saved feature loop.',
   );
 export type GraphPick = z.infer<typeof GraphPickSchema>;
 
@@ -443,6 +484,8 @@ export const ChatPlanStateSchema = z
           doneWhen: z.array(ChatPlanDoneWhenSchema).max(MAX_DONE_WHEN).optional(),
           /** Why the slice's write was refused, and the step that runs it on the copy as it is. */
           replan: z.string().min(1).max(400).optional(),
+          /** A finding kept open when the slice merged its last checked version. */
+          openFinding: z.string().min(1).max(400).optional(),
         }),
       )
       .min(1)

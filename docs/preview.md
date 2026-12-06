@@ -34,7 +34,25 @@ For example, on Ubuntu x64 run `sudo apt install ./crewkite_amd64.deb`; on Fedor
 
 AppImages are optional and ship only as a pair. If the release includes them, choose the matching architecture, verify its checksum, make that file executable and open it as your normal account. No release step disables the Chromium sandbox.
 
-Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). An installed CrewKite starts fresh state. Keep an existing directory preview intact; its state import and rollback qualification wait for a later release.
+Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
+
+## Upgrade from 0.4.0
+
+Quit CrewKite 0.4.0 before installing 1.0.0. Back up the [platform state root](distribution.md#installed-distribution-in-progress) with the app closed. Install the package for your platform and open it on the same home.
+
+On first open, 1.0.0 migrates the database from schema 32 to 34 and saves a schema 32 copy next to `state.sqlite` in the controller's `home` folder. Look for `state.sqlite.before-v32.sqlite`, or a numbered copy if that name already existed. Use a copy of the pre-upgrade state root backup if you need to reopen 0.4.0. Work done under 1.0.0 stays in the upgraded home. Use the CLI bundled with 1.0.0 and update parsers of its `--json` lines to accept `v` 21.
+
+## Run a feature loop
+
+In Recipes, set up a change recipe with an interval or allowance-reset trigger. Add the checks in Hooks, then choose Long run under Loop > Work. Long run uses Glide and its own graph. Add up to 24 features, each with a unique ID, a request and at least one declared recipe check. Set the loop's run, waiting and allowance limits. Saving a new recurring recipe arms its loop. In Loops you can see its next start and pause or resume it.
+
+The loop starts one feature at a time in an isolated copy of project HEAD. A change becomes a verified candidate only when its declared checks pass on the exact merged copy. Review the whole candidate and choose Accept yourself. For a feature marked Depends on the previous feature, put the previous accepted tree at project HEAD before resuming the loop. If a check fails or is interrupted, retry in that feature's thread or discard the attempt before resuming. A usage stop governs the next turn. The loop leaves a write in progress on its current provider.
+
+## Inspect a design system
+
+Open Design and scan the project. Open a token to see the total `var()` reads and the files that use it. The scan reads committed style files and shows a bounded list of paths with their counts.
+
+To compare the token sample sheet with the project, save a design system and use Preview > Project views to add the local preview address and named paths. Start the preview server yourself and choose Refresh to capture the saved views. The capture uses an isolated window and reads from that saved local origin. The command in Project views is for a screenshot review in a thread copy and runs there only after approval.
 
 ## Verify a legacy directory download
 
@@ -69,7 +87,7 @@ I record the exact source revision, verification and provider qualification in t
 
 ## Linux preview
 
-On Linux x64 and arm64, this preview runs the OpenAI, Anthropic and Local families from source. Follow the Install steps in the [README](../README.md#install) and start the desktop with `pnpm desktop`, or use the CLI. Google is not available on Linux yet. Packaged installers come later, so the download steps above apply to macOS only. The shortcuts use Ctrl in place of Command, and the Remember the token on this device option for a Local token is hidden when the system has no keychain that encrypts it. Windows is not supported. WSL2 is untested, so I cannot say whether the Linux preview runs there. [ADR 0013](adr/0013-macos-first-local-optional.md) records the platform order.
+On Linux x64 and arm64, the preview runs the OpenAI, Anthropic and Local families. Follow the [installed package steps](#installed-packages) above for DEB and RPM downloads. To run from source, follow the [README](../README.md#install) and start the desktop with `pnpm desktop`, or use the CLI. Google is not available on Linux yet. The shortcuts use Ctrl in place of Command, and the Remember the token on this device option for a Local token is hidden when the system has no keychain that encrypts it. Windows is not supported. WSL2 is untested, so I cannot say whether the Linux preview runs there. [ADR 0013](adr/0013-macos-first-local-optional.md) records the platform order.
 
 ## Walkthrough
 

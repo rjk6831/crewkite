@@ -159,10 +159,20 @@ async function open(
 test('a finished plan thread saved as a recipe and run again sets up the same crew, flight mode, handoff and checks, with the recipe version and its policy on the run', {
   timeout: 20000,
 }, async (t) => {
+  const build = (part: number): ChatScriptStep[] => [
+    {
+      kind: 'tool',
+      callId: `write-${part}`,
+      toolKind: 'edit',
+      title: `Write part-${part}.txt`,
+      write: { path: `part-${part}.txt`, content: `Part ${part} completed.\n` },
+    },
+    ...reply('Built.'),
+  ];
   const { run, task, projectId, ended, thread, git, save, source } = await open(t, [
     planOf(2),
-    reply('Built.'),
-    reply('Built.'),
+    build(1),
+    build(2),
     reply('Nothing to split.'),
     reply('Nothing to repeat.'),
   ]);
@@ -184,7 +194,7 @@ test('a finished plan thread saved as a recipe and run again sets up the same cr
     handoffMode: 'resets-first',
     permissionPolicy: 'allow-edits',
   });
-  const finished = ended(/^Crew finished/);
+  const finished = ended(/^(Crew finished|Plan stopped)/);
   assert.equal(
     (
       await run(
@@ -195,7 +205,9 @@ test('a finished plan thread saved as a recipe and run again sets up the same cr
     ).outcome,
     'applied',
   );
-  await finished;
+  const closing = await finished;
+  assert(closing.type === 'conversation.entry');
+  assert.match(closing.payload.text ?? '', /^Crew finished/);
   await configured({ checks: { switch: { id: 'package.json:test', enabled: true } } });
   await configured({ checks: { add: 'node --test' } });
 

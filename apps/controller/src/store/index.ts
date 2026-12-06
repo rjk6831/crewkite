@@ -648,15 +648,23 @@ export class Store {
 
   /**
    * The time a reading of the family must be observed at or after to judge a usage stop or to be
-   * reused: the newest turn end there, or the last sign-out, whichever is later. A reading from
+   * reused: the newest turn end there, including removed projects, or the last sign-out. A reading from
    * before a sign-out may belong to the account signed out. Null when there is neither.
    */
   readingFloor(family: string, except: string | null = null): string | null {
     const ended = this.lastTurnEnd(family, except);
-    const row = this.db.prepare('SELECT changed_at FROM usage_accounts WHERE family=?').get(family);
-    const changed = row ? String(row.changed_at) : null;
-    if (ended === null || changed === null) return ended ?? changed;
-    return Date.parse(changed) > Date.parse(ended) ? changed : ended;
+    const row = this.db
+      .prepare(
+        `SELECT MAX(stamp) AS stamp FROM (
+           SELECT changed_at AS stamp FROM usage_accounts WHERE family=?1
+           UNION ALL
+           SELECT ended_at AS stamp FROM removed_project_usage_floors WHERE family=?1
+         )`,
+      )
+      .get(family);
+    const floor = typeof row?.stamp === 'string' ? row.stamp : null;
+    if (ended === null || floor === null) return ended ?? floor;
+    return Date.parse(floor) > Date.parse(ended) ? floor : ended;
   }
 
   /**
@@ -1993,6 +2001,16 @@ export class Store {
       .run(value.state, canonicalJson(value), value.endedAt, value.id);
   }
 
+  /** The newest attempt for one unchanged feature declaration. */
+  recipeFeatureRun(recipeId: string, key: string): PlanRecipeRun | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT body FROM recipe_runs WHERE recipe_id=? AND json_extract(body,'$.feature.key')=? ORDER BY started_at DESC,id DESC LIMIT 1",
+      )
+      .get(recipeId, key);
+    return row ? PlanRecipeRunSchema.parse(JSON.parse(row.body as string)) : undefined;
+  }
+
   /** The run a thread belongs to, if it is a recipe run. */
   recipeRunOf(taskId: string): PlanRecipeRun | undefined {
     const row = this.db.prepare('SELECT body FROM recipe_runs WHERE task_id=?').get(taskId);
@@ -2465,6 +2483,35 @@ export class Store {
       notes: count('SELECT count(*) AS n FROM project_notes WHERE project_id=?'),
       holding: tasks.filter((task) => this.workHolding(task.id) !== null).map((task) => task.id),
     };
+  }
+
+  /**
+   * Fold a project's last turn ends into the provider reading floor before its threads go.
+   * The usage log sees deleted threads. The live rows also cover turns from before that log.
+   */
+  preserveProjectUsageFloor(projectId: string) {
+    this.recordWrite();
+    this.db
+      .prepare(
+        `WITH finished(family, ended_at) AS (
+           SELECT u.family, u.ended_at
+           FROM turn_usage u LEFT JOIN chat_turns c ON c.id=u.turn_id
+           WHERE u.project_id=?1 AND json_extract(c.body,'$.failure.stage') IS NOT 'launch'
+           UNION ALL
+           SELECT json_extract(c.body,'$.selection.family'), json_extract(c.body,'$.endedAt')
+           FROM entities t JOIN chat_turns c ON c.task_id=t.id
+           WHERE t.kind='task' AND json_extract(t.body,'$.projectId')=?1
+             AND json_extract(c.body,'$.connectionId') IS NULL
+             AND json_extract(c.body,'$.failure.stage') IS NOT 'launch'
+         )
+         INSERT INTO removed_project_usage_floors(family, ended_at)
+         SELECT family, MAX(ended_at) FROM finished
+         WHERE ended_at IS NOT NULL AND family IN ('openai', 'anthropic', 'google')
+         GROUP BY family
+         ON CONFLICT(family) DO UPDATE SET ended_at=excluded.ended_at
+         WHERE excluded.ended_at > removed_project_usage_floors.ended_at`,
+      )
+      .run(projectId);
   }
 
   /**

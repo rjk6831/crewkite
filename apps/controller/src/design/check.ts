@@ -14,9 +14,12 @@ import {
   type DesignProjectScan,
   type DesignScanValue,
   type DesignSystem,
+  type DesignTokenUsage,
   flattenTokens,
   MAX_DESIGN_FINDINGS,
+  MAX_FRAME_BYTES,
   MAX_SCAN_PLACES,
+  MAX_TOKEN_USAGE_FILES,
   resolveTokens,
   type Task,
   type TokenGroup,
@@ -407,34 +410,14 @@ export function scanProject(
       value.places.push({ file: finding.file, line: finding.line });
   }
 
-  const reads = new Map<string, number>();
-  for (const file of files)
-    for (const [, name = ''] of file.text.matchAll(/var\(\s*--([A-Za-z0-9_-]+)/g))
-      reads.set(name, (reads.get(name) ?? 0) + 1);
-  const usage = flattenTokens(system.tokens).map(({ group, path }) => {
-    const name = path.slice(group.length + 1).replaceAll('.', '-');
-    const names = new Set([name, ...VARIABLE_WORDS[group].map((word) => `${word}-${name}`)]);
-    const counted = [...names].map((variable) => [variable, reads.get(variable) ?? 0] as const);
-    // The canonical name wins a tie, so a token no file reads shows the name a build would write.
-    const canonical = `${group}-${name}`;
-    const most = counted.reduce((best, entry) => (entry[1] > best[1] ? entry : best), [
-      canonical,
-      reads.get(canonical) ?? 0,
-    ] as const);
-    return {
-      path,
-      variable: `--${most[0]}`,
-      reads: counted.reduce((sum, [, count]) => sum + count, 0),
-    };
-  });
-
+  const counted = tokenReads(files, system);
   const sorted = [...values.values()].sort(
     (left, right) =>
       right.lines - left.lines ||
       (left.rule < right.rule ? -1 : left.rule > right.rule ? 1 : 0) ||
       (left.found < right.found ? -1 : 1),
   );
-  return {
+  const result = {
     commit,
     files: files.length,
     skipped: skipped.length,
@@ -443,8 +426,75 @@ export function scanProject(
       .slice(0, MAX_DESIGN_FINDINGS)
       .map(({ holding, ...value }) => ({ ...value, files: holding.size })),
     total: values.size,
-    usage,
+    usage: counted.map(({ usage }) => usage),
   };
+  // Leave room for the result envelope. A widely used token keeps its read count when file names
+  // cannot fit the frame.
+  let remaining = MAX_FRAME_BYTES - 4096 - Buffer.byteLength(JSON.stringify(result));
+  for (const { usage, sources } of counted) {
+    if (!sources.files) continue;
+    const overhead = Buffer.byteLength(JSON.stringify({ sources: { ...sources, places: [] } }));
+    if (remaining < overhead) continue;
+    remaining -= overhead;
+    const places = [];
+    for (const place of sources.places) {
+      const size = Buffer.byteLength(JSON.stringify(place)) + 1;
+      if (size > remaining) break;
+      remaining -= size;
+      places.push(place);
+    }
+    usage.sources = { files: sources.files, places };
+  }
+  return result;
+}
+
+type ReadSources = NonNullable<DesignTokenUsage['sources']>;
+
+function tokenReads(
+  files: readonly SourceFile[],
+  system: DesignSystem,
+): { usage: DesignTokenUsage; sources: ReadSources }[] {
+  const byAlias = new Map<string, ReadSources[]>();
+  const totals = new Map<string, number>();
+  const tokens = flattenTokens(system.tokens).map(({ group, path }) => {
+    const name = path.slice(group.length + 1).replaceAll('.', '-');
+    const names = new Set([name, ...VARIABLE_WORDS[group].map((word) => `${word}-${name}`)]);
+    const sources: ReadSources = { files: 0, places: [] };
+    for (const name of names) {
+      const matches = byAlias.get(name) ?? [];
+      matches.push(sources);
+      byAlias.set(name, matches);
+    }
+    return { path, names, canonical: `${group}-${name}`, sources };
+  });
+
+  for (const { path, text } of files) {
+    const names = new Map<string, number>();
+    for (const [, name = ''] of text.matchAll(/var\(\s*--([A-Za-z0-9_-]+)/g))
+      if (byAlias.has(name)) names.set(name, (names.get(name) ?? 0) + 1);
+    const perFile = new Map<ReadSources, number>();
+    for (const [name, reads] of names) {
+      totals.set(name, (totals.get(name) ?? 0) + reads);
+      for (const token of byAlias.get(name) ?? [])
+        perFile.set(token, (perFile.get(token) ?? 0) + reads);
+    }
+    for (const [token, reads] of perFile) {
+      token.files++;
+      if (token.places.length < MAX_TOKEN_USAGE_FILES) token.places.push({ file: path, reads });
+    }
+  }
+
+  return tokens.map(({ path, names, canonical, sources }) => {
+    let reads = 0;
+    // The canonical name wins a tie, so a token no file reads shows what a build would write.
+    let most = canonical;
+    for (const name of names) {
+      const count = totals.get(name) ?? 0;
+      reads += count;
+      if (count > (totals.get(most) ?? 0)) most = name;
+    }
+    return { usage: { path, variable: `--${most}`, reads }, sources };
+  });
 }
 
 export function findingsCommand(checks: DesignChecks, command: FindingCommand): CommandResult {

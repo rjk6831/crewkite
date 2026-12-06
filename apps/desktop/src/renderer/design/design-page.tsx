@@ -50,6 +50,7 @@ import {
   toModel,
 } from './model.ts';
 import { PreviewTab } from './preview-tab.tsx';
+import { ProjectViews, useDesignScreenshots } from './project-views.tsx';
 import { drawSheet, type TierFilter } from './sheet.ts';
 import { plainProblem } from './start.ts';
 import { notMapped, type Started, StartPanel } from './start-panel.tsx';
@@ -136,7 +137,7 @@ export function DesignPage({
   onOpenThread,
   onClose,
 }: {
-  source: ThreadSource & Pick<DesktopSource, 'saveDesignExport'>;
+  source: ThreadSource & Pick<DesktopSource, 'saveDesignExport' | 'captureDesignScreenshots'>;
   projects: readonly { id: string; name: string }[];
   request: SheetRequest;
   /** Another project was picked. The app opens the page again on it. */
@@ -171,6 +172,8 @@ export function DesignPage({
   const projectName = projects.find(({ id }) => id === projectId)?.name ?? 'Project';
 
   const [read, setRead] = useState<DesignRead | null>(null);
+  const preview = read?.preview ?? null;
+  const previewShots = useDesignScreenshots(source.captureDesignScreenshots, projectId, preview);
   const [failure, setFailure] = useState<string | null>(null);
   const [base, setBase] = useState<Base | null>(null);
   const [model, setModel] = useState<EditModel | null>(null);
@@ -1160,6 +1163,16 @@ export function DesignPage({
               draft={parsed?.system ?? base.system}
               version={base.version}
               unsaved={lines.length > 0}
+              projectViews={
+                <ProjectViews
+                  source={source}
+                  projectId={projectId}
+                  preview={preview}
+                  shots={previewShots}
+                  saved={record !== null}
+                  onChange={refresh}
+                />
+              }
               selection={selection}
               onSelection={setSelection}
               isColor={isColor}

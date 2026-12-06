@@ -14,9 +14,11 @@ import type { ThreadSource } from '../thread/commands.ts';
 import { planCard } from '../thread/plan-card.ts';
 import type { ThreadState } from '../thread/thread-state.ts';
 import { useThread } from '../thread/use-thread.ts';
+import { catalogPreview } from './catalog-preview.ts';
 import {
   catalogPolicy,
   catalogWords,
+  type GraphLayout,
   graphCost,
   graphLayout,
   listWords,
@@ -36,45 +38,52 @@ import {
 // open when Settings opened shows here too, with its live state. Everything is read through the
 // client: the recipe reads for the project's graphs and the thread read for the live plan.
 
-/** One graph in the list. A graph with no policy is not drawn: the gap says why. */
+/** A saved or built-in graph, with its policy or a catalog preview. */
 type Listed = {
   key: string;
   name: string;
   notes: string[];
   policy: GraphPolicy | null;
+  preview?: GraphGap;
   gap: string | null;
 };
 
 const roleList = (roles: readonly string[]) =>
   listWords(roles.map((role) => `${role === 'orchestrator' ? 'an' : 'a'} ${role}`));
 
-/** What the runner lacks for a catalog graph it cannot run. */
-const gapWords: Record<GraphGap, string> = {
-  'stage-gates': 'fixed stages, each closed by checks of its own',
-  'parallel-reviewers': 'several reviewers on one slice at once',
-  'feature-list': 'a feature list kept on the run',
-};
+function catalogItem(entry: CatalogGraph): Listed {
+  const key = `catalog:${entry.id}`;
+  if (entry.unsupported)
+    return {
+      key,
+      name: entry.name,
+      notes: [],
+      policy: null,
+      preview: entry.unsupported.needs,
+      gap: `Catalog preview. Execution unavailable in this release. ${entry.unsupported.reason}`,
+    };
+  if (entry.featureLoopOnly)
+    return {
+      key,
+      name: entry.name,
+      notes: ['Starts from a saved feature loop.'],
+      policy: null,
+      preview: 'feature-list',
+      gap: null,
+    };
+  return {
+    key,
+    name: entry.name,
+    notes: [[catalogWords[entry.id], `Needs ${roleList(entry.roles)}.`].filter(Boolean).join(' ')],
+    policy: catalogPolicy(entry),
+    gap: null,
+  };
+}
 
-// ADR 0065: a graph the runner cannot run is never drawn, since an approximation would show a
-// pattern the runner does not perform.
-const catalogItem = (entry: CatalogGraph): Listed =>
-  entry.unsupported
-    ? {
-        key: `catalog:${entry.id}`,
-        name: entry.name,
-        notes: [],
-        policy: null,
-        gap: `Not run in this release. It needs ${gapWords[entry.unsupported.needs]}. ${entry.unsupported.reason}`,
-      }
-    : {
-        key: `catalog:${entry.id}`,
-        name: entry.name,
-        notes: [
-          [catalogWords[entry.id], `Needs ${roleList(entry.roles)}.`].filter(Boolean).join(' '),
-        ],
-        policy: catalogPolicy(entry),
-        gap: null,
-      };
+function listedLayout(item: Listed, size: GraphLayout['size']): GraphLayout<string> | null {
+  if (item.preview) return catalogPreview(item.preview, size);
+  return item.policy ? graphLayout(item.policy, size) : null;
+}
 
 export type RecipeGraphs =
   | { state: 'reading' }
@@ -186,9 +195,7 @@ type Task = Workspace['taskPages'][string]['tasks'][number];
 type Live = { task: Task; state: ThreadState; error: string | null };
 
 /**
- * The Graphs card. Each graph the runner can run is a small chart with Open, which shows it full
- * size with its name and what it costs in turns. All graphs comes back to the list, on the button
- * that opened the graph.
+ * All built-in graphs open full size. All graphs returns to the button that opened the chart.
  */
 export function GraphsCard(props: CardProps) {
   const { workspace, projectId, threadId } = props;
@@ -215,7 +222,7 @@ function Graphs({
   const turns = useMemo(() => Object.values(turnMeta ?? {}), [turnMeta]);
   const plan = planned(live?.state ?? null);
   const catalog = useMemo(() => catalogGraphs().map(catalogItem), []);
-  const runnable = catalogGraphs().filter((entry) => !entry.unsupported);
+  const runnable = catalog.filter((item) => item.policy);
   const openId = (key: string) => `graph-open-${key.replace(/[^a-z0-9-]/gi, '-')}`;
   const fromThread = !!openPlanOf && openPlanOf === threadId;
   const [opened, setOpened] = useState<string | null>(fromThread ? 'live' : null);
@@ -239,8 +246,8 @@ function Graphs({
     }
   }, [opened, liveShown]);
   const items = [...catalog, ...(recipes.state === 'read' ? recipes.items : [])];
-  const shown =
-    opened && opened !== 'live' ? items.find((item) => item.key === opened && item.policy) : null;
+  const shown = opened && opened !== 'live' ? items.find((item) => item.key === opened) : null;
+  const fullChart = shown ? listedLayout(shown, 'full') : null;
   const openButton = (key: string, label: string) => (
     <button
       id={openId(key)}
@@ -332,7 +339,7 @@ function Graphs({
         )}
       </div>
     );
-  } else if (shown?.policy) {
+  } else if (shown && fullChart) {
     body = (
       <div className="gc-open">
         {close}
@@ -341,8 +348,9 @@ function Graphs({
         </h3>
         {notes(shown)}
         <GraphChart
-          layout={graphLayout(shown.policy, 'full')}
-          title={`${shown.name} graph, full size`}
+          layout={fullChart}
+          title={`${shown.name} graph${shown.preview ? ' preview' : ''}, full size`}
+          describeEdges={!!shown.preview}
         />
       </div>
     );
@@ -402,15 +410,15 @@ function Graphs({
         <h2 id="settings-graphs">Graphs</h2>
       </header>
       <p className="st-note">
-        A graph is the order a plan's steps run in and who runs each one. The controller gives each
-        plan{' '}
+        A graph is the order a plan's steps run in and who runs each one. Outside a recipe run, the
+        controller picks{' '}
         {listWords(
           runnable.map((entry) => entry.name),
           'or',
-        )}
-        , the one whose roles the crew has, and a person can pick another of them on the plan card
-        before Run. A crew none of them fits runs a step for each role it has, and a recipe run
-        follows its recipe's graph.
+        )}{' '}
+        by the crew's roles. You can change the pick on the plan card before Run. A crew none of
+        them fits runs a step for each role it has. A recipe run follows its saved graph or feature
+        loop.
       </p>
       {body}
     </section>
@@ -426,7 +434,7 @@ function GraphItem({
   notes: ReactNode;
   open: (key: string, label: string) => ReactNode;
 }) {
-  const layout = useMemo(() => item.policy && graphLayout(item.policy, 'compact'), [item.policy]);
+  const layout = useMemo(() => listedLayout(item, 'compact'), [item]);
   return (
     <li className="gc-item">
       <div className="gc-item-head">
@@ -434,7 +442,13 @@ function GraphItem({
         {layout && open(item.key, `Open ${item.name}`)}
       </div>
       {notes}
-      {layout && <GraphChart layout={layout} title={`${item.name} graph`} />}
+      {layout && (
+        <GraphChart
+          layout={layout}
+          title={`${item.name} graph${item.preview ? ' preview' : ''}`}
+          describeEdges={!!item.preview}
+        />
+      )}
     </li>
   );
 }

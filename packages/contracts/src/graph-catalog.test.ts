@@ -76,9 +76,12 @@ test('each catalog graph is a valid recipe graph that needs exactly the roles it
       ['tandem', null],
       ['balanced', null],
       ['fan-out-review', 'parallel-reviewers'],
-      ['long-run', 'feature-list'],
+      ['long-run', null],
     ],
   );
+  const loop = selectGraph({ recipe: { name: 'Night run', feature: 'first' }, crew: null });
+  assert.equal(loop.graphId, 'long-run');
+  assert.equal(loop.rule, 'feature-loop');
   for (const graph of graphs) {
     assert.deepEqual(PlanRecipeGraphSchema.parse(graph.graph), graph.graph, graph.id);
     // The roles a bare crew lacks are the graph's step roles, and with the listed roles none lack.

@@ -23,18 +23,18 @@ test('the repo map ranks an imported file above its importers and keeps to its b
     buildRepoMap(input).text,
     [
       'src/util.ts',
-      '  function add(a: number, b: number): number',
+      '  function add(a: number, b: number): number (lines 1-3)',
       'README.md',
       'src/cli.ts',
-      '  class Cli',
+      '  class Cli (lines 2-3)',
       'src/main.ts',
-      '  const main = () => add(1, 2)',
+      '  const main = () => add(1, 2) (lines 2-2)',
       '',
     ].join('\n'),
   );
 
-  const small = buildRepoMap({ ...input, budgetTokens: 30 });
-  assert.ok(small.tokens <= 30);
+  const small = buildRepoMap({ ...input, budgetTokens: 36 });
+  assert.ok(small.tokens <= 36);
   assert.ok(small.text.startsWith('src/util.ts\n  function add('));
   assert.ok(small.omitted > 0);
   assert.ok(
