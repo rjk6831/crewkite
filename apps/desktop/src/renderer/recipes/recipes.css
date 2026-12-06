@@ -1024,7 +1024,7 @@
 .rc-features,
 .rc-feature {
   display: grid;
-  gap: 10px;
+  gap: var(--space-5);
   min-width: 0;
 }
 .rc-features {
@@ -1033,7 +1033,7 @@
 .rc-feature > label:not(:has(input[type="checkbox"])),
 .rc-feature > fieldset label {
   display: grid;
-  gap: 4px;
+  gap: var(--space-2);
 }
 .rc-feature > fieldset label {
   grid-template-columns: auto minmax(0, 1fr);
