@@ -24,6 +24,8 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 
 ## Status
 
+Local model benchmarking is ongoing. On our multi-file coding task, CrewKite has not yet demonstrated repeatable end-to-end completion with the tested 20B model at 8K context.
+
 In CrewKite 1.0.0, five words name the parts of a project's setup:
 
 - Context: project notes for every turn, plus writing rules and the project's design system for turns that write.
