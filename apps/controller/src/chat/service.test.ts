@@ -12387,7 +12387,8 @@ test("a slice's own challenge sends its findings to the fixer inside the fix lim
       assert.match(request.systemContext, /`Findings: N`/);
     }
     const fixer = openai.requests.find((value) => value.role === 'fixer');
-    if (fixer) assert.match(fixer.prompt, /^A challenge of the changes[\s\S]*> Findings: 1/);
+    if (fixer)
+      assert.match(fixer.prompt, /^Ship it\.\n\nA challenge of the changes[\s\S]*^> Findings: 1$/m);
   }
 });
 
