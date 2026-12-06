@@ -2715,6 +2715,10 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
     effort: 'default',
   });
   const reply = (text: string): ChatScriptStep[] => [{ kind: 'text', itemId: 'r', chunks: [text] }];
+  const build = (id: number, text = `Built part ${id}.`): ChatScriptStep[] => [
+    ...writes(`part-${id}.mjs`, `export const part = ${id};\n`),
+    ...reply(text),
+  ];
   const limit = chatFailure({ stage: 'stream', kind: 'usage-limit', message: 'Limit.' });
   const limited: ChatScriptStep[] = [{ kind: 'fail', stopReason: 'limit', failure: limit }];
   const twoFindings = 'Rounding drops a cent in net.mjs.\nTotals skip tax.\nFindings: 2';
@@ -2722,7 +2726,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
     id,
     title: `Part ${id}`,
     brief: `Do part ${id}.`,
-    files: ['src/net.mjs'],
+    files: [`part-${id}.mjs`],
     depends,
     difficulty,
     readOnly: false,
@@ -2843,7 +2847,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
     {
       name: 'a plan runs each slice with its review, then one challenge',
       plan: [planReply(twoSlices)],
-      builds: [reply('Built part 1.'), reply('Built part 2.')],
+      builds: [build(1), build(2)],
       reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
       autoHandoff: undefined,
       // An Ask sent while the orchestrator reads stops neither the plan nor a chain. It runs at
@@ -2867,7 +2871,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
     {
       name: 'an end challenge keeps its mark through a handoff, Regenerate and Continue',
       plan: [planReply(twoSlices)],
-      builds: [reply('Built part 1.'), reply('Built part 2.')],
+      builds: [build(1), build(2)],
       reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
       challenges: [limited],
       again: true,
@@ -2889,7 +2893,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
     {
       name: 'an end challenge stopped at its limit keeps its mark when Continue moves it',
       plan: [planReply(twoSlices)],
-      builds: [reply('Built part 1.'), reply('Built part 2.')],
+      builds: [build(1), build(2)],
       reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
       challenges: [limited],
       moved: true,
@@ -2920,7 +2924,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
           slices: [twoSlices.slices[0], { ...twoSlices.slices[1], readOnly: true }],
         }),
       ],
-      builds: [reply('Built part 1.'), reply('Part 2 reads fine.')],
+      builds: [build(1), reply('Part 2 reads fine.')],
       reviews: [reply('Clean.\nFindings: 0')],
       autoHandoff: undefined,
       turns: [
@@ -2942,7 +2946,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
       plan: [planReply({ ...twoSlices, slices: [twoSlices.slices[0]] })],
       // OpenAI would build the slice without the override.
       builds: [reply('Unused.')],
-      reviews: [reply('Built on Anthropic.'), reply('Clean.\nFindings: 0')],
+      reviews: [build(1, 'Built on Anthropic.'), reply('Clean.\nFindings: 0')],
       autoHandoff: undefined,
       balanced: true,
       builtOn: 'anthropic',
@@ -2970,8 +2974,8 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
           },
         ],
         // Retry under the failed slice runs it again, and the plan goes on to slice 2 (H9).
-        reply('Built 1.'),
-        reply('Built 2.'),
+        build(1),
+        build(2),
       ],
       retry: true,
       reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
