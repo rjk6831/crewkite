@@ -45,6 +45,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
+import type { CandidateHash } from '../host/source.ts';
 import { localEvidenceBytes } from '../providers/local/budget.ts';
 import { isLocalFitFailure } from '../providers/local/chat.ts';
 import {
@@ -54,7 +55,7 @@ import {
   stepTurn,
 } from '../recipes/events.ts';
 import { featureCommands, verifiedFeature } from '../recipes/feature-checks.ts';
-import { listChanges } from './changes.ts';
+import { listChanges, readScratchCandidates } from './changes.ts';
 import {
   type CheckStage,
   type ChecksOutcome,
@@ -477,6 +478,8 @@ export class PlanRunner {
   private readonly briefs = new Map<string, ChecksOutcome>();
   private readonly emptyBuilds = new Map<string, Set<number>>();
   private readonly checkedLanes = new Map<string, Map<number, CheckedLane>>();
+  /** The thread copy just before a resolve turn can write to it. */
+  private readonly resolveStarts = new Map<string, { base: string; files: CandidateHash[] }>();
   /** The model and effort a Retry picked for a slice, by task and slice, until the slice starts. */
   private readonly retried = new Map<string, ChatModelSelection>();
   /**
@@ -694,10 +697,15 @@ export class PlanRunner {
     const thread = this.host.thread(task.id);
     const slice = thread.plan && find(thread.plan, turn.slice);
     const own = slice?.turnId === turn.id ? slice.lane : undefined;
-    if (own?.step === 'resolve') return null;
-    const folder = laneFolder(this.host.scratchDirectory(task.id), turn.slice);
     const root = this.host.projectPath(task);
     if (!root || !thread.base) throw Error('The project is no longer registered.');
+    const threadScratch = this.host.scratchDirectory(task.id);
+    if (own?.step === 'resolve') {
+      const { candidates } = readScratchCandidates(root, threadScratch, thread.base);
+      this.resolveStarts.set(turn.id, { base: thread.base, files: candidates });
+      return null;
+    }
+    const folder = laneFolder(threadScratch, turn.slice);
     const feature = this.host.feature?.(task.id);
     const owner = join(folder, 'writer-turn');
     if (own?.step === 'build' && feature && existsSync(laneCopy(folder))) {
@@ -715,7 +723,7 @@ export class PlanRunner {
       prepareLaneCopy({
         root,
         base: thread.base,
-        threadScratch: this.host.scratchDirectory(task.id),
+        threadScratch,
         folder,
       });
     const copy = laneCopy(folder);
@@ -781,6 +789,7 @@ export class PlanRunner {
       if (!slice?.lane || slice.turnId !== turn.id) return;
       if (this.step(task, thread, plan, slice, turn, effects)) this.pump(task, effects);
     });
+    this.resolveStarts.delete(turnId);
   }
 
   /**
@@ -804,6 +813,7 @@ export class PlanRunner {
       slice.turnId !== turn.id
     )
       return false;
+    this.resolveStarts.delete(turnId);
     this.rebase(task, thread, plan, slice);
     return true;
   }
@@ -2030,6 +2040,9 @@ export class PlanRunner {
     let kept: string[] = [];
     try {
       if (!root || !thread.base) throw Error('The project is no longer registered.');
+      const resolveStart = resolved && slice.turnId ? this.resolveStarts.get(slice.turnId) : null;
+      if (resolveStart && resolveStart.base !== thread.base)
+        return refuse(...moved(id, 'the thread base changed during the resolve turn'));
       const checked = this.checkedLanes.get(task.id)?.get(id);
       const checkpoint = slice.openFinding ? checked?.checkpoint : undefined;
       if ((slice.openFinding && !checkpoint) || (record?.doneWhen.length && !checked))
@@ -2053,6 +2066,7 @@ export class PlanRunner {
             threadScratch: this.host.scratchDirectory(task.id),
             folder,
             resolved,
+            ...(resolveStart ? { resolveStart: resolveStart.files } : {}),
             ...(record ? { expected: record.base.tree } : {}),
             ...(checkpoint ? { checkpoint } : {}),
             ...(checked?.doneWhen.length ? { expectedLane: checked.tree } : {}),
@@ -2069,8 +2083,12 @@ export class PlanRunner {
     if (replay.stale) return refuse(...moved(id, 'the thread copy changed outside the plan'));
     const { applied, conflicts, dropped, skipped } = replay;
     if (!conflicts.length) {
-      if (!slice.readOnly && !replay.paths.length && !kept.length && !resolved)
-        return refuse('the slice has no file changes. Run it again from the plan card');
+      if (!slice.readOnly && !replay.paths.length && !kept.length)
+        return refuse(
+          resolved
+            ? 'the resolve turn left no file changes. Run it again from the plan card'
+            : 'the slice has no file changes. Run it again from the plan card',
+        );
       const card =
         slice.readOnly || !thread.base
           ? null

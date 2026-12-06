@@ -3572,6 +3572,27 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       files: { 'net.mjs': 'one\n', 'c.txt': null },
       conflict: true,
     },
+    ...[false, true].map((edits) => ({
+      name: edits
+        ? 'a resolve edit inside the conflicting directory counts as the slice change'
+        : 'an empty resolution of a file-directory collision holds the dependent slice',
+      slices: [slice(1, 'medium'), slice(2, 'hard'), slice(3, 'medium', [2])],
+      openai: [
+        [write('shape/keep.txt', 'first slice\n')],
+        edits ? [write('shape/keep.txt', 'resolved\n'), reply('Merged.')] : [reply('No edit.')],
+        [write('dependent.txt', 'third slice\n')],
+      ],
+      local: [[write('shape', 'second slice\n')]],
+      line: edits
+        ? 'Crew finished: 3 slices, 0 reviews, 1 fix.'
+        : 'Plan stopped: slice 2 did not merge: the resolve turn left no file changes. Run it again from the plan card.',
+      card: edits ? ['finished', 'done', 'done', 'done'] : ['stopped', 'done', 'failed', 'not-run'],
+      files: {
+        'shape/keep.txt': edits ? 'resolved\n' : 'first slice\n',
+        'dependent.txt': edits ? 'third slice\n' : null,
+      },
+      shapeConflict: edits,
+    })),
     {
       // Slice 2 finished while slice 1 runs, so it merges before the stop and is not lost.
       name: 'stop ends every running slice and keeps the finished one',
@@ -3878,6 +3899,21 @@ test('plan slices run side by side in their own copies, merge in plan order and 
           row.name,
         );
       }
+    }
+    if ('shapeConflict' in row) {
+      const blocked = cards.find((value) => value.plan?.slices[1]?.status === 'blocked')?.plan;
+      assert.deepEqual(blocked?.slices[1]?.conflicts, ['shape'], row.name);
+      assert.equal(
+        copies.some(([id]) => id === 3),
+        row.shapeConflict,
+        row.name,
+      );
+      const merged = store.planSlices(taskId).find((record) => record.sliceId === 2)?.merged;
+      assert.deepEqual(
+        merged?.paths ?? null,
+        row.shapeConflict ? ['shape/keep.txt'] : null,
+        row.name,
+      );
     }
     if ('conflict' in row) {
       const blocked = cards.find((value) => value.plan?.slices[1]?.status === 'blocked')?.plan;

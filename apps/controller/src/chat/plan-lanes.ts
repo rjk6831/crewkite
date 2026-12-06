@@ -271,6 +271,7 @@ export function replayLane(input: {
   threadScratch: string;
   folder: string;
   resolved?: boolean;
+  resolveStart?: readonly CandidateHash[];
   expected?: string;
   checkpoint?: LaneCheckpoint;
   expectedLane?: string;
@@ -372,10 +373,23 @@ export function replayLane(input: {
     conflicts,
     dropped,
     skipped,
-    paths: changed.filter((path) => (!own || own.has(path)) && !skipped.includes(path)),
+    paths: input.resolveStart
+      ? changesSinceResolve(input.resolveStart, projected)
+      : changed.filter((path) => (!own || own.has(path)) && !skipped.includes(path)),
     stale: false,
     tree,
   };
+}
+
+/** The merge owns only changes that remain after the resolve turn and its replay. */
+function changesSinceResolve(
+  start: readonly CandidateHash[],
+  end: ReadonlyMap<string, CandidateHash>,
+) {
+  const begin = byPath(start);
+  return [...new Set([...begin.keys(), ...end.keys()])]
+    .filter((path) => !same(stateOf(begin.get(path)), stateOf(end.get(path))))
+    .sort();
 }
 
 /** The lane copy by path, where it started, and the paths it changed since, sorted. */
