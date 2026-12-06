@@ -210,5 +210,11 @@ const result = receipt(trial, {
 writeFileSync(join(trial, 'receipt.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });
 console.log(`Receipt: ${join(trial, 'receipt.json')}`);
 process.exitCode = preflight
-  ? Number(result.grade.tests !== 9 || result.grade.passed !== 7 || !result.grade.originalsPassed)
+  ? Number(
+      grade.status !== 1 ||
+        result.grade.tests !== 9 ||
+        result.grade.passed !== 7 ||
+        result.grade.failed !== 2 ||
+        !result.grade.originalsPassed,
+    )
   : Number(run.status !== 0 || !result.grade.passedGate);

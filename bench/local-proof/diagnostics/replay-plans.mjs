@@ -10,6 +10,10 @@ if (process.argv.length !== 4) {
 }
 const candidate = realpathSync(candidateArg);
 const archive = realpathSync(archiveArg);
+const git = (...args) => execFileSync('git', args, { cwd: candidate, encoding: 'utf8' });
+const commit = git('rev-parse', 'HEAD').trim();
+if (git('status', '--porcelain', '--untracked-files=no').trim())
+  throw new Error('Use an unchanged candidate checkout.');
 const load = (file) => import(pathToFileURL(join(candidate, file)).href);
 const { readLocalPlan, normalizeLocalPlan } = await load(
   'apps/controller/src/chat/local-plan-intake.ts',
@@ -26,12 +30,7 @@ const checks = ['custom:1'];
 const context = 8192;
 const readPrimary = (name) => readFileSync(new URL(`../primary/${name}`, import.meta.url), 'utf8');
 const [base, ...publicPaths] = readPrimary('source.txt').trimEnd().split('\n');
-const contents = new Map(
-  publicPaths.map((path) => [
-    path,
-    execFileSync('git', ['show', `${base}:${path}`], { cwd: candidate, encoding: 'utf8' }),
-  ]),
-);
+const contents = new Map(publicPaths.map((path) => [path, git('show', `${base}:${path}`)]));
 contents.set('local-proof-smoke.mjs', readPrimary('smoke-source.txt'));
 const paths = [...contents.keys()];
 const files = Object.fromEntries(
@@ -56,6 +55,11 @@ const trials = [
 function replay(trial) {
   const read = (name) => readFileSync(join(archive, trial, name), 'utf8');
   const { scratch } = JSON.parse(read('runtime.json'));
+  const fixture = join(archive, trial, 'checkout');
+  for (const [path, expected] of contents) {
+    if (readFileSync(join(fixture, path), 'utf8') !== expected)
+      throw new Error(`The archived fixture differs from ${base}: ${trial}/${path}`);
+  }
   const events = read('model-log.jsonl')
     .trimEnd()
     .split('\n')
@@ -80,7 +84,6 @@ function replay(trial) {
   const { plan } = checked;
   const checkProblem = doneWhenProblem(plan.slices, checks);
   if (checkProblem) return { ...row, admitted: false, reason: checkProblem };
-  const fixture = join(archive, trial, 'checkout');
   const { rows, unassigned } = assignPlan(plan, {
     families: [
       {
@@ -126,6 +129,8 @@ console.log(
     {
       experiment: 'E0',
       scored: false,
+      commit,
+      base,
       calls: 0,
       context,
       trials: trials.length,
