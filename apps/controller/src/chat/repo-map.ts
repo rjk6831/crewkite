@@ -1,6 +1,13 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import type { ChatPlanSlice } from '@crewkite/contracts';
 import { z } from 'zod';
+import {
+  localEvidenceBytes,
+  localSliceFileBytes,
+  localSliceSourceBytes,
+} from '../providers/local/budget.ts';
+import { readScratchFile, scratchPath } from './local-tools.ts';
 
 // A compact outline of the project for models with a small context window: one line per file,
 // one line per exported symbol, most-imported files first. Per-language regexes keep it free of
@@ -28,16 +35,20 @@ const SOURCE_BYTES = 200 * 1024;
 const SIGNATURE_CHARS = 100;
 const SYMBOLS_PER_FILE = 24;
 const CHARS_PER_TOKEN = 4;
+const CACHE_VERSION = 2;
 
 export const estimateTokens = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 // Each rule matches one top-level declaration line. `kind` and `name` are named groups.
 const js = [
-  /^export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?<kind>function\*?|class|interface|type|const|let|var|enum|namespace)\s+(?<name>[A-Za-z_$][\w$]*)/d,
+  /^(?:(?<exported>export)\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?<kind>function\*?|class|interface|type|const|let|var|enum|namespace)\s+(?<name>[A-Za-z_$][\w$]*)/d,
+  /^(?<kind>test|it|describe)\(\s*(?<quote>['"])(?<name>.+?)\k<quote>/d,
 ];
 const RULES: Record<string, readonly RegExp[]> = {
   ts: js,
   tsx: js,
+  mts: js,
+  cts: js,
   js,
   mjs: js,
   // A leading underscore marks a private name in Python, so the name must start with a letter.
@@ -73,7 +84,7 @@ const IMPORTS: Record<string, readonly RegExp[]> = {
   rb: [/\brequire_relative\s*\(?\s*['"]([^'"\n]+)['"]/g],
 };
 const importRules = (extension: string) =>
-  ['ts', 'tsx', 'js', 'mjs'].includes(extension) ? IMPORTS.js : (IMPORTS[extension] ?? []);
+  RULES[extension] === js ? IMPORTS.js : (IMPORTS[extension] ?? []);
 
 const extensionOf = (path: string) => {
   const name = path.slice(path.lastIndexOf('/') + 1);
@@ -99,25 +110,160 @@ function signature(lines: readonly string[], index: number, start: number) {
     .slice(0, SIGNATURE_CHARS);
 }
 
-function symbols(path: string, content: string) {
+const sourceLines = (content: string) =>
+  content ? content.replace(/\r?\n$/, '').split(/\r?\n/) : [];
+
+type SourceSymbol = {
+  name: string;
+  signature: string;
+  start: number;
+  end: number;
+  visible: boolean;
+};
+
+/** A span ends at the next top-level declaration or test, or at the end of the file. */
+function declarations(path: string, lines: readonly string[]): SourceSymbol[] {
   const rules = RULES[extensionOf(path)];
   if (!rules) return [];
-  const lines = content.split(/\r?\n/);
-  const found: string[] = [];
+  const found: SourceSymbol[] = [];
   lines.forEach((line, index) => {
     for (const rule of rules) {
       const match = rule.exec(line);
       const name = match?.indices?.groups?.name;
       if (!match?.groups || !name) continue;
-      found.push(`  ${match.groups.kind} ${signature(lines, index, name[0])}`);
+      const { kind, quote, name: label, exported } = match.groups;
+      const heading = quote ? label.slice(0, SIGNATURE_CHARS) : signature(lines, index, name[0]);
+      const previous = found.at(-1);
+      if (previous) previous.end = index;
+      found.push({
+        name: label,
+        signature: `${kind} ${heading}`,
+        start: index + 1,
+        end: lines.length,
+        visible: rules !== js || exported === 'export',
+      });
       return;
     }
   });
-  if (found.length <= SYMBOLS_PER_FILE) return found;
-  return [
-    ...found.slice(0, SYMBOLS_PER_FILE),
-    `  ... ${found.length - SYMBOLS_PER_FILE} more symbols`,
-  ];
+  for (const symbol of found)
+    while (symbol.end > symbol.start && !lines[symbol.end - 1].trim()) symbol.end--;
+  return found;
+}
+
+export function sourceSymbols(path: string, content: string): SourceSymbol[] {
+  return declarations(path, sourceLines(content));
+}
+
+const symbolLine = ({ signature, start, end }: SourceSymbol) =>
+  `  ${signature} (lines ${start}-${end})`;
+
+function symbols(path: string, content: string) {
+  const found = sourceSymbols(path, content).filter((symbol) => symbol.visible);
+  const shown = found.slice(0, SYMBOLS_PER_FILE).map(symbolLine);
+  if (found.length <= SYMBOLS_PER_FILE) return shown;
+  return [...shown, `  ... ${found.length - SYMBOLS_PER_FILE} more symbols`];
+}
+
+const SCOPE_LEAD =
+  'Files in the current slice copy [observation]. Read additional lines as needed.';
+
+type FileScope = { path: string; bytes: number; text: string; outline: string };
+export type LocalSliceScope = { files: FileScope[] };
+
+const scopeBytes = (text: string) => Buffer.byteLength(text) + 2;
+const scopeCharge = (text: string) => localSliceSourceBytes([{ bytes: scopeBytes(text) }]);
+
+function sourceBlock(text: string) {
+  const longest = (text.match(/`{3,}/g) ?? []).reduce(
+    (length, run) => Math.max(length, run.length),
+    2,
+  );
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}\n${text.endsWith('\n') ? text : `${text}\n`}${fence}`;
+}
+
+function scopeOptions(
+  directory: string,
+  path: string,
+  names: ReadonlySet<string>,
+  outlineRoom: number,
+) {
+  const file = scratchPath(directory, path);
+  if (!lstatSync(file.full, { throwIfNoEntry: false }))
+    return { outline: `${path} (new file)`, whole: null, spans: [] };
+  let content: string;
+  try {
+    content = readScratchFile(directory, path, SOURCE_BYTES);
+  } catch {
+    return { outline: `${path} (read with tools)`, whole: null, spans: [] };
+  }
+  const lines = sourceLines(content);
+  const symbols = declarations(path, lines);
+  const named = symbols.filter(({ name }) => names.has(name));
+  const other = symbols.filter(({ name }) => !names.has(name));
+  let outline = `${path} (${lines.length} lines)`;
+  for (const symbol of [...named, ...other].slice(0, SYMBOLS_PER_FILE)) {
+    const next = `${outline}\n${symbolLine(symbol)}`;
+    if (scopeCharge(next) > outlineRoom) break;
+    outline = next;
+  }
+  return {
+    outline,
+    whole: content ? `${path} (whole file)\n${sourceBlock(content)}` : null,
+    spans: named.map(
+      ({ start, end }) =>
+        `${path} lines ${start}-${end}\n${sourceBlock(lines.slice(start - 1, end).join('\n'))}`,
+    ),
+  };
+}
+
+/** Resolve Local evidence from this copy. Whole files, named spans and outlines share one budget. */
+export function resolveLocalSliceScope(
+  directory: string,
+  slice: Pick<ChatPlanSlice, 'files' | 'brief'>,
+  contextLength: number,
+): LocalSliceScope | null {
+  if (!Number.isFinite(contextLength) || contextLength <= 0) return null;
+  const paths = [...new Set(slice.files)];
+  if (!paths.length) return { files: [] };
+  // Keep roughly half the prompt available for the brief, instructions and follow-up reads.
+  const budget =
+    Math.min(localSliceFileBytes(contextLength), 2 * localEvidenceBytes(contextLength)) -
+    scopeCharge(SCOPE_LEAD);
+  if (budget <= 0) return null;
+  const names = new Set(slice.brief.match(/[\w$]+/g) ?? []);
+  // Reserve a small outline for each file before spending the rest on source.
+  const outlineRoom = Math.min(1200, Math.floor(budget / (6 * paths.length)));
+  try {
+    const options = paths.map((path) => scopeOptions(directory, path, names, outlineRoom));
+    let remaining = budget - options.reduce((sum, { outline }) => sum + scopeCharge(outline), 0);
+    if (remaining < 0) return null;
+    const files = options.map(({ outline, whole, spans }, index) => {
+      const initial = scopeCharge(outline);
+      const room = initial + remaining;
+      let source = '';
+      if (whole && scopeCharge(whole) <= room) source = whole;
+      else
+        for (const span of spans) {
+          const next = source ? `${source}\n\n${span}` : span;
+          if (scopeCharge(next) <= room) source = next;
+        }
+      const text = source || outline;
+      remaining -= scopeCharge(text) - initial;
+      return { path: paths[index], bytes: scopeBytes(text), text, outline };
+    });
+    return { files };
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the outline available when the native tokenizer finds less room than the estimate. */
+export function localSliceScopePrompt({ files }: LocalSliceScope) {
+  return {
+    text: [SCOPE_LEAD, ...files.map(({ text }) => text)].join('\n\n'),
+    outline: [SCOPE_LEAD, ...files.map(({ outline }) => outline)].join('\n\n'),
+  };
 }
 
 function resolveImport(importer: string, specifier: string, extension: string) {
@@ -199,7 +345,7 @@ export function buildRepoMap(input: RepoMapInput): RepoMap {
 }
 
 const CacheSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(CACHE_VERSION),
   base: z.string(),
   outline: z.array(z.array(z.string()).min(1)),
 });
@@ -222,9 +368,13 @@ export function cachedRepoMap(directory: string, input: RepoMapInput): RepoMap {
     try {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       const temporary = `${file}.${process.pid}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: 1, base: input.base, outline }), {
-        mode: 0o600,
-      });
+      writeFileSync(
+        temporary,
+        JSON.stringify({ version: CACHE_VERSION, base: input.base, outline }),
+        {
+          mode: 0o600,
+        },
+      );
       renameSync(temporary, file);
     } catch {}
   }

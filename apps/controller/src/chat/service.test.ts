@@ -10579,7 +10579,7 @@ test('Local slices keep planning, repair and review in the reported window', {
       }
       assert.ok(!building.chat.some((message) => message.content?.includes(prior)));
       if (scoped) {
-        assert.match(system ?? '', /read its lines.*fileRanges/s);
+        assert.match(system ?? '', /Name relevant symbols in each slice brief/);
         assert.match(building.chat.at(-1)?.content ?? '', /state\.txt lines 79-81, 110-149/);
         const results = agentEvents(fixture).flatMap((event) =>
           event.type === 'tool.output' ? [event.chunk] : [],
@@ -10621,21 +10621,20 @@ test('Local slices keep planning, repair and review in the reported window', {
   }
 });
 
-test('Local planning holds an unassignable draft before starting a worker', {
+test('Local planning holds a draft that needs an image before starting a worker', {
   timeout: 30000,
 }, async (t) => {
-  const source = 'source.txt';
-  const filler = `${'Background context outside the requested edit. '.repeat(3)}\n`;
-  const original = `${filler.repeat(79)}waiting\n${filler.repeat(60)}`;
-  const request = 'Set the status line to ready.';
+  const source = 'status.png';
+  const original = Buffer.from('89504e470d0a1a0a', 'hex');
+  const request = 'Update the status image.';
   const draft = `\`\`\`json plan\n${JSON.stringify({
     planId: 'first',
     goal: request,
     slices: [
       {
         id: 1,
-        title: 'Update the status line',
-        brief: 'Change waiting to ready in source.txt.',
+        title: 'Update the status image',
+        brief: 'Set the status shown in status.png to ready.',
         files: [source],
         depends: [],
         difficulty: 'easy',
@@ -10708,10 +10707,120 @@ test('Local planning holds an unassignable draft before starting a worker', {
     [['orchestrator', 'local']],
   );
   const scratch = chatScratchDirectory(dirname(root), taskId);
-  assert.equal(readFileSync(join(scratch, source), 'utf8'), original);
+  assert.deepEqual(readFileSync(join(scratch, source)), original);
   assert.equal(thread.plan?.phase, 'proposed');
   assert.equal(thread.plan?.planId, 'first');
   assert.equal(thread.plan?.slices[0]?.assignment ?? null, null);
+});
+
+test('a Local builder receives the declaration at its new line after a prerequisite merge', {
+  timeout: 10000,
+}, async (t) => {
+  const now = createTestClock().now();
+  const path = 'runner.ts';
+  const goal = 'Add the report prelude and update runBench.';
+  const declaration = "export function runBench() {\n  return 'old report';\n}\n";
+  const padding = '// Source outside the report change stays outside the builder brief.\n'.repeat(
+    145,
+  );
+  const original = padding + declaration;
+  const lifted = padding + '// The preceding slice added this line.\n'.repeat(20) + declaration;
+  const changed = lifted.replace('old report', 'new report');
+  const plan = {
+    planId: 'report',
+    goal,
+    slices: [
+      {
+        id: 1,
+        title: 'Add the report prelude',
+        brief: 'Add twenty lines above runBench.',
+        files: [path],
+        depends: [],
+        difficulty: 'easy',
+        readOnly: false,
+      },
+      {
+        id: 2,
+        title: 'Update runBench',
+        brief: 'Update the report returned by runBench.',
+        files: [path],
+        depends: [1],
+        difficulty: 'easy',
+        readOnly: false,
+      },
+    ],
+  };
+  const local = createScriptedChatAdapter({
+    family: 'local',
+    turns: [lifted, changed].map((content): ChatScriptStep[] => [
+      {
+        kind: 'tool',
+        callId: 'edit',
+        toolKind: 'edit',
+        title: 'Update runner',
+        write: { path, content },
+      },
+      ...textReply('Updated runner.ts.'),
+    ]),
+  });
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``)],
+  });
+  const fixture = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([
+      ['openai', openai],
+      ['local', local],
+    ]),
+    catalog: () => ({
+      families: [familyEntry('openai', 50, null, now), familyEntry('local', 90, null, now)],
+    }),
+    localContext: () => 8192,
+  });
+  const { store, service, taskId, root } = fixture;
+  writeFileSync(join(root, path), original);
+  git(root, ['add', '--', path]);
+  git(root, ['commit', '-qm', 'Add runner fixture.'], undefined, {
+    name: 'Fixture',
+    email: 'fixture@example.invalid',
+    at: now,
+  });
+  assert.equal(
+    store.transaction(() =>
+      service.configure({
+        taskId,
+        crew: {
+          name: 'Report crew',
+          members: [
+            { role: 'orchestrator', selection: pick('openai') },
+            { role: 'builder', selection: pick('local') },
+          ],
+        },
+        flightMode: 'glide',
+        permissionPolicy: 'allow-all',
+      }),
+    ).outcome,
+    'applied',
+  );
+  const ended = next(
+    fixture,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
+  );
+  assert.equal(fixture.send(goal, pick('local')).outcome, 'applied');
+  assert.match(((await ended).payload as { text: string }).text, /^Crew finished/);
+  assert.equal(local.requests.length, 2);
+  const [before, after] = (local.requests as unknown as readonly ChatTurnRequest[]).map(
+    ({ localSliceScope }) => localSliceScope,
+  );
+  assert.match(before?.text ?? '', /runner\.ts lines 146-148/);
+  assert.match(after?.outline ?? '', /function runBench\(\).*\(lines 166-168\)/);
+  assert.ok(after?.text.includes(`runner.ts lines 166-168\n\`\`\`\n${declaration}`));
+  assert.equal(
+    readFileSync(join(chatScratchDirectory(dirname(root), taskId), path), 'utf8'),
+    changed,
+  );
 });
 
 // Claim: a side question to Local reads a brief sized to the window the model reported, so a

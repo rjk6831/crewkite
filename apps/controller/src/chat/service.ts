@@ -148,11 +148,7 @@ import {
   treeFromScratch,
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
-import {
-  localEvidenceBytes,
-  localSliceFileBytes,
-  localSliceFits,
-} from '../providers/local/budget.ts';
+import { localEvidenceBytes, localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
 import type { LaunchIdentity, Store, WorkHolding } from '../store/index.ts';
@@ -4437,7 +4433,9 @@ export class ChatService {
       throw Error('The message for this turn is missing.');
     // A plan slice works in its own copy and starts cold: no session, no packet.
     const lane = turn.slice !== undefined;
-    const directory = this.plans.laneScratch(task, turn) ?? this.scratchDirectory(task.id);
+    const copy = this.plans.laneScratch(task, turn);
+    const directory = copy ?? this.scratchDirectory(task.id);
+    const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
     const prompt = withAttachments(message.text, message.attachments ?? [], directory, root);
     const history = this.history(task.id, message.cursor);
     const writer = writesScratch(turn.role);
@@ -4660,6 +4658,7 @@ export class ChatService {
           }
         : {}),
       prompt: turnNotes ? `${turnNotes}\n\n${body}` : body,
+      ...(localSliceScope ? { localSliceScope } : {}),
       ...(localPlan ? { localPlan } : {}),
       files,
       threadTools,
@@ -8142,9 +8141,7 @@ export class ChatService {
               this.deps.store.recipeSliceCap(turn.taskId),
               !!this.reportThread(turn.taskId),
               thread.flightMode === 'manual' ? 'manual' : enabledChecks(thread),
-              window === null
-                ? undefined
-                : { context: window, fileBytes: localSliceFileBytes(window) },
+              window ?? undefined,
             ),
         notes,
       );

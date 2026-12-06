@@ -104,6 +104,7 @@ import {
   reportChallengeBrief,
   sliceBrief,
 } from './prompt.ts';
+import { localSliceScopePrompt, resolveLocalSliceScope } from './repo-map.ts';
 import { SliceSyntaxError } from './slice-syntax.ts';
 import {
   NO_TAKER_WHY,
@@ -716,26 +717,42 @@ export class PlanRunner {
         folder,
       });
     const copy = laneCopy(folder);
-    if (own?.step === 'build' && turn.selection.family === 'local' && thread.plan) {
-      const brief = this.source(task.id, thread.plan)?.slices.find((row) => row.id === turn.slice);
-      if (brief?.fileRanges?.length) {
-        const measured = scopedFileSizes(copy, brief);
-        const why = measured && 'range' in measured ? ` ${rangeIssue(measured.range)}.` : '';
-        const context = this.host.localContext(turn.selection.model);
-        if (
-          !measured ||
-          'range' in measured ||
-          context === null ||
-          !this.host.localSliceFits(measured.files, context, false)
-        )
-          throw Error(
-            `The declared ranges no longer fit the Local slice.${why} Ask for a new plan or retry this slice on another provider.`,
-          );
-      }
-    }
     if (feature && (turn.role === 'assistant' || turn.role === 'fixer'))
       writeFileSync(owner, turn.id, { mode: 0o600 });
     return copy;
+  }
+
+  /** Read scope after the lane copy includes every prerequisite merge. */
+  laneScope(turn: ChatTurn, copy: string) {
+    if (turn.slice === undefined || turn.selection.family !== 'local') return;
+    const plan = this.host.thread(turn.taskId).plan;
+    if (!plan) return;
+    const slice = find(plan, turn.slice);
+    if (slice?.turnId !== turn.id || slice.lane?.step !== 'build') return;
+    const brief = this.source(turn.taskId, plan)?.slices.find((row) => row.id === turn.slice);
+    if (!brief) return;
+    const context = this.host.localContext(turn.selection.model);
+    if (brief.fileRanges?.length) {
+      const measured = scopedFileSizes(copy, brief);
+      const why = measured && 'range' in measured ? ` ${rangeIssue(measured.range)}.` : '';
+      if (
+        !measured ||
+        'range' in measured ||
+        context === null ||
+        !this.host.localSliceFits(measured.files, context, false)
+      )
+        throw Error(
+          `The declared ranges no longer fit the Local slice.${why} Ask for a new plan or retry this slice on another provider.`,
+        );
+      return;
+    }
+    if (context === null || !brief.files.length) return;
+    const scope = resolveLocalSliceScope(copy, brief, context);
+    if (!scope || !this.host.localSliceFits(scope.files, context, false))
+      throw Error(
+        'The files no longer fit the Local slice. Ask for a narrower plan or retry this slice on another provider.',
+      );
+    return localSliceScopePrompt(scope);
   }
 
   /** The replacement for an empty build starts without the earlier attempt in its history. */
@@ -1222,7 +1239,7 @@ export class PlanRunner {
         .filter((slice) => slice.fileRanges?.length)
         .map((slice) => [slice.id, scopedFileSizes(scratch, slice, files)] as const),
     );
-    const { rows, unassigned, scopeProblems } = assignPlan(plan, {
+    const { rows, unassigned } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
       now: Date.parse(this.host.now()),
@@ -1238,6 +1255,7 @@ export class PlanRunner {
       localSliceFits: this.host.localSliceFits,
       files,
       scopedFiles: scope,
+      localScope: (slice, context) => resolveLocalSliceScope(scratch, slice, context),
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
     });
     const slices = rows.map((row) => this.declaredRow(thread, plan, row));
@@ -1255,8 +1273,7 @@ export class PlanRunner {
       !thread.autoHandoff &&
       crew.members.every(({ selection }) => selection.family === 'local') &&
       (crew.builders ?? []).every(({ selection }) => selection.family === 'local');
-    const needsScope = localOnly && scopeProblems.length > 0;
-    const held = needsScope || (localOnly && correction && rows.some((row) => !row.assignment));
+    const held = localOnly && rows.some((row) => !row.assignment);
     const glides = thread.flightMode === 'glide' && !missing && !held;
     let state: ChatPlanState = {
       planId: plan.planId,

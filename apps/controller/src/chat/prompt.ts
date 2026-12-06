@@ -19,8 +19,6 @@ import {
   type ChatPlanState,
   type ChatRole,
   familyName,
-  MAX_PLAN_FILE_RANGE_LINES,
-  MAX_PLAN_FILE_RANGES,
   MAX_PLAN_SLICES,
   PROJECT_NOTES_BYTES,
   PROJECT_NOTES_MAX,
@@ -591,14 +589,11 @@ const checkName = (check: Pick<ChatCheck, 'id' | 'label'>) =>
  * The example in the orchestrator brief. Its slices declare the first check switched on, or none
  * when the project has none, as the brief's doneWhen rule says.
  */
-const planExample = (check: string | undefined, scoped: boolean, local: boolean) => {
+const planExample = (check: string | undefined, local: boolean) => {
   const doneWhen = JSON.stringify(check ? [check] : []);
-  const ranges = scoped
-    ? ', "fileRanges": [{"path": "src/totals.ts", "start": 15, "end": 32}]'
-    : '';
   if (local)
-    return `{"planId":"p1","goal":"Apply tax","slices":[{"id":1,"title":"Apply tax","brief":"Add tax to orderTotal.","files":["src/totals.ts"]${ranges},"depends":[],"difficulty":"easy","readOnly":false,"doneWhen":${doneWhen}}]}`;
-  return `{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false, "doneWhen": ${doneWhen}}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"]${ranges}, "depends": [1], "difficulty": "medium", "readOnly": false, "doneWhen": ${doneWhen}}]}`;
+    return `{"planId":"p1","goal":"Apply tax","slices":[{"id":1,"title":"Apply tax","brief":"Add tax to orderTotal.","files":["src/totals.ts"],"depends":[],"difficulty":"easy","readOnly":false,"doneWhen":${doneWhen}}]}`;
+  return `{"planId": "p1", "goal": "Add tax to the order total.", "slices": [{"id": 1, "title": "Add the tax rate", "brief": "Add TAX_RATE to src/config.ts and export it.", "files": ["src/config.ts"], "depends": [], "difficulty": "easy", "readOnly": false, "doneWhen": ${doneWhen}}, {"id": 2, "title": "Apply tax in totals", "brief": "Use TAX_RATE in orderTotal in src/totals.ts and round to the cent.", "files": ["src/totals.ts", "src/config.ts"], "depends": [1], "difficulty": "medium", "readOnly": false, "doneWhen": ${doneWhen}}]}`;
 };
 
 /**
@@ -613,7 +608,7 @@ export function orchestratorContext(
   sliceCap: number = MAX_PLAN_SLICES,
   report = false,
   checks: readonly Pick<ChatCheck, 'id' | 'label'>[] | 'manual' = [],
-  localWorker?: { context: number; fileBytes: number },
+  localWorkerContext?: number,
 ): string {
   // Manual runs no check after a turn, so its plans declare none (ADR 0066).
   const listed = checks === 'manual' ? [] : checks;
@@ -635,26 +630,21 @@ export function orchestratorContext(
           `${report ? 'Split' : 'For that work, split'} the request into slices that one model can each finish in one turn. CrewKite checks the plan and assigns each slice inside the crew: every slice runs on the crew builder, and a hard slice runs on the crew fixer when the crew has one. No provider outside the crew takes a slice, and Local takes one only when a crew role is Local. When the crew builder reaches its usage limit and Continue on another provider is on, the handoff rule may still move a slice to another provider. A provider the person rules out in the message, such as "do not assign anything to Local", takes no slice, and CrewKite reads that from the message itself. Slices whose dependencies are done start together, each in its own copy of the project, with at most one turn per provider at a time. Each slice that changes files gets a review.`,
           'The slices are the parallel workers, and CrewKite starts them after your turn. Your own turn only reads and plans, so you start no agent to do the work. When the person asks for a number of agents or subagents, split the work into that many slices where it divides that way, leave the independent ones without depends, and say in your summary which slices run side by side.',
         ]),
-    ...(localWorker
+    ...(localWorkerContext
       ? [
-          `A Local worker reports a ${localWorker.context.toLocaleString('en-US')}-token window. The slice budget is ${localWorker.fileBytes.toLocaleString('en-US')} bytes of source. Files count whole. To scope a large file, find the function, read its lines and name the lines the task needs in fileRanges.`,
+          `A Local worker reports a ${localWorkerContext.toLocaleString('en-US')}-token window. Name relevant symbols in each slice brief. CrewKite finds their lines in the copy the worker receives.`,
         ]
       : []),
     local
       ? 'End with one plan. Use a ```json plan fence, or put a **Plan** heading immediately before a single ```json fence. The fence holds this JSON object:'
       : 'With a plan, reply with a short summary in plain sentences: what each slice does and which ones run side by side. The person sees the plan as a card, so the summary does not repeat its JSON or list its fields. End the reply with exactly one fenced code block whose opening line is ```json plan and which holds one JSON object of this shape:',
-    planExample(listed[0]?.id, !!localWorker, local),
+    planExample(listed[0]?.id, local),
     'Rules:',
     '- planId: letters, digits, dot, underscore or hyphen, at most 64 characters.',
     '- goal: at most 2,000 characters.',
     `- slices: 1 to ${sliceCap}. Each id is a number from 1 to ${sliceCap}, used once.`,
     '- title: at most 120 characters. brief: at most 4,000 characters, written so a model can do the slice without reading this reply.',
     '- files: at most 40 paths the slice reads or changes, relative to the root of the scratch copy, with forward slashes, no leading slash and no `..`. Name a file the slice creates by the path it will have.',
-    ...(localWorker
-      ? [
-          `- fileRanges is optional. Give up to ${MAX_PLAN_FILE_RANGES} entries with path, start and end. A path in files can have disjoint ranges. Use observed lines and keep end - start + 1 at or below ${MAX_PLAN_FILE_RANGE_LINES}. All ranges and whole files share the slice budget. Omit ranges for a file the slice needs whole.`,
-        ]
-      : []),
     '- depends: ids of the slices that must finish first. No cycles.',
     local
       ? '- difficulty: easy, medium or hard.'

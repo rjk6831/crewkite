@@ -47,6 +47,8 @@ export type ChatTurnRequest = Readonly<{
   }>;
   /** The user's text for this turn. A handoff packet is prepended by the controller. */
   prompt: string;
+  /** Optional observations of a Local builder's copy, tried in order of detail. */
+  localSliceScope?: Readonly<{ text: string; outline: string }>;
   /** A Local orchestrator proposing a plan or answering a question in the thread. */
   localPlan?: Readonly<{
     checks: readonly string[];

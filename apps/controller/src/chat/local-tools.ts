@@ -370,8 +370,9 @@ export function scratchPath(scratch: string, value: string) {
 }
 
 /** A file in the copy as text, read through the same checks the tools use. */
-export function readScratchFile(scratch: string, value: string) {
+export function readScratchFile(scratch: string, value: string, maxBytes?: number) {
   const file = scratchPath(scratch, value);
+  if (maxBytes !== undefined) return readText(file, maxBytes);
   const { fd } = openInside(file.root, file.full, file.relative, constants.O_RDONLY);
   try {
     return readFileSync(fd, 'utf8');
