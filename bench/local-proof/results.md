@@ -13,12 +13,12 @@ Each scored arm passed zero of three trials on this workload and build.
 | A1 | 8,192 | 7/9 | ≤14.743 | unknown | unknown | unknown | unknown | Native chat refused the prompt |
 | A2 | 8,192 | 7/9 | ≤1.713 | unknown | unknown | unknown | unknown | Native chat refused the prompt |
 | A3 | 8,192 | 7/9 | ≤0.970 | unknown | unknown | unknown | unknown | Native chat refused the prompt |
-| B.1 | 8,192 | 7/9 | 149.421 | 28 | 160,312 | 3,200 | 6,332 | Read source files and ended with an unrelated reply. No edit. |
-| B.2 | 8,192 | 7/9 | 19.166 | 4 | 22,644 | 206 | 6,330 | Listed source paths and stopped. No edit. |
-| B.3 | 8,192 | 7/9 | 27.583 | 4 | 22,778 | 560 | 6,447 | Listed source paths and proposed a plan. No edit. |
-| B2.1 | 16,384 | 7/9 | 13.217 | 4 | 22,646 | 222 | 6,332 | Listed source paths and stopped. No edit. |
-| B2.2 | 16,384 | 7/9 | 12.472 | 4 | 22,641 | 202 | 6,339 | Tried a malformed tool call, then listed source paths and stopped. No edit. |
-| B2.3 | 16,384 | 7/9 | 15.988 | 4 | 22,644 | 276 | 6,329 | Listed source paths and stopped. No edit. |
+| B.1 | 8,192 | 7/9 | 149.421 | 28 | 160,312 | 3,200 | 6,332 | Read the CLI source, then sent unrelated searches and clarification requests. Ended with raw text containing an unexecuted listing call. No edit. |
+| B.2 | 8,192 | 7/9 | 19.166 | 4 | 22,644 | 206 | 6,330 | Listed repository and bench paths, then declined the task. No edit. |
+| B.3 | 8,192 | 7/9 | 27.583 | 4 | 22,778 | 560 | 6,447 | Listed repository paths and replied with an outline of the changes. No edit. |
+| B2.1 | 16,384 | 7/9 | 13.217 | 4 | 22,646 | 222 | 6,332 | Listed repository and bench paths, then said the task was too large for one turn. No edit. |
+| B2.2 | 16,384 | 7/9 | 12.472 | 4 | 22,641 | 202 | 6,339 | Sent a malformed listing call, retried it successfully, then declined the task. No edit. |
+| B2.3 | 16,384 | 7/9 | 15.988 | 4 | 22,644 | 276 | 6,329 | Listed repository and bench paths, then declined the task. No edit. |
 | C.1 | 8,192 | 7/9 | 53.514 | 14 | 73,687 | 790 | 6,521 | The orchestrator finished with a raw search call and no plan. |
 | C.2 | 8,192 | 7/9 | 92.680 | 10 | 51,196 | 2,026 | 6,519 | The orchestrator returned slice JSON in a Markdown fence. No plan card. |
 | C.3 | 8,192 | 7/9 | 84.905 | 11 | 58,835 | 1,812 | 6,460 | The orchestrator wrote a prose plan. No plan card. |
@@ -26,6 +26,8 @@ Each scored arm passed zero of three trials on this workload and build.
 The app displayed the same refusal in all three A runs. “The number of tokens to keep from the initial prompt is greater than the context length. Try to load the model with a larger context length, or provide a shorter input.” The loaded tokenizer counted 20,373 tokens in the complete frozen prompt and 20,440 with its chat template. The input already exceeded 8,192 by 12,248 tokens. The app gave no per-call usage figures. A timings are the latest observed refusal time after send.
 
 For the coding loop, wall time runs from the first submitted task to the terminal reply. Input, output and largest input come from the Local runtime's completed call statistics, including ancillary calls during the measured turn. The largest input is the peak reported prompt count. The runtime did not report peak live context occupancy. The retained CLI message matched the frozen task digest on each run. The launcher verified successful fixture reads and writes, denied outside reads and writes, and loopback-only networking before inference. Early diagnostics with an incompatible nested sandbox are retained below and excluded from scoring.
+
+In B.2, the first task call used 6,132 prompt tokens before any source listing. The three 16,384-token runs all declined after path listings, with peak reported inputs below 6,400 tokens.
 
 LM Studio reported 11.27 GiB at both model loads. Its estimate was 15.78 GiB at both windows and labeled low confidence. I observed 45% system-wide free memory after the 16,384 load and 43% after restoring 8,192, with the original four predictions setting. These two point readings give no isolated context-memory cost.
 
