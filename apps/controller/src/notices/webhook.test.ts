@@ -789,6 +789,7 @@ const planned = {
 test('a plan posts once for how it ends and nothing the person caused', {
   timeout: 120000,
 }, async (t) => {
+  const built = [writeStep('part.txt', 'Part 1 complete.\n'), ...reply('Built.')];
   const rows: {
     name: string;
     openai: ChatScriptStep[][];
@@ -802,7 +803,7 @@ test('a plan posts once for how it ends and nothing the person caused', {
   }[] = [
     {
       name: 'a plan that runs to its end',
-      openai: [planOf(1), reply('Built.')],
+      openai: [planOf(1), built],
       run: async (thread) => {
         const ended = thread.until(lineIs(/^Crew finished/));
         thread.send('Plan it.');
@@ -852,7 +853,7 @@ test('a plan posts once for how it ends and nothing the person caused', {
       // The slice's checks wait on the person, who switches the thread to Manual and then allows
       // them. The plan stops for the person's switch, and the run's plan ends stopped.
       name: "a switch to Manual while a plan's question waits",
-      openai: [planOf(1, ['custom:1']), reply('Built.')],
+      openai: [planOf(1, ['custom:1']), built],
       policy: 'ask',
       run: async (thread) => {
         thread.configure({ checks: { add: 'node --version' } });
@@ -909,7 +910,7 @@ test('a plan posts once for how it ends and nothing the person caused', {
     },
     {
       name: 'one slice run alone, then the plan pauses',
-      openai: [planOf(2), reply('Built.')],
+      openai: [planOf(2), built],
       mode: 'balanced',
       run: async (thread) => {
         const proposed = thread.until(turnIn('done', 'orchestrator'));
