@@ -1,0 +1,33 @@
+{
+  "planId": "bench-tag-filter",
+  "goal": "Add an optional repeatable --tag argument to the bench CLI run command, for example --tag composer --tag client.",
+  "slices": [
+    {
+      "id": 1,
+      "title": "manifest.ts TaskSchema",
+      "brief": "Match tags exactly using the existing task-manifest tag syntax. Move that validation into one exported schema in manifest.ts and use it at the CLI boundary. Use no new dependencies.\n\npackages/bench/src/manifest.ts TaskSchema",
+      "files": ["packages/bench/src/manifest.ts"],
+      "depends": [],
+      "difficulty": "easy",
+      "readOnly": false
+    },
+    {
+      "id": 2,
+      "title": "selectTasks, runBench, RunReportSchema, renderMarkdown",
+      "brief": "Require a task to have every requested tag. Extend selectTasks(all, spec, tags?) to apply this rule, preserving the existing order of selected tasks, the first occurrence of an explicitly requested ID, and its handling of absent IDs and unverified tasks. An unknown explicitly named ID is still unknown-task. An unverified task selected by all is still unverified even when its tags do not match. Explicitly named unverified tasks remain eligible. For an otherwise eligible task missing a required tag, record a tag-mismatch exclusion. Its detail must name every missing tag in filter order. A filter that excludes all eligible tasks still produces the normal run report and keeps the existing no-tasks run exit status.\n\nWhen a filter exists, include it as top-level tagFilter in every JSON report, including reports with no results. The strict report schema must accept the new field and tag-mismatch reason, and must continue accepting existing version 1 reports, without inventing a filter for old files or writing an empty filter for unfiltered runs. Include a line in the Markdown run report with the text Tag filter: followed by the tags joined with comma and space. Unfiltered Markdown reports have no such line.\n\nKeep existing selection, output, and verification behavior when no filter is supplied. Use no new dependencies.\n\npackages/bench/src/runner.ts selectTasks runBench RunOptions\npackages/bench/src/report.ts ExclusionSchema RunReportSchema renderMarkdown writeRun",
+      "files": ["packages/bench/src/runner.ts", "packages/bench/src/report.ts"],
+      "depends": [1],
+      "difficulty": "medium",
+      "readOnly": false
+    },
+    {
+      "id": 3,
+      "title": "cli.ts main and usage",
+      "brief": "Add an optional repeatable --tag argument to the bench CLI run command, for example --tag composer --tag client. Match tags exactly using the existing task-manifest tag syntax. Move that validation into one exported schema in manifest.ts and use it at the CLI boundary. Preserve first appearance order and deduplicate repeated flags. Invalid spellings must be usage errors with exit status 2. The verify and report subcommands must reject --tag with usage status 2. Pass the normalized tags into runBench. A filter that excludes all eligible tasks still produces the normal run report and keeps the existing no-tasks run exit status.\n\nUpdate tests for the new behavior. Keep existing selection, output, and verification behavior when no filter is supplied. Use no new dependencies. Run node --test packages/bench/src/manifest.test.ts packages/bench/src/run.test.ts and leave the completed changes in the checkout.\n\npackages/bench/src/cli.ts main usage",
+      "files": ["packages/bench/src/cli.ts", "packages/bench/src/manifest.test.ts", "packages/bench/src/run.test.ts"],
+      "depends": [1, 2],
+      "difficulty": "medium",
+      "readOnly": false
+    }
+  ]
+}
