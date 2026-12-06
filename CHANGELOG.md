@@ -13,7 +13,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - The orchestrator sees the smallest reported context window among the Local builders and a source budget for each slice. Local planning and repair get bounded evidence, and reviews can ask for more of a diff or a file by page. A prompt that cannot leave enough room for a reply stops with its token counts. [Local provider setup](docs/providers.md#local) describes those limits.
 - A standalone crew keeps its scratch copy while a check waits for permission. Run plan waits for the crew to finish. A main message queued during a plan waits until its end challenge settles.
 - Long run is an opt-in work source for a recurring Glide change recipe. Each feature starts from project HEAD in its own copy. The declared checks must pass on the exact merged candidate before it can be accepted. Accept remains a person's decision. A dependent feature waits for the previous verified tree to reach project HEAD after acceptance. The recipe's limits still apply, and an automatic handoff waits for a boundary between turns. Interrupted checks leave the feature available for retry. [Long run setup](docs/preview.md#run-a-feature-loop) shows how to arm the loop.
-- The first open of a 0.4.0 home moves the database from schema 32 to 34. Update scripts that read the CLI's `--json` lines to accept `v` 20. See [upgrading from 0.4.0](docs/preview.md#upgrade-from-040).
+- The first open of a 0.4.0 home moves the database from schema 32 to 34. Update scripts that read the CLI's `--json` lines to accept `v` 21. See [upgrading from 0.4.0](docs/preview.md#upgrade-from-040).
 
 ### 0.4.0
 

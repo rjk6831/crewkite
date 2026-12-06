@@ -40,7 +40,7 @@ Installed data lives outside the application under the [platform state root](dis
 
 Quit CrewKite 0.4.0 before installing 1.0.0. Back up the [platform state root](distribution.md#installed-distribution-in-progress) with the app closed. Install the package for your platform and open it on the same home.
 
-On first open, 1.0.0 migrates the database from schema 32 to 34 and saves a schema 32 copy next to `state.sqlite` in the controller's `home` folder. Look for `state.sqlite.before-v32.sqlite`, or a numbered copy if that name already existed. Use a copy of the pre-upgrade state root backup if you need to reopen 0.4.0. Work done under 1.0.0 stays in the upgraded home. Use the CLI bundled with 1.0.0 and update parsers of its `--json` lines to accept `v` 20.
+On first open, 1.0.0 migrates the database from schema 32 to 34 and saves a schema 32 copy next to `state.sqlite` in the controller's `home` folder. Look for `state.sqlite.before-v32.sqlite`, or a numbered copy if that name already existed. Use a copy of the pre-upgrade state root backup if you need to reopen 0.4.0. Work done under 1.0.0 stays in the upgraded home. Use the CLI bundled with 1.0.0 and update parsers of its `--json` lines to accept `v` 21.
 
 ## Run a feature loop
 
