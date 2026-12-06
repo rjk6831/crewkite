@@ -50,7 +50,7 @@ export function receipt(trial, details = {}) {
   const state = json('thread.json');
   const messages = (state?.messages ?? []).filter(({ author }) => author.kind === 'system');
   const merge = messages.find(({ text }) =>
-    /^Slice \d+ finished: [1-9]\d* files? merged\.$/.test(text),
+    /^Slice \d+ finished: [1-9]\d* files? merged\./.test(text),
   );
   const modelCalls = [];
   for (const line of from('model-log.jsonl').split('\n').filter(Boolean)) {
