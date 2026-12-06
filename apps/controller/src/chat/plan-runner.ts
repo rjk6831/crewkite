@@ -2027,7 +2027,7 @@ export class PlanRunner {
             resolved,
             ...(record ? { expected: record.base.tree } : {}),
             ...(checkpoint ? { checkpoint } : {}),
-            ...(!checkpoint && checked?.doneWhen.length ? { expectedLane: checked.tree } : {}),
+            ...(checked?.doneWhen.length ? { expectedLane: checked.tree } : {}),
           });
     } catch (error) {
       if (resolved) this.rebase(task, thread, plan, slice);

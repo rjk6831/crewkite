@@ -157,6 +157,8 @@ export type LaneCheckpoint = {
   copy: string;
   files: CandidateHash[];
   paths: string[];
+  tree: string;
+  unowned: { path: string; state: State }[];
 };
 
 /** Keep the slice's delta outside the writing copy. A rejected fixer never supplies replay bytes. */
@@ -172,6 +174,9 @@ export function checkpointLane(input: {
     throw Error('The slice copy changed after the syntax gate.');
   const own = new Set((JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned).own);
   const paths = changed.filter((path) => own.has(path));
+  const unowned = changed
+    .filter((path) => !own.has(path))
+    .map((path) => ({ path, state: stateOf(lane.get(path)) }));
   const files = paths.flatMap((path) => {
     const file = lane.get(path);
     return file ? [file] : [];
@@ -185,7 +190,7 @@ export function checkpointLane(input: {
     }
     if (treeDigest(hashCandidateFiles(copy, root, plan)) !== treeDigest(files))
       throw Error('The checked slice changed while it was saved.');
-    return { copy, files, paths };
+    return { copy, files, paths, tree, unowned };
   } catch (error) {
     rmSync(copy, { recursive: true, force: true });
     throw error;
@@ -248,7 +253,10 @@ export function replayLane(input: {
   const { root, base, threadScratch, folder } = input;
   const checkpoint = input.checkpoint;
   const { plan, lane, startOf, changed } = laneState(root, base, folder, checkpoint);
-  if (input.expectedLane !== undefined && treeDigest(lane.values()) !== input.expectedLane)
+  if (
+    input.expectedLane !== undefined &&
+    (checkpoint?.tree ?? treeDigest(lane.values())) !== input.expectedLane
+  )
     throw Error('The slice copy changed after its declared checks.');
   const copy = checkpoint?.copy ?? laneCopy(folder);
   // A lane with no review chain records nothing, and all it changed is its own.
@@ -270,7 +278,10 @@ export function replayLane(input: {
     };
   const clean: string[] = [];
   const conflicts: string[] = [];
-  const dropped: string[] = [];
+  const dropped =
+    checkpoint?.unowned
+      .filter(({ path, state }) => !same(stateOf(thread.get(path)), state))
+      .map(({ path }) => path) ?? [];
   const skipped: string[] = [];
   for (const path of changed) {
     const mine = stateOf(lane.get(path));
@@ -289,6 +300,10 @@ export function replayLane(input: {
     }
     clean.push(path);
   }
+  if (dropped.length && input.expectedLane !== undefined)
+    throw Error(
+      "The declared checks read changes outside the slice's own paths. Run the slice again.",
+    );
   if (conflicts.length)
     return { applied: [], conflicts, dropped, skipped, paths: [], stale: false, tree: before };
   // The projection is the thread's tree with these exact files replaced. Check it before replay

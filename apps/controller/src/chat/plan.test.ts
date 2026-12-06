@@ -15,6 +15,7 @@ import {
   ruledOut,
 } from './plan.ts';
 import {
+  checkpointLane,
   laneCopy,
   laneFolder,
   prepareLaneCopy,
@@ -971,6 +972,38 @@ test('a syntax failure in the projected merge leaves clean paths unapplied', (t)
   writeFileSync(join(threadScratch, 'net.mjs'), 'export const net = ;\n');
   assert.throws(() => replayLane({ ...input, resolved: true }), /net\.mjs.*syntax gate/);
   assert.equal(existsSync(join(threadScratch, 'clean.txt')), false);
+});
+
+test('a checked replay refuses to drop a path its declared check read', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-merge-review-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const threadScratch = join(directory, 'chat', 'scratch');
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  for (const id of [1, 2]) {
+    const folder = laneFolder(threadScratch, id);
+    const input = { root, base, threadScratch, folder };
+    prepareLaneCopy(input);
+    const copy = laneCopy(folder);
+    writeFileSync(join(copy, 'a.txt'), 'build\n');
+    recordStep({ ...input, writer: true });
+    writeFileSync(join(copy, 'b.txt'), 'review\n');
+    recordStep({ ...input, writer: false });
+    writeFileSync(join(copy, 'a.txt'), 'fix\n');
+    const { tree } = recordStep({ ...input, writer: true });
+    const checked = {
+      ...input,
+      expectedLane: tree,
+      ...(id === 2 ? { checkpoint: checkpointLane({ ...input, tree }) } : {}),
+    };
+    assert.throws(() => replayLane(checked), /declared checks read changes outside the slice/);
+    assert.equal(existsSync(join(threadScratch, 'a.txt')), false);
+    assert.equal(existsSync(join(threadScratch, 'b.txt')), false);
+    writeFileSync(join(threadScratch, 'b.txt'), 'review\n');
+    assert.deepEqual(replayLane(checked).applied, ['a.txt']);
+    rmSync(join(threadScratch, 'a.txt'));
+    rmSync(join(threadScratch, 'b.txt'));
+  }
 });
 
 test('a crew model at zero allowance keeps its slices when credits it may spend carry it', () => {
