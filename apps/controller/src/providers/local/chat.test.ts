@@ -980,6 +980,29 @@ const readOf = (file: number): Round['steps'][number] => ({
   args: { path: `src/f${file}.ts`, start: 1, end: 120 },
 });
 
+test('a Local slice keeps read room and falls back to the measured outline', async () => {
+  const { root, request, clock } = fixture();
+  try {
+    for (const fits of [true, false]) {
+      const source = `Full source. ${'scope '.repeat(fits ? 1 : 3500)}`;
+      const { model, calls } = fakeModel([{ steps: [{ text: 'Done.' }], stats: {} }], clock);
+      const { handle } = start(
+        model,
+        8192,
+        request(0, { slice: 1, localSliceScope: { text: source, outline: 'Scoped outline.' } }),
+      );
+      await handle.result;
+      const system = calls[0]?.chat[0]?.content;
+      assert.ok(system);
+      assert.ok(system.includes(fits ? 'Full source.' : 'Scoped outline.'));
+      assert.ok(!system.includes(fits ? 'Scoped outline.' : 'Full source.'));
+      assert.doesNotMatch(system, /Project outline, most imported files first/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a slice that reads past an 8,192 context folds its reads into the summary and still answers', async () => {
   const { root, scratch, home, clock, request } = fixture();
   try {

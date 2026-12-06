@@ -55,7 +55,10 @@ test('instruction files reach Anthropic and Local only, a link counts once, and 
   ];
   for (const { family, headers } of rows) {
     const context = systemContext('demo', scratch, family);
-    assert.match(context, /no `\.git` folder and no installed dependencies/, family);
+    if (family === 'local') {
+      assert.match(context, /Git metadata and dependencies may be absent/);
+      assert.ok(!context.includes(scratch));
+    } else assert.match(context, /no `\.git` folder and no installed dependencies/, family);
     assert.deepEqual(
       [...context.matchAll(/^Project instructions from (.+):$/gm)].map((match) => match[1]),
       headers,

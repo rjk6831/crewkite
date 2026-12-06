@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -234,7 +235,7 @@ import { searchHistory } from './history-search.ts';
 import type { McpRegistry } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
 import type { PlanInputs } from './plan.ts';
-import { treeDigest } from './plan-lanes.ts';
+import { laneChanges, laneCopy, laneFolder, treeDigest } from './plan-lanes.ts';
 import { type PlanChecks, PlanRunner, sentMessage } from './plan-runner.ts';
 import {
   adviceContext,
@@ -269,6 +270,7 @@ import {
   reportContext,
   resolveWritingRules,
   reviewContext,
+  sliceRequestBrief,
   spokenText,
   systemContext,
   turnNotesBlock,
@@ -3202,11 +3204,17 @@ export class ChatService {
    * them. `asking` is the turn that reads, which the reads leave out.
    */
   threadReads(taskId: string, scratch?: string, asking?: string): ThreadReads {
+    const turn = asking ? this.turn(asking) : undefined;
+    const folder =
+      turn?.taskId === taskId && turn.slice !== undefined
+        ? laneFolder(this.scratchDirectory(taskId), turn.slice)
+        : undefined;
     return createThreadReader(
       {
         store: this.deps.store,
         home: this.deps.home,
         ...(scratch ? { scratch } : {}),
+        ...(folder && scratch === laneCopy(folder) ? { lane: folder } : {}),
         projectPath: this.deps.projectPath,
         now: () => Date.parse(this.deps.now()),
       },
@@ -4323,7 +4331,8 @@ export class ChatService {
       effort: turn.selection.effort,
       role: turn.role,
     });
-    if (request.threadTools === false) this.toolsDown(turn, live);
+    if (request.threadTools === false && turn.selection.family !== 'local')
+      this.toolsDown(turn, live);
     for (const message of request.mcp?.notes ?? [])
       this.record(turn, live, {
         type: 'provider.notice',
@@ -4436,7 +4445,21 @@ export class ChatService {
     const copy = this.plans.laneScratch(task, turn);
     const directory = copy ?? this.scratchDirectory(task.id);
     const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
-    const prompt = withAttachments(message.text, message.attachments ?? [], directory, root);
+    const original = lane && turn.role !== 'challenger' ? this.planRequest(task.id, thread) : '';
+    // Check output can print the lane's physical directory even when the copy has an alias.
+    const text =
+      copy && turn.selection.family === 'local'
+        ? message.text.replaceAll(realpathSync(copy), '.').replaceAll(copy, '.')
+        : message.text;
+    const brief = original
+      ? sliceRequestBrief(
+          original,
+          text,
+          this.reportedWindow(turn.selection) ??
+            (turn.selection.family === 'local' ? 4096 : 16_384),
+        )
+      : text;
+    const prompt = withAttachments(brief, message.attachments ?? [], directory, root);
     const history = this.history(task.id, message.cursor);
     const writer = writesScratch(turn.role);
     // A review or an opinion starts a fresh native session, so its brief always reaches the model.
@@ -4453,10 +4476,12 @@ export class ChatService {
     const planning = turn.role === 'orchestrator' && !lane;
     const family = turn.selection.family;
     const localLane = lane && family === 'local';
-    let carries = !!turn.handoffFrom || rerun || (asked && !localLane) || planning;
+    const coldLocal = family === 'local' && history.length === 0 && !turn.handoffFrom && !rerun;
+    let carries =
+      !!turn.handoffFrom || rerun || (!coldLocal && ((asked && !localLane) || planning));
     // One answer per turn. The packet, the client's MCP config and the notice all follow it.
     // Local reads the thread through functions, and its adapter drops the line when it has no reader.
-    const threadTools = family === 'local' || !this.deps.threadToolsDown?.();
+    const threadTools = family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.();
     const pending = turn.handoffFrom ? this.pendingHandoff(task.id) : null;
     let reason: HandoffReason =
       pending?.reason ?? (asked ? 'ask' : planning ? 'plan' : rerun ? 'rerun' : 'manual');
@@ -4493,7 +4518,7 @@ export class ChatService {
     // The design brief joins the rules in a new session's system context and shares their budget.
     // A session that holds another set or another version keeps the old text in its system
     // instruction, so it gives way to a new one.
-    const rules = writer ? resolveWritingRules(this.deps.writingRules?.()) : null;
+    const rules = writer ? resolveWritingRules(this.deps.writingRules?.(), family) : null;
     const design = writer ? deliveredDesign(this.deps.store, task.projectId) : null;
     const section = rules && (design ? `${rules.section}\n\n${design.brief}` : rules.section);
     if (section) fitWritingRules(section, notes);
@@ -4610,32 +4635,33 @@ export class ChatService {
             request: message.text,
           }
         : undefined;
-    const body = side
-      ? this.sideBody(turn, {
-          root,
-          base: thread.base,
-          directory,
-          system: systemContext,
-          threadTools,
-          question: prompt,
-        })
-      : carries
-        ? this.packet(turn, {
-            from: turn.handoffFrom ?? (asked ? (this.answeredOn(task.id) ?? family) : family),
-            reason,
+    const body =
+      side && !coldLocal
+        ? this.sideBody(turn, {
             root,
             base: thread.base,
-            prompt,
-            files,
-            threadTools,
             directory,
-            plan: planning && thread.plan ? planSummary(thread.plan) : null,
-            reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
-            stop: pending,
-            compact,
-            localPlan: planning && family === 'local',
+            system: systemContext,
+            threadTools,
+            question: prompt,
           })
-        : (caught?.prompt ?? prompt);
+        : carries
+          ? this.packet(turn, {
+              from: turn.handoffFrom ?? (asked ? (this.answeredOn(task.id) ?? family) : family),
+              reason,
+              root,
+              base: thread.base,
+              prompt,
+              files,
+              threadTools,
+              directory,
+              plan: planning && thread.plan ? planSummary(thread.plan) : null,
+              reserve: turnNotes ? Buffer.byteLength(turnNotes) + 2 : 0,
+              stop: pending,
+              compact,
+              localPlan: planning && family === 'local',
+            })
+          : (caught?.prompt ?? prompt);
     const entry = this.deps
       .catalog(task.id)
       .families.find((value) => value.family === turn.selection.family);
@@ -8149,7 +8175,7 @@ export class ChatService {
     if (role !== 'reviewer') return systemContext(name, directory, family, notes, rules);
     const base = thread.base ?? '';
     // The brief says why the changes could not be read, and the model works from the files.
-    const files = this.scratchDiff(turn.taskId, root, base, directory);
+    const files = this.reviewChanges(turn, root, base, directory);
     return withNotes(
       reviewContext(
         name,
@@ -8162,6 +8188,7 @@ export class ChatService {
         family === 'local' && turn.slice !== undefined
           ? localEvidenceBytes(this.reportedWindow(turn.selection) ?? 4096)
           : undefined,
+        turn.slice !== undefined,
       ),
       notes,
     );
@@ -8190,13 +8217,30 @@ export class ChatService {
     return row ? ConversationEntrySchema.parse(JSON.parse(row.body as string)).text : undefined;
   }
 
-  private scratchDiff(
-    taskId: string,
-    root: string,
-    base: string,
-    directory = this.scratchDirectory(taskId),
-  ): FileDiff[] | null {
-    return this.readCopy(taskId, root, base, directory).files;
+  private reviewChanges(turn: ChatTurn, root: string, base: string, directory: string) {
+    const { taskId, slice } = turn;
+    if (slice === undefined) return this.readCopy(taskId, root, base, directory).files;
+    try {
+      const changes = laneChanges(root, base, laneFolder(this.scratchDirectory(taskId), slice));
+      this.unreadable.delete(taskId);
+      return changes;
+    } catch (error) {
+      if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
+      else this.unreadable.delete(taskId);
+      return null;
+    }
+  }
+
+  /** Use the message that started the plan, including when validation opened a correction turn. */
+  private planRequest(taskId: string, thread: ChatThread): string {
+    const planner = thread.plan && this.turn(thread.plan.orchestratorTurnId);
+    if (!planner) return '';
+    const message = this.findEntry(taskId, planner.userMessageId);
+    if (!isPlanCorrection(message)) return message?.text ?? '';
+    const previous = this.turns(taskId).findLast(
+      (turn) => turn.role === 'orchestrator' && turn.sequence < planner.sequence,
+    );
+    return previous ? (this.findEntry(taskId, previous.userMessageId)?.text ?? '') : '';
   }
 
   /**

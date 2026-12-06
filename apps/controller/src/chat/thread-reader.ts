@@ -25,7 +25,7 @@ import type { z } from 'zod';
 import { ScratchTooLarge } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
 import { listChanges, STAMP_LISTING_MS, scratchChanges } from './changes.ts';
-import { treeDigest } from './plan-lanes.ts';
+import { laneChanges, treeDigest } from './plan-lanes.ts';
 import { type CopyStamp, checkLine, copyWords, oneLine, replyCopy } from './prompt.ts';
 import { redact } from './redact.ts';
 import { chatScratchDirectory } from './scratch-folder.ts';
@@ -55,6 +55,7 @@ export type ThreadReaderSource = Readonly<{
   home: string;
   /** The copy `thread_diff` reads when it is not the thread's own, as for a plan slice. */
   scratch?: string;
+  lane?: string;
   projectPath: (projectId: string) => string | undefined;
   /** Milliseconds, for the elapsed time of a running turn. */
   now: () => number;
@@ -330,7 +331,9 @@ export function createThreadReader(
       let all: ReturnType<typeof scratchChanges>;
       try {
         const scratch = source.scratch ?? chatScratchDirectory(source.home, taskId);
-        all = scratchChanges(project, scratch, commit);
+        all = source.lane
+          ? laneChanges(project, commit, source.lane)
+          : scratchChanges(project, scratch, commit);
       } catch (error) {
         if (!(error instanceof ScratchTooLarge)) throw error;
         return ThreadDiffResultSchema.parse({ diff: `${error.message}\n`, more: null });

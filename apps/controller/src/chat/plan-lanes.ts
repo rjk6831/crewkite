@@ -30,7 +30,14 @@ import {
   readPlannedBlobs,
   scratchPlan,
 } from '../host/source.ts';
-import { changedPaths, readScratchCandidates } from './changes.ts';
+import {
+  changedPaths,
+  DIFF_READ_BYTES,
+  type ListedChange,
+  readScratchCandidates,
+  readSides,
+  scratchChanges,
+} from './changes.ts';
 import { copyScratch } from './scratch-copy.ts';
 import { checkSliceSyntax } from './slice-syntax.ts';
 
@@ -39,7 +46,8 @@ import { checkSliceSyntax } from './slice-syntax.ts';
 // oid and mode, the way the Changes tab compares a copy with its base.
 
 type Slice = ChatPlanState['slices'][number];
-type State = { oid: string; mode: string } | null;
+type State = Pick<CandidateHash, 'oid' | 'mode'> | null;
+type StartState = (NonNullable<State> & { bytes?: number }) | null;
 
 /**
  * The slices that may open their builder turn now, in plan order: queued, every dependency done,
@@ -79,6 +87,7 @@ export function laneFolder(threadScratch: string, sliceId: number): string {
 
 export const laneCopy = (folder: string) => join(folder, 'copy');
 const startFile = (folder: string) => join(folder, 'start.json');
+const startBytes = (folder: string) => join(folder, 'start-bytes');
 const ownFile = (folder: string) => join(folder, 'own.json');
 
 /**
@@ -105,10 +114,21 @@ export function prepareLaneCopy(input: {
     name: basename(root),
   });
   const moved = changedPaths(plan, hashCandidateFiles(threadScratch, root, plan));
-  const start: Record<string, State> = {};
+  const start: Record<string, StartState> = Object.create(null);
+  let room = DIFF_READ_BYTES;
   for (const { path, next } of moved) {
-    start[path] = next ? { oid: next.oid, mode: next.mode } : null;
+    start[path] = next ? { oid: next.oid, mode: next.mode, bytes: next.bytes } : null;
     put(copy, path, next ? join(threadScratch, path) : null, next?.mode);
+    if (!next || next.bytes > room) continue;
+    const target = join(startBytes(folder), next.oid);
+    if (existsSync(target)) continue;
+    try {
+      mkdirSync(startBytes(folder), { recursive: true, mode: 0o700 });
+      copyFileSync(join(copy, path), target, constants.COPYFILE_FICLONE);
+      room -= next.bytes;
+    } catch {
+      // An inherited file whose bytes cannot be kept still has its path in the review.
+    }
   }
   writeFileSync(startFile(folder), JSON.stringify(start), { mode: 0o600 });
 }
@@ -338,7 +358,9 @@ export function replayLane(input: {
 function laneState(root: string, base: string, folder: string, checkpoint?: LaneCheckpoint) {
   const plan = scratchPlan(root, base);
   const start = new Map(
-    Object.entries(JSON.parse(readFileSync(startFile(folder), 'utf8')) as Record<string, State>),
+    Object.entries(
+      JSON.parse(readFileSync(startFile(folder), 'utf8')) as Record<string, StartState>,
+    ),
   );
   const baseOf = new Map(plan.files.map((file) => [file.path, file]));
   const startOf = (path: string): State => {
@@ -350,7 +372,7 @@ function laneState(root: string, base: string, folder: string, checkpoint?: Lane
     const files = hashCandidateFiles(checkpoint.copy, root, plan);
     if (treeDigest(files) !== treeDigest(checkpoint.files))
       throw Error('The checked slice copy changed.');
-    return { plan, lane: byPath(files), startOf, changed: checkpoint.paths };
+    return { plan, lane: byPath(files), startOf, changed: checkpoint.paths, start, baseOf };
   }
   const lane = byPath(hashCandidateFiles(laneCopy(folder), root, plan));
   const paths = new Set([
@@ -358,7 +380,29 @@ function laneState(root: string, base: string, folder: string, checkpoint?: Lane
     ...start.keys(),
   ]);
   const changed = [...paths].sort().filter((path) => !same(stateOf(lane.get(path)), startOf(path)));
-  return { plan, lane, startOf, changed };
+  return { plan, lane, startOf, changed, start, baseOf };
+}
+
+/** Review compares with the slice's start, including inherited edits to the same file. */
+export function laneChanges(root: string, base: string, folder: string) {
+  const { lane, changed, start, baseOf } = laneState(root, base, folder);
+  const copy = laneCopy(folder);
+  const entries: ListedChange[] = changed.map((path) => {
+    const inherited = start.get(path);
+    const old = start.has(path)
+      ? inherited && { path, ...inherited, bytes: inherited.bytes ?? 0, hash: '' }
+      : baseOf.get(path);
+    return { path, old: old ?? undefined, next: lane.get(path) };
+  });
+  return scratchChanges(root, copy, base, true, { entries }, (entry) => {
+    const { old } = entry;
+    if (!old || !start.has(entry.path)) return readSides(root, copy, entry);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(old.oid)) return null;
+    const before = join(startBytes(folder), old.oid);
+    if (!existsSync(before)) return null;
+    const { next } = readSides(root, copy, { ...entry, old: undefined });
+    return { old: { content: readFileSync(before), mode: old.mode }, next };
+  });
 }
 
 const FILE_CHARACTERS = 16_000;

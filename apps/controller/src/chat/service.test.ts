@@ -3593,9 +3593,8 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       unplugged: true,
     },
     {
-      // The thread copy replaced a base link, which never reaches a slice copy. The read-only
-      // slice's packet lists what its own copy changed against the base, so it lists nothing.
-      name: "a read-only slice's packet carries its own copy's diff, not the thread copy's",
+      // The thread copy replaced a base link, which never reaches the slice copy or its diff.
+      name: "a read-only slice's thread diff reads its own copy",
       slices: [{ ...slice(1, 'hard'), readOnly: true }],
       openai: [],
       local: [[reply('Read it.')]],
@@ -3925,12 +3924,13 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       assert.ok(lines.includes('Slice 2 finished: 1 file merged.'), row.name);
     }
     if ('linked' in row) {
-      const asked = local.requests.at(-1);
+      const asked = local.requests.at(-1) as ChatTurnRequest | undefined;
       assert.equal(asked?.role, 'ask', row.name);
       assert.ok(asked?.scratch.directory.endsWith(join('slices', '1', 'copy')), row.name);
-      assert.match(
-        asked?.prompt ?? '',
-        /^\[observation\] Files changed in the scratch copy against the base commit \w{7}, read now:\nNo files changed yet\.$/m,
+      assert.doesNotMatch(asked.prompt, /\[observation\]|NOTES\.md/, row.name);
+      assert.deepEqual(
+        service.threadReads(taskId, asked.scratch.directory, asked.turnId).diff({}),
+        { diff: '', more: null },
         row.name,
       );
       assert.ok(lines.includes('Slice 1 finished. No files changed.'), row.name);
@@ -8558,8 +8558,10 @@ test("a slice's gate runs in its own copy before the merge, a failure repairs wi
       for (const fix of plan.local.requests) {
         assert.equal(fix.role, 'fixer');
         assert.ok(fix.scratch.directory.endsWith(join('slices', '1', 'copy')));
-        assert.match(fix.prompt, /^The project checks failed in the scratch copy\./);
+        assert.match(fix.prompt, /^The project checks failed in the scratch copy\./m);
         assert.match(fix.prompt, /gate: expected 3 got 2/);
+        assert.match(fix.prompt, /\.\/node_modules\/tiny\/index\.js/);
+        assert.doesNotMatch(fix.prompt, /\/slices\/1\/copy/);
       }
       assert.equal(plan.local.requests.length, row.local.length);
       const merged = join(plan.scratch, 'a.txt');
@@ -10249,6 +10251,8 @@ test('Local review and repair see completed slices and the work that still depen
 }, async (t) => {
   const now = createTestClock().now();
   const files = ['shared.txt', 'first-reader.txt', 'second-reader.txt'];
+  const original =
+    'Keep shared data available.\nFor an eligible task missing a required tag, record a tag-mismatch exclusion.';
   const plan = {
     planId: 'p1',
     goal: 'Add shared data and two readers.',
@@ -10281,9 +10285,9 @@ test('Local review and repair see completed slices and the work that still depen
   const local = createScriptedChatAdapter({
     family: 'local',
     turns: [
-      write(files[0], 'shared data\n'),
+      [...write(files[0], 'shared data\n'), ...write('earlier.txt', 'earlier merge\n')],
       pass,
-      write(files[1], 'drops input\n'),
+      [...write(files[1], 'drops input\n'), ...write(files[0], 'shared data\nreader added\n')],
       textReply(`${findings}\nFindings: 2`),
       write(files[1], 'preserves input\n'),
       pass,
@@ -10330,7 +10334,7 @@ test('Local review and repair see completed slices and the work that still depen
       event.type === 'conversation.entry' &&
       /^(Crew finished|Plan stopped|Plan paused)/.test((event.payload as { text: string }).text),
   );
-  assert.equal(fixture.send(plan.goal, choice).outcome, 'applied');
+  assert.equal(fixture.send(original, choice).outcome, 'applied');
   assert.match(((await ended).payload as { text: string }).text, /^Crew finished/);
   const sliceTurns = new Set(
     fixture
@@ -10343,6 +10347,7 @@ test('Local review and repair see completed slices and the work that still depen
     requests.map(({ role }) => role),
     ['assistant', 'reviewer', 'fixer', 'reviewer'],
   );
+  for (const request of requests) assert.ok(request.prompt.includes(original));
   for (const request of requests.slice(1)) {
     assert.match(request.prompt, /Scope of slice 2.*first-reader\.txt/s);
     assert.match(request.prompt, /Pending slice 3 depends on this work: Add a second reader/);
@@ -10350,11 +10355,17 @@ test('Local review and repair see completed slices and the work that still depen
     assert.match(request.prompt, /Merged slice 1: Add shared data/);
     assert.match(request.prompt, /Check related files when needed/);
   }
-  assert.match(requests[1].systemContext, /Review the current slice/);
+  const review = requests[1] as ChatTurnRequest;
+  assert.match(review.systemContext, /Review the current slice. Later slices may use its exports/);
+  assert.match(review.systemContext, /^> \+reader added$/m);
+  assert.doesNotMatch(review.systemContext, /earlier\.txt|^> \+shared data$/m);
+  const diff = service.threadReads(taskId, review.scratch.directory, review.turnId).diff({}).diff;
+  assert.match(diff, /^\+reader added$/m);
+  assert.doesNotMatch(diff, /earlier\.txt|^\+shared data$/m);
   assert.match(requests[2].prompt, /Fix the defects that apply/);
   assert.ok(requests[2].prompt.includes(findings));
   const scratch = chatScratchDirectory(dirname(root), taskId);
-  assert.equal(readFileSync(join(scratch, files[0]), 'utf8'), 'shared data\n');
+  assert.equal(readFileSync(join(scratch, files[0]), 'utf8'), 'shared data\nreader added\n');
   assert.equal(readFileSync(join(scratch, files[1]), 'utf8'), 'preserves input\n');
 });
 

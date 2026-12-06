@@ -56,7 +56,7 @@ const HUNK_FILE_BYTES = 4 * 1024 * 1024;
 
 // The most file bytes one comparison reads for patches. A larger change set still lists every
 // path, and the files past this limit say so in place of a patch.
-const DIFF_READ_BYTES = 64 * 1024 * 1024;
+export const DIFF_READ_BYTES = 64 * 1024 * 1024;
 
 /** The paths whose bytes or mode differ from the base, sorted. Links the copy changed are apart. */
 export function changedPaths(
@@ -299,7 +299,9 @@ export function scratchChanges(
   scratch: string,
   base: string,
   patches = true,
-  listing = listChanges(repository, scratch, base),
+  listing: Pick<ChangeListing, 'entries'> = listChanges(repository, scratch, base),
+  sidesOf: (entry: ListedChange) => ReturnType<typeof readSides> | null = (entry) =>
+    readSides(repository, scratch, entry),
 ): FileDiff[] {
   const files: FileDiff[] = [];
   let budget = patches ? TOTAL_PATCH_BYTES : 0;
@@ -317,8 +319,8 @@ export function scratchChanges(
         notice = true;
       } else {
         read += size;
-        const sides = readSides(repository, scratch, entry);
-        const hunks = fileHunks(path, sides.old, sides.next);
+        const sides = sidesOf(entry);
+        const hunks = sides ? fileHunks(path, sides.old, sides.next) : null;
         diff = hunks
           ? { path, additions: hunks.additions, deletions: hunks.deletions, patch: hunks.patch }
           : { path, additions: 0, deletions: 0, patch: null };

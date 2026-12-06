@@ -237,6 +237,10 @@ const offeredTools = (request: ChatTurnRequest, threads = false): readonly Local
 // 2,048 and 30 percent of C, so a small window still gets a usable reply and a large one a reply
 // in proportion. Reasoning counts inside R. The rule lives in contracts as `localBudget`.
 const MAP_SHARE = 0.18;
+// The first plan needs an outline to pick files. Leave room to read those files in the same turn.
+const COLD_PLAN_MAP_SHARE = 0.09;
+// A slice with preloaded source still needs room to ground an edit in another file.
+const SCOPE_READ_RESERVE = 512;
 // The outline ranks files by imports and fits a token budget, so a sample of a large copy serves.
 const MAP_FILES = 50_000;
 const SUMMARY_SHARE = 0.6;
@@ -291,18 +295,17 @@ function systemPrompt(request: ChatTurnRequest, threads: boolean) {
   return [
     request.systemContext,
     '',
-    'You work through tools. Search for names and read the lines you need before you answer. Paths are relative to the project root.',
+    'Use project-relative paths. Search first and read narrowly.',
     // Some chat templates have no native tool calls. The loop reads this form from the reply.
-    `Call one tool at a time: ${names.slice(0, -1).join(', ')} or ${names.at(-1)}. If you have no native tool calling, write the call as ${TEXT_CALL_EXAMPLE} and end your reply there.`,
-    `Tool results are bounded: read_range returns at most ${READ_LINES} lines, search at most ${SEARCH_HITS} hits, and run the last ${RUN_TAIL_LINES} lines of output within ${RUN_SECONDS} seconds.`,
-    'Read narrow ranges. A partial range gives the next start. Every result takes room in the context.',
-    ...(threads
-      ? [
-          'The thread tools only read earlier turns, diffs and checks of this thread. Ask for one turn or one diff page at a time.',
-        ]
-      : []),
-    'Use edit for exact replacements in existing files and write only for new files. The person may decline an edit or a command; continue without it.',
-    `You can make at most ${MAX_TOOL_CALLS} tool calls in one turn. Your reasoning and your reply share one token budget, so keep both short.`,
+    `Call one tool at a time: ${names.join(', ')}. Without native tool calls, write ${TEXT_CALL_EXAMPLE} and end the reply there.`,
+    `read_range returns up to ${READ_LINES} lines and search up to ${SEARCH_HITS} hits. Partial reads give the next start.`,
+    ...(threads ? ['Page thread reads one turn or diff page at a time.'] : []),
+    ...(request.readOnly
+      ? []
+      : [
+          `Use edit for exact replacements and write for new files. run returns the last ${RUN_TAIL_LINES} lines within ${RUN_SECONDS} seconds. Continue if the person declines a call.`,
+        ]),
+    `Use up to ${MAX_TOOL_CALLS} tool calls. Reasoning and reply share one budget.`,
   ].join('\n');
 }
 
@@ -391,8 +394,20 @@ async function buildPrompt(
   let left = room - (await count(system)) - (await count(message));
   if (left < 0) return { kind: 'too-large', tokens: room - left };
 
-  const mapBudget = Math.min(Math.floor(contextLength * MAP_SHARE), left);
-  if (!synthesis && mapBudget >= 64) {
+  const firstPlan = request.role === 'orchestrator' && request.threadTools === false;
+  const mapShare = firstPlan ? COLD_PLAN_MAP_SHARE : MAP_SHARE;
+  const mapBudget = Math.min(Math.floor(contextLength * mapShare), left);
+  if (!synthesis && request.localSliceScope) {
+    for (const scope of new Set([request.localSliceScope.text, request.localSliceScope.outline])) {
+      if (!scope) continue;
+      const section = `\n\n${scope}`;
+      const tokens = await model.countTokens(section);
+      if (tokens + SCOPE_READ_RESERVE > left) continue;
+      system += section;
+      left -= tokens;
+      break;
+    }
+  } else if (!synthesis && request.slice === undefined && mapBudget >= 64) {
     try {
       const root = request.scratch.directory;
       const map = cachedRepoMap(join(request.work.home, 'chat', 'repo-maps'), {
@@ -815,7 +830,12 @@ export function localChatAdapter(deps: {
   return {
     family: 'local',
     startTurn: (request, emit) =>
-      startLocalTurn(deps.connect, request, emit, deps.threadReader?.(request) ?? null),
+      startLocalTurn(
+        deps.connect,
+        request,
+        emit,
+        request.threadTools === false ? null : (deps.threadReader?.(request) ?? null),
+      ),
   };
 }
 
