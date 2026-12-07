@@ -78,7 +78,7 @@ test('a changed digest does not pass the identity check', () => {
     const path = bin(root, script);
     assert.throws(
       () => assertXaiIdentity({ version: '1.2.3', sha256: 'ab'.repeat(32), executable: path }),
-      /changed/,
+      /digest check/,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

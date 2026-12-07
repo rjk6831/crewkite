@@ -34,9 +34,11 @@ import {
   type Event,
   googleTermsCurrent,
   isOpenAiLocalEndpoint,
+  MAX_FRAME_BYTES,
   type ModelCatalogObservation,
   ModelCatalogObservationSchema,
   type Observation,
+  type XaiSetup,
   ObservationSchema,
   type Project,
   ProjectSchema,
@@ -115,7 +117,7 @@ import {
   recordGoogleAgent,
   scanGoogleAgents,
 } from '../providers/google/acp/agents.ts';
-import type { AcpSpawn } from '../providers/google/acp/client.ts';
+import type { AcpSpawn, XaiClientIdentity } from '../providers/google/acp/client.ts';
 import type { AcpInstallDependencies } from '../providers/google/acp/install.ts';
 import type { GoogleAcpInstallation } from '../providers/google/acp/install-operation.ts';
 import {
@@ -178,7 +180,13 @@ import type { ChatClientResolution, NativeProfileResolution } from '../providers
 import type { startReplacement } from '../providers/openai/replacement.ts';
 import { xaiChatAdapter } from '../providers/xai/chat.ts';
 import { connectXai } from '../providers/xai/connect.ts';
-import { resolveXaiClient, xaiPreviewReady } from '../providers/xai/profile.ts';
+import {
+  assertXaiIdentity,
+  resolveXaiClient,
+  resolveXaiLaunch,
+  XaiProofBodySchema,
+  xaiPreviewReady,
+} from '../providers/xai/profile.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
 import { fanOut } from '../recipes/events.ts';
@@ -2329,7 +2337,14 @@ export class Controller {
         this.chat().threadReads(request.taskId, request.scratch.directory, request.turnId),
     });
     const xai = xaiChatAdapter({
-      resolve: () => resolveXaiClient().client,
+      resolve: () => {
+        const setup = this.store.xaiSetup();
+        return resolveXaiLaunch({
+          setup,
+          proved: this.xaiProofMatches(setup),
+          save: (client) => this.saveXaiClient(client),
+        });
+      },
       spawn: this.options.xaiSpawn,
     });
     return new Map<ChatFamily, ChatAdapter>([
@@ -2341,10 +2356,66 @@ export class Controller {
     ]);
   }
 
+  /** The stored proof names the same copy as the setup row. A missing or different proof does not. */
+  private xaiProofMatches(setup: XaiSetup): boolean {
+    if (!setup.proofId || !setup.client) return false;
+    try {
+      const body = this.readXaiProof(setup.proofId);
+      return (
+        body.sha256 === setup.client.sha256 && body.executable === setup.client.executable
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private readXaiProof(proofId: string) {
+    const artifact = this.store.get<Artifact>('artifact', proofId);
+    if (!artifact || artifact.bytes > MAX_FRAME_BYTES)
+      throw new Error('Grok failed the proof check.');
+    const bytes = this.artifacts.read(artifact.hash);
+    if (bytes.length !== artifact.bytes) throw new Error('Grok failed the proof check.');
+    return XaiProofBodySchema.parse(
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
+    );
+  }
+
+  private xaiProofArtifact(client: XaiClientIdentity) {
+    return this.nativeArtifact({
+      profileId: 'xai-grok-v1' as const,
+      version: client.version,
+      sha256: client.sha256,
+      executable: client.executable,
+    });
+  }
+
+  /** Save the digest and proof id of a copy that passed, before that copy is launched. */
+  private saveXaiClient(client: XaiClientIdentity) {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      this.store.putXaiSetup({
+        ...current,
+        connected: true,
+        client,
+        proofId: this.xaiProofArtifact(client).id,
+        revision: current.revision + 1,
+      });
+    });
+  }
+
   private async connectXai(): Promise<CommandResult> {
     const found = resolveXaiClient();
     const client = found.client;
     if (!client) return { outcome: 'blocked', reason: 'client-missing', next: found.line };
+    try {
+      assertXaiIdentity(client);
+    } catch (error) {
+      return {
+        outcome: 'blocked',
+        reason: 'xai-connect-failed',
+        next: error instanceof Error ? error.message : found.line,
+      };
+    }
     if (!this.store.xaiSetup().acknowledged)
       return {
         outcome: 'blocked',
@@ -2363,6 +2434,7 @@ export class Controller {
           ...current,
           connected: true,
           client,
+          proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
           revision: current.revision + 1,
         });

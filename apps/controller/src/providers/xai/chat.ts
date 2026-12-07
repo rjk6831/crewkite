@@ -23,6 +23,7 @@ import {
   XAI_MISSING,
   XAI_SIGN_IN,
   XAI_SIGN_IN_NEXT,
+  XaiProofError,
   xaiTurnEnvironment,
 } from './profile.ts';
 
@@ -198,7 +199,22 @@ export function xaiChatAdapter(deps: {
             );
             return done(state.stop, state.failure, assistant, sessionId, changed, request);
           }
-          const client = deps.resolve(request);
+          let client: XaiClientIdentity | null;
+          try {
+            client = deps.resolve(request);
+          } catch (error) {
+            if (!(error instanceof XaiProofError)) throw error;
+            finish(
+              'error',
+              chatFailure({
+                stage: 'launch',
+                kind: 'client-missing',
+                message: error.message,
+                nextAction: 'This copy cannot run until the check passes.',
+              }),
+            );
+            return done(state.stop, state.failure, assistant, sessionId, changed, request);
+          }
           if (!client) {
             finish(
               'error',

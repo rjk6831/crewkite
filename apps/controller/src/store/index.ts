@@ -922,6 +922,7 @@ export class Store {
             creditSpending: false,
             connected: false,
             client: null,
+            proofId: null,
             models: [],
           },
     );

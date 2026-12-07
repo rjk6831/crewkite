@@ -2,9 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import type { XaiSetup } from '@crewkite/contracts';
+import { z } from 'zod';
 import { clientFileTrust } from '../client-versions.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import type { XaiClientIdentity } from '../google/acp/client.ts';
+import { acpExecutableCheck, type AcpExecutableCheck } from '../google/acp/profile.ts';
 import { type Host, platformGate } from '../platform.ts';
 
 /** The only launch line. No flag here skips a permission prompt. */
@@ -34,21 +37,96 @@ export function xaiTurnEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv
   return result;
 }
 
-/** Path, owner and digest. A shared-write file or a changed digest does not run. */
+/** The shared executable check failed. The message names the check. */
+export class XaiProofError extends Error {
+  readonly check: AcpExecutableCheck | 'proof';
+  constructor(check: AcpExecutableCheck | 'proof') {
+    super(`Grok failed the ${check} check.`);
+    this.check = check;
+  }
+}
+
+/** Path, owner and digest, through the same check a managed executable uses. */
 export function assertXaiIdentity(client: XaiClientIdentity): XaiClientIdentity {
-  const path = realpathSync(client.executable);
-  if (
-    path !== client.executable ||
-    clientFileTrust(
-      lstatSync(path),
-      MAXIMUM_BYTES,
-      process.getuid?.(),
-      lstatSync(dirname(path)),
-    ) !== 'trusted' ||
-    fileDigestSync(path) !== client.sha256
-  )
-    throw new Error('Managed executable changed.');
+  const check = acpExecutableCheck(client.executable, client.sha256, MAXIMUM_BYTES, false);
+  if (check) throw new XaiProofError(check);
   return client;
+}
+
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+
+/** The artifact Connect stores for the copy that passed. A turn reads this digest, not a fresh hash. */
+export const XaiProofBodySchema = z.strictObject({
+  profileId: z.literal('xai-grok-v1'),
+  version: z.string().min(1).max(64),
+  sha256: hash,
+  executable: z.string().min(1).max(4096),
+});
+
+export type XaiTurnDecision =
+  | { action: 'missing' }
+  | { action: 'run'; client: XaiClientIdentity }
+  | { action: 'reprove'; client: XaiClientIdentity }
+  | { action: 'refuse'; check: AcpExecutableCheck | 'proof' };
+
+/**
+ * Compare the grok on PATH with the digest of the copy that passed. A match runs that copy.
+ * A different file is proved again: it may run only after the same checks pass. A failed check
+ * is named and the file does not run.
+ */
+export function xaiTurnClient(
+  saved: XaiClientIdentity | null,
+  proved: boolean,
+  environment: NodeJS.ProcessEnv = process.env,
+  search: { directories?: readonly string[]; host?: Host } = {},
+): XaiTurnDecision {
+  if (!saved || !proved) return saved ? { action: 'refuse', check: 'proof' } : { action: 'missing' };
+  const opened = openXai(environment, search);
+  if (!opened.ok) return { action: 'missing' };
+  if (!opened.executable) return { action: 'refuse', check: 'path' };
+  let check: AcpExecutableCheck | null;
+  try {
+    check = acpExecutableCheck(opened.executable, saved.sha256, MAXIMUM_BYTES, false);
+  } catch {
+    return { action: 'refuse', check: 'path' };
+  }
+  if (check === null && opened.executable === saved.executable)
+    return { action: 'run', client: saved };
+  if (check && check !== 'digest') return { action: 'refuse', check };
+  const sha256 = fileDigestSync(opened.executable, { reuse: false });
+  const again = acpExecutableCheck(opened.executable, sha256, MAXIMUM_BYTES, false);
+  if (again) return { action: 'refuse', check: again };
+  return {
+    action: 'reprove',
+    client: {
+      version: versionOf(opened.executable, opened.turn) ?? saved.version,
+      sha256,
+      executable: opened.executable,
+    },
+  };
+}
+
+/**
+ * The client a turn may launch. A changed binary is saved by `save` before it is returned, so
+ * nothing runs on a digest that was not stored. A failed check throws and returns no client.
+ */
+export function resolveXaiLaunch(deps: {
+  setup: XaiSetup;
+  environment?: NodeJS.ProcessEnv;
+  search?: { directories?: readonly string[]; host?: Host };
+  proved: boolean;
+  save: (client: XaiClientIdentity) => void;
+}): XaiClientIdentity | null {
+  const decision = xaiTurnClient(
+    deps.setup.client,
+    deps.proved && deps.setup.proofId !== null,
+    deps.environment,
+    deps.search,
+  );
+  if (decision.action === 'missing') return null;
+  if (decision.action === 'refuse') throw new XaiProofError(decision.check);
+  if (decision.action === 'reprove') deps.save(decision.client);
+  return decision.client;
 }
 
 export function xaiStatusLine(facts: {
@@ -82,22 +160,22 @@ function versionOf(executable: string, environment: NodeJS.ProcessEnv): string |
   return match?.[1] ?? null;
 }
 
-/**
- * Find `grok` on PATH. The sign-in stays in the real home, the same way Google's client does.
- * CrewKite does not read that file.
- */
-export function resolveXaiClient(
-  environment: NodeJS.ProcessEnv = process.env,
-  search: { directories?: readonly string[]; host?: Host } = {},
-): XaiResolution {
+type Opened =
+  | { ok: false; line: string }
+  | { ok: true; turn: NodeJS.ProcessEnv; host: Host; executable: string | null };
+
+function openXai(
+  environment: NodeJS.ProcessEnv,
+  search: { directories?: readonly string[]; host?: Host },
+): Opened {
   const host = search.host ?? process;
   const gate = platformGate('xai', host);
-  if (!gate.allowed) return { client: null, line: gate.line };
+  if (!gate.allowed) return { ok: false, line: gate.line };
   let turn: NodeJS.ProcessEnv;
   try {
     turn = xaiTurnEnvironment(environment);
   } catch (error) {
-    return { client: null, line: error instanceof Error ? error.message : XAI_HOME };
+    return { ok: false, line: error instanceof Error ? error.message : XAI_HOME };
   }
   let executable: string | null = null;
   for (const directory of directoriesOf(environment, search.directories)) {
@@ -112,15 +190,33 @@ export function resolveXaiClient(
       // The next directory may hold it.
     }
   }
+  return { ok: true, turn, host, executable };
+}
+
+/**
+ * Find `grok` on PATH. The sign-in stays in the real home, the same way Google's client does.
+ * CrewKite does not read that file. The digest here is of the file just found. A turn compares
+ * it with the digest saved at Connect and does not treat this hash as that proof.
+ */
+export function resolveXaiClient(
+  environment: NodeJS.ProcessEnv = process.env,
+  search: { directories?: readonly string[]; host?: Host } = {},
+): XaiResolution {
+  const opened = openXai(environment, search);
+  if (!opened.ok) return { client: null, line: opened.line };
+  const { executable, turn, host } = opened;
   if (!executable)
     return {
       client: null,
       line: xaiStatusLine({ installed: false, version: null, platform: host.platform }),
     };
-  const stat = lstatSync(executable);
   if (
-    clientFileTrust(stat, MAXIMUM_BYTES, process.getuid?.(), lstatSync(dirname(executable))) !==
-    'trusted'
+    clientFileTrust(
+      lstatSync(executable),
+      MAXIMUM_BYTES,
+      process.getuid?.(),
+      lstatSync(dirname(executable)),
+    ) !== 'trusted'
   )
     return { client: null, line: XAI_UNTRUSTED };
   const version = versionOf(executable, turn);

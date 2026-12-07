@@ -393,6 +393,7 @@ test('an upgrade from schema 34 gains the xai setup record and a saved record ro
       creditSpending: false,
       connected: false,
       client: null,
+      proofId: null,
       models: [],
     });
     const saved = {
@@ -407,6 +408,7 @@ test('an upgrade from schema 34 gains the xai setup record and a saved record ro
         sha256: 'ab'.repeat(32),
         executable: '/usr/local/bin/grok',
       },
+      proofId: null,
       models: ['grok-4.7'],
     };
     store.transaction(() => store.putXaiSetup(saved));
