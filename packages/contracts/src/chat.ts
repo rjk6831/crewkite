@@ -1510,7 +1510,7 @@ export const CancelChatPlanPayloadSchema = z.strictObject({
 /** Sent when a model read ends, so open pickers read the catalog again. */
 export const ChatCatalogChangeSchema = z.strictObject({
   /** Google sends it when a check of its agent copies ends, with the models of the copy in use. */
-  family: z.enum(['openai', 'anthropic', 'google']),
+  family: z.enum(['openai', 'anthropic', 'google', 'xai']),
   models: z.number().int().min(0).max(64),
   /** What went wrong, in words for the person. Null when the read stored a list. */
   reason: z.string().min(1).max(400).nullable(),
@@ -1691,7 +1691,7 @@ export const ChatCreditsSchema = z.strictObject({
   observedAt: timestamp,
 });
 export type ChatCredits = z.infer<typeof ChatCreditsSchema>;
-export const CreditFamilySchema = z.enum(['openai', 'anthropic']);
+export const CreditFamilySchema = z.enum(['openai', 'anthropic', 'xai']);
 /**
  * The person's default model for one family, from Settings. Work that moves to the family on its
  * own, such as an automatic handoff, starts on it. Null hands the choice back to the client.
@@ -1706,6 +1706,13 @@ export const SetCreditSpendingPayloadSchema = z.strictObject({
   family: CreditFamilySchema,
   allowed: z.boolean(),
 });
+/** Turns the Grok preview on or off and records the one-time acknowledgment. */
+export const SetXaiPreviewPayloadSchema = z.strictObject({
+  enabled: z.boolean(),
+  acknowledged: z.boolean(),
+});
+/** Connect runs initialize, cached_token and session/new. It sends no prompt. */
+export const ConnectXaiPayloadSchema = z.strictObject({});
 
 export const ChatCatalogEntrySchema = z.strictObject({
   family: ChatFamilySchema,

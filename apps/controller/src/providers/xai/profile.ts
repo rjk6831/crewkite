@@ -19,6 +19,11 @@ export const XAI_UNTRUSTED = 'Grok Build is installed, but this copy is not one 
 export const XAI_BUILDER =
   'The Grok client has no verified mode for asking before it edits. Run Connect Grok again.';
 
+/** A recipe may name Grok only after the preview acknowledgment. Until then it is pending. */
+export function xaiPreviewReady(acknowledged: boolean): 'terms-pending' | null {
+  return acknowledged ? null : 'terms-pending';
+}
+
 const MAXIMUM_BYTES = 512 * 1024 * 1024;
 
 /** Child environment before the ACP whitelist. HOME must be the real home. PATH may pass. */

@@ -11,6 +11,7 @@ import {
   type ClientVersionStatus,
   type LocalSetup,
   type Observation,
+  type XaiSetup,
 } from '@crewkite/contracts';
 import type { OpenAiCreditReading } from '../commands/schemas.ts';
 import { anthropicChatAccepts } from '../providers/anthropic/chat.ts';
@@ -84,6 +85,8 @@ export type ChatCatalogInput = {
   };
   /** The person's Allow credit spending switch per family. Off when left out. */
   creditSpending?: Partial<Record<'openai' | 'anthropic', boolean>>;
+  /** The Grok preview record. Absent reads as off. */
+  xai?: XaiSetup;
   /** The database that holds the chat turns, for each family's last turn stats. Null stats without it. */
   turns?: Pick<DatabaseSync, 'prepare'>;
   nowMs: number;
@@ -99,10 +102,12 @@ export type CatalogObservation = Pick<
  */
 export function buildChatCatalog(input: ChatCatalogInput): ChatCatalogRead {
   return ChatCatalogReadSchema.parse({
-    families: [openai(input), anthropic(input), google(input), local(input)].map((value) => ({
-      ...value,
-      unlisted: unlisted[value.family],
-    })),
+    families: [openai(input), anthropic(input), google(input), local(input), xai(input)].map(
+      (value) => ({
+        ...value,
+        unlisted: unlisted[value.family],
+      }),
+    ),
   });
 }
 
@@ -253,6 +258,43 @@ function google(input: ChatCatalogInput): Entry {
           ...(declared.embeddedContext ? ['*/*'] : []),
         ]
       : null,
+  };
+}
+
+function xai(input: ChatCatalogInput): Entry {
+  const setup = input.xai;
+  const enabled = setup?.enabled === true;
+  const acknowledged = setup?.acknowledged === true;
+  const hasClient = setup?.client !== null && setup?.client !== undefined;
+  const connected = enabled && acknowledged && setup?.connected === true && hasClient;
+  const models = (setup?.models ?? []).map((model) =>
+    chatModel(model, ['default'], 'default', { source: 'live' }),
+  );
+  const base = entry(
+    input,
+    'xai',
+    hasClient,
+    hasClient ? undefined : 'client-missing',
+    models,
+    models[0]?.model,
+  );
+  return {
+    ...base,
+    optional: true,
+    enabled,
+    connected,
+    needsConnect: enabled && !connected,
+    creditSpending: setup?.creditSpending === true,
+    defaultModel: connected ? (models[0]?.model ?? null) : null,
+    reason: !enabled
+      ? null
+      : !acknowledged
+        ? 'terms-pending'
+        : connected
+          ? null
+          : hasClient
+            ? 'connect-required'
+            : 'client-missing',
   };
 }
 

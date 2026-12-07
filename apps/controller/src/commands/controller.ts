@@ -115,6 +115,7 @@ import {
   recordGoogleAgent,
   scanGoogleAgents,
 } from '../providers/google/acp/agents.ts';
+import type { AcpSpawn } from '../providers/google/acp/client.ts';
 import type { AcpInstallDependencies } from '../providers/google/acp/install.ts';
 import type { GoogleAcpInstallation } from '../providers/google/acp/install-operation.ts';
 import {
@@ -175,6 +176,9 @@ import {
 } from '../providers/openai/native-discovery.ts';
 import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { startReplacement } from '../providers/openai/replacement.ts';
+import { xaiChatAdapter } from '../providers/xai/chat.ts';
+import { connectXai } from '../providers/xai/connect.ts';
+import { resolveXaiClient, xaiPreviewReady } from '../providers/xai/profile.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
 import { fanOut } from '../recipes/events.ts';
@@ -282,6 +286,8 @@ export type ControllerOptions = {
   nativeProfile?: () => NativeProfileResolution;
   nativeProfiles?: () => NativeProfileResolution[];
   nativeSpawn?: Parameters<typeof startReplacement>[2]['spawn'];
+  /** Test seam for the Grok process. Production leaves it unset. */
+  xaiSpawn?: AcpSpawn;
   anthropicUsageReader?: Parameters<
     typeof import('../providers/anthropic/native-usage-reader.ts').startAnthropicUsageReader
   >[1];
@@ -829,6 +835,8 @@ export class Controller {
             if (!family?.connected) return 'not-connected';
             if (!this.chatSelection(selection, families)) return 'model-unknown';
             if (selection.family === 'google' && !terms) return 'terms-pending';
+            if (selection.family === 'xai' && xaiPreviewReady(this.store.xaiSetup().acknowledged))
+              return 'terms-pending';
             return null;
           });
         }),
@@ -1451,6 +1459,7 @@ export class Controller {
         openai: this.store.creditSpending('openai'),
         anthropic: this.store.creditSpending('anthropic'),
       },
+      xai: this.store.xaiSetup(),
       windows: [
         ...this.store.list<Observation>('window').map((observation) => ({
           family: this.store.get<Route>('route', observation.routeId)?.family,
@@ -2319,12 +2328,53 @@ export class Controller {
       threadReader: (request) =>
         this.chat().threadReads(request.taskId, request.scratch.directory, request.turnId),
     });
+    const xai = xaiChatAdapter({
+      resolve: () => resolveXaiClient().client,
+      spawn: this.options.xaiSpawn,
+    });
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
       ['anthropic', anthropic],
       ['google', google],
       ['local', local],
+      ['xai', xai],
     ]);
+  }
+
+  private async connectXai(): Promise<CommandResult> {
+    const found = resolveXaiClient();
+    const client = found.client;
+    if (!client) return { outcome: 'blocked', reason: 'client-missing', next: found.line };
+    if (!this.store.xaiSetup().acknowledged)
+      return {
+        outcome: 'blocked',
+        reason: 'terms-pending',
+        next: 'Acknowledge the Grok preview in Settings, then Connect Grok.',
+      };
+    try {
+      const connected = await connectXai({
+        client,
+        environment: process.env,
+        spawn: this.options.xaiSpawn,
+      });
+      this.store.transaction(() => {
+        const current = this.store.xaiSetup();
+        this.store.putXaiSetup({
+          ...current,
+          connected: true,
+          client,
+          models: connected.models,
+          revision: current.revision + 1,
+        });
+      });
+      return { outcome: 'applied' };
+    } catch (error) {
+      return {
+        outcome: 'blocked',
+        reason: 'xai-connect-failed',
+        next: error instanceof Error ? error.message : 'Grok is not signed in.',
+      };
+    }
   }
 
   async execute(input: unknown, principal: string): Promise<CommandResult> {
@@ -2386,6 +2436,19 @@ export class Controller {
         this.outputReads.delete(reading);
       }
     }
+    if (command.command === 'SetXaiPreview') {
+      return this.store.transaction(() => {
+        const current = this.store.xaiSetup();
+        this.store.putXaiSetup({
+          ...current,
+          enabled: command.payload.enabled,
+          acknowledged: command.payload.acknowledged,
+          revision: current.revision + 1,
+        });
+        return { outcome: 'applied' };
+      });
+    }
+    if (command.command === 'ConnectXai') return this.connectXai();
     if (command.command === 'AcknowledgeGoogleTerms') {
       const acknowledged = this.store.transaction(() =>
         acknowledgeGoogleTerms(this.store, command.payload.textVersion, this.now()),
@@ -3379,7 +3442,14 @@ export class Controller {
       }
       case 'SetCreditSpending': {
         const { family, allowed } = command.payload;
-        this.store.setCreditSpending(family, allowed);
+        if (family === 'xai') {
+          const current = this.store.xaiSetup();
+          this.store.putXaiSetup({
+            ...current,
+            creditSpending: allowed,
+            revision: current.revision + 1,
+          });
+        } else this.store.setCreditSpending(family, allowed);
         // The picker, the rail and Settings read the catalog again on this event.
         const models = this.chatCatalog().families.find((entry) => entry.family === family);
         this.event('chat.catalog', null, 0, {

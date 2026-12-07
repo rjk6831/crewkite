@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import {
   assertXaiIdentity,
   resolveXaiClient,
+  xaiPreviewReady,
   xaiStatusLine,
   xaiTurnEnvironment,
 } from './profile.ts';
@@ -65,6 +66,11 @@ test('resolution finds grok, names the computer, and refuses a shared-write copy
 });
 
 // Claim: a digest that no longer matches the file is refused.
+test('a recipe stays pending until the preview is acknowledged', () => {
+  assert.equal(xaiPreviewReady(false), 'terms-pending');
+  assert.equal(xaiPreviewReady(true), null);
+});
+
 test('a changed digest does not pass the identity check', () => {
   mkdirSync(resolve('internal'), { recursive: true });
   const root = mkdtempSync(resolve('internal/xai-digest-'));

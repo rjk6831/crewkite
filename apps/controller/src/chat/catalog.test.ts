@@ -132,6 +132,7 @@ test('the catalog reports the file types each client said it takes, and null bef
         ['anthropic', 'path'],
         ['google', 'path'],
         ['local', 'none'],
+        ['xai', 'path'],
       ],
       label,
     );

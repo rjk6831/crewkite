@@ -28,7 +28,14 @@ import { installedTools } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
 import { TurnUsageLog, type UsageKey } from '../usage/turn-usage.ts';
 import { ChatService, type ChatServiceDeps } from './service.ts';
-import { STOP_READ_MS, STOP_TICK_MS, stopFor, stopVerdict } from './usage-stop.ts';
+import {
+  pauseLine,
+  STOP_READ_MS,
+  STOP_TICK_MS,
+  stopFor,
+  stopVerdict,
+  stopWhy,
+} from './usage-stop.ts';
 
 const at = '2026-12-05T10:00:00.000Z';
 const ago = (minutes: number) => new Date(Date.parse(at) - minutes * 60_000).toISOString();
@@ -46,6 +53,25 @@ const stop = { kind: 'stop', left: 5, scope: 'this thread' } as const;
 // observed before the last turn on the provider ended are all unknown, and unknown is never ok.
 // That last rule holds for every window that limits the model, each with its own observed time:
 // one read before the turn ended may be the tightest by now.
+// Claim: a stop on Grok with no reading pauses. CrewKite does not invent a percent.
+test('a stop on Grok with no reading pauses', () => {
+  const verdict = judgeLine(
+    { family: 'xai', used: null, window: 'weekly', observedAt: null },
+    { kind: 'stop', left: 20, scope: 'this thread' },
+    at,
+    null,
+  );
+  assert.equal(verdict.kind, 'unknown');
+  assert.match(
+    stopWhy(verdict, {
+      stop: { family: 'xai', left: 20, action: 'pause' },
+      scope: 'this thread',
+    }),
+    /Grok/,
+  );
+  assert.match(pauseLine('xai'), /Grok/);
+});
+
 test('an unknown reading never passes a stop, and reaching the line acts', () => {
   const ended = ago(1);
   const rows: [string, AllowanceReading, string | null, string][] = [
