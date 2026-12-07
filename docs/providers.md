@@ -217,6 +217,18 @@ Each fact is recorded as supported, unsupported or unknown. Discovery spends no 
 - CrewKite never buys credits, tops up an account or changes a plan.
 - A code license on an open-source proxy or SDK never grants a right to reuse subscription credentials.
 
+## Grok Build (preview)
+
+Dated December 2026. This route is a preview. It is not qualified, and I have not finished a terms review.
+
+Grok runs through `grok agent stdio --no-auto-update` on your own Grok sign-in. CrewKite calls `authenticate` with `cached_token` only. It does not read `~/.grok/auth.json`. The child environment is the same whitelist the Google ACP client uses, with your real `HOME`, so the client can find its sign-in. `XAI_API_KEY`, `GROK_*`, and the other provider keys do not cross. Your `~/.grok/config.toml` still applies to the client.
+
+With Allow credit spending off, turns run on Grok 4.7, Grok 4.6, Grok 4.5 and Composer 2.5, the models listed on grok.com/help/account-and-billing/pricing when I read it on 7 Dec 2026. Any other model is refused before launch. Unknown ids count as not included. The switch defaults off. CrewKite cannot read a Grok credit balance.
+
+The client has not reported a usage reading to CrewKite. The rail says usage is not reported and draws no bar. A usage stop on Grok pauses. Builder turns stay closed until a session proves a mode that asks before edits. Until then, only read-only turns run.
+
+Sources I read on 7 Dec 2026: the xAI headless and ACP docs, the Grok Build shell README, and the pricing page named above. A tested build number is not recorded yet. A signature pin is not recorded yet.
+
 ## Writers
 
 The sections below record the file and repository writers that came before the chat thread, with the dated evidence I gathered for each. The OpenAI and Anthropic profiles run the copy chat runs ([ADR 0072](adr/0072-writers-run-the-client-copy-chat-runs.md)), and each dated note names the build I ran then. The Google one-file writer keeps its 1.4.0 pin. The chat adapters find their clients by [version range](#client-versions). Setup steps here name the screens as they were when I recorded them, and connection now lives in Settings.

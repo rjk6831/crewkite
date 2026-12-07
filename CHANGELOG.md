@@ -4,6 +4,8 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## Unreleased
 
+- Grok Build is a preview in the G row. It is off until you enable it in Settings. Usage is not reported, and a usage stop on Grok pauses. [Proposed ADR 0074](docs/adr/0074-a-second-provider-in-the-g-row.md)
+
 ### 1.0.0
 
 - A side question now gets the same provenance headings as a handoff. Earlier replies are quoted and show whether they describe the current copy. File lists and patches are observations against the named base commit. The headings count against the model's context budget. [Proposed ADR 0068](docs/adr/0068-the-handoff-brief-says-where-each-item-came-from.md) records the provenance rules.

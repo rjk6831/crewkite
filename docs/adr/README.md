@@ -71,6 +71,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0071](0071-turn-commands-keep-no-receipt-and-delete-clears-what-only-a-copy-held.md) | Turn commands keep no receipt, and delete clears what only a scratch copy held | Proposed |
 | [0072](0072-writers-run-the-client-copy-chat-runs.md) | Writers run the client copy chat runs, and the card can fetch one with no copy on the device | Proposed |
 | [0073](0073-verify-slice-syntax-before-replay.md) | Check slice syntax before replay | Proposed |
+| [0074](0074-a-second-provider-in-the-g-row.md) | Add Grok as a second provider in the G row, as a preview | Proposed |
 
 ## Writing a new record
 
