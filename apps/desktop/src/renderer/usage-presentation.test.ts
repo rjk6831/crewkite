@@ -17,6 +17,7 @@ import {
   gaugeAge,
   gaugeColor,
   gaugeHue,
+  groupRailRows,
   nativeUsageClients,
   projectUsagePresentation,
   railConnections,
@@ -959,4 +960,40 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
   );
   assert.equal(shown[1]?.unreported, true);
   assert.deepEqual(shown[1]?.bars, []);
+});
+
+// Claim: Google and Grok share one pair only when both are connected. A pair keeps Google's place.
+test('the rail pairs Google and Grok only when both are connected', () => {
+  const row = (
+    family: 'google' | 'xai' | 'openai',
+    extra: Partial<{ needsConnect: boolean; unavailable: boolean; setUp: boolean }> = {},
+  ) => ({
+    family,
+    bars: [],
+    unlimited: false,
+    resetsIn: null,
+    resetPassed: false,
+    needsConnect: false,
+    setUp: false,
+    unavailable: false,
+    read: null,
+    detail: null,
+    unreported: family === 'xai',
+    ...extra,
+  });
+  const kinds = (rows: ReturnType<typeof row>[]) =>
+    groupRailRows(rows).map((group) => (group.kind === 'pair' ? 'pair' : group.row.family));
+  const google = row('google');
+  const xai = row('xai');
+  const openai = row('openai');
+  assert.deepEqual(kinds([google, xai, openai]), ['pair', 'openai']);
+  assert.deepEqual(kinds([google, row('xai', { needsConnect: true }), openai]), [
+    'google',
+    'xai',
+    'openai',
+  ]);
+  assert.deepEqual(kinds([row('google', { needsConnect: true }), xai]), ['google', 'xai']);
+  assert.deepEqual(kinds([row('google', { unavailable: true }), xai]), ['google', 'xai']);
+  assert.deepEqual(kinds([google, openai]), ['google', 'openai']);
+  assert.deepEqual(kinds([row('google', { needsConnect: false }), xai]), ['pair']);
 });

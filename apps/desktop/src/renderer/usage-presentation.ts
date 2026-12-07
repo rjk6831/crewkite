@@ -604,6 +604,31 @@ export function readAgo(
   return short ? label : `${label[0].toUpperCase()}${label.slice(1)}`;
 }
 
+export type RailGroup =
+  | { kind: 'row'; row: RailFamily }
+  | { kind: 'pair'; rows: [RailFamily, RailFamily] };
+
+const railConnected = (row: RailFamily) => !row.needsConnect && !row.unavailable && !row.setUp;
+
+/**
+ * Google and Grok share one row when both are on the rail and both are connected.
+ * A client-checking Google row counts as connected because it keeps its gauge.
+ * Every other case stays one full-width row, in the same order.
+ */
+export function groupRailRows(rows: readonly RailFamily[]): RailGroup[] {
+  const google = rows.find((row) => row.family === 'google');
+  const xai = rows.find((row) => row.family === 'xai');
+  const pair =
+    google !== undefined && xai !== undefined && railConnected(google) && railConnected(xai);
+  const groups: RailGroup[] = [];
+  for (const row of rows) {
+    if (pair && row.family === 'google') groups.push({ kind: 'pair', rows: [google, xai] });
+    else if (pair && row.family === 'xai') continue;
+    else groups.push({ kind: 'row', row });
+  }
+  return groups;
+}
+
 export type RailBar = { text: string; percent: number | null };
 export type RailFamily = {
   family: ChatFamily;

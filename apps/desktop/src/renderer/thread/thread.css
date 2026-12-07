@@ -1724,6 +1724,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Google and Grok side by side. The pair is one row, as tall as the taller cell. */
+.rail-usage-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+  align-items: start;
+}
+.rail-usage-row.is-half {
+  min-width: 0;
+}
+.rail-usage-row.is-half .rail-usage-meter {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.rail-usage-row.is-half .rail-usage-label,
+.rail-usage-row.is-half .rail-usage-value,
+.rail-usage-row.is-half .rail-usage-reset {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rail-usage-row.is-half .rail-usage-reset span + span {
+  display: none;
+}
 /* An API connection under its family: its name, its spend and anything it needs, each on its own
    line and wrapped, so no figure is cut. It never shares the allowance bar. */
 .rail-usage-api {
