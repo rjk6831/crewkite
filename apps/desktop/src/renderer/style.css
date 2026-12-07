@@ -321,14 +321,14 @@ th:not(:first-child) {
   object-fit: contain;
   object-position: left center;
 }
-/* The kite drawn in the wordmark, measured from that image. The living kite sits on top of it. */
+/* The kite drawn in the wordmark, from 4.6% to 53.7% of that image. The living kite sits on it. */
 .brand-kite-cover,
 .brand-logo .living-kite {
   position: absolute;
   left: 84.4%;
-  top: 4.3%;
+  top: 4.6%;
   width: 14.4%;
-  height: 35.6%;
+  height: 49.1%;
 }
 .brand-kite-cover {
   background: var(--sidebar);

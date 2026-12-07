@@ -608,7 +608,8 @@ export type RailGroup =
   | { kind: 'row'; row: RailFamily }
   | { kind: 'pair'; rows: [RailFamily, RailFamily] };
 
-const railConnected = (row: RailFamily) => !row.needsConnect && !row.unavailable && !row.setUp;
+export const railConnected = (row: RailFamily) =>
+  !row.needsConnect && !row.unavailable && !row.setUp;
 
 /**
  * Google and Grok share one row when both are on the rail and both are connected.

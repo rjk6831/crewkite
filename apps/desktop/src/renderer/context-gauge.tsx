@@ -1,4 +1,19 @@
 import { type PointerEvent as ReactPointerEvent, useEffect, useId, useRef, useState } from 'react';
+import {
+  AMBER,
+  BOTTOM,
+  BRAND_GAP,
+  CORAL,
+  CROSS,
+  INDIGO,
+  KITE,
+  LEFT,
+  type Point,
+  RIGHT,
+  TEAL,
+  TOP,
+  WIDTH,
+} from './kite-geometry.ts';
 import { formatSpan } from './usage-gauges.tsx';
 import './context-gauge.css';
 
@@ -27,22 +42,6 @@ export type ContextGaugeProps = {
     lines: readonly string[];
   };
 };
-
-import {
-  AMBER,
-  BOTTOM,
-  BRAND_GAP,
-  CORAL,
-  CROSS,
-  INDIGO,
-  KITE,
-  LEFT,
-  type Point,
-  RIGHT,
-  TEAL,
-  TOP,
-  WIDTH,
-} from './kite-geometry.ts';
 
 // The kite's edges run near 67 and 145 degrees. Hatch lines 16 degrees off vertical cross both at
 // about 40 degrees, so they never read as an edge. The near-horizontal angle would read as a level.
