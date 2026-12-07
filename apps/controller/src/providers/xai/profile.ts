@@ -20,7 +20,9 @@ export const XAI_EXPIRED = 'Grok is not signed in. Tokens last 7 days.';
 export const XAI_HOME = 'The native home is unavailable, so Grok cannot find its sign-in.';
 export const XAI_UNTRUSTED = 'Grok Build is installed, but this copy is not one CrewKite can run.';
 export const XAI_BUILDER =
-  'The Grok client has no verified mode for asking before it edits. Run Connect Grok again.';
+  'Grok runs read-only in this version: CrewKite has not confirmed it asks before editing files.';
+export const XAI_BUILDER_NEXT =
+  'A read-only turn still runs. Editing stays off in this version.';
 
 /** A recipe may name Grok only after the preview acknowledgment. Until then it is pending. */
 export function xaiPreviewReady(acknowledged: boolean): 'terms-pending' | null {

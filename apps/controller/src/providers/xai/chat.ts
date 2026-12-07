@@ -18,6 +18,7 @@ import { decideModel } from './models.ts';
 import {
   assertXaiIdentity,
   XAI_BUILDER,
+  XAI_BUILDER_NEXT,
   XAI_EXPIRED,
   XAI_LAUNCH_ARGS,
   XAI_MISSING,
@@ -418,7 +419,7 @@ export function xaiChatAdapter(deps: {
                     modelId: request.selection.model,
                   });
                 // No probe has named a mode that asks before edits, so a builder turn stops here.
-                if (!request.readOnly) throw new TurnFailure(signedOutBuilder());
+                if (!request.readOnly) throw new TurnFailure(readOnlyBuilder());
                 const prompted = promptReply.parse(
                   await live.request('session/prompt', {
                     sessionId,
@@ -486,12 +487,12 @@ export function xaiChatAdapter(deps: {
   };
 }
 
-function signedOutBuilder(): ChatFailure {
+function readOnlyBuilder(): ChatFailure {
   return chatFailure({
     stage: 'session',
     kind: 'protocol',
     message: XAI_BUILDER,
-    nextAction: 'Run Connect Grok again.',
+    nextAction: XAI_BUILDER_NEXT,
   });
 }
 
