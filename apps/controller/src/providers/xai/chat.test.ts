@@ -112,7 +112,8 @@ test('a read-only turn authenticates with cached_token and keeps provider keys o
   for (const key of keys) process.env[key] = 'secret';
   try {
     const { events, frames, result, args, launched } = await run('xai-turn');
-    assert.deepEqual(args, ['agent', 'stdio', '--no-auto-update']);
+    assert.deepEqual(args, ['agent', 'stdio']);
+    assert.equal(args.includes('--no-auto-update'), false);
     assert.equal(args.includes('--always-approve'), false);
     for (const key of keys) assert.equal(launched[key], undefined, key);
     assert.equal(launched.HOME, userInfo().homedir);

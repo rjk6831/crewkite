@@ -11,7 +11,7 @@ import { type AcpExecutableCheck, acpExecutableCheck } from '../google/acp/profi
 import { type Host, platformGate } from '../platform.ts';
 
 /** The only launch line. No flag here skips a permission prompt. */
-export const XAI_LAUNCH_ARGS = ['agent', 'stdio', '--no-auto-update'] as const;
+export const XAI_LAUNCH_ARGS = ['agent', 'stdio'] as const;
 
 export const XAI_MISSING = 'Grok Build is not installed.';
 export const XAI_SIGN_IN = 'Grok is not signed in.';
