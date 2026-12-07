@@ -157,6 +157,7 @@ const creditNotes = {
     "Credits also need to be turned on in OpenAI's own settings. CrewKite can't override it there.",
   anthropic:
     "Extra usage also needs to be turned on in your Anthropic account settings. CrewKite can't override it there.",
+  xai: 'CrewKite cannot read a Grok credit balance. A model off the included list may bill prepaid credit.',
 };
 
 /**
@@ -167,10 +168,12 @@ export function CreditSwitch({
   family,
   entry,
   workspace,
+  offHint,
 }: {
-  family: 'openai' | 'anthropic';
+  family: 'openai' | 'anthropic' | 'xai';
   entry: CatalogEntry | undefined;
   workspace: Workspace;
+  offHint?: string;
 }) {
   const id = useId();
   const [allowed, setAllowed] = useState(entry?.creditSpending === true);
@@ -213,7 +216,8 @@ export function CreditSwitch({
         </p>
       ) : (
         <small id={`${id}-note`} className="st-hint">
-          When the included allowance runs out, CrewKite hands work to another provider.
+          {offHint ??
+            'When the included allowance runs out, CrewKite hands work to another provider.'}
         </small>
       )}
       {failure && <p role="status">{failure}</p>}
@@ -231,9 +235,12 @@ export function ProviderCard({
   client,
   cloud,
   evidence,
+  badge,
 }: {
   family: ChatFamily;
   entry: CatalogEntry | undefined;
+  /** A short label beside the name, such as Preview. */
+  badge?: string;
   /** One line under the name, such as the sign-in the client reports. */
   detail?: string;
   /** The line for the catalog's reason, for a card that words its own reasons. */
@@ -260,6 +267,7 @@ export function ProviderCard({
       <header className="st-card-head">
         <FamilyMark family={family} />
         <h2 id={titleId}>{familyName(family)}</h2>
+        {badge && <span className="st-pill">{badge}</span>}
         <span className={entry?.connected ? 'st-pill is-on' : 'st-pill'}>
           {!entry
             ? 'Unknown'

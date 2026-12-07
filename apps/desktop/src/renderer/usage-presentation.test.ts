@@ -155,6 +155,7 @@ test('native clients remain visible before any usage route exists', () => {
     clients.map(({ family, profiles, reader }) => [family, profiles.length, reader]),
     [
       ['google', 1, null],
+      ['xai', 0, null],
       ['openai', 1, null],
       ['anthropic', 2, null],
       ['local', 0, null],
@@ -919,4 +920,43 @@ test('a reading past its reset reads the same on the rail and the card, with its
   assert.equal(google.read, gaugeAge(read, nowMs).label);
   assert.equal(google.read, 'read 12 d ago');
   assert.equal(readAgo(new Date(nowMs + 3_600_000).toISOString(), nowMs, true), 'age unknown');
+});
+
+// Claim: Grok is absent from the rail until it is enabled, and a connected Grok with no reading
+// draws no bar.
+test('the rail drops Grok until it is enabled and shows no bar when usage is not reported', () => {
+  const row = (family: 'google' | 'xai', extra: Record<string, unknown> = {}) => ({
+    family,
+    connected: false,
+    reason: null,
+    models: [],
+    defaultModel: null,
+    remaining: [],
+    readAt: null,
+    accepts: null,
+    ...extra,
+  });
+  const hidden = railFamilies(
+    { families: [row('google', { connected: true }), row('xai', { optional: true })] } as never,
+    0,
+  );
+  assert.deepEqual(
+    hidden.map((value) => value.family),
+    ['google', 'local'],
+  );
+  const shown = railFamilies(
+    {
+      families: [
+        row('google', { connected: true }),
+        row('xai', { optional: true, enabled: true, connected: true }),
+      ],
+    } as never,
+    0,
+  );
+  assert.deepEqual(
+    shown.map((value) => value.family),
+    ['google', 'xai', 'local'],
+  );
+  assert.equal(shown[1]?.unreported, true);
+  assert.deepEqual(shown[1]?.bars, []);
 });

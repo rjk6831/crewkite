@@ -17,6 +17,7 @@ import { OpenAiCard } from '../settings/openai-card.tsx';
 import { useProviderActions } from '../settings/provider-actions.ts';
 import type { CardProps, CatalogEntry } from '../settings/provider-card.tsx';
 import { useClock } from '../settings/use-catalog.ts';
+import { XaiCard } from '../settings/xai-card.tsx';
 import '../settings/settings.css';
 import type { Workspace } from '../source.ts';
 import { FamilyMark } from '../thread/family-mark.tsx';
@@ -153,6 +154,8 @@ function ProviderStep({
       <AnthropicCard {...props} />
     ) : family === 'google' ? (
       <GoogleCard {...props} />
+    ) : family === 'xai' ? (
+      <XaiCard {...props} />
     ) : (
       <LocalCard {...props} />
     );

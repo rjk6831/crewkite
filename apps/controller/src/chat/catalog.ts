@@ -278,6 +278,7 @@ function xai(input: ChatCatalogInput): Entry {
     models,
     models[0]?.model,
   );
+  const found = setup?.client;
   return {
     ...base,
     optional: true,
@@ -286,6 +287,24 @@ function xai(input: ChatCatalogInput): Entry {
     needsConnect: enabled && !connected,
     creditSpending: setup?.creditSpending === true,
     defaultModel: connected ? (models[0]?.model ?? null) : null,
+    ...(found
+      ? {
+          client: {
+            state: 'supported' as const,
+            accepted: true,
+            version: found.version,
+            tested: found.version,
+            minimum: found.version,
+            message: `Grok Build ${found.version} at ${found.executable}. Preview.`,
+            copy: {
+              place: 'search-path' as const,
+              path: found.executable,
+              fetched: null,
+              notUsed: null,
+            },
+          },
+        }
+      : {}),
     reason: !enabled
       ? null
       : !acknowledged

@@ -40,6 +40,7 @@ import {
   type ConnectionRole,
   type ConnectionsRead,
   ConnectionsReadSchema,
+  ConnectXaiPayloadSchema,
   type CrewChoiceId,
   DecideChatHunkPayloadSchema,
   DeleteChatPromptPayloadSchema,
@@ -149,6 +150,7 @@ import {
   SetKeepConnectedPayloadSchema,
   SettleRemoteEffectPayloadSchema,
   SetWritingRulePayloadSchema,
+  SetXaiPreviewPayloadSchema,
   SteerChatMessagePayloadSchema,
   StopChatTurnPayloadSchema,
   UnassignConnectionPayloadSchema,
@@ -299,9 +301,15 @@ export const readCatalog = async (
 
 export const setCreditSpending = (
   source: ThreadSource,
-  family: 'openai' | 'anthropic',
+  family: 'openai' | 'anthropic' | 'xai',
   allowed: boolean,
 ) => run(source, 'SetCreditSpending', SetCreditSpendingPayloadSchema.parse({ family, allowed }));
+
+export const setXaiPreview = (source: ThreadSource, enabled: boolean, acknowledged: boolean) =>
+  run(source, 'SetXaiPreview', SetXaiPreviewPayloadSchema.parse({ enabled, acknowledged }));
+
+export const connectXaiPreview = (source: ThreadSource) =>
+  run(source, 'ConnectXai', ConnectXaiPayloadSchema.parse({}));
 
 /** The billing connections, with one thread's assignments when `taskId` is given. */
 export const readConnections = (source: ThreadSource, taskId?: string): Promise<ConnectionsRead> =>

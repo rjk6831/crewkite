@@ -623,6 +623,8 @@ export type RailFamily = {
   read: string | null;
   /** The hardware and model line for Local, with every unknown part left out. */
   detail: string | null;
+  /** The client reports no usage. The row names that and draws no bar. */
+  unreported: boolean;
 };
 
 const barNames = { 'five-hour': '5 h', weekly: 'week' } as const;
@@ -673,126 +675,131 @@ export function railFamilies(
       ? catalog.families
       : [...catalog.families, localPlaceholder],
   );
-  return entries.map((listed) => {
-    const entry = currentAllowance(listed, nowMs);
-    const model = modelFor(entry);
-    // A family this computer cannot run keeps its row, greyed, so every computer shows the same
-    // four rows in the same order. Today that is Google on Linux.
-    const unavailable = entry.reason === 'unsupported-platform';
-    // A connected Google setup whose agent is being checked keeps its gauge and asks for nothing.
-    const checking = entry.reason === 'client-checking';
-    const setUp =
-      entry.family === 'local' &&
-      !entry.connected &&
-      (options.localSetup ? options.localSetup.endpoint === null : entry.needsConnect !== true);
-    const unlimited = entry.family === 'local' && entry.remaining.length === 0 && !setUp;
-    const reported = entry.remaining.map((window) => window.windowId);
-    const applies = entry.remaining.filter((window) => windowAppliesTo(window, model, reported));
-    const period = (label: keyof typeof barNames) =>
-      tightestAllowance(
-        { remaining: applies.filter((window) => window.label.toLowerCase() === label) },
-        null,
+  return entries
+    .filter((listed) => !(listed.optional === true && listed.enabled !== true))
+    .map((listed) => {
+      const entry = currentAllowance(listed, nowMs);
+      const model = modelFor(entry);
+      // A family this computer cannot run keeps its row, greyed, so every computer shows the same
+      // four rows in the same order. Today that is Google on Linux.
+      const unavailable = entry.reason === 'unsupported-platform';
+      // A connected Google setup whose agent is being checked keeps its gauge and asks for nothing.
+      const checking = entry.reason === 'client-checking';
+      const setUp =
+        entry.family === 'local' &&
+        !entry.connected &&
+        (options.localSetup ? options.localSetup.endpoint === null : entry.needsConnect !== true);
+      const unlimited = entry.family === 'local' && entry.remaining.length === 0 && !setUp;
+      const reported = entry.remaining.map((window) => window.windowId);
+      const applies = entry.remaining.filter((window) => windowAppliesTo(window, model, reported));
+      const period = (label: keyof typeof barNames) =>
+        tightestAllowance(
+          { remaining: applies.filter((window) => window.label.toLowerCase() === label) },
+          null,
+        );
+      const both = (['five-hour', 'weekly'] as const).every((label) =>
+        applies.some((window) => window.label.toLowerCase() === label),
       );
-    const both = (['five-hour', 'weekly'] as const).every((label) =>
-      applies.some((window) => window.label.toLowerCase() === label),
-    );
-    const tightest = tightestAllowance(entry, model);
-    const credit = creditText(entry, model);
-    // A plan with no five-hour window but a weekly window for one model, such as Anthropic Ultra
-    // since 6 November 2026, keeps two lines: the provider's weekly window and that model's. The
-    // model window that limits the family's model comes first, else the one with the least left.
-    const fiveHour = entry.remaining.some((window) => window.label.toLowerCase() === 'five-hour');
-    const weekly = entry.remaining.find(
-      (window) => window.windowId === 'weekly' && window.percent !== null,
-    );
-    const scoped = entry.remaining.filter(
-      (window) =>
-        window.windowId.startsWith('weekly-') &&
-        window.label.toLowerCase() === 'weekly' &&
-        window.percent !== null,
-    );
-    const modelWindow =
-      scoped.find((window) => applies.includes(window)) ??
-      [...scoped].sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
-    const pair = !fiveHour && !both && weekly && modelWindow ? [weekly, modelWindow] : null;
-    // A slot the provider client reported with no length, such as main:primary, keeps its own name.
-    // When it limits the family's model it gets a bar beside the period bars, and the one with the
-    // least left wins if there are several. A named pool, such as Google's 3p-5h, is not a slot and
-    // gets no bar of its own.
-    const periods = (['five-hour', 'weekly'] as const).filter((label) =>
-      applies.some((window) => window.label.toLowerCase() === label),
-    );
-    const unnamed = applies
-      .filter(
+      const tightest = tightestAllowance(entry, model);
+      const credit = creditText(entry, model);
+      // A plan with no five-hour window but a weekly window for one model, such as Anthropic Ultra
+      // since 6 November 2026, keeps two lines: the provider's weekly window and that model's. The
+      // model window that limits the family's model comes first, else the one with the least left.
+      const fiveHour = entry.remaining.some((window) => window.label.toLowerCase() === 'five-hour');
+      const weekly = entry.remaining.find(
+        (window) => window.windowId === 'weekly' && window.percent !== null,
+      );
+      const scoped = entry.remaining.filter(
         (window) =>
-          window.percent !== null &&
-          bucketWindow.test(window.windowId) &&
-          !(periods as readonly string[]).includes(window.label.toLowerCase()),
-      )
-      .sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
-    const periodBars = periods.map((label) => {
-      const { percent } = period(label);
-      return { text: `${barNames[label]} ${percentText(percent)}`, percent };
+          window.windowId.startsWith('weekly-') &&
+          window.label.toLowerCase() === 'weekly' &&
+          window.percent !== null,
+      );
+      const modelWindow =
+        scoped.find((window) => applies.includes(window)) ??
+        [...scoped].sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
+      const pair = !fiveHour && !both && weekly && modelWindow ? [weekly, modelWindow] : null;
+      // A slot the provider client reported with no length, such as main:primary, keeps its own name.
+      // When it limits the family's model it gets a bar beside the period bars, and the one with the
+      // least left wins if there are several. A named pool, such as Google's 3p-5h, is not a slot and
+      // gets no bar of its own.
+      const periods = (['five-hour', 'weekly'] as const).filter((label) =>
+        applies.some((window) => window.label.toLowerCase() === label),
+      );
+      const unnamed = applies
+        .filter(
+          (window) =>
+            window.percent !== null &&
+            bucketWindow.test(window.windowId) &&
+            !(periods as readonly string[]).includes(window.label.toLowerCase()),
+        )
+        .sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
+      const periodBars = periods.map((label) => {
+        const { percent } = period(label);
+        return { text: `${barNames[label]} ${percentText(percent)}`, percent };
+      });
+      const ownBar = unnamed
+        ? [
+            {
+              text: `${windowLabel(unnamed.windowId).split(',')[0] ?? unnamed.windowId} ${percentText(unnamed.percent)}`,
+              percent: unnamed.percent,
+            },
+          ]
+        : [];
+      // A provider that is not connected and has read nothing keeps its row with Connect, so the
+      // rail shows one gauge per provider. It has no bar to draw yet. Google reads its quota only
+      // once it is connected, so until then its row is Connect alone, whatever an older read left.
+      const unread =
+        entry.family !== 'local' &&
+        !entry.connected &&
+        !checking &&
+        (entry.family === 'google' || !entry.remaining.some((window) => window.percent !== null));
+      const unreported =
+        entry.family === 'xai' && !entry.remaining.some((window) => window.percent !== null);
+      const bars: RailBar[] =
+        unreported || unlimited || setUp || unread || unavailable
+          ? []
+          : credit
+            ? [{ text: credit, percent: tightest.percent }]
+            : both
+              ? [...periodBars, ...ownBar]
+              : pair
+                ? [
+                    ...pair.map((window, index) => ({
+                      text: `${index === 0 ? barNames.weekly : (windowLabel(window.windowId).split(',')[0] ?? window.windowId)} ${percentText(window.percent)}`,
+                      percent: window.percent,
+                    })),
+                    ...ownBar,
+                  ]
+                : periods.length === 1 && unnamed
+                  ? [...periodBars, ...ownBar]
+                  : [
+                      {
+                        text:
+                          tightest.percent === null
+                            ? 'unknown'
+                            : `${percentText(tightest.percent)} left`,
+                        percent: tightest.percent,
+                      },
+                    ];
+      const until = tightest.resetsAt ? Date.parse(tightest.resetsAt) - nowMs : null;
+      return {
+        family: entry.family,
+        bars,
+        unlimited,
+        resetsIn: until !== null && until > 0 ? until : null,
+        resetPassed: until !== null && until <= 0,
+        needsConnect: !entry.connected && !setUp && !unavailable && !checking,
+        unavailable,
+        setUp,
+        unreported,
+        read: readAgo(entry.readAt, nowMs, true),
+        detail:
+          entry.family === 'local'
+            ? localFacts(options.hardware, options.localSetup, entry.lastTurnStats).line
+            : null,
+      };
     });
-    const ownBar = unnamed
-      ? [
-          {
-            text: `${windowLabel(unnamed.windowId).split(',')[0] ?? unnamed.windowId} ${percentText(unnamed.percent)}`,
-            percent: unnamed.percent,
-          },
-        ]
-      : [];
-    // A provider that is not connected and has read nothing keeps its row with Connect, so the
-    // rail shows one gauge per provider. It has no bar to draw yet. Google reads its quota only
-    // once it is connected, so until then its row is Connect alone, whatever an older read left.
-    const unread =
-      entry.family !== 'local' &&
-      !entry.connected &&
-      !checking &&
-      (entry.family === 'google' || !entry.remaining.some((window) => window.percent !== null));
-    const bars: RailBar[] =
-      unlimited || setUp || unread || unavailable
-        ? []
-        : credit
-          ? [{ text: credit, percent: tightest.percent }]
-          : both
-            ? [...periodBars, ...ownBar]
-            : pair
-              ? [
-                  ...pair.map((window, index) => ({
-                    text: `${index === 0 ? barNames.weekly : (windowLabel(window.windowId).split(',')[0] ?? window.windowId)} ${percentText(window.percent)}`,
-                    percent: window.percent,
-                  })),
-                  ...ownBar,
-                ]
-              : periods.length === 1 && unnamed
-                ? [...periodBars, ...ownBar]
-                : [
-                    {
-                      text:
-                        tightest.percent === null
-                          ? 'unknown'
-                          : `${percentText(tightest.percent)} left`,
-                      percent: tightest.percent,
-                    },
-                  ];
-    const until = tightest.resetsAt ? Date.parse(tightest.resetsAt) - nowMs : null;
-    return {
-      family: entry.family,
-      bars,
-      unlimited,
-      resetsIn: until !== null && until > 0 ? until : null,
-      resetPassed: until !== null && until <= 0,
-      needsConnect: !entry.connected && !setUp && !unavailable && !checking,
-      unavailable,
-      setUp,
-      read: readAgo(entry.readAt, nowMs, true),
-      detail:
-        entry.family === 'local'
-          ? localFacts(options.hardware, options.localSetup, entry.lastTurnStats).line
-          : null,
-    };
-  });
 }
 
 type Money = { amountMicros: number; currency: string };

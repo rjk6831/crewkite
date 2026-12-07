@@ -122,6 +122,12 @@ export function RailUsage({
               <span className="rail-usage-bar" aria-hidden="true" />
               <span className="rail-usage-value is-unknown">Not on Linux</span>
             </span>
+          ) : row.unreported ? (
+            <span className="rail-usage-meter">
+              <span className="rail-usage-value is-unknown" title="Usage not reported">
+                Usage not reported
+              </span>
+            </span>
           ) : row.unlimited ? (
             <span className="rail-usage-meter">
               <span className="rail-usage-unlimited" aria-hidden="true">

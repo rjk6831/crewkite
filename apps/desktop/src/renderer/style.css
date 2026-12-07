@@ -784,7 +784,11 @@ kbd {
   --family: var(--family-local);
   --family-fill: var(--family-local-fill);
 }
-:is(.family-openai, .family-anthropic, .family-google, .family-local) {
+.family-xai {
+  --family: var(--family-xai);
+  --family-fill: var(--family-xai-fill);
+}
+:is(.family-openai, .family-anthropic, .family-google, .family-local, .family-xai) {
   color: var(--family);
 }
 /* One letter per family in a tinted square. A plain mark, no logo. */
