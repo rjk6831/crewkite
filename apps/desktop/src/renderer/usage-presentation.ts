@@ -652,6 +652,34 @@ export type RailFamily = {
   unreported: boolean;
 };
 
+/** One weekly dial from the catalog, or nothing when the client did not report a pool. */
+export function xaiUsageCards(
+  entry: { remaining: ChatCatalogEntry['remaining'] } | null | undefined,
+) {
+  const weekly = entry?.remaining.find(
+    (window) => window.label === 'weekly' && window.percent !== null,
+  );
+  if (!weekly || weekly.percent === null) return [];
+  return [
+    {
+      id: 'xai:usage',
+      title: 'Grok',
+      tags: ['Preview'],
+      primary: [
+        {
+          id: 'weekly',
+          label: 'Weekly',
+          windowId: 'weekly',
+          remaining: { unit: 'percent' as const, value: weekly.percent },
+          state: 'reported' as const,
+          observedAt: weekly.observedAt,
+          resetsAt: weekly.resetsAt,
+        },
+      ],
+    },
+  ];
+}
+
 const barNames = { 'five-hour': '5 h', weekly: 'week' } as const;
 const percentText = (percent: number | null) =>
   percent === null ? 'unknown' : `${Math.floor(percent)}%`;

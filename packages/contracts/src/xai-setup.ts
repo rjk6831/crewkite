@@ -23,6 +23,18 @@ export const XaiSetupSchema = z.strictObject({
     })
     .nullable(),
   proofId: proofId.nullable().default(null),
+  /**
+   * The last plan limit from `grok usage --json`. Null when that command did not report one.
+   * remainingPercent is what is left of the one shared pool.
+   */
+  usage: z
+    .strictObject({
+      remainingPercent: z.number().min(0).max(100),
+      resetsAt: z.iso.datetime(),
+      observedAt: z.iso.datetime(),
+    })
+    .nullable()
+    .default(null),
   models: z.array(z.string().min(1).max(200)).max(64),
 });
 export type XaiSetup = z.infer<typeof XaiSetupSchema>;

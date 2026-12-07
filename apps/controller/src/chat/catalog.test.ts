@@ -491,3 +491,48 @@ test('a usage window is labelled by a length it reports, and an unlabelled one s
     assert.equal(allowanceExhausted(openai), true, claim);
   }
 });
+
+// Claim: a saved Grok plan limit is one weekly window. A reset that has passed is not shown.
+test('a saved Grok usage reading is the weekly remainder', () => {
+  const nowMs = Date.parse('2026-12-07T00:00:00.000Z');
+  const usage = {
+    remainingPercent: 57.5,
+    resetsAt: '2026-12-14T00:00:00.000Z',
+    observedAt: '2026-12-07T00:00:00.000Z',
+  };
+  const catalog = (reading: typeof usage | null) =>
+    buildChatCatalog({
+      profiles: [],
+      openAiModels: null,
+      windows: [],
+      local: localSetup(false),
+      connectedOnce: [...everyFamily],
+      nowMs,
+      xai: {
+        profileId: 'xai-grok-v1',
+        revision: 1,
+        enabled: true,
+        acknowledged: true,
+        creditSpending: false,
+        connected: true,
+        client: {
+          version: '1.2.3',
+          sha256: 'ab'.repeat(32),
+          executable: '/usr/local/bin/grok',
+        },
+        proofId: null,
+        usage: reading,
+        models: [],
+      },
+    });
+  const shown = catalog(usage).families.find((entry) => entry.family === 'xai');
+  assert.equal(shown?.remaining[0]?.label, 'weekly');
+  assert.equal(shown?.remaining[0]?.percent, 57.5);
+  assert.deepEqual(catalog(null).families.find((entry) => entry.family === 'xai')?.remaining, []);
+  assert.deepEqual(
+    catalog({ ...usage, resetsAt: '2026-12-01T00:00:00.000Z' }).families.find(
+      (entry) => entry.family === 'xai',
+    )?.remaining,
+    [],
+  );
+});

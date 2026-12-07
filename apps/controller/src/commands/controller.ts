@@ -38,7 +38,6 @@ import {
   type ModelCatalogObservation,
   ModelCatalogObservationSchema,
   type Observation,
-  type XaiSetup,
   ObservationSchema,
   type Project,
   ProjectSchema,
@@ -49,6 +48,7 @@ import {
   TaskSchema,
   TimestampSchema,
   webhookUrl,
+  type XaiSetup,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
@@ -296,6 +296,8 @@ export type ControllerOptions = {
   nativeSpawn?: Parameters<typeof startReplacement>[2]['spawn'];
   /** Test seam for the Grok process. Production leaves it unset. */
   xaiSpawn?: AcpSpawn;
+  /** Test seam for `grok usage --json`. Production runs that command. */
+  xaiUsage?: () => Promise<string | null>;
   anthropicUsageReader?: Parameters<
     typeof import('../providers/anthropic/native-usage-reader.ts').startAnthropicUsageReader
   >[1];
@@ -446,6 +448,7 @@ export class Controller {
     home: string | undefined;
     buckets: Parameters<typeof googleUsageObservations>[0];
   };
+  xaiUsageRead?: Promise<void>;
   usageRead?: {
     key: string;
     hash: string;
@@ -672,6 +675,7 @@ export class Controller {
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
+        else if (family === 'xai') await this.refreshXaiUsage();
         else await this.refreshGoogleUsage('interval');
       },
       launchRead: (family) => this.launchReads.get(family),
@@ -1237,6 +1241,7 @@ export class Controller {
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
+        else if (family === 'xai') await this.refreshXaiUsage();
         else if (family === 'google') await this.refreshGoogleUsage('interval');
       },
       // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
@@ -2361,9 +2366,7 @@ export class Controller {
     if (!setup.proofId || !setup.client) return false;
     try {
       const body = this.readXaiProof(setup.proofId);
-      return (
-        body.sha256 === setup.client.sha256 && body.executable === setup.client.executable
-      );
+      return body.sha256 === setup.client.sha256 && body.executable === setup.client.executable;
     } catch {
       return false;
     }
@@ -2439,6 +2442,7 @@ export class Controller {
           revision: current.revision + 1,
         });
       });
+      void this.refreshXaiUsage();
       return { outcome: 'applied' };
     } catch (error) {
       return {

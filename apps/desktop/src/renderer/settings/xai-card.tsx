@@ -1,15 +1,15 @@
 import { useId, useState } from 'react';
 import { connectXaiPreview, setXaiPreview } from '../thread/commands.ts';
+import { xaiUsageCards } from '../usage-presentation.ts';
+import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 
 const INCLUDED =
   'With credit spending off, turns run on Grok 4.7, Grok 4.6, Grok 4.5 and Composer 2.5.';
 
-import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
-
 const PREVIEW =
   'Grok Build is a preview. It is not qualified, and an xAI terms review is still pending.';
 
-export function XaiCard({ workspace, entry }: CardProps) {
+export function XaiCard({ workspace, entry, now }: CardProps) {
   const id = useId();
   const source = workspace.source;
   const live = workspace.connection === 'connected' && !workspace.preview;
@@ -18,6 +18,7 @@ export function XaiCard({ workspace, entry }: CardProps) {
   const [connecting, setConnecting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const acknowledged = entry?.reason !== 'terms-pending' && (enabled || entry?.connected === true);
+  const usage = xaiUsageCards(entry);
   async function enable(next: boolean) {
     if (!source) return;
     setSaving(true);
@@ -50,7 +51,10 @@ export function XaiCard({ workspace, entry }: CardProps) {
       evidence={{
         signIn: entry?.connected ? 'Signed in on this device' : 'Not signed in',
         models: INCLUDED,
-        usage: 'Usage is not reported by this client',
+        usage:
+          usage.length > 0
+            ? 'One weekly pool, read from the Grok client.'
+            : 'Usage is not reported by this client',
         blocker: null,
       }}
       main={
@@ -90,7 +94,12 @@ export function XaiCard({ workspace, entry }: CardProps) {
         </>
       }
       side={
-        <Allowance label="Grok" cards={[]} now={0} none="Usage is not reported by this client." />
+        <Allowance
+          label="Grok"
+          cards={usage}
+          now={now}
+          none="Usage is not reported by this client."
+        />
       }
     />
   );

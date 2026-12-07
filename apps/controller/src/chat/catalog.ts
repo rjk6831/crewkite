@@ -314,7 +314,24 @@ function xai(input: ChatCatalogInput): Entry {
           : hasClient
             ? 'connect-required'
             : 'client-missing',
+    remaining: xaiRemaining(setup?.usage ?? null, input.nowMs),
   };
+}
+
+/** One weekly pool from the plan limit. A reset that has passed is not a reading. */
+function xaiRemaining(usage: XaiSetup['usage'], nowMs: number): Entry['remaining'] {
+  if (!usage) return [];
+  const resets = Date.parse(usage.resetsAt);
+  if (!Number.isFinite(resets) || resets <= nowMs) return [];
+  return [
+    {
+      windowId: 'weekly',
+      label: 'weekly',
+      percent: usage.remainingPercent,
+      resetsAt: usage.resetsAt,
+      observedAt: usage.observedAt,
+    },
+  ];
 }
 
 function local(input: ChatCatalogInput): Entry {

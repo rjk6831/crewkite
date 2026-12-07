@@ -923,6 +923,7 @@ export class Store {
             connected: false,
             client: null,
             proofId: null,
+            usage: null,
             models: [],
           },
     );

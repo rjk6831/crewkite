@@ -25,6 +25,7 @@ function setup(executable: string, body: string): XaiSetup {
     connected: true,
     client: { version: '1.2.3', sha256: sha(body), executable },
     proofId: proof,
+    usage: null,
     models: [],
   };
 }

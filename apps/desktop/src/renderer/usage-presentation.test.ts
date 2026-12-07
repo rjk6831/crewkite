@@ -26,6 +26,7 @@ import {
   spendText,
   usageCardFamily,
   windowLabel,
+  xaiUsageCards,
 } from './usage-presentation.ts';
 
 const id = createTestIds(DEMO_TIME, 9000n);
@@ -960,6 +961,48 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
   );
   assert.equal(shown[1]?.unreported, true);
   assert.deepEqual(shown[1]?.bars, []);
+  const now = Date.parse('2026-12-07T00:00:00.000Z');
+  const reported = railFamilies(
+    {
+      families: [
+        row('xai', {
+          optional: true,
+          enabled: true,
+          connected: true,
+          remaining: [
+            {
+              windowId: 'weekly',
+              label: 'weekly',
+              percent: 60,
+              resetsAt: '2026-12-14T00:00:00.000Z',
+              observedAt: '2026-12-07T00:00:00.000Z',
+            },
+          ],
+          readAt: '2026-12-07T00:00:00.000Z',
+        }),
+      ],
+    } as never,
+    now,
+  );
+  const grok = reported.find((value) => value.family === 'xai');
+  assert.equal(grok?.unreported, false);
+  assert.equal(grok?.bars.length, 1);
+  assert.equal(grok?.bars[0]?.percent, 60);
+  assert.ok((grok?.resetsIn ?? 0) > 0);
+  const card = xaiUsageCards({
+    remaining: [
+      {
+        windowId: 'weekly',
+        label: 'weekly',
+        percent: 60,
+        resetsAt: '2026-12-14T00:00:00.000Z',
+        observedAt: '2026-12-07T00:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(card[0]?.primary[0]?.label, 'Weekly');
+  assert.equal(card[0]?.primary[0]?.remaining?.value, 60);
+  assert.deepEqual(xaiUsageCards({ remaining: [] }), []);
 });
 
 // Claim: Google and Grok share one pair only when both are connected. A pair keeps Google's place.
