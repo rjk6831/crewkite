@@ -229,17 +229,39 @@ function parseAcpAgentIdentity(client: AcpAgentIdentity): AcpAgentIdentity {
  * the bundle server's, the largest Google program seen: a fetched server is near 281 MB. The scan
  * held a device copy to its own bound, and the digest holds it to those bytes.
  */
+export type AcpExecutableCheck =
+  | 'path'
+  | 'not-a-client'
+  | 'shared-write'
+  | 'shared-folder'
+  | 'foreign-owner'
+  | 'digest';
+
+/**
+ * The same checks a managed executable passes before it runs: a real path, a file the person or
+ * the system owns that nobody else can write, within the size bound, and the digest of this copy.
+ * The first check that fails is named. A missing path still throws, as the Google check did.
+ */
+export function acpExecutableCheck(
+  path: string,
+  sha256: string,
+  maximumBytes: number,
+  reuse = false,
+): AcpExecutableCheck | null {
+  if (realpathSync(path) !== path) return 'path';
+  const trust = clientFileTrust(
+    lstatSync(path),
+    maximumBytes,
+    process.getuid?.(),
+    lstatSync(dirname(path)),
+  );
+  if (trust !== 'trusted') return trust;
+  if (fileDigestSync(path, { reuse }) !== sha256) return 'digest';
+  return null;
+}
+
 function checkAcpAgentFile(path: string, sha256: string, reuse: boolean) {
-  if (
-    realpathSync(path) !== path ||
-    clientFileTrust(
-      lstatSync(path),
-      AcpServerMaximumBytes,
-      process.getuid?.(),
-      lstatSync(dirname(path)),
-    ) !== 'trusted' ||
-    fileDigestSync(path, { reuse }) !== sha256
-  )
+  if (acpExecutableCheck(path, sha256, AcpServerMaximumBytes, reuse))
     throw new Error('Managed executable changed.');
 }
 

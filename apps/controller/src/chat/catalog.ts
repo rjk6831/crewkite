@@ -11,6 +11,7 @@ import {
   type ClientVersionStatus,
   type LocalSetup,
   type Observation,
+  type XaiSetup,
 } from '@crewkite/contracts';
 import type { OpenAiCreditReading } from '../commands/schemas.ts';
 import { anthropicChatAccepts } from '../providers/anthropic/chat.ts';
@@ -84,6 +85,8 @@ export type ChatCatalogInput = {
   };
   /** The person's Allow credit spending switch per family. Off when left out. */
   creditSpending?: Partial<Record<'openai' | 'anthropic', boolean>>;
+  /** The Grok preview record. Absent reads as off. */
+  xai?: XaiSetup;
   /** The database that holds the chat turns, for each family's last turn stats. Null stats without it. */
   turns?: Pick<DatabaseSync, 'prepare'>;
   nowMs: number;
@@ -99,10 +102,12 @@ export type CatalogObservation = Pick<
  */
 export function buildChatCatalog(input: ChatCatalogInput): ChatCatalogRead {
   return ChatCatalogReadSchema.parse({
-    families: [openai(input), anthropic(input), google(input), local(input)].map((value) => ({
-      ...value,
-      unlisted: unlisted[value.family],
-    })),
+    families: [openai(input), anthropic(input), google(input), local(input), xai(input)].map(
+      (value) => ({
+        ...value,
+        unlisted: unlisted[value.family],
+      }),
+    ),
   });
 }
 
@@ -113,6 +118,7 @@ const unlisted: Record<ChatFamily, 'path' | 'none'> = {
   anthropic: 'path',
   google: 'path',
   local: 'none',
+  xai: 'path',
 };
 
 /** The chat client's facts when the controller resolved one, else the writer profiles. */
@@ -253,6 +259,79 @@ function google(input: ChatCatalogInput): Entry {
         ]
       : null,
   };
+}
+
+function xai(input: ChatCatalogInput): Entry {
+  const setup = input.xai;
+  const enabled = setup?.enabled === true;
+  const acknowledged = setup?.acknowledged === true;
+  const hasClient = setup?.client !== null && setup?.client !== undefined;
+  const connected = enabled && acknowledged && setup?.connected === true && hasClient;
+  const models = (setup?.models ?? []).map((model) =>
+    chatModel(model, ['default'], 'default', { source: 'live' }),
+  );
+  const base = entry(
+    input,
+    'xai',
+    hasClient,
+    hasClient ? undefined : 'client-missing',
+    models,
+    models[0]?.model,
+  );
+  const found = setup?.client;
+  return {
+    ...base,
+    optional: true,
+    enabled,
+    connected,
+    needsConnect: enabled && !connected,
+    creditSpending: setup?.creditSpending === true,
+    defaultModel: connected ? (models[0]?.model ?? null) : null,
+    ...(found
+      ? {
+          client: {
+            state: 'supported' as const,
+            accepted: true,
+            version: found.version,
+            tested: found.version,
+            minimum: found.version,
+            message: `Grok Build ${found.version} at ${found.executable}. Preview.`,
+            copy: {
+              place: 'search-path' as const,
+              path: found.executable,
+              fetched: null,
+              notUsed: null,
+            },
+          },
+        }
+      : {}),
+    reason: !enabled
+      ? null
+      : !acknowledged
+        ? 'terms-pending'
+        : connected
+          ? null
+          : hasClient
+            ? 'connect-required'
+            : 'client-missing',
+    remaining: xaiRemaining(setup?.usage ?? null, input.nowMs),
+  };
+}
+
+/** One weekly pool from the plan limit. A reset that has passed is not a reading. */
+function xaiRemaining(usage: XaiSetup['usage'], nowMs: number): Entry['remaining'] {
+  if (!usage) return [];
+  const resets = Date.parse(usage.resetsAt);
+  if (!Number.isFinite(resets) || resets <= nowMs) return [];
+  return [
+    {
+      windowId: 'weekly',
+      label: 'weekly',
+      percent: usage.remainingPercent,
+      resetsAt: usage.resetsAt,
+      observedAt: usage.observedAt,
+    },
+  ];
 }
 
 function local(input: ChatCatalogInput): Entry {

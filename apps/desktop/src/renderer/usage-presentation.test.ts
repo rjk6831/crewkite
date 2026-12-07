@@ -17,6 +17,7 @@ import {
   gaugeAge,
   gaugeColor,
   gaugeHue,
+  groupRailRows,
   nativeUsageClients,
   projectUsagePresentation,
   railConnections,
@@ -25,6 +26,7 @@ import {
   spendText,
   usageCardFamily,
   windowLabel,
+  xaiUsageCards,
 } from './usage-presentation.ts';
 
 const id = createTestIds(DEMO_TIME, 9000n);
@@ -155,6 +157,7 @@ test('native clients remain visible before any usage route exists', () => {
     clients.map(({ family, profiles, reader }) => [family, profiles.length, reader]),
     [
       ['google', 1, null],
+      ['xai', 0, null],
       ['openai', 1, null],
       ['anthropic', 2, null],
       ['local', 0, null],
@@ -919,4 +922,121 @@ test('a reading past its reset reads the same on the rail and the card, with its
   assert.equal(google.read, gaugeAge(read, nowMs).label);
   assert.equal(google.read, 'read 12 d ago');
   assert.equal(readAgo(new Date(nowMs + 3_600_000).toISOString(), nowMs, true), 'age unknown');
+});
+
+// Claim: Grok is absent from the rail until it is enabled, and a connected Grok with no reading
+// draws no bar.
+test('the rail drops Grok until it is enabled and shows no bar when usage is not reported', () => {
+  const row = (family: 'google' | 'xai', extra: Record<string, unknown> = {}) => ({
+    family,
+    connected: false,
+    reason: null,
+    models: [],
+    defaultModel: null,
+    remaining: [],
+    readAt: null,
+    accepts: null,
+    ...extra,
+  });
+  const hidden = railFamilies(
+    { families: [row('google', { connected: true }), row('xai', { optional: true })] } as never,
+    0,
+  );
+  assert.deepEqual(
+    hidden.map((value) => value.family),
+    ['google', 'local'],
+  );
+  const shown = railFamilies(
+    {
+      families: [
+        row('google', { connected: true }),
+        row('xai', { optional: true, enabled: true, connected: true }),
+      ],
+    } as never,
+    0,
+  );
+  assert.deepEqual(
+    shown.map((value) => value.family),
+    ['google', 'xai', 'local'],
+  );
+  assert.equal(shown[1]?.unreported, true);
+  assert.deepEqual(shown[1]?.bars, []);
+  const now = Date.parse('2026-12-07T00:00:00.000Z');
+  const reported = railFamilies(
+    {
+      families: [
+        row('xai', {
+          optional: true,
+          enabled: true,
+          connected: true,
+          remaining: [
+            {
+              windowId: 'weekly',
+              label: 'weekly',
+              percent: 60,
+              resetsAt: '2026-12-14T00:00:00.000Z',
+              observedAt: '2026-12-07T00:00:00.000Z',
+            },
+          ],
+          readAt: '2026-12-07T00:00:00.000Z',
+        }),
+      ],
+    } as never,
+    now,
+  );
+  const grok = reported.find((value) => value.family === 'xai');
+  assert.equal(grok?.unreported, false);
+  assert.equal(grok?.bars.length, 1);
+  assert.equal(grok?.bars[0]?.percent, 60);
+  assert.ok((grok?.resetsIn ?? 0) > 0);
+  const card = xaiUsageCards({
+    remaining: [
+      {
+        windowId: 'weekly',
+        label: 'weekly',
+        percent: 60,
+        resetsAt: '2026-12-14T00:00:00.000Z',
+        observedAt: '2026-12-07T00:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(card[0]?.primary[0]?.label, 'Weekly');
+  assert.equal(card[0]?.primary[0]?.remaining?.value, 60);
+  assert.deepEqual(xaiUsageCards({ remaining: [] }), []);
+});
+
+// Claim: Google and Grok share one pair only when both are connected. A pair keeps Google's place.
+test('the rail pairs Google and Grok only when both are connected', () => {
+  const row = (
+    family: 'google' | 'xai' | 'openai',
+    extra: Partial<{ needsConnect: boolean; unavailable: boolean; setUp: boolean }> = {},
+  ) => ({
+    family,
+    bars: [],
+    unlimited: false,
+    resetsIn: null,
+    resetPassed: false,
+    needsConnect: false,
+    setUp: false,
+    unavailable: false,
+    read: null,
+    detail: null,
+    unreported: family === 'xai',
+    ...extra,
+  });
+  const kinds = (rows: ReturnType<typeof row>[]) =>
+    groupRailRows(rows).map((group) => (group.kind === 'pair' ? 'pair' : group.row.family));
+  const google = row('google');
+  const xai = row('xai');
+  const openai = row('openai');
+  assert.deepEqual(kinds([google, xai, openai]), ['pair', 'openai']);
+  assert.deepEqual(kinds([google, row('xai', { needsConnect: true }), openai]), [
+    'google',
+    'xai',
+    'openai',
+  ]);
+  assert.deepEqual(kinds([row('google', { needsConnect: true }), xai]), ['google', 'xai']);
+  assert.deepEqual(kinds([row('google', { unavailable: true }), xai]), ['google', 'xai']);
+  assert.deepEqual(kinds([google, openai]), ['google', 'openai']);
+  assert.deepEqual(kinds([row('google', { needsConnect: false }), xai]), ['pair']);
 });

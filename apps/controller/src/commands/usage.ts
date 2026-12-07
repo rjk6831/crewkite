@@ -48,6 +48,7 @@ import {
   type NativeProfileResolution,
   unavailableNativeProfile,
 } from '../providers/openai/profile.ts';
+import { readCheckedXaiUsage, xaiUsageUnchanged } from '../providers/xai/usage.ts';
 import { deriveWindow } from '../usage/index.ts';
 import type { Controller } from './controller.ts';
 import { googleTermsAcknowledged } from './google-terms.ts';
@@ -245,6 +246,7 @@ export class UsageCommands {
         ...reads,
         google: this.googleLaunch(reads.google),
         local: this.connectLog.mode('local') === 'auto' ? this.localLaunch.promise : undefined,
+        xai: this.refreshXaiUsage(),
       };
       for (const family of ChatFamilySchema.options) {
         const read = Promise.resolve(launch[family])
@@ -850,7 +852,48 @@ export class UsageCommands {
     if (family === 'anthropic') return this.anthropicUsage().refreshWhenDue(this.id('cmd'));
     if (family === 'openai') return this.refreshOpenAiUsage('turn');
     if (family === 'google') return this.refreshGoogleUsage('turn');
+    if (family === 'xai') return this.refreshXaiUsage();
     return undefined;
+  }
+
+  /**
+   * The plan limit from `grok usage --json`, on launch and after a turn. The command names no
+   * model and sends no prompt. A missing report clears the saved reading.
+   */
+  refreshXaiUsage(this: Controller): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    const setup = this.store.xaiSetup();
+    if (!setup.connected || !setup.client) return Promise.resolve();
+    if (this.xaiUsageRead) return this.xaiUsageRead;
+    const read = (async () => {
+      const usage = await readCheckedXaiUsage({
+        setup,
+        proved: this.xaiProofMatches(setup),
+        now: this.now(),
+        save: (client) => this.saveXaiClient(client),
+        run: this.options.xaiUsage ? async () => this.options.xaiUsage?.() ?? null : undefined,
+      });
+      if (this.closed) return;
+      try {
+        if (xaiUsageUnchanged(this.store.xaiSetup().usage, usage)) return;
+        this.store.transaction(() => {
+          const current = this.store.xaiSetup();
+          if (xaiUsageUnchanged(current.usage, usage)) return;
+          this.store.putXaiSetup({ ...current, usage, revision: current.revision + 1 });
+          this.event('chat.catalog', null, 0, {
+            family: 'xai',
+            models: Math.min(current.models.length, 64),
+            reason: null,
+          });
+        });
+      } catch {
+        // The next launch or turn reads again.
+      }
+    })().finally(() => {
+      if (this.xaiUsageRead === read) this.xaiUsageRead = undefined;
+    });
+    this.xaiUsageRead = read;
+    return read;
   }
 
   /** Google is connected once its setup is ready: installed, signed in and discovered. */

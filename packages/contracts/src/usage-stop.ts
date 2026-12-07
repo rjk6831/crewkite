@@ -7,15 +7,16 @@ import { z } from 'zod';
 // counts. Nothing here estimates a number, and a value nobody reported stays unknown.
 
 /** A provider's name in the lines a person reads. */
-export const familyName: Record<'openai' | 'anthropic' | 'google' | 'local', string> = {
+export const familyName: Record<'openai' | 'anthropic' | 'google' | 'local' | 'xai', string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   google: 'Google',
   local: 'Local',
+  xai: 'Grok',
 };
 
 /** A family with a metered allowance. Local has none, so it takes no limit and no stop. */
-export const MeteredFamilySchema = z.enum(['openai', 'anthropic', 'google']);
+export const MeteredFamilySchema = z.enum(['openai', 'anthropic', 'google', 'xai']);
 export type MeteredFamily = z.infer<typeof MeteredFamilySchema>;
 
 /**
@@ -39,7 +40,7 @@ export type UsageStop = z.infer<typeof UsageStopSchema>;
 /** At most one stop per metered provider. An empty list and no list both mean no stop. */
 export const UsageStopsSchema = z
   .array(UsageStopSchema)
-  .max(3)
+  .max(4)
   .refine(
     (stops) => new Set(stops.map((stop) => stop.family)).size === stops.length,
     'A stop names each provider once.',

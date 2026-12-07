@@ -70,6 +70,8 @@ import {
   type WorkspaceStamp,
   type WritingRulePreference,
   WritingRulePreferenceSchema,
+  type XaiSetup,
+  XaiSetupSchema,
 } from '@crewkite/contracts';
 import { LEDGER_COLUMNS, parseLedgerRow, unparsedLine } from '../effects/row.ts';
 import { assertSchemaCompatibility } from './schema-compatibility.ts';
@@ -682,7 +684,7 @@ export class Store {
   }
 
   /** The provider's sign-in epoch in CrewKite: how many times the person signed it out. */
-  usageEpoch(provider: 'openai' | 'anthropic' | 'google'): number {
+  usageEpoch(provider: 'openai' | 'anthropic' | 'google' | 'xai'): number {
     const row = this.db.prepare('SELECT epoch FROM usage_accounts WHERE family=?').get(provider);
     return Number(row?.epoch ?? 0);
   }
@@ -900,6 +902,39 @@ export class Store {
     this.db
       .prepare(
         "INSERT INTO google_acp_setup(profile_id,revision,body) VALUES ('google-acp-v1',?,?) ON CONFLICT(profile_id) DO UPDATE SET revision=excluded.revision,body=excluded.body",
+      )
+      .run(setup.revision, canonicalJson(setup));
+  }
+
+  /** The Grok preview record. A home that never saved one reads as off. */
+  xaiSetup(): XaiSetup {
+    const row = this.db
+      .prepare("SELECT body FROM xai_setup WHERE profile_id='xai-grok-v1'")
+      .get() as { body: string } | undefined;
+    return XaiSetupSchema.parse(
+      row
+        ? JSON.parse(row.body)
+        : {
+            profileId: 'xai-grok-v1',
+            revision: 0,
+            enabled: false,
+            acknowledged: false,
+            creditSpending: false,
+            connected: false,
+            client: null,
+            proofId: null,
+            usage: null,
+            models: [],
+          },
+    );
+  }
+
+  putXaiSetup(input: XaiSetup) {
+    this.metadataWrite();
+    const setup = XaiSetupSchema.parse(input);
+    this.db
+      .prepare(
+        "INSERT INTO xai_setup(profile_id,revision,body) VALUES ('xai-grok-v1',?,?) ON CONFLICT(profile_id) DO UPDATE SET revision=excluded.revision,body=excluded.body",
       )
       .run(setup.revision, canonicalJson(setup));
   }
@@ -2506,7 +2541,7 @@ export class Store {
          )
          INSERT INTO removed_project_usage_floors(family, ended_at)
          SELECT family, MAX(ended_at) FROM finished
-         WHERE ended_at IS NOT NULL AND family IN ('openai', 'anthropic', 'google')
+         WHERE ended_at IS NOT NULL AND family IN ('openai', 'anthropic', 'google', 'xai')
          GROUP BY family
          ON CONFLICT(family) DO UPDATE SET ended_at=excluded.ended_at
          WHERE excluded.ended_at > removed_project_usage_floors.ended_at`,

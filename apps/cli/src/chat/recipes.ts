@@ -48,6 +48,7 @@ const provider: Record<ChatFamily, string> = {
   anthropic: 'Anthropic',
   google: 'Google',
   local: 'Local',
+  xai: 'Grok',
 };
 const shapeWords = { change: 'Changes files', report: 'Report only' };
 const policyWords = { ask: 'Ask', 'allow-edits': 'Allow edits', 'allow-all': 'Allow all' };

@@ -360,12 +360,19 @@ export const PlanRecipeSchema = z
   .refine((recipe) => {
     if (recipe.budget === null) return true;
     const limits = recipe.budget.maxUsedPercent;
-    // A handoff can move a step to any family, so every metered one needs its limit then.
+    const named = [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map(
+      (member) => member.selection.family,
+    );
+    // A handoff can move a step to any family this list names. xai is opt-in, so a budget
+    // saved before it existed still parses, and a handoff reaches it when the crew names it.
     const families = recipe.run.handoff.auto
-      ? MeteredFamilySchema.options
-      : [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map(
-          (member) => member.selection.family,
-        );
+      ? [
+          ...new Set([
+            ...MeteredFamilySchema.options.filter((family) => family !== 'xai'),
+            ...named,
+          ]),
+        ]
+      : named;
     return families.every((family) => family === 'local' || limits[family] !== undefined);
   }, 'A budget sets a limit for every metered provider a run can reach.')
   .refine(
@@ -527,7 +534,13 @@ export const PlanScheduleNoteSchema = z.discriminatedUnion('code', [
 ]);
 export type PlanScheduleNote = z.infer<typeof PlanScheduleNoteSchema>;
 
-const FAMILY_NAME = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', local: 'Local' };
+const FAMILY_NAME = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  local: 'Local',
+  xai: 'Grok',
+};
 const plural = (value: number, one: string, many: string) =>
   value === 1 ? `1 ${one}` : `${value} ${many}`;
 
@@ -668,8 +681,8 @@ export const PlanRecipeRunSchema = z.strictObject({
   endedAt: timestamp.nullable(),
   /** Readings at the start and at the end, one per metered family the crew names. */
   allowance: z.strictObject({
-    start: z.array(AllowanceReadingSchema).max(3),
-    end: z.array(AllowanceReadingSchema).max(3).nullable(),
+    start: z.array(AllowanceReadingSchema).max(4),
+    end: z.array(AllowanceReadingSchema).max(4).nullable(),
   }),
 });
 export type PlanRecipeRun = z.infer<typeof PlanRecipeRunSchema>;

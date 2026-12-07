@@ -17,6 +17,7 @@ import { OpenAiCard } from '../settings/openai-card.tsx';
 import { useProviderActions } from '../settings/provider-actions.ts';
 import type { CardProps, CatalogEntry } from '../settings/provider-card.tsx';
 import { useClock } from '../settings/use-catalog.ts';
+import { XaiCard } from '../settings/xai-card.tsx';
 import '../settings/settings.css';
 import type { Workspace } from '../source.ts';
 import { FamilyMark } from '../thread/family-mark.tsx';
@@ -42,6 +43,7 @@ const familyNotes: Record<ChatFamily, string> = {
   anthropic: 'The Anthropic client, signed in with your own account.',
   google: 'Google’s own agent, with your Google account. Needs your acknowledgement.',
   local: 'A model server on this computer, reached over loopback.',
+  xai: 'Grok Build, a preview on your own Grok sign-in. Turns stay read-only until a mode that asks before edits is verified.',
 };
 
 function FamilyRow({
@@ -152,6 +154,8 @@ function ProviderStep({
       <AnthropicCard {...props} />
     ) : family === 'google' ? (
       <GoogleCard {...props} />
+    ) : family === 'xai' ? (
+      <XaiCard {...props} />
     ) : (
       <LocalCard {...props} />
     );

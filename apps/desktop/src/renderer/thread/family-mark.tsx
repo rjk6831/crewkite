@@ -1,15 +1,20 @@
 import type { ChatFamily } from '@crewkite/contracts';
+import { familyTile } from './family-tile.ts';
 
-// A family is shown by its colour token and one letter. No vendor logo appears anywhere.
-const marks: Record<ChatFamily, string> = { openai: 'O', anthropic: 'A', google: 'G', local: 'L' };
+export const familyMark = (family: ChatFamily) => familyTile(family).letter;
 
-export const familyMark = (family: ChatFamily) => marks[family];
-
-/** The letter mark in the family colour. It sits next to the family name, so readers skip it. */
+/** The letter mark in the family color. Google and Grok name the tile. Grok adds a superscript. */
 export function FamilyMark({ family }: { family: ChatFamily }) {
+  const tile = familyTile(family);
   return (
-    <span className={`family-mark family-${family}`} aria-hidden="true">
-      {familyMark(family)}
+    <span
+      className={`family-mark family-${family}`}
+      {...(tile.name
+        ? { role: 'img' as const, 'aria-label': tile.name }
+        : { 'aria-hidden': true as const })}
+    >
+      {tile.letter}
+      {tile.superscript ? <span className="family-mark-x">{tile.superscript}</span> : null}
     </span>
   );
 }

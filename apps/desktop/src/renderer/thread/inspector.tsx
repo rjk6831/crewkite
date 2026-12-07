@@ -58,7 +58,7 @@ import {
 import { useProviderActions } from '../settings/provider-actions.ts';
 import { useCatalog } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
-import { projectUsagePresentation, usageCardFamily } from '../usage-presentation.ts';
+import { projectUsagePresentation, usageCardFamily, xaiUsageCards } from '../usage-presentation.ts';
 import { ApiBilling, useCrewBilling } from './api-billing.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
@@ -283,13 +283,31 @@ function UsageTab({
   header: WorkspaceState | null;
   preview: boolean;
 }) {
+  const { catalog } = useCatalog(source, header);
   const now = useUsageClock(header?.usage ?? [], preview);
   // The same quota commands the Settings cards send. The workspace reads its snapshot again on
   // the reader events they cause, so the gauges below update without a reload here.
   const actions = useProviderActions({ metadataCommand: (input) => source.command(input) });
   if (!header) return <p className="th-muted">Usage is not available yet.</p>;
   const scopes = projectUsagePresentation(header, null, now);
-  const cards = usageCards(scopes, header, now);
+  const grok = catalog?.families.find((entry) => entry.family === 'xai' && entry.enabled);
+  const reported = xaiUsageCards(grok);
+  const cards = [
+    ...usageCards(scopes, header, now),
+    ...(grok
+      ? reported.length > 0
+        ? reported
+        : [
+            {
+              id: 'xai:usage',
+              title: 'Grok',
+              tags: ['Preview'],
+              primary: [],
+              emptyText: 'Usage is not reported by this client',
+            },
+          ]
+      : []),
+  ];
   const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
   // Each provider's Refresh sits in its own card's header, as a small icon button.
   const refresh = (card: UsageCard) => {

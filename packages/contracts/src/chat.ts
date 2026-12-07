@@ -22,7 +22,7 @@ const short = z.string().min(1).max(200);
 const timestamp = z.iso.datetime();
 
 export const ChatTurnIdSchema = id('trn');
-export const ChatFamilySchema = z.enum(['openai', 'anthropic', 'google', 'local']);
+export const ChatFamilySchema = z.enum(['openai', 'anthropic', 'google', 'local', 'xai']);
 // A reviewer reads the changes. An advisor gives a second opinion on the last answer. A
 // challenger argues against the assumptions the last answer rests on. An orchestrator proposes a
 // plan of slices for the controller to assign. An ask turn answers a side question on another
@@ -1510,7 +1510,7 @@ export const CancelChatPlanPayloadSchema = z.strictObject({
 /** Sent when a model read ends, so open pickers read the catalog again. */
 export const ChatCatalogChangeSchema = z.strictObject({
   /** Google sends it when a check of its agent copies ends, with the models of the copy in use. */
-  family: z.enum(['openai', 'anthropic', 'google']),
+  family: z.enum(['openai', 'anthropic', 'google', 'xai']),
   models: z.number().int().min(0).max(64),
   /** What went wrong, in words for the person. Null when the read stored a list. */
   reason: z.string().min(1).max(400).nullable(),
@@ -1691,7 +1691,7 @@ export const ChatCreditsSchema = z.strictObject({
   observedAt: timestamp,
 });
 export type ChatCredits = z.infer<typeof ChatCreditsSchema>;
-export const CreditFamilySchema = z.enum(['openai', 'anthropic']);
+export const CreditFamilySchema = z.enum(['openai', 'anthropic', 'xai']);
 /**
  * The person's default model for one family, from Settings. Work that moves to the family on its
  * own, such as an automatic handoff, starts on it. Null hands the choice back to the client.
@@ -1706,6 +1706,13 @@ export const SetCreditSpendingPayloadSchema = z.strictObject({
   family: CreditFamilySchema,
   allowed: z.boolean(),
 });
+/** Turns the Grok preview on or off and records the one-time acknowledgment. */
+export const SetXaiPreviewPayloadSchema = z.strictObject({
+  enabled: z.boolean(),
+  acknowledged: z.boolean(),
+});
+/** Connect runs initialize, cached_token and session/new. It sends no prompt. */
+export const ConnectXaiPayloadSchema = z.strictObject({});
 
 export const ChatCatalogEntrySchema = z.strictObject({
   family: ChatFamilySchema,
@@ -1770,8 +1777,15 @@ export const ChatCatalogEntrySchema = z.strictObject({
   client: ClientVersionStatusSchema.optional(),
   /** What the provider last said about paid use past the included allowance. Null when unread. */
   credits: ChatCreditsSchema.nullable().optional(),
-  /** The person's Allow credit spending switch. Present for OpenAI and Anthropic only. */
+  /** The person's Allow credit spending switch. Present for a family that can spend credits. */
   creditSpending: z.boolean().optional(),
+  /**
+   * An opt-in family. The rail draws it only when `enabled` is true, so a home that never
+   * turns it on keeps the rows it had.
+   */
+  optional: z.boolean().optional(),
+  /** Whether the person turned an opt-in family on. Missing means off. */
+  enabled: z.boolean().optional(),
   /**
    * The newest model read failed and `models` is the list read at this time, before it. A read
    * still running keeps the last failure. Missing when the newest read stored the list, no list
@@ -1780,7 +1794,7 @@ export const ChatCatalogEntrySchema = z.strictObject({
   keptListAt: timestamp.optional(),
 });
 export const ChatCatalogReadSchema = z.strictObject({
-  families: z.array(ChatCatalogEntrySchema).max(4),
+  families: z.array(ChatCatalogEntrySchema).max(5),
 });
 export type ChatCatalogRead = z.infer<typeof ChatCatalogReadSchema>;
 

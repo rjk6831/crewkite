@@ -196,13 +196,13 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-two new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-three new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
   // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
-  // floors left by removed projects.
+  // floors left by removed projects. Migration 035 adds the Grok setup record.
   const { database, before } = releasedHome(
     t,
     22,
@@ -248,6 +248,7 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'turn_usage',
         'usage_accounts',
         'writing_rules',
+        'xai_setup',
       ],
     );
   } finally {
@@ -368,6 +369,52 @@ test('an upgrade keeps refuse and the stored version as written, and a first sav
       }),
     );
     assert.equal(store.designSystem(fresh)?.enforcement, 'report');
+  } finally {
+    store.close();
+  }
+});
+
+// Claim: migration 035 adds the Grok setup record, and a saved record round-trips enabled,
+// the preview acknowledgment, the credit switch and the client identity.
+test('an upgrade from schema 34 gains the xai setup record and a saved record round-trips', (t) => {
+  const { database, before } = releasedHome(t, 34, '');
+  assert.equal(before.version, 34);
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrations);
+    const after = dump(store.db);
+    assert.equal(after.version, 35);
+    assertIntact(before, after);
+    assert.deepEqual(store.xaiSetup(), {
+      profileId: 'xai-grok-v1',
+      revision: 0,
+      enabled: false,
+      acknowledged: false,
+      creditSpending: false,
+      connected: false,
+      client: null,
+      proofId: null,
+      usage: null,
+      models: [],
+    });
+    const saved = {
+      profileId: 'xai-grok-v1' as const,
+      revision: 1,
+      enabled: true,
+      acknowledged: true,
+      creditSpending: false,
+      connected: true,
+      client: {
+        version: '0.1.0',
+        sha256: 'ab'.repeat(32),
+        executable: '/usr/local/bin/grok',
+      },
+      proofId: null,
+      usage: null,
+      models: ['grok-4.7'],
+    };
+    store.transaction(() => store.putXaiSetup(saved));
+    assert.deepEqual(store.xaiSetup(), saved);
   } finally {
     store.close();
   }

@@ -44,6 +44,7 @@ import { SetupCard } from './setup-card.tsx';
 import { useCatalog, useClock } from './use-catalog.ts';
 import { WebhookCard } from './webhook-card.tsx';
 import { WritingRulesCard } from './writing-rules-card.tsx';
+import { XaiCard } from './xai-card.tsx';
 import './settings.css';
 
 // The section whose panel holds the element with this id, read from the page.
@@ -284,6 +285,7 @@ export function SettingsPage({
         >
           <Panel id="providers" open={section}>
             <GoogleCard {...card} entry={entry('google')} />
+            <XaiCard {...card} entry={entry('xai')} />
             <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
             <AnthropicCard {...card} entry={entry('anthropic')} />
             <LocalCard {...card} entry={entry('local')} />

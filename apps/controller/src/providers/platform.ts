@@ -3,7 +3,7 @@
 // families from source in the preview. Google is held on Linux. Windows is not supported.
 // Every refusal is one sentence the person can act on.
 
-export type PlatformFamily = 'openai' | 'anthropic' | 'google' | 'local';
+export type PlatformFamily = 'openai' | 'anthropic' | 'google' | 'local' | 'xai';
 export type Host = { platform: string; arch: string };
 export type PlatformGate = { allowed: true } | { allowed: false; line: string };
 
@@ -12,9 +12,15 @@ const NAMES: Record<PlatformFamily, string> = {
   anthropic: 'Claude Code',
   google: 'Antigravity CLI',
   local: 'Local',
+  xai: 'Grok Build',
 };
 
-const LINUX_FAMILIES: ReadonlySet<PlatformFamily> = new Set(['openai', 'anthropic', 'local']);
+const LINUX_FAMILIES: ReadonlySet<PlatformFamily> = new Set([
+  'openai',
+  'anthropic',
+  'local',
+  'xai',
+]);
 
 export function platformGate(family: PlatformFamily, host: Host = process): PlatformGate {
   if (host.platform === 'darwin' && host.arch === 'arm64') return { allowed: true };

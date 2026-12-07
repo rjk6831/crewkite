@@ -37,6 +37,7 @@ import {
   CheckChatMergePayloadSchema,
   CompactChatThreadPayloadSchema,
   ConfigureChatThreadPayloadSchema,
+  ConnectXaiPayloadSchema,
   DeleteChatThreadPayloadSchema,
   HandoffChatThreadPayloadSchema,
   ImportChatAttachmentPayloadSchema,
@@ -58,9 +59,13 @@ import {
   SetChatPlanGraphPayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetFamilyModelPayloadSchema,
+  SetXaiPreviewPayloadSchema,
   SteerChatMessagePayloadSchema,
   StopChatTurnPayloadSchema,
 } from './chat.ts';
+
+export { type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
+
 import { ReleaseChatCheckPayloadSchema } from './checks.ts';
 import { CheckProviderClientPayloadSchema, ClientVersionStatusSchema } from './client-versions.ts';
 import {
@@ -2853,6 +2858,8 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ImportSavedCrews', ImportSavedCrewsPayloadSchema),
   mutate('RefreshChatModels', RefreshChatModelsPayloadSchema),
   mutate('SetCreditSpending', SetCreditSpendingPayloadSchema),
+  mutate('SetXaiPreview', SetXaiPreviewPayloadSchema),
+  mutate('ConnectXai', ConnectXaiPayloadSchema),
   mutate('SetWebhook', SetWebhookPayloadSchema),
   read('ReadWebhook', ReadWebhookPayloadSchema),
   mutate('SetFamilyModel', SetFamilyModelPayloadSchema),

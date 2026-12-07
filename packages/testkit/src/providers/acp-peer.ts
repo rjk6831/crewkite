@@ -743,6 +743,14 @@ export const acpChatPeerCases = [
   'chat-gate-subagent',
   'chat-gate-denied',
   'chat-gate-always-only',
+  'xai-turn',
+  'xai-api-only',
+  'xai-permission',
+  'xai-fs',
+  'xai-cancel',
+  'xai-auth',
+  'xai-quota',
+  'xai-rate',
 ] as const;
 export type AcpChatPeerCase = (typeof acpChatPeerCases)[number];
 
@@ -753,6 +761,10 @@ export type AcpChatPeerCase = (typeof acpChatPeerCases)[number];
  */
 export function runAcpChatPeer(scenario: AcpChatPeerCase) {
   assert(acpChatPeerCases.includes(scenario));
+  const xai = scenario.startsWith('xai-');
+  if (scenario === 'xai-auth') process.stderr.write('authentication failed\n');
+  if (scenario === 'xai-quota') process.stderr.write('quota exceeded\n');
+  if (scenario === 'xai-rate') process.stderr.write('rate limit exceeded\n');
   const session = 'chat-session-1';
   let cwd = '',
     promptId: string | number | undefined,
@@ -934,7 +946,55 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
     else if (scenario === 'chat-max-tokens') {
       chunk('agent_message_chunk', 'cut off');
       terminal('max_tokens');
-    } else if (scenario === 'chat-unknown') {
+    } else if (scenario === 'xai-turn') {
+      chunk('agent_thought_chunk', 'Looking.');
+      chunk('agent_message_chunk', 'Done.');
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'edit-1',
+        title: 'Edit net.mjs',
+        kind: 'edit',
+        status: 'pending',
+      });
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'edit-1',
+        status: 'completed',
+        content: [
+          {
+            type: 'diff',
+            path: join(cwd, 'net.mjs'),
+            oldText: 'a\n',
+            newText: 'b\n',
+          },
+        ],
+      });
+      terminal('end_turn');
+    } else if (scenario === 'xai-permission') {
+      emit({
+        jsonrpc: '2.0',
+        id: 'perm-1',
+        method: 'session/request_permission',
+        params: {
+          sessionId: session,
+          toolCall: { toolCallId: 'tool-1', title: 'Edit net.mjs', kind: 'edit' },
+          options: [
+            { optionId: 'once', name: 'Once', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      });
+    } else if (scenario === 'xai-cancel') chunk('agent_message_chunk', 'working');
+    else if (scenario === 'xai-quota' || scenario === 'xai-rate')
+      emit({
+        jsonrpc: '2.0',
+        id: promptId,
+        error: {
+          code: -32603,
+          message: scenario === 'xai-quota' ? 'quota exceeded' : 'rate limit exceeded',
+        },
+      });
+    else if (scenario === 'chat-unknown') {
       update({ sessionUpdate: 'fancy_new_update', detail: 1 });
       emit({ jsonrpc: '2.0', method: '$/progress', params: { value: 1 } });
       update({ sessionUpdate: 'fancy_new_update', detail: 2 });
@@ -961,15 +1021,46 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
               ? { promptCapabilities: { image: true, audio: true, embeddedContext: true } }
               : {}),
           },
-          authMethods: [{ id: 'oauth-personal', name: 'Personal' }],
+          authMethods: xai
+            ? scenario === 'xai-api-only'
+              ? [{ id: 'xai.api_key', name: 'API key' }]
+              : [
+                  { id: 'cached_token', name: 'Cached token' },
+                  { id: 'xai.api_key', name: 'API key' },
+                ]
+            : [{ id: 'oauth-personal', name: 'Personal' }],
         });
+      } else if (xai && message.method === 'authenticate') {
+        assert.equal(message.params.methodId, 'cached_token');
+        if (scenario === 'xai-auth')
+          emit({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32000, message: 'authentication failed' },
+          });
+        else result(message.id, {});
       } else if (message.method === 'session/new') {
         cwd = message.params.cwd;
-        assert.deepEqual(message.params.mcpServers, []);
+        if (xai) assert(Array.isArray(message.params.mcpServers));
+        else assert.deepEqual(message.params.mcpServers, []);
         // The new-session reply and a trailing update share one write, as the writer peer does.
+        const xaiResult = {
+          sessionId: session,
+          modes: { availableModes: [], currentModeId: '' },
+          models: { availableModels: [{ modelId: 'grok-4.7', name: 'Grok 4.7' }] },
+        };
         process.stdout.write(
-          `${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId: session, configOptions: config } })}\n${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: session, update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } })}\n`,
+          `${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: xai ? xaiResult : { sessionId: session, configOptions: config } })}\n${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: session, update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } })}\n`,
         );
+        if (scenario === 'xai-fs')
+          emit({
+            jsonrpc: '2.0',
+            id: 'service-1',
+            method: 'fs/read_text_file',
+            params: { sessionId: session, path: join(cwd, 'net.mjs') },
+          });
+      } else if (xai && message.method === 'session/set_model') {
+        result(message.id, {});
       } else if (message.method === 'session/load') {
         cwd = message.params.cwd;
         if (scenario === 'chat-lost' || message.params.sessionId !== session)

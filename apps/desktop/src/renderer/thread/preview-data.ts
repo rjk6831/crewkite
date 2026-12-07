@@ -28,6 +28,7 @@ export const familyNames = {
   anthropic: 'Anthropic',
   google: 'Google',
   local: 'Local',
+  xai: 'Grok',
 } as const;
 
 export const BASE = '3f2a9c14d0b7e58a61c2f9047d3be1a85c60e2d7';
