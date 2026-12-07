@@ -43,10 +43,14 @@ const googleMacOnly = 'Antigravity CLI runs from CrewKite on macOS with Apple si
 const googleOnLinux = 'Google is not available on Linux in this preview.';
 const windows = 'CrewKite does not run on Windows.';
 
-// Claim (ADR 0013, amendment of 2026-10-31): Linux x64 and arm64 run the OpenAI, Anthropic and
-// Local families in the preview, Google is held, Windows is refused, and every refusal is one
-// plain sentence.
-const names = { openai: 'Codex', anthropic: 'Claude Code', local: 'Local' } as const;
+// Claim: Linux x64 and arm64 run the OpenAI, Anthropic, Local and Grok families in the preview,
+// Google is held, Windows is refused, and every refusal is one plain sentence.
+const names = {
+  openai: 'Codex',
+  anthropic: 'Claude Code',
+  local: 'Local',
+  xai: 'Grok Build',
+} as const;
 type Row = [PlatformFamily, keyof typeof hosts, true | string];
 const shared = (family: keyof typeof names): Row[] => [
   [family, 'macOS arm64', true],
@@ -60,6 +64,7 @@ const table: Row[] = [
   ...shared('openai'),
   ...shared('anthropic'),
   ...shared('local'),
+  ...shared('xai'),
   ['google', 'macOS arm64', true],
   ['google', 'Linux x64', googleOnLinux],
   ['google', 'Linux arm64', googleOnLinux],
@@ -78,7 +83,7 @@ test('the platform gate allows or refuses each family on each computer with one 
       assert(!expected.includes('\n') && expected.endsWith('.'), `${label} is one sentence`);
     }
   }
-  assert.equal(table.length, 4 * 6, 'every family meets every computer');
+  assert.equal(table.length, 5 * 6, 'every family meets every computer');
 });
 
 test('the shared client gate gives the platform line first and then the home line', () => {
