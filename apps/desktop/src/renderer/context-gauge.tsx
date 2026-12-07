@@ -28,28 +28,30 @@ export type ContextGaugeProps = {
   };
 };
 
-type Point = readonly [number, number];
+import {
+  AMBER,
+  BOTTOM,
+  BRAND_GAP,
+  CORAL,
+  CROSS,
+  INDIGO,
+  KITE,
+  LEFT,
+  type Point,
+  RIGHT,
+  TEAL,
+  TOP,
+  WIDTH,
+} from './kite-geometry.ts';
 
-// Kite corners and divider crossing from the wordmark, measured in source pixels and scaled to a
-// height of 100. The spine leans left and the right corner sits lower than the left one. That is
-// the brand mark, so the asymmetry stays.
-const TOP: Point = [55.23, 0];
-const RIGHT: Point = [80.73, 55.34];
-const BOTTOM: Point = [25.45, 100];
-const LEFT: Point = [0, 34.59];
-const CROSS: Point = [41.22, 45.21];
-const KITE = [TOP, RIGHT, BOTTOM, LEFT];
-const WIDTH = RIGHT[0];
-// The wordmark separates its tiles with a gap 3.23% of the kite's height.
-const BRAND_GAP = 3.23;
 // The kite's edges run near 67 and 145 degrees. Hatch lines 16 degrees off vertical cross both at
 // about 40 degrees, so they never read as an edge. The near-horizontal angle would read as a level.
 const HATCH_ANGLE = 16;
 const TILES = [
-  ['indigo', [LEFT, TOP, CROSS]],
-  ['amber', [TOP, RIGHT, CROSS]],
-  ['coral', [RIGHT, BOTTOM, CROSS]],
-  ['teal', [BOTTOM, LEFT, CROSS]],
+  ['indigo', INDIGO],
+  ['amber', AMBER],
+  ['coral', CORAL],
+  ['teal', TEAL],
 ] as const;
 
 const path = (points: readonly Point[]) => `M${points.map((point) => point.join(' ')).join(' ')}`;

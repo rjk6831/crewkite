@@ -307,14 +307,31 @@ th:not(:first-child) {
   font-weight: 600;
   letter-spacing: -0.35px;
 }
-.brand-wordmark {
-  display: block;
+.brand-logo {
+  position: relative;
   flex: 1;
   min-width: 0;
   max-width: 148px;
   height: 50px;
+}
+.brand-wordmark {
+  display: block;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   object-position: left center;
+}
+/* The kite drawn in the wordmark, measured from that image. The living kite sits on top of it. */
+.brand-kite-cover,
+.brand-logo .living-kite {
+  position: absolute;
+  left: 84.4%;
+  top: 4.3%;
+  width: 14.4%;
+  height: 35.6%;
+}
+.brand-kite-cover {
+  background: var(--sidebar);
 }
 .prototype-tag {
   margin-left: auto;
@@ -565,25 +582,20 @@ kbd {
 .navigation.is-collapsed .brand:hover {
   background: var(--surface-hover);
 }
-.navigation.is-collapsed :is(.brand-wordmark, .prototype-tag, .search-button kbd) {
+.navigation.is-collapsed
+  :is(.brand-wordmark, .brand-kite-cover, .prototype-tag, .search-button kbd) {
   display: none;
 }
-/* The kite from the wordmark, drawn the same way as the conversation's lead avatar. */
-.navigation.is-collapsed .brand::before {
-  content: "";
-  width: 16px;
-  height: 21px;
-  clip-path: polygon(50% 0, 100% 40%, 50% 100%, 0 40%);
-  background:
-    linear-gradient(var(--sidebar), var(--sidebar)) 50% 0 / 1px 100% no-repeat,
-    linear-gradient(var(--sidebar), var(--sidebar)) 0 40% / 100% 1px no-repeat,
-    conic-gradient(
-      at 50% 40%,
-      var(--family-local-fill) 0 90deg,
-      var(--family-anthropic-fill) 0 180deg,
-      var(--family-openai-fill) 0 270deg,
-      var(--family-google-fill) 0
-    );
+.navigation.is-collapsed .brand-logo {
+  flex: none;
+  width: var(--space-8);
+  height: auto;
+  max-width: none;
+}
+.navigation.is-collapsed .brand-logo .living-kite {
+  position: static;
+  width: 100%;
+  height: auto;
 }
 .navigation.is-collapsed .nav-toggle,
 .navigation.is-collapsed .search-button,
@@ -1363,9 +1375,14 @@ kbd {
   flex: 1;
 }
 @media (forced-colors: active) {
-  .navigation.is-collapsed .brand::before {
+  .living-kite {
     forced-color-adjust: none;
-    background: CanvasText;
+  }
+  .living-kite-outline,
+  .living-kite-slice,
+  .living-kite-hairline {
+    stroke: CanvasText;
+    fill: CanvasText;
   }
   .palette-option.is-active {
     outline: 2px solid Highlight;

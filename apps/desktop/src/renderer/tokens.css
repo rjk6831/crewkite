@@ -123,4 +123,14 @@
   --radius-8: 16px;
   --radius-9: 18px;
   --radius-pill: 999px;
+
+  /* The logo kite. A reported limit moves from the floor to full. No current reading is its own
+     step, neither full nor empty. Durations and easing live here so the mark does not name them. */
+  --motion-settle: 180ms;
+  --motion-split: 120ms;
+  --motion-ease: ease-out;
+  --kite-limit-floor: 0.35;
+  --kite-limit-span: 0.65;
+  --kite-unread: 0.62;
+  --kite-full: 1;
 }

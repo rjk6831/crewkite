@@ -40,6 +40,7 @@ import { CrashBanner } from './diagnostics.tsx';
 import { Empty, WorkspaceEmpty } from './empty-state.tsx';
 import { ExternalLink } from './external-link.tsx';
 import { openingThread, parseLastThread } from './last-thread.ts';
+import { BrandKite } from './living-kite-mark.tsx';
 import { useLocalReconnect } from './local-setup.tsx';
 import { Onboarding } from './onboarding/onboarding.tsx';
 import { useOnboarding } from './onboarding/use-onboarding.ts';
@@ -966,13 +967,17 @@ export function App() {
             aria-label="CrewKite home"
             data-tooltip="Home"
           >
-            <img
-              className="brand-wordmark"
-              src={theme === 'light' ? wordmark : inverseWordmark}
-              alt="CrewKite"
-              width={1024}
-              height={341}
-            />
+            <span className="brand-logo">
+              <img
+                className="brand-wordmark"
+                src={theme === 'light' ? wordmark : inverseWordmark}
+                alt=""
+                width={1024}
+                height={341}
+              />
+              <span className="brand-kite-cover" />
+              <BrandKite source={threadSource} header={header} />
+            </span>
             {preview && <span className="prototype-tag">D0</span>}
           </button>
           <button
