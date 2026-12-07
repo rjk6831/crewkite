@@ -29,8 +29,6 @@
   --family-anthropic: #f0917c;
   --family-google: #9aa2ec;
   --family-local: #e8c56e;
-  /* Placeholder until a Grok panel is chosen. It reads on the dark surfaces. */
-  --family-xai: #cfd6dd;
   --shadow-overlay: 0 24px 100px #0007;
 }
 
@@ -60,8 +58,6 @@
   --family-anthropic: #b4482f;
   --family-google: #3d45a0;
   --family-local: #7a5d10;
-  /* Placeholder until a Grok panel is chosen. It reads on the light surfaces. */
-  --family-xai: #44505c;
   --shadow-overlay: 0 24px 100px #34482d25;
 }
 
@@ -72,8 +68,6 @@
   --family-anthropic-fill: #e87860;
   --family-google-fill: #4850a8;
   --family-local-fill: #e0b860;
-  /* Placeholder Grok panel. Change it here when the colour is chosen. */
-  --family-xai-fill: #8a96a3;
   /* The dim layer behind a modal dialog, and the white an exported page renders on. */
   --scrim: #050807b3;
   --paper: #fff;

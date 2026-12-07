@@ -2,8 +2,8 @@ import { type ChatFamily, clientFixLine } from '@crewkite/contracts';
 import { gaugeTone } from '../../../desktop/src/renderer/usage-presentation.ts';
 
 // The desktop's colour tokens in terminal form. The four kite panels keep their family colours:
-// teal for OpenAI, coral for Anthropic, indigo for Google and gold for Local. With NO_COLOR every
-// colour is left out and shape carries the meaning.
+// teal for OpenAI, coral for Anthropic, indigo for Google and gold for Local. Grok uses Google's
+// indigo. With NO_COLOR every colour is left out and shape carries the meaning.
 
 export type Palette = {
   color: boolean;
@@ -32,7 +32,7 @@ const dark = {
     anthropic: '#f0917c',
     google: '#9aa2ec',
     local: '#e8c56e',
-    xai: '#cfd6dd',
+    xai: '#9aa2ec',
   },
 };
 const light = {
@@ -48,7 +48,7 @@ const light = {
     anthropic: '#b4482f',
     google: '#3d45a0',
     local: '#7a5d10',
-    xai: '#44505c',
+    xai: '#3d45a0',
   },
 };
 const panel = {
@@ -56,7 +56,7 @@ const panel = {
   anthropic: '#e87860',
   google: '#4850a8',
   local: '#e0b860',
-  xai: '#8a96a3',
+  xai: '#4850a8',
 };
 
 /**

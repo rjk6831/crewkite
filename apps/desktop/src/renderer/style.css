@@ -785,8 +785,8 @@ kbd {
   --family-fill: var(--family-local-fill);
 }
 .family-xai {
-  --family: var(--family-xai);
-  --family-fill: var(--family-xai-fill);
+  --family: var(--family-google);
+  --family-fill: var(--family-google-fill);
 }
 :is(.family-openai, .family-anthropic, .family-google, .family-local, .family-xai) {
   color: var(--family);
@@ -800,10 +800,19 @@ kbd {
   border: 1px solid color-mix(in srgb, var(--family-fill, currentColor) 45%, transparent);
   border-radius: var(--radius-2);
   background: color-mix(in srgb, var(--family-fill, currentColor) 14%, transparent);
+  position: relative;
   font-size: 9.5px;
   font-weight: 600;
   line-height: 1;
   flex-shrink: 0;
+}
+.family-mark-x {
+  position: absolute;
+  top: 0;
+  right: var(--space-1);
+  font-size: 8px;
+  font-weight: 600;
+  line-height: 1;
 }
 .view-stack {
   display: grid;
