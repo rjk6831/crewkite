@@ -4,7 +4,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## Unreleased
 
-- Grok Build is a preview in the G row. It is off until you enable it in Settings. Usage is not reported, and a usage stop on Grok pauses. The CLI's `--json` lines move to `v` 22 because a family list can name Grok. [Proposed ADR 0074](docs/adr/0074-a-second-provider-in-the-g-row.md)
+- Grok Build is a preview in the G row. It is off until you enable it in Settings. On launch and after each turn CrewKite runs `grok usage --json` on the checked grok binary, with no model call. The command is listed in the CLI's own help. The page at docs.grok.com does not list it. One weekly bar and its reset show on the rail, the usage screen and the Grok card when the output can be read as that pool, and the row says usage is not reported when it cannot. The JSON field names and the unit of `usedPercent` are unconfirmed until a probe on a signed-in Mac. Connect saves the digest and the proof id of the copy that passed, and a changed grok is checked again before it runs. A usage stop with no current reading pauses. A current weekly reading is percent left: at or below the line the stop pauses, and above the line the turn can start. The CLI's `--json` lines move to `v` 22 because a family list can name Grok. [Proposed ADR 0074](docs/adr/0074-a-second-provider-in-the-g-row.md)
 
 ### 1.0.0
 

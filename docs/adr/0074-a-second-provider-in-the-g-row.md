@@ -17,7 +17,8 @@ The client's own `~/.grok/config.toml` still applies. Isolating that file would 
 - CrewKite starts `grok agent stdio --no-auto-update`. It authenticates with `cached_token` only. It never selects `xai.api_key`, and it never passes a flag that skips permission prompts.
 - The child environment is the ACP whitelist. `HOME` is the real home. Provider keys, including `XAI_API_KEY` and `GROK_*`, do not cross. CrewKite does not read or copy `~/.grok/auth.json`.
 - Allow credit spending defaults off. With it off, a model that is not on the included list is refused before launch. Unknown models count as not included.
-- Grok reports no usage reading in this preview. The rail says usage is not reported and draws no bar. A usage stop on Grok pauses, because a stop acts only on a reading the provider reported.
+- On launch and after each turn, CrewKite runs `grok usage --json` on the checked grok binary, with no model call. The command is listed in the CLI's own help. The page at docs.grok.com does not list it. When the output can be read as one weekly pool, the rail, the usage screen and the Grok card show one weekly bar and its reset. Otherwise they say usage is not reported and draw no bar. The JSON field names and the unit of `usedPercent` are unconfirmed until a probe on a signed-in Mac.
+- Connect saves the digest and the proof id of the copy that passed. Each turn compares the grok on PATH with that digest. A changed grok is checked again before it runs. A failed check is named, and that file does not run.
 - A builder turn starts only when a session reply proves a mode that asks before edits. Until that proof exists, only read-only turns run.
 - When Google and Grok are both connected, the rail draws them as two half-width cells in one row. Otherwise each keeps a full row. The pair is as tall as the taller cell.
 
@@ -25,7 +26,7 @@ The client's own `~/.grok/config.toml` still applies. Isolating that file would 
 
 The G slot was always where Grok belonged. Keeping Google and adding Grok means I can use both accounts. The preview label is the honest one while the terms review and the qualification runs are still open.
 
-Credit spending defaults off because a model outside the included list can bill prepaid credit, and CrewKite cannot read a Grok balance. A missing usage reading pauses a stop, which is the rule in ADR 0069.
+Credit spending defaults off because a model outside the included list can bill prepaid credit, and CrewKite cannot read a Grok balance. A usage stop with no current Grok reading pauses, which is the rule in ADR 0069. A current weekly reading is percent left: at or below the line the stop pauses, and above the line the turn can start.
 
 Builder turns stay closed until the client proves it will ask. I will not guess a flag for that.
 
