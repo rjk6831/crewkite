@@ -1,0 +1,25 @@
+import { z } from 'zod';
+
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+
+/**
+ * The Grok preview on this device. Missing row reads as off: not enabled, no acknowledgment,
+ * credit spending off, and no client. Connect writes the client it checked.
+ */
+export const XaiSetupSchema = z.strictObject({
+  profileId: z.literal('xai-grok-v1'),
+  revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  enabled: z.boolean(),
+  acknowledged: z.boolean(),
+  creditSpending: z.boolean(),
+  connected: z.boolean(),
+  client: z
+    .strictObject({
+      version: z.string().min(1).max(64),
+      sha256: hash,
+      executable: z.string().min(1).max(4096),
+    })
+    .nullable(),
+  models: z.array(z.string().min(1).max(200)).max(64),
+});
+export type XaiSetup = z.infer<typeof XaiSetupSchema>;
