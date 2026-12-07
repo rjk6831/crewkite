@@ -38,7 +38,10 @@ test('a swapped binary is re-checked and never runs unchecked', async () => {
   const executable = join(root, 'grok');
   writeFileSync(executable, script, { mode: 0o755 });
   const environment = { HOME: userInfo().homedir, PATH: root };
-  const search = { directories: [root], host: { platform: 'linux' as const, arch: 'x64' as const } };
+  const search = {
+    directories: [root],
+    host: { platform: 'linux' as const, arch: 'x64' as const },
+  };
   const saved = setup(executable, script);
   try {
     let saves = 0;

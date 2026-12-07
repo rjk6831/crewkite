@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { clientFileTrust } from '../client-versions.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import type { XaiClientIdentity } from '../google/acp/client.ts';
-import { acpExecutableCheck, type AcpExecutableCheck } from '../google/acp/profile.ts';
+import { type AcpExecutableCheck, acpExecutableCheck } from '../google/acp/profile.ts';
 import { type Host, platformGate } from '../platform.ts';
 
 /** The only launch line. No flag here skips a permission prompt. */
@@ -21,8 +21,7 @@ export const XAI_HOME = 'The native home is unavailable, so Grok cannot find its
 export const XAI_UNTRUSTED = 'Grok Build is installed, but this copy is not one CrewKite can run.';
 export const XAI_BUILDER =
   'Grok runs read-only in this version: CrewKite has not confirmed it asks before editing files.';
-export const XAI_BUILDER_NEXT =
-  'A read-only turn still runs. Editing stays off in this version.';
+export const XAI_BUILDER_NEXT = 'A read-only turn still runs. Editing stays off in this version.';
 
 /** A recipe may name Grok only after the preview acknowledgment. Until then it is pending. */
 export function xaiPreviewReady(acknowledged: boolean): 'terms-pending' | null {
@@ -82,7 +81,8 @@ export function xaiTurnClient(
   environment: NodeJS.ProcessEnv = process.env,
   search: { directories?: readonly string[]; host?: Host } = {},
 ): XaiTurnDecision {
-  if (!saved || !proved) return saved ? { action: 'refuse', check: 'proof' } : { action: 'missing' };
+  if (!saved || !proved)
+    return saved ? { action: 'refuse', check: 'proof' } : { action: 'missing' };
   const opened = openXai(environment, search);
   if (!opened.ok) return { action: 'missing' };
   if (!opened.executable) return { action: 'refuse', check: 'path' };
