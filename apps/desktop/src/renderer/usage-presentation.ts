@@ -51,7 +51,13 @@ export type UsageGaugeCard = {
 };
 
 type Scope = { routes: Route[]; windows: Window[]; fixture: boolean; shared: boolean };
-const familyLabels = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', local: 'Local' };
+const familyLabels = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  local: 'Local',
+  xai: 'Grok',
+};
 const compare = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 const windowFacts = (window: Window) => {
   const { routeId: _routeId, ...observation } = window.observation;
@@ -110,11 +116,11 @@ function readingReserve(
 }
 
 /**
- * The order a person sees the providers in, everywhere: Google, OpenAI, Anthropic, Local (ADR 0053).
- * It follows the kite's panels from the top left, counter clockwise. Stored data keeps its own
- * order; only what is drawn follows this one.
+ * The order a person sees the providers in, everywhere: Google, Grok, OpenAI, Anthropic, Local.
+ * Grok sits in the G slot, right after Google (ADR 0053 set the first four). Stored data keeps
+ * its own order; only what is drawn follows this one.
  */
-export const FAMILY_DISPLAY_ORDER = ['google', 'openai', 'anthropic', 'local'] as const;
+export const FAMILY_DISPLAY_ORDER = ['google', 'xai', 'openai', 'anthropic', 'local'] as const;
 
 /** Sorts anything with a family into the display order. */
 export function inDisplayOrder<T extends { family: ChatFamily }>(values: readonly T[]): T[] {

@@ -113,6 +113,7 @@ const unlisted: Record<ChatFamily, 'path' | 'none'> = {
   anthropic: 'path',
   google: 'path',
   local: 'none',
+  xai: 'path',
 };
 
 /** The chat client's facts when the controller resolved one, else the writer profiles. */

@@ -10,6 +10,7 @@ export const EXPIRED: Record<ChatFamily, string> = {
   anthropic: 'The Claude Code sign-in on this device has expired or was signed out.',
   google: 'The Google sign-in has expired or was revoked.',
   local: 'LM Studio no longer accepts the saved token.',
+  xai: 'The Grok sign-in has expired. Tokens last 7 days.',
 };
 
 export const LOCAL_NOT_RUNNING =
@@ -29,7 +30,7 @@ export const CONNECT_COPY = {
 } as const;
 
 export const connectedOnce = (header: WorkspaceState, family: ChatFamily) =>
-  header.providerConnections?.connectedOnce.includes(family) ?? false;
+  header.providerConnections?.connectedOnce.some((value) => value === family) ?? false;
 
 /**
  * Which line a card shows, or null when it has nothing to say. Each provider's own credential

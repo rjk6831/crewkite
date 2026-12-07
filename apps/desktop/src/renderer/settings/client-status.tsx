@@ -141,7 +141,7 @@ export function ClientRecord({
   family,
 }: {
   status: ClientVersionStatus;
-  family: 'openai' | 'anthropic' | 'google' | 'local';
+  family: 'openai' | 'anthropic' | 'google' | 'local' | 'xai';
 }) {
   // The local runtime is not a coding client; its card shows the record only when it reported one.
   if (family === 'local' && !status.probe && !status.capabilities?.length) return null;

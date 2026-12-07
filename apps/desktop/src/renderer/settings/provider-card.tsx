@@ -292,7 +292,9 @@ export function ProviderCard({
       {!unavailable && found && (
         <div className={found.accepted ? 'st-client' : 'st-client is-refused'}>
           <p role="status">{found.message}</p>
-          {cloud && family !== 'local' && <CardActions family={family} status={found} {...cloud} />}
+          {cloud && family !== 'local' && family !== 'xai' && (
+            <CardActions family={family} status={found} {...cloud} />
+          )}
           <ClientRecord status={found} family={family} />
         </div>
       )}

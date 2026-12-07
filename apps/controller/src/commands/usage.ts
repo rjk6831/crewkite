@@ -245,6 +245,7 @@ export class UsageCommands {
         ...reads,
         google: this.googleLaunch(reads.google),
         local: this.connectLog.mode('local') === 'auto' ? this.localLaunch.promise : undefined,
+        xai: undefined,
       };
       for (const family of ChatFamilySchema.options) {
         const read = Promise.resolve(launch[family])

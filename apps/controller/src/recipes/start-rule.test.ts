@@ -1233,7 +1233,7 @@ function turnRun(
   options: {
     crew?: [PlanRecipe['crew']['members'][number]['role'], Family][];
     auto?: boolean;
-    left?: Partial<Record<'openai' | 'anthropic' | 'google', [number, string]>>;
+    left?: Partial<Record<'openai' | 'anthropic' | 'google' | 'xai', [number, string]>>;
     refresh?: boolean;
     read?: Promise<void>;
     signedOut?: (family: ChatFamily) => boolean;
@@ -1242,7 +1242,7 @@ function turnRun(
     stop?: UsageStop;
     settled?: (
       family: ChatFamily,
-      left: Record<'openai' | 'anthropic' | 'google', [number, string]>,
+      left: Record<'openai' | 'anthropic' | 'google' | 'xai', [number, string]>,
     ) => void;
   } = {},
 ) {
@@ -1266,10 +1266,11 @@ function turnRun(
     store.put('project', task.projectId, 0, { id: task.projectId, name: 'demo-shop', revision: 0 });
     store.put('task', task.id, 0, task);
   });
-  const left: Record<'openai' | 'anthropic' | 'google', [number, string]> = {
+  const left: Record<'openai' | 'anthropic' | 'google' | 'xai', [number, string]> = {
     anthropic: [14, now],
     openai: [60, now],
     google: [95, new Date(Date.parse(now) - 20 * 60_000).toISOString()],
+    xai: [100, now],
     ...options.left,
   };
   const adapters = new Map(

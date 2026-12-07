@@ -27,7 +27,13 @@ const dark = {
   green: '#9ed3ad',
   amber: '#e1be83',
   border: '#3a4145',
-  family: { openai: '#5fcfc4', anthropic: '#f0917c', google: '#9aa2ec', local: '#e8c56e' },
+  family: {
+    openai: '#5fcfc4',
+    anthropic: '#f0917c',
+    google: '#9aa2ec',
+    local: '#e8c56e',
+    xai: '#cfd6dd',
+  },
 };
 const light = {
   text: '#222b25',
@@ -37,9 +43,21 @@ const light = {
   green: '#33744a',
   amber: '#8e621c',
   border: '#c7cfc1',
-  family: { openai: '#1a6f69', anthropic: '#b4482f', google: '#3d45a0', local: '#7a5d10' },
+  family: {
+    openai: '#1a6f69',
+    anthropic: '#b4482f',
+    google: '#3d45a0',
+    local: '#7a5d10',
+    xai: '#44505c',
+  },
 };
-const panel = { openai: '#40b0a8', anthropic: '#e87860', google: '#4850a8', local: '#e0b860' };
+const panel = {
+  openai: '#40b0a8',
+  anthropic: '#e87860',
+  google: '#4850a8',
+  local: '#e0b860',
+  xai: '#8a96a3',
+};
 
 /**
  * `system` follows COLORFGBG when the terminal sets it, where a background of 7 or 15 is light.
@@ -84,12 +102,14 @@ export const familyMarks: Record<ChatFamily, string> = {
   anthropic: 'A',
   google: 'G',
   local: 'L',
+  xai: 'G',
 };
 export const familyNames: Record<ChatFamily, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   google: 'Google',
   local: 'Local',
+  xai: 'Grok',
 };
 
 /**

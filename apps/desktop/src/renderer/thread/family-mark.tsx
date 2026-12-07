@@ -1,7 +1,13 @@
 import type { ChatFamily } from '@crewkite/contracts';
 
 // A family is shown by its colour token and one letter. No vendor logo appears anywhere.
-const marks: Record<ChatFamily, string> = { openai: 'O', anthropic: 'A', google: 'G', local: 'L' };
+const marks: Record<ChatFamily, string> = {
+  openai: 'O',
+  anthropic: 'A',
+  google: 'G',
+  local: 'L',
+  xai: 'G',
+};
 
 export const familyMark = (family: ChatFamily) => marks[family];
 

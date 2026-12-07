@@ -134,7 +134,7 @@ export const ChatAnalyticsReadSchema = z.strictObject({
   name: z.string().min(1).max(200),
   readAt: timestamp,
   ...rowShape,
-  families: z.array(AnalyticsFamilySchema).max(4),
+  families: z.array(AnalyticsFamilySchema).max(5),
   /** Project reads list their threads ordered by title. `threadCount` counts every thread. */
   threads: z.array(AnalyticsThreadRowSchema).max(ANALYTICS_MAX_THREADS),
   threadCount: count,

@@ -527,7 +527,13 @@ export const PlanScheduleNoteSchema = z.discriminatedUnion('code', [
 ]);
 export type PlanScheduleNote = z.infer<typeof PlanScheduleNoteSchema>;
 
-const FAMILY_NAME = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', local: 'Local' };
+const FAMILY_NAME = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  local: 'Local',
+  xai: 'Grok',
+};
 const plural = (value: number, one: string, many: string) =>
   value === 1 ? `1 ${one}` : `${value} ${many}`;
 
@@ -668,8 +674,8 @@ export const PlanRecipeRunSchema = z.strictObject({
   endedAt: timestamp.nullable(),
   /** Readings at the start and at the end, one per metered family the crew names. */
   allowance: z.strictObject({
-    start: z.array(AllowanceReadingSchema).max(3),
-    end: z.array(AllowanceReadingSchema).max(3).nullable(),
+    start: z.array(AllowanceReadingSchema).max(4),
+    end: z.array(AllowanceReadingSchema).max(4).nullable(),
   }),
 });
 export type PlanRecipeRun = z.infer<typeof PlanRecipeRunSchema>;

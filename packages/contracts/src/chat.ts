@@ -22,7 +22,7 @@ const short = z.string().min(1).max(200);
 const timestamp = z.iso.datetime();
 
 export const ChatTurnIdSchema = id('trn');
-export const ChatFamilySchema = z.enum(['openai', 'anthropic', 'google', 'local']);
+export const ChatFamilySchema = z.enum(['openai', 'anthropic', 'google', 'local', 'xai']);
 // A reviewer reads the changes. An advisor gives a second opinion on the last answer. A
 // challenger argues against the assumptions the last answer rests on. An orchestrator proposes a
 // plan of slices for the controller to assign. An ask turn answers a side question on another
@@ -1770,8 +1770,15 @@ export const ChatCatalogEntrySchema = z.strictObject({
   client: ClientVersionStatusSchema.optional(),
   /** What the provider last said about paid use past the included allowance. Null when unread. */
   credits: ChatCreditsSchema.nullable().optional(),
-  /** The person's Allow credit spending switch. Present for OpenAI and Anthropic only. */
+  /** The person's Allow credit spending switch. Present for a family that can spend credits. */
   creditSpending: z.boolean().optional(),
+  /**
+   * An opt-in family. The rail draws it only when `enabled` is true, so a home that never
+   * turns it on keeps the rows it had.
+   */
+  optional: z.boolean().optional(),
+  /** Whether the person turned an opt-in family on. Missing means off. */
+  enabled: z.boolean().optional(),
   /**
    * The newest model read failed and `models` is the list read at this time, before it. A read
    * still running keeps the last failure. Missing when the newest read stored the list, no list
@@ -1780,7 +1787,7 @@ export const ChatCatalogEntrySchema = z.strictObject({
   keptListAt: timestamp.optional(),
 });
 export const ChatCatalogReadSchema = z.strictObject({
-  families: z.array(ChatCatalogEntrySchema).max(4),
+  families: z.array(ChatCatalogEntrySchema).max(5),
 });
 export type ChatCatalogRead = z.infer<typeof ChatCatalogReadSchema>;
 

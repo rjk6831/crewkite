@@ -682,7 +682,7 @@ export class Store {
   }
 
   /** The provider's sign-in epoch in CrewKite: how many times the person signed it out. */
-  usageEpoch(provider: 'openai' | 'anthropic' | 'google'): number {
+  usageEpoch(provider: 'openai' | 'anthropic' | 'google' | 'xai'): number {
     const row = this.db.prepare('SELECT epoch FROM usage_accounts WHERE family=?').get(provider);
     return Number(row?.epoch ?? 0);
   }

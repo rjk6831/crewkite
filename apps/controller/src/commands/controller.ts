@@ -1205,7 +1205,7 @@ export class Controller {
       resolveEnvironment: (family) => this.chatEnvironment(family),
       launchIdentity: this.launchIdentity,
       googleTermsAcknowledged: () => googleTermsCurrent(this.store.googleAcpSetup().googleTerms),
-      signedOut: (family) => this.store.signedOut(family),
+      signedOut: (family) => family !== 'xai' && this.store.signedOut(family),
       familyModel: (family) => this.store.familyModel(family),
       projectPath: (projectId) => this.projectPath(projectId),
       projectNotes: (projectId) => this.projectNotes().texts(projectId),
@@ -2169,6 +2169,7 @@ export class Controller {
       anthropic: ['anthropic-file-v1', 'anthropic-file-compact-v1'],
       google: ['google-acp-v1'],
       local: [],
+      xai: [],
     };
     const profiles = [
       ...(family === 'openai' || family === 'anthropic'
