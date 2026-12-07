@@ -2362,7 +2362,7 @@ export class Controller {
   }
 
   /** The stored proof names the same copy as the setup row. A missing or different proof does not. */
-  private xaiProofMatches(setup: XaiSetup): boolean {
+  xaiProofMatches(setup: XaiSetup): boolean {
     if (!setup.proofId || !setup.client) return false;
     try {
       const body = this.readXaiProof(setup.proofId);
@@ -2393,7 +2393,7 @@ export class Controller {
   }
 
   /** Save the digest and proof id of a copy that passed, before that copy is launched. */
-  private saveXaiClient(client: XaiClientIdentity) {
+  saveXaiClient(client: XaiClientIdentity) {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
       this.store.putXaiSetup({

@@ -48,7 +48,7 @@ import {
   type NativeProfileResolution,
   unavailableNativeProfile,
 } from '../providers/openai/profile.ts';
-import { parseXaiUsage, runXaiUsage } from '../providers/xai/usage.ts';
+import { readCheckedXaiUsage, xaiUsageUnchanged } from '../providers/xai/usage.ts';
 import { deriveWindow } from '../usage/index.ts';
 import type { Controller } from './controller.ts';
 import { googleTermsAcknowledged } from './google-terms.ts';
@@ -866,19 +866,19 @@ export class UsageCommands {
     if (!setup.connected || !setup.client) return Promise.resolve();
     if (this.xaiUsageRead) return this.xaiUsageRead;
     const read = (async () => {
-      let usage: ReturnType<typeof parseXaiUsage> = null;
-      try {
-        const text = this.options.xaiUsage
-          ? await this.options.xaiUsage()
-          : await runXaiUsage(process.env);
-        usage = text ? parseXaiUsage(text, this.now()) : null;
-      } catch {
-        usage = null;
-      }
+      const usage = await readCheckedXaiUsage({
+        setup,
+        proved: this.xaiProofMatches(setup),
+        now: this.now(),
+        save: (client) => this.saveXaiClient(client),
+        run: this.options.xaiUsage ? async () => this.options.xaiUsage?.() ?? null : undefined,
+      });
       if (this.closed) return;
       try {
+        if (xaiUsageUnchanged(this.store.xaiSetup().usage, usage)) return;
         this.store.transaction(() => {
           const current = this.store.xaiSetup();
+          if (xaiUsageUnchanged(current.usage, usage)) return;
           this.store.putXaiSetup({ ...current, usage, revision: current.revision + 1 });
           this.event('chat.catalog', null, 0, {
             family: 'xai',

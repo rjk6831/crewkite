@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { userInfo } from 'node:os';
 import type { XaiSetup } from '@crewkite/contracts';
 import { z } from 'zod';
+import type { XaiClientIdentity } from '../google/acp/client.ts';
+import { resolveXaiLaunch } from './profile.ts';
 
 /** The plan limit, with no session, no prompt and no model. */
 export const XAI_USAGE_ARGS = ['usage', '--json'] as const;
@@ -50,8 +52,52 @@ export function xaiUsageEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
   return result;
 }
 
-/** Run `grok usage --json`. A missing binary, a non-zero exit or a huge reply is no reading. */
-export function runXaiUsage(environment: NodeJS.ProcessEnv): Promise<string | null> {
+/** True when two plan limits are the same reading, including both missing. */
+export function xaiUsageUnchanged(previous: XaiSetup['usage'], next: XaiSetup['usage']): boolean {
+  if (previous === null || next === null) return previous === next;
+  return (
+    previous.remainingPercent === next.remainingPercent &&
+    previous.resetsAt === next.resetsAt &&
+    previous.observedAt === next.observedAt
+  );
+}
+
+/**
+ * The plan limit from the checked `grok`. A copy that fails the saved proof is not spawned,
+ * and the reading is null.
+ */
+export async function readCheckedXaiUsage(input: {
+  setup: XaiSetup;
+  proved: boolean;
+  environment?: NodeJS.ProcessEnv;
+  search?: Parameters<typeof resolveXaiLaunch>[0]['search'];
+  now: string;
+  save: (client: XaiClientIdentity) => void;
+  run?: (client: XaiClientIdentity, environment: NodeJS.ProcessEnv) => Promise<string | null>;
+}): Promise<XaiUsageReading | null> {
+  let client: XaiClientIdentity | null = null;
+  try {
+    client = resolveXaiLaunch({
+      setup: input.setup,
+      proved: input.proved,
+      environment: input.environment,
+      search: input.search,
+      save: input.save,
+    });
+  } catch {
+    client = null;
+  }
+  if (!client) return null;
+  const environment = input.environment ?? process.env;
+  const text = await (input.run ?? runXaiUsage)(client, environment);
+  return text ? parseXaiUsage(text, input.now) : null;
+}
+
+/** Run `grok usage --json` on the checked binary. A non-zero exit or a huge reply is no reading. */
+export function runXaiUsage(
+  client: XaiClientIdentity,
+  environment: NodeJS.ProcessEnv,
+): Promise<string | null> {
   const env = xaiUsageEnvironment(environment);
   if (!env) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -61,9 +107,9 @@ export function runXaiUsage(environment: NodeJS.ProcessEnv): Promise<string | nu
       settled = true;
       resolve(value);
     };
-    const child = spawn('grok', [...XAI_USAGE_ARGS], {
+    const child = spawn(client.executable, [...XAI_USAGE_ARGS], {
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 15_000,
     });
     const chunks: Buffer[] = [];
