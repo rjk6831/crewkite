@@ -401,6 +401,26 @@ export type AcpSpawn = (
     stdio: ['pipe', 'pipe', 'pipe'];
   },
 ) => ChildProcessWithoutNullStreams;
+/**
+ * A named agent that is not a Google bundle. The caller checks path, owner and digest.
+ * Google's signer stays on the Google identity.
+ */
+export type XaiClientIdentity = {
+  version: string;
+  sha256: string;
+  executable: string;
+};
+
+/**
+ * Present only when a caller starts a named agent. Absent, the Google launch is unchanged:
+ * the same arguments, the same environment and the same identity check.
+ */
+export type AcpLaunchOverride = {
+  args: readonly string[];
+  environment: NodeJS.ProcessEnv;
+  identity: (client: XaiClientIdentity) => XaiClientIdentity;
+};
+
 export type AcpProcessOptions = {
   client: AcpClient;
   directory: string;
@@ -412,6 +432,14 @@ export type AcpProcessOptions = {
   spawn?: AcpSpawn;
   /** A chat turn streams far more than a bounded writer. Callers raise these on purpose. */
   limits?: Partial<AcpLimits>;
+  /** Google callers leave this out. A named agent uses NamedAcpProcessOptions. */
+  launch?: undefined;
+};
+
+/** The same process owner as a Google launch, for an agent that is not a Google client. */
+export type NamedAcpProcessOptions = Omit<AcpProcessOptions, 'client' | 'launch'> & {
+  client: XaiClientIdentity;
+  launch: AcpLaunchOverride;
 };
 
 export type AcpLimits = {
@@ -675,7 +703,7 @@ function sync(callback: () => unknown) {
 
 /** A protocol result cannot release ownership before all streams and the group end. */
 export function startAcpProcess<T>(
-  options: AcpProcessOptions,
+  options: AcpProcessOptions | NamedAcpProcessOptions,
   work: (
     connection: AcpConnection,
     onStop: (stop: () => void) => void,
@@ -695,9 +723,20 @@ export function startAcpProcess<T>(
     throw new AcpError('identity');
   // The profile hashed this bundle when it resolved. A file whose identity changed since then is
   // hashed again here, so a replaced bundle never runs under the old digest. Another agent gets
-  // the same check against the digest its signature was verified on.
-  const client = validateAcpClientIdentity(options.client, true);
-  const executable = client.executable;
+  // the same check against the digest its signature was verified on. A named agent uses the
+  // caller's check and never the Google signer.
+  const prepared = options.launch
+    ? {
+        kind: 'named' as const,
+        executable: options.launch.identity(options.client).executable,
+        args: options.launch.args,
+        environment: options.launch.environment,
+      }
+    : {
+        kind: 'google' as const,
+        client: validateAcpClientIdentity(options.client, true),
+      };
+  const executable = prepared.kind === 'named' ? prepared.executable : prepared.client.executable;
   validateAcpDirectory(options.directory);
   try {
     mkdirSync(join(options.directory, 'tmp'), { mode: 0o700 });
@@ -715,23 +754,35 @@ export function startAcpProcess<T>(
   sync(() => options.lifecycle.beforePhase());
   // The bundle starts with no arguments. Another agent starts with its launch line from the
   // closed list, and with its updater off: a copy inside Google's desktop app must not replace
-  // itself under a digest CrewKite checked.
-  const child = isAcpBundle(client)
-    ? (options.spawn ?? spawn)(executable, [], {
-        cwd: options.directory,
-        detached: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: acpEnvironment(options.environment, options.directory),
-      })
-    : (options.spawn ?? spawn)(executable, [...client.args], {
-        cwd: options.directory,
-        detached: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...acpEnvironment(options.environment, options.directory),
-          ...CLIENT_VERSIONS.google.environment,
-        },
-      });
+  // itself under a digest CrewKite checked. A named agent starts with the caller's line and
+  // environment, and with none of Google's.
+  const child =
+    prepared.kind === 'named'
+      ? (options.spawn ?? spawn)(executable, [...prepared.args], {
+          cwd: options.directory,
+          detached: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: {
+            ...acpEnvironment(options.environment, options.directory),
+            ...prepared.environment,
+          },
+        })
+      : isAcpBundle(prepared.client)
+        ? (options.spawn ?? spawn)(executable, [], {
+            cwd: options.directory,
+            detached: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: acpEnvironment(options.environment, options.directory),
+          })
+        : (options.spawn ?? spawn)(executable, [...prepared.client.args], {
+            cwd: options.directory,
+            detached: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: {
+              ...acpEnvironment(options.environment, options.directory),
+              ...CLIENT_VERSIONS.google.environment,
+            },
+          });
   const group = child.pid ?? 0;
   let reason: AcpReason | null = null,
     stopping = false,
