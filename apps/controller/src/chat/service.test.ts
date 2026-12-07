@@ -12768,6 +12768,7 @@ test('the credit spending switch is off by default and round trips through its c
     ['anthropic', false],
     ['google', undefined],
     ['local', undefined],
+    ['xai', false],
   ]);
   assert.equal((await set('openai', true)).outcome, 'applied');
   assert.deepEqual((await catalog()).slice(0, 2), [

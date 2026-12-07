@@ -4,7 +4,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## Unreleased
 
-- Grok Build is a preview in the G row. It is off until you enable it in Settings. Usage is not reported, and a usage stop on Grok pauses. [Proposed ADR 0074](docs/adr/0074-a-second-provider-in-the-g-row.md)
+- Grok Build is a preview in the G row. It is off until you enable it in Settings. Usage is not reported, and a usage stop on Grok pauses. The CLI's `--json` lines move to `v` 22 because a family list can name Grok. [Proposed ADR 0074](docs/adr/0074-a-second-provider-in-the-g-row.md)
 
 ### 1.0.0
 

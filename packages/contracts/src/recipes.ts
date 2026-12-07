@@ -360,12 +360,19 @@ export const PlanRecipeSchema = z
   .refine((recipe) => {
     if (recipe.budget === null) return true;
     const limits = recipe.budget.maxUsedPercent;
-    // A handoff can move a step to any family, so every metered one needs its limit then.
+    const named = [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map(
+      (member) => member.selection.family,
+    );
+    // A handoff can move a step to any family this list names. xai is opt-in, so a budget
+    // saved before it existed still parses, and a handoff reaches it when the crew names it.
     const families = recipe.run.handoff.auto
-      ? MeteredFamilySchema.options
-      : [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map(
-          (member) => member.selection.family,
-        );
+      ? [
+          ...new Set([
+            ...MeteredFamilySchema.options.filter((family) => family !== 'xai'),
+            ...named,
+          ]),
+        ]
+      : named;
     return families.every((family) => family === 'local' || limits[family] !== undefined);
   }, 'A budget sets a limit for every metered provider a run can reach.')
   .refine(

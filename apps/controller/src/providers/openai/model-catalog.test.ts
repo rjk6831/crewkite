@@ -205,6 +205,7 @@ test('OpenAI catalog refresh retains only advertised pairs, hidden ones flagged 
       ],
       ['google', null],
       ['local', null],
+      ['xai', null],
     ]);
     assert.deepEqual(accepts(null)[0], ['openai', null]);
     // The picker marks hidden models and shows the retirement date, and every entry says where it

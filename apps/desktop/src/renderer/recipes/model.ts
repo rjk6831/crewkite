@@ -646,11 +646,13 @@ export function addMember(recipe: PlanRecipe, item: Member): void {
 
 /** The metered families a budget must set a limit for, in the order the form lists them. */
 export function limitFamilies(recipe: PlanRecipe): MeteredFamily[] {
-  if (recipe.run.handoff.auto) return [...MeteredFamilySchema.options];
   const named = new Set(
     [...recipe.crew.members, ...(recipe.crew.builders ?? [])].map((item) => item.selection.family),
   );
-  return MeteredFamilySchema.options.filter((family) => named.has(family));
+  // Same rule as the recipe contract: xai is required when the crew names it.
+  return MeteredFamilySchema.options.filter((family) =>
+    recipe.run.handoff.auto ? family !== 'xai' || named.has(family) : named.has(family),
+  );
 }
 
 /** The contract's rule for a path inside the project. */
