@@ -51,14 +51,39 @@ const TILES: readonly { id: ChatFamily; role: KiteRole; points: readonly Point[]
   { id: 'local', role: 'l', points: AMBER },
 ];
 
+// The string under the kite, measured from the wordmark. It leaves the bottom tip, runs down the
+// right of the last letter, and ends in the hook under that letter.
 const TAIL: readonly Point[] = [
   [25.45, 100],
-  [33, 124],
-  [31, 150],
-  [12, 168],
-  [2, 178],
-  [-6, 184],
-  [-10, 190],
+  [26.32, 102.91],
+  [26.91, 105.81],
+  [28.07, 108.72],
+  [28.65, 111.63],
+  [29.81, 114.53],
+  [30.98, 117.44],
+  [31.85, 120.35],
+  [33.01, 123.26],
+  [33.88, 126.16],
+  [34.46, 129.07],
+  [35.05, 131.98],
+  [35.34, 134.88],
+  [35.34, 137.79],
+  [35.34, 140.7],
+  [34.46, 143.6],
+  [33.3, 146.51],
+  [31.85, 149.42],
+  [30.1, 152.33],
+  [27.78, 155.23],
+  [28.36, 158.14],
+  [26.03, 161.05],
+  [20.51, 163.95],
+  [19.64, 166.86],
+  [13.53, 169.77],
+  [12.08, 172.67],
+  [5.39, 175.58],
+  [2.2, 178.49],
+  [-6.52, 181.4],
+  [-19.02, 184.3],
 ];
 
 export type KiteSlice = {
@@ -149,7 +174,7 @@ export function livingKite(input: {
   });
   const tailPx = TAIL.map(toPx);
   const [start, ...rest] = tailPx;
-  const tail = `M${start[0]} ${start[1]} C${rest.map((point) => point.join(' ')).join(' ')}`;
+  const tail = `M${start[0]} ${start[1]} L${rest.map((point) => point.join(' ')).join(' ')}`;
   return {
     ariaHidden: true,
     reduced: input.reducedMotion,

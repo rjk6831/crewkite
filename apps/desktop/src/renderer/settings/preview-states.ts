@@ -137,14 +137,7 @@ export function kiteCatalog(state: string | null, families: Family[]): Family[] 
           remaining:
             entry.family === 'local' || !sample
               ? []
-              : [
-                  {
-                    ...sample,
-                    windowId: 'weekly',
-                    label: 'Weekly',
-                    percent: percentFor(entry.family),
-                  },
-                ],
+              : [{ ...sample, percent: percentFor(entry.family) }],
         }
       : { ...entry, connected: false, reason: null, needsConnect: true, remaining: [] },
   );

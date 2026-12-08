@@ -1,7 +1,7 @@
 .living-kite {
   display: block;
   overflow: visible;
-  width: var(--kite-size);
+  width: auto;
   height: var(--kite-size);
 }
 

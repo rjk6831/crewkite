@@ -21,28 +21,50 @@ function resetLabel(ms: number | null) {
   return formatSpan(ms, true).replace(/ /g, '');
 }
 
-function windowName(row: RailFamily) {
-  const named = row.bars.find((bar) => bar.text.toLowerCase().includes('hour'))
-    ? '5-hour window'
-    : row.bars.find((bar) => bar.text.toLowerCase().includes('week'))
-      ? 'weekly window'
-      : 'allowance';
-  return named;
+const SEP = ' \u00b7 ';
+
+/** The provider's own window name, as the usage record labels it. */
+export function windowPhrase(label: string) {
+  const lower = label.trim().toLowerCase();
+  if (lower === 'five-hour') return '5-hour window';
+  return lower.endsWith('window') ? lower : `${lower} window`;
 }
 
 /** The sentence a line, half or tile speaks on hover, focus and to assistive tech. */
-export function railDetail(row: RailFamily, model: string | null) {
+export function railDetail(row: RailFamily, model: string | null, windowLabel: string | null) {
   const name = familyName(row.family);
-  if (!railConnected(row)) return `${name}. Not connected.`;
-  if (row.family === 'local') return `${name}. No limits. ${model ?? 'Model not chosen'}.`;
-  if (row.unreported) return `${name}. Usage not reported.`;
+  if (!railConnected(row)) return `${name}${SEP}not connected`;
+  if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
+  if (row.unreported) return [name, 'usage not reported'].join(SEP);
   const left = tightest(row);
-  if (left === 0)
-    return `${name}. Nothing left. Resets in ${row.resetsIn === null ? 'an unknown time' : formatSpan(row.resetsIn)}. ${windowName(row)}.`;
-  const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
-  return `${name}. ${percent}. ${reset}. ${windowName(row)}.`;
+  const window = windowLabel ? windowPhrase(windowLabel) : null;
+  if (left === 0) return [name, 'nothing left', reset, window].filter(Boolean).join(SEP);
+  const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
+  return [name, percent, reset, window].filter(Boolean).join(SEP);
+}
+
+function placeTip(button: HTMLElement) {
+  const tip = button.querySelector<HTMLElement>('.rail-tip');
+  if (!tip) return;
+  const gap =
+    Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--space-4')) ||
+    8;
+  const box = button.getBoundingClientRect();
+  const tipBox = tip.getBoundingClientRect();
+  const margin = gap;
+  let top = box.top - tipBox.height - gap;
+  if (top < margin) top = box.bottom + gap;
+  let left = box.left;
+  if (left + tipBox.width > window.innerWidth - margin)
+    left = window.innerWidth - margin - tipBox.width;
+  if (left < margin) left = margin;
+  if (top + tipBox.height > window.innerHeight - margin) {
+    top = Math.max(margin, window.innerHeight - margin - tipBox.height);
+  }
+  tip.style.top = `${top}px`;
+  tip.style.left = `${left}px`;
 }
 
 /**
@@ -129,13 +151,24 @@ export function RailUsage({
   const cell = (row: RailFamily) => {
     const left = tightest(row);
     const limited = left === 0;
-    const detail = railDetail(row, localModel);
+    const entry = catalog?.families.find((item) => item.family === row.family);
+    const windows = entry?.remaining.filter((window) => window.percent !== null) ?? [];
+    const shown =
+      windows.find((window) => window.percent === left) ??
+      windows.reduce<(typeof windows)[number] | null>(
+        (best, window) =>
+          best === null || (window.percent ?? 100) < (best.percent ?? 100) ? window : best,
+        null,
+      );
+    const detail = railDetail(row, localModel, shown?.label ?? null);
     return (
       <button
         key={row.family}
         type="button"
         className="rail-line"
         aria-label={detail}
+        onMouseEnter={(event) => placeTip(event.currentTarget)}
+        onFocus={(event) => placeTip(event.currentTarget)}
         onClick={() => settings(row.family)}
       >
         <span className="rail-tip" aria-hidden="true">

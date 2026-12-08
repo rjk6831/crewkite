@@ -114,12 +114,17 @@ export function BrandKite({
         slice.style.transform = '';
       }
       const tail = svg.querySelector<SVGPathElement>('.living-kite-tail');
-      tail?.animate([{ opacity: 0 }, { opacity: 1 }], {
-        duration: glide,
-        delay: 3 * stagger,
-        easing: 'ease-out',
-        fill: 'both',
-      });
+      // The tail stays invisible until the last slice starts, then fades in with that slice.
+      const hold = 3 * stagger;
+      const total = hold + glide;
+      tail?.animate(
+        [
+          { opacity: 0, offset: 0, easing: 'linear' },
+          { opacity: 0, offset: hold / total, easing: 'ease-out' },
+          { opacity: 1, offset: 1 },
+        ],
+        { duration: total, fill: 'both' },
+      );
     };
     const schedule = () => {
       if (armed || document.hidden) return;
