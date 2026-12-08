@@ -1,14 +1,22 @@
 import type { ChatFamily } from '@crewkite/contracts';
-import {
-  AMBER,
-  BRAND_GAP,
-  CORAL,
-  CROSS,
-  INDIGO,
-  indigoHalves,
-  type Point,
-  TEAL,
-} from './kite-geometry.ts';
+import { AMBER, CORAL, CROSS, INDIGO, indigoHalves, type Point, TEAL } from './kite-geometry.ts';
+
+/**
+ * The main wordmark keeps 5.1px of background between the solid indigo and amber
+ * tiles. BRAND_GAP is 3.23 percent of the kite height, so on the 50px sidebar logo
+ * that gutter is 0.73 CSS px. A 2 CSS px gap still rasterizes as one empty pixel
+ * on the diagonal, which reads as a hairline. The split uses 3 CSS px so the
+ * sidebar shows through as a band: 3 device px at 1x and 6 at 2x. The kite box
+ * is 49.1 percent of the logo.
+ */
+export const WORDMARK_TILE_GAP_SRC = 5.1;
+export const WORDMARK_SRC_HEIGHT = 348;
+export const LOGO_CSS_PX = 50;
+export const KITE_BOX_RATIO = 0.491;
+export const TILE_GAP_CSS = (WORDMARK_TILE_GAP_SRC * LOGO_CSS_PX) / WORDMARK_SRC_HEIGHT;
+export const SPLIT_GAP_CSS = 3;
+export const KITE_BOX_CSS = LOGO_CSS_PX * KITE_BOX_RATIO;
+export const SPLIT_GAP = (SPLIT_GAP_CSS * 100) / KITE_BOX_CSS;
 
 /** G, O, A, L. The launch staggers in this order. */
 export const KITE_ORDER = ['g', 'o', 'a', 'l'] as const;
@@ -76,7 +84,7 @@ export function livingKite(input: {
 }): KiteMark {
   const connected = new Set(input.connected);
   const split = connected.has('google') && connected.has('xai');
-  const halves = split ? indigoHalves(BRAND_GAP) : null;
+  const halves = split ? indigoHalves(SPLIT_GAP) : null;
   const tiles = TILES.flatMap((tile) => {
     if (tile.role !== 'g' || !halves) return [tile];
     return [

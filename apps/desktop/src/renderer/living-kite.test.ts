@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AMBER, BRAND_GAP, CORAL, CROSS, INDIGO, indigoHalves, TEAL } from './kite-geometry.ts';
-import { livingKite } from './living-kite.ts';
+import { AMBER, CORAL, CROSS, INDIGO, TEAL } from './kite-geometry.ts';
+import { KITE_BOX_CSS, livingKite, SPLIT_GAP_CSS, TILE_GAP_CSS } from './living-kite.ts';
 
 const distance = (
   point: readonly [number, number],
@@ -54,16 +54,22 @@ test('every brand slice is drawn, and the blue slice splits only when both G pro
   assert.deepEqual(grok.slices[0]?.points, INDIGO);
 });
 
-// Claim: both G providers open the indigo tile by the wordmark gap, and both halves stay indigo.
-test('google and grok split the indigo slice by the wordmark gap', () => {
-  const halves = indigoHalves(BRAND_GAP);
-  const gap = distance(halves.google[1], halves.grok[0], halves.grok[2]);
-  assert.ok(Math.abs(gap - BRAND_GAP) < 0.05, `gap ${gap}`);
+// Claim: the split is at least the wordmark's tile gutter, in whole CSS pixels, so it
+// does not rasterize as a hairline. The other four edges still meet.
+test('google and grok split the indigo slice by at least the wordmark tile gap', () => {
   const mark = livingKite({
     connected: ['google', 'xai'],
     remaining: { google: 50, xai: 50 },
     reducedMotion: true,
   });
+  const google = mark.slices[0]?.points;
+  const grok = mark.slices[1]?.points;
+  assert.ok(google && grok);
+  const gapUnits = distance(google[1], grok[0], grok[2]);
+  const gapCss = (gapUnits / 100) * KITE_BOX_CSS;
+  assert.ok(gapCss + 0.05 >= TILE_GAP_CSS, `gap ${gapCss} css px, tile gutter ${TILE_GAP_CSS}`);
+  assert.ok(gapCss + 0.05 >= SPLIT_GAP_CSS, `gap ${gapCss} css px`);
+  assert.ok(Math.abs(gapCss - Math.round(gapCss)) < 0.05, `gap ${gapCss} is not a whole pixel`);
   assert.equal(mark.split, true);
   assert.deepEqual(
     mark.slices.map((slice) => [slice.id, slice.role, slice.order, slice.tone]),
@@ -75,8 +81,6 @@ test('google and grok split the indigo slice by the wordmark gap', () => {
       ['local', 'l', 3, 'muted'],
     ],
   );
-  assert.deepEqual(mark.slices[0]?.points, halves.google);
-  assert.deepEqual(mark.slices[1]?.points, halves.grok);
   assert.notDeepEqual(mark.slices[0]?.points, mark.slices[1]?.points);
 });
 
