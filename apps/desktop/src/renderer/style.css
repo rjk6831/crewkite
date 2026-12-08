@@ -820,11 +820,18 @@ kbd {
   line-height: 1;
   flex-shrink: 0;
 }
+.family-mark.family-xai {
+  display: inline-flex;
+  width: 24px;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: var(--space-1);
+  padding: 0 0 var(--space-1) 0;
+  font-size: 12px;
+}
 .family-mark-x {
-  position: absolute;
-  top: 0;
-  right: var(--space-1);
-  font-size: 8px;
+  position: static;
+  font-size: 70%;
   font-weight: 600;
   line-height: 1;
 }

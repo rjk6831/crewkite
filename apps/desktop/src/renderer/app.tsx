@@ -975,11 +975,7 @@ export function App() {
                 width={1024}
                 height={348}
               />
-              <BrandKite
-                source={threadSource}
-                header={header}
-                size={new URLSearchParams(window.location.search).get('kite') === '22' ? 22 : 24}
-              />
+              <BrandKite source={threadSource} header={header} size={24} />
             </span>
             {preview && <span className="prototype-tag">D0</span>}
           </button>

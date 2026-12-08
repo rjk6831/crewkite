@@ -3,7 +3,7 @@ import { familyTile } from './family-tile.ts';
 
 export const familyMark = (family: ChatFamily) => familyTile(family).letter;
 
-/** The letter mark in the family color. Google and Grok name the tile. Grok adds a superscript. */
+/** The letter mark in the family color. Google and Grok name the tile. Grok spells Gx. */
 export function FamilyMark({ family }: { family: ChatFamily }) {
   const tile = familyTile(family);
   return (

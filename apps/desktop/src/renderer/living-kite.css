@@ -16,8 +16,9 @@
 
 .living-kite-tail {
   fill: none;
-  stroke: var(--text);
+  stroke: var(--wordmark);
   stroke-linecap: round;
+  stroke-linejoin: round;
   opacity: 0;
 }
 

@@ -1,4 +1,5 @@
 import type { ChatFamily, WorkspaceState } from '@crewkite/contracts';
+import { Clock } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
@@ -193,11 +194,16 @@ export function RailUsage({
               </span>
             )}
             <span className={limited ? 'rail-percent is-limit' : 'rail-percent'}>
-              {row.unreported || left === null
-                ? '-'
-                : limited
-                  ? resetLabel(row.resetsIn)
-                  : `${Math.floor(left)}%`}
+              {row.unreported || left === null ? (
+                '-'
+              ) : limited ? (
+                <>
+                  <Clock size={11} aria-hidden="true" />
+                  {resetLabel(row.resetsIn)}
+                </>
+              ) : (
+                `${Math.floor(left)}%`
+              )}
             </span>
           </>
         )}

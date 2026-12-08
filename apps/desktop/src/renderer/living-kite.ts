@@ -54,36 +54,36 @@ const TILES: readonly { id: ChatFamily; role: KiteRole; points: readonly Point[]
 // The string under the kite, measured from the wordmark. It leaves the bottom tip, runs down the
 // right of the last letter, and ends in the hook under that letter.
 const TAIL: readonly Point[] = [
-  [25.45, 100],
-  [26.32, 102.91],
-  [26.91, 105.81],
-  [28.07, 108.72],
-  [28.65, 111.63],
-  [29.81, 114.53],
-  [30.98, 117.44],
-  [31.85, 120.35],
-  [33.01, 123.26],
-  [33.88, 126.16],
-  [34.46, 129.07],
-  [35.05, 131.98],
-  [35.34, 134.88],
-  [35.34, 137.79],
-  [35.34, 140.7],
-  [34.46, 143.6],
-  [33.3, 146.51],
-  [31.85, 149.42],
-  [30.1, 152.33],
-  [27.78, 155.23],
-  [28.36, 158.14],
-  [26.03, 161.05],
-  [20.51, 163.95],
-  [19.64, 166.86],
-  [13.53, 169.77],
-  [12.08, 172.67],
-  [5.39, 175.58],
-  [2.2, 178.49],
-  [-6.52, 181.4],
-  [-19.02, 184.3],
+  [24.29, 100],
+  [25.16, 102.91],
+  [25.74, 105.81],
+  [26.9, 108.72],
+  [27.48, 111.63],
+  [28.65, 114.53],
+  [29.81, 117.44],
+  [30.68, 120.35],
+  [31.85, 123.26],
+  [32.72, 126.16],
+  [33.3, 129.07],
+  [33.88, 131.98],
+  [34.17, 134.88],
+  [34.17, 137.79],
+  [34.17, 140.7],
+  [33.3, 143.6],
+  [32.14, 146.51],
+  [30.68, 149.42],
+  [28.94, 152.33],
+  [26.61, 155.23],
+  [27.19, 158.14],
+  [24.87, 161.05],
+  [19.35, 163.95],
+  [18.47, 166.86],
+  [12.37, 169.77],
+  [10.92, 172.67],
+  [4.23, 175.58],
+  [1.03, 178.49],
+  [-7.69, 181.4],
+  [-20.19, 184.3],
 ];
 
 export type KiteSlice = {
@@ -172,7 +172,8 @@ export function livingKite(input: {
       outward: outward(tile.points),
     };
   });
-  const tailPx = TAIL.map(toPx);
+  // The tail is not snapped. A whole-pixel snap moves the hook by more than half a pixel.
+  const tailPx = TAIL.map((point) => [point[0] * scale, point[1] * scale] as Point);
   const [start, ...rest] = tailPx;
   const tail = `M${start[0]} ${start[1]} L${rest.map((point) => point.join(' ')).join(' ')}`;
   return {

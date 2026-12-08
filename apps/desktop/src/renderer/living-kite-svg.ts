@@ -34,7 +34,7 @@ export function LivingKiteSvg({ mark, reduced }: { mark: KiteMark; reduced: bool
     createElement('path', {
       className: 'living-kite-tail',
       d: mark.tail,
-      strokeWidth: Math.max(1, mark.height * 0.0407),
+      strokeWidth: mark.height * (8 / 172),
       style: reduced ? { opacity: 1 } : { opacity: 0 },
     }),
   );

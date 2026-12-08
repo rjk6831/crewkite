@@ -1566,12 +1566,13 @@
   margin: 0 calc(-1 * var(--space-6));
   padding: var(--space-2) var(--space-6);
   border-top: 1px solid var(--border);
+  margin-bottom: var(--space-4);
   flex-shrink: 0;
 }
 .rail-line,
 .rail-split {
   display: grid;
-  grid-template-columns: var(--space-8) minmax(0, 1fr) 36px;
+  grid-template-columns: 24px minmax(0, 1fr) 40px;
   align-items: center;
   column-gap: var(--space-3);
   width: 100%;
@@ -1617,7 +1618,11 @@
   font-variant-numeric: tabular-nums;
 }
 .rail-percent.is-limit {
-  color: var(--amber);
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  color: var(--text);
 }
 .rail-local {
   grid-column: 2 / -1;
@@ -1644,13 +1649,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin: calc(-1 * var(--space-2)) 0;
+  width: 24px;
+  height: 20px;
+  margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
-  opacity: var(--kite-muted);
   cursor: pointer;
 }
 .rail-line .family-mark,
@@ -1658,6 +1662,16 @@
   width: var(--space-8);
   height: var(--space-8);
   font-size: 10px;
+}
+.rail-line .family-mark.family-xai,
+.rail-connect-tile .family-mark.family-xai {
+  width: 24px;
+  height: var(--space-8);
+  font-size: 12px;
+}
+.rail-connect-tile .family-mark {
+  background: color-mix(in srgb, var(--family-fill) 5%, var(--sidebar));
+  border-color: var(--family);
 }
 .rail-tip {
   position: fixed;
