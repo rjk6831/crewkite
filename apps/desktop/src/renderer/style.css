@@ -321,13 +321,12 @@ th:not(:first-child) {
   object-fit: contain;
   object-position: left center;
 }
-/* The live kite sits where the wordmark's kite was measured, in the same box. */
-.brand-logo .living-kite {
+/* The live kite sits on the word, sized in CSS px so its gutter can stay a whole pixel. */
+.brand-logo .living-kite-host {
   position: absolute;
-  left: 84.4%;
-  top: 4.6%;
-  width: 14.4%;
-  height: 49.1%;
+  right: 2%;
+  bottom: 46%;
+  line-height: 0;
 }
 .prototype-tag {
   margin-left: auto;
@@ -500,17 +499,21 @@ kbd {
 .nav-item {
   display: flex;
   align-items: center;
-  gap: var(--space-5);
+  gap: var(--space-4);
   width: 100%;
-  padding: var(--space-5) var(--space-4);
+  height: 30px;
+  min-height: 28px;
+  padding: 0 var(--space-4);
   border: 0;
   background: transparent;
   border-radius: var(--radius-3);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10px;
   text-align: left;
 }
 .nav-item > svg:last-child:not(:first-child) {
+  width: 12px;
+  height: 12px;
   margin-left: auto;
 }
 .nav-item:hover,
@@ -587,10 +590,14 @@ kbd {
   height: auto;
   max-width: none;
 }
-.navigation.is-collapsed .brand-logo .living-kite {
+.navigation.is-collapsed .brand-logo .living-kite-host {
   position: static;
-  width: 100%;
-  height: auto;
+  right: auto;
+  bottom: auto;
+}
+.navigation.is-collapsed .brand-logo .living-kite {
+  width: var(--space-8);
+  height: var(--space-8);
 }
 .navigation.is-collapsed .nav-toggle,
 .navigation.is-collapsed .search-button,

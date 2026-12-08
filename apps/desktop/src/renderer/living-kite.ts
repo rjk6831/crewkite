@@ -1,45 +1,48 @@
 import type { ChatFamily } from '@crewkite/contracts';
-import { AMBER, CORAL, CROSS, INDIGO, indigoHalves, type Point, TEAL } from './kite-geometry.ts';
-
-/**
- * The main wordmark keeps 5.1px of background between the solid indigo and amber
- * tiles. BRAND_GAP is 3.23 percent of the kite height, so on the 50px sidebar logo
- * that gutter is 0.73 CSS px. A 2 CSS px gap still rasterizes as one empty pixel
- * on the diagonal, which reads as a hairline. The split uses 3 CSS px so the
- * sidebar shows through as a band: 3 device px at 1x and 6 at 2x. The kite box
- * is 49.1 percent of the logo.
- */
-export const WORDMARK_TILE_GAP_SRC = 5.1;
-export const WORDMARK_SRC_HEIGHT = 348;
-export const LOGO_CSS_PX = 50;
-export const KITE_BOX_RATIO = 0.491;
-export const TILE_GAP_CSS = (WORDMARK_TILE_GAP_SRC * LOGO_CSS_PX) / WORDMARK_SRC_HEIGHT;
-export const SPLIT_GAP_CSS = 3;
-export const KITE_BOX_CSS = LOGO_CSS_PX * KITE_BOX_RATIO;
-export const SPLIT_GAP = (SPLIT_GAP_CSS * 100) / KITE_BOX_CSS;
+import {
+  AMBER,
+  BRAND_GAP,
+  CORAL,
+  CROSS,
+  GOOGLE_HALF,
+  GROK_HALF,
+  INDIGO,
+  insetPolygon,
+  type Point,
+  TEAL,
+} from './kite-geometry.ts';
 
 /** G, O, A, L. The launch staggers in this order. */
 export const KITE_ORDER = ['g', 'o', 'a', 'l'] as const;
 export type KiteRole = (typeof KITE_ORDER)[number];
 export type KiteTone = 'muted' | 'lit';
 
-export type KiteSlice = {
-  id: ChatFamily;
-  role: KiteRole;
-  /** Stagger step in GOAL order. Both indigo halves share the G step. */
-  order: number;
-  points: readonly Point[];
-  tone: KiteTone;
-  /** Unit step away from the cross for the launch glide. */
-  apart: readonly [number, number];
+/** The entrance. The curve's second control sits past 1, so the glide overshoots and settles. */
+export const LAUNCH = {
+  offset: 0.35,
+  staggerMs: 80,
+  glideMs: 700,
+  stateMs: 240,
+  ease: 'cubic-bezier(0.34, 1.36, 0.64, 1)',
+  order: KITE_ORDER,
 };
 
-export type KiteMark = {
-  ariaHidden: true;
-  reduced: boolean;
-  split: boolean;
-  slices: KiteSlice[];
-};
+/** True only once the window is visible and the first paint has been requested. */
+export function launchArmed(visible: boolean, painted: boolean) {
+  return visible && painted;
+}
+
+export function easeOvershoots(ease: string) {
+  return (ease.match(/-?\d+(?:\.\d+)?/g) ?? []).some((value) => Number(value) > 1);
+}
+
+/**
+ * Gutter in CSS pixels. Sidebar sizes stay at 1px. Taller kites use 3.23% of the height,
+ * and the gutter never drops under 1px.
+ */
+export function gutterCss(heightPx: number) {
+  return Math.max(1, (heightPx * BRAND_GAP) / 100);
+}
 
 const TILES: readonly { id: ChatFamily; role: KiteRole; points: readonly Point[] }[] = [
   { id: 'google', role: 'g', points: INDIGO },
@@ -48,19 +51,37 @@ const TILES: readonly { id: ChatFamily; role: KiteRole; points: readonly Point[]
   { id: 'local', role: 'l', points: AMBER },
 ];
 
-function apart(points: readonly Point[]): readonly [number, number] {
-  const origin = points.reduce<Point>(
-    (sum, point) => [sum[0] + point[0], sum[1] + point[1]],
-    [0, 0],
-  );
-  const from: Point = [origin[0] / points.length, origin[1] / points.length];
-  const dx = from[0] - CROSS[0];
-  const dy = from[1] - CROSS[1];
-  const length = Math.hypot(dx, dy) || 1;
-  return [Number((dx / length).toFixed(4)), Number((dy / length).toFixed(4))];
-}
+const TAIL: readonly Point[] = [
+  [25.45, 100],
+  [33, 124],
+  [31, 150],
+  [12, 168],
+  [2, 178],
+  [-6, 184],
+  [-10, 190],
+];
 
-/** Connected and not emptied. A missing reading is connected, not a limit. */
+export type KiteSlice = {
+  id: ChatFamily;
+  role: KiteRole;
+  order: number;
+  points: readonly Point[];
+  tone: KiteTone;
+  /** Unit bisector pointing away from the cross. */
+  outward: readonly [number, number];
+};
+
+export type KiteMark = {
+  ariaHidden: true;
+  reduced: boolean;
+  split: boolean;
+  height: number;
+  width: number;
+  gutter: number;
+  slices: KiteSlice[];
+  tail: string;
+};
+
 function lit(
   connected: ReadonlySet<ChatFamily>,
   remaining: Partial<Record<ChatFamily, number | null>>,
@@ -71,28 +92,48 @@ function lit(
   return typeof left !== 'number' || left > 0;
 }
 
+function outward(points: readonly Point[]): readonly [number, number] {
+  const center = points.reduce<Point>(
+    (sum, point) => [sum[0] + point[0], sum[1] + point[1]],
+    [0, 0],
+  );
+  const dx = center[0] / points.length - CROSS[0];
+  const dy = center[1] / points.length - CROSS[1];
+  const length = Math.hypot(dx, dy) || 1;
+  return [dx / length, dy / length];
+}
+
 /**
- * The logo kite. All four brand slices are always drawn. A slice is lit while its provider is
- * connected and still has allowance, and muted otherwise. Google and Grok share the indigo slice
- * until both are connected, and then it opens by the wordmark's tile gap.
+ * The logo kite in CSS pixels, snapped to the device grid. Every slice is inset by half the
+ * gutter, including the two indigo halves when Google and Grok are both connected.
  */
 export function livingKite(input: {
   connected: readonly ChatFamily[];
-  /** Tightest percent left. Null is a connected provider with no current reading. */
   remaining: Partial<Record<ChatFamily, number | null>>;
   reducedMotion: boolean;
+  height: number;
+  dpr?: number;
 }): KiteMark {
+  const height = input.height > 0 ? input.height : 24;
+  const dpr = input.dpr && input.dpr > 0 ? input.dpr : 1;
+  const scale = height / 100;
+  const gutter = gutterCss(height);
+  const snap = (value: number) => Math.round(value * dpr) / dpr;
+  const toPx = (point: Point): Point => [snap(point[0] * scale), snap(point[1] * scale)];
   const connected = new Set(input.connected);
   const split = connected.has('google') && connected.has('xai');
-  const halves = split ? indigoHalves(SPLIT_GAP) : null;
   const tiles = TILES.flatMap((tile) => {
-    if (tile.role !== 'g' || !halves) return [tile];
+    if (tile.role !== 'g' || !split) return [tile];
     return [
-      { id: 'google' as const, role: 'g' as const, points: halves.google },
-      { id: 'xai' as const, role: 'g' as const, points: halves.grok },
+      { id: 'google' as const, role: 'g' as const, points: GOOGLE_HALF },
+      { id: 'xai' as const, role: 'g' as const, points: GROK_HALF },
     ];
   });
   const slices: KiteSlice[] = tiles.map((tile) => {
+    const px = tile.points.map(toPx);
+    const shrunk = insetPolygon(px, gutter / 2).map(
+      (point) => [snap(point[0]), snap(point[1])] as Point,
+    );
     const on =
       tile.role === 'g' && !split
         ? lit(connected, input.remaining, 'google') || lit(connected, input.remaining, 'xai')
@@ -101,10 +142,22 @@ export function livingKite(input: {
       id: tile.id,
       role: tile.role,
       order: KITE_ORDER.indexOf(tile.role),
-      points: tile.points,
+      points: shrunk,
       tone: on ? 'lit' : 'muted',
-      apart: apart(tile.points),
+      outward: outward(tile.points),
     };
   });
-  return { ariaHidden: true, reduced: input.reducedMotion, split, slices };
+  const tailPx = TAIL.map(toPx);
+  const [start, ...rest] = tailPx;
+  const tail = `M${start[0]} ${start[1]} C${rest.map((point) => point.join(' ')).join(' ')}`;
+  return {
+    ariaHidden: true,
+    reduced: input.reducedMotion,
+    split,
+    height,
+    width: snap(scale * 80.73),
+    gutter,
+    slices,
+    tail,
+  };
 }

@@ -1,46 +1,34 @@
 .living-kite {
   display: block;
-  width: 100%;
-  height: auto;
   overflow: visible;
+  width: var(--kite-size);
+  height: var(--kite-size);
 }
 
 .living-kite-slice {
-  --kite-nx: 0;
-  --kite-ny: 0;
-  --kite-order: 0;
   fill: var(--family-fill);
   opacity: var(--kite-muted);
-  transform: translate(
-    calc(var(--kite-nx) * var(--space-1)),
-    calc(var(--kite-ny) * var(--space-1))
-  );
-  transition:
-    transform var(--motion-kite) var(--motion-ease),
-    opacity var(--motion-kite) var(--motion-ease);
-  transition-delay: calc(var(--motion-stagger) * var(--kite-order));
-}
-
-.living-kite-slice.is-in {
-  transform: none;
 }
 
 .living-kite-slice.is-lit {
   opacity: var(--kite-lit);
 }
 
-.living-kite.is-settled .living-kite-slice {
-  transition-delay: 0s;
+.living-kite-tail {
+  fill: none;
+  stroke: var(--text);
+  stroke-linecap: round;
+  opacity: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .living-kite-slice {
-    transition: none;
+  .living-kite-slice,
+  .living-kite-tail {
     transform: none;
-    opacity: var(--kite-muted);
+    animation: none;
   }
 
-  .living-kite-slice.is-lit {
-    opacity: var(--kite-lit);
+  .living-kite-tail {
+    opacity: 1;
   }
 }

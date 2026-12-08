@@ -975,7 +975,11 @@ export function App() {
                 width={1024}
                 height={348}
               />
-              <BrandKite source={threadSource} header={header} />
+              <BrandKite
+                source={threadSource}
+                header={header}
+                size={new URLSearchParams(window.location.search).get('kite') === '22' ? 22 : 24}
+              />
             </span>
             {preview && <span className="prototype-tag">D0</span>}
           </button>
@@ -1195,7 +1199,7 @@ export function App() {
           >
             <ListChecks size={16} aria-hidden="true" />
             <span className="nav-text">Recipes</span>
-            <ChevronRight size={13} aria-hidden="true" />
+            <ChevronRight size={12} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -1209,7 +1213,7 @@ export function App() {
           >
             <Palette size={16} aria-hidden="true" />
             <span className="nav-text">Design</span>
-            <ChevronRight size={13} aria-hidden="true" />
+            <ChevronRight size={12} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -1220,7 +1224,7 @@ export function App() {
           >
             <Settings size={16} aria-hidden="true" />
             <span className="nav-text">Settings</span>
-            <ChevronRight size={13} aria-hidden="true" />
+            <ChevronRight size={12} aria-hidden="true" />
           </button>
           <div className="connection-line">
             <span className="connection-status" data-tooltip={connectionLabel}>

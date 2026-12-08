@@ -102,19 +102,24 @@ test('the kite svg is hidden and draws the filled brand slices', () => {
 
   const none = renderToStaticMarkup(
     createElement(LivingKiteSvg, {
-      mark: livingKite({ connected: [], remaining: {}, reducedMotion: false }),
-      assembled: false,
-      settled: false,
+      mark: livingKite({
+        connected: [],
+        remaining: {},
+        reducedMotion: false,
+        height: 24,
+      }),
+      reduced: false,
     }),
   );
   assert.match(none, /<svg[^>]*aria-hidden="true"/);
   assert.equal(none.includes('living-kite-outline'), false);
-  assert.equal((none.match(/<path /g) ?? []).length, 4);
+  assert.equal((none.match(/<path /g) ?? []).length, 5);
   assert.equal(none.includes('is-lit'), false);
   assert.match(none, /family-google/);
   assert.match(none, /family-openai/);
   assert.match(none, /family-anthropic/);
   assert.match(none, /family-local/);
+  assert.match(none, /living-kite-tail/);
 
   const split = renderToStaticMarkup(
     createElement(LivingKiteSvg, {
@@ -122,12 +127,12 @@ test('the kite svg is hidden and draws the filled brand slices', () => {
         connected: ['google', 'xai', 'openai', 'anthropic', 'local'],
         remaining: { google: 40, xai: 40, openai: 40, anthropic: 40 },
         reducedMotion: true,
+        height: 24,
       }),
-      assembled: true,
-      settled: true,
+      reduced: true,
     }),
   );
-  assert.equal((split.match(/<path /g) ?? []).length, 5);
+  assert.equal((split.match(/<path /g) ?? []).length, 6);
   assert.match(split, /family-google[^>]*is-lit/);
   assert.match(split, /family-xai[^>]*is-lit/);
   assert.equal(split.includes('living-kite-hairline'), false);

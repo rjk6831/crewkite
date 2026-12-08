@@ -23,30 +23,38 @@ export const INDIGO_MID: Point = [(LEFT[0] + TOP[0]) / 2, (LEFT[1] + TOP[1]) / 2
 export const GOOGLE_HALF = [LEFT, INDIGO_MID, CROSS] as const;
 export const GROK_HALF = [INDIGO_MID, TOP, CROSS] as const;
 
-const round = (value: number) => Number(value.toFixed(2));
-
-/**
- * The indigo tile opened into Google and Grok halves. The shared edge moves apart by `gap`,
- * the same gap the wordmark uses between tiles, so the halves never share a hairline.
- */
-export function indigoHalves(gap: number): { google: readonly Point[]; grok: readonly Point[] } {
-  const dx = CROSS[0] - INDIGO_MID[0];
-  const dy = CROSS[1] - INDIGO_MID[1];
-  const length = Math.hypot(dx, dy) || 1;
-  let nx = -dy / length;
-  let ny = dx / length;
-  const mid: Point = [(INDIGO_MID[0] + CROSS[0]) / 2, (INDIGO_MID[1] + CROSS[1]) / 2];
-  if ((LEFT[0] - mid[0]) * nx + (LEFT[1] - mid[1]) * ny < 0) {
-    nx = -nx;
-    ny = -ny;
+/** Pull every edge of a slice inward by `distance`, so neighboring slices open a gutter. */
+export function insetPolygon(points: readonly Point[], distance: number): Point[] {
+  const n = points.length;
+  if (n < 3 || distance <= 0) return points.map((point) => [point[0], point[1]]);
+  let area = 0;
+  for (let index = 0; index < n; index += 1) {
+    const next = points[(index + 1) % n];
+    area += points[index][0] * next[1] - next[0] * points[index][1];
   }
-  const step = gap / 2;
-  const shift = (point: Point, sign: number): Point => [
-    round(point[0] + nx * step * sign),
-    round(point[1] + ny * step * sign),
-  ];
-  return {
-    google: [LEFT, shift(INDIGO_MID, 1), shift(CROSS, 1)],
-    grok: [shift(INDIGO_MID, -1), TOP, shift(CROSS, -1)],
-  };
+  const turn = area >= 0 ? 1 : -1;
+  const edges = points.map((start, index) => {
+    const end = points[(index + 1) % n];
+    const dx = end[0] - start[0];
+    const dy = end[1] - start[1];
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = (-dy / length) * turn;
+    const ny = (dx / length) * turn;
+    return {
+      ox: start[0] + nx * distance,
+      oy: start[1] + ny * distance,
+      dx,
+      dy,
+    };
+  });
+  return edges.map((edge, index) => {
+    const next = edges[(index + 1) % n];
+    const det = edge.dx * next.dy - edge.dy * next.dx;
+    if (Math.abs(det) < 1e-6) return [edge.ox, edge.oy] as Point;
+    const t = ((next.ox - edge.ox) * next.dy - (next.oy - edge.oy) * next.dx) / det;
+    return [edge.ox + edge.dx * t, edge.oy + edge.dy * t] as Point;
+  });
 }
+
+/** The string under the kite, in the same height-100 space as the slices. It meets the bottom tip. */
+export const TAIL = 'M25.45 100 C33 124 31 150 12 168 C2 178 -6 184 -10 190';
