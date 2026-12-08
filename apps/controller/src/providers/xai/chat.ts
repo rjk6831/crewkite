@@ -33,6 +33,7 @@ const HEADLESS = { headless: true } as const;
 
 const handshake = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
+  agentCapabilities: z.object({ loadSession: z.boolean().optional() }).optional(),
 });
 const sessionReply = z.object({
   sessionId: z.string().min(1),
@@ -148,6 +149,7 @@ export function xaiChatAdapter(deps: {
         let assistant = '';
         let thought = '';
         let sessionId: string | null = null;
+        let replay = false;
         const changed = new Set<string>();
         const finish = (
           reason: 'done' | 'stopped' | 'limit' | 'error',
@@ -266,6 +268,7 @@ export function xaiChatAdapter(deps: {
                   if (sessionId) live.notify('session/cancel', { sessionId });
                 });
                 live.onNotification = (_method, params) => {
+                  if (replay) return;
                   const update = z
                     .object({ update: z.record(z.string(), z.unknown()).optional() })
                     .safeParse(params).data?.update;
@@ -405,19 +408,43 @@ export function xaiChatAdapter(deps: {
                   methodId: 'cached_token',
                   _meta: HEADLESS,
                 });
-                const session = sessionReply.parse(
-                  await live.request('session/new', {
-                    cwd: scratch,
-                    mcpServers: request.threadTools === false ? [] : googleMcpEntries(request.mcp),
-                  }),
-                );
-                sessionId = session.sessionId;
-                const listed = session.models?.availableModels?.map((model) => model.modelId) ?? [];
-                if (listed.includes(request.selection.model))
+                const mcpServers =
+                  request.threadTools === false ? [] : googleMcpEntries(request.mcp);
+                const prior = request.session?.family === 'xai' ? request.session : null;
+                if (prior && opened.agentCapabilities?.loadSession) {
+                  replay = true;
+                  try {
+                    await live.request('session/load', {
+                      sessionId: prior.sessionId,
+                      cwd: scratch,
+                      mcpServers,
+                    });
+                    sessionId = prior.sessionId;
+                  } catch (error) {
+                    if (live.failed) throw error;
+                    sessionId = null;
+                  } finally {
+                    replay = false;
+                  }
+                }
+                if (!sessionId) {
+                  const session = sessionReply.parse(
+                    await live.request('session/new', { cwd: scratch, mcpServers }),
+                  );
+                  sessionId = session.sessionId;
+                  const listed =
+                    session.models?.availableModels?.map((model) => model.modelId) ?? [];
+                  if (listed.includes(request.selection.model))
+                    await live.request('session/set_model', {
+                      sessionId,
+                      modelId: request.selection.model,
+                    });
+                } else if (request.selection.model) {
                   await live.request('session/set_model', {
                     sessionId,
                     modelId: request.selection.model,
                   });
+                }
                 // No probe has named a mode that asks before edits, so a builder turn stops here.
                 if (!request.readOnly) throw new TurnFailure(readOnlyBuilder());
                 const prompted = promptReply.parse(

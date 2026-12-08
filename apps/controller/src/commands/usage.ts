@@ -48,7 +48,7 @@ import {
   type NativeProfileResolution,
   unavailableNativeProfile,
 } from '../providers/openai/profile.ts';
-import { readCheckedXaiUsage, xaiUsageUnchanged } from '../providers/xai/usage.ts';
+import { readCheckedXaiUsage, xaiUsageFresh, xaiUsageUnchanged } from '../providers/xai/usage.ts';
 import { deriveWindow } from '../usage/index.ts';
 import type { Controller } from './controller.ts';
 import { googleTermsAcknowledged } from './google-terms.ts';
@@ -864,6 +864,7 @@ export class UsageCommands {
     if (this.closed) return Promise.resolve();
     const setup = this.store.xaiSetup();
     if (!setup.connected || !setup.client) return Promise.resolve();
+    if (xaiUsageFresh(setup.usage, this.now())) return Promise.resolve();
     if (this.xaiUsageRead) return this.xaiUsageRead;
     const read = (async () => {
       const usage = await readCheckedXaiUsage({
