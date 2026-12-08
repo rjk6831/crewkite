@@ -1,65 +1,72 @@
 import type { ChatFamily } from '@crewkite/contracts';
 import {
   AMBER,
+  BRAND_GAP,
   CORAL,
   CROSS,
-  GOOGLE_HALF,
-  GROK_HALF,
   INDIGO,
+  indigoHalves,
   type Point,
   TEAL,
 } from './kite-geometry.ts';
 
-const SLICE_ORDER = ['google', 'xai', 'openai', 'anthropic', 'local'] as const;
-
-const WHOLE: Record<ChatFamily, readonly Point[]> = {
-  google: INDIGO,
-  xai: INDIGO,
-  openai: TEAL,
-  anthropic: CORAL,
-  local: AMBER,
-};
-
-export type KiteFill = 'full' | 'unread' | 'limited';
+/** G, O, A, L. The launch staggers in this order. */
+export const KITE_ORDER = ['g', 'o', 'a', 'l'] as const;
+export type KiteRole = (typeof KITE_ORDER)[number];
+export type KiteTone = 'muted' | 'lit';
 
 export type KiteSlice = {
   id: ChatFamily;
+  role: KiteRole;
+  /** Stagger step in GOAL order. Both indigo halves share the G step. */
+  order: number;
   points: readonly Point[];
-  fill: KiteFill;
-  /** Share of the limit still left, from 0 to 1. Null when the fill is not a limit. */
-  share: number | null;
-  /** Unit step toward the cross for the entrance. Null when motion is reduced. */
-  settle: readonly [number, number] | null;
+  tone: KiteTone;
+  /** Unit step away from the cross for the launch glide. */
+  apart: readonly [number, number];
 };
 
 export type KiteMark = {
   ariaHidden: true;
   reduced: boolean;
-  hairline: boolean;
+  split: boolean;
   slices: KiteSlice[];
 };
 
-function shareOf(percent: number): number {
-  const clamped = Math.min(100, Math.max(0, percent));
-  return clamped / 100;
-}
+const TILES: readonly { id: ChatFamily; role: KiteRole; points: readonly Point[] }[] = [
+  { id: 'google', role: 'g', points: INDIGO },
+  { id: 'openai', role: 'o', points: TEAL },
+  { id: 'anthropic', role: 'a', points: CORAL },
+  { id: 'local', role: 'l', points: AMBER },
+];
 
-function settle(points: readonly Point[], reduced: boolean): readonly [number, number] | null {
-  if (reduced) return null;
+function apart(points: readonly Point[]): readonly [number, number] {
   const origin = points.reduce<Point>(
     (sum, point) => [sum[0] + point[0], sum[1] + point[1]],
     [0, 0],
   );
   const from: Point = [origin[0] / points.length, origin[1] / points.length];
-  const dx = CROSS[0] - from[0];
-  const dy = CROSS[1] - from[1];
+  const dx = from[0] - CROSS[0];
+  const dy = from[1] - CROSS[1];
   const length = Math.hypot(dx, dy) || 1;
-  return [dx / length, dy / length];
+  return [Number((dx / length).toFixed(4)), Number((dy / length).toFixed(4))];
+}
+
+/** Connected and not emptied. A missing reading is connected, not a limit. */
+function lit(
+  connected: ReadonlySet<ChatFamily>,
+  remaining: Partial<Record<ChatFamily, number | null>>,
+  id: ChatFamily,
+) {
+  if (!connected.has(id)) return false;
+  const left = remaining[id];
+  return typeof left !== 'number' || left > 0;
 }
 
 /**
- * The logo kite. A slice exists only while its provider is connected. Google and Grok share the
- * blue triangle, and it splits only when both are connected. A missing reading is its own fill.
+ * The logo kite. All four brand slices are always drawn. A slice is lit while its provider is
+ * connected and still has allowance, and muted otherwise. Google and Grok share the indigo slice
+ * until both are connected, and then it opens by the wordmark's tile gap.
  */
 export function livingKite(input: {
   connected: readonly ChatFamily[];
@@ -69,26 +76,27 @@ export function livingKite(input: {
 }): KiteMark {
   const connected = new Set(input.connected);
   const split = connected.has('google') && connected.has('xai');
-  const slices: KiteSlice[] = [];
-  for (const id of SLICE_ORDER) {
-    if (!connected.has(id)) continue;
-    const points =
-      id === 'google' && split ? GOOGLE_HALF : id === 'xai' && split ? GROK_HALF : WHOLE[id];
-    const reported = input.remaining[id];
-    const metered = id !== 'local';
-    const fill: KiteFill = !metered ? 'full' : typeof reported === 'number' ? 'limited' : 'unread';
-    slices.push({
-      id,
-      points,
-      fill,
-      share: fill === 'limited' && typeof reported === 'number' ? shareOf(reported) : null,
-      settle: settle(points, input.reducedMotion),
-    });
-  }
-  return {
-    ariaHidden: true,
-    reduced: input.reducedMotion,
-    hairline: split,
-    slices,
-  };
+  const halves = split ? indigoHalves(BRAND_GAP) : null;
+  const tiles = TILES.flatMap((tile) => {
+    if (tile.role !== 'g' || !halves) return [tile];
+    return [
+      { id: 'google' as const, role: 'g' as const, points: halves.google },
+      { id: 'xai' as const, role: 'g' as const, points: halves.grok },
+    ];
+  });
+  const slices: KiteSlice[] = tiles.map((tile) => {
+    const on =
+      tile.role === 'g' && !split
+        ? lit(connected, input.remaining, 'google') || lit(connected, input.remaining, 'xai')
+        : lit(connected, input.remaining, tile.id);
+    return {
+      id: tile.id,
+      role: tile.role,
+      order: KITE_ORDER.indexOf(tile.role),
+      points: tile.points,
+      tone: on ? 'lit' : 'muted',
+      apart: apart(tile.points),
+    };
+  });
+  return { ariaHidden: true, reduced: input.reducedMotion, split, slices };
 }

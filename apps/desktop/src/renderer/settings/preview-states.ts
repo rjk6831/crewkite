@@ -91,6 +91,45 @@ export function providerCatalog(state: string | null, families: Family[]): Famil
   );
 }
 
+const KITE_CONNECTED: Record<string, readonly Family['family'][]> = {
+  'kite-none': [],
+  'kite-two': ['google', 'openai'],
+  'kite-all': ['google', 'openai', 'anthropic', 'local'],
+  'kite-split': ['google', 'xai'],
+};
+
+/** A kite preview state sets which families are connected, and adds Grok when the split needs it. */
+export function kiteCatalog(state: string | null, families: Family[]): Family[] {
+  const on = state ? KITE_CONNECTED[state] : undefined;
+  if (!on) return families;
+  const connected = new Set(on);
+  const google = families.find((entry) => entry.family === 'google');
+  const list =
+    families.some((entry) => entry.family === 'xai') || !google
+      ? families
+      : [
+          ...families,
+          {
+            ...google,
+            family: 'xai' as const,
+            remaining: google.remaining.map((window) => ({ ...window })),
+          },
+        ];
+  const sample = google?.remaining[0];
+  const allowance = sample ? [{ ...sample, windowId: 'weekly', label: 'Weekly', percent: 70 }] : [];
+  return list.map((entry) =>
+    connected.has(entry.family)
+      ? {
+          ...entry,
+          connected: true,
+          reason: null,
+          // A positive remainder, so the shot shows the lit step. Local has no allowance.
+          remaining: entry.family === 'local' ? [] : allowance,
+        }
+      : { ...entry, connected: false, reason: null, needsConnect: true, remaining: [] },
+  );
+}
+
 const check = (name: 'test' | 'lint' | 'typecheck', enabled: boolean) => ({
   id: `package.json:${name}`,
   label: name,

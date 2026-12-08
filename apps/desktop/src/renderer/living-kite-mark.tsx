@@ -30,6 +30,14 @@ function tightestLeft(row: RailFamily): number | null {
   return Math.min(...values);
 }
 
+function motionMs(name: string, fallback: number) {
+  if (typeof getComputedStyle !== 'function') return fallback;
+  const value = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue(name),
+  );
+  return Number.isFinite(value) ? value : fallback;
+}
+
 /** The logo kite. It is decorative. The rail names each provider. */
 export function BrandKite({
   source,
@@ -52,16 +60,34 @@ export function BrandKite({
     remaining: Object.fromEntries(present.map((row) => [row.family, tightestLeft(row)])),
     reducedMotion: reduced,
   });
-  const ids = mark.slices.map((slice) => slice.id).join(',');
-  const [placed, setPlaced] = useState<ReadonlySet<string>>(() => new Set());
+  const [assembled, setAssembled] = useState(
+    () =>
+      typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
-    const next = new Set(ids.split(',').filter((id) => id.length > 0));
     if (reduced) {
-      setPlaced(next);
+      setAssembled(true);
+      setSettled(true);
       return;
     }
-    const frame = requestAnimationFrame(() => setPlaced(next));
-    return () => cancelAnimationFrame(frame);
-  }, [ids, reduced]);
-  return <LivingKiteSvg mark={mark} placed={placed} />;
+    setAssembled(false);
+    setSettled(false);
+    let timer = 0;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        setAssembled(true);
+        // The glide plus the last GOAL step. Later connections fade with no stagger.
+        timer = window.setTimeout(
+          () => setSettled(true),
+          motionMs('--motion-kite', 700) + motionMs('--motion-stagger', 80) * 3,
+        );
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [reduced]);
+  return <LivingKiteSvg mark={mark} assembled={assembled} settled={reduced || settled} />;
 }

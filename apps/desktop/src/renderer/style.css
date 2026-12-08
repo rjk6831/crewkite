@@ -321,17 +321,13 @@ th:not(:first-child) {
   object-fit: contain;
   object-position: left center;
 }
-/* The kite drawn in the wordmark, from 4.6% to 53.7% of that image. The living kite sits on it. */
-.brand-kite-cover,
+/* The live kite sits where the wordmark's kite was measured, in the same box. */
 .brand-logo .living-kite {
   position: absolute;
   left: 84.4%;
   top: 4.6%;
   width: 14.4%;
   height: 49.1%;
-}
-.brand-kite-cover {
-  background: var(--sidebar);
 }
 .prototype-tag {
   margin-left: auto;
@@ -582,8 +578,7 @@ kbd {
 .navigation.is-collapsed .brand:hover {
   background: var(--surface-hover);
 }
-.navigation.is-collapsed
-  :is(.brand-wordmark, .brand-kite-cover, .prototype-tag, .search-button kbd) {
+.navigation.is-collapsed :is(.brand-wordmark, .prototype-tag, .search-button kbd) {
   display: none;
 }
 .navigation.is-collapsed .brand-logo {
@@ -1378,9 +1373,7 @@ kbd {
   .living-kite {
     forced-color-adjust: none;
   }
-  .living-kite-outline,
-  .living-kite-slice,
-  .living-kite-hairline {
+  .living-kite-slice {
     stroke: CanvasText;
     fill: CanvasText;
   }

@@ -22,3 +22,31 @@ export const TEAL = [BOTTOM, LEFT, CROSS] as const;
 export const INDIGO_MID: Point = [(LEFT[0] + TOP[0]) / 2, (LEFT[1] + TOP[1]) / 2];
 export const GOOGLE_HALF = [LEFT, INDIGO_MID, CROSS] as const;
 export const GROK_HALF = [INDIGO_MID, TOP, CROSS] as const;
+
+const round = (value: number) => Number(value.toFixed(2));
+
+/**
+ * The indigo tile opened into Google and Grok halves. The shared edge moves apart by `gap`,
+ * the same gap the wordmark uses between tiles, so the halves never share a hairline.
+ */
+export function indigoHalves(gap: number): { google: readonly Point[]; grok: readonly Point[] } {
+  const dx = CROSS[0] - INDIGO_MID[0];
+  const dy = CROSS[1] - INDIGO_MID[1];
+  const length = Math.hypot(dx, dy) || 1;
+  let nx = -dy / length;
+  let ny = dx / length;
+  const mid: Point = [(INDIGO_MID[0] + CROSS[0]) / 2, (INDIGO_MID[1] + CROSS[1]) / 2];
+  if ((LEFT[0] - mid[0]) * nx + (LEFT[1] - mid[1]) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const step = gap / 2;
+  const shift = (point: Point, sign: number): Point => [
+    round(point[0] + nx * step * sign),
+    round(point[1] + ny * step * sign),
+  ];
+  return {
+    google: [LEFT, shift(INDIGO_MID, 1), shift(CROSS, 1)],
+    grok: [shift(INDIGO_MID, -1), TOP, shift(CROSS, -1)],
+  };
+}

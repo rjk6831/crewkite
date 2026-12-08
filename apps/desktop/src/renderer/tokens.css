@@ -124,13 +124,11 @@
   --radius-9: 18px;
   --radius-pill: 999px;
 
-  /* The logo kite. A reported limit moves from the floor to full. No current reading is its own
-     step, neither full nor empty. Durations and easing live here so the mark does not name them. */
-  --motion-settle: 180ms;
-  --motion-split: 120ms;
+  /* The logo kite. A slice that is not connected, or that has nothing left, uses the muted
+     step. A connected slice uses the lit step. The launch glide and the GOAL stagger live here. */
+  --motion-kite: 700ms;
+  --motion-stagger: 80ms;
   --motion-ease: ease-out;
-  --kite-limit-floor: 0.35;
-  --kite-limit-span: 0.65;
-  --kite-unread: 0.62;
-  --kite-full: 1;
+  --kite-muted: 0.78;
+  --kite-lit: 1;
 }

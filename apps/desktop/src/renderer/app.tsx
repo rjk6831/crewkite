@@ -973,9 +973,8 @@ export function App() {
                 src={theme === 'light' ? wordmark : inverseWordmark}
                 alt=""
                 width={1024}
-                height={341}
+                height={348}
               />
-              <span className="brand-kite-cover" />
               <BrandKite source={threadSource} header={header} />
             </span>
             {preview && <span className="prototype-tag">D0</span>}
