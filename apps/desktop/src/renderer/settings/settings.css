@@ -139,8 +139,7 @@
   margin-bottom: var(--space-9);
 }
 .st-card-head .family-mark {
-  width: 20px;
-  height: 20px;
+  --mark: 20px;
   border-radius: var(--radius-3);
   font-size: 11px;
 }

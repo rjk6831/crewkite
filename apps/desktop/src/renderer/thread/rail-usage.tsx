@@ -242,7 +242,7 @@ export function RailUsage({
               disabled={family === 'local' && connecting}
               onClick={() => connect(family)}
             >
-              <FamilyMark family={family} />
+              <FamilyMark family={family} connect />
             </button>
           ))}
         </div>

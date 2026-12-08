@@ -1,95 +1,79 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { inflateSync } from 'node:zlib';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { livingKite } from './living-kite.ts';
 import { LivingKiteSvg } from './living-kite-svg.ts';
+import { LETTERS, TAIL, TAIL_WIDTH, WordmarkSvg } from './wordmark.ts';
 
-function png(path: URL) {
-  const data = readFileSync(path);
-  let offset = 8;
-  let width = 0;
-  let height = 0;
-  const parts: Buffer[] = [];
-  while (offset < data.length) {
-    const length = data.readUInt32BE(offset);
-    const kind = data.toString('ascii', offset + 4, offset + 8);
-    const chunk = data.subarray(offset + 8, offset + 8 + length);
-    if (kind === 'IHDR') {
-      width = chunk.readUInt32BE(0);
-      height = chunk.readUInt32BE(4);
-    } else if (kind === 'IDAT') parts.push(chunk);
-    else if (kind === 'IEND') break;
-    offset += 12 + length;
-  }
-  const raw = inflateSync(Buffer.concat(parts));
-  const pixels: { x: number; y: number; r: number; g: number; b: number; a: number }[] = [];
-  const stride = width * 4;
-  let previous = Buffer.alloc(stride);
-  let cursor = 0;
-  const paeth = (left: number, up: number, corner: number) => {
-    const estimate = left + up - corner;
-    const dl = Math.abs(estimate - left);
-    const du = Math.abs(estimate - up);
-    const dc = Math.abs(estimate - corner);
-    return dl <= du && dl <= dc ? left : du <= dc ? up : corner;
+type Point = readonly [number, number];
+
+/** Points along an SVG path of M, L, C and Z commands, sampled finely enough to measure 0.1px. */
+function samples(d: string): Point[] {
+  const tokens = d.match(/[MLCZ]|-?\d*\.?\d+/g) ?? [];
+  const points: Point[] = [];
+  let at: Point = [0, 0];
+  let start: Point = [0, 0];
+  let index = 0;
+  const number = () => Number(tokens[index++]);
+  const line = (to: Point) => {
+    for (let step = 1; step <= 20; step += 1) {
+      const t = step / 20;
+      points.push([at[0] + (to[0] - at[0]) * t, at[1] + (to[1] - at[1]) * t]);
+    }
+    at = to;
   };
-  for (let y = 0; y < height; y += 1) {
-    const filter = raw[cursor];
-    cursor += 1;
-    const row = Buffer.from(raw.subarray(cursor, cursor + stride));
-    cursor += stride;
-    if (filter === 1) {
-      for (let i = 0; i < row.length; i += 1) row[i] = (row[i] + (i >= 4 ? row[i - 4] : 0)) & 255;
-    } else if (filter === 2) {
-      for (let i = 0; i < row.length; i += 1) row[i] = (row[i] + previous[i]) & 255;
-    } else if (filter === 3) {
-      for (let i = 0; i < row.length; i += 1) {
-        const left = i >= 4 ? row[i - 4] : 0;
-        row[i] = (row[i] + Math.floor((left + previous[i]) / 2)) & 255;
+  while (index < tokens.length) {
+    const command = tokens[index++];
+    if (command === 'M') {
+      at = [number(), number()];
+      start = at;
+      points.push(at);
+    } else if (command === 'L') line([number(), number()]);
+    else if (command === 'Z') line(start);
+    else if (command === 'C') {
+      const [a, b, c] = [
+        [number(), number()],
+        [number(), number()],
+        [number(), number()],
+      ] as const;
+      for (let step = 1; step <= 40; step += 1) {
+        const t = step / 40;
+        const u = 1 - t;
+        points.push([
+          u * u * u * at[0] + 3 * u * u * t * a[0] + 3 * u * t * t * b[0] + t * t * t * c[0],
+          u * u * u * at[1] + 3 * u * u * t * a[1] + 3 * u * t * t * b[1] + t * t * t * c[1],
+        ]);
       }
-    } else if (filter === 4) {
-      for (let i = 0; i < row.length; i += 1) {
-        const left = i >= 4 ? row[i - 4] : 0;
-        const corner = i >= 4 ? previous[i - 4] : 0;
-        row[i] = (row[i] + paeth(left, previous[i], corner)) & 255;
-      }
+      at = c;
     }
-    for (let x = 0; x < width; x += 1) {
-      const index = x * 4;
-      if (row[index + 3] > 16)
-        pixels.push({
-          x,
-          y,
-          r: row[index],
-          g: row[index + 1],
-          b: row[index + 2],
-          a: row[index + 3],
-        });
-    }
-    previous = row;
   }
-  return { width, height, pixels };
+  return points;
 }
 
-const kiteColored = (pixel: { r: number; g: number; b: number }) => {
-  const max = Math.max(pixel.r, pixel.g, pixel.b);
-  const min = Math.min(pixel.r, pixel.g, pixel.b);
-  return max - min > 70 && max > 120;
-};
+// Claim: the wordmark is the letters and the string. The kite slices are drawn only by the live
+// kite.
+test('the wordmark draws letters and the string and no kite slice', () => {
+  const markup = renderToStaticMarkup(createElement(WordmarkSvg, { tailVisible: true }));
+  assert.match(markup, /<svg[^>]*aria-hidden="true"/);
+  assert.match(markup, /class="brand-letters"/);
+  assert.match(markup, /class="living-kite-tail"/);
+  assert.equal(markup.includes('living-kite-slice'), false);
+  assert.equal(/family-(google|openai|anthropic|local|xai)/.test(markup), false);
+});
 
-// Claim: the wordmark pictures no longer carry a kite. The letters stay.
-test('the wordmark assets contain no kite', () => {
-  for (const name of ['crewkite-wordmark.png', 'crewkite-wordmark-inverse.png']) {
-    const image = png(new URL(`./assets/${name}`, import.meta.url));
-    const colored = image.pixels.filter(kiteColored);
-    assert.equal(colored.length, 0, `${name} still has kite color`);
-    const tail = image.pixels.filter((pixel) => pixel.x / image.width > 0.9);
-    assert.equal(tail.length, 0, `${name} still has the kite tail`);
-    assert.ok(image.pixels.length > 10000, `${name} lost the word`);
+// Claim: the string keeps at least 1px of clear space from every letter, round caps included.
+test('the kite string stays a pixel clear of the letters', () => {
+  const letters = samples(LETTERS);
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const point of samples(TAIL)) {
+    for (const edge of letters) {
+      nearest = Math.min(nearest, Math.hypot(point[0] - edge[0], point[1] - edge[1]));
+    }
   }
+  const clear = nearest - TAIL_WIDTH / 2;
+  assert.ok(clear >= 1, `clear space ${clear.toFixed(2)}px`);
 });
 
 // Claim: the drawing in the document is the filled brand slices, hidden from assistive tech.
@@ -113,13 +97,13 @@ test('the kite svg is hidden and draws the filled brand slices', () => {
   );
   assert.match(none, /<svg[^>]*aria-hidden="true"/);
   assert.equal(none.includes('living-kite-outline'), false);
-  assert.equal((none.match(/<path /g) ?? []).length, 5);
+  assert.equal((none.match(/<path /g) ?? []).length, 4);
   assert.equal(none.includes('is-lit'), false);
   assert.match(none, /family-google/);
   assert.match(none, /family-openai/);
   assert.match(none, /family-anthropic/);
   assert.match(none, /family-local/);
-  assert.match(none, /living-kite-tail/);
+  assert.equal(none.includes('living-kite-tail'), false);
 
   const split = renderToStaticMarkup(
     createElement(LivingKiteSvg, {
@@ -132,7 +116,7 @@ test('the kite svg is hidden and draws the filled brand slices', () => {
       reduced: true,
     }),
   );
-  assert.equal((split.match(/<path /g) ?? []).length, 6);
+  assert.equal((split.match(/<path /g) ?? []).length, 5);
   assert.match(split, /family-google[^>]*is-lit/);
   assert.match(split, /family-xai[^>]*is-lit/);
   assert.equal(split.includes('living-kite-hairline'), false);

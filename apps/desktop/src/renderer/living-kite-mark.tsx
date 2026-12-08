@@ -6,6 +6,7 @@ import { familyModel } from './settings/preferences.ts';
 import { useCatalog, useClock } from './settings/use-catalog.ts';
 import type { ThreadSource } from './thread/commands.ts';
 import { type RailFamily, railConnected, railFamilies } from './usage-presentation.ts';
+import { KITE_AT, WordmarkSvg } from './wordmark.ts';
 import './living-kite.css';
 
 function useReducedMotion() {
@@ -48,15 +49,16 @@ function readMs(name: string, fallback: number) {
   return raw.endsWith('ms') ? value : value * 1000;
 }
 
-/** The logo kite. It is decorative. The rail names each provider. */
-export function BrandKite({
+/** The logo kite is 24px tall in the sidebar, the master's proportion to the letters. */
+const KITE_HEIGHT = 24;
+
+/** The wordmark with the live kite on it. It is decorative. The rail names each provider. */
+export function BrandLogo({
   source,
   header,
-  size = 24,
 }: {
   source: ThreadSource | undefined;
   header: WorkspaceState | null | undefined;
-  size?: number;
 }) {
   const { catalog } = useCatalog(source, header ?? null);
   const now = useClock(null, 30_000);
@@ -72,7 +74,7 @@ export function BrandKite({
     connected: present.map((row) => row.family),
     remaining: Object.fromEntries(present.map((row) => [row.family, tightestLeft(row)])),
     reducedMotion: reduced,
-    height: size,
+    height: KITE_HEIGHT,
     dpr,
   });
   const root = useRef<HTMLSpanElement>(null);
@@ -81,7 +83,7 @@ export function BrandKite({
   useEffect(() => {
     const host = root.current;
     played.current = false;
-    if (!host || reduced || size <= 0) return;
+    if (!host || reduced) return;
     let frame = 0;
     let armed = false;
     const play = () => {
@@ -91,9 +93,7 @@ export function BrandKite({
       const glide = readMs('--motion-kite', LAUNCH.glideMs);
       const stagger = readMs('--motion-stagger', LAUNCH.staggerMs);
       const state = readMs('--motion-state', LAUNCH.stateMs);
-      const svg = host.querySelector('svg');
-      if (!svg) return;
-      for (const slice of svg.querySelectorAll<SVGPathElement>('.living-kite-slice')) {
+      for (const slice of host.querySelectorAll<SVGPathElement>('.living-kite-slice')) {
         const order = Number(slice.dataset.order ?? 0);
         const from = slice.style.transform;
         slice.animate([{ transform: from }, { transform: 'translate(0px, 0px)' }], {
@@ -113,7 +113,7 @@ export function BrandKite({
         }
         slice.style.transform = '';
       }
-      const tail = svg.querySelector<SVGPathElement>('.living-kite-tail');
+      const tail = host.querySelector<SVGPathElement>('.living-kite-tail');
       // The tail stays invisible until the last slice starts, then fades in with that slice.
       const hold = 3 * stagger;
       const total = hold + glide;
@@ -142,7 +142,7 @@ export function BrandKite({
       cancelAnimationFrame(frame);
       document.removeEventListener('visibilitychange', onShow);
     };
-  }, [reduced, size]);
+  }, [reduced]);
   // A provider that connects after the entrance brightens in place.
   useEffect(() => {
     const host = root.current;
@@ -160,8 +160,11 @@ export function BrandKite({
     }
   }, [signature, reduced]);
   return (
-    <span ref={root} className="living-kite-host">
-      <LivingKiteSvg mark={mark} reduced={reduced} />
+    <span ref={root} className="brand-logo">
+      <WordmarkSvg tailVisible={reduced} />
+      <span className="living-kite-host" style={{ left: KITE_AT[0], top: KITE_AT[1] }}>
+        <LivingKiteSvg mark={mark} reduced={reduced} />
+      </span>
     </span>
   );
 }

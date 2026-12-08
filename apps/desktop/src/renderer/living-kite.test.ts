@@ -35,7 +35,6 @@ test('every brand slice is drawn, and the blue slice splits only when both G pro
       ['local', 'l', 3, 'muted'],
     ],
   );
-  assert.ok(none.tail.startsWith('M'));
 
   const both = livingKite({
     connected: ['google', 'xai'],

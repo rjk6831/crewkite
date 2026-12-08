@@ -55,6 +55,3 @@ export function insetPolygon(points: readonly Point[], distance: number): Point[
     return [edge.ox + edge.dx * t, edge.oy + edge.dy * t] as Point;
   });
 }
-
-/** The string under the kite, in the same height-100 space as the slices. It meets the bottom tip. */
-export const TAIL = 'M25.45 100 C33 124 31 150 12 168 C2 178 -6 184 -10 190';

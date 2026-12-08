@@ -309,23 +309,19 @@ th:not(:first-child) {
 }
 .brand-logo {
   position: relative;
-  flex: 1;
-  min-width: 0;
-  max-width: 148px;
+  flex: none;
+  width: 140px;
   height: 50px;
 }
 .brand-wordmark {
   display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  object-position: left center;
 }
-/* The live kite sits on the word, sized in CSS px so its gutter can stay a whole pixel. */
+.brand-letters {
+  fill: var(--wordmark);
+}
+/* The live kite sits on the word at whole CSS px, so its 1px gutters land on device pixels. */
 .brand-logo .living-kite-host {
   position: absolute;
-  right: 2%;
-  bottom: 46%;
   line-height: 0;
 }
 .prototype-tag {
@@ -585,15 +581,11 @@ kbd {
   display: none;
 }
 .navigation.is-collapsed .brand-logo {
-  flex: none;
   width: var(--space-8);
   height: auto;
-  max-width: none;
 }
 .navigation.is-collapsed .brand-logo .living-kite-host {
   position: static;
-  right: auto;
-  bottom: auto;
 }
 .navigation.is-collapsed .brand-logo .living-kite {
   width: var(--space-8);
@@ -655,7 +647,7 @@ kbd {
   content: attr(data-tooltip) / "";
   position: absolute;
   top: 50%;
-  left: calc(100% + 12px);
+  left: calc(100% + var(--space-6));
   z-index: 1;
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border-strong);
@@ -805,35 +797,40 @@ kbd {
 :is(.family-openai, .family-anthropic, .family-google, .family-local, .family-xai) {
   color: var(--family);
 }
-/* One letter per family in a tinted square. A plain mark, no logo. */
+/* One letter per family. A connected family is a solid tint with the letter in the family color.
+   A family waiting to connect is an outline with a neutral letter. In light both sit close to
+   their 3:1 and 4.5:1 floors, so the tile reads quieter than a connected one. The tint is mixed over the surface
+   so the connected letter keeps 4.5:1 in both themes. */
 .family-mark {
   display: inline-grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
-  border: 1px solid color-mix(in srgb, var(--family-fill, currentColor) 45%, transparent);
+  --mark: 16px;
+  min-width: var(--mark);
+  height: var(--mark);
+  border: 1px solid transparent;
   border-radius: var(--radius-2);
-  background: color-mix(in srgb, var(--family-fill, currentColor) 14%, transparent);
-  position: relative;
+  background: color-mix(in srgb, var(--family-fill, currentColor) 16%, var(--surface));
   font-size: 9.5px;
   font-weight: 600;
   line-height: 1;
   flex-shrink: 0;
 }
+.family-mark.is-connect {
+  border-color: color-mix(in srgb, var(--family) 75%, transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
+}
+/* Gx: the G sits where it sits in every square tile, and the x follows on the same baseline. The
+   G of the UI face is 0.75em wide, so each side track is the margin a square tile leaves it. */
 .family-mark.family-xai {
-  display: inline-flex;
-  width: 24px;
-  justify-content: flex-end;
-  align-items: flex-end;
-  gap: var(--space-1);
-  padding: 0 0 var(--space-1) 0;
-  font-size: 12px;
+  --mark-side: calc((var(--mark) - 2px - 0.75em) / 2);
+  grid-template-columns: var(--mark-side) auto var(--mark-side);
+}
+.family-mark-letter {
+  grid-column: 2;
 }
 .family-mark-x {
-  position: static;
   font-size: 70%;
-  font-weight: 600;
-  line-height: 1;
 }
 .view-stack {
   display: grid;
@@ -1334,14 +1331,26 @@ kbd {
     transform: rotate(360deg);
   }
 }
+/* The logo is drawn at a fixed size so the kite's gutters land on whole pixels. The narrower
+   sidebars scale the whole logo down to clear the collapse button, and accept soft gutters. */
 @media (max-width: 1180px) {
   .navigation {
     width: 200px;
+  }
+  .brand-logo {
+    zoom: 0.9;
   }
 }
 @media (max-width: 980px) {
   .navigation {
     width: 186px;
+  }
+  .brand-logo {
+    zoom: 0.8;
+  }
+  /* The preview tag gives way so the connection line stays on one line. */
+  .connection-line .prototype-tag {
+    display: none;
   }
   .search-button > span {
     font-size: 9px;

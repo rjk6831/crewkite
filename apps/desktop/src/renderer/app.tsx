@@ -31,8 +31,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import wordmark from './assets/crewkite-wordmark.png';
-import inverseWordmark from './assets/crewkite-wordmark-inverse.png';
 import { Dialog, short, titleCase } from './components.tsx';
 import { DesignContext, type SheetRequest } from './design/context.ts';
 import { DesignPage } from './design/design-page.tsx';
@@ -40,7 +38,7 @@ import { CrashBanner } from './diagnostics.tsx';
 import { Empty, WorkspaceEmpty } from './empty-state.tsx';
 import { ExternalLink } from './external-link.tsx';
 import { openingThread, parseLastThread } from './last-thread.ts';
-import { BrandKite } from './living-kite-mark.tsx';
+import { BrandLogo } from './living-kite-mark.tsx';
 import { useLocalReconnect } from './local-setup.tsx';
 import { Onboarding } from './onboarding/onboarding.tsx';
 import { useOnboarding } from './onboarding/use-onboarding.ts';
@@ -967,17 +965,7 @@ export function App() {
             aria-label="CrewKite home"
             data-tooltip="Home"
           >
-            <span className="brand-logo">
-              <img
-                className="brand-wordmark"
-                src={theme === 'light' ? wordmark : inverseWordmark}
-                alt=""
-                width={1024}
-                height={348}
-              />
-              <BrandKite source={threadSource} header={header} size={24} />
-            </span>
-            {preview && <span className="prototype-tag">D0</span>}
+            <BrandLogo source={threadSource} header={header} />
           </button>
           <button
             type="button"
@@ -1226,6 +1214,11 @@ export function App() {
             <span className="connection-status" data-tooltip={connectionLabel}>
               <span className={`connection-dot ${connection}`} />
               <span className="nav-text">{connectionLabel}</span>
+              {preview && (
+                <span className="prototype-tag" aria-hidden="true">
+                  D0
+                </span>
+              )}
             </span>
             {!preview && connection !== 'connected' && (
               <button

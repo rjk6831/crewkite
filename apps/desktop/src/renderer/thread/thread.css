@@ -1140,7 +1140,7 @@
   padding: var(--space-3) var(--space-5);
   font-size: 12px;
 }
-.th-menu-head span:last-child {
+.th-menu-head > span:last-child {
   margin-left: auto;
   color: var(--text-dim);
   font-size: 11px;
@@ -1572,7 +1572,7 @@
 .rail-line,
 .rail-split {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 40px;
+  grid-template-columns: var(--space-12) minmax(0, 1fr) 40px;
   align-items: center;
   column-gap: var(--space-3);
   width: 100%;
@@ -1590,12 +1590,17 @@
   cursor: pointer;
   position: relative;
 }
+/* The rail is 197px inside, or 175px and 161px in the narrower sidebars: always an odd width.
+   One extra pixel in the gap puts both halves on whole pixels, so the right tile stays sharp. */
 .rail-split {
-  grid-template-columns: minmax(0, 1fr) var(--space-4) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) calc(var(--space-4) + 1px) minmax(0, 1fr);
   column-gap: 0;
   cursor: default;
 }
+/* Each half is tile, bar and figure. The bar takes the room the figure leaves, so the figure sits
+   one fixed gap after it and the right figure lines up with the figures below. */
 .rail-split > .rail-line {
+  grid-template-columns: auto minmax(0, 1fr) auto;
   height: 20px;
 }
 .rail-split-gap {
@@ -1637,19 +1642,25 @@
   white-space: nowrap;
   color: var(--text-muted);
 }
+/* The tiles step on a fixed pitch counted from the row tile column: a tile column wide and 4px
+   apart, so five tiles fit the full rail. The word takes the first two steps. The narrower
+   sidebars let the steps close up. */
 .rail-connect {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(max-content, calc(2 * var(--space-12) + var(--space-2)));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min-content, var(--space-12));
+  column-gap: var(--space-2);
   align-items: center;
-  gap: var(--space-3);
+  justify-items: start;
   height: 20px;
-  color: var(--text-muted);
+  color: var(--text);
   font-size: 11px;
 }
 .rail-connect-tile {
   display: inline-flex;
+  justify-self: stretch;
   align-items: center;
-  justify-content: center;
-  width: 24px;
   height: 20px;
   margin: 0;
   padding: 0;
@@ -1659,19 +1670,9 @@
 }
 .rail-line .family-mark,
 .rail-connect-tile .family-mark {
-  width: var(--space-8);
-  height: var(--space-8);
+  --mark: var(--space-8);
+  justify-self: start;
   font-size: 10px;
-}
-.rail-line .family-mark.family-xai,
-.rail-connect-tile .family-mark.family-xai {
-  width: 24px;
-  height: var(--space-8);
-  font-size: 12px;
-}
-.rail-connect-tile .family-mark {
-  background: color-mix(in srgb, var(--family-fill) 5%, var(--sidebar));
-  border-color: var(--family);
 }
 .rail-tip {
   position: fixed;
@@ -1704,9 +1705,9 @@
 /* A connect result floats over the rail for a few seconds, so no row grows or wraps. */
 .rail-toast {
   position: absolute;
-  bottom: calc(100% + 6px);
-  left: 14px;
-  right: 14px;
+  bottom: calc(100% + var(--space-3));
+  left: var(--space-7);
+  right: var(--space-7);
   z-index: 30;
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);
@@ -1749,7 +1750,7 @@
 /* The hardware line for Local. It opens above the row on hover and on keyboard focus. */
 .rail-usage-detail {
   position: absolute;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + var(--space-3));
   left: 0;
   right: 0;
   z-index: 20;
@@ -1785,8 +1786,7 @@
   color: var(--text-muted);
 }
 .rail-usage-label .family-mark {
-  width: 14px;
-  height: 14px;
+  --mark: 14px;
   font-size: 8.5px;
 }
 /* A bar and its figure on one line. Two lines when the family reports five-hour and weekly. The
