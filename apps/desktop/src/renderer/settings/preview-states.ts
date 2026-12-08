@@ -96,6 +96,8 @@ const KITE_CONNECTED: Record<string, readonly Family['family'][]> = {
   'kite-two': ['google', 'openai'],
   'kite-all': ['google', 'openai', 'anthropic', 'local'],
   'kite-split': ['google', 'xai'],
+  'kite-limit': ['google', 'xai'],
+  'kite-five': ['google', 'xai', 'openai', 'anthropic', 'local'],
 };
 
 /** A kite preview state sets which families are connected, and adds Grok when the split needs it. */
@@ -116,15 +118,33 @@ export function kiteCatalog(state: string | null, families: Family[]): Family[] 
           },
         ];
   const sample = google?.remaining[0];
-  const allowance = sample ? [{ ...sample, windowId: 'weekly', label: 'Weekly', percent: 70 }] : [];
+  const percentFor = (family: string) =>
+    state === 'kite-limit' && family === 'google'
+      ? 0
+      : family === 'xai'
+        ? 55
+        : family === 'openai'
+          ? 80
+          : family === 'anthropic'
+            ? 30
+            : 70;
   return list.map((entry) =>
     connected.has(entry.family)
       ? {
           ...entry,
           connected: true,
           reason: null,
-          // A positive remainder, so the shot shows the lit step. Local has no allowance.
-          remaining: entry.family === 'local' ? [] : allowance,
+          remaining:
+            entry.family === 'local' || !sample
+              ? []
+              : [
+                  {
+                    ...sample,
+                    windowId: 'weekly',
+                    label: 'Weekly',
+                    percent: percentFor(entry.family),
+                  },
+                ],
         }
       : { ...entry, connected: false, reason: null, needsConnect: true, remaining: [] },
   );

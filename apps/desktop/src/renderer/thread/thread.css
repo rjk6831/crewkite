@@ -1561,12 +1561,131 @@
 /* Left rail allowance summary */
 .rail-usage {
   position: relative;
-  display: grid;
-  gap: var(--space-4);
+  display: flex;
+  flex-direction: column;
   margin: 0 calc(-1 * var(--space-6));
-  padding: var(--space-4) var(--space-7);
+  padding: var(--space-2) var(--space-6);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+.rail-line,
+.rail-split {
+  display: grid;
+  grid-template-columns: var(--space-8) minmax(0, 1fr) 36px;
+  align-items: center;
+  column-gap: var(--space-3);
+  width: 100%;
+  height: 20px;
+  min-height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+.rail-split {
+  grid-template-columns: minmax(0, 1fr) var(--space-4) minmax(0, 1fr);
+  column-gap: 0;
+  cursor: default;
+}
+.rail-split > .rail-line {
+  height: 20px;
+}
+.rail-split-gap {
+  width: var(--space-4);
+}
+.rail-bar {
+  display: block;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  overflow: hidden;
+}
+.rail-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--family-fill);
+}
+.rail-percent {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rail-percent.is-limit {
+  color: var(--amber);
+}
+.rail-local {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.rail-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+.rail-connect {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 20px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.rail-connect-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: calc(-1 * var(--space-2)) 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  opacity: var(--kite-muted);
+  cursor: pointer;
+}
+.rail-line .family-mark,
+.rail-connect-tile .family-mark {
+  width: var(--space-8);
+  height: var(--space-8);
+  font-size: 10px;
+}
+.rail-tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  max-width: 240px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-tooltip);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.rail-line:hover .rail-tip,
+.rail-line:focus-visible .rail-tip {
+  opacity: 1;
+  visibility: visible;
+}
+.rail-line:focus-visible,
+.rail-connect-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 /* A connect result floats over the rail for a few seconds, so no row grows or wraps. */
 .rail-toast {
