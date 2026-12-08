@@ -223,7 +223,7 @@ Dated December 2026. This route is a preview. It is not qualified, and I have no
 
 Grok runs through `grok agent stdio` on your own Grok sign-in. CrewKite calls `authenticate` with `cached_token` only. It does not read `~/.grok/auth.json`. The child environment is the same whitelist the Google ACP client uses, with your real `HOME`, so the client can find its sign-in. `XAI_API_KEY`, `GROK_*`, and the other provider keys do not cross. Your `~/.grok/config.toml` still applies to the client.
 
-With Allow credit spending off, turns run on Grok 4.7, Grok 4.6, Grok 4.5 and Composer 2.5, the models listed on grok.com/help/account-and-billing/pricing when I read it on 7 Dec 2026. Any other model is refused before launch. Unknown ids count as not included. The switch defaults off. CrewKite cannot read a Grok credit balance.
+With Allow credit spending off, turns run on the models the Grok client lists at Connect. Any other model is refused before launch. Unknown ids count as not included. The switch defaults off. CrewKite cannot read a Grok credit balance. No model version is pinned.
 
 Sign in with `grok login` in a terminal. CrewKite never asks for the password and never reads `~/.grok/auth.json`. In Settings, enable Grok, acknowledge the preview, and choose Connect Grok.
 

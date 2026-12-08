@@ -108,6 +108,7 @@ test('a swapped binary is re-checked and never runs unchecked', async () => {
         spawned += 1;
         throw new Error('launched');
       },
+      models: () => ['grok-4.7'],
     });
     const turn: ChatTurnRequest = {
       turnId: 'trn_01ARZ3NDEKTSV4RRFFQ69G5FAV',

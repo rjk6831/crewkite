@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { XaiSetup } from '@crewkite/contracts';
 import { z } from 'zod';
-import { clientFileTrust } from '../client-versions.ts';
+import { clientDirectories, clientFileTrust } from '../client-versions.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import type { XaiClientIdentity } from '../google/acp/client.ts';
 import { type AcpExecutableCheck, acpExecutableCheck } from '../google/acp/profile.ts';
@@ -13,7 +13,7 @@ import { type Host, platformGate } from '../platform.ts';
 /** The only launch line. No flag here skips a permission prompt. */
 export const XAI_LAUNCH_ARGS = ['agent', 'stdio'] as const;
 
-export const XAI_MISSING = 'Grok Build is not installed.';
+export const XAI_MISSING = 'Grok was not found on PATH or in ~/.grok/bin.';
 export const XAI_SIGN_IN = 'Grok is not signed in.';
 export const XAI_SIGN_IN_NEXT = 'Run `grok login` in a terminal, then Connect Grok.';
 export const XAI_EXPIRED = 'Grok is not signed in. Tokens last 7 days.';
@@ -101,7 +101,7 @@ export function xaiTurnClient(
   return {
     action: 'reprove',
     client: {
-      version: versionOf(opened.executable, opened.turn) ?? saved.version,
+      version: versionOf(opened.executable, opened.turn).version ?? saved.version,
       sha256,
       executable: opened.executable,
     },
@@ -147,40 +147,81 @@ export type XaiResolution = {
   line: string;
 };
 
-function directoriesOf(environment: NodeJS.ProcessEnv, directories?: readonly string[]) {
+export type XaiSearch = {
+  directories?: readonly string[];
+  host?: Host;
+  /** Tests name a temporary home. The app uses the account home. */
+  accountHome?: string;
+};
+
+/**
+ * PATH, then the official installer directory under the home, then the same extra
+ * folders the other CLI profiles search. The home is the process home, never a fixed user.
+ */
+export function xaiSearchDirectories(
+  environment: NodeJS.ProcessEnv,
+  host: Host,
+  directories?: readonly string[],
+): readonly string[] {
   if (directories) return directories;
-  return (environment.PATH ?? '').split(delimiter).filter(Boolean);
+  const listed = clientDirectories('anthropic', environment, host);
+  const grokBin = environment.HOME ? join(environment.HOME, '.grok', 'bin') : '';
+  if (!grokBin || listed.includes(grokBin)) return listed;
+  const pathCount = (environment.PATH ?? '')
+    .split(delimiter)
+    .filter((entry) => isAbsolute(entry)).length;
+  return [...listed.slice(0, pathCount), grokBin, ...listed.slice(pathCount)];
 }
 
-function versionOf(executable: string, environment: NodeJS.ProcessEnv): string | null {
-  const ran = spawnSync(executable, ['--version'], {
+function probeFailure(exitCode: number | null): string {
+  const exit = exitCode === null ? 'timed out' : String(exitCode);
+  return `Grok is installed, but the version probe failed with exit code ${exit}.`;
+}
+
+function runVersion(
+  executable: string,
+  args: readonly string[],
+  environment: NodeJS.ProcessEnv,
+): { version: string | null; exitCode: number | null } {
+  const ran = spawnSync(executable, args, {
     encoding: 'utf8',
     timeout: 5000,
     env: environment,
+    cwd: '/',
   });
-  const match = /(\d+\.\d+\.\d+)/.exec(ran.stdout ?? '');
-  return match?.[1] ?? null;
+  const match = /(\d+\.\d+\.\d+)/.exec(`${ran.stdout ?? ''}\n${ran.stderr ?? ''}`);
+  if (ran.error) return { version: match?.[1] ?? null, exitCode: null };
+  return { version: match?.[1] ?? null, exitCode: ran.status };
+}
+
+/** `--version`, then `version` when that flag is rejected. A parsed version is enough. */
+function versionOf(
+  executable: string,
+  environment: NodeJS.ProcessEnv,
+): { version: string | null; exitCode: number | null } {
+  const flagged = runVersion(executable, ['--version'], environment);
+  if (flagged.version || flagged.exitCode === 0) return flagged;
+  const plain = runVersion(executable, ['version'], environment);
+  return plain.version ? plain : flagged;
 }
 
 type Opened =
   | { ok: false; line: string }
   | { ok: true; turn: NodeJS.ProcessEnv; host: Host; executable: string | null };
 
-function openXai(
-  environment: NodeJS.ProcessEnv,
-  search: { directories?: readonly string[]; host?: Host },
-): Opened {
+function openXai(environment: NodeJS.ProcessEnv, search: XaiSearch): Opened {
   const host = search.host ?? process;
   const gate = platformGate('xai', host);
   if (!gate.allowed) return { ok: false, line: gate.line };
-  let turn: NodeJS.ProcessEnv;
-  try {
-    turn = xaiTurnEnvironment(environment);
-  } catch (error) {
-    return { ok: false, line: error instanceof Error ? error.message : XAI_HOME };
-  }
+  const accountHome = search.accountHome ?? userInfo().homedir;
+  if (!environment.HOME || environment.HOME !== accountHome) return { ok: false, line: XAI_HOME };
+  const directories = xaiSearchDirectories(environment, host, search.directories);
+  const turn: NodeJS.ProcessEnv = {
+    HOME: environment.HOME,
+    PATH: directories.join(delimiter),
+  };
   let executable: string | null = null;
-  for (const directory of directoriesOf(environment, search.directories)) {
+  for (const directory of directories) {
     const candidate = join(directory, 'grok');
     try {
       const real = realpathSync(candidate);
@@ -202,7 +243,7 @@ function openXai(
  */
 export function resolveXaiClient(
   environment: NodeJS.ProcessEnv = process.env,
-  search: { directories?: readonly string[]; host?: Host } = {},
+  search: XaiSearch = {},
 ): XaiResolution {
   const opened = openXai(environment, search);
   if (!opened.ok) return { client: null, line: opened.line };
@@ -221,7 +262,10 @@ export function resolveXaiClient(
     ) !== 'trusted'
   )
     return { client: null, line: XAI_UNTRUSTED };
-  const version = versionOf(executable, turn);
+  const probe = versionOf(executable, turn);
+  if (!probe.version && probe.exitCode !== 0)
+    return { client: null, line: probeFailure(probe.exitCode) };
+  const version = probe.version;
   return {
     client: { version: version ?? 'unknown', sha256: fileDigestSync(executable), executable },
     line: xaiStatusLine({ installed: true, version, platform: host.platform }),

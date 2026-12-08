@@ -121,6 +121,8 @@ const optionKind = (value: unknown) => {
 export function xaiChatAdapter(deps: {
   resolve: (request: ChatTurnRequest) => XaiClientIdentity | null;
   spawn?: AcpSpawn;
+  /** Ids the client listed. Empty until Connect has read them. */
+  models?: () => readonly string[];
 }): ChatAdapter {
   return {
     family: 'xai',
@@ -176,7 +178,11 @@ export function xaiChatAdapter(deps: {
           closed = true;
         };
         try {
-          const decision = decideModel(request.selection.model, request.creditSpending === true);
+          const decision = decideModel(
+            request.selection.model,
+            request.creditSpending === true,
+            deps.models?.() ?? [],
+          );
           if (!decision.allowed) {
             finish(
               'error',
