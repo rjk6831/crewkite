@@ -111,6 +111,13 @@
 .st-panel[hidden] {
   display: none;
 }
+/* Google and Grok share the G row as two half-width cards, the same way the rail splits its G
+   line. Each card narrows its own body by container query. */
+.st-card-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-8);
+}
 /* A card a link scrolls to stops below the scopes and sections that stay in view. */
 .st-panel [id] {
   scroll-margin-top: calc(var(--space-30) + var(--space-28));

@@ -41,9 +41,9 @@ const stepNames: Record<OnboardingStep, string> = {
 const familyNotes: Record<ChatFamily, string> = {
   openai: 'The OpenAI client, signed in once inside CrewKite.',
   anthropic: 'The Anthropic client, signed in with your own account.',
-  google: 'Google’s own agent, with your Google account. Needs your acknowledgement.',
+  google: 'Google’s own agent on your Google account.',
   local: 'A model server on this computer, reached over loopback.',
-  xai: 'Grok Build, a preview on your own Grok sign-in. Turns stay read-only until a mode that asks before edits is verified.',
+  xai: 'Grok Build on your Grok sign-in. Read-only for now.',
 };
 
 function FamilyRow({
@@ -71,12 +71,18 @@ function FamilyRow({
     : ready
       ? 'Ready'
       : needsAcknowledgement
-        ? 'Needs acknowledgement'
+        ? 'Not acknowledged'
         : entry
           ? 'Not connected'
           : 'Unknown';
+  // Google and Grok share the G row, the same way the rail splits its G line.
+  const half = family === 'google' || family === 'xai';
   return (
-    <li className={unavailable ? 'onb-family is-unavailable' : 'onb-family'}>
+    <li
+      className={['onb-family', half && 'is-half', unavailable && 'is-unavailable']
+        .filter(Boolean)
+        .join(' ')}
+    >
       <div className="onb-family-head">
         <FamilyMark family={family} />
         <div className="onb-family-text">
@@ -163,9 +169,8 @@ function ProviderStep({
   return (
     <>
       <p className="onb-lead">
-        CrewKite runs threads on Google, OpenAI, Anthropic or Local models. Connect one to continue.
-        CrewKite adds no plan requirement, so each family works on the plan its provider allows.
-        Each setup below is the one Settings has.
+        CrewKite runs threads on Google, Grok, OpenAI, Anthropic or Local models. Connect one to
+        continue.
       </p>
       <ul className="onb-families" aria-label="Providers">
         {FAMILY_DISPLAY_ORDER.map((family) => (

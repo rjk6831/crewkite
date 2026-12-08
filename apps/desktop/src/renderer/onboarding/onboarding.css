@@ -90,47 +90,76 @@
 .onb-panel h2:focus-visible {
   outline: none;
 }
+/* Two columns so Google and Grok can share the G row. Every other family spans both. */
 .onb-families {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
   gap: var(--space-5);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .onb-family {
+  grid-column: 1 / -1;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-4);
   background: var(--surface-raised);
 }
+.onb-family.is-half {
+  grid-column: auto;
+}
 .onb-family.is-unavailable {
   opacity: 0.55;
 }
+/* Name, status and Set up on the first line, the copy under the name. The copy runs under the
+   status too, so a half-width card keeps it on one line, and every card is the same height. */
 .onb-family-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "mark name state action"
+    ". note note note";
   align-items: center;
-  gap: var(--space-6);
+  gap: var(--space-1) var(--space-6);
   padding: var(--space-6) var(--space-7);
 }
+.onb-family-head > .family-mark {
+  grid-area: mark;
+}
+.onb-family-head > .st-pill {
+  grid-area: state;
+}
+.onb-family-head > .button {
+  grid-area: action;
+}
 .onb-family-head .family-mark {
-  flex-shrink: 0;
   --mark: 20px;
   border-radius: var(--radius-3);
   font-size: 11px;
 }
 .onb-family-text {
-  display: grid;
-  flex: 1;
-  gap: var(--space-1);
-  min-width: 0;
+  display: contents;
 }
 .onb-family-name {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
 }
 .onb-family-note {
+  grid-area: note;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .onb-family-card {
   padding: 0 var(--space-7) var(--space-7);
