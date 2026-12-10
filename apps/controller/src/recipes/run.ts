@@ -214,6 +214,8 @@ export class RecipeRuns {
         line: `Run of ${saved.name}, version ${record.version}${input.origin === 'schedule' ? ', started by its loop' : ''}.`,
         request,
         ...(feature ? { expectedBase: feature.base } : {}),
+        // A recipe names its set and gets no suggestion (ADR 0075).
+        ...(saved.run.accountSet ? { accountSet: saved.run.accountSet } : {}),
       },
       effects,
       input.approved && commands.length
