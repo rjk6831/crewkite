@@ -47,6 +47,25 @@ A pin outranks every soft preference. If a pinned route becomes unavailable, the
 
 Ordered selection chooses the first eligible route in the saved primary and fallback order. Reset timing and selection tenure do not move a later route ahead of it. Reset-aware selection keeps the reset preference below, with saved order breaking ties. A role without an explicit selection rule retains reset-aware behavior. Both choices pass the same hard admission gates. [ADR 0021](adr/0021-explicit-route-order-and-review-floors.md) records the proposed extension.
 
+## Account sets
+
+Each of OpenAI and Anthropic can hold a second subscription account ([Preview](providers.md#two-accounts), [Proposed ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). An account set is one OpenAI account and one Anthropic account. Set 1 holds the two first sign-ins and set 2 holds the two second accounts. A provider with one account lends it to both sets. Google, Grok and Local belong to both.
+
+Rules I hold the router to:
+
+- A thread runs on one set. It resolves exactly one account per provider: the one in its set, or one I assigned by hand on the Crew tab. Ranking sees one account per provider and never an API connection, so no handoff mode weighs account 1 against account 2.
+- A new thread starts on the set whose tightest window has more room, and I can pin new threads to set 1 in Settings. The composer shows the choice and my send confirms it. A loop or a recipe names its set and gets no suggestion.
+- Automatic handoff across providers stays as shipped, inside the thread's set.
+- A limit, a credit pause, a usage stop and the plan's handoff rule never land on the sibling of an account the thread has run on. That holds directly and through another provider, so OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked the same as OpenAI 1 to OpenAI 2.
+- An API connection never joins a set and never receives an automatic move.
+- Each account reads its own windows. No figure sums or averages two accounts, and a second account with no reading shows unknown, never full.
+
+When every provider in the set is capped and the other set has a ready account with allowance, the thread pauses with its checkpoint and shows a card. The card names each capped account with its reset time and offers Continue on set 2, Wait for reset and Choose a provider by hand. Continue on set 2 records my consent, moves the thread's accounts to set 2 and starts a fresh native session from the tagged brief of [ADR 0068](adr/0068-the-handoff-brief-says-where-each-item-came-from.md). It never resumes the first account's session. The handoff line reads "You chose set 2 after set 1 reached its limits." On set 2 the chain across providers runs again. A second pause offers Wait for reset only, unless set 1 has reset by then.
+
+Only a subscription cap offers Continue. A safety refusal, an organization restriction, a suspension, a sign-in error, "Device limit reached" and a 429 with no limit evidence stop the turn with the provider's own words and offer no other account.
+
+One turn per route runs at a time, so the two accounts of one provider can run side by side in different threads, or as builder and reviewer in one crew. A message in a thread still waits for that thread's running turn, and a turn never moves between accounts while it runs. The queue of 8 per thread is unchanged.
+
 ## Reset-aware preference
 
 The preference spends allowance that would otherwise expire, while it protects enough capacity to finish and review the work. Thresholds attach to a specific window and can depend on time to reset, role and task class. The numbers below are examples I use to test the logic. They are not defaults.
