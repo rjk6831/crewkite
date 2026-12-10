@@ -413,6 +413,7 @@ function turn(
   const events: AgentEvent[] = [];
   const listeners: Array<(event: AgentEvent) => void> = [];
   const usage: OpenAiUsage[] = [];
+  const usageConnections: (string | undefined)[] = [];
   const proofs: unknown[] = [];
   const environment = { HOME: home, PATH: process.env.PATH, ...options.environment };
   let args: string[] = [];
@@ -424,7 +425,10 @@ function turn(
       repositoryRoot: home,
       environment,
     }),
-    onUsage: (value) => usage.push(value),
+    onUsage: (value, connectionId) => {
+      usage.push(value);
+      usageConnections.push(connectionId);
+    },
     // Like the controller, a proof that finds the sign-in gone stops every turn on the connection,
     // this one included.
     onAccountMode: (proof) => {
@@ -484,6 +488,7 @@ function turn(
     handle,
     events,
     usage,
+    usageConnections,
     proofs,
     home,
     scratch,
@@ -1725,6 +1730,28 @@ test('an API connection turn runs in its own Codex home on an API key sign-in an
   const own = turn('reply');
   await own.settled();
   assert(own.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-home'));
+});
+
+test('a subscription connection turn runs in its own home and stops before sending on an API key', async () => {
+  const account = {
+    ...apiConnection,
+    billingMode: 'subscription' as const,
+    profileId: 'account-1',
+  };
+  const run = turn('reply', { connection: account, detail: { account: { type: 'chatgpt' } } });
+  assert.equal((await run.settled()).stopReason, 'done');
+  assert(
+    run.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-profiles/account-1'),
+  );
+  // The turn's rate-limit frames name its connection, so the first sign-in's reading stays as it was.
+  assert(run.usage.length > 0);
+  assert(run.usageConnections.every((id) => id === account.connectionId));
+  const own = turn('reply');
+  await own.settled();
+  assert(own.usageConnections.every((id) => id === undefined));
+  const wrong = turn('reply', { connection: account, detail: { account: { type: 'apiKey' } } });
+  assert.equal((await wrong.settled()).failure?.kind, 'signed-out');
+  assert(!wrong.frames().some((frame) => frame.method === 'thread/start'));
 });
 
 test('a sign-in whose mode is not the chosen one fails the turn before anything is sent', async () => {
