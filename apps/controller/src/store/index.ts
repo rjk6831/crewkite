@@ -30,6 +30,8 @@ import {
   type ConnectionAssignment,
   ConnectionAssignmentSchema,
   ConnectionSchema,
+  type ConnectionUsageWindow,
+  ConnectionUsageWindowsSchema,
   canonicalJson,
   type DependencyPreparation,
   DependencyPreparationSchema,
@@ -1590,10 +1592,35 @@ export class Store {
     )[0];
   }
 
-  /** Removes the connection and every assignment to it. */
+  /** Removes the connection, every assignment to it and its usage reading. */
   deleteConnection(connectionId: string) {
     this.deleteAssignmentsTo(connectionId);
+    this.db.prepare('DELETE FROM connection_usage WHERE connection_id=?').run(connectionId);
     this.db.prepare('DELETE FROM connections WHERE connection_id=?').run(connectionId);
+  }
+
+  /** A second account's newest usage reading. Each account keeps its own row. */
+  putConnectionUsage(connectionId: string, windows: ConnectionUsageWindow[], readAt: string) {
+    this.recordWrite();
+    const value = ConnectionUsageWindowsSchema.parse(windows);
+    this.db
+      .prepare(
+        `INSERT INTO connection_usage(connection_id,body,read_at) VALUES (?,?,?)
+        ON CONFLICT(connection_id) DO UPDATE SET body=excluded.body,read_at=excluded.read_at`,
+      )
+      .run(connectionId, canonicalJson(value), TimestampSchema.parse(readAt));
+  }
+
+  /** Every second account's reading. A connection with no reading has no entry. */
+  connectionUsage(): { connectionId: string; windows: ConnectionUsageWindow[]; readAt: string }[] {
+    return this.db
+      .prepare('SELECT connection_id,body,read_at FROM connection_usage ORDER BY connection_id')
+      .all()
+      .map((row) => ({
+        connectionId: row.connection_id as string,
+        windows: ConnectionUsageWindowsSchema.parse(JSON.parse(row.body as string)),
+        readAt: TimestampSchema.parse(row.read_at),
+      }));
   }
 
   connections(): Connection[] {

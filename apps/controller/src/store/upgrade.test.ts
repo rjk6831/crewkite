@@ -196,13 +196,14 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-three new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-four new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
   // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
-  // floors left by removed projects. Migration 035 adds the Grok setup record.
+  // floors left by removed projects. Migration 035 adds the Grok setup record, and 036 the usage
+  // reading of each second account.
   const { database, before } = releasedHome(
     t,
     22,
@@ -229,6 +230,7 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'acceptance_attempts',
         'chat_plan_slices',
         'connection_assignments',
+        'connection_usage',
         'connections',
         'dependency_preparations',
         'design_findings',
@@ -422,7 +424,8 @@ test('an upgrade from schema 34 gains the xai setup record and a saved record ro
 
 test('a 1.0.0 home keeps its API connections, and each assignment takes its connection family', (t) => {
   // 1.0.0 shipped schema 34. Its assignments were keyed by thread and role. Migration 036 keys
-  // them by thread, role and family, reading the family from the connection they name.
+  // them by thread, role and family, reading the family from the connection they name, and adds
+  // an empty usage table for second accounts.
   const connection = (id: string, family: string) =>
     JSON.stringify({
       backend: 'native-client',
@@ -474,6 +477,19 @@ test('a 1.0.0 home keeps its API connections, and each assignment takes its conn
         ['thread', 'anthropic', anthropic, at],
       ],
     );
+    // The upgraded home has no reading for any account, and one written reads back as its own.
+    assert.deepEqual(store.connectionUsage(), []);
+    const window = {
+      windowId: 'five-hour',
+      label: 'five-hour',
+      percent: 64,
+      resetsAt: at,
+      observedAt: at,
+    };
+    store.transaction(() => store.putConnectionUsage(openai, [window], at));
+    assert.deepEqual(store.connectionUsage(), [
+      { connectionId: openai, windows: [window], readAt: at },
+    ]);
   } finally {
     store.close();
   }

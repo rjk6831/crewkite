@@ -206,7 +206,8 @@ export class Connections {
         return [];
       }
     });
-    return { connections, assignments, spend, loginLines };
+    const usage = this.store.connectionUsage();
+    return { connections, assignments, spend, loginLines, usage };
   }
 
   /**

@@ -15,3 +15,11 @@ INSERT INTO connection_assignments_next(task_id, role, family, connection_id, as
   WHERE c.family IN ('openai', 'anthropic');
 DROP TABLE connection_assignments;
 ALTER TABLE connection_assignments_next RENAME TO connection_assignments;
+
+-- Each second account's own usage windows, as its reader last wrote them. A row is one account's
+-- reading and is never summed with another. A connection with no row has no reading.
+CREATE TABLE connection_usage (
+  connection_id TEXT PRIMARY KEY REFERENCES connections(connection_id),
+  body TEXT NOT NULL CHECK (json_valid(body)),
+  read_at TEXT NOT NULL
+) STRICT;

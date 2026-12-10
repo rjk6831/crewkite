@@ -198,6 +198,8 @@ export const ConnectionUsageWindowSchema = z.strictObject({
   observedAt: timestamp.nullable(),
   scope: z.enum(['provider', 'model', 'pool']).optional(),
 });
+export const ConnectionUsageWindowsSchema = z.array(ConnectionUsageWindowSchema).max(8);
+export type ConnectionUsageWindow = z.infer<typeof ConnectionUsageWindowSchema>;
 
 export const ConnectionsReadSchema = z.strictObject({
   connections: z
@@ -228,7 +230,7 @@ export const ConnectionsReadSchema = z.strictObject({
     .array(
       z.strictObject({
         connectionId: ConnectionIdSchema,
-        windows: z.array(ConnectionUsageWindowSchema).max(8),
+        windows: ConnectionUsageWindowsSchema,
         readAt: timestamp.nullable(),
       }),
     )
