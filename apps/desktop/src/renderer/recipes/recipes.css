@@ -405,8 +405,7 @@
   font-size: 11px;
 }
 .rc-step-model .family-mark {
-  width: 16px;
-  height: 16px;
+  --mark: 16px;
   border-radius: var(--radius-2);
   font-size: 10px;
 }

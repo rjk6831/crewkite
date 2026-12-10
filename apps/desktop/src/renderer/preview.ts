@@ -23,6 +23,7 @@ import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
 import { settingsPreview } from './settings/preview-data.ts';
 import {
+  kiteCatalog,
   projectAnalytics,
   providerCatalog,
   providerFacts,
@@ -486,10 +487,9 @@ export function createPreviewSource(): DesktopSource {
       }
       const catalog = chat.data as ChatCatalogRead | undefined;
       if (input.command === 'ReadChatCatalog' && catalog)
-        catalog.families = firstRunCatalog(
+        catalog.families = kiteCatalog(
           named,
-          providerCatalog(named, catalog.families),
-          DEMO_TIME,
+          firstRunCatalog(named, providerCatalog(named, catalog.families), DEMO_TIME),
         );
       return chat;
     }

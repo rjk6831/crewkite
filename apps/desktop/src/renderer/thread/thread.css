@@ -1140,7 +1140,7 @@
   padding: var(--space-3) var(--space-5);
   font-size: 12px;
 }
-.th-menu-head span:last-child {
+.th-menu-head > span:last-child {
   margin-left: auto;
   color: var(--text-dim);
   font-size: 11px;
@@ -1561,19 +1561,155 @@
 /* Left rail allowance summary */
 .rail-usage {
   position: relative;
-  display: grid;
-  gap: var(--space-4);
-  margin: 0 calc(-1 * var(--space-6));
-  padding: var(--space-4) var(--space-7);
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--space-6)) var(--space-4);
+  padding: var(--space-2) var(--space-6);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+.rail-line,
+.rail-split {
+  display: grid;
+  grid-template-columns: var(--space-12) minmax(0, 1fr) 40px;
+  align-items: center;
+  column-gap: var(--space-3);
+  width: 100%;
+  height: 20px;
+  min-height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+/* The rail is 197px inside, or 175px and 161px in the narrower sidebars: always an odd width.
+   One extra pixel in the gap puts both halves on whole pixels, so the right tile stays sharp. */
+.rail-split {
+  grid-template-columns: minmax(0, 1fr) calc(var(--space-4) + 1px) minmax(0, 1fr);
+  column-gap: 0;
+  cursor: default;
+}
+/* Each half is tile, bar and figure. The bar takes the room the figure leaves, so the figure sits
+   one fixed gap after it and the right figure lines up with the figures below. */
+.rail-split > .rail-line {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.rail-split-gap {
+  width: var(--space-4);
+}
+.rail-bar {
+  display: block;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  overflow: hidden;
+}
+.rail-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--family-fill);
+}
+.rail-percent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rail-percent.is-limit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  color: var(--text);
+}
+.rail-local {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.rail-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+/* The tiles step on a fixed pitch counted from the row tile column: a tile column wide and 4px
+   apart, so five tiles fit the full rail. The word takes the first two steps. The narrower
+   sidebars let the steps close up. */
+.rail-connect {
+  display: grid;
+  grid-template-columns: minmax(max-content, calc(2 * var(--space-12) + var(--space-2)));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min-content, var(--space-12));
+  column-gap: var(--space-2);
+  align-items: center;
+  justify-items: start;
+  height: 20px;
+  color: var(--text);
+  font-size: 11px;
+}
+.rail-connect-tile {
+  display: inline-flex;
+  justify-self: stretch;
+  align-items: center;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.rail-line .family-mark,
+.rail-connect-tile .family-mark {
+  --mark: var(--space-8);
+  justify-self: start;
+  font-size: 10px;
+}
+.rail-tip {
+  position: fixed;
+  z-index: 30;
+  width: max-content;
+  max-width: 340px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+  box-shadow: var(--shadow-tooltip);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.rail-line:hover .rail-tip,
+.rail-line:focus-visible .rail-tip {
+  opacity: 1;
+  visibility: visible;
+}
+.rail-line:focus-visible,
+.rail-connect-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 /* A connect result floats over the rail for a few seconds, so no row grows or wraps. */
 .rail-toast {
   position: absolute;
-  bottom: calc(100% + 6px);
-  left: 14px;
-  right: 14px;
+  bottom: calc(100% + var(--space-3));
+  left: var(--space-7);
+  right: var(--space-7);
   z-index: 30;
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);
@@ -1598,186 +1734,6 @@
   .rail-toast {
     animation: none;
   }
-}
-.rail-usage-row {
-  position: relative;
-  display: grid;
-  gap: var(--space-1);
-  font-size: 11px;
-}
-.rail-usage-row.is-unavailable {
-  opacity: 0.55;
-}
-.rail-usage-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-  border-radius: var(--radius-3);
-}
-/* The hardware line for Local. It opens above the row on hover and on keyboard focus. */
-.rail-usage-detail {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-3);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-  line-height: 1.45;
-  box-shadow: var(--shadow-tooltip);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    opacity 120ms ease-out,
-    visibility 120ms;
-}
-.rail-usage-row:hover .rail-usage-detail,
-.rail-usage-row:focus-visible .rail-usage-detail {
-  opacity: 1;
-  visibility: visible;
-}
-@media (prefers-reduced-motion: reduce) {
-  .rail-usage-detail {
-    transition: none;
-  }
-}
-.rail-usage-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-3);
-  color: var(--text-muted);
-}
-.rail-usage-label .family-mark {
-  width: 14px;
-  height: 14px;
-  font-size: 8.5px;
-}
-/* A bar and its figure on one line. Two lines when the family reports five-hour and weekly. The
-   figure column has one fixed width, wide enough for "Credits paused" and "Connecting…", so every
-   bar ends at the same place and no state change moves one. A longer figure ends in an ellipsis
-   with its full text as a title. */
-.rail-usage-meter {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5em;
-  align-items: center;
-  gap: var(--space-4);
-}
-.rail-usage-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-.rail-usage-bar {
-  height: 3px;
-  border-radius: var(--radius-1);
-  background: var(--border);
-  overflow: hidden;
-}
-.rail-usage-bar span {
-  display: block;
-  height: 100%;
-  background: var(--family-fill, var(--family, var(--accent)));
-}
-/* Local has no allowance to spend, so its bar is always full, with the infinity mark on top. */
-.rail-usage-unlimited {
-  position: relative;
-  display: grid;
-  place-items: center;
-  height: 12px;
-}
-/* The bar is the Local panel of the kite, gold, like the mark beside it. The glyph takes the
-   text tint so it reads in both themes. */
-.rail-usage-unlimited::before {
-  content: "";
-  position: absolute;
-  inset: 4.5px 0;
-  border-radius: var(--radius-1);
-  background: var(--family-local-fill);
-}
-.rail-usage-unlimited span {
-  position: relative;
-  padding: 0 var(--space-2);
-  background: var(--sidebar);
-  color: var(--family-local);
-  font-size: 13px;
-  line-height: 12px;
-}
-/* One line at the rail's width. The figures are short, and a name that still runs long is cut. */
-.rail-usage-reset {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-width: 0;
-  color: var(--text-dim);
-  white-space: nowrap;
-}
-.rail-usage-reset > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* Google and Grok side by side. The pair is one row, as tall as the taller cell. */
-.rail-usage-pair {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-6);
-  align-items: start;
-}
-.rail-usage-row.is-half {
-  min-width: 0;
-}
-.rail-usage-row.is-half .rail-usage-meter {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-.rail-usage-row.is-half .rail-usage-label,
-.rail-usage-row.is-half .rail-usage-value,
-.rail-usage-row.is-half .rail-usage-reset {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rail-usage-row.is-half .rail-usage-reset span + span {
-  display: none;
-}
-/* An API connection under its family: its name, its spend and anything it needs, each on its own
-   line and wrapped, so no figure is cut. It never shares the allowance bar. */
-.rail-usage-api {
-  display: grid;
-  gap: var(--space-1);
-  margin: 0;
-  color: var(--text-dim);
-}
-.rail-usage-api > span:first-child {
-  color: var(--text-muted);
-}
-.rail-usage-connect {
-  justify-self: start;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-/* Local's Connect in the figure column, right aligned like the figure it stands in for. */
-.rail-usage-meter .rail-usage-connect {
-  justify-self: end;
-  text-align: right;
-}
-.rail-usage-connect:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 /* Inspector Usage tab: one Refresh per provider above the gauges. */
 .th-usage-refresh {
