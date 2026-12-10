@@ -284,8 +284,10 @@ export function SettingsPage({
           hidden={scope !== 'app'}
         >
           <Panel id="providers" open={section}>
-            <GoogleCard {...card} entry={entry('google')} />
-            <XaiCard {...card} entry={entry('xai')} />
+            <div className="st-card-pair">
+              <GoogleCard {...card} entry={entry('google')} />
+              <XaiCard {...card} entry={entry('xai')} />
+            </div>
             <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
             <AnthropicCard {...card} entry={entry('anthropic')} />
             <LocalCard {...card} entry={entry('local')} />

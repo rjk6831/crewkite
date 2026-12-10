@@ -1,8 +1,8 @@
 # CrewKite
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="apps/desktop/src/renderer/assets/crewkite-wordmark-inverse.png">
-  <img src="apps/desktop/src/renderer/assets/crewkite-wordmark.png" alt="CrewKite" width="320" height="109">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/crewkite-wordmark-inverse.svg">
+  <img src="docs/images/crewkite-wordmark.svg" alt="CrewKite" width="320" height="114">
 </picture>
 
 CrewKite is a local workspace for the coding agents you already pay for. It runs Google, OpenAI, Anthropic and Local models through their own clients (Antigravity CLI, Codex, Claude Code and LM Studio) as threads on your own computer, each signed in with your own plan. A thread can move from one provider to another and keep its messages and its edited files.

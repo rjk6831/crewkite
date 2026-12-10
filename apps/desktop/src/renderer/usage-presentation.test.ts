@@ -17,10 +17,11 @@ import {
   gaugeAge,
   gaugeColor,
   gaugeHue,
-  groupRailRows,
   nativeUsageClients,
   projectUsagePresentation,
+  type RailFamily,
   railConnections,
+  railDetail,
   railFamilies,
   readAgo,
   spendText,
@@ -1005,12 +1006,9 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
   assert.deepEqual(xaiUsageCards({ remaining: [] }), []);
 });
 
-// Claim: Google and Grok share one pair only when both are connected. A pair keeps Google's place.
-test('the rail pairs Google and Grok only when both are connected', () => {
-  const row = (
-    family: 'google' | 'xai' | 'openai',
-    extra: Partial<{ needsConnect: boolean; unavailable: boolean; setUp: boolean }> = {},
-  ) => ({
+// Claim: the sentence a rail line speaks names the provider and says only what is known.
+test('the rail detail sentence says what is known for each state', () => {
+  const row = (family: 'openai' | 'local', extra: Partial<RailFamily> = {}): RailFamily => ({
     family,
     bars: [],
     unlimited: false,
@@ -1021,22 +1019,27 @@ test('the rail pairs Google and Grok only when both are connected', () => {
     unavailable: false,
     read: null,
     detail: null,
-    unreported: family === 'xai',
+    unreported: false,
     ...extra,
   });
-  const kinds = (rows: ReturnType<typeof row>[]) =>
-    groupRailRows(rows).map((group) => (group.kind === 'pair' ? 'pair' : group.row.family));
-  const google = row('google');
-  const xai = row('xai');
-  const openai = row('openai');
-  assert.deepEqual(kinds([google, xai, openai]), ['pair', 'openai']);
-  assert.deepEqual(kinds([google, row('xai', { needsConnect: true }), openai]), [
-    'google',
-    'xai',
-    'openai',
-  ]);
-  assert.deepEqual(kinds([row('google', { needsConnect: true }), xai]), ['google', 'xai']);
-  assert.deepEqual(kinds([row('google', { unavailable: true }), xai]), ['google', 'xai']);
-  assert.deepEqual(kinds([google, openai]), ['google', 'openai']);
-  assert.deepEqual(kinds([row('google', { needsConnect: false }), xai]), ['pair']);
+  const cases: [string, RailFamily, string | null, string][] = [
+    ['not connected', row('openai', { needsConnect: true }), null, 'OpenAI \u00b7 not connected'],
+    [
+      'limit left',
+      row('openai', { bars: [{ text: '40%', percent: 40 }], resetsIn: 3_600_000 }),
+      null,
+      'OpenAI \u00b7 40% left \u00b7 resets in 1 h',
+    ],
+    [
+      'nothing left',
+      row('openai', { bars: [{ text: '0%', percent: 0 }], resetsIn: 60_000 }),
+      null,
+      'OpenAI \u00b7 nothing left \u00b7 resets in 1 min',
+    ],
+    ['unreported', row('openai', { unreported: true }), null, 'OpenAI \u00b7 usage not reported'],
+    ['local', row('local'), 'qwen', 'Local \u00b7 no limits \u00b7 qwen'],
+  ];
+  for (const [name, input, model, expected] of cases) {
+    assert.equal(railDetail(input, model, null), expected, name);
+  }
 });
