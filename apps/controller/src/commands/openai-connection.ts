@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CommandResult, Connection } from '@crewkite/contracts';
+import { defaultSchedule } from '../host/worker.ts';
 import { connectionUsageWindows, readHomeUsage } from '../providers/openai/connection-usage.ts';
-import type { openAiCreditReading } from '../providers/openai/discovery.ts';
 import { startOpenAiAccountStep } from '../providers/openai/login.ts';
 import {
   type NativeLaunch,
@@ -11,6 +11,8 @@ import {
 } from '../providers/openai/native-discovery.ts';
 import type { Controller } from './controller.ts';
 
+/** How long the client has to name the browser page, or refuse, after a sign-in starts. */
+export const SIGN_IN_ANSWER_MS = 20_000;
 const COOLDOWN_MS = 60_000;
 const INTERVAL_MS = 90_000;
 
@@ -22,23 +24,39 @@ type SignIn = {
   stopped: boolean;
   handle?: { stop: () => void };
   done: Promise<void>;
+  /** False until the sign-in, and the check that follows it, are over. */
+  settled: boolean;
 };
+type Running = { stop: () => void; result: Promise<unknown> };
 type Held = {
   signIns: Map<string, SignIn>;
   reads: Map<string, { at: number; running?: Promise<void> }>;
-  /** What the provider last said about paid use past each account's allowance. */
-  credits: Map<string, ReturnType<typeof openAiCreditReading>>;
+  /** The identity each connection's home last reported, for the duplicate check. */
+  identities: Map<string, string | null>;
+  /** Every client this file started that has not ended, so closing the controller stops them. */
+  running: Set<Running>;
 };
 const held = new WeakMap<Controller, Held>();
 const heldFor = (controller: Controller): Held => {
   const existing = held.get(controller);
   if (existing) return existing;
-  const created: Held = { signIns: new Map(), reads: new Map(), credits: new Map() };
+  const created: Held = {
+    signIns: new Map(),
+    reads: new Map(),
+    identities: new Map(),
+    running: new Set(),
+  };
   held.set(controller, created);
   return created;
 };
+const keep = (controller: Controller, handle: Running) => {
+  const state = heldFor(controller);
+  state.running.add(handle);
+  const drop = () => void state.running.delete(handle);
+  handle.result.then(drop, drop);
+};
 
-// A second OpenAI account keeps its own Codex home. Each step below runs the client in that home
+// A second OpenAI account keeps its own client home. Each step below runs the client in that home
 // and never reads or copies a file from it. The first sign-in's home is the one with no profile.
 export class OpenAiConnectionCommands {
   /** The client launch for one home: a connection's own, or the first sign-in's when null. */
@@ -64,10 +82,12 @@ export class OpenAiConnectionCommands {
     try {
       const launch = this.openAiHomeLaunch(connection, directory);
       if (!launch) return;
-      const { metadata } = await startOpenAiAccountStep(launch, 'read', {
+      const handle = startOpenAiAccountStep(launch, 'read', {
         schedule: this.options.schedule,
         spawn: this.options.openAiUsageSpawn,
-      }).result;
+      });
+      keep(this, handle);
+      const { metadata } = await handle.result;
       if (!metadata?.success) return;
       return { mode: metadata.mode, identity: metadata.identity ?? null };
     } finally {
@@ -84,21 +104,23 @@ export class OpenAiConnectionCommands {
     if (!read) return;
     const current = this.store.connection(connection.connectionId);
     const identity = read.identity ?? undefined;
+    heldFor(this).identities.set(connection.connectionId, identity ?? null);
     if (current && read.mode === 'subscription' && identity && identity !== current.identity)
       this.store.transaction(() => this.store.putConnection({ ...current, identity }, this.now()));
     return read.mode;
   }
 
   /**
-   * True only when both homes report an identity and the two match. A client that reports none
-   * leaves the check to the person's own label.
+   * True only when both homes report an identity and the two match. The connection's identity is
+   * the one its home reported in the read that just ran, so only the first sign-in's home is read
+   * here. A client that reports none leaves the check to the person's own label.
    */
   async openAiSameAsPrimary(this: Controller, connection: Connection): Promise<boolean> {
     if (connection.family !== 'openai' || connection.billingMode !== 'subscription') return false;
-    const own = await this.readOpenAiHome(connection);
-    if (!own?.identity) return false;
+    const own = heldFor(this).identities.get(connection.connectionId);
+    if (!own) return false;
     const primary = await this.readOpenAiHome(null);
-    return !!primary?.identity && primary.identity === own.identity;
+    return !!primary?.identity && primary.identity === own;
   }
 
   /**
@@ -132,17 +154,23 @@ export class OpenAiConnectionCommands {
         next: 'Install the OpenAI client, then press Connect again.',
       };
     }
-    prepareCodexHome(nativeDiscoveryEnvironment(launch.environment));
-    // This may be another account, so what threads allowed on the connection is dropped first.
-    this.store.transaction(() => this.chat().dropGrants(connection.connectionId));
+    try {
+      prepareCodexHome(nativeDiscoveryEnvironment(launch.environment));
+      // This may be another account, so what threads allowed on the connection is dropped first.
+      this.store.transaction(() => this.chat().dropGrants(connection.connectionId));
+    } catch (error) {
+      rmSync(directory, { recursive: true, force: true });
+      throw error;
+    }
     const finished = Promise.withResolvers<void>();
-    const urlNamed = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
     const run: SignIn = {
       state: 'waiting',
       url: null,
       error: null,
       stopped: false,
       done: finished.promise,
+      settled: false,
     };
     state.signIns.set(connection.connectionId, run);
     void (async () => {
@@ -152,10 +180,11 @@ export class OpenAiConnectionCommands {
           spawn: this.options.openAiUsageSpawn,
           onUrl: (url) => {
             run.url = url;
-            urlNamed.resolve();
+            answered.resolve();
           },
         });
         run.handle = handle;
+        keep(this, handle);
         if (run.stopped) handle.stop();
         const outcome = await handle.result;
         const result = outcome.metadata;
@@ -163,7 +192,7 @@ export class OpenAiConnectionCommands {
         else {
           run.state = 'failed';
           run.error = run.stopped
-            ? null
+            ? run.error
             : (result?.error ?? 'The OpenAI client ended the sign-in with no answer.');
         }
       } catch {
@@ -171,20 +200,30 @@ export class OpenAiConnectionCommands {
         run.error = 'The OpenAI client could not run the sign-in.';
       } finally {
         rmSync(directory, { recursive: true, force: true });
+        answered.resolve();
         if (run.state === 'done' && !this.closed) {
           this.store.transaction(() => this.chat().dropGrants(connection.connectionId));
           await this.connections()
             .prove(connection.connectionId, true)
             .catch(() => {});
-          void this.refreshOpenAiConnectionUsage('connect');
+          if (!this.closed) void this.refreshOpenAiConnectionUsage('connect');
         }
-        urlNamed.resolve();
+        run.settled = true;
         finished.resolve();
       }
     })();
-    await urlNamed.promise;
+    // A client that names no page and refuses nothing does not hold the command.
+    const cancel = (this.options.schedule ?? defaultSchedule)(() => {
+      if (run.url || run.state !== 'waiting') return;
+      run.error = 'The OpenAI client did not answer the sign-in.';
+      run.stopped = true;
+      run.handle?.stop();
+      answered.resolve();
+    }, SIGN_IN_ANSWER_MS);
+    await answered.promise;
+    cancel();
     if (run.url) return { outcome: 'applied', next: `Open this page to sign in: ${run.url}` };
-    if (run.state === 'failed')
+    if (run.state === 'failed' || run.stopped)
       return {
         outcome: 'blocked',
         reason: 'sign-in-refused',
@@ -194,24 +233,41 @@ export class OpenAiConnectionCommands {
   }
 
   /**
-   * The provider's words for a sign-in that ended with a refusal, once, so a check that finds
-   * the home signed out can say why. Nothing here starts another sign-in.
+   * The provider's words for a sign-in that ended with a refusal, shown once, so a check that
+   * finds the home signed out can say why. Nothing here starts another sign-in.
    */
   openAiSignInRefusal(this: Controller, connectionId: string): string | null {
-    const run = heldFor(this).signIns.get(connectionId);
-    return run?.state === 'failed' ? run.error : null;
+    const state = heldFor(this);
+    const run = state.signIns.get(connectionId);
+    if (run?.state !== 'failed') return null;
+    state.signIns.delete(connectionId);
+    return run.error;
   }
 
-  /** Ends every sign-in that still waits for its browser, as the controller closes. */
-  stopOpenAiConnectionSignIns(this: Controller): Promise<void>[] {
-    const stopped: Promise<void>[] = [];
-    for (const run of heldFor(this).signIns.values()) {
-      if (run.state !== 'waiting') continue;
-      run.stopped = true;
-      run.handle?.stop();
-      stopped.push(run.done);
+  /** Ends a sign-in that still waits for its browser, as Disconnect asks. */
+  stopOpenAiConnectionSignIn(this: Controller, connectionId: string) {
+    const run = heldFor(this).signIns.get(connectionId);
+    if (run?.state !== 'waiting') return;
+    run.stopped = true;
+    run.handle?.stop();
+  }
+
+  /**
+   * Stops every client this file started and waits for each sign-in and the check after it, as
+   * the controller closes.
+   */
+  stopOpenAiConnectionWork(this: Controller): Promise<unknown>[] {
+    const state = heldFor(this);
+    const ended: Promise<unknown>[] = [];
+    for (const run of state.signIns.values()) {
+      if (run.state === 'waiting') run.stopped = true;
+      if (!run.settled) ended.push(run.done);
     }
-    return stopped;
+    for (const handle of state.running) {
+      handle.stop();
+      ended.push(handle.result);
+    }
+    return ended;
   }
 
   /** Ends a waiting sign-in and signs the connection's own home out. */
@@ -224,15 +280,17 @@ export class OpenAiConnectionCommands {
       await run.done;
     }
     state.signIns.delete(connection.connectionId);
-    state.credits.delete(connection.connectionId);
+    state.identities.delete(connection.connectionId);
     const directory = mkdtempSync(join(this.home, 'openai-sign-out-'));
     try {
       const launch = this.openAiHomeLaunch(connection, directory);
       if (!launch) return;
-      await startOpenAiAccountStep(launch, 'sign-out', {
+      const handle = startOpenAiAccountStep(launch, 'sign-out', {
         schedule: this.options.schedule,
         spawn: this.options.openAiUsageSpawn,
-      }).result;
+      });
+      keep(this, handle);
+      await handle.result;
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -246,6 +304,8 @@ export class OpenAiConnectionCommands {
   refreshOpenAiConnectionUsage(
     this: Controller,
     trigger: 'start' | 'connect' | 'interval' | 'turn',
+    /** Only these connections, such as the one a turn ran on. Undefined reads every ready one. */
+    only?: readonly string[],
   ): Promise<void> {
     if (this.closed || !this.options.openAiUsageClient) return Promise.resolve();
     const state = heldFor(this);
@@ -258,6 +318,7 @@ export class OpenAiConnectionCommands {
         connection.readiness !== 'ready'
       )
         continue;
+      if (only && !only.includes(connection.connectionId)) continue;
       const last = state.reads.get(connection.connectionId);
       if (last?.running) {
         reads.push(last.running);
@@ -285,17 +346,17 @@ export class OpenAiConnectionCommands {
       const read = await readHomeUsage(launch, {
         schedule: this.options.schedule,
         spawn: this.options.openAiUsageSpawn,
+        onHandle: (handle) => keep(this, handle),
       });
       if (!read || this.closed || !this.store.connection(connection.connectionId)) return;
       const readAt = this.now();
       this.store.transaction(() =>
         this.store.putConnectionUsage(
           connection.connectionId,
-          connectionUsageWindows(read.windows, readAt),
+          connectionUsageWindows(read, readAt),
           readAt,
         ),
       );
-      heldFor(this).credits.set(connection.connectionId, read.credits);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

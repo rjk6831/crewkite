@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +10,7 @@ import {
 } from '../providers/openai/profile.ts';
 import { fixture, fixtureModel } from '../providers/openai/replacement-fixture.ts';
 import { fixtureClientHash, setup } from '../store/controller-fixture.ts';
+import { SIGN_IN_ANSWER_MS } from './openai-connection.ts';
 
 const profile = {
   ...unavailableNativeProfile(),
@@ -27,6 +29,8 @@ const profile = {
 type Home = {
   account: unknown;
   loginError?: string;
+  /** The client never answers account/login/start. */
+  loginSilent?: boolean;
   limits?: unknown;
 };
 const chatgpt = (email: string | null) => ({
@@ -58,6 +62,7 @@ const peer = (homes: Record<string, Home>, log: string) =>
   if (message.method === 'account/read' && own.account) { send({ result: own.account }); return; }
   if (message.method === 'account/rateLimits/read' && own.limits) { send({ result: own.limits }); return; }
   if (message.method === 'account/login/start') {
+    if (own.loginSilent) return;
     if (own.loginError) send({ error: { code: -32000, message: own.loginError } });
     else send({ result: { loginId: 'login-1', authUrl: 'https://auth.example.test/' + home } });
     return;
@@ -68,6 +73,8 @@ const peer = (homes: Record<string, Home>, log: string) =>
 async function withHomes(
   t: Parameters<typeof setup>[0],
   homes: (id: string) => Record<string, Home>,
+  /** Delays the controller's schedule fires at once for, so a deadline passes with no wait. */
+  fire: number[] = [],
 ) {
   mkdirSync(resolve('internal'), { recursive: true });
   const person = mkdtempSync(join(resolve('internal'), 'second-account-'));
@@ -76,18 +83,26 @@ async function withHomes(
   const log = join(person, 'requests.log');
   const ownProfile = { ...profile, environment: { HOME: person, CREWKITE_HOME: home } };
   let script = peer({}, log);
+  const children: ChildProcess[] = [];
   const context = await setup(t, {
     home,
     nativeProfiles: () => [ownProfile],
     openAiUsageClient: () => ownProfile,
     googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
-    schedule: () => () => {},
-    openAiUsageSpawn: (executable, args, options) =>
-      spawn(
+    schedule: (work, milliseconds) => {
+      if (!fire.includes(milliseconds)) return () => {};
+      const timer = setImmediate(work);
+      return () => clearImmediate(timer);
+    },
+    openAiUsageSpawn: (executable, args, options) => {
+      const child = spawn(
         executable,
         ['-e', script, 'success', args.at(-1) === 'list' ? 'features' : 'prepare'],
         options,
-      ),
+      );
+      children.push(child);
+      return child;
+    },
   });
   const added = await context.controller.execute(
     context.command('AddConnection', { family: 'openai', billingMode: 'subscription' }, 0) as never,
@@ -105,6 +120,7 @@ async function withHomes(
       .map((line) => JSON.parse(line) as { home: string; method: string });
   return {
     ...context,
+    children,
     id: connectionId.connectionId,
     profileId: connectionId.profileId,
     run,
@@ -176,4 +192,17 @@ test('a second account reads its own usage and a connection with no reading has 
     row?.windows.map(({ label, percent }) => ({ label, percent })),
     [{ label: 'five-hour', percent: 75 }],
   );
+});
+
+test('a client that never answers the sign-in is stopped and the command settles', async (t) => {
+  const { run, id, children } = await withHomes(
+    t,
+    (own) => ({ [own]: { account: chatgpt(null), loginSilent: true } }),
+    [SIGN_IN_ANSWER_MS],
+  );
+  const result = await run('SignInConnection', { connectionId: id, consent: 'explicit' });
+  assert.equal(result.outcome, 'blocked');
+  assert.equal(result.next, 'The OpenAI client did not answer the sign-in.');
+  const child = children.at(-1) as ChildProcess;
+  if (child.exitCode === null && child.signalCode === null) await once(child, 'close');
 });

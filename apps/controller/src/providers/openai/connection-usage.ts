@@ -1,13 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import type { ConnectionUsageWindow } from '@crewkite/contracts';
 import { windowLabel } from '../../chat/catalog.ts';
-import {
-  type OpenAiCredits,
-  OpenAiDiscovery,
-  type OpenAiUsage,
-  type OpenAiUsageWindow,
-  openAiCreditReading,
-} from './discovery.ts';
+import { OpenAiDiscovery, type OpenAiUsageWindow } from './discovery.ts';
 import { type NativeLaunch, startNativeSession } from './native-discovery.ts';
 
 /**
@@ -31,46 +25,38 @@ export function connectionUsageWindows(
     }));
 }
 
-export type ConnectionUsageRead = {
-  windows: OpenAiUsageWindow[];
-  credits: ReturnType<typeof openAiCreditReading>;
-};
-
 /**
- * One home's quota read through the client's app-server: the account check, the rate limits and
- * the model list, all in the home the launch names. A home signed in with an API key fails the
- * account check, so it reads nothing. Null when the read ended before it finished. It sends no
- * prompt.
+ * One home's quota read through the client's app-server. It runs the client's metadata read in
+ * the home the launch names, which also lists models, and keeps only the usage windows. A home
+ * signed in with an API key fails the account check, so it reads nothing. Null when the read
+ * ended before it finished. It sends no prompt. `onHandle` gets the running read so the caller
+ * can stop it.
  */
 export async function readHomeUsage(
   launch: NativeLaunch,
-  options: Omit<Parameters<typeof startNativeSession>[1], 'timeoutMs'>,
-): Promise<ConnectionUsageRead | null> {
-  const reports: OpenAiUsage[] = [];
-  const now = options.now ?? (() => performance.now());
+  options: Omit<Parameters<typeof startNativeSession>[1], 'timeoutMs'> & {
+    onHandle?: (handle: { stop: () => void; result: Promise<unknown> }) => void;
+  },
+): Promise<OpenAiUsageWindow[] | null> {
+  const { onHandle, ...rest } = options;
+  const reports: OpenAiUsageWindow[][] = [];
+  const now = rest.now ?? (() => performance.now());
   const handle = startNativeSession(
-    launch,
-    { ...options, timeoutMs: 20_000 },
+    { ...launch },
+    { ...rest, timeoutMs: 20_000 },
     (remaining) =>
       new OpenAiDiscovery({
         now,
         timeoutMs: remaining,
         readConfiguration: true,
         configurationDirectory: launch.directory,
-        onUsage: (usage) => reports.push(usage),
+        onUsage: (usage) => reports.push([...usage.windows]),
       }),
   );
+  onHandle?.(handle);
   const outcome = await handle.result;
   if (!outcome.metadata || reports.length === 0) return null;
-  // A read lists every bucket in one report. A later update merges into it.
   const windows = new Map<string, OpenAiUsageWindow>();
-  const credits: OpenAiCredits[] = [];
-  for (const report of reports) {
-    for (const window of report.windows) windows.set(window.windowId, window);
-    credits.push(...report.credits);
-  }
-  return {
-    windows: [...windows.values()],
-    credits: openAiCreditReading({ complete: true, windows: [...windows.values()], credits }),
-  };
+  for (const report of reports) for (const window of report) windows.set(window.windowId, window);
+  return [...windows.values()];
 }

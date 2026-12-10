@@ -108,7 +108,8 @@ type Spawn = (
 export type OpenAiChatDeps = Readonly<{
   /** The client to run. Its version, when known, names the build in a failure. */
   launch: (request: ChatTurnRequest) => NativeLaunch & { version?: string };
-  onUsage?: OpenAiUsageHook;
+  /** Names the connection the turn ran on, so a second account's reading never lands as the first's. */
+  onUsage?: (usage: Parameters<OpenAiUsageHook>[0], connectionId: string | undefined) => void;
   /** Tests replace the client with a scripted peer. */
   spawn?: Spawn;
   /** Tests run the wait after Stop by hand. */
@@ -671,7 +672,9 @@ class OpenAiChatTurn {
     this.request = request;
     this.emit = emit;
     this.schedule = deps.schedule ?? defaultSchedule;
-    this.reportUsage = openAiUsageReporter(deps.onUsage);
+    this.reportUsage = openAiUsageReporter(
+      deps.onUsage && ((usage) => deps.onUsage?.(usage, request.connection?.connectionId)),
+    );
     this.threadTools = request.threadTools === false ? null : (deps.threadTools?.(request) ?? null);
     this.trace = frameTrace(request.now ?? Date.now, TRACE_LIMITS);
     this.subagents = new SubagentTracker(request.turnId, (event) => this.send(event));

@@ -1160,9 +1160,9 @@ export class Controller {
    * lands: a pair closes on the first reading after its turn ends. Reads of the log only read. A
    * fresh reading is used as it is (ADR 0069).
    */
-  private readAndSweep(family: ChatFamily): Promise<unknown> | undefined {
+  private readAndSweep(family: ChatFamily, taskId?: string): Promise<unknown> | undefined {
     if (this.readingFresh(family)) return undefined;
-    const read = this.readAfterTurn(family);
+    const read = this.readAfterTurn(family, taskId);
     const sweep = () => {
       try {
         this.turnUsage().sweep();
@@ -1243,7 +1243,7 @@ export class Controller {
       },
       // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
       // before the next turn on the family, and asks again while it waits (ADR 0069).
-      onTurnSettled: (family) => void this.readAndSweep(family),
+      onTurnSettled: (family, taskId) => void this.readAndSweep(family, taskId),
       readUsage: (family) => this.readAndSweep(family),
       turnUsage: this.turnUsage(),
       launchRead: (family) => this.launchReads.get(family),
@@ -2235,7 +2235,9 @@ export class Controller {
           this.connections().record(connectionId, mode, false, proofGeneration);
         } catch {}
       },
-      onUsage: (usage) => {
+      onUsage: (usage, connectionId) => {
+        // A second account's credits are its own. They never stand in for the first sign-in's.
+        if (connectionId) return;
         const reading = openAiCreditReading(usage);
         if (reading) this.openAiTurnCredits = { ...reading, observedAt: this.now() };
       },
@@ -2596,12 +2598,15 @@ export class Controller {
         .prove(command.payload.connectionId, true)
         .then((result) => {
           const id = command.payload.connectionId;
+          if (this.store.connection(id)?.family !== 'openai') return result;
           if (result.outcome === 'applied') void this.refreshOpenAiConnectionUsage('connect');
           // A sign-in the provider refused leaves the home signed out. The check says why in the
           // provider's words.
           const refusal = result.reason === 'signed-out' ? this.openAiSignInRefusal(id) : null;
           return refusal ? { ...result, next: refusal } : result;
         });
+    if (command.command === 'DisconnectConnection')
+      this.stopOpenAiConnectionSignIn(command.payload.connectionId);
     if (command.command === 'SignInConnection') {
       const connection = this.store.connection(command.payload.connectionId);
       if (connection?.family === 'openai') return this.signInOpenAiConnection(connection);
@@ -2941,7 +2946,7 @@ export class Controller {
         runtime.worker.child.stdin.end();
       }
     }
-    native.push(...this.stopOpenAiConnectionSignIns());
+    native.push(...this.stopOpenAiConnectionWork());
     this.revokeLocalSecret();
     if (this.localOperation) {
       this.localOperation.stopped = true;
