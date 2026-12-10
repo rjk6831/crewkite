@@ -2,6 +2,7 @@ import type { ChatCatalogChange } from '@crewkite/contracts';
 import { usageCards } from '../thread/usage-cards.ts';
 import { creditText } from '../usage-presentation.ts';
 import { ClientStatus, QuotaRefresh } from './client-status.tsx';
+import { ProviderAccounts } from './provider-accounts.tsx';
 import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 import { providerEvidence } from './provider-evidence.ts';
 import { ConnectLine } from './providers/connect.tsx';
@@ -46,6 +47,17 @@ export function OpenAiCard({
             />
           )}
         </ClientStatus>
+      }
+      accounts={
+        workspace.source && (
+          <ProviderAccounts
+            family="openai"
+            source={workspace.source}
+            workspace={workspace}
+            changed={header}
+            firstSignedIn={entry?.connected === true}
+          />
+        )
       }
       side={
         <>

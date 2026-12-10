@@ -3,6 +3,7 @@ import { formatLocalTime } from '../format-time.ts';
 import { usageCards } from '../thread/usage-cards.ts';
 import { anthropicReadReason, creditText } from '../usage-presentation.ts';
 import { ClientStatus, clientFor } from './client-status.tsx';
+import { ProviderAccounts } from './provider-accounts.tsx';
 import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 import { providerEvidence } from './provider-evidence.ts';
 import { ConnectLine } from './providers/connect.tsx';
@@ -118,6 +119,17 @@ export function AnthropicCard({ header, workspace, entry, now, actions, scopes }
           {/* A failed read returns its reason code, which the line above already explains. */}
           {message && message !== reader?.readReason && <p role="status">{message}</p>}
         </ClientStatus>
+      }
+      accounts={
+        workspace.source && (
+          <ProviderAccounts
+            family="anthropic"
+            source={workspace.source}
+            workspace={workspace}
+            changed={header}
+            firstSignedIn={entry?.connected === true}
+          />
+        )
       }
       side={
         <>

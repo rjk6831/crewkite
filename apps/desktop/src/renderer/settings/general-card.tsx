@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { familyName } from '../components.tsx';
 import { runExport } from '../diagnostics.tsx';
 import { Select } from '../select.tsx';
+import type { ThreadSource } from '../thread/commands.ts';
 import { effortLevels, shownEffort } from '../thread/model-groups.ts';
 import { EffortSelect } from '../thread/model-picker.tsx';
 import { InfoMark } from '../thread/role-info.tsx';
@@ -15,6 +16,7 @@ import {
   type ThreadDefaults,
   writeThreadDefaults,
 } from './preferences.ts';
+import { PinSetOne } from './provider-accounts.tsx';
 
 const auto = 'auto';
 const saved_ = 'saved';
@@ -147,13 +149,16 @@ export function GeneralCard({
   onShowWelcome,
   source,
   threadId,
+  changed,
 }: {
   catalog: ChatCatalogRead | null;
   theme: string;
   onTheme: (theme: 'system' | 'dark' | 'light') => void;
   onShowWelcome?: () => void;
-  source?: Pick<DesktopSource, 'exportDiagnostics'>;
+  source?: Pick<DesktopSource, 'exportDiagnostics'> & ThreadSource;
   threadId?: string;
+  /** The header the connection read follows. */
+  changed?: unknown;
 }) {
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [saved, setSaved] = useState<ThreadDefaults>(() => readThreadDefaults());
@@ -246,6 +251,7 @@ export function GeneralCard({
             </Select>
           </div>
         </div>
+        {source && <PinSetOne source={source} changed={changed} />}
         <div className="st-row">
           <span className="st-field" id="settings-theme">
             <span className="st-name">Theme</span>

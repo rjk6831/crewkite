@@ -2,6 +2,7 @@ import type {
   ChatCatalogRead,
   ChatFamily,
   ClientVersionStatus,
+  Connection,
   WorkspaceState,
 } from '@crewkite/contracts';
 import { type ReactNode, useEffect, useId, useState } from 'react';
@@ -12,6 +13,7 @@ import { setCreditSpending } from '../thread/commands.ts';
 import { FamilyMark } from '../thread/family-mark.tsx';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
 import type { UsageGaugeCard } from '../usage-presentation.ts';
+import { connectionsChanged } from './connection-reads.ts';
 import '../thread/subagents.css';
 import { Fact } from '../components.tsx';
 import { Select } from '../select.tsx';
@@ -169,17 +171,21 @@ export function CreditSwitch({
   entry,
   workspace,
   offHint,
+  connection,
 }: {
   family: 'openai' | 'anthropic' | 'xai';
   entry: CatalogEntry | undefined;
   workspace: Workspace;
   offHint?: string;
+  /** A second account, whose switch is its own and never reaches the first sign-in. */
+  connection?: Pick<Connection, 'connectionId' | 'creditSpending'>;
 }) {
   const id = useId();
-  const [allowed, setAllowed] = useState(entry?.creditSpending === true);
+  const current = connection ? connection.creditSpending === true : entry?.creditSpending === true;
+  const [allowed, setAllowed] = useState(current);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  useEffect(() => setAllowed(entry?.creditSpending === true), [entry?.creditSpending]);
+  useEffect(() => setAllowed(current), [current]);
   const source = workspace.source;
   const live = workspace.connection === 'connected' && !workspace.preview;
   async function change(next: boolean) {
@@ -187,8 +193,9 @@ export function CreditSwitch({
     setSaving(true);
     setFailure(null);
     try {
-      await setCreditSpending(source, family, next);
+      await setCreditSpending(source, family, next, connection?.connectionId);
       setAllowed(next);
+      if (connection) connectionsChanged();
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'The switch could not be saved.');
     } finally {
@@ -205,7 +212,7 @@ export function CreditSwitch({
           checked={allowed}
           aria-checked={allowed}
           aria-describedby={`${id}-note`}
-          disabled={!source || !live || saving}
+          disabled={!source || (!live && !connection) || saving}
           onChange={(event) => void change(event.target.checked)}
         />
         <span>Allow credit spending</span>
@@ -236,6 +243,7 @@ export function ProviderCard({
   cloud,
   evidence,
   badge,
+  accounts,
 }: {
   family: ChatFamily;
   entry: CatalogEntry | undefined;
@@ -253,6 +261,8 @@ export function ProviderCard({
   cloud?: { header: WorkspaceState; workspace: Workspace; modelNote?: string | null };
   /** Sign-in, model list, quota read and any blocker, each stated on its own. */
   evidence: ProviderEvidence;
+  /** The provider's accounts under the two columns: a second account and API connections. */
+  accounts?: ReactNode;
 }) {
   const found = client ?? entry?.client;
   const titleId = useId();
@@ -315,6 +325,7 @@ export function ProviderCard({
           </div>
         </div>
       )}
+      {!unavailable && accounts}
     </section>
   );
 }

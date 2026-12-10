@@ -533,11 +533,31 @@
   overflow-wrap: anywhere;
 }
 
-/* API connections. Each one is a block: what it is with its actions, the mismatch line, the
-   sign-in line while it needs one, and Keep connected. */
-.st-connections-body {
-  display: grid;
-  gap: var(--space-9);
+/* Accounts. Each account with a record is a block: what it is with its actions, the mismatch
+   line, the sign-in line while it needs one, its usage and its switches. */
+.st-accounts {
+  margin-top: var(--space-11);
+}
+.st-account-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+/* A long label or identity is cut here and read in full in its title. */
+.st-truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-identity {
+  display: inline-block;
+  max-width: 60%;
+  vertical-align: bottom;
+}
+.st-capped {
+  color: var(--amber);
 }
 .st-connections {
   display: grid;
