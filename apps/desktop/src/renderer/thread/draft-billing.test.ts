@@ -28,6 +28,7 @@ test('draft billing reaches the thread before its first message and follows edit
               assignments: [...assignments].map(([role, connectionId]) => ({
                 taskId,
                 role,
+                family: 'openai' as const,
                 connectionId,
               })),
             },

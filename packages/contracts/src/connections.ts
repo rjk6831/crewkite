@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AccountSetSchema,
   ChatCrewRoleSchema,
   type ChatFamily,
   ChatFamilySchema,
@@ -11,6 +12,10 @@ import {
 // exact thread or role the person assigned it to, and a subscription limit never moves work onto
 // one. The native client keeps the credential, so no record here holds a secret. Keeping a
 // connection, assigning it and permission to run are three separate facts.
+//
+// A subscription connection is a provider's second account (ADR 0075). The first sign-in stays the
+// family's own route with no record. Only OpenAI and Anthropic take one, one each, and no automatic
+// move ever lands on it: a thread reaches it through its account set, an assignment or a click.
 
 const id = (prefix: string) =>
   z.string().regex(new RegExp(`^${prefix}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`));
@@ -21,6 +26,9 @@ export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime']
 export const BillingModeSchema = z.enum(['subscription', 'api', 'local']);
 export type BillingMode = z.infer<typeof BillingModeSchema>;
 export const ConnectionReadinessSchema = z.enum(['ready', 'needs-attention', 'disconnected']);
+/** The families that take an API connection or a second subscription account. */
+export const ConnectionFamilySchema = z.enum(['openai', 'anthropic']);
+export type ConnectionFamily = z.infer<typeof ConnectionFamilySchema>;
 /** A sign-in command for the person's own terminal. The key goes to the client, never here. */
 const LoginLineSchema = z.string().min(1).max(1000);
 const ConnectionLabelSchema = z
@@ -51,6 +59,11 @@ export const ConnectionSchema = z
     /** The mode the client last reported. Null until it reports one. */
     observedMode: BillingModeSchema.nullable(),
     observedAt: timestamp.nullable(),
+    /**
+     * Whether the rail draws this account when its provider holds more than two. Missing follows
+     * the rail's order: subscription first, then API connections in the order they were added.
+     */
+    showOnRail: z.boolean().optional(),
   })
   .refine(
     (connection) => (connection.observedMode === null) === (connection.observedAt === null),
@@ -61,16 +74,40 @@ export const ConnectionSchema = z
       (connection.family === 'local') === (connection.billingMode === 'local') &&
       (connection.family === 'local') === (connection.backend === 'local-runtime'),
     'Local runs on the local runtime with no provider billing, and only Local does.',
+  )
+  .refine(
+    (connection) =>
+      connection.billingMode !== 'subscription' ||
+      ConnectionFamilySchema.safeParse(connection.family).success,
+    'Only OpenAI and Anthropic take a second subscription account.',
   );
 export type Connection = z.infer<typeof ConnectionSchema>;
+
+/** The most subscription connections one family holds: its second account. */
+export const MAX_SUBSCRIPTION_CONNECTIONS_PER_FAMILY = 1;
+
+/** True when no family holds more second accounts than it may. */
+export function subscriptionCountsFit(
+  connections: readonly Pick<Connection, 'family' | 'billingMode'>[],
+) {
+  const counts = new Map<string, number>();
+  for (const { family, billingMode } of connections)
+    if (billingMode === 'subscription') counts.set(family, (counts.get(family) ?? 0) + 1);
+  return [...counts.values()].every((count) => count <= MAX_SUBSCRIPTION_CONNECTIONS_PER_FAMILY);
+}
 
 /** What a connection is assigned to: the whole thread or one named role in its crew. */
 export const ConnectionRoleSchema = z.enum(['thread', ...ChatCrewRoleSchema.options]);
 export type ConnectionRole = z.infer<typeof ConnectionRoleSchema>;
 
+/**
+ * One thread holds at most one assignment per role and family, so a thread can name its OpenAI
+ * account and its Anthropic account for the same role. The family is the connection's own.
+ */
 export const ConnectionAssignmentSchema = z.strictObject({
   taskId: id('tsk'),
   role: ConnectionRoleSchema,
+  family: ConnectionFamilySchema,
   connectionId: ConnectionIdSchema,
 });
 export type ConnectionAssignment = z.infer<typeof ConnectionAssignmentSchema>;
@@ -92,13 +129,14 @@ export function connectionRole(role: ChatRole): ConnectionRole | null {
  * reaches this one, and one role's assignment never reaches another role.
  */
 export function routeFor(
-  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId'>[],
+  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId' | 'family'>[],
   connection: (connectionId: string) => Connection | undefined,
   role: ChatRole,
   family: ChatFamily,
 ): Connection | null {
   for (const slot of [connectionRole(role), 'thread'] as const) {
-    const assigned = slot && assignments.find((value) => value.role === slot);
+    const assigned =
+      slot && assignments.find((value) => value.role === slot && value.family === family);
     const found = assigned ? connection(assigned.connectionId) : undefined;
     if (found?.family === family) return found;
   }
@@ -112,9 +150,35 @@ export const AssignConnectionPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
   consent: z.literal('explicit'),
 });
+/** Without a family, the role's assignment on every family goes. */
 export const UnassignConnectionPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   role: ConnectionRoleSchema,
+  family: ConnectionFamilySchema.optional(),
+});
+/**
+ * Puts a thread on an account set. The person's choice in the composer or the Crew tab, or a
+ * send with the set the composer suggested. It replaces the thread's account on each provider in
+ * one consent and leaves hand assignments to API connections as they are.
+ */
+export const AssignAccountSetPayloadSchema = z.strictObject({
+  taskId: id('tsk'),
+  set: AccountSetSchema,
+  consent: z.literal('explicit'),
+});
+/**
+ * Continue on the other set after every provider in the thread's set reached a limit. Only the
+ * person's click on the limit card sends it. The thread starts a fresh session on that set from
+ * the tagged brief and never resumes the capped account's session.
+ */
+export const ContinueOnAccountPayloadSchema = z.strictObject({
+  taskId: id('tsk'),
+  set: AccountSetSchema,
+  consent: z.literal('explicit'),
+});
+export const SetShowOnRailPayloadSchema = z.strictObject({
+  connectionId: ConnectionIdSchema,
+  showOnRail: z.boolean(),
 });
 export const SetKeepConnectedPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
@@ -125,9 +189,24 @@ export const MAX_CONNECTIONS = 64;
 
 /** With a thread, `assignments` lists that thread's. Without one, it is empty. */
 export const ReadConnectionsPayloadSchema = z.strictObject({ taskId: id('tsk').optional() });
+/** One usage window of one subscription connection, in the shape the catalog's windows use. */
+export const ConnectionUsageWindowSchema = z.strictObject({
+  windowId: z.string().min(1).max(200),
+  label: z.string().min(1).max(200),
+  percent: z.number().min(0).max(100).nullable(),
+  resetsAt: timestamp.nullable(),
+  observedAt: timestamp.nullable(),
+  scope: z.enum(['provider', 'model', 'pool']).optional(),
+});
+
 export const ConnectionsReadSchema = z.strictObject({
-  connections: z.array(ConnectionSchema).max(MAX_CONNECTIONS),
-  assignments: z.array(ConnectionAssignmentSchema).max(ConnectionRoleSchema.options.length),
+  connections: z
+    .array(ConnectionSchema)
+    .max(MAX_CONNECTIONS)
+    .refine(subscriptionCountsFit, 'A provider holds one second account at most.'),
+  assignments: z
+    .array(ConnectionAssignmentSchema)
+    .max(ConnectionRoleSchema.options.length * ConnectionFamilySchema.options.length),
   /**
    * What the turns on each API connection cost, summed over every thread. A connection with no
    * turn yet has no row. It is never an allowance and never joins one.
@@ -141,16 +220,33 @@ export const ConnectionsReadSchema = z.strictObject({
     .array(z.strictObject({ connectionId: ConnectionIdSchema, line: LoginLineSchema }))
     .max(MAX_CONNECTIONS)
     .default([]),
+  /**
+   * Each subscription connection's own windows. A connection with no entry or an empty list has
+   * no reading, which reads as unknown and never as full. No entry sums two accounts.
+   */
+  usage: z
+    .array(
+      z.strictObject({
+        connectionId: ConnectionIdSchema,
+        windows: z.array(ConnectionUsageWindowSchema).max(8),
+        readAt: timestamp.nullable(),
+      }),
+    )
+    .max(MAX_CONNECTIONS)
+    .optional(),
 });
 export type ConnectionsRead = z.infer<typeof ConnectionsReadSchema>;
 
 /**
- * Adds an API connection for one family. It starts with no observed mode and Keep connected off,
- * so it admits nothing until the person signs in to its own profile and the client proves the mode.
+ * Adds a connection for one family: an API connection, or with `subscription` the family's second
+ * account. It starts with no observed mode, so it admits nothing until the person signs in to its
+ * own profile and the client proves the mode. Keep connected starts off for an API connection and
+ * on for a second account.
  */
 export const AddConnectionPayloadSchema = z.strictObject({
-  family: z.enum(['openai', 'anthropic']),
+  family: ConnectionFamilySchema,
   label: ConnectionLabelSchema.optional(),
+  billingMode: z.enum(['subscription', 'api']).default('api'),
 });
 export const ConnectionAddedSchema = z.strictObject({
   connection: ConnectionSchema,
@@ -197,6 +293,19 @@ export const CONNECTION_COPY = {
   useApiBilling: 'Use API billing',
   spendNotReported: 'Spend not reported',
   signInChanged: 'Sign-in changed. Reconnect this API connection.',
+  accountSignInChanged: 'Sign-in changed. Reconnect this account.',
+  addSecondAccount: 'Add a second account',
+  secondAccountTaken: 'This provider already has a second account. Remove it to add another.',
+  duplicateAccount: 'This account is already connected.',
+  preview: 'Preview',
+  previewDetail: 'Not yet qualified with a live sign-in.',
+  showOnRail: 'Show on rail',
+  accountSet: 'Account set',
+  pinSetOne: 'Start new threads on set 1',
+  continueOnSet: 'Continue on set {set}',
+  waitForReset: 'Wait for reset',
+  chooseByHand: 'Choose a provider by hand',
+  chosenSet: 'You chose set {set} after set {from} reached its limits.',
   localRuntime: 'Local runtime. No provider billing.',
   apiUnverified: 'Provider API billing is not verified for this client.',
 } as const;

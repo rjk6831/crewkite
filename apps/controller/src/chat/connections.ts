@@ -7,6 +7,8 @@ import {
   type Command,
   type CommandResult,
   type Connection,
+  type ConnectionFamily,
+  ConnectionFamilySchema,
   type ConnectionRole,
   type ConnectionsRead,
   MAX_CONNECTIONS,
@@ -188,7 +190,12 @@ export class Connections {
         ? []
         : this.store
             .connectionAssignments(taskId)
-            .map(({ taskId, role, connectionId }) => ({ taskId, role, connectionId }));
+            .map(({ taskId, role, family, connectionId }) => ({
+              taskId,
+              role,
+              family,
+              connectionId,
+            }));
     // The person can run a connection's sign-in line again at any time. One that cannot be built
     // leaves only its own line out.
     const loginLines = connections.flatMap((connection) => {
@@ -326,13 +333,13 @@ export class Connections {
   /** Only the person's explicit choice reaches here. The contract refuses any other consent. */
   assign(taskId: string, role: ConnectionRole, connectionId: string) {
     this.thread(taskId);
-    this.find(connectionId);
-    this.store.putConnectionAssignment({ taskId, role, connectionId }, this.now());
+    const family = ConnectionFamilySchema.parse(this.find(connectionId).family);
+    this.store.putConnectionAssignment({ taskId, role, family, connectionId }, this.now());
   }
 
-  unassign(taskId: string, role: ConnectionRole) {
+  unassign(taskId: string, role: ConnectionRole, family?: ConnectionFamily) {
     this.thread(taskId);
-    this.store.deleteConnectionAssignments(taskId, role);
+    this.store.deleteConnectionAssignments(taskId, role, family);
   }
 
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
@@ -483,6 +490,14 @@ export function connectionsCommand(
         outcome: 'applied',
         data: { kind: 'connections', ...connections.read(command.payload.taskId) },
       };
+    // A second subscription account needs its provider's sign-in in an owned profile, which the
+    // provider packages add. Until then the add is refused, so it never becomes an API connection.
+    if (command.command === 'AddConnection' && command.payload.billingMode === 'subscription')
+      return {
+        outcome: 'blocked',
+        reason: 'A second account is not available in this build.',
+        next: 'Add an API connection, or update CrewKite.',
+      };
     if (command.command === 'AddConnection')
       return {
         outcome: 'applied',
@@ -498,7 +513,7 @@ export function connectionsCommand(
         command.payload.connectionId,
       );
     else if (command.command === 'UnassignConnection')
-      connections.unassign(command.payload.taskId, command.payload.role);
+      connections.unassign(command.payload.taskId, command.payload.role, command.payload.family);
     else if (command.command === 'SetKeepConnected')
       connections.setKeepConnected(command.payload.connectionId, command.payload.keepConnected);
     else if (command.command === 'DisconnectConnection')

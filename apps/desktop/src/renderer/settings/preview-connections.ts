@@ -4,6 +4,7 @@ import {
   type CommandResult,
   type Connection,
   type ConnectionAssignment,
+  ConnectionFamilySchema,
   type ConnectionRole,
   type ConnectionsRead,
 } from '@crewkite/contracts';
@@ -165,15 +166,20 @@ export function connectionsPreview(
           return result;
         }
         case 'AssignConnection': {
-          if (!connections.some((value) => value.connectionId === id)) return gone;
+          const found = connections.find((value) => value.connectionId === id);
+          if (!found) return gone;
           const row = {
             taskId: String(payload.taskId),
             role: payload.role as ConnectionRole,
+            family: ConnectionFamilySchema.parse(found.family),
             connectionId: String(id),
           };
           assignments = [
             ...assignments.filter(
-              (value) => value.taskId !== row.taskId || value.role !== row.role,
+              (value) =>
+                value.taskId !== row.taskId ||
+                value.role !== row.role ||
+                value.family !== row.family,
             ),
             row,
           ];
@@ -181,7 +187,10 @@ export function connectionsPreview(
         }
         case 'UnassignConnection':
           assignments = assignments.filter(
-            (value) => value.taskId !== payload.taskId || value.role !== payload.role,
+            (value) =>
+              value.taskId !== payload.taskId ||
+              value.role !== payload.role ||
+              (payload.family !== undefined && value.family !== payload.family),
           );
           return applied();
         default:

@@ -52,9 +52,14 @@ export function useCrewBilling(
   const offered = !!(billingTask || draftBilling);
   const roles = thread ? turnRoutes(thread) : [];
   const assignments = draftBilling
-    ? [...(draftBilling.choices ?? [])].flatMap(([role, connectionId]) =>
-        connectionId ? [{ role, connectionId }] : [],
-      )
+    ? [...(draftBilling.choices ?? [])].flatMap(([role, connectionId]) => {
+        const family = read?.connections.find(
+          (value) => value.connectionId === connectionId,
+        )?.family;
+        return connectionId && (family === 'openai' || family === 'anthropic')
+          ? [{ role, connectionId, family }]
+          : [];
+      })
     : (read?.assignments ?? []);
   return {
     read,

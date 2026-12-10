@@ -4,15 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type {
-  AgentEvent,
-  AllowanceReading,
-  ChatCatalogRead,
-  ChatCrew,
-  ChatFamily,
-  ChatTurn,
-  Connection,
-  Event,
+import {
+  type AgentEvent,
+  type AllowanceReading,
+  type ChatCatalogRead,
+  type ChatCrew,
+  type ChatFamily,
+  type ChatTurn,
+  type Connection,
+  ConnectionFamilySchema,
+  type Event,
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import {
@@ -709,7 +710,12 @@ test('a usage stop acts as set: pause holds, handoff moves, stop ends', {
   billed.store.transaction(() => {
     billed.store.putConnection(connection, billed.now);
     billed.store.putConnectionAssignment(
-      { taskId: billed.task.id, role: 'thread', connectionId: connection.connectionId },
+      {
+        taskId: billed.task.id,
+        role: 'thread',
+        family: ConnectionFamilySchema.parse(connection.family),
+        connectionId: connection.connectionId,
+      },
       billed.now,
     );
   });

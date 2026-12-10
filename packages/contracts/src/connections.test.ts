@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatFamily, ChatRole } from './chat.ts';
-import { type Connection, type ConnectionAssignment, routeFor } from './connections.ts';
+import {
+  AddConnectionPayloadSchema,
+  type Connection,
+  type ConnectionAssignment,
+  ConnectionSchema,
+  ConnectionsReadSchema,
+  routeFor,
+} from './connections.ts';
 
 const id = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
 const openai: Connection = {
@@ -23,32 +30,32 @@ const known = new Map([openai, anthropic].map((value) => [value.connectionId, va
 // first, then the thread's, and a slot counts only for a connection that exists on the turn's
 // family.
 test('a turn takes its own slot, then the thread slot, on its family only', () => {
-  type Slot = Pick<ConnectionAssignment, 'role' | 'connectionId'>;
+  type Slot = Pick<ConnectionAssignment, 'role' | 'connectionId' | 'family'>;
   const rows: [string, Slot[], ChatRole, ChatFamily, string | null][] = [
     [
       'the builder slot reaches an assistant turn',
-      [{ role: 'builder', connectionId: id(1) }],
+      [{ role: 'builder', connectionId: id(1), family: 'openai' }],
       'assistant',
       'openai',
       id(1),
     ],
     [
       'the thread slot reaches any role',
-      [{ role: 'thread', connectionId: id(2) }],
+      [{ role: 'thread', connectionId: id(2), family: 'anthropic' }],
       'reviewer',
       'anthropic',
       id(2),
     ],
     [
       'a missing connection routes nothing',
-      [{ role: 'reviewer', connectionId: id(9) }],
+      [{ role: 'reviewer', connectionId: id(9), family: 'openai' }],
       'reviewer',
       'openai',
       null,
     ],
     [
       'a connection on another family routes nothing',
-      [{ role: 'thread', connectionId: id(2) }],
+      [{ role: 'thread', connectionId: id(2), family: 'anthropic' }],
       'assistant',
       'openai',
       null,
@@ -56,16 +63,26 @@ test('a turn takes its own slot, then the thread slot, on its family only', () =
     [
       'an own slot on another family falls to the thread slot',
       [
-        { role: 'reviewer', connectionId: id(1) },
-        { role: 'thread', connectionId: id(2) },
+        { role: 'reviewer', connectionId: id(1), family: 'openai' },
+        { role: 'thread', connectionId: id(2), family: 'anthropic' },
       ],
       'reviewer',
       'anthropic',
       id(2),
     ],
     [
+      'one role holds an account on each family, and each family reads its own',
+      [
+        { role: 'builder', connectionId: id(1), family: 'openai' },
+        { role: 'builder', connectionId: id(2), family: 'anthropic' },
+      ],
+      'assistant',
+      'anthropic',
+      id(2),
+    ],
+    [
       'an advisor turn reads only the thread slot',
-      [{ role: 'builder', connectionId: id(1) }],
+      [{ role: 'builder', connectionId: id(1), family: 'openai' }],
       'advisor',
       'openai',
       null,
@@ -78,4 +95,37 @@ test('a turn takes its own slot, then the thread slot, on its family only', () =
       expected,
       name,
     );
+});
+
+// Claim: a second account is a subscription connection on OpenAI or Anthropic, one per provider,
+// and an add with no mode keeps the 1.0.0 meaning of an API connection.
+test('a second account is one subscription connection on OpenAI or Anthropic', () => {
+  const second = { ...openai, billingMode: 'subscription', observedMode: 'subscription' } as const;
+  const read = (connections: Connection[]) =>
+    ConnectionsReadSchema.safeParse({ connections, assignments: [] }).success;
+  const rows: [string, boolean, boolean][] = [
+    ['an OpenAI second account', ConnectionSchema.safeParse(second).success, true],
+    [
+      'a Google second account',
+      ConnectionSchema.safeParse({ ...second, family: 'google' }).success,
+      false,
+    ],
+    [
+      'one second account on each provider',
+      read([second, { ...second, connectionId: id(3), family: 'anthropic' }]),
+      true,
+    ],
+    [
+      'two second accounts on one provider',
+      read([second, { ...second, connectionId: id(3) }]),
+      false,
+    ],
+    [
+      'an API connection beside a second account',
+      read([second, anthropic, { ...openai, connectionId: id(4) }]),
+      true,
+    ],
+  ];
+  for (const [name, actual, expected] of rows) assert.equal(actual, expected, name);
+  assert.equal(AddConnectionPayloadSchema.parse({ family: 'openai' }).billingMode, 'api');
 });

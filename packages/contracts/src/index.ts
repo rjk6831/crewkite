@@ -80,14 +80,17 @@ import {
 } from './composer.ts';
 import {
   AddConnectionPayloadSchema,
+  AssignAccountSetPayloadSchema,
   AssignConnectionPayloadSchema,
   ConnectionAddedSchema,
   ConnectionsReadSchema,
+  ContinueOnAccountPayloadSchema,
   DisconnectConnectionPayloadSchema,
   ForgetConnectionPayloadSchema,
   ProveConnectionPayloadSchema,
   ReadConnectionsPayloadSchema,
   SetKeepConnectedPayloadSchema,
+  SetShowOnRailPayloadSchema,
   UnassignConnectionPayloadSchema,
 } from './connections.ts';
 import {
@@ -3123,6 +3126,9 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ForgetConnection', ForgetConnectionPayloadSchema),
   mutate('AddConnection', AddConnectionPayloadSchema),
   mutate('ProveConnection', ProveConnectionPayloadSchema),
+  mutate('AssignAccountSet', AssignAccountSetPayloadSchema),
+  mutate('ContinueOnAccount', ContinueOnAccountPayloadSchema),
+  mutate('SetShowOnRail', SetShowOnRailPayloadSchema),
   read('ReadDependencyPreparation', ReadDependencyPreparationPayloadSchema),
   mutate('PrepareDependencies', PrepareDependenciesPayloadSchema),
   read('ReadAcceptance', ReadAcceptancePayloadSchema),

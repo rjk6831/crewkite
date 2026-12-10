@@ -1627,26 +1627,39 @@ export class Store {
   connectionAssignments(taskId: string): (ConnectionAssignment & { assignedAt: string })[] {
     return this.db
       .prepare(
-        'SELECT task_id,role,connection_id,assigned_at FROM connection_assignments WHERE task_id=? ORDER BY role',
+        'SELECT task_id,role,family,connection_id,assigned_at FROM connection_assignments WHERE task_id=? ORDER BY role,family',
       )
       .all(taskId)
       .map((row) => ({
         ...ConnectionAssignmentSchema.parse({
           taskId: row.task_id,
           role: row.role,
+          family: row.family,
           connectionId: row.connection_id,
         }),
         assignedAt: row.assigned_at as string,
       }));
   }
 
-  /** One role's assignment, or with no role every assignment the thread holds. */
-  deleteConnectionAssignments(taskId: string, role?: ConnectionAssignment['role']) {
+  /**
+   * One role's assignment on one family, the role's on every family without one, or with no role
+   * every assignment the thread holds.
+   */
+  deleteConnectionAssignments(
+    taskId: string,
+    role?: ConnectionAssignment['role'],
+    family?: ConnectionAssignment['family'],
+  ) {
     if (role === undefined) return this.deleteForTask('connection_assignments', taskId);
     this.recordWrite();
-    this.db
-      .prepare('DELETE FROM connection_assignments WHERE task_id=? AND role=?')
-      .run(taskId, role);
+    if (family === undefined)
+      this.db
+        .prepare('DELETE FROM connection_assignments WHERE task_id=? AND role=?')
+        .run(taskId, role);
+    else
+      this.db
+        .prepare('DELETE FROM connection_assignments WHERE task_id=? AND role=? AND family=?')
+        .run(taskId, role, family);
   }
 
   /** Every thread's assignment to one connection. */
@@ -1660,9 +1673,9 @@ export class Store {
     const value = ConnectionAssignmentSchema.parse(assignment);
     this.db
       .prepare(
-        'INSERT INTO connection_assignments(task_id,role,connection_id,assigned_at) VALUES (?,?,?,?) ON CONFLICT(task_id,role) DO UPDATE SET connection_id=excluded.connection_id,assigned_at=excluded.assigned_at',
+        'INSERT INTO connection_assignments(task_id,role,family,connection_id,assigned_at) VALUES (?,?,?,?,?) ON CONFLICT(task_id,role,family) DO UPDATE SET connection_id=excluded.connection_id,assigned_at=excluded.assigned_at',
       )
-      .run(value.taskId, value.role, value.connectionId, TimestampSchema.parse(at));
+      .run(value.taskId, value.role, value.family, value.connectionId, TimestampSchema.parse(at));
   }
 
   designSystem(projectId: string): DesignSystemRecord | undefined {

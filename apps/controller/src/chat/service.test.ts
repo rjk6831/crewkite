@@ -25,34 +25,35 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type {
-  AcceptanceAttempt,
-  AgentEvent,
-  Artifact,
-  BillingMode,
-  ChatAttachment,
-  ChatCatalogRead,
-  ChatCheckRun,
-  ChatCrew,
-  ChatFamily,
-  ChatHandoffMode,
-  ChatModelSelection,
-  ChatThread,
-  ChatThreadRead,
-  ChatToolKind,
-  ChatTurn,
-  ChatTurnEventsRead,
-  CommandResult,
-  Connection,
-  ConnectionAssignment,
-  DependencyPreparation,
-  DesignSystem,
-  Event,
-  GraphId,
-  PlanRecipe,
-  Project,
-  RemoteEffect,
-  Task,
+import {
+  type AcceptanceAttempt,
+  type AgentEvent,
+  type Artifact,
+  type BillingMode,
+  type ChatAttachment,
+  type ChatCatalogRead,
+  type ChatCheckRun,
+  type ChatCrew,
+  type ChatFamily,
+  type ChatHandoffMode,
+  type ChatModelSelection,
+  type ChatThread,
+  type ChatThreadRead,
+  type ChatToolKind,
+  type ChatTurn,
+  type ChatTurnEventsRead,
+  type CommandResult,
+  type Connection,
+  type ConnectionAssignment,
+  ConnectionFamilySchema,
+  type DependencyPreparation,
+  type DesignSystem,
+  type Event,
+  type GraphId,
+  type PlanRecipe,
+  type Project,
+  type RemoteEffect,
+  type Task,
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import {
@@ -2055,7 +2056,7 @@ test('a grant answers again only on the provider and sign-in it was given on', {
   on.store.transaction(() => {
     on.store.deleteConnectionAssignments(on.taskId, 'thread');
     on.store.putConnectionAssignment(
-      { taskId: on.taskId, role: 'reviewer', connectionId },
+      { taskId: on.taskId, role: 'reviewer', family: 'anthropic', connectionId },
       on.clock.now(),
     );
   });
@@ -5617,7 +5618,10 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
       },
       stamp,
     );
-    store.putConnectionAssignment({ taskId, role: 'builder', connectionId }, stamp);
+    store.putConnectionAssignment(
+      { taskId, role: 'builder', family: 'openai', connectionId },
+      stamp,
+    );
     store.putDesignFinding(
       {
         id: recordId('dsf'),
@@ -13465,7 +13469,12 @@ function assignConnection(
   store.transaction(() => {
     store.putConnection(connection, connection.observedAt ?? '2026-10-23T09:00:00.000Z');
     store.putConnectionAssignment(
-      { taskId, role, connectionId: connection.connectionId },
+      {
+        taskId,
+        role,
+        family: ConnectionFamilySchema.parse(connection.family),
+        connectionId: connection.connectionId,
+      },
       '2026-10-23T09:00:00.000Z',
     );
   });
