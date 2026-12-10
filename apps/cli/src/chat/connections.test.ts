@@ -9,7 +9,7 @@ import {
 } from '@crewkite/contracts';
 import { type ChatTransport, chatClient } from './client.ts';
 import { terminalActor } from './connect.ts';
-import { runConnectionsCommand } from './connections.ts';
+import { connectionsText, runConnectionsCommand } from './connections.ts';
 import { runThreadCommand } from './scripting.ts';
 
 const taskId = 'tsk_01KA0000000000000000000001';
@@ -170,5 +170,30 @@ test('use-account names the set and assigns it only with --confirm', async () =>
   assert.deepEqual(
     sent.map(({ command, payload }) => ({ command, payload })),
     [{ command: 'AssignAccountSet', payload: { taskId, set: 2, consent: 'explicit' } }],
+  );
+});
+
+test('connections lists a second account as the app names it, with Preview, beside API connections', () => {
+  const second: Connection = {
+    ...connection,
+    connectionId: 'con_01KA0000000000000000000003',
+    family: 'openai',
+    billingMode: 'subscription',
+    profileId: 'account-01ka0000000000000000000003',
+    label: undefined,
+    keepConnected: true,
+    observedMode: 'subscription',
+  };
+  const text = connectionsText({
+    connections: [connection, second],
+    assignments: [],
+    spend: [],
+    loginLines: [],
+    usage: [],
+  });
+  assert.match(text, /^con_01KA0000000000000000000002 {2}Client work \(Anthropic\)$/m);
+  assert.match(
+    text,
+    /^con_01KA0000000000000000000003 {2}OpenAI account 2 \(Preview\)\n {2}Ready, Subscription\. Keep connected on\.$/m,
   );
 });

@@ -1,12 +1,16 @@
 import { parseArgs } from 'node:util';
 import {
   AddConnectionPayloadSchema,
+  accountName,
   CLI_EXIT,
+  CONNECTION_COPY,
   type CommandResult,
+  type Connection,
   ConnectionAddedSchema,
   type ConnectionsRead,
   ConnectionsReadSchema,
 } from '@crewkite/contracts';
+import { familyName } from '../../../desktop/src/renderer/family-name.ts';
 import {
   connectionAttention,
   connectionName,
@@ -63,20 +67,38 @@ export const sentences = (parts: (string | null | false)[]) =>
     .map((part) => part.replace(/\.$/, ''))
     .join('. ')}.`;
 
-/** Each API connection in two lines, and its sign-in line while it needs one. */
+/** A second subscription account is named the way the app names it, and says it is a preview. */
+const isSecondAccount = (connection: Connection) => connection.billingMode === 'subscription';
+
+function secondAccountStatus(connection: Connection) {
+  if (connection.readiness === 'disconnected') return 'Disconnected';
+  if (connection.observedMode === null) return 'Sign-in not confirmed';
+  if (connection.observedMode !== 'subscription' || connection.readiness !== 'ready')
+    return CONNECTION_COPY.accountSignInChanged;
+  return `Ready, ${observedModeText('subscription')}`;
+}
+
+/** Each API connection and second account in two lines, and its sign-in line while it needs one. */
 export function connectionsText(read: ConnectionsRead): string {
   return read.connections
-    .filter(isApiConnection)
+    .filter((connection) => isApiConnection(connection) || isSecondAccount(connection))
     .map((connection) => {
       const line = read.loginLines.find((row) => row.connectionId === connection.connectionId);
+      const second = isSecondAccount(connection);
       const spend = read.spend.find((row) => row.connectionId === connection.connectionId);
-      const status = connectionAttention(connection) ?? `Ready, ${observedModeText('api')}`;
+      const status = second
+        ? secondAccountStatus(connection)
+        : (connectionAttention(connection) ?? `Ready, ${observedModeText('api')}`);
       return [
-        `${connection.connectionId}  ${connectionName(connection)}`,
+        `${connection.connectionId}  ${
+          second
+            ? `${accountName(familyName(connection.family), 2)} (${CONNECTION_COPY.preview})`
+            : connectionName(connection)
+        }`,
         `  ${sentences([
           status,
           `Keep connected ${connection.keepConnected ? 'on' : 'off'}`,
-          spendText(spend?.spend ?? null),
+          second ? null : spendText(spend?.spend ?? null),
         ])}`,
         // The OpenAI sign-in is a block of several lines, so each one is indented under the label.
         ...(connection.readiness === 'needs-attention' && line
