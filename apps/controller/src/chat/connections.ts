@@ -8,7 +8,6 @@ import {
   type CommandResult,
   type Connection,
   type ConnectionFamily,
-  ConnectionFamilySchema,
   type ConnectionRole,
   type ConnectionsRead,
   MAX_CONNECTIONS,
@@ -307,12 +306,24 @@ export class Connections {
       mode === 'subscription' &&
       connection.billingMode === 'subscription' &&
       (await this.client.sameAsPrimary?.(connection).catch(() => false))
-    )
+    ) {
+      // A ready account that was signed in to the first account since stops admitting turns now.
+      this.store.transaction(() => {
+        const current = this.store.connection(connectionId);
+        if (!current || current.readiness === 'disconnected') return;
+        this.dropGrants(connectionId);
+        this.put({
+          ...current,
+          proofGeneration: current.proofGeneration + 1,
+          readiness: 'needs-attention',
+        });
+      });
       return {
         outcome: 'blocked',
         reason: 'duplicate-account',
         next: `${CONNECTION_COPY.duplicateAccount} Sign this profile in to your other account, then check again.`,
       };
+    }
     let saved: Connection | undefined;
     try {
       saved = this.record(connectionId, mode, reconnect);
@@ -384,19 +395,11 @@ export class Connections {
   /** Only the person's explicit choice reaches here. The contract refuses any other consent. */
   assign(taskId: string, role: ConnectionRole, connectionId: string) {
     this.thread(taskId);
-    const family = ConnectionFamilySchema.safeParse(this.find(connectionId).family);
-    if (!family.success)
-      throw new ConnectionsRefused(
-        'connection-family',
-        'Only an OpenAI or Anthropic connection can be assigned.',
-      );
-    this.store.putConnectionAssignment(
-      { taskId, role, family: family.data, connectionId },
-      this.now(),
-    );
+    const { family } = this.find(connectionId);
+    this.store.putConnectionAssignment({ taskId, role, family, connectionId }, this.now());
   }
 
-  unassign(taskId: string, role: ConnectionRole, family?: ConnectionFamily) {
+  unassign(taskId: string, role: ConnectionRole, family?: ChatFamily) {
     this.thread(taskId);
     this.store.deleteConnectionAssignments(taskId, role, family);
   }

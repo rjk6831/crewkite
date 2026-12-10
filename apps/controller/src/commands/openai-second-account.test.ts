@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import {
+  type NativeProfileResolution,
+  unavailableNativeProfile,
+} from '../providers/openai/profile.ts';
+import { fixture, fixtureModel } from '../providers/openai/replacement-fixture.ts';
+import { fixtureClientHash, setup } from '../store/controller-fixture.ts';
+import { SIGN_IN_ANSWER_MS } from './openai-connection.ts';
+
+const profile = {
+  ...unavailableNativeProfile(),
+  facts: {
+    ...unavailableNativeProfile().facts,
+    available: true,
+    reason: 'available',
+    model: fixtureModel,
+    clientVersion: process.version,
+  },
+  client: { executable: process.execPath, version: process.version, sha256: fixtureClientHash },
+  environment: {},
+  locationHash: '1'.repeat(64),
+} satisfies NativeProfileResolution;
+
+type Home = {
+  account: unknown;
+  loginError?: string;
+  /** The client never answers account/login/start. */
+  loginSilent?: boolean;
+  limits?: unknown;
+};
+const chatgpt = (email: string | null) => ({
+  account: { type: 'chatgpt', planType: 'plus', ...(email ? { email } : {}) },
+  requiresOpenaiAuth: true,
+});
+const limits = (used: number) => ({
+  ordinaryUsageAllowed: true,
+  rateLimits: {},
+  rateLimitsByLimitId: {
+    codex: {
+      limitId: 'codex',
+      primary: { usedPercent: used, windowDurationMins: 300, resetsAt: 1792231983 },
+      credits: { hasCredits: true, unlimited: false, balance: '4' },
+    },
+  },
+});
+
+// A scripted app-server that answers by the home it runs in, and logs every request with that
+// home's folder name. The first sign-in's home is `codex-home`.
+const peer = (homes: Record<string, Home>, log: string) =>
+  fixture.replace(
+    '  let result = replies[message.method];',
+    `  const home = require('node:path').basename(process.env.CODEX_HOME || '');
+  const homes = ${JSON.stringify(homes)};
+  const own = homes[home] || {};
+  require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({ home, method: message.method }) + '\\n');
+  const send = (body) => { process.stdout.write(JSON.stringify({ id: message.id, ...body }) + '\\n'); };
+  if (message.method === 'account/read' && own.account) { send({ result: own.account }); return; }
+  if (message.method === 'account/rateLimits/read' && own.limits) { send({ result: own.limits }); return; }
+  if (message.method === 'account/login/start') {
+    if (own.loginSilent) return;
+    if (own.loginError) send({ error: { code: -32000, message: own.loginError } });
+    else send({ result: { loginId: 'login-1', authUrl: 'https://auth.example.test/' + home } });
+    return;
+  }
+  let result = replies[message.method];`,
+  );
+
+async function withHomes(
+  t: Parameters<typeof setup>[0],
+  homes: (id: string) => Record<string, Home>,
+  /** Delays the controller's schedule fires at once for, so a deadline passes with no wait. */
+  fire: number[] = [],
+) {
+  mkdirSync(resolve('internal'), { recursive: true });
+  const person = mkdtempSync(join(resolve('internal'), 'second-account-'));
+  t.after(() => rmSync(person, { recursive: true, force: true }));
+  const home = join(person, 'home');
+  const log = join(person, 'requests.log');
+  const ownProfile = { ...profile, environment: { HOME: person, CREWKITE_HOME: home } };
+  let script = peer({}, log);
+  const children: ChildProcess[] = [];
+  const context = await setup(t, {
+    home,
+    nativeProfiles: () => [ownProfile],
+    openAiUsageClient: () => ownProfile,
+    googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
+    schedule: (work, milliseconds) => {
+      if (!fire.includes(milliseconds)) return () => {};
+      const timer = setImmediate(work);
+      return () => clearImmediate(timer);
+    },
+    openAiUsageSpawn: (executable, args, options) => {
+      const child = spawn(
+        executable,
+        ['-e', script, 'success', args.at(-1) === 'list' ? 'features' : 'prepare'],
+        options,
+      );
+      children.push(child);
+      return child;
+    },
+  });
+  const added = await context.controller.execute(
+    context.command('AddConnection', { family: 'openai', billingMode: 'subscription' }, 0) as never,
+    'local-owner',
+  );
+  const connectionId = (added.data as { connection: { connectionId: string; profileId: string } })
+    .connection;
+  script = peer(homes(connectionId.profileId), log);
+  const run = (name: string, payload: object) =>
+    context.controller.execute(context.command(name, payload, 0) as never, 'local-owner');
+  const requests = () =>
+    readFileSync(log, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { home: string; method: string });
+  return {
+    ...context,
+    children,
+    id: connectionId.connectionId,
+    profileId: connectionId.profileId,
+    run,
+    requests,
+  };
+}
+
+test('a sign-in for the second account runs in its own home and never touches the first', async (t) => {
+  const { run, id, profileId, requests } = await withHomes(t, (own) => ({
+    [own]: { account: chatgpt(null) },
+  }));
+  const result = await run('SignInConnection', { connectionId: id, consent: 'explicit' });
+  assert.equal(result.outcome, 'applied');
+  assert.equal(result.next, `Open this page to sign in: https://auth.example.test/${profileId}`);
+  const homes = new Set(requests().map((request) => request.home));
+  assert.deepEqual([...homes], [profileId]);
+});
+
+test('a refusal such as the device limit shows in the provider words and is not retried', async (t) => {
+  const { run, id, requests } = await withHomes(t, (own) => ({
+    [own]: { account: chatgpt(null), loginError: 'Device limit reached' },
+  }));
+  const result = await run('SignInConnection', { connectionId: id, consent: 'explicit' });
+  assert.equal(result.outcome, 'blocked');
+  assert.equal(result.next, 'Device limit reached');
+  assert.equal(requests().filter((request) => request.method === 'account/login/start').length, 1);
+  assert.deepEqual([...new Set(requests().map((request) => request.home))].length, 1);
+});
+
+test('a second account whose home reports an API key is refused as a changed sign-in', async (t) => {
+  const { run, id } = await withHomes(t, (own) => ({
+    [own]: { account: { account: { type: 'apiKey' }, requiresOpenaiAuth: false } },
+  }));
+  const result = await run('ProveConnection', { connectionId: id });
+  assert.equal(result.outcome, 'blocked');
+  assert.equal(result.reason, 'mode-mismatch');
+});
+
+test('the same identity in both homes is refused as a duplicate', async (t) => {
+  const { run, id, controller } = await withHomes(t, (own) => ({
+    'codex-home': { account: chatgpt('One@example.test') },
+    [own]: { account: chatgpt('one@example.test') },
+  }));
+  const result = await run('ProveConnection', { connectionId: id });
+  assert.equal(result.reason, 'duplicate-account');
+  assert.notEqual(controller.store.connection(id)?.readiness, 'ready');
+});
+
+test('a different identity is accepted and kept on the connection', async (t) => {
+  const { run, id, controller } = await withHomes(t, (own) => ({
+    'codex-home': { account: chatgpt('one@example.test') },
+    [own]: { account: chatgpt('two@example.test') },
+  }));
+  const result = await run('ProveConnection', { connectionId: id });
+  assert.equal(result.outcome, 'applied');
+  assert.equal(controller.store.connection(id)?.identity, 'two@example.test');
+});
+
+test('a second account reads its own usage and a connection with no reading has no row', async (t) => {
+  const { controller, id, run } = await withHomes(t, (own) => ({
+    [own]: { account: chatgpt('two@example.test'), limits: limits(25) },
+  }));
+  assert.deepEqual(controller.store.connectionUsage(), []);
+  await run('ProveConnection', { connectionId: id });
+  await controller.refreshOpenAiConnectionUsage('connect');
+  const [row] = controller.store.connectionUsage();
+  assert.equal(row?.connectionId, id);
+  assert.deepEqual(
+    row?.windows.map(({ label, percent }) => ({ label, percent })),
+    [{ label: 'five-hour', percent: 75 }],
+  );
+});
+
+test('a client that never answers the sign-in is stopped and the command settles', async (t) => {
+  const { run, id, children } = await withHomes(
+    t,
+    (own) => ({ [own]: { account: chatgpt(null), loginSilent: true } }),
+    [SIGN_IN_ANSWER_MS],
+  );
+  const result = await run('SignInConnection', { connectionId: id, consent: 'explicit' });
+  assert.equal(result.outcome, 'blocked');
+  assert.equal(result.next, 'The OpenAI client did not answer the sign-in.');
+  const child = children.at(-1) as ChildProcess;
+  if (child.exitCode === null && child.signalCode === null) await once(child, 'close');
+});
