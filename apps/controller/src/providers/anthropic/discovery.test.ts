@@ -161,3 +161,19 @@ test('authentication discovery exposes only bounded metadata and grants no autho
     reason: 'invalid-command',
   });
 });
+
+// Claim: the email or account ID is kept only for a caller that asks, so no stored artifact
+// holds the person's identity.
+test('authentication metadata keeps the identity only when asked', () => {
+  const read = (identity?: boolean) =>
+    projectAuthStatus({
+      stdout: new TextEncoder().encode(
+        '{"authMethod":"claude.ai","email":"signed-in@example.test"}',
+      ),
+      stderrBytes: 0,
+      exitCode: 0,
+      identity,
+    });
+  assert.equal('identity' in read(), false);
+  assert.equal(read(true).identity, 'signed-in@example.test');
+});
