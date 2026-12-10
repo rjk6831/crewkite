@@ -5,7 +5,6 @@ import {
   type CommandResult,
   type Connection,
   type ConnectionAssignment,
-  ConnectionFamilySchema,
   type ConnectionRole,
   type ConnectionsRead,
 } from '@crewkite/contracts';
@@ -388,7 +387,7 @@ export function connectionsPreview(
           const row = {
             taskId: String(payload.taskId),
             role: payload.role as ConnectionRole,
-            family: ConnectionFamilySchema.parse(found.family),
+            family: found.family,
             connectionId: String(id),
           };
           assignments = [

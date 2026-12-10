@@ -115,6 +115,7 @@ function home(
     stopped,
     dropped,
     taskId: fixtures.task.id,
+    second,
   };
 }
 
@@ -530,4 +531,16 @@ test('a second account is one per provider and never the first sign-in again', a
   assert.equal(proof.outcome, 'blocked');
   assert.equal(proof.reason, 'duplicate-account');
   assert.equal(store.connection(connectionId)?.readiness, 'needs-attention');
+
+  // A ready second account later signed in to the first account stops admitting turns.
+  const other = home(t, { families: ['anthropic'] });
+  const second = other.run('AddConnection', { family: 'anthropic', billingMode: 'subscription' });
+  assert(second.data?.kind === 'connection-added');
+  const id = second.data.connection.connectionId;
+  other.modes.set(id, 'subscription');
+  assert.equal((await other.connections.prove(id, true)).outcome, 'applied');
+  assert.equal(other.store.connection(id)?.readiness, 'ready');
+  other.second.sameAsPrimary = true;
+  assert.equal((await other.connections.prove(id, true)).reason, 'duplicate-account');
+  assert.equal(other.store.connection(id)?.readiness, 'needs-attention');
 });

@@ -97,9 +97,7 @@ export function useCrewBilling(
         const family = read?.connections.find(
           (value) => value.connectionId === connectionId,
         )?.family;
-        return connectionId && (family === 'openai' || family === 'anthropic')
-          ? [{ role, connectionId, family }]
-          : [];
+        return connectionId && family ? [{ role, connectionId, family }] : [];
       })
     : (read?.assignments ?? []);
   return {

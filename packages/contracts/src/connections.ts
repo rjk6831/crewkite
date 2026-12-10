@@ -116,7 +116,7 @@ export type ConnectionRole = z.infer<typeof ConnectionRoleSchema>;
 export const ConnectionAssignmentSchema = z.strictObject({
   taskId: id('tsk'),
   role: ConnectionRoleSchema,
-  family: ConnectionFamilySchema,
+  family: ChatFamilySchema,
   connectionId: ConnectionIdSchema,
 });
 export type ConnectionAssignment = z.infer<typeof ConnectionAssignmentSchema>;
@@ -163,7 +163,7 @@ export const AssignConnectionPayloadSchema = z.strictObject({
 export const UnassignConnectionPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   role: ConnectionRoleSchema,
-  family: ConnectionFamilySchema.optional(),
+  family: ChatFamilySchema.optional(),
 });
 /**
  * Puts a thread on an account set. The person's choice in the composer or the Crew tab, or a
@@ -217,7 +217,7 @@ export const ConnectionsReadSchema = z.strictObject({
     .refine(subscriptionCountsFit, 'A provider holds one second account at most.'),
   assignments: z
     .array(ConnectionAssignmentSchema)
-    .max(ConnectionRoleSchema.options.length * ConnectionFamilySchema.options.length),
+    .max(ConnectionRoleSchema.options.length * ChatFamilySchema.options.length),
   /**
    * What the turns on each API connection cost, summed over every thread. A connection with no
    * turn yet has no row. It is never an allowance and never joins one.
