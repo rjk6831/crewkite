@@ -168,6 +168,7 @@ import { openAiCreditReading } from '../providers/openai/discovery.ts';
 import {
   OPENAI_SECOND_ACCOUNT,
   openAiApiLoginLine,
+  openAiSubscriptionLoginLine,
   startOpenAiAccountStep,
 } from '../providers/openai/login.ts';
 import {
@@ -223,6 +224,7 @@ import { NativeLaunchCommands } from './native-launch.ts';
 import { NativePlanCommands } from './native-plans.ts';
 import { NativePrepareCommands } from './native-prepare.ts';
 import { NativeRunCommands } from './native-runs.ts';
+import { OpenAiConnectionCommands } from './openai-connection.ts';
 import { ProjectCommands } from './projects.ts';
 import { ProviderCommands } from './providers.ts';
 import { RecoveryCommands } from './recovery.ts';
@@ -1013,7 +1015,7 @@ export class Controller {
   }
 
   private connectionsRuntime?: Connections;
-  private connections(): Connections {
+  connections(): Connections {
     // A connection's profile folder sits under the state root its turns' environment names, so
     // the folder the person signs in to is the one its turns run in.
     const environment = (connection: Connection) =>
@@ -1037,10 +1039,16 @@ export class Controller {
         loginLine: (connection) =>
           connection.family === 'anthropic'
             ? anthropicApiLoginLine(environment(connection), connection.profileId)
-            : openAiApiLoginLine(environment(connection), connection.profileId),
+            : connection.billingMode === 'subscription'
+              ? openAiSubscriptionLoginLine(environment(connection), connection.profileId)
+              : openAiApiLoginLine(environment(connection), connection.profileId),
         readMode: (connection) => this.readConnectionMode(connection),
         secondAccount: (family) =>
           family === 'openai' ? OPENAI_SECOND_ACCOUNT : ANTHROPIC_SECOND_ACCOUNT,
+        sameAsPrimary: (connection) =>
+          connection.family === 'openai'
+            ? this.openAiSameAsPrimary(connection)
+            : Promise.resolve(false),
         signOut: (connection) =>
           connection.family === 'anthropic'
             ? this.signOutAnthropicConnection(connection)
@@ -1061,6 +1069,10 @@ export class Controller {
   private async readConnectionMode(
     connection: Connection,
   ): Promise<BillingMode | null | undefined> {
+    if (connection.family === 'openai' && connection.billingMode === 'subscription')
+      return connection.backend === 'native-client'
+        ? this.readOpenAiSubscription(connection)
+        : undefined;
     if (connection.billingMode !== 'api' || connection.backend !== 'native-client') return;
     const profile =
       connection.family === 'openai'
@@ -1098,34 +1110,12 @@ export class Controller {
   }
 
   /**
-   * Forget on an OpenAI API connection signs out its own Codex home. The subscription sign-in has
-   * its own command, and no other family's client is touched here.
+   * Forget on an OpenAI connection signs out its own Codex home. The first sign-in has its own
+   * command, and no other family's client is touched here.
    */
   private async signOutOpenAiConnection(connection: Connection) {
-    if (
-      connection.family !== 'openai' ||
-      connection.billingMode !== 'api' ||
-      connection.backend !== 'native-client'
-    )
-      return;
-    const profile = this.options.openAiUsageClient?.();
-    if (!profile?.facts.available || !profile.client || !profile.environment) return;
-    const directory = mkdtempSync(join(this.home, 'openai-sign-out-'));
-    try {
-      const handle = startOpenAiAccountStep(
-        {
-          ...profile.client,
-          directory,
-          repositoryRoot: this.home,
-          environment: { ...profile.environment, CREWKITE_CODEX_PROFILE: connection.profileId },
-        },
-        'sign-out',
-        { schedule: this.options.schedule, spawn: this.options.openAiUsageSpawn },
-      );
-      await handle.result;
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
+    if (connection.family !== 'openai' || connection.backend !== 'native-client') return;
+    await this.signOutOpenAiConnectionHome(connection);
   }
 
   /**
@@ -1170,9 +1160,9 @@ export class Controller {
    * lands: a pair closes on the first reading after its turn ends. Reads of the log only read. A
    * fresh reading is used as it is (ADR 0069).
    */
-  private readAndSweep(family: ChatFamily): Promise<unknown> | undefined {
+  private readAndSweep(family: ChatFamily, taskId?: string): Promise<unknown> | undefined {
     if (this.readingFresh(family)) return undefined;
-    const read = this.readAfterTurn(family);
+    const read = this.readAfterTurn(family, taskId);
     const sweep = () => {
       try {
         this.turnUsage().sweep();
@@ -1253,7 +1243,7 @@ export class Controller {
       },
       // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
       // before the next turn on the family, and asks again while it waits (ADR 0069).
-      onTurnSettled: (family) => void this.readAndSweep(family),
+      onTurnSettled: (family, taskId) => void this.readAndSweep(family, taskId),
       readUsage: (family) => this.readAndSweep(family),
       turnUsage: this.turnUsage(),
       launchRead: (family) => this.launchReads.get(family),
@@ -2245,7 +2235,9 @@ export class Controller {
           this.connections().record(connectionId, mode, false, proofGeneration);
         } catch {}
       },
-      onUsage: (usage) => {
+      onUsage: (usage, connectionId) => {
+        // A second account's credits are its own. They never stand in for the first sign-in's.
+        if (connectionId) return;
         const reading = openAiCreditReading(usage);
         if (reading) this.openAiTurnCredits = { ...reading, observedAt: this.now() };
       },
@@ -2602,7 +2594,23 @@ export class Controller {
     // A proof waits on the client and records only what it says, so it keeps no receipt. Running
     // it again reads the mode again.
     if (command.command === 'ProveConnection')
-      return this.connections().prove(command.payload.connectionId, true);
+      return this.connections()
+        .prove(command.payload.connectionId, true)
+        .then((result) => {
+          const id = command.payload.connectionId;
+          if (this.store.connection(id)?.family !== 'openai') return result;
+          if (result.outcome === 'applied') void this.refreshOpenAiConnectionUsage('connect');
+          // A sign-in the provider refused leaves the home signed out. The check says why in the
+          // provider's words.
+          const refusal = result.reason === 'signed-out' ? this.openAiSignInRefusal(id) : null;
+          return refusal ? { ...result, next: refusal } : result;
+        });
+    if (command.command === 'DisconnectConnection')
+      this.stopOpenAiConnectionSignIn(command.payload.connectionId);
+    if (command.command === 'SignInConnection') {
+      const connection = this.store.connection(command.payload.connectionId);
+      if (connection?.family === 'openai') return this.signInOpenAiConnection(connection);
+    }
     if (command.command === 'SignOutOpenAi') return this.signOutOpenAi(command);
     if (command.command === 'SignOutProvider') return this.signOutProvider(command);
     if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage')
@@ -2938,6 +2946,7 @@ export class Controller {
         runtime.worker.child.stdin.end();
       }
     }
+    native.push(...this.stopOpenAiConnectionWork());
     this.revokeLocalSecret();
     if (this.localOperation) {
       this.localOperation.stopped = true;
@@ -3930,6 +3939,7 @@ export class Controller {
 export interface Controller
   extends ProjectCommands,
     UsageCommands,
+    OpenAiConnectionCommands,
     ProviderCommands,
     RunCommands,
     CombinedCommands,
@@ -3948,6 +3958,7 @@ export interface Controller
 for (const part of [
   ProjectCommands,
   UsageCommands,
+  OpenAiConnectionCommands,
   ProviderCommands,
   RunCommands,
   CombinedCommands,
