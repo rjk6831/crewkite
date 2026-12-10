@@ -662,7 +662,7 @@ test('rate limit frames from a connection turn name the connection', async (t) =
     const turn = run(
       [
         'read',
-        { out: init() },
+        { out: { ...init(), apiKeySource: 'none' } },
         {
           out: {
             type: 'rate_limit_event',

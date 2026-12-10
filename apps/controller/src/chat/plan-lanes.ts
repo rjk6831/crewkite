@@ -17,12 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
-import {
-  type ChatFamily,
-  type ChatPlanState,
-  MAX_PLAN_CONFLICTS,
-  planOrder,
-} from '@crewkite/contracts';
+import { type ChatPlanState, MAX_PLAN_CONFLICTS, planOrder } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import {
   blobToFile,
@@ -54,13 +49,15 @@ type StartState = (NonNullable<State> & { bytes?: number }) | null;
 
 /**
  * The slices that may open their builder turn now, in plan order: queued, every dependency done,
- * and assigned to a family with no open turn. Two ready slices on one family run one after the other, so
+ * and assigned to a route with no open turn. Two ready slices on one route run one after the other, so
  * at most one of them is picked. Nothing starts while a slice is blocked, since its resolve turn
  * edits the thread copy that a new slice would copy.
  */
 export function readySlices(
   plan: Pick<ChatPlanState, 'slices'>,
-  busy: ReadonlySet<ChatFamily>,
+  busy: ReadonlySet<string>,
+  /** The route a slice runs on: its connection, else its family. Missing keys slices by family. */
+  routeOf: (slice: Slice) => string | undefined = (slice) => slice.assignment?.family,
 ): Slice[] {
   if (plan.slices.some((slice) => slice.status === 'blocked')) return [];
   const done = new Set(plan.slices.filter((s) => s.status === 'done').map((s) => s.id));
@@ -68,11 +65,11 @@ export function readySlices(
   const ready: Slice[] = [];
   for (const id of order(plan)) {
     const slice = plan.slices.find((value) => value.id === id) as Slice;
-    const family = slice.assignment?.family;
+    const route = routeOf(slice);
     if (slice.status !== 'queued' || !slice.depends.every((dep) => done.has(dep))) continue;
     // A slice with no family has nothing to run on. The runner stops the plan over it.
-    if (!family || taken.has(family)) continue;
-    taken.add(family);
+    if (!route || taken.has(route)) continue;
+    taken.add(route);
     ready.push(slice);
   }
   return ready;
