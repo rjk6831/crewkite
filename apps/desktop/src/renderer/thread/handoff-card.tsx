@@ -12,6 +12,7 @@ import {
 import { useEffect, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { ExternalLink } from '../external-link.tsx';
+import { shortTime } from '../format-time.ts';
 import {
   configureThread,
   continueOnAccount,
@@ -19,13 +20,7 @@ import {
   readCatalog,
   type ThreadSource,
 } from './commands.ts';
-import {
-  type LimitOffer,
-  offerChoices,
-  resetStart,
-  setPauseActions,
-  startTime,
-} from './handoff-offer.ts';
+import { type LimitOffer, offerChoices, resetStart, startTime } from './handoff-offer.ts';
 import './handoff-card.css';
 
 const reason = (failure: unknown, fallback: string) =>
@@ -182,6 +177,7 @@ export function SetPauseCard({
   pause,
   chosen,
   startAt,
+  handoffMode,
   onContinued,
 }: {
   source: ThreadSource;
@@ -192,6 +188,7 @@ export function SetPauseCard({
   /** The set the person moved to, once they did. */
   chosen: AccountSet | null;
   startAt?: ChatThread['startAt'];
+  handoffMode?: ChatThread['handoffMode'];
   onContinued: (set: AccountSet) => void;
 }) {
   const [busy, setBusy] = useState<AccountSet | ChatFamily | 'wait' | null>(null);
@@ -218,11 +215,10 @@ export function SetPauseCard({
       </section>
     );
   if (!pause) return null;
-  const actions = setPauseActions(pause);
   const capped = new Set(pause.capped.map(({ family }) => family));
   const choices = catalog
     ? [...capped]
-        .flatMap((family) => offerChoices(catalog, family))
+        .flatMap((family) => offerChoices(catalog, family, handoffMode))
         .filter(
           (choice, at, all) =>
             !capped.has(choice.family) &&
@@ -260,7 +256,7 @@ export function SetPauseCard({
             <li key={`${family}-${account}`}>
               <span className="th-offer-account">{accountName(familyName(family), account)}</span>
               <span className="th-muted">
-                {resetsAt ? `Resets ${startTime(resetsAt)}` : 'Reset time unknown'}
+                {resetsAt ? `Resets ${shortTime(resetsAt)}` : 'Reset time unknown'}
               </span>
               {page && <ExternalLink href={page}>{familyName(family)} usage page</ExternalLink>}
             </li>
@@ -268,7 +264,7 @@ export function SetPauseCard({
         })}
       </ul>
       <div className="th-offer-options">
-        {actions.includes('continue') && pause.other !== null && (
+        {pause.other !== null && (
           <button
             type="button"
             className="th-offer-option"

@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { shortTime } from '../format-time.ts';
 import type { Workspace } from '../source.ts';
+import { usePinnedToOne } from '../thread/account-set.tsx';
 import {
   addConnection,
   disconnectConnection,
@@ -34,9 +35,9 @@ import {
   secondAccount,
   signInChangedText,
 } from './connection-view.ts';
-import { onPinSetOne, readPinSetOne, writePinSetOne } from './preferences.ts';
+import { writePinSetOne } from './preferences.ts';
 import { CreditSwitch } from './provider-card.tsx';
-import { connectionsChanged, useConnections } from './use-catalog.ts';
+import { connectionsChanged, useConnections, useConnectionsFailed } from './use-catalog.ts';
 
 const SIGN_IN_STEP = 'Run this in your terminal, then choose Check sign-in.';
 // The OpenAI block asks for the key in the terminal with echo off.
@@ -80,6 +81,7 @@ export function ProviderAccounts({
 }) {
   const ids = useId();
   const read = useConnections(source, changed);
+  const readFailed = useConnectionsFailed(source);
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState<'second' | 'api' | null>(null);
   const [note, setNote] = useState<Note | null>(null);
@@ -134,9 +136,18 @@ export function ProviderAccounts({
         <span>{count === 0 ? 'First sign-in only' : `${count + 1} accounts`}</span>
       </div>
       {read === null ? (
-        <p className="st-note" role="status">
-          Reading accounts.
-        </p>
+        readFailed ? (
+          <p className="st-error" role="status">
+            The accounts could not be read.{' '}
+            <button type="button" className="button secondary" onClick={() => connectionsChanged()}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <p className="st-note" role="status">
+            Reading accounts.
+          </p>
+        )
       ) : (
         <>
           <p className="st-note">{SECOND_ACCOUNT_NOTE}</p>
@@ -402,19 +413,17 @@ export function AccountRow({
       <div className="st-row">
         <div className="st-field">
           <span className="st-name st-account-name">
-            <span className="st-truncate" id={`${ids}-name`} title={name}>
+            {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut text from the title */}
+            <span className="st-truncate" id={`${ids}-name`} title={name} tabIndex={0}>
               {second ? name : (connection.label ?? name)}
             </span>
-            {second && (
-              <span className="st-pill" title={CONNECTION_COPY.previewDetail}>
-                {CONNECTION_COPY.preview}
-              </span>
-            )}
+            {second && <span className="st-pill">{CONNECTION_COPY.preview}</span>}
           </span>
           <small className="st-hint">
             {second && connection.identity && (
               <>
-                <span className="st-truncate st-identity" title={connection.identity}>
+                {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut text from the title */}
+                <span className="st-truncate st-identity" title={connection.identity} tabIndex={0}>
                   {connection.identity}
                 </span>
                 {' · '}
@@ -613,20 +622,17 @@ function SignInLine({
  */
 export function PinSetOne({ source, changed }: { source: ThreadSource; changed: unknown }) {
   const read = useConnections(source, changed);
-  const [pinned, setPinned] = useState(() => readPinSetOne());
-  useEffect(() => onPinSetOne(() => setPinned(readPinSetOne())), []);
+  const pinned = usePinnedToOne();
   if (!read?.connections.some(isSecondAccount)) return null;
   return (
     <div className="st-row">
-      <div className="st-field">
-        <RowSwitch
-          label={CONNECTION_COPY.pinSetOne}
-          hint="The composer suggests the set with more room. This keeps every new thread on set 1 until you choose set 2 yourself."
-          checked={pinned}
-          disabled={false}
-          onChange={(next) => writePinSetOne(next)}
-        />
-      </div>
+      <RowSwitch
+        label={CONNECTION_COPY.pinSetOne}
+        hint="The composer suggests the set with more room. This keeps every new thread on set 1 until you choose set 2 yourself."
+        checked={pinned}
+        disabled={false}
+        onChange={(next) => writePinSetOne(next)}
+      />
     </div>
   );
 }

@@ -185,7 +185,7 @@ test('a new thread starts on the set with more room unless set 1 is pinned', () 
       false,
       1,
     ],
-    ['no catalog yet', null, withSecond(70, 60), false, 2],
+    ['no catalog yet', null, withSecond(70, 60), false, 1],
   ];
   for (const [name, catalog, connections, pinned, expected] of rows)
     assert.equal(newThreadSet(catalog, connections, pinned), expected, name);

@@ -250,6 +250,8 @@ export function newThreadSet(
   pinnedToOne: boolean,
   modelFor?: (family: ChatFamily) => string | null,
 ): AccountSet {
+  // Until the catalog reads, set 1 shows, so the chip does not flicker to set 2 and back.
+  if (!catalog) return 1;
   return suggestedSet(setTightest(catalog, read, modelFor), hasSecondAccount(read), pinnedToOne);
 }
 

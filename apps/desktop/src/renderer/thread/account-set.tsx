@@ -109,7 +109,12 @@ export function SetChip({
           Set {set}
         </button>
       ))}
-      {names && <span className="th-set-hand">{names}</span>}
+      {names && (
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut name from the title
+        <span className="th-set-hand" tabIndex={0} title={names}>
+          {names}
+        </span>
+      )}
     </div>
   );
 }

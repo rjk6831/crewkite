@@ -752,6 +752,7 @@ function ThreadBody({
                       pause={pause}
                       chosen={chosenSet}
                       startAt={thread?.startAt}
+                      handoffMode={thread?.handoffMode}
                       onContinued={(set) => setContinued({ turnId: pause?.turnId ?? null, set })}
                     />
                   )}

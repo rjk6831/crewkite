@@ -290,11 +290,21 @@ export function AccountChoice({
         disabled={busy || disabled}
         onChange={(event) => void change(family, event.target.value === '2' ? 2 : 1)}
       >
-        {readyAccounts(read, family).map((value) => (
-          <option key={value} value={value}>
-            {accountName(familyName(family), value)}
-          </option>
-        ))}
+        {readyAccounts(read, family)
+          // The set puts the thread on account 2 and no hand assignment can undo that, so
+          // account 1 is left out rather than offered and refused.
+          .filter(
+            (value) =>
+              value === account ||
+              value === 2 ||
+              account !== 2 ||
+              read?.assignments.some((row) => row.role === slot && row.family === family),
+          )
+          .map((value) => (
+            <option key={value} value={value}>
+              {accountName(familyName(family), value)}
+            </option>
+          ))}
       </Select>
     </span>
   ));

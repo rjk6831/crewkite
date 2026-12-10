@@ -68,6 +68,12 @@ export function useConnections(
   return snapshot;
 }
 
+/** True while the last connections read failed and none has succeeded since. */
+export function useConnectionsFailed(source: ThreadSource | undefined, taskId?: string | null) {
+  const read = useMemo(() => connectionRead(source, taskId), [source, taskId]);
+  return useSyncExternalStore(read.subscribe, read.getFailed);
+}
+
 /** Display time that ticks. A preview shows its fixtures at the time they were observed. */
 export function useClock(fixtureTime: number | null, intervalMs: number) {
   const [now, setNow] = useState(Date.now);
