@@ -14,6 +14,7 @@ import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import {
   type AcceptanceAttempt,
+  type AccountSet,
   type AgentEvent,
   AgentEventSchema,
   allowanceExhausted,
@@ -59,14 +60,18 @@ import {
   ChatTurnSchema,
   ChatTurnTokensSchema,
   COMPACT_HEAD,
+  CONNECTION_COPY,
   type Command,
   type CommandResult,
   type Connection,
+  ConnectionFamilySchema,
   type ConversationEntry,
   ConversationEntrySchema,
   type CopyStamp,
   canonicalJson,
+  chosenSetLine,
   compactLine,
+  continueOnSetLabel,
   creditsPaused,
   DEPENDENCIES_NEED_PREPARATION,
   type DependencyPreparation,
@@ -172,6 +177,17 @@ import {
   refusalWords,
   verdict,
 } from './acceptance.ts';
+import {
+  accountsRan,
+  capEvidence,
+  cappedAccounts,
+  cappedLine,
+  type RanOn,
+  reachesSibling,
+  routeKey,
+  threadCatalog,
+  turnRoute,
+} from './account-routes.ts';
 import {
   type ChatAdapter,
   type ChatHistoryEntry,
@@ -457,6 +473,8 @@ export type RecipeThreadSetup = {
   /** The first message. */
   request: string;
   expectedBase?: string;
+  /** The account set the recipe names (ADR 0075). Missing leaves the thread on set 1. */
+  accountSet?: AccountSet;
 };
 type CheckAnswer = 'allow' | 'allow-thread' | 'deny' | 'stop';
 /** How a screenshot pass ended. Only a captured pass gives the reviewer images. */
@@ -610,7 +628,8 @@ const HandoffSchema = z.strictObject({
   // model: another model of the same family was picked in the composer.
   // schedule: the loop's limit for `from` held a step back before `from` received it.
   // stop: the usage stop for `from` held a step back, at `left` percent left (ADR 0069).
-  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model']),
+  // chosen-set: the person moved the thread to the other account set from the limit card.
+  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'chosen-set']),
   left: z.number().int().min(1).max(99).optional(),
   // The writes with no settled result when a stop moved the thread. The packet names them so the
   // next provider does not start them again.
@@ -668,6 +687,9 @@ const chainWrite = (chain: ChatCrewChain) => `${chain.builderTurnId}:${chain.fix
 const START_UNREAD_MS = 24 * 3_600_000;
 const utcMinute = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace('T', ' ');
 const QUEUE_BYTES = 256 * 1024;
+/** The route a stored turn ran on: its connection, else its family (ADR 0075). */
+const ROUTE_SQL =
+  "COALESCE(json_extract(body,'$.connectionId'),json_extract(body,'$.selection.family'))";
 // The crew chain: each step is an ordinary turn on the text the matching action in the thread
 // sends. A review names its findings, a fixer runs on them, and two fix rounds is the most.
 const CREW_REVIEW = 'Review the current changes.';
@@ -1146,6 +1168,10 @@ export class ChatService {
     const base = this.head(task);
     if (!root || !base)
       return blocked('project-head-unavailable', 'Commit once in this project, then send again.');
+    // A recipe names its set and gets no suggestion (ADR 0075). The set applies the way the
+    // person's own choice does, before the first turn picks its account. A refused run removes
+    // the task, and its assignments with it.
+    if (setup.accountSet === 2) this.applySet(task, 2);
     if (setup.expectedBase && base !== setup.expectedBase)
       return blocked(
         'feature-base-moved',
@@ -1269,14 +1295,17 @@ export class ChatService {
     const stopped = thread.activeTurnId ? undefined : this.stoppedOnLimit(task.id);
     if (!stopped)
       return blocked('nothing-stopped', 'No message is waiting on a usage limit in this thread.');
-    // The reset CrewKite reads belongs to the family's own route. A connection's limit has none.
-    if (stopped.connectionId)
+    // The reset CrewKite reads belongs to the family's own route or a second account's windows.
+    // An API connection's limit has none.
+    if (this.onApi(stopped))
       return blocked(
         'assigned-connection',
         'This message ran on an assigned connection, which has no reset time CrewKite reads. Send it again when the connection can run.',
       );
     const { family, model } = stopped.selection;
-    const entry = this.deps.catalog(task.id).families.find((value) => value.family === family);
+    const entry = this.catalog(task.id, stopped.role).families.find(
+      (value) => value.family === family,
+    );
     const resetsAt = entry ? tightestAllowance(entry, model).resetsAt : null;
     if (!resetsAt || Date.parse(resetsAt) <= Date.parse(this.deps.now()))
       return blocked(
@@ -1341,7 +1370,8 @@ export class ChatService {
         }
         // A connection assigned while the start waited would run the message on its own billing,
         // and the reset that woke this start is the family's own.
-        if (this.route(taskId, stopped.role, start.family)) {
+        const route = this.route(taskId, stopped.role, start.family);
+        if (route && route.billingMode !== 'subscription') {
           this.endStart(
             task,
             thread,
@@ -1349,9 +1379,22 @@ export class ChatService {
           );
           return;
         }
-        const entry = this.deps
-          .catalog(taskId)
-          .families.find((value) => value.family === start.family);
+        // The reset that woke this start belongs to the account the message stopped on. A start
+        // never runs it on another account of the provider: only the person's own choice does.
+        if (
+          (route?.connectionId ?? null) !== (stopped.connectionId ?? null) ||
+          this.siblingBlocked(taskId, [stopped.role], start.family)
+        ) {
+          this.endStart(
+            task,
+            thread,
+            `${familyName[start.family]} start cancelled. This message no longer runs on the account it stopped on. Send it again to run it there.`,
+          );
+          return;
+        }
+        const entry = this.catalog(taskId, stopped.role).families.find(
+          (value) => value.family === start.family,
+        );
         const reading = entry ? tightestAllowance(entry, model) : null;
         if (!entry || reading?.percent == null || allowanceExhausted(entry, model)) {
           const now = Date.parse(this.deps.now());
@@ -1461,19 +1504,126 @@ export class ChatService {
         'nothing-to-compact',
         'This thread has no saved provider session, so there is nothing to compact.',
       );
-    this.putThread(task, { ...thread, sessions: [] });
+    this.dropSessions(task, thread);
+    return { outcome: 'applied' };
+  }
+
+  /**
+   * Drop the thread's saved sessions, all of them or those of `families`, with the line that names
+   * each family whose session went. Only those families take the compact brief until they finish
+   * a turn here again (ADR 0068).
+   */
+  private dropSessions(task: Task, thread: ChatThread, families?: readonly ChatFamily[]) {
+    const gone = ChatFamilySchema.options.filter(
+      (family) =>
+        (!families || families.includes(family)) &&
+        thread.sessions.some((session) => session.family === family),
+    );
+    if (!gone.length) return;
+    this.putThread(task, {
+      ...thread,
+      sessions: thread.sessions.filter((session) => !gone.includes(session.family)),
+    });
     this.appendEntry(task, {
       kind: 'chat-system',
       author: { kind: 'system', turnId: null },
-      // The line names each family whose session went, since only those take the compact brief
-      // until they finish a turn here again (ADR 0068).
-      text: compactLine(
-        ChatFamilySchema.options
-          .filter((family) => thread.sessions.some((session) => session.family === family))
-          .map((family) => familyName[family]),
-      ),
+      text: compactLine(gone.map((family) => familyName[family])),
     });
+  }
+
+  /**
+   * Put a thread on an account set in one transaction (ADR 0075). Set 1 is the first sign-ins and
+   * has no record, so any subscription connection the thread's slot holds goes. Set 2 assigns
+   * each family's second account to the thread's slot. A slot that holds an API connection stays,
+   * since that is a hand assignment. The saved session of a provider whose account changed goes
+   * too: a native session lives in one account's home and never resumes in another's. The time
+   * moves, so only turns after it count as accounts the thread ran on.
+   */
+  private applySet(task: Task, set: AccountSet) {
+    const store = this.deps.store;
+    const moved: ChatFamily[] = [];
+    for (const family of ConnectionFamilySchema.options) {
+      const slot = store
+        .connectionAssignments(task.id)
+        .find((value) => value.role === 'thread' && value.family === family);
+      const held = slot && store.connection(slot.connectionId);
+      if (held && held.billingMode !== 'subscription') continue;
+      const second =
+        set === 2
+          ? store
+              .connections()
+              .find((value) => value.family === family && value.billingMode === 'subscription')
+          : undefined;
+      if ((held?.connectionId ?? null) === (second?.connectionId ?? null)) continue;
+      store.deleteConnectionAssignments(task.id, 'thread', family);
+      if (second)
+        store.putConnectionAssignment(
+          { taskId: task.id, role: 'thread', family, connectionId: second.connectionId },
+          this.deps.now(),
+        );
+      moved.push(family);
+    }
+    // A start waiting for the old account's reset, and a set pause, end with the person's choice.
+    const { setPause: _paused, startAt: _waiting, ...rest } = this.thread(task.id);
+    this.putThread(task, { ...rest, accountSet: set, accountSetAt: this.deps.now() });
+    this.cancelStart(task.id);
+    return moved;
+  }
+
+  /**
+   * AssignAccountSet: the person's choice of set in the composer or the Crew tab. Only this
+   * command, ContinueOnAccount and a hand assignment change the account a thread runs on.
+   */
+  assignSet(payload: Payload<'AssignAccountSet'>): CommandResult {
+    const task = this.task(payload.taskId);
+    if (!task) return blocked('task-not-found');
+    const { thread, left } = this.checkedThread(task);
+    if (this.plans.holds(thread))
+      return blocked('thread-busy', 'Wait for the plan to finish or stop it, then change the set.');
+    if (left.length) return ownershipUnknown(left);
+    if (
+      payload.set === 2 &&
+      !this.deps.store.connections().some((value) => value.billingMode === 'subscription')
+    )
+      return blocked('no-second-account', 'Add a second account in Settings, then choose set 2.');
+    const moved = this.applySet(task, payload.set);
+    this.dropSessions(task, this.thread(task.id), moved);
     return { outcome: 'applied' };
+  }
+
+  /**
+   * ContinueOnAccount: the person's click on the limit card. It needs a set pause that offers this
+   * set. The thread moves to the set, its saved sessions go, and the stopped message runs again in
+   * a new native session from the tagged brief. The capped account's session is never resumed
+   * and no session file is copied. A pause the credit gate wrote has no stopped message, so the
+   * next send starts the fresh session.
+   */
+  continueOnAccount(payload: Payload<'ContinueOnAccount'>, effects: Effects): CommandResult {
+    const task = this.task(payload.taskId);
+    if (!task) return blocked('task-not-found');
+    const { thread, left } = this.checkedThread(task);
+    if (thread.setPause?.other !== payload.set)
+      return blocked(
+        'set-not-offered',
+        'Only the limit card offers the other set, and only when an account there has room.',
+      );
+    if (thread.activeTurnId) return blocked('turn-running', 'Stop the reply, then continue.');
+    if (this.plans.holds(thread))
+      return blocked('thread-busy', 'Wait for the plan to finish or stop it, then continue.');
+    if (left.length) return ownershipUnknown(left);
+    if (this.accepting(task.id)) return acceptanceRunning();
+    const stopped = this.stoppedOnLimit(task.id);
+    const from = this.answeredOn(task.id) ?? thread.selection?.family;
+    this.applySet(task, payload.set);
+    this.dropSessions(task, this.thread(task.id));
+    this.appendEntry(task, {
+      kind: 'chat-system',
+      author: { kind: 'system', turnId: null },
+      text: chosenSetLine(payload.set),
+    });
+    if (from) this.setHandoff(task.id, { from, reason: 'chosen-set' });
+    const resent = stopped ? this.resend(task, stopped, effects) : undefined;
+    return resent ? admitted(resent) : { outcome: 'applied' };
   }
 
   /**
@@ -3261,9 +3411,7 @@ export class ChatService {
     const asked = retried && this.findEntry(task.id, retried.userMessageId);
     if (retried && asked?.kind !== 'user-message')
       return blocked('message-missing', 'Ask the question again.');
-    const entry = this.deps
-      .catalog(task.id)
-      .families.find((value) => value.family === payload.family);
+    const entry = this.catalog(task.id).families.find((value) => value.family === payload.family);
     const model = payload.model ?? entry?.defaultModel ?? entry?.models[0]?.model;
     if (!model) return blocked('selection-unavailable', 'Pick a model for this provider first.');
     const effort = entry?.models.find((value) => value.model === model)?.defaultEffort ?? 'default';
@@ -3563,7 +3711,7 @@ export class ChatService {
     return {
       transaction: (work) => this.deps.store.transaction(work),
       call: (work) => this.call(work),
-      catalog: (taskId) => this.deps.catalog(taskId),
+      catalog: (taskId) => this.catalog(taskId),
       now: () => this.deps.now(),
       task: (taskId) => this.task(taskId),
       thread: (taskId) => this.thread(taskId),
@@ -3627,12 +3775,9 @@ export class ChatService {
           ? { billingMode: connection.billingMode, ready: !this.unready(connection) }
           : null;
       },
-      familyBusy: (family) =>
-        !!this.deps.store.db
-          .prepare(
-            "SELECT 1 FROM chat_turns WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.state') IN ('queued','running','waiting-permission') LIMIT 1",
-          )
-          .get(family),
+      familyBusy: (taskId, family, role) => this.routeBusy(this.routeKeyOf(taskId, role, family)),
+      routeOf: (taskId, family, role) => this.routeKeyOf(taskId, role, family),
+      sibling: (taskId, family, role) => this.siblingBlocked(taskId, [role], family),
       stopTurn: (taskId, turnId, why) => {
         const live = this.activeLive(taskId, turnId);
         // A turn opened in the same transaction has no live turn yet. Its launch reads this.
@@ -3882,7 +4027,7 @@ export class ChatService {
   }
 
   readCatalog(payload: Payload<'ReadChatCatalog'>): ChatCatalogRead {
-    return ChatCatalogReadSchema.parse(this.deps.catalog(payload.taskId));
+    return ChatCatalogReadSchema.parse(this.catalog(payload.taskId));
   }
 
   private thread(taskId: string): ChatThread {
@@ -4662,17 +4807,20 @@ export class ChatService {
               localPlan: planning && family === 'local',
             })
           : (caught?.prompt ?? prompt);
-    const entry = this.deps
-      .catalog(task.id)
-      .families.find((value) => value.family === turn.selection.family);
+    const entry = this.catalog(task.id, turn.role).families.find(
+      (value) => value.family === turn.selection.family,
+    );
     const connection = turn.connectionId ? this.deps.store.connection(turn.connectionId) : null;
     return {
       turnId: turn.id,
       taskId: task.id,
       role: turn.role,
       selection: turn.selection,
-      // The credit switch and the allowance reading belong to the family's own route.
-      ...(entry?.creditSpending === true && !connection ? { creditSpending: true } : {}),
+      // The credit switch and the allowance reading belong to the route the turn runs on: the
+      // family's own sign-in, or a second account's own switch. An API connection has neither.
+      ...(entry?.creditSpending === true && connection?.billingMode !== 'api'
+        ? { creditSpending: true }
+        : {}),
       ...(connection
         ? {
             connection: {
@@ -4706,7 +4854,10 @@ export class ChatService {
       readOnly: !writer,
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
       subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
-      allowanceLeft: connection ? null : this.allowanceLeft(task.id, turn.selection),
+      allowanceLeft:
+        connection?.billingMode === 'api'
+          ? null
+          : this.allowanceLeft(task.id, turn.selection, turn.role),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: this.deps.mcp?.compose({
@@ -4723,11 +4874,15 @@ export class ChatService {
   }
 
   /** CrewKite's reading of the tightest window the turn's family and model run on, or null. */
-  private allowanceLeft(taskId: string, selection: ChatModelSelection): number | null {
+  private allowanceLeft(
+    taskId: string,
+    selection: ChatModelSelection,
+    role: ChatRole,
+  ): number | null {
     try {
-      const entry = this.deps
-        .catalog(taskId)
-        .families.find((value) => value.family === selection.family);
+      const entry = this.catalog(taskId, role).families.find(
+        (value) => value.family === selection.family,
+      );
       return entry ? tightestAllowance(entry, selection.model).percent : null;
     } catch {
       return null;
@@ -5108,12 +5263,25 @@ export class ChatService {
   ): ChatFamily | null {
     const selection = this.pick(task, thread, message.selection, message.role, mode);
     if ('outcome' in selection) return null;
-    const busy = this.deps.store.db
+    const route = this.routeKeyOf(task.id, message.role ?? 'assistant', selection.family);
+    return this.routeBusy(route, task.id) ? selection.family : null;
+  }
+
+  /** The route a turn of this role on this family would run on: its connection, else the family. */
+  private routeKeyOf(taskId: string, role: ChatRole, family: ChatFamily): string {
+    return routeKey(this.route(taskId, role, family), family);
+  }
+
+  /**
+   * Whether a turn is open on the route, in any thread but `except`. One turn runs per route, so
+   * a thread on OpenAI account 1 and another on account 2 answer side by side.
+   */
+  private routeBusy(route: string, except?: string): boolean {
+    return !!this.deps.store.db
       .prepare(
-        "SELECT 1 FROM chat_turns WHERE task_id<>? AND json_extract(body,'$.selection.family')=? AND json_extract(body,'$.state') IN ('queued','running','waiting-permission') LIMIT 1",
+        `SELECT 1 FROM chat_turns WHERE task_id<>? AND ${ROUTE_SQL}=? AND json_extract(body,'$.state') IN ('queued','running','waiting-permission') LIMIT 1`,
       )
-      .get(task.id, selection.family);
-    return busy ? selection.family : null;
+      .get(except ?? '', route);
   }
 
   private queueWaitLine(task: Task, thread: ChatThread, mode?: 'recorded'): string | undefined {
@@ -5243,9 +5411,9 @@ export class ChatService {
    */
   private allowanceSpent(turn: ChatTurn): boolean {
     try {
-      const entry = this.deps
-        .catalog(turn.taskId)
-        .families.find((value) => value.family === turn.selection.family);
+      const entry = this.catalog(turn.taskId, turn.role).families.find(
+        (value) => value.family === turn.selection.family,
+      );
       return !!entry && creditsPaused(entry, turn.selection.model);
     } catch {
       return false;
@@ -5275,9 +5443,10 @@ export class ChatService {
       const task = turn && this.task(turn.taskId);
       // A plan slice that reaches a limit fails, and the card runs it again.
       if (!turn || !task || turn.state !== 'failed' || turn.slice !== undefined) return false;
-      // The person gave this role its connection, so nothing moves it to another one on its own.
-      // The limit card still offers the switch.
-      if (turn.connectionId) return false;
+      // The person gave this role an API connection, so nothing moves it to another one on its
+      // own. The limit card still offers the switch. A second subscription account behaves like
+      // a first sign-in: the handoff inside its set applies.
+      if (this.onApi(turn)) return false;
       const thread = this.thread(task.id);
       // A crew step reruns on its own and leaves the thread's pick alone. A fixer on the thread's
       // family moves the thread like the builder would.
@@ -5287,12 +5456,15 @@ export class ChatService {
       const stop = this.stopKept.get(turn.id);
       if (stop) return this.continueOnStop(task, turn, stop, step);
       // A person who already moved the thread has made the choice. A side question moves nothing.
-      if (
-        turn.role === 'ask' ||
-        !thread.autoHandoff ||
-        (!step && thread.selection?.family !== turn.selection.family)
-      )
+      if (turn.role === 'ask' || (!step && thread.selection?.family !== turn.selection.family))
         return false;
+      // A move of the thread's own pick sets where the builder runs next, so the builder's slot
+      // counts too. A crew step rerun leaves the pick alone.
+      const roles: ChatRole[] = step ? [turn.role] : [turn.role, 'assistant'];
+      if (!thread.autoHandoff) {
+        this.pauseSet(task, turn, roles);
+        return false;
+      }
       // One automatic move per message. The catalog can be stale, and a family it still shows
       // with allowance may stop on its limit too. A second move would bounce between them.
       if (this.movedOnLimit(turn, step)) {
@@ -5303,16 +5475,14 @@ export class ChatService {
             text: 'Automatic handoff already moved this message once. Pick a provider to continue.',
           }),
         );
+        this.pauseSet(task, turn, roles);
         return false;
       }
-      // A move of the thread's own pick sets where the builder runs next, so the builder's slot
-      // counts too. A crew step rerun leaves the pick alone.
-      const selection = this.nextFamily(
-        task.id,
-        turn.selection.family,
-        step ? [turn.role] : [turn.role, 'assistant'],
-      );
-      if (!selection) return false;
+      const selection = this.nextFamily(task.id, turn.selection.family, roles);
+      if (!selection) {
+        this.pauseSet(task, turn, roles);
+        return false;
+      }
       // A step the schedule's limit held back never reached its provider, so it moves with that
       // reason.
       const held = this.keptBack.has(turn.id) ? turn.selection.family : undefined;
@@ -5328,6 +5498,28 @@ export class ChatService {
     } catch {
       // The limit line stands and the card in the thread still offers the switch.
       return false;
+    }
+  }
+
+  /**
+   * A turn ended on a subscription cap and no provider in the thread's set can take its message.
+   * When another set has an account with room, the thread holds a set pause that names each capped
+   * account, and only the person's click on the limit card moves it. Any other stop, such as a
+   * safety refusal, a sign-in error or a rate-limit answer with no limit evidence, leaves the
+   * provider's own words and offers nothing. The checkpoint the thread already holds stays.
+   */
+  private pauseSet(task: Task, turn: ChatTurn, roles: readonly ChatRole[]) {
+    try {
+      const entry = this.catalog(task.id, turn.role).families.find(
+        (value) => value.family === turn.selection.family,
+      );
+      if (!capEvidence(turn, entry) || this.nextFamily(task.id, turn.selection.family, roles))
+        return;
+      this.deps.store.transaction(() => {
+        this.setPaused(task, turn.selection, turn.role, turn, true);
+      });
+    } catch {
+      // The limit line stands and the card in the thread still offers the switch.
     }
   }
 
@@ -6928,7 +7120,7 @@ export class ChatService {
     if (!message) return blocked('message-too-large', 'Shorten the message or attach fewer paths.');
     // A send that no provider can take is refused before its message is saved, so sending it
     // again later stores it once.
-    const refused = this.refusal(task, selection, input.role, slice);
+    const refused = this.refusal(task, selection, input.role, slice, true);
     if (refused?.outcome === 'refused') {
       this.appendEntry(task, {
         kind: 'chat-system',
@@ -7100,19 +7292,130 @@ export class ChatService {
     selection: ChatModelSelection,
     role: ChatTurn['role'],
     slice: number | undefined,
+    /** Write the set pause a refusal for a capped set carries. A read-only check leaves it. */
+    write = false,
   ): ChatAdmission | null {
     const reports = this.reportRefusal(task.id, role);
     if (reports) return reports;
     const connection = this.route(task.id, role, selection.family);
-    if (connection) return this.unready(connection);
+    const unready = connection && this.unready(connection);
+    if (unready) return unready;
     if (slice !== undefined || !this.creditsPausedOn(task.id, selection, role)) return null;
     if (role !== 'ask' && this.nextFamily(task.id, selection.family, [role])) return null;
+    return this.creditsRefusal(task, selection, role, write);
+  }
+
+  /**
+   * The refusal for a family out of included allowance with credit spending off and no provider
+   * to move to. With a second account on the home, every provider of the thread's set used up
+   * and the thread's last turn to hang the pause on, it is a set pause: the answer names each
+   * capped account, and the limit card reads the pause. Otherwise the credit line stands.
+   */
+  private creditsRefusal(
+    task: Task,
+    selection: ChatModelSelection,
+    role: ChatRole,
+    write: boolean,
+  ): Extract<ChatAdmission, { outcome: 'refused' }> {
+    const paused = role === 'ask' ? null : this.setPaused(task, selection, role, null, write);
+    if (paused)
+      return {
+        outcome: 'refused',
+        reason: 'set-capped',
+        message: paused.message,
+        next: paused.next,
+      };
     return {
       outcome: 'refused',
       reason: 'credits-paused',
       message: `${familyName[selection.family]} is out of included allowance and credit spending is off.`,
       next: 'Turn credit spending on in Settings or pick another provider.',
     };
+  }
+
+  /**
+   * The set pause for a thread whose set has no provider left to take the turn, or null when it
+   * is not one: no second account on the home, a turn on an API connection, a Local turn, or no
+   * earlier turn to name. It names every capped account of the set with its reset, and the other
+   * set when an account there is ready and not used up. `stopped` is the turn that ended on the
+   * limit, and the gate passes none. With `write` the pause goes on the thread.
+   */
+  private setPaused(
+    task: Task,
+    selection: ChatModelSelection,
+    role: ChatRole,
+    stopped: ChatTurn | null,
+    write: boolean,
+  ): { message: string; next: string; pause: NonNullable<ChatThread['setPause']> } | null {
+    const { family } = selection;
+    if (family === 'local' || this.route(task.id, role, family)?.billingMode === 'api') return null;
+    const seconds = this.deps.store
+      .connections()
+      .filter((value) => value.billingMode === 'subscription');
+    const last = stopped ?? this.newestMainTurn(task.id);
+    if (!seconds.length || !last) return null;
+    const thread = this.thread(task.id);
+    const set: AccountSet = thread.accountSet ?? 1;
+    const account = (value: ChatFamily): AccountSet =>
+      this.route(task.id, 'ask', value)?.billingMode === 'subscription' ? 2 : 1;
+    // The set holds the families the thread reads on its own routes. An API connection is no part
+    // of it, and its family's reading says nothing about the connection.
+    const inSet = this.catalog(task.id).families.filter(
+      (entry) => this.route(task.id, 'ask', entry.family)?.billingMode !== 'api',
+    );
+    const capped = cappedAccounts(inSet, account, {
+      family,
+      model: selection.model,
+      resetsAt: stopped?.failure?.resetsAt ?? null,
+    });
+    const other = this.otherSetWithRoom(task.id, set);
+    const pause = {
+      turnId: last.id,
+      capped: capped.slice(0, 8),
+      other,
+    };
+    if (write) this.putThread(task, { ...thread, setPause: pause });
+    return {
+      pause,
+      message: cappedLine(familyName, set, pause.capped),
+      next: other
+        ? `${continueOnSetLabel(other)}, ${CONNECTION_COPY.waitForReset.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`
+        : `${CONNECTION_COPY.waitForReset} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`,
+    };
+  }
+
+  /**
+   * The other account set, when one of its OpenAI or Anthropic accounts is ready and not known to
+   * be used up. A provider with one account lends it to both sets, so only an account that the
+   * thread is not on counts. An unknown reading counts as room: the person's click starts a turn
+   * that the launch checks judge.
+   */
+  private otherSetWithRoom(taskId: string, set: AccountSet): AccountSet | null {
+    const other: AccountSet = set === 1 ? 2 : 1;
+    const base = this.deps.catalog(taskId);
+    const usage = this.deps.store.connectionUsage();
+    const now = Date.parse(this.deps.now());
+    const seconds = this.deps.store
+      .connections()
+      .filter((value) => value.billingMode === 'subscription');
+    const room = ConnectionFamilySchema.options.some((family) => {
+      const current = this.route(taskId, 'ask', family);
+      if (current?.billingMode === 'api') return false;
+      if (other === 2) {
+        const second = seconds.find((value) => value.family === family);
+        if (!second || current?.connectionId === second.connectionId || this.unready(second))
+          return false;
+        const view = threadCatalog(base, (value) => (value === family ? second : null), usage, now);
+        const entry = view.families.find((value) => value.family === family);
+        return !!entry && !allowanceExhausted(entry);
+      }
+      // Back to the first sign-ins: only a family the thread reads on its second account has one
+      // that is not already in use.
+      if (!current) return false;
+      const entry = base.families.find((value) => value.family === family);
+      return !!entry?.connected && !this.deps.signedOut?.(family) && !allowanceExhausted(entry);
+    });
+    return room ? other : null;
   }
 
   /** Open a running turn on a saved user message. The launch waits for the command to commit. */
@@ -7161,14 +7464,13 @@ export class ChatService {
     if (slice === undefined && this.creditsPausedOn(task.id, selection, role)) {
       const next = role === 'ask' ? null : this.nextFamily(task.id, selection.family, [role]);
       if (!next) {
-        const message = `${familyName[selection.family]} is out of included allowance and credit spending is off.`;
-        const hint = 'Turn credit spending on in Settings or pick another provider.';
+        const refused = this.creditsRefusal(task, selection, role, true);
         this.appendEntry(task, {
           kind: 'chat-system',
           author: { kind: 'system', turnId: null },
-          text: `${message} ${hint}`,
+          text: `${refused.message} ${refused.next}`,
         });
-        return { outcome: 'refused', reason: 'credits-paused', message, next: hint };
+        return refused;
       }
       if (writesScratch(role))
         this.setHandoff(task.id, { from: selection.family, reason: 'limit' });
@@ -7194,7 +7496,12 @@ export class ChatService {
     let handoffFrom: ChatFamily | null = null;
     // Sending on the provider the thread came from cancels the switch. After Send now the same
     // provider still needs to hear what the stopped reply left behind.
-    if (pending && pending.from === selection.family && pending.reason !== 'steer')
+    if (
+      pending &&
+      pending.from === selection.family &&
+      pending.reason !== 'steer' &&
+      pending.reason !== 'chosen-set'
+    )
       this.setHandoff(task.id, null);
     else if (pending) handoffFrom = pending.from;
     // A family picked in the composer starts cold too, so the switch is a manual handoff. A
@@ -7214,9 +7521,9 @@ export class ChatService {
       const name = familyName[selection.family];
       // The picker's labels, the names with their versions, name the models. An ID the catalog
       // does not list, such as one typed in, shows as itself.
-      const models = this.deps
-        .catalog(task.id)
-        .families.find((entry) => entry.family === selection.family)?.models;
+      const models = this.catalog(task.id).families.find(
+        (entry) => entry.family === selection.family,
+      )?.models;
       const label = (model: string) =>
         models?.find((entry) => entry.model === model)?.label ?? model;
       this.appendEntry(task, {
@@ -7265,7 +7572,8 @@ export class ChatService {
     // the next message, not a catalog default.
     const builder = thread.crew?.members.find((member) => member.role === 'builder')?.selection;
     // A turn that runs for the thread ends the wait: the stopped message is no longer the last.
-    const { startAt: _waiting, ...running } = thread;
+    // It also ends a set pause, since the pause held the thread until something could run.
+    const { startAt: _waiting, setPause: _paused, ...running } = thread;
     const waited = role === 'ask' && slice === undefined ? thread : running;
     this.putThread(task, {
       ...waited,
@@ -7305,14 +7613,15 @@ export class ChatService {
 
   /**
    * Whether a turn on this selection would spend credits the person turned off. Local never
-   * pauses. Nor does an assigned connection: the catalog reads only the family's own route.
+   * pauses. Nor does an API connection: its spend is the person's own choice. A second account
+   * is read on its own windows and its own credit switch.
    */
   private creditsPausedOn(taskId: string, selection: ChatModelSelection, role: ChatRole): boolean {
-    if (this.route(taskId, role, selection.family)) return false;
+    if (this.route(taskId, role, selection.family)?.billingMode === 'api') return false;
     try {
-      const entry = this.deps
-        .catalog(taskId)
-        .families.find((value) => value.family === selection.family);
+      const entry = this.catalog(taskId, role).families.find(
+        (value) => value.family === selection.family,
+      );
       return !!entry && creditsPaused(entry, selection.model);
     } catch {
       return false;
@@ -7335,7 +7644,9 @@ export class ChatService {
     roles: readonly ChatRole[],
     facts: StopFacts = {},
   ): ChatModelSelection | null {
-    const turns = [...this.turns(taskId)].reverse();
+    const all = this.turns(taskId);
+    const turns = [...all].reverse();
+    const ran = this.accountsRan(taskId, all);
     const pick = (entry: ChatCatalogRead['families'][number]) => {
       const listed = (model: string | undefined) =>
         model && entry.models.some((value) => value.model === model) ? model : undefined;
@@ -7352,7 +7663,7 @@ export class ChatService {
     };
     // Rank on the model that will run. Another model's window must not drop or reorder a family.
     const ranked = rankFamilies(
-      this.deps.catalog(taskId).families,
+      this.catalog(taskId).families,
       [stopped],
       (entry) => pick(entry).model ?? null,
       this.thread(taskId).handoffMode,
@@ -7363,6 +7674,11 @@ export class ChatService {
       if (entry.family === 'google' && !this.deps.googleTermsAcknowledged()) continue;
       if (roles.some((role) => this.route(taskId, role, entry.family)?.billingMode === 'api'))
         continue;
+      // A second account that cannot run now is no taker, and neither is the sibling of an
+      // account this thread already ran on (ADR 0075).
+      const second = roles.flatMap((role) => this.route(taskId, role, entry.family) ?? []);
+      if (second.some((connection) => this.unready(connection))) continue;
+      if (this.siblingBlocked(taskId, roles, entry.family, ran)) continue;
       const { model, used, chosen } = pick(entry);
       if (
         !model ||
@@ -7387,6 +7703,36 @@ export class ChatService {
     return null;
   }
 
+  /** The accounts this thread ran on since the person last chose its set. */
+  private accountsRan(taskId: string, turns: readonly ChatTurn[] = this.turns(taskId)) {
+    return accountsRan(turns, this.thread(taskId).accountSetAt, (connectionId) =>
+      this.deps.store.connection(connectionId),
+    );
+  }
+
+  /**
+   * Whether an automatic move onto `family` would land a role on the sibling of an account the
+   * thread already ran on. Every automatic path asks this: the handoff, the credit gate, the
+   * usage stop, the plan's handoff rule and Start at reset. An API connection is no account of
+   * a set, and ADR 0056 keeps every automatic move off it already.
+   */
+  private siblingBlocked(
+    taskId: string,
+    roles: readonly ChatRole[],
+    family: ChatFamily,
+    ran: readonly RanOn[] = this.accountsRan(taskId),
+  ): boolean {
+    return roles.some((role) => {
+      const connection = this.route(taskId, role, family);
+      if (connection && connection.billingMode !== 'subscription') return false;
+      return reachesSibling(ran, {
+        family,
+        account: connection?.connectionId ?? 'primary',
+        subscription: true,
+      });
+    });
+  }
+
   /**
    * Whether the family's current reading is known at or below the stop that one of `roles` would
    * run under there, with the moving turn's own slice and builder, so a handoff passes it over. An
@@ -7404,7 +7750,7 @@ export class ChatService {
       const setting = stopFor(thread, { role, ...facts }, family);
       return (
         !!setting &&
-        stopVerdict(setting, model, this.families(taskId), this.deps.now()).kind === 'over'
+        stopVerdict(setting, model, this.families(taskId, role), this.deps.now()).kind === 'over'
       );
     });
   }
@@ -7427,7 +7773,12 @@ export class ChatService {
       selection.family,
     );
     if (!setting) return null;
-    const verdict = stopVerdict(setting, selection.model, this.families(taskId), this.deps.now());
+    const verdict = stopVerdict(
+      setting,
+      selection.model,
+      this.families(taskId, role),
+      this.deps.now(),
+    );
     if (verdict.kind !== 'over') return null;
     return {
       family: setting.stop.family,
@@ -7452,7 +7803,7 @@ export class ChatService {
     const budget = this.deps.store.recipeVersion(run.recipeId, run.version)?.recipe.budget;
     let families: ChatCatalogRead['families'] = [];
     try {
-      families = this.deps.catalog(taskId).families;
+      families = this.catalog(taskId).families;
     } catch {
       // No catalog means no reading, which refuses.
     }
@@ -7498,15 +7849,16 @@ export class ChatService {
    * turn back, and so does no reading after the wait: unknown never lets a turn through. A side
    * question reads beside the thread, so it skips the wait for running turns and judges the
    * newest reading after the last turn that ended, and its line says the running turns are not in
-   * it. A turn on an assigned connection spends that connection's own allowance, which the
-   * family's window does not show, so no stop applies.
+   * it. A turn on an API connection spends that connection's own allowance, which the family's
+   * window does not show, so no stop applies. A turn on a second subscription account is judged
+   * on that account's windows, and waits only for the turns on that account.
    */
   private async overStop(
     turn: ChatTurn,
     step = this.scheduleStep(turn) ?? 'The turn',
   ): Promise<{ message: string; next: string } | null> {
     const family = MeteredFamilySchema.safeParse(turn.selection.family);
-    if (!family.success || turn.connectionId) return null;
+    if (!family.success || this.onApi(turn)) return null;
     const setting = stopFor(this.thread(turn.taskId), turn, family.data);
     if (!setting) return null;
     const live = this.live.get(turn.id);
@@ -7534,7 +7886,9 @@ export class ChatService {
       if (!said) this.line(turn.taskId, waitingLine(family.data, side), turn.id);
       said = true;
     };
-    const launch = this.deps.launchRead?.(family.data);
+    // The launch read and the usage reads below are the first sign-in's. A second account's own
+    // reader writes its windows, and a stop on it waits for a reading made after its last turn.
+    const launch = turn.connectionId ? undefined : this.deps.launchRead?.(family.data);
     if (launch) {
       waiting();
       await wait(STOP_READ_MS, launch);
@@ -7545,7 +7899,9 @@ export class ChatService {
       const before: LiveTurn[] = [];
       for (const [id, other] of this.live) {
         if (id === turn.id) break;
-        if (!other.finished && this.turn(id)?.selection.family === family.data) before.push(other);
+        const earlier = this.turn(id);
+        if (!other.finished && earlier && turnRoute(earlier) === turnRoute(turn))
+          before.push(other);
       }
       return before;
     };
@@ -7565,16 +7921,18 @@ export class ChatService {
       return stopVerdict(
         now,
         turn.selection.model,
-        this.families(turn.taskId),
+        this.families(turn.taskId, turn.role),
         this.deps.now(),
-        this.deps.store.readingFloor(family.data, turn.id),
+        turn.connectionId
+          ? this.connectionFloor(turn)
+          : this.deps.store.readingFloor(family.data, turn.id),
       );
     };
     let verdict = judged();
     for (let tick = 0; verdict?.kind === 'unknown' && tick < STOP_READ_MS / STOP_TICK_MS; tick++) {
       if (gone()) return null;
       waiting();
-      await wait(STOP_TICK_MS, this.deps.readUsage?.(family.data));
+      await wait(STOP_TICK_MS, turn.connectionId ? undefined : this.deps.readUsage?.(family.data));
       verdict = judged();
     }
     if (gone() || !verdict || verdict.kind === 'ok' || verdict.kind === 'no-limit') return null;
@@ -7590,6 +7948,27 @@ export class ChatService {
     return side && running().length
       ? { ...refusal, next: `${refusal.next} ${sideReading(family.data)}` }
       : refusal;
+  }
+
+  /** Whether a turn runs on an API connection, or on one that is gone, which cannot be told apart. */
+  private onApi(turn: Pick<ChatTurn, 'connectionId'>): boolean {
+    return (
+      !!turn.connectionId &&
+      this.deps.store.connection(turn.connectionId)?.billingMode !== 'subscription'
+    );
+  }
+
+  /**
+   * The time a reading of a second account must be observed at or after to count: when the newest
+   * other turn on that account ended. Null when none has.
+   */
+  private connectionFloor(turn: ChatTurn): string | null {
+    const row = this.deps.store.db
+      .prepare(
+        "SELECT MAX(json_extract(body,'$.endedAt')) AS ended FROM chat_turns WHERE json_extract(body,'$.connectionId')=? AND id<>?",
+      )
+      .get(turn.connectionId ?? '', turn.id);
+    return typeof row?.ended === 'string' ? row.ended : null;
   }
 
   /**
@@ -7705,15 +8084,21 @@ export class ChatService {
     for (const { selection: each, slices } of planned) {
       const family = MeteredFamilySchema.safeParse(each.family);
       if (!family.success) continue;
-      const fit = log?.rate(family.data, each.model) ?? { rate: null, window: null };
-      const past = log?.samples({
-        family: family.data,
-        model: each.model,
-        effort: each.effort,
-        graph,
-        flight: thread.flightMode,
-        unit,
-      }) ?? { samples: [], window: null };
+      // The usage log pairs the first sign-in's readings, so its samples say nothing about a
+      // second account. Until a log of that account's own readings exists the forecast has no
+      // history there, which reads as none and never as the first sign-in's rate.
+      // shortcut: no calibration on a second account. Upgrade: key the turn usage log by account.
+      const second = this.route(task.id, 'assistant', each.family)?.billingMode === 'subscription';
+      const fit = (!second && log?.rate(family.data, each.model)) || { rate: null, window: null };
+      const past = (!second &&
+        log?.samples({
+          family: family.data,
+          model: each.model,
+          effort: each.effort,
+          graph,
+          flight: thread.flightMode,
+          unit,
+        })) || { samples: [], window: null };
       const forecast = forecastOf(past.samples, slices.length, fit.rate);
       const window =
         forecast.kind === 'range' && forecast.basis === 'tokens' ? fit.window : past.window;
@@ -7769,12 +8154,29 @@ export class ChatService {
   }
 
   /** The catalog's families, or none when the catalog cannot be read: no reading holds then. */
-  private families(taskId: string): ChatCatalogRead['families'] {
+  private families(taskId: string, role?: ChatRole): ChatCatalogRead['families'] {
     try {
-      return this.deps.catalog(taskId).families;
+      return this.catalog(taskId, role).families;
     } catch {
       return [];
     }
+  }
+
+  /**
+   * The catalog as one thread sees it (ADR 0075). For OpenAI and Anthropic it carries the one
+   * account the thread resolves for `role`, the thread's own slot when none is named. A thread on
+   * a second account reads that account's windows and credit switch, so the ranking, the credit
+   * gate, a usage stop, Start at reset and the forecast never see two accounts of one provider.
+   */
+  private catalog(taskId?: string, role: ChatRole = 'ask'): ChatCatalogRead {
+    const base = this.deps.catalog(taskId);
+    if (taskId === undefined) return base;
+    return threadCatalog(
+      base,
+      (family) => this.route(taskId, role, family),
+      this.deps.store.connectionUsage(),
+      Date.parse(this.deps.now()),
+    );
   }
 
   /** One system line in the thread, in its own transaction. */
