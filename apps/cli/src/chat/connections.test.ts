@@ -9,6 +9,7 @@ import {
 } from '@crewkite/contracts';
 import { type ChatTransport, chatClient } from './client.ts';
 import { terminalActor } from './connect.ts';
+import { runConnectionsCommand } from './connections.ts';
 import { runThreadCommand } from './scripting.ts';
 
 const taskId = 'tsk_01KA0000000000000000000001';
@@ -129,5 +130,45 @@ test('use-api names the connection and the charge, and assigns it only with --co
   assert.deepEqual(
     assigned.map(({ payload }) => payload),
     [{ taskId, role: 'builder', connectionId, consent: 'explicit' }],
+  );
+});
+
+test('connections add --subscription sends nothing without --confirm and adds a subscription account with it', async () => {
+  const { sent, connect } = controller();
+  const args = ['add', '--subscription', 'openai'];
+
+  const dry = capture();
+  assert.equal(await runConnectionsCommand(args, dry.output, connect), 2);
+  assert.equal(dry.io.out, '');
+  assert.match(dry.io.err, /second OpenAI subscription account.*Run it again with --confirm/);
+  assert.deepEqual(sent, [], 'a refused add never reaches the controller');
+
+  const confirmed = capture();
+  assert.equal(
+    await runConnectionsCommand([...args, '--confirm', '--json'], confirmed.output, connect),
+    0,
+  );
+  assert.deepEqual(
+    sent.map(({ command, payload }) => ({ command, payload })),
+    [{ command: 'AddConnection', payload: { family: 'openai', billingMode: 'subscription' } }],
+  );
+});
+
+test('use-account names the set and assigns it only with --confirm', async () => {
+  const { sent, connect } = controller();
+  const args = ['use-account', taskId, '2'];
+
+  const dry = capture();
+  assert.equal(await runThreadCommand(args, dry.output, connect), 2);
+  assert.equal(dry.io.out, '');
+  assert.match(dry.io.err, /accounts of set 2.*Run it again with --confirm/);
+  assert.deepEqual(sent, [], 'a refused move never reaches the controller');
+
+  const confirmed = capture();
+  assert.equal(await runThreadCommand([...args, '--confirm'], confirmed.output, connect), 0);
+  assert.equal(confirmed.io.out, 'This thread now runs on set 2.\n');
+  assert.deepEqual(
+    sent.map(({ command, payload }) => ({ command, payload })),
+    [{ command: 'AssignAccountSet', payload: { taskId, set: 2, consent: 'explicit' } }],
   );
 });

@@ -34,6 +34,7 @@ import {
 
 export const connectionsHelp = `Usage: crewkite connections [--json] [--home path]
        crewkite connections add <openai|anthropic> [--label text] [--json] [--home path]
+       crewkite connections add --subscription <openai|anthropic> [--label text] --confirm [--json] [--home path]
        crewkite connections check <connection-id> [--json] [--home path]
        crewkite connections keep <connection-id> on|off [--json] [--home path]
        crewkite connections disconnect <connection-id> [--json] [--home path]
@@ -48,6 +49,11 @@ with, which takes up to 30 seconds, and makes the connection ready when it repor
 disconnect keeps the connection and its assignments, and turns on it are refused until check
 connects it again. forget removes it and its assignments and signs out its own profile. Exit
 status: 0 done, 1 failed, 2 nothing was done.
+
+add --subscription adds a second subscription account for that provider, with its own client
+profile. It is billed, capped and metered on its own, and a limit on one account never moves work
+to the other. Without --confirm it only says what it would do. Run the sign-in line it prints in
+your terminal, then run check. Assign the account to a thread with crewkite thread use-account.
 `;
 
 /** Joins sentences that may or may not end with a period. */
@@ -97,6 +103,7 @@ export async function runConnectionsCommand(
         json: { type: 'boolean' },
         home: { type: 'string' },
         label: { type: 'string' },
+        subscription: { type: 'string' },
         confirm: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -116,10 +123,18 @@ export async function runConnectionsCommand(
         action === 'add' ? 'Quote a label that has spaces.' : 'Too many arguments.',
       );
     // Arguments are checked here, so a mistake never reaches the controller.
-    let added: { family: 'openai' | 'anthropic'; label?: string } | null = null;
+    let added: {
+      family: 'openai' | 'anthropic';
+      label?: string;
+      billingMode: 'subscription' | 'api';
+    } | null = null;
     if (action === 'add') {
+      const subscription = values.subscription !== undefined;
+      if (subscription && first !== undefined)
+        throw new UsageError('Give the provider once, after --subscription.');
       const parsed = AddConnectionPayloadSchema.safeParse({
-        family: first,
+        family: subscription ? values.subscription : first,
+        billingMode: subscription ? 'subscription' : 'api',
         ...(values.label === undefined ? {} : { label: values.label.trim() }),
       });
       if (!parsed.success)
@@ -127,6 +142,10 @@ export async function runConnectionsCommand(
           'Give openai or anthropic, and a --label of up to 60 characters on one line.',
         );
       added = parsed.data;
+      if (subscription && !values.confirm)
+        throw new UsageError(
+          `This adds a second ${added.family === 'openai' ? 'OpenAI' : 'Anthropic'} subscription account with its own sign-in folder. It is billed and capped on its own, and holding two paid accounts on one device is under the provider's own terms. Run it again with --confirm to add it.`,
+        );
     } else if (['check', 'keep', 'disconnect', 'forget'].includes(action)) connectionIdArg(first);
     else if (action !== 'list') throw new UsageError(`Unknown connections command: ${action}.`);
     if (action === 'keep' && second !== 'on' && second !== 'off')
@@ -158,7 +177,10 @@ export async function runConnectionsCommand(
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
         // The OpenAI block asks for the key in the terminal with echo off.
-        const key = connection.family === 'openai' ? ' Enter your API key when it asks.' : '';
+        const key =
+          connection.family === 'openai' && connection.billingMode === 'api'
+            ? ' Enter your API key when it asks.'
+            : '';
         io.err(
           `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this in your terminal, then run crewkite connections check ${connection.connectionId}.${key}\n`,
         );
