@@ -50,6 +50,12 @@ export function openAiApiLoginLine(environment: NodeJS.ProcessEnv, profileId: st
   );
 }
 
+/**
+ * Whether this build signs an OpenAI second account in (ADR 0075). The OpenAI provider package
+ * turns it on with the sign-in, the mode check and the duplicate check.
+ */
+export const OPENAI_SECOND_ACCOUNT = false;
+
 const MAX_LINE_BYTES = 65_536;
 const loginStarted = z.object({
   loginId: z.string().min(1).max(200),

@@ -196,13 +196,14 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-three new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-four new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
   // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
-  // floors left by removed projects. Migration 035 adds the Grok setup record.
+  // floors left by removed projects. Migration 035 adds the Grok setup record, and 036 the usage
+  // reading of each second account.
   const { database, before } = releasedHome(
     t,
     22,
@@ -229,6 +230,7 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'acceptance_attempts',
         'chat_plan_slices',
         'connection_assignments',
+        'connection_usage',
         'connections',
         'dependency_preparations',
         'design_findings',
@@ -383,7 +385,7 @@ test('an upgrade from schema 34 gains the xai setup record and a saved record ro
   try {
     store.applyMigrations(migrations);
     const after = dump(store.db);
-    assert.equal(after.version, 35);
+    assert.equal(after.version, readdirSync(migrations).length);
     assertIntact(before, after);
     assert.deepEqual(store.xaiSetup(), {
       profileId: 'xai-grok-v1',
@@ -415,6 +417,79 @@ test('an upgrade from schema 34 gains the xai setup record and a saved record ro
     };
     store.transaction(() => store.putXaiSetup(saved));
     assert.deepEqual(store.xaiSetup(), saved);
+  } finally {
+    store.close();
+  }
+});
+
+test('a 1.0.0 home keeps its API connections, and each assignment takes its connection family', (t) => {
+  // 1.0.0 shipped schema 34. Its assignments were keyed by thread and role. Migration 036 keys
+  // them by thread, role and family, reading the family from the connection they name, and adds
+  // an empty usage table for second accounts.
+  const connection = (id: string, family: string) =>
+    JSON.stringify({
+      backend: 'native-client',
+      billingMode: 'api',
+      connectionId: id,
+      family,
+      keepConnected: false,
+      label: `${family} team key`,
+      observedAt: at,
+      observedMode: 'api',
+      profileId: `api-${family}`,
+      proofGeneration: 2,
+      readiness: 'ready',
+    });
+  const openai = 'con_01KA0000000000000000000001';
+  const anthropic = 'con_01KA0000000000000000000002';
+  const { database, before } = releasedHome(
+    t,
+    34,
+    `INSERT INTO connections(connection_id, family, billing_mode, body, created_at, updated_at)
+    VALUES
+      ('${openai}', 'openai', 'api', '${connection(openai, 'openai')}', '${at}', '${at}'),
+      ('${anthropic}', 'anthropic', 'api', '${connection(anthropic, 'anthropic')}', '${at}', '${at}');
+    INSERT INTO connection_assignments(task_id, role, connection_id, assigned_at) VALUES
+      ('tsk_rounding', 'thread', '${anthropic}', '${at}'),
+      ('tsk_rounding', 'reviewer', '${openai}', '${at}');`,
+  );
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrations);
+    assertIntact(before, dump(store.db), ['connection_assignments']);
+    assert.deepEqual(
+      store.connections().map((value) => [value.connectionId, value.family, value.billingMode]),
+      [
+        [openai, 'openai', 'api'],
+        [anthropic, 'anthropic', 'api'],
+      ],
+    );
+    // The released fixture's task ID predates the ID format, so the rows are read as stored.
+    assert.deepEqual(
+      store.db
+        .prepare(
+          "SELECT role,family,connection_id,assigned_at FROM connection_assignments WHERE task_id='tsk_rounding' ORDER BY role",
+        )
+        .all()
+        .map((row) => Object.values(row)),
+      [
+        ['reviewer', 'openai', openai, at],
+        ['thread', 'anthropic', anthropic, at],
+      ],
+    );
+    // The upgraded home has no reading for any account, and one written reads back as its own.
+    assert.deepEqual(store.connectionUsage(), []);
+    const window = {
+      windowId: 'five-hour',
+      label: 'five-hour',
+      percent: 64,
+      resetsAt: at,
+      observedAt: at,
+    };
+    store.transaction(() => store.putConnectionUsage(openai, [window], at));
+    assert.deepEqual(store.connectionUsage(), [
+      { connectionId: openai, windows: [window], readAt: at },
+    ]);
   } finally {
     store.close();
   }

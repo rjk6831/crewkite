@@ -117,6 +117,13 @@ export const ChatCrewRoleSchema = z.enum([
 ]);
 export type ChatCrewRole = z.infer<typeof ChatCrewRoleSchema>;
 
+/**
+ * The account set a thread runs on (ADR 0075). Set 1 is each provider's first sign-in and set 2
+ * its second subscription account. A provider with one account lends it to both sets.
+ */
+export const AccountSetSchema = z.union([z.literal(1), z.literal(2)]);
+export type AccountSet = z.infer<typeof AccountSetSchema>;
+
 /** The most builders one crew holds: its builder member and up to two named builders beside it. */
 export const MAX_CREW_BUILDERS = 3;
 /**
@@ -795,6 +802,9 @@ export const ChatAdmissionSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('refused'),
     reason: z.enum([
       'credits-paused',
+      // Every provider in the thread's account set reached a limit (ADR 0075). The thread holds a
+      // set pause, and only the person's click moves it to the other set.
+      'set-capped',
       'no-eligible-provider',
       'provider-not-ready',
       'ownership-unknown',
@@ -993,6 +1003,34 @@ export const ChatThreadSchema = z.strictObject({
   activeTurnId: ChatTurnIdSchema.nullable().default(null),
   autoHandoff: z.boolean().default(false),
   handoffMode: ChatSavedHandoffModeSchema.default('most-left'),
+  /** The account set the thread runs on. Missing reads as set 1, as on every 1.0.0 thread. */
+  accountSet: AccountSetSchema.optional(),
+  /**
+   * When the person last chose the thread's set. An automatic move never lands on the sibling of
+   * an account a turn ran on after this time. Missing counts every turn.
+   */
+  accountSetAt: timestamp.optional(),
+  /**
+   * Every provider in the thread's set reached a limit, so the thread paused with its checkpoint.
+   * The limit card names each capped account and its reset. `other` is the set the card offers,
+   * null when no account there has room. It clears when a turn starts.
+   */
+  setPause: z
+    .strictObject({
+      turnId: ChatTurnIdSchema,
+      capped: z
+        .array(
+          z.strictObject({
+            family: ChatFamilySchema,
+            /** Which of the family's accounts: 1 for its first sign-in, 2 for its second. */
+            account: AccountSetSchema,
+            resetsAt: timestamp.nullable(),
+          }),
+        )
+        .max(8),
+      other: AccountSetSchema.nullable(),
+    })
+    .optional(),
   /**
    * Messages sent while a turn was running, oldest first. Each starts its own turn, in order,
    * once the thread is free, unless the queue is paused.
@@ -1370,10 +1408,16 @@ export const ChatBranchStatusSchema = z.strictObject({
   readAt: timestamp,
 });
 export type ChatBranchStatus = z.infer<typeof ChatBranchStatusSchema>;
+/**
+ * Why a thread moved. `chosen-set` is the person's Continue on the other account set after every
+ * provider in the thread's set reached a limit. Only that command records it.
+ */
+export const ChatHandoffReasonSchema = z.enum(['manual', 'limit', 'chosen-set']);
+export type ChatHandoffReason = z.infer<typeof ChatHandoffReasonSchema>;
 export const HandoffChatThreadPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   selection: ChatModelSelectionSchema,
-  reason: z.enum(['manual', 'limit']).default('manual'),
+  reason: ChatHandoffReasonSchema.exclude(['chosen-set']).default('manual'),
 });
 /** Drop the thread's saved provider sessions, so the next turn starts from a brief (ADR 0068). */
 export const CompactChatThreadPayloadSchema = z.strictObject({ taskId: id('tsk') });
@@ -1702,9 +1746,14 @@ export const SetFamilyModelPayloadSchema = z
     selection: ChatModelSelectionSchema.nullable(),
   })
   .refine((payload) => !payload.selection || payload.selection.family === payload.family);
+/**
+ * With a connection, the switch of that second account alone (ADR 0075). Without one, the
+ * family's first sign-in. One account's switch never reaches the other.
+ */
 export const SetCreditSpendingPayloadSchema = z.strictObject({
   family: CreditFamilySchema,
   allowed: z.boolean(),
+  connectionId: id('con').optional(),
 });
 /** Turns the Grok preview on or off and records the one-time acknowledgment. */
 export const SetXaiPreviewPayloadSchema = z.strictObject({

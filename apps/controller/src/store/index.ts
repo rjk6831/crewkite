@@ -30,6 +30,8 @@ import {
   type ConnectionAssignment,
   ConnectionAssignmentSchema,
   ConnectionSchema,
+  type ConnectionUsageWindow,
+  ConnectionUsageWindowsSchema,
   canonicalJson,
   type DependencyPreparation,
   DependencyPreparationSchema,
@@ -1590,10 +1592,35 @@ export class Store {
     )[0];
   }
 
-  /** Removes the connection and every assignment to it. */
+  /** Removes the connection, every assignment to it and its usage reading. */
   deleteConnection(connectionId: string) {
     this.deleteAssignmentsTo(connectionId);
+    this.db.prepare('DELETE FROM connection_usage WHERE connection_id=?').run(connectionId);
     this.db.prepare('DELETE FROM connections WHERE connection_id=?').run(connectionId);
+  }
+
+  /** A second account's newest usage reading. Each account keeps its own row. */
+  putConnectionUsage(connectionId: string, windows: ConnectionUsageWindow[], readAt: string) {
+    this.recordWrite();
+    const value = ConnectionUsageWindowsSchema.parse(windows);
+    this.db
+      .prepare(
+        `INSERT INTO connection_usage(connection_id,body,read_at) VALUES (?,?,?)
+        ON CONFLICT(connection_id) DO UPDATE SET body=excluded.body,read_at=excluded.read_at`,
+      )
+      .run(connectionId, canonicalJson(value), TimestampSchema.parse(readAt));
+  }
+
+  /** Every second account's reading. A connection with no reading has no entry. */
+  connectionUsage(): { connectionId: string; windows: ConnectionUsageWindow[]; readAt: string }[] {
+    return this.db
+      .prepare('SELECT connection_id,body,read_at FROM connection_usage ORDER BY connection_id')
+      .all()
+      .map((row) => ({
+        connectionId: row.connection_id as string,
+        windows: ConnectionUsageWindowsSchema.parse(JSON.parse(row.body as string)),
+        readAt: TimestampSchema.parse(row.read_at),
+      }));
   }
 
   connections(): Connection[] {
@@ -1627,26 +1654,39 @@ export class Store {
   connectionAssignments(taskId: string): (ConnectionAssignment & { assignedAt: string })[] {
     return this.db
       .prepare(
-        'SELECT task_id,role,connection_id,assigned_at FROM connection_assignments WHERE task_id=? ORDER BY role',
+        'SELECT task_id,role,family,connection_id,assigned_at FROM connection_assignments WHERE task_id=? ORDER BY role,family',
       )
       .all(taskId)
       .map((row) => ({
         ...ConnectionAssignmentSchema.parse({
           taskId: row.task_id,
           role: row.role,
+          family: row.family,
           connectionId: row.connection_id,
         }),
         assignedAt: row.assigned_at as string,
       }));
   }
 
-  /** One role's assignment, or with no role every assignment the thread holds. */
-  deleteConnectionAssignments(taskId: string, role?: ConnectionAssignment['role']) {
+  /**
+   * One role's assignment on one family, the role's on every family without one, or with no role
+   * every assignment the thread holds.
+   */
+  deleteConnectionAssignments(
+    taskId: string,
+    role?: ConnectionAssignment['role'],
+    family?: ConnectionAssignment['family'],
+  ) {
     if (role === undefined) return this.deleteForTask('connection_assignments', taskId);
     this.recordWrite();
-    this.db
-      .prepare('DELETE FROM connection_assignments WHERE task_id=? AND role=?')
-      .run(taskId, role);
+    if (family === undefined)
+      this.db
+        .prepare('DELETE FROM connection_assignments WHERE task_id=? AND role=?')
+        .run(taskId, role);
+    else
+      this.db
+        .prepare('DELETE FROM connection_assignments WHERE task_id=? AND role=? AND family=?')
+        .run(taskId, role, family);
   }
 
   /** Every thread's assignment to one connection. */
@@ -1660,9 +1700,9 @@ export class Store {
     const value = ConnectionAssignmentSchema.parse(assignment);
     this.db
       .prepare(
-        'INSERT INTO connection_assignments(task_id,role,connection_id,assigned_at) VALUES (?,?,?,?) ON CONFLICT(task_id,role) DO UPDATE SET connection_id=excluded.connection_id,assigned_at=excluded.assigned_at',
+        'INSERT INTO connection_assignments(task_id,role,family,connection_id,assigned_at) VALUES (?,?,?,?,?) ON CONFLICT(task_id,role,family) DO UPDATE SET connection_id=excluded.connection_id,assigned_at=excluded.assigned_at',
       )
-      .run(value.taskId, value.role, value.connectionId, TimestampSchema.parse(at));
+      .run(value.taskId, value.role, value.family, value.connectionId, TimestampSchema.parse(at));
   }
 
   designSystem(projectId: string): DesignSystemRecord | undefined {

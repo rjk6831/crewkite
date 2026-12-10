@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AccountSetSchema,
   ChatBuilderNameSchema,
   type ChatCrew,
   type ChatCrewRole,
@@ -311,6 +312,11 @@ export const PlanRecipeSchema = z
        * still ranks where a step paused for credits moves, as on any thread.
        */
       handoff: z.strictObject({ auto: z.boolean(), mode: ChatHandoffModeSchema }),
+      /**
+       * The account set the recipe's thread runs on (ADR 0075). It gets no suggestion, and when
+       * its set is capped it pauses. Missing reads as set 1, so an older recipe keeps its hash.
+       */
+      accountSet: AccountSetSchema.optional(),
       /** The most slices the orchestrator may propose for one request. */
       maxSlices: z.number().int().min(1).max(MAX_PLAN_SLICES),
     }),

@@ -7,6 +7,7 @@ import {
   type Command,
   type CommandResult,
   type Connection,
+  type ConnectionFamily,
   type ConnectionRole,
   type ConnectionsRead,
   MAX_CONNECTIONS,
@@ -100,7 +101,14 @@ function addSpend(total: Spend, spend: Spend): Spend {
 }
 
 export class ConnectionsRefused extends Error {
-  reason: 'task-not-found' | 'connection-not-found' | 'connections-full' | 'profile-unavailable';
+  reason:
+    | 'task-not-found'
+    | 'connection-not-found'
+    | 'connections-full'
+    | 'profile-unavailable'
+    | 'connection-family'
+    | 'second-account-unavailable'
+    | 'second-account-taken';
   next: string;
   constructor(reason: ConnectionsRefused['reason'], next: string) {
     super(next);
@@ -124,6 +132,13 @@ export type ConnectionClient = {
    */
   readMode: (connection: Connection) => Promise<BillingMode | null | undefined>;
   signOut: (connection: Connection) => Promise<void>;
+  /** Whether this build can sign a second account in for the family. Missing reads as no. */
+  secondAccount?: (family: ConnectionFamily) => boolean;
+  /**
+   * Whether a second account's client reports the same identity as the family's first sign-in.
+   * False when either reports none, so the check degrades to the person's own label.
+   */
+  sameAsPrimary?: (connection: Connection) => Promise<boolean>;
 };
 
 /**
@@ -188,39 +203,63 @@ export class Connections {
         ? []
         : this.store
             .connectionAssignments(taskId)
-            .map(({ taskId, role, connectionId }) => ({ taskId, role, connectionId }));
+            .map(({ taskId, role, family, connectionId }) => ({
+              taskId,
+              role,
+              family,
+              connectionId,
+            }));
     // The person can run a connection's sign-in line again at any time. One that cannot be built
     // leaves only its own line out.
     const loginLines = connections.flatMap((connection) => {
-      if (connection.billingMode !== 'api' || connection.backend !== 'native-client') return [];
+      if (connection.billingMode === 'local' || connection.backend !== 'native-client') return [];
       try {
         return [{ connectionId: connection.connectionId, line: this.client.loginLine(connection) }];
       } catch {
         return [];
       }
     });
-    return { connections, assignments, spend, loginLines };
+    const usage = this.store.connectionUsage();
+    return { connections, assignments, spend, loginLines, usage };
   }
 
   /**
-   * A new API connection with its own profile folder. It starts with no proof and Keep connected
-   * off, so it admits nothing until the person signs the profile in and a check proves the mode.
+   * A new connection with its own profile folder: an API connection, or the family's second
+   * account. It starts with no proof, so it admits nothing until the person signs the profile in
+   * and a check proves the mode. Keep connected starts off for an API connection and on for a
+   * second account, as for the first sign-in (ADR 0051). Restoring never starts work.
    */
-  add(family: 'openai' | 'anthropic', label: string | undefined) {
-    if (this.store.connections().length >= MAX_CONNECTIONS)
+  add(
+    family: ConnectionFamily,
+    label: string | undefined,
+    billingMode: 'subscription' | 'api' = 'api',
+  ) {
+    const all = this.store.connections();
+    if (all.length >= MAX_CONNECTIONS)
       throw new ConnectionsRefused(
         'connections-full',
         `CrewKite keeps at most ${MAX_CONNECTIONS} connections. Forget one first.`,
       );
+    if (billingMode === 'subscription' && !this.client.secondAccount?.(family))
+      throw new ConnectionsRefused(
+        'second-account-unavailable',
+        'A second account is not available for this provider in this build.',
+      );
+    if (
+      billingMode === 'subscription' &&
+      all.some((value) => value.family === family && value.billingMode === 'subscription')
+    )
+      throw new ConnectionsRefused('second-account-taken', CONNECTION_COPY.secondAccountTaken);
     const connectionId = this.id();
+    const prefix = billingMode === 'api' ? 'api' : 'account';
     const connection: Connection = {
       connectionId,
       family,
       backend: 'native-client',
-      billingMode: 'api',
-      profileId: `api-${connectionId.slice(4).toLowerCase()}`,
+      billingMode,
+      profileId: `${prefix}-${connectionId.slice(4).toLowerCase()}`,
       ...(label ? { label } : {}),
-      keepConnected: false,
+      keepConnected: billingMode === 'subscription',
       readiness: 'needs-attention',
       proofGeneration: 0,
       observedMode: null,
@@ -262,6 +301,29 @@ export class Connections {
         reason: 'proof-unavailable',
         next: 'The client did not say which mode it is signed in with. Check that it is installed, then check again.',
       };
+    // Two sign-ins to one account are one allowance, so the second is refused before it is ready.
+    if (
+      mode === 'subscription' &&
+      connection.billingMode === 'subscription' &&
+      (await this.client.sameAsPrimary?.(connection).catch(() => false))
+    ) {
+      // A ready account that was signed in to the first account since stops admitting turns now.
+      this.store.transaction(() => {
+        const current = this.store.connection(connectionId);
+        if (!current || current.readiness === 'disconnected') return;
+        this.dropGrants(connectionId);
+        this.put({
+          ...current,
+          proofGeneration: current.proofGeneration + 1,
+          readiness: 'needs-attention',
+        });
+      });
+      return {
+        outcome: 'blocked',
+        reason: 'duplicate-account',
+        next: `${CONNECTION_COPY.duplicateAccount} Sign this profile in to your other account, then check again.`,
+      };
+    }
     let saved: Connection | undefined;
     try {
       saved = this.record(connectionId, mode, reconnect);
@@ -276,7 +338,14 @@ export class Connections {
         next: 'Run the sign-in line in your terminal, then check again.',
       };
     if (saved.readiness !== 'ready')
-      return { outcome: 'blocked', reason: 'mode-mismatch', next: CONNECTION_COPY.signInChanged };
+      return {
+        outcome: 'blocked',
+        reason: 'mode-mismatch',
+        next:
+          saved.billingMode === 'subscription'
+            ? CONNECTION_COPY.accountSignInChanged
+            : CONNECTION_COPY.signInChanged,
+      };
     return { outcome: 'applied', data: { kind: 'connections', ...this.read() } };
   }
 
@@ -326,13 +395,13 @@ export class Connections {
   /** Only the person's explicit choice reaches here. The contract refuses any other consent. */
   assign(taskId: string, role: ConnectionRole, connectionId: string) {
     this.thread(taskId);
-    this.find(connectionId);
-    this.store.putConnectionAssignment({ taskId, role, connectionId }, this.now());
+    const { family } = this.find(connectionId);
+    this.store.putConnectionAssignment({ taskId, role, family, connectionId }, this.now());
   }
 
-  unassign(taskId: string, role: ConnectionRole) {
+  unassign(taskId: string, role: ConnectionRole, family?: ChatFamily) {
     this.thread(taskId);
-    this.store.deleteConnectionAssignments(taskId, role);
+    this.store.deleteConnectionAssignments(taskId, role, family);
   }
 
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
@@ -488,7 +557,11 @@ export function connectionsCommand(
         outcome: 'applied',
         data: {
           kind: 'connection-added',
-          ...connections.add(command.payload.family, command.payload.label),
+          ...connections.add(
+            command.payload.family,
+            command.payload.label,
+            command.payload.billingMode,
+          ),
         },
       };
     if (command.command === 'AssignConnection')
@@ -498,7 +571,7 @@ export function connectionsCommand(
         command.payload.connectionId,
       );
     else if (command.command === 'UnassignConnection')
-      connections.unassign(command.payload.taskId, command.payload.role);
+      connections.unassign(command.payload.taskId, command.payload.role, command.payload.family);
     else if (command.command === 'SetKeepConnected')
       connections.setKeepConnected(command.payload.connectionId, command.payload.keepConnected);
     else if (command.command === 'DisconnectConnection')

@@ -149,6 +149,12 @@ export function prepareClaudeConfigDir(source: NodeJS.ProcessEnv) {
  * Console account. The client opens its own browser login. CrewKite never sees a key, stores one
  * or puts one in an argument.
  */
+/**
+ * Whether this build signs an Anthropic second account in (ADR 0075). The Anthropic provider
+ * package turns it on with the subscription sign-in line and the mode check.
+ */
+export const ANTHROPIC_SECOND_ACCOUNT = false;
+
 export function anthropicApiLoginLine(environment: NodeJS.ProcessEnv, profileId: string): string {
   const directory = ownedClaudeConfigDir({ ...environment, CREWKITE_CLAUDE_PROFILE: profileId });
   return `CLAUDE_CONFIG_DIR='${String(directory).replaceAll("'", "'\\''")}' claude auth login --console`;

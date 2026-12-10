@@ -28,7 +28,10 @@ const OPENAI_API = 'con_01KA0000000000000000000001';
 const ANTHROPIC_API = 'con_01KA0000000000000000000002';
 const OPENAI_KEPT = 'con_01KA0000000000000000000003';
 
-function home(t: TestContext) {
+function home(
+  t: TestContext,
+  second: { families?: readonly string[]; sameAsPrimary?: boolean } = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-connections-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const clock = createTestClock();
@@ -65,6 +68,8 @@ function home(t: TestContext) {
       signOut: async (connection) => {
         calls.signedOut.push(connection.connectionId);
       },
+      secondAccount: (family) => second.families?.includes(family) ?? false,
+      sameAsPrimary: async () => second.sameAsPrimary ?? false,
     },
     stopTurns: (connectionId) => stopped.push(connectionId),
     dropGrants: (connectionId) => dropped.push(connectionId),
@@ -110,6 +115,7 @@ function home(t: TestContext) {
     stopped,
     dropped,
     taskId: fixtures.task.id,
+    second,
   };
 }
 
@@ -493,4 +499,48 @@ test('a turn proof older than the last check never makes the connection ready ag
   );
   // An old turn that finds the profile signed out still disconnects it.
   assert.equal(connections.record(OPENAI_API, null, false, started)?.readiness, 'disconnected');
+});
+
+// Claim: a second account is added only where the build can sign one in, one per provider, keeps
+// itself connected like a first sign-in, and is refused when it reports the first sign-in's own
+// identity (ADR 0075).
+test('a second account is one per provider and never the first sign-in again', async (t) => {
+  const refused = home(t).run('AddConnection', { family: 'openai', billingMode: 'subscription' });
+  assert.equal(refused.outcome, 'blocked');
+  assert.equal(refused.reason, 'second-account-unavailable');
+
+  const { store, connections, run, modes } = home(t, {
+    families: ['openai'],
+    sameAsPrimary: true,
+  });
+  const added = run('AddConnection', { family: 'openai', billingMode: 'subscription' });
+  assert(added.data?.kind === 'connection-added');
+  const { connectionId, profileId, keepConnected, billingMode } = added.data.connection;
+  assert.deepEqual([billingMode, keepConnected], ['subscription', true]);
+  assert.equal(profileId, `account-${connectionId.slice(4).toLowerCase()}`);
+  assert.deepEqual(run('AddConnection', { family: 'openai', billingMode: 'subscription' }), {
+    outcome: 'blocked',
+    reason: 'second-account-taken',
+    next: CONNECTION_COPY.secondAccountTaken,
+  });
+  // An API connection on the same provider is still allowed beside it.
+  assert.equal(run('AddConnection', { family: 'openai' }).outcome, 'applied');
+
+  modes.set(connectionId, 'subscription');
+  const proof = await connections.prove(connectionId, true);
+  assert.equal(proof.outcome, 'blocked');
+  assert.equal(proof.reason, 'duplicate-account');
+  assert.equal(store.connection(connectionId)?.readiness, 'needs-attention');
+
+  // A ready second account later signed in to the first account stops admitting turns.
+  const other = home(t, { families: ['anthropic'] });
+  const second = other.run('AddConnection', { family: 'anthropic', billingMode: 'subscription' });
+  assert(second.data?.kind === 'connection-added');
+  const id = second.data.connection.connectionId;
+  other.modes.set(id, 'subscription');
+  assert.equal((await other.connections.prove(id, true)).outcome, 'applied');
+  assert.equal(other.store.connection(id)?.readiness, 'ready');
+  other.second.sameAsPrimary = true;
+  assert.equal((await other.connections.prove(id, true)).reason, 'duplicate-account');
+  assert.equal(other.store.connection(id)?.readiness, 'needs-attention');
 });

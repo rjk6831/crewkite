@@ -2055,7 +2055,7 @@ test('a grant answers again only on the provider and sign-in it was given on', {
   on.store.transaction(() => {
     on.store.deleteConnectionAssignments(on.taskId, 'thread');
     on.store.putConnectionAssignment(
-      { taskId: on.taskId, role: 'reviewer', connectionId },
+      { taskId: on.taskId, role: 'reviewer', family: 'anthropic', connectionId },
       on.clock.now(),
     );
   });
@@ -5617,7 +5617,10 @@ test('rename sets the thread title, and delete removes the thread, its scratch c
       },
       stamp,
     );
-    store.putConnectionAssignment({ taskId, role: 'builder', connectionId }, stamp);
+    store.putConnectionAssignment(
+      { taskId, role: 'builder', family: 'openai', connectionId },
+      stamp,
+    );
     store.putDesignFinding(
       {
         id: recordId('dsf'),
@@ -13465,7 +13468,12 @@ function assignConnection(
   store.transaction(() => {
     store.putConnection(connection, connection.observedAt ?? '2026-10-23T09:00:00.000Z');
     store.putConnectionAssignment(
-      { taskId, role, connectionId: connection.connectionId },
+      {
+        taskId,
+        role,
+        family: connection.family,
+        connectionId: connection.connectionId,
+      },
       '2026-10-23T09:00:00.000Z',
     );
   });

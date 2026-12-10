@@ -66,8 +66,8 @@ test('Use API billing offers only ready API connections on the role family', () 
 // build turns a plan gives the crew's own fixer. The routing itself is covered with routeFor in
 // contracts.
 test('the crew pill names each billing connection once', () => {
-  const thread = { role: 'thread' as const, connectionId: id(2) };
-  const reviewer = { role: 'reviewer' as const, connectionId: id(1) };
+  const thread = { role: 'thread' as const, connectionId: id(2), family: 'anthropic' as const };
+  const reviewer = { role: 'reviewer' as const, connectionId: id(1), family: 'openai' as const };
   const pick = (family: 'anthropic' | 'openai') => ({ family, model: 'm', effort: 'high' });
   const named: ChatCrew = {
     name: 'Pair',
@@ -93,7 +93,7 @@ test('the crew pill names each billing connection once', () => {
       'a named builder on the thread connection',
       [
         read,
-        [{ role: 'thread', connectionId: id(1) }],
+        [{ role: 'thread', connectionId: id(1), family: 'openai' }],
         turnRoutes({ crew: named, selection: null }),
       ],
       'OpenAI API billing',
@@ -102,7 +102,7 @@ test('the crew pill names each billing connection once', () => {
       'a hard slice on the fixer reads the builder slot',
       [
         read,
-        [{ role: 'builder', connectionId: id(1) }],
+        [{ role: 'builder', connectionId: id(1), family: 'openai' }],
         turnRoutes({
           crew: {
             name: 'Fixer apart',

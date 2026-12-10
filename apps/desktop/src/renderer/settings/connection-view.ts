@@ -80,7 +80,7 @@ export function readyApiConnections(
  */
 export function billingSummary(
   read: ConnectionsRead | null,
-  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId'>[],
+  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId' | 'family'>[],
   roles: readonly (readonly [ChatRole, ChatFamily])[],
 ): string | null {
   const connection = (connectionId: string) =>

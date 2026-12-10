@@ -709,7 +709,12 @@ test('a usage stop acts as set: pause holds, handoff moves, stop ends', {
   billed.store.transaction(() => {
     billed.store.putConnection(connection, billed.now);
     billed.store.putConnectionAssignment(
-      { taskId: billed.task.id, role: 'thread', connectionId: connection.connectionId },
+      {
+        taskId: billed.task.id,
+        role: 'thread',
+        family: connection.family,
+        connectionId: connection.connectionId,
+      },
       billed.now,
     );
   });

@@ -29,6 +29,8 @@ const SKIPS_BY_NAME = new Set<Command['command']>([
   'ProveConnection',
   'AssignConnection',
   'UnassignConnection',
+  'AssignAccountSet',
+  'SetShowOnRail',
   'SetKeepConnected',
   'DisconnectConnection',
   'ForgetConnection',
