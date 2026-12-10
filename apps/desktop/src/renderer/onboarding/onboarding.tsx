@@ -86,8 +86,12 @@ function FamilyRow({
       <div className="onb-family-head">
         <FamilyMark family={family} />
         <div className="onb-family-text">
-          <span className="onb-family-name">{familyName(family)}</span>
-          <span className="onb-family-note">{familyNotes[family]}</span>
+          <span className="onb-family-name" title={familyName(family)}>
+            {familyName(family)}
+          </span>
+          <span className="onb-family-note" title={familyNotes[family]}>
+            {familyNotes[family]}
+          </span>
         </div>
         <span className={ready ? 'st-pill is-on' : 'st-pill'}>{state}</span>
         {!unavailable && (

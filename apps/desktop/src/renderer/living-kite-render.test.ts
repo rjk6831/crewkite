@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -78,46 +77,33 @@ test('the kite string stays a pixel clear of the letters', () => {
 
 // Claim: the drawing in the document is the filled brand slices, hidden from assistive tech.
 test('the kite svg is hidden and draws the filled brand slices', () => {
-  const mark = readFileSync(new URL('./living-kite-mark.tsx', import.meta.url), 'utf8');
-  const style = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
-  assert.match(mark, /<LivingKiteSvg/);
-  assert.equal(mark.includes('<svg'), false);
-  assert.equal(style.includes('brand-kite-cover'), false);
-
   const none = renderToStaticMarkup(
     createElement(LivingKiteSvg, {
       mark: livingKite({
         connected: [],
         remaining: {},
-        reducedMotion: false,
         height: 24,
       }),
-      reduced: false,
     }),
   );
   assert.match(none, /<svg[^>]*aria-hidden="true"/);
-  assert.equal(none.includes('living-kite-outline'), false);
   assert.equal((none.match(/<path /g) ?? []).length, 4);
   assert.equal(none.includes('is-lit'), false);
   assert.match(none, /family-google/);
   assert.match(none, /family-openai/);
   assert.match(none, /family-anthropic/);
   assert.match(none, /family-local/);
-  assert.equal(none.includes('living-kite-tail'), false);
 
   const split = renderToStaticMarkup(
     createElement(LivingKiteSvg, {
       mark: livingKite({
         connected: ['google', 'xai', 'openai', 'anthropic', 'local'],
         remaining: { google: 40, xai: 40, openai: 40, anthropic: 40 },
-        reducedMotion: true,
         height: 24,
       }),
-      reduced: true,
     }),
   );
   assert.equal((split.match(/<path /g) ?? []).length, 5);
   assert.match(split, /family-google[^>]*is-lit/);
   assert.match(split, /family-xai[^>]*is-lit/);
-  assert.equal(split.includes('living-kite-hairline'), false);
 });

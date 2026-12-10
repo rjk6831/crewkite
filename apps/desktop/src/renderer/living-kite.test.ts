@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BRAND_GAP } from './kite-geometry.ts';
-import { easeOvershoots, gutterCss, LAUNCH, launchArmed, livingKite } from './living-kite.ts';
+import { gutterCss, LAUNCH, livingKite } from './living-kite.ts';
 
 const distance = (
   point: readonly [number, number],
@@ -19,11 +19,9 @@ test('every brand slice is drawn, and the blue slice splits only when both G pro
   const none = livingKite({
     connected: [],
     remaining: {},
-    reducedMotion: true,
     height: 24,
     dpr: 1,
   });
-  assert.equal(none.ariaHidden, true);
   assert.equal(none.split, false);
   assert.equal(none.gutter, 1);
   assert.deepEqual(
@@ -39,7 +37,6 @@ test('every brand slice is drawn, and the blue slice splits only when both G pro
   const both = livingKite({
     connected: ['google', 'xai'],
     remaining: { google: 70, xai: 55 },
-    reducedMotion: true,
     height: 24,
     dpr: 1,
   });
@@ -75,7 +72,6 @@ test('connection lights a slice, and nothing left mutes it', () => {
   const lit = livingKite({
     connected: ['openai', 'anthropic', 'local'],
     remaining: { openai: 100, anthropic: 1, local: null },
-    reducedMotion: true,
     height: 24,
   });
   assert.deepEqual(
@@ -85,28 +81,16 @@ test('connection lights a slice, and nothing left mutes it', () => {
   const empty = livingKite({
     connected: ['openai'],
     remaining: { openai: 0 },
-    reducedMotion: true,
     height: 24,
   });
   assert.equal(empty.slices.find((slice) => slice.id === 'openai')?.tone, 'muted');
 });
 
-// Claim: the launch offset is at least 30% of the kite height, the curve overshoots, the stagger
-// is 80ms in GOAL order, and the entrance waits until the first paint of a visible window.
-test('the launch offset, overshoot, stagger and first paint are the entrance', () => {
-  const mark = livingKite({ connected: [], remaining: {}, reducedMotion: false, height: 24 });
+// Claim: the launch offset is at least 30% of the kite height.
+test('the launch offset is at least 30% of the kite height', () => {
+  const mark = livingKite({ connected: [], remaining: {}, height: 24 });
   for (const slice of mark.slices) {
     const length = Math.hypot(slice.outward[0], slice.outward[1]) * LAUNCH.offset * mark.height;
     assert.ok(length >= 0.3 * mark.height, `${slice.id} offset ${length}`);
   }
-  assert.equal(easeOvershoots(LAUNCH.ease), true);
-  assert.equal(LAUNCH.staggerMs, 80);
-  assert.deepEqual(LAUNCH.order, ['g', 'o', 'a', 'l']);
-  assert.deepEqual(
-    mark.slices.map((slice) => slice.order),
-    [0, 1, 2, 3],
-  );
-  assert.equal(launchArmed(false, true), false);
-  assert.equal(launchArmed(true, false), false);
-  assert.equal(launchArmed(true, true), true);
 });

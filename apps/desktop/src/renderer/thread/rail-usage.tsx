@@ -5,45 +5,22 @@ import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
 import { useCatalog, useClock } from '../settings/use-catalog.ts';
-import { formatSpan } from '../usage-gauges.tsx';
-import { type RailFamily, railConnected, railFamilies } from '../usage-presentation.ts';
+import {
+  formatSpan,
+  type RailFamily,
+  railConnected,
+  railDetail,
+  railFamilies,
+  tightest,
+} from '../usage-presentation.ts';
 import type { ThreadSource } from './commands.ts';
 import { FamilyMark } from './family-mark.tsx';
 
 const GOAL: readonly ChatFamily[] = ['google', 'xai', 'openai', 'anthropic', 'local'];
 
-function tightest(row: RailFamily): number | null {
-  const values = row.bars.flatMap((bar) => (bar.percent === null ? [] : [bar.percent]));
-  return values.length === 0 ? null : Math.min(...values);
-}
-
 function resetLabel(ms: number | null) {
   if (ms === null) return '0h';
   return formatSpan(ms, true).replace(/ /g, '');
-}
-
-const SEP = ' \u00b7 ';
-
-/** The provider's own window name, as the usage record labels it. */
-export function windowPhrase(label: string) {
-  const lower = label.trim().toLowerCase();
-  if (lower === 'five-hour') return '5-hour window';
-  return lower.endsWith('window') ? lower : `${lower} window`;
-}
-
-/** The sentence a line, half or tile speaks on hover, focus and to assistive tech. */
-export function railDetail(row: RailFamily, model: string | null, windowLabel: string | null) {
-  const name = familyName(row.family);
-  if (!railConnected(row)) return `${name}${SEP}not connected`;
-  if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
-  if (row.unreported) return [name, 'usage not reported'].join(SEP);
-  const left = tightest(row);
-  const reset =
-    row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
-  const window = windowLabel ? windowPhrase(windowLabel) : null;
-  if (left === 0) return [name, 'nothing left', reset, window].filter(Boolean).join(SEP);
-  const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
-  return [name, percent, reset, window].filter(Boolean).join(SEP);
 }
 
 function placeTip(button: HTMLElement) {
@@ -147,7 +124,9 @@ export function RailUsage({
   for (const family of ['openai', 'anthropic', 'local'] as const) {
     if (connected(family)) lines.push(family);
   }
-  const waiting = GOAL.filter((family) => byFamily.has(family) && !connected(family));
+  const waiting = GOAL.filter(
+    (family) => byFamily.has(family) && !connected(family) && !byFamily.get(family)?.unavailable,
+  );
 
   const cell = (row: RailFamily) => {
     const left = tightest(row);
@@ -233,18 +212,23 @@ export function RailUsage({
       {waiting.length > 0 && (
         <div className="rail-connect">
           <span>Connect</span>
-          {waiting.map((family) => (
-            <button
-              key={family}
-              type="button"
-              className="rail-connect-tile"
-              aria-label={`${familyName(family)}. Not connected.`}
-              disabled={family === 'local' && connecting}
-              onClick={() => connect(family)}
-            >
-              <FamilyMark family={family} connect />
-            </button>
-          ))}
+          {waiting.map((family) => {
+            const row = byFamily.get(family);
+            const detail = row ? railDetail(row, localModel, null) : familyName(family);
+            return (
+              <button
+                key={family}
+                type="button"
+                className="rail-connect-tile"
+                aria-label={detail}
+                title={detail}
+                disabled={family === 'local' && connecting}
+                onClick={() => connect(family)}
+              >
+                <FamilyMark family={family} connect />
+              </button>
+            );
+          })}
         </div>
       )}
     </section>

@@ -1,15 +1,11 @@
 import { type CSSProperties, createElement } from 'react';
-import { type KiteMark, LAUNCH } from './living-kite.ts';
+import type { KiteMark } from './living-kite.ts';
 
 const path = (points: readonly (readonly [number, number])[]) =>
   `M${points.map((point) => point.join(' ')).join(' ')}Z`;
 
 /** The decorative kite. Assistive tech skips it because the rail names each provider. */
-export function LivingKiteSvg({ mark, reduced }: { mark: KiteMark; reduced: boolean }) {
-  const shift = (slice: KiteMark['slices'][number]) => {
-    const distance = LAUNCH.offset * mark.height;
-    return `translate(${slice.outward[0] * distance}px, ${slice.outward[1] * distance}px)`;
-  };
+export function LivingKiteSvg({ mark }: { mark: KiteMark }) {
   return createElement(
     'svg',
     {
@@ -25,10 +21,10 @@ export function LivingKiteSvg({ mark, reduced }: { mark: KiteMark; reduced: bool
       createElement('path', {
         key: slice.id,
         className: `living-kite-slice family-${slice.id} is-${slice.role}${slice.tone === 'lit' ? ' is-lit' : ''}`,
+        'data-id': slice.id,
         'data-order': String(slice.order),
         'data-tone': slice.tone,
         d: path(slice.points),
-        style: reduced ? undefined : { transform: shift(slice) },
       }),
     ),
   );

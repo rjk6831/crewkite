@@ -1,11 +1,11 @@
 import type { WorkspaceState } from '@crewkite/contracts';
 import { useEffect, useRef, useState } from 'react';
-import { LAUNCH, launchArmed, livingKite } from './living-kite.ts';
+import { type KiteSlice, LAUNCH, livingKite } from './living-kite.ts';
 import { LivingKiteSvg } from './living-kite-svg.ts';
 import { familyModel } from './settings/preferences.ts';
 import { useCatalog, useClock } from './settings/use-catalog.ts';
 import type { ThreadSource } from './thread/commands.ts';
-import { type RailFamily, railConnected, railFamilies } from './usage-presentation.ts';
+import { railConnected, railFamilies, tightest } from './usage-presentation.ts';
 import { KITE_AT, WordmarkSvg } from './wordmark.ts';
 import './living-kite.css';
 
@@ -25,28 +25,32 @@ function useReducedMotion() {
   return reduced;
 }
 
-function tightestLeft(row: RailFamily): number | null {
-  const values = row.bars.flatMap((bar) => (bar.percent === null ? [] : [bar.percent]));
-  if (values.length === 0) return null;
-  return Math.min(...values);
+function readToken(name: string) {
+  if (typeof getComputedStyle !== 'function') return '';
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
 function readEase() {
-  if (typeof getComputedStyle !== 'function') return LAUNCH.ease;
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue('--motion-kite-ease')
-    .trim();
-  return value || LAUNCH.ease;
+  return readToken('--motion-kite-ease') || LAUNCH.ease;
+}
+
+function readNumber(name: string, fallback: number) {
+  const value = Number.parseFloat(readToken(name));
+  return Number.isFinite(value) ? value : fallback;
 }
 
 function readMs(name: string, fallback: number) {
-  if (typeof getComputedStyle !== 'function') return fallback;
-  const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  if (!raw) return fallback;
+  const raw = readToken(name);
   const value = Number.parseFloat(raw);
   if (!Number.isFinite(value)) return fallback;
-  // Computed time values come back in seconds, so 700ms is read as 0.7s.
+  // Computed time values may come back in seconds, so 700ms can be read as 0.7s.
   return raw.endsWith('ms') ? value : value * 1000;
+}
+
+/** Where a slice starts its glide: pushed out from the cross by the launch offset. */
+function startOffset(slice: KiteSlice, height: number) {
+  const distance = LAUNCH.offset * height;
+  return `translate(${slice.outward[0] * distance}px, ${slice.outward[1] * distance}px)`;
 }
 
 /** The logo kite is 24px tall in the sidebar, the master's proportion to the letters. */
@@ -72,13 +76,15 @@ export function BrandLogo({
   const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
   const mark = livingKite({
     connected: present.map((row) => row.family),
-    remaining: Object.fromEntries(present.map((row) => [row.family, tightestLeft(row)])),
-    reducedMotion: reduced,
+    remaining: Object.fromEntries(present.map((row) => [row.family, tightest(row)])),
     height: KITE_HEIGHT,
     dpr,
   });
   const root = useRef<HTMLSpanElement>(null);
   const played = useRef(false);
+  const tones = useRef(new Map<string, string>());
+  const latest = useRef(mark);
+  latest.current = mark;
   const signature = mark.slices.map((slice) => `${slice.id}:${slice.tone}`).join(',');
   useEffect(() => {
     const host = root.current;
@@ -87,31 +93,34 @@ export function BrandLogo({
     let frame = 0;
     let armed = false;
     const play = () => {
-      if (!launchArmed(!document.hidden, true) || played.current) return;
+      if (document.hidden || played.current) return;
       played.current = true;
       const ease = readEase();
       const glide = readMs('--motion-kite', LAUNCH.glideMs);
       const stagger = readMs('--motion-stagger', LAUNCH.staggerMs);
       const state = readMs('--motion-state', LAUNCH.stateMs);
+      const muted = readNumber('--kite-muted', LAUNCH.muted);
+      const litOpacity = readNumber('--kite-lit', LAUNCH.lit);
+      tones.current = new Map();
       for (const slice of host.querySelectorAll<SVGPathElement>('.living-kite-slice')) {
         const order = Number(slice.dataset.order ?? 0);
-        const from = slice.style.transform;
-        slice.animate([{ transform: from }, { transform: 'translate(0px, 0px)' }], {
-          duration: glide,
-          delay: order * stagger,
-          easing: ease,
-          fill: 'both',
-        });
+        const shape = latest.current.slices.find((item) => item.id === slice.dataset.id);
+        tones.current.set(slice.dataset.id ?? '', slice.dataset.tone ?? '');
+        if (shape) {
+          slice.animate(
+            [{ transform: startOffset(shape, latest.current.height) }, { transform: 'none' }],
+            { duration: glide, delay: order * stagger, easing: ease, fill: 'both' },
+          );
+        }
         if (slice.dataset.tone === 'lit') {
           // The brighten starts as the glide settles and is finished by 1100ms for the last slice.
-          slice.animate([{ opacity: 0.6 }, { opacity: 1 }], {
+          slice.animate([{ opacity: muted }, { opacity: litOpacity }], {
             duration: state,
             delay: order * stagger + glide - stagger,
             easing: 'ease-out',
             fill: 'both',
           });
         }
-        slice.style.transform = '';
       }
       const tail = host.querySelector<SVGPathElement>('.living-kite-tail');
       // The tail stays invisible until the last slice starts, then fades in with that slice.
@@ -143,27 +152,32 @@ export function BrandLogo({
       document.removeEventListener('visibilitychange', onShow);
     };
   }, [reduced]);
-  // A provider that connects after the entrance brightens in place.
+  // A slice whose tone changed after the entrance fades to its new opacity. A slice that
+  // appears later sits in place at its token opacity.
   useEffect(() => {
     const host = root.current;
     if (!host || reduced || !played.current || signature.length === 0) return;
     const state = readMs('--motion-state', LAUNCH.stateMs);
+    const muted = readNumber('--kite-muted', LAUNCH.muted);
+    const litOpacity = readNumber('--kite-lit', LAUNCH.lit);
     for (const slice of host.querySelectorAll<SVGPathElement>('.living-kite-slice')) {
-      const lit = slice.dataset.tone === 'lit';
-      const running = slice.getAnimations().some((animation) => animation.playState === 'running');
-      if (running) continue;
-      slice.animate([{ opacity: lit ? 0.6 : 1 }, { opacity: lit ? 1 : 0.6 }], {
-        duration: state,
-        easing: 'ease-out',
-        fill: 'both',
-      });
+      const id = slice.dataset.id ?? '';
+      const tone = slice.dataset.tone ?? '';
+      const before = tones.current.get(id);
+      tones.current.set(id, tone);
+      if (before === undefined || before === tone) continue;
+      const lit = tone === 'lit';
+      slice.animate(
+        [{ opacity: lit ? muted : litOpacity }, { opacity: lit ? litOpacity : muted }],
+        { duration: state, easing: 'ease-out', fill: 'both' },
+      );
     }
   }, [signature, reduced]);
   return (
     <span ref={root} className="brand-logo">
       <WordmarkSvg tailVisible={reduced} />
       <span className="living-kite-host" style={{ left: KITE_AT[0], top: KITE_AT[1] }}>
-        <LivingKiteSvg mark={mark} reduced={reduced} />
+        <LivingKiteSvg mark={mark} />
       </span>
     </span>
   );

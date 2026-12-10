@@ -10,6 +10,7 @@ import {
   insetPolygon,
   type Point,
   TEAL,
+  WIDTH,
 } from './kite-geometry.ts';
 
 /** G, O, A, L. The launch staggers in this order. */
@@ -24,17 +25,10 @@ export const LAUNCH = {
   glideMs: 700,
   stateMs: 240,
   ease: 'cubic-bezier(0.34, 1.36, 0.64, 1)',
+  muted: 0.6,
+  lit: 1,
   order: KITE_ORDER,
 };
-
-/** True only once the window is visible and the first paint has been requested. */
-export function launchArmed(visible: boolean, painted: boolean) {
-  return visible && painted;
-}
-
-export function easeOvershoots(ease: string) {
-  return (ease.match(/-?\d+(?:\.\d+)?/g) ?? []).some((value) => Number(value) > 1);
-}
 
 /**
  * Gutter in CSS pixels. Sidebar sizes stay at 1px. Taller kites use 3.23% of the height,
@@ -62,8 +56,6 @@ export type KiteSlice = {
 };
 
 export type KiteMark = {
-  ariaHidden: true;
-  reduced: boolean;
   split: boolean;
   height: number;
   width: number;
@@ -99,7 +91,6 @@ function outward(points: readonly Point[]): readonly [number, number] {
 export function livingKite(input: {
   connected: readonly ChatFamily[];
   remaining: Partial<Record<ChatFamily, number | null>>;
-  reducedMotion: boolean;
   height: number;
   dpr?: number;
 }): KiteMark {
@@ -137,11 +128,9 @@ export function livingKite(input: {
     };
   });
   return {
-    ariaHidden: true,
-    reduced: input.reducedMotion,
     split,
     height,
-    width: snap(scale * 80.73),
+    width: snap(scale * WIDTH),
     gutter,
     slices,
   };
