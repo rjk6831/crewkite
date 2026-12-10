@@ -358,7 +358,7 @@ export const unassignConnection = (
   source: ThreadSource,
   taskId: string,
   role: ConnectionRole,
-  family?: 'openai' | 'anthropic',
+  family?: ChatFamily,
 ) =>
   run(
     source,
