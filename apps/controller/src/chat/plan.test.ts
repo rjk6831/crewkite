@@ -106,6 +106,7 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
     autoHandoff?: boolean;
     excluded?: ChatFamily[];
     assigned?: PlanInputs['assigned'];
+    sibling?: PlanInputs['sibling'];
     want: ([string, string, string] | string)[];
     candidates?: string[][];
   }[] = [
@@ -272,6 +273,37 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
       candidates: [['anthropic']],
     },
     {
+      // Google ranks first, but the thread would land there on the sibling of an account it ran on.
+      name: 'the handoff rule never moves a slice onto the sibling of an account the thread ran on',
+      slices: [slice(1, 'medium')],
+      families: [
+        pinned(entry('openai', 0, 10), 'openai-pinned'),
+        entry('anthropic', 40, 2),
+        entry('google', 80, 10),
+      ],
+      autoHandoff: true,
+      sibling: (family) => family === 'google',
+      want: [
+        [
+          'anthropic',
+          'anthropic-model',
+          'Slice 1 (medium) assigned to Anthropic (anthropic): Continue on another provider, since OpenAI has no allowance left. Ranked 1 of 1 by Most allowance left.',
+        ],
+      ],
+      candidates: [['anthropic']],
+    },
+    {
+      // The catalog entry is the second account's own, so its allowance counts like a first sign-in's.
+      name: "a builder on a second account runs by that account's own allowance",
+      slices: [slice(1, 'medium')],
+      families: [pinned(entry('openai', 0, 10), 'openai-pinned'), entry('google', 80, 10)],
+      assigned: (family) =>
+        family === 'openai' ? { billingMode: 'subscription', ready: true } : null,
+      want: [
+        'Slice 1 (medium) has no model in the crew to run on: OpenAI has no allowance left. Continue on another provider is off.',
+      ],
+    },
+    {
       name: "a builder on its assigned connection runs by that connection, not the family's allowance",
       slices: [slice(1, 'medium')],
       families: [pinned(entry('openai', 0, 10), 'openai-pinned'), entry('google', 80, 10)],
@@ -372,6 +404,7 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
       localSliceFits: fits,
       files,
       ...(row.assigned ? { assigned: row.assigned } : {}),
+      ...(row.sibling ? { sibling: row.sibling } : {}),
     };
     const { rows: cards, unassigned } = assignPlan(plan, inputs);
     // Same inputs, same card.
@@ -839,6 +872,21 @@ test('ready slices start together with every dependency done, one per family, no
       row.ready,
       row.name,
     );
+  // Two slices on one family start together when they run on two accounts, and take turns on one.
+  const same = card([
+    { id: 1, family: 'openai', depends: [], status: 'queued' },
+    { id: 2, family: 'openai', depends: [], status: 'queued' },
+    { id: 3, family: 'openai', depends: [], status: 'queued' },
+  ]);
+  const accounts = (slice: { id: number }) => (slice.id === 3 ? 'con_second' : 'openai');
+  assert.deepEqual(
+    readySlices(same, new Set(), accounts).map((slice) => slice.id),
+    [1, 3],
+  );
+  assert.deepEqual(
+    readySlices(same, new Set(['con_second']), accounts).map((slice) => slice.id),
+    [1],
+  );
 });
 
 test('a slice replays only its own changes, and a blocked slice writes nothing until it is resolved', (t) => {
