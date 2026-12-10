@@ -696,8 +696,11 @@ function startTurn(
     const temporary = join(request.work.directory, 'tmp');
     mkdirSync(temporary, { recursive: true, mode: 0o700 });
     const { CREWKITE_CLAUDE_PROFILE: _own, ...base } = request.environment;
-    const api = request.connection?.billingMode === 'api' ? request.connection : null;
-    const profileEnvironment = api ? { ...base, CREWKITE_CLAUDE_PROFILE: api.profileId } : base;
+    // A subscription connection signs in to its own folder as an API connection does, so the
+    // person's own sign-in is never read for it.
+    const owned =
+      request.connection && request.connection.billingMode !== 'local' ? request.connection : null;
+    const profileEnvironment = owned ? { ...base, CREWKITE_CLAUDE_PROFILE: owned.profileId } : base;
     prepareClaudeConfigDir(profileEnvironment);
     environment = withGitCeiling(chatEnvironment(profileEnvironment, temporary), scratch);
   } catch (error) {

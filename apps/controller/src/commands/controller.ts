@@ -96,10 +96,15 @@ import type { NativeConnectionChecks } from '../providers/anthropic/native-conne
 import {
   ANTHROPIC_SECOND_ACCOUNT,
   anthropicApiLoginLine,
+  anthropicSubscriptionLoginLine,
+  ownedClaudeConfigDir,
   prepareClaudeConfigDir,
   startNativeAuthStatus,
 } from '../providers/anthropic/native-discovery.ts';
-import type { AnthropicUsageRefresh } from '../providers/anthropic/usage-refresh.ts';
+import {
+  AnthropicConnectionUsage,
+  type AnthropicUsageRefresh,
+} from '../providers/anthropic/usage-refresh.ts';
 import {
   fetchesClients,
   managedVersions,
@@ -580,6 +585,7 @@ export class Controller {
         .restore()
         .catch(() => {});
       this.anthropicUsage().recover();
+      this.anthropicConnectionUsage().start();
       this.googleInstallation().recover();
       this.taskOperations().recover();
       this.chat().recover();
@@ -1036,11 +1042,14 @@ export class Controller {
             : prepareCodexHome(nativeDiscoveryEnvironment(environment(connection))),
         loginLine: (connection) =>
           connection.family === 'anthropic'
-            ? anthropicApiLoginLine(environment(connection), connection.profileId)
+            ? connection.billingMode === 'subscription'
+              ? anthropicSubscriptionLoginLine(environment(connection), connection.profileId)
+              : anthropicApiLoginLine(environment(connection), connection.profileId)
             : openAiApiLoginLine(environment(connection), connection.profileId),
         readMode: (connection) => this.readConnectionMode(connection),
         secondAccount: (family) =>
           family === 'openai' ? OPENAI_SECOND_ACCOUNT : ANTHROPIC_SECOND_ACCOUNT,
+        sameAsPrimary: (connection) => this.anthropicSameAsPrimary(connection),
         signOut: (connection) =>
           connection.family === 'anthropic'
             ? this.signOutAnthropicConnection(connection)
@@ -1061,6 +1070,8 @@ export class Controller {
   private async readConnectionMode(
     connection: Connection,
   ): Promise<BillingMode | null | undefined> {
+    if (connection.family === 'anthropic' && connection.billingMode === 'subscription')
+      return this.readAnthropicAccountMode(connection);
     if (connection.billingMode !== 'api' || connection.backend !== 'native-client') return;
     const profile =
       connection.family === 'openai'
@@ -1098,6 +1109,91 @@ export class Controller {
   }
 
   /**
+   * What `claude auth status` says in a folder: a connection's own, or the person's when none is
+   * named. It runs through the owned process path and sends no prompt. Null when the client could
+   * not be run.
+   */
+  private async anthropicAuthStatus(connection: Connection | null) {
+    const profile = this.chatClientFor('anthropic').profile;
+    if (!profile?.facts.available || !profile.client || !profile.environment) return null;
+    const directory = mkdtempSync(join(this.home, 'anthropic-proof-'));
+    try {
+      const { metadata } = await startNativeAuthStatus(
+        {
+          ...profile.client,
+          directory,
+          repositoryRoot: this.home,
+          environment: connection
+            ? { ...profile.environment, CREWKITE_CLAUDE_PROFILE: connection.profileId }
+            : profile.environment,
+        },
+        { schedule: this.options.schedule, spawn: this.options.nativeSpawn },
+      ).result;
+      return metadata;
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * The mode a second Anthropic account's own folder is signed in with. It reads `claude auth
+   * status` there, never the person's own sign-in, and keeps the identity the client names on the
+   * connection. The check requires a subscription, so an API sign-in in that folder reads as api.
+   */
+  private async readAnthropicAccountMode(
+    connection: Connection,
+  ): Promise<BillingMode | null | undefined> {
+    const metadata = await this.anthropicAuthStatus(connection);
+    if (!metadata) return;
+    const mode = authStatusMode(metadata);
+    const current = this.store.connection(connection.connectionId);
+    if (current && current.identity !== metadata.identity) {
+      const { identity: _old, ...rest } = current;
+      this.store.transaction(() =>
+        this.store.putConnection(
+          { ...rest, ...(metadata.identity ? { identity: metadata.identity } : {}) },
+          this.now(),
+        ),
+      );
+    }
+    return mode;
+  }
+
+  /**
+   * True only when the person's own client and the second account's folder both report an identity
+   * and the two match. Either one missing leaves the person's own label as the only check.
+   */
+  private async anthropicSameAsPrimary(connection: Connection): Promise<boolean> {
+    if (connection.family !== 'anthropic') return false;
+    const own = this.store.connection(connection.connectionId)?.identity;
+    if (!own) return false;
+    const primary = (await this.anthropicAuthStatus(null))?.identity;
+    return primary !== undefined && primary.toLowerCase() === own.toLowerCase();
+  }
+
+  private connectionUsageRuntime?: AnthropicConnectionUsage;
+  /** The five-minute read of each Anthropic subscription account, one at a time. */
+  anthropicConnectionUsage(): AnthropicConnectionUsage {
+    this.connectionUsageRuntime ??= new AnthropicConnectionUsage({
+      store: this.store,
+      home: this.home,
+      now: this.now,
+      resolve: () => this.anthropicChatProfile(),
+      folder: (connection) =>
+        ownedClaudeConfigDir({
+          ...this.chatEnvironment('anthropic'),
+          CREWKITE_CLAUDE_PROFILE: connection.profileId,
+        }) as string,
+      primaryBusy: () => this.anthropicUsage().busy(),
+      schedule: this.options.schedule,
+      reader: this.options.anthropicUsageReader,
+    });
+    // The person's own read waits while an account read runs.
+    this.anthropicUsage().waitFor(() => this.connectionUsageRuntime?.busy() ?? false);
+    return this.connectionUsageRuntime;
+  }
+
+  /**
    * Forget on an OpenAI API connection signs out its own Codex home. The subscription sign-in has
    * its own command, and no other family's client is touched here.
    */
@@ -1129,11 +1225,11 @@ export class Controller {
   }
 
   /**
-   * Forget on an Anthropic API connection signs out its own configuration folder. The person's
-   * subscription sign-in lives in the default folder and is not touched.
+   * Forget on an Anthropic connection, API or second account, signs out its own configuration
+   * folder. The person's own sign-in lives in the default folder and is not touched.
    */
   private async signOutAnthropicConnection(connection: Connection) {
-    if (connection.billingMode !== 'api' || connection.backend !== 'native-client') return;
+    if (connection.billingMode === 'local' || connection.backend !== 'native-client') return;
     const profile = this.chatClientFor('anthropic').profile;
     if (!profile?.facts.available || !profile.client || !profile.environment) return;
     const directory = mkdtempSync(join(this.home, 'anthropic-sign-out-'));
@@ -2888,6 +2984,8 @@ export class Controller {
     native.push(...this.clientFetches.values());
     const usageClosing = this.anthropicUsageRuntime?.close();
     if (usageClosing) native.push(usageClosing);
+    const accountUsageClosing = this.connectionUsageRuntime?.close();
+    if (accountUsageClosing) native.push(accountUsageClosing);
     const connectionClosing = this.connectionChecks?.close();
     if (connectionClosing) native.push(connectionClosing);
     const installClosing = this.googleInstallOperation?.close();

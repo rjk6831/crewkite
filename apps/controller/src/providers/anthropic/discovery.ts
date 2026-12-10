@@ -17,6 +17,10 @@ const status = z.object({
   // and the client's refresh behavior are not captured yet, and a renewable sign-in must never read
   // as signed out.
   loggedIn: z.boolean().optional().catch(undefined),
+  // Who the client says is signed in. It is shown on a second account's card and compared with
+  // the first sign-in's, so a second sign-in to one account is caught. Either may be missing.
+  email: z.string().min(1).max(200).optional().catch(undefined),
+  accountId: z.string().min(1).max(200).optional().catch(undefined),
   type: z.never().optional(),
   method: z.never().optional(),
   request_id: z.never().optional(),
@@ -62,6 +66,8 @@ export type AuthMetadata = {
   status: 'signed-out' | 'subscription-candidate' | 'unsupported';
   /** The client still names a subscription sign-in that no longer works. */
   expired: boolean;
+  /** The email or account ID the client reported, when it reported one. */
+  identity?: string;
   billing: 'unknown';
   qualified: false;
 };
@@ -110,6 +116,9 @@ export function projectAuthStatus(input: {
   return {
     authMethod: method,
     expired,
+    ...(method !== 'none' && (parsed.email ?? parsed.accountId)
+      ? { identity: (parsed.email ?? parsed.accountId) as string }
+      : {}),
     status:
       method === 'none'
         ? 'signed-out'
