@@ -409,6 +409,20 @@ export class Connections {
   }
 
   /**
+   * A second account's own Allow credit spending switch (ADR 0052). It never touches the family's
+   * switch, which belongs to the first sign-in. Only a subscription connection on `family` has one.
+   */
+  setCreditSpending(connectionId: string, family: ChatFamily, creditSpending: boolean): Connection {
+    const connection = this.find(connectionId);
+    if (connection.billingMode !== 'subscription' || connection.family !== family)
+      throw new ConnectionsRefused(
+        'connection-family',
+        'Only a second subscription account on this provider has its own credit switch.',
+      );
+    return this.put({ ...connection, creditSpending });
+  }
+
+  /**
    * Ends availability now. The record, its Keep connected choice and its assignments stay, so a
    * turn assigned to it is refused with a reason and never moves to another connection. A turn
    * already running on it stops once the change commits. What threads allowed on it is dropped,

@@ -595,8 +595,11 @@ export function anthropicChatAdapter(deps: {
   launch: (request: ChatTurnRequest) => { executable: string; sha256: string };
   spawn?: Spawn;
   schedule?: Schedule;
-  /** Each rate limit frame that reports a window. The last one in a turn is the newest. */
-  onUsage?: (reading: UsageReading) => void;
+  /**
+   * Each rate limit frame that reports a window. The last one in a turn is the newest. A turn on
+   * a connection names it, since its frames describe that account and never the person's own.
+   */
+  onUsage?: (reading: UsageReading, connection?: ChatTurnRequest['connection']) => void;
   /**
    * The mode the client reported at system/init for a turn on a connection, read before anything
    * was sent. The controller records it as the connection's proof. Null when the client named no
@@ -696,8 +699,11 @@ function startTurn(
     const temporary = join(request.work.directory, 'tmp');
     mkdirSync(temporary, { recursive: true, mode: 0o700 });
     const { CREWKITE_CLAUDE_PROFILE: _own, ...base } = request.environment;
-    const api = request.connection?.billingMode === 'api' ? request.connection : null;
-    const profileEnvironment = api ? { ...base, CREWKITE_CLAUDE_PROFILE: api.profileId } : base;
+    // A subscription connection signs in to its own folder as an API connection does, so the
+    // person's own sign-in is never read for it.
+    const owned =
+      request.connection && request.connection.billingMode !== 'local' ? request.connection : null;
+    const profileEnvironment = owned ? { ...base, CREWKITE_CLAUDE_PROFILE: owned.profileId } : base;
     prepareClaudeConfigDir(profileEnvironment);
     environment = withGitCeiling(chatEnvironment(profileEnvironment, temporary), scratch);
   } catch (error) {
@@ -1081,7 +1087,9 @@ function startTurn(
           nextAction:
             chosen === 'api'
               ? 'Run the sign-in line for this connection in your own terminal, then check the connection.'
-              : 'Remove the API key from Claude Code settings, run claude auth login with your Claude subscription account, then check the Anthropic sign-in in Settings.',
+              : request.connection
+                ? 'Run the sign-in line for this account in your terminal, then check the account.'
+                : 'Remove the API key from Claude Code settings, run claude auth login with your Claude subscription account, then check the Anthropic sign-in in Settings.',
         }),
       );
       endInput();
@@ -1372,18 +1380,21 @@ function startTurn(
     if (windows.length && deps.onUsage) {
       const at = now();
       try {
-        deps.onUsage({
-          source: 'turn-rate-limit',
-          status: 'reported',
-          receivedAt: new Date(Number.isFinite(at) ? at : Date.now()).toISOString(),
-          observedAt: null,
-          freshness: 'unknown',
-          windows,
-          extraUsage: null,
-          model: null,
-          modelTurns: 0,
-          qualified: false,
-        });
+        deps.onUsage(
+          {
+            source: 'turn-rate-limit',
+            status: 'reported',
+            receivedAt: new Date(Number.isFinite(at) ? at : Date.now()).toISOString(),
+            observedAt: null,
+            freshness: 'unknown',
+            windows,
+            extraUsage: null,
+            model: null,
+            modelTurns: 0,
+            qualified: false,
+          },
+          request.connection,
+        );
       } catch {
         // Usage is advisory. A failing sink leaves the turn as it was.
       }

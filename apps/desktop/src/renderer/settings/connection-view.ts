@@ -1,5 +1,8 @@
 import {
+  type AccountSet,
+  accountName,
   type BillingMode,
+  type ChatCatalogRead,
   ChatCrewRoleSchema,
   type ChatFamily,
   type ChatRole,
@@ -11,6 +14,8 @@ import {
   type ConnectionsRead,
   crewBuilders,
   routeFor,
+  suggestedSet,
+  tightestAllowance,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
 
@@ -24,20 +29,40 @@ export const CHARGES_APPLY = 'Provider charges apply.';
 export const isApiConnection = (connection: Connection) =>
   connection.billingMode === 'api' && connection.backend === 'native-client';
 
-/** The person's label with its family, or the family and mode when they gave none. */
-export const connectionName = (connection: Pick<Connection, 'label' | 'family'>) =>
-  connection.label
-    ? `${connection.label} (${familyName(connection.family)})`
-    : `${familyName(connection.family)} ${CONNECTION_COPY.apiLabel}`;
+/** A provider's second account is a subscription connection. Its first sign-in has no record. */
+export const isSecondAccount = (connection: Pick<Connection, 'billingMode'>) =>
+  connection.billingMode === 'subscription';
+
+/**
+ * The person's label with its family, or the family and mode when they gave none. A second account
+ * reads the way the rail, the chip and the limit card name it.
+ */
+export const connectionName = (
+  connection: Pick<Connection, 'label' | 'family' | 'billingMode'>,
+) => {
+  const family = familyName(connection.family);
+  const base = isSecondAccount(connection)
+    ? accountName(family, 2)
+    : `${family} ${CONNECTION_COPY.apiLabel}`;
+  return connection.label
+    ? `${connection.label} (${isSecondAccount(connection) ? base : family})`
+    : base;
+};
 
 /** What the connection needs before a turn can run on it, or null when it can run one now. */
 export function connectionAttention(connection: Connection): string | null {
   if (connection.readiness === 'disconnected') return 'Disconnected';
   if (connection.observedMode === null) return 'Sign-in not confirmed';
   if (connection.observedMode !== connection.billingMode || connection.readiness !== 'ready')
-    return CONNECTION_COPY.signInChanged;
+    return signInChangedText(connection);
   return null;
 }
+
+/** The line for a profile whose client reports the other mode. */
+export const signInChangedText = (connection: Pick<Connection, 'billingMode'>) =>
+  isSecondAccount(connection)
+    ? CONNECTION_COPY.accountSignInChanged
+    : CONNECTION_COPY.signInChanged;
 
 /** The mode the client last reported for the connection's own profile. */
 export const observedModeText = (mode: BillingMode | null) =>
@@ -134,3 +159,137 @@ export const turnRoutes = (thread: Pick<ChatThread, 'crew' | 'selection'>) =>
       (family) => [role === 'builder' ? 'assistant' : role, family] as const,
     ),
   );
+
+/** The provider's second account, or null while it has none. */
+export const secondAccount = (read: ConnectionsRead | null, family: ChatFamily) =>
+  read?.connections.find((value) => value.family === family && isSecondAccount(value)) ?? null;
+
+/** True once a second account is connected, which is when the set chip and its pin appear. */
+export const hasSecondAccount = (read: ConnectionsRead | null) =>
+  (read?.connections ?? []).some((value) => isSecondAccount(value) && value.readiness === 'ready');
+
+/** What a second account's usage reading says: unknown, at its limit, or room left. */
+export type AccountUsage =
+  | { kind: 'unknown' }
+  | { kind: 'capped'; label: string; resetsAt: string | null }
+  | { kind: 'room'; percent: number; label: string; resetsAt: string | null };
+
+type UsageEntry = NonNullable<ConnectionsRead['usage']>[number];
+
+/**
+ * The tightest window of one account. A missing entry, no window or no percent is unknown and
+ * never full, as the contract says.
+ */
+export function accountUsage(entry: UsageEntry | undefined): AccountUsage {
+  let tightest: UsageEntry['windows'][number] | null = null;
+  for (const window of entry?.windows ?? [])
+    if (window.percent !== null && (!tightest || window.percent < (tightest.percent ?? 100)))
+      tightest = window;
+  if (!tightest || tightest.percent === null) return { kind: 'unknown' };
+  const { label, resetsAt } = tightest;
+  return tightest.percent < 1
+    ? { kind: 'capped', label, resetsAt }
+    : { kind: 'room', percent: Math.floor(tightest.percent), label, resetsAt };
+}
+
+/** What a second account's row offers in its state. Check sign-in is always there. */
+export function accountActions(connection: Connection, hasLoginLine: boolean) {
+  const second = isSecondAccount(connection);
+  return {
+    // OpenAI signs the second account in from CrewKite. Every other row signs in from a terminal,
+    // and its line shows while the account needs attention.
+    signIn: second && connection.family === 'openai' && connection.readiness !== 'ready',
+    copyLine:
+      !(second && connection.family === 'openai') &&
+      hasLoginLine &&
+      connection.readiness === 'needs-attention',
+    // An API connection can be disconnected without signing its profile out.
+    disconnect: !second && connection.readiness !== 'disconnected',
+    forget: second ? 'Sign out' : 'Forget',
+  } as const;
+}
+
+/**
+ * Each set's lowest percent left over its OpenAI and Anthropic accounts. Set 1 is the first
+ * sign-ins. Set 2 is the second accounts, and a provider with none lends its first sign-in. A
+ * second account that cannot run a turn leaves set 2 unread, so the suggestion never lands on it.
+ */
+export function setTightest(
+  catalog: ChatCatalogRead | null,
+  read: ConnectionsRead | null,
+  modelFor: (family: ChatFamily) => string | null = () => null,
+): Record<AccountSet, number | null> {
+  const lowest = (values: (number | null)[]) =>
+    values.reduce<number | null>(
+      (low, value) => (value === null ? low : low === null || value < low ? value : low),
+      null,
+    );
+  const first = (['openai', 'anthropic'] as const).map((family) => {
+    const entry = catalog?.families.find((value) => value.family === family);
+    return entry?.connected
+      ? tightestAllowance(entry, modelFor(family) ?? entry.defaultModel).percent
+      : null;
+  });
+  const usage = (connectionId: string) =>
+    read?.usage?.find((value) => value.connectionId === connectionId);
+  let usable = true;
+  const second = (['openai', 'anthropic'] as const).map((family, at) => {
+    const account = secondAccount(read, family);
+    if (!account) return first[at];
+    if (account.readiness !== 'ready') usable = false;
+    const entry = usage(account.connectionId);
+    return entry ? tightestAllowance({ remaining: entry.windows }).percent : null;
+  });
+  return { 1: lowest(first), 2: usable ? lowest(second) : null };
+}
+
+/** The set a new thread starts on. */
+export function newThreadSet(
+  catalog: ChatCatalogRead | null,
+  read: ConnectionsRead | null,
+  pinnedToOne: boolean,
+  modelFor?: (family: ChatFamily) => string | null,
+): AccountSet {
+  // Until the catalog reads, set 1 shows, so the chip does not flicker to set 2 and back.
+  if (!catalog) return 1;
+  return suggestedSet(setTightest(catalog, read, modelFor), hasSecondAccount(read), pinnedToOne);
+}
+
+/**
+ * The accounts a thread was given by hand that differ from its set: a second account on a thread
+ * that runs on set 1. Set 2 already means the second accounts.
+ */
+export function handAssigned(read: ConnectionsRead | null, set: AccountSet): string[] {
+  if (set === 2 || !read) return [];
+  const names = read.assignments.flatMap(({ connectionId }) => {
+    const found = read.connections.find((value) => value.connectionId === connectionId);
+    return found && isSecondAccount(found) ? [connectionName(found)] : [];
+  });
+  return [...new Set(names)];
+}
+
+/**
+ * The account a role or the whole thread runs on for one provider, 1 or 2, or null while an API
+ * connection carries it. A role's own assignment comes first, then the thread's, then the set.
+ */
+export function effectiveAccount(
+  read: ConnectionsRead | null,
+  set: AccountSet,
+  role: ConnectionRole,
+  family: ChatFamily,
+): AccountSet | null {
+  for (const slot of role === 'thread' ? (['thread'] as const) : ([role, 'thread'] as const)) {
+    const assigned = read?.assignments.find(
+      (value) => value.role === slot && value.family === family,
+    );
+    const found = read?.connections.find((value) => value.connectionId === assigned?.connectionId);
+    if (found) return isSecondAccount(found) ? 2 : null;
+  }
+  return set === 2 && secondAccount(read, family) ? 2 : 1;
+}
+
+/** The accounts of one provider a role can run on now: its first sign-in and a ready second. */
+export function readyAccounts(read: ConnectionsRead | null, family: ChatFamily) {
+  const second = secondAccount(read, family);
+  return second && connectionAttention(second) === null ? ([1, 2] satisfies AccountSet[]) : [];
+}

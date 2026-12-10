@@ -294,12 +294,18 @@ export type PlanInputs = {
     contextLength: number,
   ) => { files: readonly SourceSize[] } | null;
   /**
-   * The connection assigned for a role on a family. A crew member on one takes a slice while that
-   * connection can run, whatever the family's allowance, since the catalog reads only the family's
-   * own route. A slice moved out of the crew never lands on an API connection. Absent: no role has
-   * one.
+   * The connection assigned for a role on a family. A crew member on an API connection takes a
+   * slice while that connection can run, whatever the family's allowance, since the catalog reads
+   * only the family's own route. A second subscription account takes one while it can run and its
+   * own windows show allowance. A slice moved out of the crew never lands on an API connection.
+   * Absent: no role has one.
    */
   assigned?: (family: ChatFamily, role: SliceRole) => AssignedRoute;
+  /**
+   * Whether landing this role on this family would put the thread on the sibling of an account it
+   * ran on (ADR 0075). The handoff rule skips such a family. Absent: never.
+   */
+  sibling?: (family: ChatFamily, role: SliceRole) => boolean;
 };
 
 export type PlanSliceRow = ChatPlanState['slices'][number];
@@ -426,8 +432,8 @@ function assignSlice(
     const name = familyName[selection.family];
     if (inputs.excluded.includes(selection.family)) return `your message rules out ${name}`;
     const route = assigned(member);
-    if (route) {
-      if (!route.ready) return `${name}'s assigned connection is not ready`;
+    if (route && !route.ready) return `${name}'s assigned connection is not ready`;
+    if (route?.billingMode === 'api') {
       if (selection.family !== 'local' || (!declared && !inputs.localScope)) return null;
     } else {
       if (!entry?.connected) return `${name} is not connected`;
@@ -514,7 +520,8 @@ function assignSlice(
     (entry) =>
       (entry.family !== 'local' || fits(context)) &&
       modelOf(entry) !== null &&
-      !away.some((role) => inputs.assigned?.(entry.family, role)?.billingMode === 'api'),
+      !away.some((role) => inputs.assigned?.(entry.family, role)?.billingMode === 'api') &&
+      !away.some((role) => inputs.sibling?.(entry.family, role)),
   );
   const top = others[0];
   if (!top)

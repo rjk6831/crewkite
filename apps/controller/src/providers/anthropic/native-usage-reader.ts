@@ -46,6 +46,8 @@ export type AnthropicUsageReaderContext = Readonly<{
   directory: string;
   home: string;
   temporary: string;
+  /** A second account's own CLAUDE_CONFIG_DIR. Missing reads the person's own sign-in. */
+  configDir?: string;
 }>;
 const nativeTrust = z.strictObject({
   nativeTrust: z.literal('accepted'),
@@ -79,7 +81,7 @@ export function anthropicUsageReaderScope(input: AnthropicUsageReaderContext) {
   });
   if (
     !/^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}$/.test(input.operationId) ||
-    [input.executable, input.directory, input.home, input.temporary].some(
+    [input.executable, input.directory, input.home, input.temporary, input.configDir ?? '/'].some(
       (path) => !isAbsolute(path) || resolve(path) !== path || path.includes('\0'),
     )
   )
@@ -98,6 +100,7 @@ export function anthropicUsageReaderScope(input: AnthropicUsageReaderContext) {
           directory: input.directory,
           home: input.home,
           temporary: input.temporary,
+          ...(input.configDir ? { configDir: input.configDir } : {}),
           argv: plan.argv,
         }),
       )
@@ -128,6 +131,7 @@ export function startAnthropicUsageReader(
     directory: input.directory,
     home: input.home,
     temporary: input.temporary,
+    ...(input.configDir ? { configDir: input.configDir } : {}),
   };
   const lifecycle = input.lifecycle;
   const scope = anthropicUsageReaderScope(context);
@@ -153,6 +157,7 @@ export function startAnthropicUsageReader(
     directory: context.directory,
     environment: {
       HOME: context.home,
+      ...(context.configDir ? { CLAUDE_CONFIG_DIR: context.configDir } : {}),
       // The client reads its sign-in from the Keychain under this name, so without it /usage runs
       // signed out and prints no usage report.
       USER: userInfo().username,

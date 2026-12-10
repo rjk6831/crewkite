@@ -1092,34 +1092,47 @@ const replied = async (page) => {
   await page.getByText(/^All three tests pass/).waitFor();
   await page.waitForTimeout(400);
 };
-// API connections: the Settings card from none to a checked connection, Forget's question in
-// place, and Use API billing on the Crew tab's roles.
-const connectionsCard = (page) =>
-  page
-    .locator('section.st-card')
-    .filter({ has: page.getByRole('heading', { name: 'API connections' }) });
-const connectionsSettings = async (page) => {
+// Accounts: each provider card's Accounts section, from none to a checked API connection or a
+// second account, Forget's question in place, and Use API billing on the Crew tab's roles.
+const accountsSection = (page, family) => page.locator(`#st-card-${family} .st-accounts`);
+const connectionsSettings = async (page, family = 'openai') => {
   await settingsTab(page, 'Providers');
-  await atTop(connectionsCard(page));
+  await atTop(accountsSection(page, family));
 };
 const connectionAdded = (family, label) => async (page) => {
-  await connectionsSettings(page);
-  const card = connectionsCard(page);
-  if (family !== 'OpenAI') {
-    await card.getByRole('combobox', { name: 'Provider' }).click();
-    await page.getByRole('option', { name: family }).click();
-  }
-  await card.getByLabel('Label', { exact: true }).fill(label);
-  await card.getByRole('button', { name: 'Add API connection' }).click();
-  await card.getByRole('button', { name: 'Copy the sign-in line' }).waitFor();
-  await atTop(card);
+  const id = family.toLowerCase();
+  await connectionsSettings(page, id);
+  const section = accountsSection(page, id);
+  await section.getByLabel('Label', { exact: true }).fill(label);
+  await section.getByRole('button', { name: 'Add API connection' }).click();
+  await section.getByRole('button', { name: 'Copy the sign-in line' }).waitFor();
+  await atTop(section);
 };
 const connectionChecked = (family, label, outcome) => async (page) => {
+  const id = family.toLowerCase();
   await connectionAdded(family, label)(page);
-  const card = connectionsCard(page);
-  await card.getByRole('button', { name: 'Check sign-in' }).click();
-  await card.getByText(outcome).first().waitFor();
-  await atTop(card);
+  const section = accountsSection(page, id);
+  await section.getByRole('button', { name: 'Check sign-in' }).click();
+  await section.getByText(outcome).first().waitFor();
+  await atTop(section);
+};
+const secondAccount = (family) => (page) => connectionsSettings(page, family);
+const secondDuplicate = async (page) => {
+  await connectionsSettings(page, 'openai');
+  const section = accountsSection(page, 'openai');
+  await section.getByRole('button', { name: 'Check sign-in' }).click();
+  await section.getByText('This account is already connected.').waitFor();
+  await atTop(section);
+};
+const limitCard = async (page) => {
+  const card = page.getByRole('region', { name: 'Every provider in this set reached its limit' });
+  await card.waitFor();
+  await into(card);
+};
+const limitContinued = async (page) => {
+  await limitCard(page);
+  await button(page, 'Continue on set 2').click();
+  await page.getByText('You chose set 2 after set 1 reached its limits.').waitFor();
 };
 const roleChoices = async (page) => {
   await inspector('Crew')(page);
@@ -1190,6 +1203,23 @@ const touched = [
       await page.getByText(/^Forget OpenAI API billing\?/).waitFor();
     },
   ],
+  ['accounts-added', 'accounts-added', secondAccount('openai')],
+  ['accounts-ready', 'accounts-ready', secondAccount('openai')],
+  ['accounts-capped', 'accounts-capped', secondAccount('anthropic')],
+  ['accounts-unknown', 'accounts-unknown', secondAccount('openai')],
+  ['accounts-mismatch', 'accounts-mismatch', secondAccount('anthropic')],
+  ['accounts-duplicate', 'accounts-duplicate', secondDuplicate],
+  ['accounts-crew', 'accounts-hand', inspector('Crew')],
+  [
+    'accounts-set-two',
+    'accounts-set-two',
+    async (page) => {
+      await page.getByRole('group', { name: 'Account set' }).waitFor();
+    },
+  ],
+  ['accounts-paused', 'accounts-paused', limitCard],
+  ['accounts-paused-wait', 'accounts-paused-wait', limitCard],
+  ['accounts-continued', 'accounts-paused', limitContinued],
   ['role-api-billing-choices', 'connections-ready', roleChoices],
   [
     'role-api-billing-assigned',

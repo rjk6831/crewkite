@@ -10,6 +10,7 @@ export function connectionsChanged() {
 
 function createConnectionRead(source: ThreadSource | undefined, taskId?: string | null) {
   let snapshot: ConnectionsRead | null = null;
+  let failed = false;
   let generation = 0;
   let lastChange: { value: unknown } | undefined;
   let lastEndedTurn: string | undefined;
@@ -22,10 +23,15 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
       const next = await readConnections(source, taskId ?? undefined);
       if (mine !== generation) return;
       snapshot = next;
+      failed = false;
       for (const listener of listeners) listener();
     } catch {
       // Keep the last successful read and let a new viewer retry this header.
-      if (mine === generation) lastChange = undefined;
+      if (mine === generation) {
+        lastChange = undefined;
+        failed = true;
+        for (const listener of listeners) listener();
+      }
     }
   };
   return {
@@ -35,6 +41,7 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
       await refresh();
     },
     getSnapshot: () => snapshot,
+    getFailed: () => failed,
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (listeners.size === 1) {
@@ -58,6 +65,7 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
         unsubscribeEvents = undefined;
         generation += 1;
         snapshot = null;
+        failed = false;
         lastChange = undefined;
         lastEndedTurn = undefined;
       };
