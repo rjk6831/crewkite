@@ -56,6 +56,11 @@ test('the subscription login line names the owned folder and picks no method', (
     line,
     "CLAUDE_CONFIG_DIR='/people/ray/.crewkite/providers/anthropic/claude-profiles/account-abc' claude auth login",
   );
+  // A quote and a space in the path stay inside one quoted word.
+  assert.equal(
+    anthropicSubscriptionLoginLine({ HOME: "/people/o'Brien ray" }, 'account-abc'),
+    "CLAUDE_CONFIG_DIR='/people/o'\\''Brien ray/.crewkite/providers/anthropic/claude-profiles/account-abc' claude auth login",
+  );
   assert.ok(anthropicApiLoginLine(environment, 'api-abc').endsWith('claude auth login --console'));
 });
 

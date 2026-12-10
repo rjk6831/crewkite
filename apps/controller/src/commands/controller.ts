@@ -581,8 +581,10 @@ export class Controller {
       this.recover();
       this.nativeConnections().recover();
       // The records change now. Each kept connection's proof starts once startup has finished.
+      // A restored account then reads its usage at once, so it does not wait five minutes.
       this.connections()
         .restore()
+        .then(() => this.anthropicConnectionUsage().readAll())
         .catch(() => {});
       this.anthropicUsage().recover();
       this.anthropicConnectionUsage().start();
@@ -1073,36 +1075,25 @@ export class Controller {
     if (connection.family === 'anthropic' && connection.billingMode === 'subscription')
       return this.readAnthropicAccountMode(connection);
     if (connection.billingMode !== 'api' || connection.backend !== 'native-client') return;
-    const profile =
-      connection.family === 'openai'
-        ? this.options.openAiUsageClient?.()
-        : connection.family === 'anthropic'
-          ? this.chatClientFor('anthropic').profile
-          : undefined;
-    if (!profile?.facts.available || !profile.client || !profile.environment) return;
-    const directory = mkdtempSync(join(this.home, `${connection.family}-proof-`));
-    const launch = {
-      ...profile.client,
-      directory,
-      repositoryRoot: this.home,
-      environment:
-        connection.family === 'openai'
-          ? { ...profile.environment, CREWKITE_CODEX_PROFILE: connection.profileId }
-          : { ...profile.environment, CREWKITE_CLAUDE_PROFILE: connection.profileId },
-    };
-    try {
-      if (connection.family === 'openai') {
-        const { metadata } = await startOpenAiAccountStep(launch, 'read', {
-          schedule: this.options.schedule,
-          spawn: this.options.openAiUsageSpawn,
-        }).result;
-        return metadata?.success ? metadata.mode : undefined;
-      }
-      const { metadata } = await startNativeAuthStatus(launch, {
-        schedule: this.options.schedule,
-        spawn: this.options.nativeSpawn,
-      }).result;
+    if (connection.family === 'anthropic') {
+      const metadata = await this.anthropicAuthStatus(connection);
       return metadata ? authStatusMode(metadata) : undefined;
+    }
+    const profile = connection.family === 'openai' ? this.options.openAiUsageClient?.() : undefined;
+    if (!profile?.facts.available || !profile.client || !profile.environment) return;
+    const directory = mkdtempSync(join(this.home, 'openai-proof-'));
+    try {
+      const { metadata } = await startOpenAiAccountStep(
+        {
+          ...profile.client,
+          directory,
+          repositoryRoot: this.home,
+          environment: { ...profile.environment, CREWKITE_CODEX_PROFILE: connection.profileId },
+        },
+        'read',
+        { schedule: this.options.schedule, spawn: this.options.openAiUsageSpawn },
+      ).result;
+      return metadata?.success ? metadata.mode : undefined;
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -1113,7 +1104,7 @@ export class Controller {
    * named. It runs through the owned process path and sends no prompt. Null when the client could
    * not be run.
    */
-  private async anthropicAuthStatus(connection: Connection | null) {
+  private async anthropicAuthStatus(connection: Connection | null, identity = false) {
     const profile = this.chatClientFor('anthropic').profile;
     if (!profile?.facts.available || !profile.client || !profile.environment) return null;
     const directory = mkdtempSync(join(this.home, 'anthropic-proof-'));
@@ -1127,7 +1118,7 @@ export class Controller {
             ? { ...profile.environment, CREWKITE_CLAUDE_PROFILE: connection.profileId }
             : profile.environment,
         },
-        { schedule: this.options.schedule, spawn: this.options.nativeSpawn },
+        { schedule: this.options.schedule, spawn: this.options.nativeSpawn, identity },
       ).result;
       return metadata;
     } finally {
@@ -1143,7 +1134,7 @@ export class Controller {
   private async readAnthropicAccountMode(
     connection: Connection,
   ): Promise<BillingMode | null | undefined> {
-    const metadata = await this.anthropicAuthStatus(connection);
+    const metadata = await this.anthropicAuthStatus(connection, true);
     if (!metadata) return;
     const mode = authStatusMode(metadata);
     const current = this.store.connection(connection.connectionId);
@@ -1167,7 +1158,7 @@ export class Controller {
     if (connection.family !== 'anthropic') return false;
     const own = this.store.connection(connection.connectionId)?.identity;
     if (!own) return false;
-    const primary = (await this.anthropicAuthStatus(null))?.identity;
+    const primary = (await this.anthropicAuthStatus(null, true))?.identity;
     return primary !== undefined && primary.toLowerCase() === own.toLowerCase();
   }
 
@@ -1188,8 +1179,8 @@ export class Controller {
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
     });
-    // The person's own read waits while an account read runs.
-    this.anthropicUsage().waitFor(() => this.connectionUsageRuntime?.busy() ?? false);
+    // The person's own read is skipped or refused while an account read runs.
+    this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);
     return this.connectionUsageRuntime;
   }
 
@@ -2360,7 +2351,11 @@ export class Controller {
       },
       spawn: this.options.nativeSpawn as Parameters<typeof anthropicChatAdapter>[0]['spawn'],
       schedule: this.options.schedule,
-      onUsage: (reading) => this.anthropicUsage().recordTurnReading(reading),
+      // A second account's frames describe that account. Its meter comes from its own /usage read,
+      // so they never become the person's own reading.
+      onUsage: (reading, connection) => {
+        if (!connection) this.anthropicUsage().recordTurnReading(reading);
+      },
       threadTools,
     });
     const google = googleChatAdapter({

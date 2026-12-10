@@ -91,6 +91,8 @@ export function projectAuthStatus(input: {
   stdout: Uint8Array;
   stderrBytes: number;
   exitCode: number | null;
+  /** Keep the email or account ID. Only the second-account check asks, so no artifact holds it. */
+  identity?: boolean;
 }): AuthMetadata {
   if (
     input.stdout.byteLength > MAX_STDOUT_BYTES ||
@@ -116,7 +118,7 @@ export function projectAuthStatus(input: {
   return {
     authMethod: method,
     expired,
-    ...(method !== 'none' && (parsed.email ?? parsed.accountId)
+    ...(input.identity && method !== 'none' && (parsed.email ?? parsed.accountId)
       ? { identity: (parsed.email ?? parsed.accountId) as string }
       : {}),
     status:

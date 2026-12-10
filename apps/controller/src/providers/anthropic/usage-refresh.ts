@@ -135,8 +135,8 @@ export class AnthropicUsageRefresh {
   }
 
   private peerBusy: () => boolean = () => false;
-  /** Names the other reader this one never overlaps: the second accounts' reads. */
-  waitFor(peerBusy: () => boolean) {
+  /** Names the second accounts' reader. While it reads, this one skips a periodic read and refuses a manual one. */
+  skipWhile(peerBusy: () => boolean) {
     this.peerBusy = peerBusy;
   }
 
@@ -700,7 +700,7 @@ export function connectionWindows(reading: UsageReading): ConnectionUsageWindow[
   return reading.windows.slice(0, 8).map((window) => ({
     windowId: window.windowId,
     label: windowLabel(window.windowId),
-    percent: Math.min(100, window.remaining.value),
+    percent: window.remaining.value,
     resetsAt: window.resetsAt,
     observedAt: reading.receivedAt,
     scope: window.windowId.startsWith('weekly-') ? ('model' as const) : ('provider' as const),
@@ -712,8 +712,9 @@ export function connectionWindows(reading: UsageReading): ConnectionUsageWindow[
  * One read runs at a time across the connections, and none starts while the person's own
  * account is being read, so two accounts never overlap. It runs /usage, which sends no prompt.
  * A connection with no reading has no row, so it shows as unknown and never as full.
- * shortcut: no ownership journal, unlike the primary read. A read ends at its 30 second deadline
- * even if the controller dies. Upgrade: journal the group as AnthropicUsageRefresh does.
+ * shortcut: no ownership journal, unlike the primary read, so a crash can leave a /usage process
+ * that the client's own 30 second limit ends. Upgrade: journal the group as AnthropicUsageRefresh
+ * does.
  */
 export class AnthropicConnectionUsage {
   private running?: Promise<void>;
@@ -721,6 +722,7 @@ export class AnthropicConnectionUsage {
   private closed = false;
   private cancel?: () => void;
   private reads = 0;
+  private handle?: ReturnType<typeof startAnthropicUsageReader>;
   private readonly options: {
     store: Store;
     home: string;
@@ -742,7 +744,7 @@ export class AnthropicConnectionUsage {
     return this.reading;
   }
 
-  /** Reads now and every five minutes after, until close. */
+  /** Reads every five minutes until close. The first sweep is the caller's, once sign-ins are restored. */
   start() {
     if (this.closed || this.cancel) return;
     const arm = () => {
@@ -754,16 +756,18 @@ export class AnthropicConnectionUsage {
         });
       }, periodicReadMs);
     };
-    void this.readAll();
     arm();
   }
 
   /** Joins the read already running, so a caller never starts a second one beside it. */
   readAll(): Promise<void> {
     if (this.closed) return Promise.resolve();
-    this.running ??= this.sweep().finally(() => {
-      this.running = undefined;
-    });
+    // A sweep that throws, such as a store read failing, must never become an unhandled rejection.
+    this.running ??= this.sweep()
+      .catch(() => {})
+      .finally(() => {
+        this.running = undefined;
+      });
     return this.running;
   }
 
@@ -777,10 +781,18 @@ export class AnthropicConnectionUsage {
         connection.readiness !== 'ready'
       )
         continue;
+      // A turn running in this folder does not stop the read: /usage is a local command that
+      // sends no prompt and keeps no session, so it shares nothing with the turn.
       this.reading = true;
       try {
         const reading = await this.read(connection);
-        if (reading?.status === 'reported' && reading.windows.length && !this.closed)
+        // The connection may have been forgotten while the read ran.
+        if (
+          reading?.status === 'reported' &&
+          reading.windows.length &&
+          !this.closed &&
+          store.connection(connection.connectionId)
+        )
           store.transaction(() =>
             store.putConnectionUsage(
               connection.connectionId,
@@ -822,13 +834,16 @@ export class AnthropicConnectionUsage {
       },
       { ...this.options.reader, schedule: this.options.schedule, receivedAt: this.options.now },
     );
+    this.handle = handle;
     const outcome = await handle.result;
+    this.handle = undefined;
     return outcome.quiescent && !outcome.reason ? outcome.reading : null;
   }
 
   close(): Promise<void> | undefined {
     this.closed = true;
     this.cancel?.();
+    this.handle?.stop();
     return this.running;
   }
 }

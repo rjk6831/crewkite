@@ -21,7 +21,7 @@ const fixture = `
 const { spawn } = require('node:child_process');
 const { MessageChannel } = require('node:worker_threads');
 const mode = process.argv[1];
-const status = JSON.stringify({ authMethod: mode === 'signed-out' ? 'none' : 'claude.ai', email: 'signed-in@example.test', token: '${secret}' });
+const status = JSON.stringify({ authMethod: mode === 'signed-out' ? 'none' : 'claude.ai', email: '${secret}', token: '${secret}' });
 const hold = () => { const channel = new MessageChannel(); channel.port1.on('message', () => {}); };
 process.stdin.resume();
 process.stdin.on('end', () => {
@@ -230,13 +230,6 @@ test('authentication metadata waits for bounded owned child and descendant clean
           mode,
         );
         assert.equal(result.metadata?.qualified, false, mode);
-        // The email is the identity a second account is compared by. Nothing else of the status
-        // reaches the result.
-        assert.equal(
-          result.metadata?.identity,
-          mode === 'signed-out' ? undefined : 'signed-in@example.test',
-          mode,
-        );
         assert.equal(result.metadata?.billing, 'unknown', mode);
       } else {
         assert.equal(result.metadata, null, mode);

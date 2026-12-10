@@ -229,6 +229,8 @@ export function startNativeAuthStatus(
     lifecycle?: NativeLifecycle;
     /** Sign the environment's own configuration folder out. Reads no status. */
     signOut?: boolean;
+    /** Keep the identity the client reports in the metadata. Off unless a caller needs it. */
+    identity?: boolean;
   } = {},
 ) {
   if (process.platform === 'win32') throw new NativeDiscoveryError('ownership');
@@ -374,7 +376,12 @@ export function startNativeAuthStatus(
       if (exitCode !== 0) reason = 'protocol';
     } else if (quiescent && reason === null) {
       try {
-        metadata = projectAuthStatus({ stdout: Buffer.concat(stdout), stderrBytes, exitCode });
+        metadata = projectAuthStatus({
+          stdout: Buffer.concat(stdout),
+          stderrBytes,
+          exitCode,
+          identity: options.identity,
+        });
       } catch {
         reason = 'protocol';
       }

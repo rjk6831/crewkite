@@ -23,8 +23,7 @@ test('authentication discovery exposes only bounded metadata and grants no autho
         name: `known method ${authMethod}`,
         value: {
           authMethod,
-          // The email is the one field kept, as the identity a second account is compared by.
-          email: 'signed-in@example.test',
+          email: privateText,
           accountId: privateText,
           organizationId: privateText,
           configDirectory: `/private/${privateText}`,
@@ -97,12 +96,13 @@ test('authentication discovery exposes only bounded metadata and grants no autho
       assert.equal(result.status, scenario.expected, scenario.name);
       assert.equal(result.billing, 'unknown', scenario.name);
       assert.equal(result.qualified, false, scenario.name);
-      assert.deepEqual(
-        Object.keys(result).sort(),
-        scenario.name.startsWith('known method') && scenario.name !== 'known method none'
-          ? ['authMethod', 'billing', 'expired', 'identity', 'qualified', 'status']
-          : ['authMethod', 'billing', 'expired', 'qualified', 'status'],
-      );
+      assert.deepEqual(Object.keys(result).sort(), [
+        'authMethod',
+        'billing',
+        'expired',
+        'qualified',
+        'status',
+      ]);
       assert(!JSON.stringify(result).includes(privateText), scenario.name);
     } catch (error) {
       assert(error instanceof DiscoveryError, scenario.name);
@@ -160,4 +160,20 @@ test('authentication discovery exposes only bounded metadata and grants no autho
     name: 'DiscoveryError',
     reason: 'invalid-command',
   });
+});
+
+// Claim: the email or account ID is kept only for a caller that asks, so no stored artifact
+// holds the person's identity.
+test('authentication metadata keeps the identity only when asked', () => {
+  const read = (identity?: boolean) =>
+    projectAuthStatus({
+      stdout: new TextEncoder().encode(
+        '{"authMethod":"claude.ai","email":"signed-in@example.test"}',
+      ),
+      stderrBytes: 0,
+      exitCode: 0,
+      identity,
+    });
+  assert.equal('identity' in read(), false);
+  assert.equal(read(true).identity, 'signed-in@example.test');
 });
