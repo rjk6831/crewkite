@@ -49,6 +49,7 @@ const copyLocation = (family: ChatFamily, directory: string) =>
 // never received it and no usage limit was reached there.
 // stop: the usage stop for `from` held a step back before `from` received it (ADR 0069).
 // compact: the person dropped the thread's sessions with /i-compact.
+// chosen-set: the person moved the thread to the other account set after its set reached its limits.
 export type HandoffReason =
   | 'manual'
   | 'limit'
@@ -59,6 +60,7 @@ export type HandoffReason =
   | 'model'
   | 'session'
   | 'compact'
+  | 'chosen-set'
   | 'ask'
   | 'plan';
 
@@ -79,6 +81,8 @@ export function handoffReason(reason: HandoffReason, from: ChatFamily, left?: nu
   if (reason === 'ask') return 'the person asked a side question';
   if (reason === 'plan') return 'the orchestrator reads the thread before it plans';
   if (reason === 'compact') return 'the person compacted the thread';
+  if (reason === 'chosen-set')
+    return 'the person moved the thread to the other account set after a limit';
   return reason === 'limit' ? 'usage limit reached' : 'switched in the composer';
 }
 
@@ -965,7 +969,10 @@ export function handoffPacket(input: {
         : input.reason === 'rerun'
           ? `This message runs again on ${familyName[input.to]} in a new session. Reason: ${handoffReason(input.reason, input.from)}.`
           : input.from === input.to &&
-              (input.reason === 'model' || input.reason === 'session' || input.reason === 'compact')
+              (input.reason === 'model' ||
+                input.reason === 'session' ||
+                input.reason === 'compact' ||
+                input.reason === 'chosen-set')
             ? `This thread continues on ${familyName[input.to]} in a new session. Reason: ${handoffReason(input.reason, input.from)}.`
             : input.from === input.to
               ? `The last reply on ${familyName[input.from]} was stopped before it finished. Reason: ${handoffReason(input.reason, input.from)}.`

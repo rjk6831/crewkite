@@ -26,6 +26,7 @@ import {
 import { focusSettingsCard } from '../settings/provider-card.tsx';
 import type { DesktopCommand } from '../source.ts';
 import { FAMILY_DISPLAY_ORDER } from '../usage-presentation.ts';
+import { useDraftAccountSet } from './account-set.tsx';
 import { configureThread, importAttachment, type ThreadSource } from './commands.ts';
 import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
 import { type DraftBilling, draftSendGate, sendDraftMessage } from './draft-billing.ts';
@@ -167,7 +168,13 @@ export function NewThread({
     });
   }
   // The composer and the Crew tab read and change the same choices.
-  const draftBilling = { choices: billing, onChange: changeBilling, disabled: sending };
+  const accountSet = useDraftAccountSet(source, catalog);
+  const draftBilling = {
+    choices: billing,
+    onChange: changeBilling,
+    disabled: sending,
+    accountSet,
+  };
   // The project's crew, else the default crew, once the catalog says which families are
   // connected. A crew or mode the person picks in the panel stays, and so does the model picked
   // in the composer, so this runs once per project.
@@ -261,6 +268,7 @@ export function NewThread({
       source,
       { taskId, text, files: stored, ...(selection ? { selection } : {}) },
       billing,
+      accountSet.value,
     );
     setFinished({
       task: { id: taskId, title, projectId: project.id },

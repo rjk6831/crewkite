@@ -4,9 +4,11 @@ import {
   type AcceptanceRead,
   AcceptanceReadSchema,
   AcceptChatChangesPayloadSchema,
+  type AccountSet,
   AddConnectionPayloadSchema,
   AddProjectNotePayloadSchema,
   ArtifactRangeSchema,
+  AssignAccountSetPayloadSchema,
   AssignConnectionPayloadSchema,
   type ChatAnalyticsRead,
   ChatAnalyticsReadSchema,
@@ -41,6 +43,7 @@ import {
   type ConnectionsRead,
   ConnectionsReadSchema,
   ConnectXaiPayloadSchema,
+  ContinueOnAccountPayloadSchema,
   type CrewChoiceId,
   DecideChatHunkPayloadSchema,
   DeleteChatPromptPayloadSchema,
@@ -148,9 +151,11 @@ import {
   SetDesignSystemDeliveryPayloadSchema,
   SetFamilyModelPayloadSchema,
   SetKeepConnectedPayloadSchema,
+  SetShowOnRailPayloadSchema,
   SettleRemoteEffectPayloadSchema,
   SetWritingRulePayloadSchema,
   SetXaiPreviewPayloadSchema,
+  SignInConnectionPayloadSchema,
   SteerChatMessagePayloadSchema,
   StopChatTurnPayloadSchema,
   UnassignConnectionPayloadSchema,
@@ -299,11 +304,22 @@ export const readCatalog = async (
   return { ...catalog, families: inDisplayOrder(catalog.families) };
 };
 
+/** With a connection, the switch of that second account alone. Without one, the family's own. */
 export const setCreditSpending = (
   source: ThreadSource,
   family: 'openai' | 'anthropic' | 'xai',
   allowed: boolean,
-) => run(source, 'SetCreditSpending', SetCreditSpendingPayloadSchema.parse({ family, allowed }));
+  connectionId?: string,
+) =>
+  run(
+    source,
+    'SetCreditSpending',
+    SetCreditSpendingPayloadSchema.parse({
+      family,
+      allowed,
+      ...(connectionId ? { connectionId } : {}),
+    }),
+  );
 
 export const setXaiPreview = (source: ThreadSource, enabled: boolean, acknowledged: boolean) =>
   run(source, 'SetXaiPreview', SetXaiPreviewPayloadSchema.parse({ enabled, acknowledged }));
@@ -344,6 +360,30 @@ export const disconnectConnection = (source: ThreadSource, connectionId: string)
   run(source, 'DisconnectConnection', DisconnectConnectionPayloadSchema.parse({ connectionId }));
 export const forgetConnection = (source: ThreadSource, connectionId: string) =>
   run(source, 'ForgetConnection', ForgetConnectionPayloadSchema.parse({ connectionId }));
+/** Puts a thread on an account set. Only the person's choice or their send carries it. */
+export const assignAccountSet = (source: ThreadSource, taskId: string, set: AccountSet) =>
+  run(
+    source,
+    'AssignAccountSet',
+    AssignAccountSetPayloadSchema.parse({ taskId, set, consent: 'explicit' }),
+  );
+/** Only the person's click on the limit card sends this. */
+export const continueOnAccount = (source: ThreadSource, taskId: string, set: AccountSet) =>
+  run(
+    source,
+    'ContinueOnAccount',
+    ContinueOnAccountPayloadSchema.parse({ taskId, set, consent: 'explicit' }),
+  );
+export const setShowOnRail = (source: ThreadSource, connectionId: string, showOnRail: boolean) =>
+  run(source, 'SetShowOnRail', SetShowOnRailPayloadSchema.parse({ connectionId, showOnRail }));
+/** Starts a second account's sign-in in its own profile. The person finishes it in the browser. */
+export const signInConnection = (source: ThreadSource, connectionId: string) =>
+  dispatch(
+    source,
+    'SignInConnection',
+    SignInConnectionPayloadSchema.parse({ connectionId, consent: 'explicit' }),
+  );
+
 /** Only the person's choice in the Crew tab sends this, so the consent is always explicit. */
 export const assignConnection = (
   source: ThreadSource,

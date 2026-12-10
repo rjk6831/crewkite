@@ -18,7 +18,6 @@ import {
   type ChatCrew,
   type ChatCrewChain,
   type ChatFamily,
-  ChatFamilySchema,
   type ChatModelSelection,
   type ChatPlan,
   type ChatPlanSlice,
@@ -273,8 +272,18 @@ export type PlanHost = {
   reviewBrief: string;
   /** The message a slice's challenge answers. */
   challengeBrief: string;
-  /** Whether a turn on this family is open in any thread, this one included. */
-  familyBusy: (family: ChatFamily) => boolean;
+  /**
+   * Whether a turn is open on the route a turn of this role on this family would run on, in any
+   * thread, this one included. A route is the assigned connection, else the family (ADR 0075).
+   */
+  familyBusy: (taskId: string, family: ChatFamily, role: ChatRole) => boolean;
+  /** The route a turn of this role on this family runs on, so two slices on one route take turns. */
+  routeOf: (taskId: string, family: ChatFamily, role: ChatRole) => string;
+  /**
+   * Whether landing this role on this family would put the thread on the sibling of an account it
+   * ran on. The plan's handoff rule skips such a family. Absent means never.
+   */
+  sibling?: (taskId: string, family: ChatFamily, role: ChatRole) => boolean;
   /**
    * The family is out of included allowance and its credit switch is off, so a turn of this role
    * there would spend credits the person did not allow. Absent means never.
@@ -1269,6 +1278,7 @@ export class PlanRunner {
       scopedFiles: scope,
       localScope: (slice, context) => resolveLocalSliceScope(scratch, slice, context),
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
+      sibling: (family, role) => this.host.sibling?.(task.id, family, role) ?? false,
     });
     const slices = rows.map((row) => this.declaredRow(thread, plan, row));
     // The person may switch to a smaller crew while the orchestrator plans, or before a rerun of
@@ -1771,15 +1781,32 @@ export class PlanRunner {
         );
         return;
       }
-      if (this.host.familyBusy(selection.family)) continue;
+      const { role } = this.stepStop(thread, slice, slice.lane);
+      if (this.host.familyBusy(task.id, selection.family, role)) continue;
       thread = this.openStep(task, thread, slice, selection, effects);
       if (thread.plan?.phase !== 'running') return;
     }
     // Each slice runs in its own copy, so two builders on different families build at once. Two
     // on one family take turns: one turn runs per family across the app, so the second slice
     // waits for the family to free.
-    const busy = new Set(ChatFamilySchema.options.filter((family) => this.host.familyBusy(family)));
-    for (const slice of this.stopDrained.has(task.id) ? [] : readySlices(thread.plan, busy)) {
+    const buildRole = (slice: Slice) => (slice.readOnly ? 'ask' : 'assistant');
+    const routeOf = (slice: Slice) =>
+      slice.assignment
+        ? this.host.routeOf(task.id, slice.assignment.family, buildRole(slice))
+        : undefined;
+    const busy = new Set(
+      thread.plan.slices.flatMap((slice) => {
+        const route = routeOf(slice);
+        return slice.assignment &&
+          route !== undefined &&
+          this.host.familyBusy(task.id, slice.assignment.family, buildRole(slice))
+          ? [route]
+          : [];
+      }),
+    );
+    for (const slice of this.stopDrained.has(task.id)
+      ? []
+      : readySlices(thread.plan, busy, routeOf)) {
       thread = this.startSlice(task, thread, slice, effects);
       if (thread.plan?.phase !== 'running') return;
     }
@@ -1869,7 +1896,7 @@ export class PlanRunner {
     let selection = opening;
     if (this.host.creditsPaused?.(task.id, selection, role)) {
       const next = this.host.nextFamily?.(task.id, selection.family, role, facts);
-      if (!next || this.host.familyBusy(next.family)) {
+      if (!next || this.host.familyBusy(task.id, next.family, role)) {
         this.halt(task, `slice ${slice.id} needs credits that are off`);
         const text = `Plan paused: ${familyName[selection.family]} is out of included allowance and credit spending is off. Turn it on in Settings or run the slice from the plan card later.`;
         this.host.line(task, text);
@@ -3041,7 +3068,7 @@ export class PlanRunner {
       taker && this.heldWhy(task.id, taker.family, role, facts) === undefined ? taker : null;
     // A slice waiting for a busy taker waits in its lane. The base check reads the whole thread
     // copy, so it runs only once the taker is free.
-    if (free && this.host.familyBusy(free.family)) return null;
+    if (free && this.host.familyBusy(task.id, free.family, role)) return null;
     const blocked = free ? (this.host.stopHandoffBlocked?.(task.id, slice.id) ?? null) : null;
     const next = blocked ? null : free;
     if (!next) {

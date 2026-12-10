@@ -59,7 +59,7 @@ import { useProviderActions } from '../settings/provider-actions.ts';
 import { useCatalog } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
 import { projectUsagePresentation, usageCardFamily, xaiUsageCards } from '../usage-presentation.ts';
-import { ApiBilling, useCrewBilling } from './api-billing.tsx';
+import { AccountChoice, ApiBilling, useCrewBilling } from './api-billing.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
 import { configureThread, runTests, type ThreadSource } from './commands.ts';
@@ -814,6 +814,19 @@ function CrewTab({
           onNote={setNote}
         />
       )}
+      {billing.accountOffered && (
+        <AccountChoice
+          read={billing.read}
+          set={billing.set}
+          slot="thread"
+          disabled={billing.disabled}
+          onChange={(family, account) => billing.changeAccount('thread', family, account)}
+          families={null}
+          label="Whole thread"
+          heading="Account for the whole thread"
+          onNote={setNote}
+        />
+      )}
       <ul className="th-crew-roles" aria-label="Roles">
         {ChatCrewRoleSchema.options.map((role) => {
           const member = crew?.members.find((value) => value.role === role);
@@ -879,6 +892,18 @@ function CrewTab({
                   assignedId={billing.assignedId(role)}
                   disabled={billing.disabled}
                   onChange={(id) => billing.change(role, id)}
+                  families={roleFamilies({ crew: crew ?? null, selection: null }, role)}
+                  label={crewRoleNames[role]}
+                  onNote={setNote}
+                />
+              )}
+              {billing.accountOffered && member && (
+                <AccountChoice
+                  read={billing.read}
+                  set={billing.set}
+                  slot={role}
+                  disabled={billing.disabled}
+                  onChange={(family, account) => billing.changeAccount(role, family, account)}
                   families={roleFamilies({ crew: crew ?? null, selection: null }, role)}
                   label={crewRoleNames[role]}
                   onNote={setNote}

@@ -224,6 +224,7 @@ function run(
     config: null as { path: string; mode: number; text: string } | null,
   };
   const usage: unknown[] = [];
+  const usageConnections: (string | undefined)[] = [];
   const proofs: unknown[] = [];
   const spawn: Spawn = (executable, argv, options) => {
     launched.argv = argv;
@@ -279,7 +280,10 @@ function run(
     launch: () => ({ executable: fixture, sha256 }),
     threadTools: extra.threadTools,
     spawn,
-    onUsage: (reading) => usage.push(reading),
+    onUsage: (reading, connection) => {
+      usage.push(reading);
+      usageConnections.push(connection?.connectionId);
+    },
     onAccountMode: (proof) => proofs.push(proof),
   }).startTurn(request, (event) => {
     events.push(AgentEventSchema.parse(event));
@@ -295,6 +299,7 @@ function run(
     events,
     launched,
     usage,
+    usageConnections,
     proofs,
     next,
     work: join(root, 'work'),
@@ -643,12 +648,57 @@ test('an API connection turn runs in its own configuration folder and its report
   assert.equal(ownResult.spend, undefined);
 });
 
+const subscriptionConnection = {
+  connectionId: 'con_00000000000000000000000002',
+  billingMode: 'subscription',
+  profileId: 'account-2',
+  proofGeneration: 1,
+} as const;
+
+// Claim: a second account's rate limit frames describe that account, so the hook hears which
+// connection they came from and the controller keeps them out of the person's own reading.
+test('rate limit frames from a connection turn name the connection', async (t) => {
+  for (const connection of [subscriptionConnection, undefined]) {
+    const turn = run(
+      [
+        'read',
+        { out: { ...init(), apiKeySource: 'none' } },
+        {
+          out: {
+            type: 'rate_limit_event',
+            rate_limit_info: {
+              status: 'allowed',
+              rateLimitType: 'five_hour',
+              utilization: 0.5,
+              resetsAt: 1_793_232_000,
+            },
+          },
+        },
+        { out: done() },
+        'drain',
+      ],
+      null,
+      [],
+      'ask',
+      'default',
+      [],
+      prompt,
+      { connection },
+    );
+    t.after(turn.cleanup);
+    await turn.handle.result;
+    assert.deepEqual(turn.usageConnections, [connection?.connectionId]);
+  }
+});
+
 test('a client whose sign-in mode is not the chosen one stops the turn before anything is sent', async (t) => {
   for (const [source, connection] of [
     ['none', apiConnection],
     [undefined, apiConnection],
     ['somethingNew', apiConnection],
     ['user', undefined],
+    ['user', subscriptionConnection],
+    ['environment', subscriptionConnection],
   ] as const) {
     const turn = run(
       ['read', { out: { ...init(), apiKeySource: source } }, 'hold'],
@@ -663,6 +713,11 @@ test('a client whose sign-in mode is not the chosen one stops the turn before an
     t.after(turn.cleanup);
     const result = await turn.handle.result;
     assert.equal(result.failure?.kind, 'signed-out', String(source));
+    if (connection?.billingMode === 'subscription')
+      assert.equal(
+        result.failure?.nextAction,
+        'Run the sign-in line for this account in your terminal, then check the account.',
+      );
     assert.equal(
       turn.events.some((event) => event.type === 'turn.started'),
       false,
