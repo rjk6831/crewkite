@@ -1162,6 +1162,8 @@ function limitThread(
     resetsAt: string | null;
     handoffMode?: ChatHandoffMode;
     google?: ChatScriptStep[][];
+    /** Hours until Anthropic's window resets. Google's is two, so a smaller number ranks it first. */
+    anthropicHours?: number;
   },
 ) {
   const limit = chatFailure({
@@ -1213,7 +1215,7 @@ function limitThread(
   // percent, so the sooner reset decides. Local resets first but has less left.
   const families = [
     familyEntry('openai', 99, inHours(1), now),
-    familyEntry('anthropic', 80, inHours(5), now),
+    familyEntry('anthropic', 80, inHours(options.anthropicHours ?? 5), now),
     familyEntry('google', 80, inHours(2), now),
     familyEntry('local', 60, inHours(1), now),
   ];
@@ -11041,14 +11043,20 @@ async function sideThread(t: TestContext, side: ChatScriptStep[], retry: ChatScr
   const now = createTestClock().now();
   const scripted = (family: ChatFamily, turns: ChatScriptStep[][]) =>
     createScriptedChatAdapter({ family, turns });
-  const openai = scripted('openai', [
-    [{ kind: 'text', itemId: 'r', chunks: ['netMinor clamps at zero.'] }],
-    [{ kind: 'text', itemId: 'r', chunks: ['Added the test.'] }],
-  ]);
+  const openai = Object.assign(
+    scripted('openai', [
+      [{ kind: 'text', itemId: 'r', chunks: ['netMinor clamps at zero.'] }],
+      [{ kind: 'text', itemId: 'r', chunks: ['Added the test.'] }],
+      ...(retry.length ? [retry] : []),
+    ]),
+    { connectionModes: ['api'] as const },
+  );
   const families = (['openai', 'anthropic', 'google'] as const).map((family) =>
     familyEntry(family, 50, null, now),
   );
-  const google = Object.assign(scripted('google', [retry]), { connectionModes: ['api'] as const });
+  const google = scripted('google', [retry]);
+  // Google is signed out from the start. A test signs another family out when it needs to.
+  const out = new Set<ChatFamily>(['google']);
   const thread = standalone(t, {
     adapters: new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
@@ -11056,7 +11064,7 @@ async function sideThread(t: TestContext, side: ChatScriptStep[], retry: ChatScr
       ['google', google],
     ]),
     catalog: () => ({ families }),
-    signedOut: (family) => family === 'google',
+    signedOut: (family) => out.has(family),
   });
   const free = settles(thread);
   thread.send('Implement netMinor.', pick('openai'));
@@ -11080,7 +11088,7 @@ async function sideThread(t: TestContext, side: ChatScriptStep[], retry: ChatScr
     ),
   );
   assert.equal(asked.outcome, 'applied', JSON.stringify(asked));
-  return { ...thread, openai, google, side: await ended };
+  return { ...thread, openai, google, out, side: await ended };
 }
 
 // Claim: Retry answers the stored question in place on the family the person picked. It writes no
@@ -11110,23 +11118,25 @@ test('a side question retried on another family answers in place and leaves the 
       ),
     );
   assert.equal(retryOn('anthropic', thread.side.id).reason, 'family-tried');
+  assert.equal(retryOn('google', thread.side.id).reason, 'provider-signed-out');
   // The builder's connection cannot stand in for the signed-out subscription on a side question.
+  thread.out.add('openai');
   assignConnection(
     thread.store,
     thread.taskId,
     'builder',
-    apiConnection('con_01KA0000000000000000000001', 'google', thread.clock.now()),
+    apiConnection('con_01KA0000000000000000000001', 'openai', thread.clock.now()),
   );
-  assert.equal(retryOn('google', thread.side.id).reason, 'provider-signed-out');
+  assert.equal(retryOn('openai', thread.side.id).reason, 'provider-signed-out');
   const connectionId = 'con_01KA0000000000000000000002';
   assignConnection(
     thread.store,
     thread.taskId,
     'thread',
-    apiConnection(connectionId, 'google', thread.clock.now()),
+    apiConnection(connectionId, 'openai', thread.clock.now()),
   );
   const answered = turnReaches(thread, 'done');
-  const retried = retryOn('google', thread.side.id);
+  const retried = retryOn('openai', thread.side.id);
   assert.equal(retried.outcome, 'applied', JSON.stringify(retried));
   const retry = await answered;
   const read = thread.read();
@@ -11138,7 +11148,7 @@ test('a side question retried on another family answers in place and leaves the 
       ['assistant', 'openai', 'done'],
       ['ask', 'anthropic', 'done'],
       ['assistant', 'openai', 'done'],
-      ['ask', 'google', 'done'],
+      ['ask', 'openai', 'done'],
     ],
   );
   assert.deepEqual(
@@ -11152,7 +11162,7 @@ test('a side question retried on another family answers in place and leaves the 
       'In cart.mjs.',
     ],
   );
-  assert.ok(JSON.stringify(thread.google.requests.at(-1)).includes('Added the test.'));
+  assert.ok(JSON.stringify(thread.openai.requests.at(-1)).includes('Added the test.'));
   assert.deepEqual(read.thread.selection, before.selection);
   assert.deepEqual(read.thread.sessions, before.sessions);
   // An answered question has nothing to retry.
@@ -13486,14 +13496,14 @@ function assignConnection(
 test('a limit never moves work onto an API connection, and a turn on one never moves on its own', {
   timeout: 30000,
 }, async (t) => {
-  const on = limitThread(t, { autoHandoff: true, resetsAt: null });
+  const on = limitThread(t, { autoHandoff: true, resetsAt: null, anthropicHours: 1 });
   const now = createTestClock().now();
-  // Google ranks first after OpenAI stops, and this thread uses API billing there.
+  // Anthropic ranks first after OpenAI stops, and this thread uses API billing there.
   assignConnection(
     on.store,
     on.taskId,
     'thread',
-    apiConnection('con_01KA0000000000000000000001', 'google', now),
+    apiConnection('con_01KA0000000000000000000001', 'anthropic', now),
   );
   const moved = turnReaches(on, 'done');
   on.send('Fix the rounding.');
@@ -13502,19 +13512,19 @@ test('a limit never moves work onto an API connection, and a turn on one never m
     on.read().turns.map((turn) => [turn.state, turn.selection.family, turn.connectionId ?? null]),
     [
       ['failed', 'openai', null],
-      ['done', 'anthropic', null],
+      ['done', 'google', null],
     ],
   );
-  assert.equal(on.adapters.get('google')?.requests.length, 0);
+  assert.equal(on.adapters.get('anthropic')?.requests.length, 0);
 
-  // A fixer on the thread's own family stops on a limit, so the thread moves. Google ranks first,
-  // and only the builder runs there on API billing.
-  const fixer = limitThread(t, { autoHandoff: true, resetsAt: null });
+  // A fixer on the thread's own family stops on a limit, so the thread moves. Anthropic ranks
+  // first, and only the builder runs there on API billing.
+  const fixer = limitThread(t, { autoHandoff: true, resetsAt: null, anthropicHours: 1 });
   assignConnection(
     fixer.store,
     fixer.taskId,
     'builder',
-    apiConnection('con_01KA0000000000000000000004', 'google', now),
+    apiConnection('con_01KA0000000000000000000004', 'anthropic', now),
   );
   const openaiPick = { family: 'openai', model: 'openai-model', effort: 'default' } as const;
   fixer.store.transaction(() =>
@@ -13539,10 +13549,10 @@ test('a limit never moves work onto an API connection, and a turn on one never m
     fixer.read().turns.map((turn) => [turn.state, turn.selection.family]),
     [
       ['failed', 'openai'],
-      ['done', 'anthropic'],
+      ['done', 'google'],
     ],
   );
-  assert.equal(fixer.adapters.get('google')?.requests.length, 0);
+  assert.equal(fixer.adapters.get('anthropic')?.requests.length, 0);
 
   // A builder on OpenAI API billing stops on a limit. Google has allowance and handoff is on.
   const limit = chatFailure({ stage: 'stream', kind: 'usage-limit', message: 'Rate limit.' });
