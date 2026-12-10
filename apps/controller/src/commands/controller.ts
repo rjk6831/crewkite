@@ -57,7 +57,12 @@ import type { ChatAdapter, ChatTurnRequest } from '../chat/adapter.ts';
 import { readAnalytics } from '../chat/analytics.ts';
 import { buildChatCatalog } from '../chat/catalog.ts';
 import { ChatClientRefused, type ChatClientResolvers, chatClient } from '../chat/clients.ts';
-import { Connections, connectionMutations, connectionsCommand } from '../chat/connections.ts';
+import {
+  Connections,
+  ConnectionsRefused,
+  connectionMutations,
+  connectionsCommand,
+} from '../chat/connections.ts';
 import { exportThread } from '../chat/export.ts';
 import { McpRegistry } from '../chat/mcp-servers.ts';
 import { ProjectNotes } from '../chat/project-notes.ts';
@@ -3530,8 +3535,17 @@ export class Controller {
         return { outcome: 'applied' };
       }
       case 'SetCreditSpending': {
-        const { family, allowed } = command.payload;
-        if (family === 'xai') {
+        const { family, allowed, connectionId } = command.payload;
+        // A second account keeps its own switch. The family's switch is the first sign-in's.
+        if (connectionId !== undefined) {
+          try {
+            this.connections().setCreditSpending(connectionId, family, allowed);
+          } catch (failure) {
+            if (failure instanceof ConnectionsRefused)
+              return { outcome: 'blocked', reason: failure.reason, next: failure.next };
+            throw failure;
+          }
+        } else if (family === 'xai') {
           const current = this.store.xaiSetup();
           this.store.putXaiSetup({
             ...current,

@@ -15,6 +15,7 @@ import type {
   ConnectionUsageWindow,
   Event,
   Project,
+  Task,
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import {
@@ -25,7 +26,7 @@ import {
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { RemoteEffects } from '../github/effects.ts';
-import { installedTools } from '../store/controller-fixture.ts';
+import { setup as controllerSetup, installedTools } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
 import { accountsRan, reachesSibling, threadCatalog } from './account-routes.ts';
 import { type ChatAdapter, type ChatTurnRequest, chatFailure } from './adapter.ts';
@@ -984,4 +985,56 @@ test('a recipe on set 2 is refused when the home has no second account, and appl
     two.store.connectionAssignments(two.taskId).map((value) => value.connectionId),
     [OPENAI_2],
   );
+});
+
+// Claim: a second account keeps its own credit switch. Turning it on leaves the family's switch
+// off, a thread on set 2 reads it, and a connection that is not a second account on that provider
+// has no switch to turn.
+test('a second account has its own credit switch, which a set 2 thread reads', {
+  timeout: 30000,
+}, async (t) => {
+  const context = await controllerSetup(t);
+  const { controller, command } = context;
+  const task = (await controller.execute(context.draft, 'local-owner')).entity as Task;
+  controller.store.transaction(() => {
+    controller.store.putConnection(connection(OPENAI_2, 'openai', 'subscription'), NOW);
+    controller.store.putConnection(connection(API_ANTHROPIC, 'anthropic', 'api'), NOW);
+  });
+  const set = (payload: object) =>
+    controller.execute(command('SetCreditSpending', payload, 0), 'local-owner');
+  const switchOf = async (taskId?: string) => {
+    const read = await controller.execute(
+      command('ReadChatCatalog', taskId ? { taskId } : {}),
+      'local-owner',
+    );
+    return (read.data as ChatCatalogRead).families.find((value) => value.family === 'openai')
+      ?.creditSpending;
+  };
+  assert.equal(
+    (await set({ family: 'openai', allowed: true, connectionId: OPENAI_2 })).outcome,
+    'applied',
+  );
+  assert.equal(controller.store.connection(OPENAI_2)?.creditSpending, true);
+  assert.equal(controller.store.creditSpending('openai'), false);
+  assert.equal(await switchOf(), false);
+  const assigned = await controller.execute(
+    command('AssignAccountSet', { taskId: task.id, set: 2, consent: 'explicit' }, task.revision),
+    'local-owner',
+  );
+  assert.equal(assigned.outcome, 'applied', assigned.reason);
+  assert.equal(await switchOf(task.id), true);
+  // The family's own switch still answers for the first sign-in.
+  assert.equal((await set({ family: 'openai', allowed: true })).outcome, 'applied');
+  assert.equal(
+    (await set({ family: 'openai', allowed: false, connectionId: OPENAI_2 })).outcome,
+    'applied',
+  );
+  assert.equal(controller.store.creditSpending('openai'), true);
+  assert.equal(await switchOf(task.id), false);
+  // An API connection and another provider's account have no switch of their own.
+  for (const payload of [
+    { family: 'anthropic', allowed: true, connectionId: API_ANTHROPIC },
+    { family: 'anthropic', allowed: true, connectionId: OPENAI_2 },
+  ])
+    assert.equal((await set(payload)).reason, 'connection-family');
 });
