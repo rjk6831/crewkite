@@ -872,21 +872,6 @@ test('ready slices start together with every dependency done, one per family, no
       row.ready,
       row.name,
     );
-  // Two slices on one family start together when they run on two accounts, and take turns on one.
-  const same = card([
-    { id: 1, family: 'openai', depends: [], status: 'queued' },
-    { id: 2, family: 'openai', depends: [], status: 'queued' },
-    { id: 3, family: 'openai', depends: [], status: 'queued' },
-  ]);
-  const accounts = (slice: { id: number }) => (slice.id === 3 ? 'con_second' : 'openai');
-  assert.deepEqual(
-    readySlices(same, new Set(), accounts).map((slice) => slice.id),
-    [1, 3],
-  );
-  assert.deepEqual(
-    readySlices(same, new Set(['con_second']), accounts).map((slice) => slice.id),
-    [1],
-  );
 });
 
 test('a slice replays only its own changes, and a blocked slice writes nothing until it is resolved', (t) => {

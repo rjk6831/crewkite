@@ -332,6 +332,25 @@ test('a thread sees one account per provider, and an API connection reaches no e
   const stale = read({ openai: two }, [{ ...weekly(35)[0], resetsAt: NOW }]);
   assert.equal(stale.families[0].remaining[0].percent, null);
 
+  // The route's own readiness decides whether the family is connected for the thread. A signed-out
+  // first sign-in does not hide a ready account 2, and an account that cannot run ranks nowhere.
+  const signedOut: ChatCatalogRead = {
+    families: [
+      { ...entry('openai', 90), connected: false, reason: 'connect-required', defaultModel: null },
+    ],
+  };
+  const readyTwo = threadCatalog(signedOut, () => two, [], now).families[0];
+  assert.deepEqual(
+    [readyTwo.connected, readyTwo.reason, readyTwo.defaultModel],
+    [true, null, 'openai-model'],
+  );
+  const idle = connection(OPENAI_2, 'openai', 'subscription', { readiness: 'needs-attention' });
+  const idleTwo = threadCatalog(base, () => idle, [], now).families[0];
+  assert.deepEqual(
+    [idleTwo.connected, idleTwo.reason, idleTwo.defaultModel],
+    [false, 'account-not-ready', null],
+  );
+
   // The first sign-in and an API connection leave the entries as the catalog had them.
   const primary = read({}, weekly(35));
   assert.deepEqual(primary, base);
@@ -362,6 +381,7 @@ test('the sibling guard compares subscription accounts of one provider and nothi
     turn('openai', first),
     turn('anthropic', first),
     turn('anthropic', later, API_ANTHROPIC, true),
+    turn('google', first, 'con_gone'),
   ];
   const ran = accountsRan(turns, undefined, lookup);
   const rows: [string, Parameters<typeof reachesSibling>[1], boolean][] = [
@@ -386,14 +406,16 @@ test('the sibling guard compares subscription accounts of one provider and nothi
       { family: 'anthropic', account: 'primary', subscription: true },
       false,
     ],
+    [
+      'the first sign-in after a turn on a connection that was forgotten',
+      { family: 'google', account: 'primary', subscription: true },
+      false,
+    ],
   ];
   for (const [name, target, want] of rows) assert.equal(reachesSibling(ran, target), want, name);
   // Choosing the set at the later time forgets what ran before it.
   assert.deepEqual(accountsRan(turns, later, lookup), [
     { family: 'anthropic', account: API_ANTHROPIC, subscription: false },
-  ]);
-  assert.deepEqual(accountsRan([turn('openai', first, 'con_gone')], undefined, lookup), [
-    { family: 'openai', account: 'con_gone', subscription: true },
   ]);
 });
 
@@ -557,6 +579,9 @@ test('turns on two routes of one provider run together and a second thread on on
   assert.equal(queued.outcome, 'applied');
   assert.equal(requests().length, 2);
   assert.equal(run.service.readThread({ taskId: c, limit: 100 }).thread.queued.length, 1);
+  // A running turn on account 1 would write its session back for account 2, so the set waits.
+  const running = run.assign(2);
+  assert.equal(running.outcome === 'blocked' && running.reason, 'turn-running');
   for (const id of [run.taskId, b]) {
     const turn = run.service.readThread({ taskId: id, limit: 100 }).turns[0];
     run.act((effects) => run.service.stopTurn({ taskId: id, turnId: turn.id }, effects));
@@ -602,7 +627,10 @@ test('AssignAccountSet writes the thread slot per provider and keeps an API conn
   assert.equal(chosen.thread.accountSetAt, run.clock.now());
   // OpenAI's saved session lives in account 1's home, so the new account starts from a brief.
   assert.deepEqual(chosen.thread.sessions, []);
-  assert.match(chosen.messages.at(-1)?.text ?? '', /^Dropped the saved OpenAI session/);
+  assert.equal(
+    chosen.messages.at(-1)?.text,
+    "Moved to set 2. Each provider's next turn starts a fresh session from a brief.",
+  );
 
   assert.equal(run.assign(1).outcome, 'applied');
   assert.deepEqual(slots(), [['anthropic', API_ANTHROPIC]]);
@@ -907,5 +935,53 @@ test('a start at reset waits on the stopped account and ends when the thread mov
   assert.equal(
     ended.messages.at(-1)?.text,
     'OpenAI start cancelled. This message no longer runs on the account it stopped on. Send it again to run it there.',
+  );
+});
+
+// Claim: a recipe that names set 2 starts its thread only when the home holds a second account. A
+// run with none is refused with the reason AssignAccountSet gives, and nothing is written.
+test('a recipe on set 2 is refused when the home has no second account, and applies it when it has one', {
+  timeout: 30000,
+}, (t) => {
+  const start = (run: ReturnType<typeof home>) =>
+    run.act((effects) =>
+      run.service.startRecipeThread(
+        run.fixtures.task,
+        {
+          crew: {
+            name: 'Crew',
+            members: [
+              { role: 'builder', selection: on('openai') },
+              { role: 'orchestrator', selection: on('openai') },
+            ],
+          },
+          flightMode: 'balanced',
+          permissionPolicy: 'ask',
+          handoff: { auto: false, mode: 'most-left' },
+          checks: [],
+          line: 'Run of a loop.',
+          request: 'Fix it.',
+          accountSet: 2,
+        },
+        effects,
+      ),
+    );
+  const none = home(t, { families: [entry('openai', 80)], clients: { openai: [reply('x')] } });
+  const refused = start(none);
+  assert.equal(refused.outcome === 'blocked' && refused.reason, 'no-second-account');
+  assert.equal(none.read().thread.accountSet, undefined);
+  assert.deepEqual(none.store.connectionAssignments(none.taskId), []);
+
+  const two = home(t, {
+    families: [entry('openai', 80)],
+    clients: { openai: [reply('x')] },
+    accounts: [[connection(OPENAI_2, 'openai', 'subscription'), weekly(80)]],
+  });
+  const started = start(two);
+  assert.equal(started.outcome, 'applied', JSON.stringify(started));
+  assert.equal(two.read().thread.accountSet, 2);
+  assert.deepEqual(
+    two.store.connectionAssignments(two.taskId).map((value) => value.connectionId),
+    [OPENAI_2],
   );
 });

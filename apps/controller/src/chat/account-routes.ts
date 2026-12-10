@@ -48,8 +48,14 @@ export function threadCatalog(
       const connection = route(entry.family);
       if (connection?.billingMode !== 'subscription') return entry;
       const reading = readings.find((value) => value.connectionId === connection.connectionId);
+      // The route's own readiness decides, so a thread on set 2 still ranks a ready account 2 when
+      // the first sign-in is signed out, and never ranks one that cannot run.
+      const connected = connection.readiness === 'ready';
       return {
         ...entry,
+        connected,
+        reason: connected ? null : 'account-not-ready',
+        defaultModel: connected ? (entry.defaultModel ?? entry.models[0]?.model ?? null) : null,
         remaining: (reading?.windows ?? []).map((window) => {
           // A reading from the future or from before a reset says nothing about now.
           const current =
@@ -72,8 +78,7 @@ export type RanOn = { family: ChatFamily; account: string; subscription: boolean
 /**
  * The accounts a thread ran on since the person last chose its set: every turn that started at
  * or after `chosenAt`, or every turn when the set was never chosen. A tie counts, so a turn never
- * slips out of the record. A connection that is gone counts as a subscription account unless its
- * turn recorded spend, which only API turns do.
+ * slips out of the record. A connection that is gone does not count as a subscription account.
  */
 export function accountsRan(
   turns: readonly ChatTurn[],
@@ -86,7 +91,9 @@ export function accountsRan(
     if (Date.parse(turn.startedAt) < since) continue;
     const found = turn.connectionId ? connection(turn.connectionId) : undefined;
     const account = turn.connectionId ?? 'primary';
-    const subscription = found ? found.billingMode === 'subscription' : !turn.spend;
+    // A forgotten connection is no account of a set: nothing can route to it any more, and an API
+    // connection's record must not leave a subscription account behind.
+    const subscription = turn.connectionId ? found?.billingMode === 'subscription' : true;
     ran.set(`${turn.selection.family} ${account}`, {
       family: turn.selection.family,
       account,

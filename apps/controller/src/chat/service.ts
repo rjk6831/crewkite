@@ -1171,7 +1171,10 @@ export class ChatService {
     // A recipe names its set and gets no suggestion (ADR 0075). The set applies the way the
     // person's own choice does, before the first turn picks its account. A refused run removes
     // the task, and its assignments with it.
-    if (setup.accountSet === 2) this.applySet(task, 2);
+    if (setup.accountSet === 2) {
+      if (!this.hasSecondAccount()) return blocked(...NO_SECOND_ACCOUNT);
+      this.applySet(task, 2);
+    }
     if (setup.expectedBase && base !== setup.expectedBase)
       return blocked(
         'feature-base-moved',
@@ -1504,31 +1507,43 @@ export class ChatService {
         'nothing-to-compact',
         'This thread has no saved provider session, so there is nothing to compact.',
       );
-    this.dropSessions(task, thread);
+    const gone = this.dropSessions(task, thread);
+    this.appendEntry(task, {
+      kind: 'chat-system',
+      author: { kind: 'system', turnId: null },
+      // The line names each family whose session went, since only those take the compact brief
+      // until they finish a turn here again (ADR 0068).
+      text: compactLine(gone.map((family) => familyName[family])),
+    });
     return { outcome: 'applied' };
   }
 
   /**
-   * Drop the thread's saved sessions, all of them or those of `families`, with the line that names
-   * each family whose session went. Only those families take the compact brief until they finish
-   * a turn here again (ADR 0068).
+   * Drop the thread's saved sessions, all of them or those of `families`, and return the families
+   * whose session went. The caller writes the line that says why, since a later turn on such a
+   * family starts from a brief and reads that line to know it (ADR 0068).
    */
-  private dropSessions(task: Task, thread: ChatThread, families?: readonly ChatFamily[]) {
+  private dropSessions(
+    task: Task,
+    thread: ChatThread,
+    families?: readonly ChatFamily[],
+  ): ChatFamily[] {
     const gone = ChatFamilySchema.options.filter(
       (family) =>
         (!families || families.includes(family)) &&
         thread.sessions.some((session) => session.family === family),
     );
-    if (!gone.length) return;
-    this.putThread(task, {
-      ...thread,
-      sessions: thread.sessions.filter((session) => !gone.includes(session.family)),
-    });
-    this.appendEntry(task, {
-      kind: 'chat-system',
-      author: { kind: 'system', turnId: null },
-      text: compactLine(gone.map((family) => familyName[family])),
-    });
+    if (gone.length)
+      this.putThread(task, {
+        ...thread,
+        sessions: thread.sessions.filter((session) => !gone.includes(session.family)),
+      });
+    return gone;
+  }
+
+  /** Whether the home holds a second subscription account to put a thread on. */
+  private hasSecondAccount(): boolean {
+    return this.deps.store.connections().some((value) => value.billingMode === 'subscription');
   }
 
   /**
@@ -1578,16 +1593,21 @@ export class ChatService {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
     const { thread, left } = this.checkedThread(task);
+    // A running turn on account 1 would write its session back for account 2.
+    if (thread.activeTurnId) return blocked('turn-running', 'Stop the reply, then change the set.');
     if (this.plans.holds(thread))
       return blocked('thread-busy', 'Wait for the plan to finish or stop it, then change the set.');
     if (left.length) return ownershipUnknown(left);
-    if (
-      payload.set === 2 &&
-      !this.deps.store.connections().some((value) => value.billingMode === 'subscription')
-    )
-      return blocked('no-second-account', 'Add a second account in Settings, then choose set 2.');
+    if (this.accepting(task.id)) return acceptanceRunning();
+    if (payload.set === 2 && !this.hasSecondAccount()) return blocked(...NO_SECOND_ACCOUNT);
     const moved = this.applySet(task, payload.set);
-    this.dropSessions(task, this.thread(task.id), moved);
+    const gone = this.dropSessions(task, this.thread(task.id), moved);
+    if (gone.length)
+      this.appendEntry(task, {
+        kind: 'chat-system',
+        author: { kind: 'system', turnId: null },
+        text: movedToSetLine(payload.set),
+      });
     return { outcome: 'applied' };
   }
 
@@ -1615,6 +1635,7 @@ export class ChatService {
     const stopped = this.stoppedOnLimit(task.id);
     const from = this.answeredOn(task.id) ?? thread.selection?.family;
     this.applySet(task, payload.set);
+    // The chosen-set line stands for the dropped sessions: later turns read it to start from a brief.
     this.dropSessions(task, this.thread(task.id));
     this.appendEntry(task, {
       kind: 'chat-system',
@@ -4807,7 +4828,7 @@ export class ChatService {
               localPlan: planning && family === 'local',
             })
           : (caught?.prompt ?? prompt);
-    const entry = this.catalog(task.id, turn.role).families.find(
+    const entry = this.turnCatalog(turn).families.find(
       (value) => value.family === turn.selection.family,
     );
     const connection = turn.connectionId ? this.deps.store.connection(turn.connectionId) : null;
@@ -4854,10 +4875,7 @@ export class ChatService {
       readOnly: !writer,
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
       subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
-      allowanceLeft:
-        connection?.billingMode === 'api'
-          ? null
-          : this.allowanceLeft(task.id, turn.selection, turn.role),
+      allowanceLeft: connection?.billingMode === 'api' ? null : this.allowanceLeft(turn),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: this.deps.mcp?.compose({
@@ -4874,16 +4892,12 @@ export class ChatService {
   }
 
   /** CrewKite's reading of the tightest window the turn's family and model run on, or null. */
-  private allowanceLeft(
-    taskId: string,
-    selection: ChatModelSelection,
-    role: ChatRole,
-  ): number | null {
+  private allowanceLeft(turn: ChatTurn): number | null {
     try {
-      const entry = this.catalog(taskId, role).families.find(
-        (value) => value.family === selection.family,
+      const entry = this.turnCatalog(turn).families.find(
+        (value) => value.family === turn.selection.family,
       );
-      return entry ? tightestAllowance(entry, selection.model).percent : null;
+      return entry ? tightestAllowance(entry, turn.selection.model).percent : null;
     } catch {
       return null;
     }
@@ -5411,7 +5425,7 @@ export class ChatService {
    */
   private allowanceSpent(turn: ChatTurn): boolean {
     try {
-      const entry = this.catalog(turn.taskId, turn.role).families.find(
+      const entry = this.turnCatalog(turn).families.find(
         (value) => value.family === turn.selection.family,
       );
       return !!entry && creditsPaused(entry, turn.selection.model);
@@ -7921,7 +7935,7 @@ export class ChatService {
       return stopVerdict(
         now,
         turn.selection.model,
-        this.families(turn.taskId, turn.role),
+        this.turnCatalogFamilies(turn),
         this.deps.now(),
         turn.connectionId
           ? this.connectionFloor(turn)
@@ -8157,6 +8171,28 @@ export class ChatService {
   private families(taskId: string, role?: ChatRole): ChatCatalogRead['families'] {
     try {
       return this.catalog(taskId, role).families;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * The catalog as an open turn sees its own family: the account the turn runs on, read from the
+   * turn's own connection and not from the thread's route now, which the person may have moved.
+   */
+  private turnCatalog(turn: ChatTurn): ChatCatalogRead {
+    const own = turn.connectionId ? (this.deps.store.connection(turn.connectionId) ?? null) : null;
+    return threadCatalog(
+      this.deps.catalog(turn.taskId),
+      (family) => (family === turn.selection.family ? own : null),
+      this.deps.store.connectionUsage(),
+      Date.parse(this.deps.now()),
+    );
+  }
+
+  private turnCatalogFamilies(turn: ChatTurn): ChatCatalogRead['families'] {
+    try {
+      return this.turnCatalog(turn).families;
     } catch {
       return [];
     }
@@ -9490,14 +9526,24 @@ export class ChatService {
 
   /**
    * True when the thread dropped this family's session at the packet cap, for new rules or for
-   * another design system.
+   * another design system, or when the person moved the thread to another account set, which
+   * drops the sessions of the accounts it left.
    */
   private droppedSession(taskId: string, family: ChatFamily): boolean {
     return !!this.deps.store.db
       .prepare(
-        "SELECT 1 FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-system' AND json_extract(body,'$.text') IN (?,?,?) LIMIT 1",
+        "SELECT 1 FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-system' AND json_extract(body,'$.text') IN (?,?,?,?,?,?,?) LIMIT 1",
       )
-      .get(taskId, droppedLine(family), rulesLine(family), designLine(family));
+      .get(
+        taskId,
+        droppedLine(family),
+        rulesLine(family),
+        designLine(family),
+        movedToSetLine(1),
+        movedToSetLine(2),
+        chosenSetLine(1),
+        chosenSetLine(2),
+      );
   }
 
   /**
@@ -10027,6 +10073,14 @@ const rulesLine = (family: ChatFamily) =>
 // A new saved version and the delivery switch both change what a writing turn receives.
 const designLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The design system sent with writing turns changed.`;
+
+const movedToSetLine = (set: AccountSet) =>
+  `Moved to set ${set}. Each provider's next turn starts a fresh session from a brief.`;
+
+const NO_SECOND_ACCOUNT = [
+  'no-second-account',
+  'Add a second account in Settings, then choose set 2.',
+] as const;
 
 const droppedLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The thread moved past what the old session could carry.`;
