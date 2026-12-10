@@ -10,7 +10,6 @@ import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
 import { projectUsagePresentation } from '../usage-presentation.ts';
 import { AnthropicCard } from './anthropic-card.tsx';
-import { ConnectionsCard } from './connections-card.tsx';
 import { CrewsCard } from './crews-card.tsx';
 import { ExtensionsCard } from './extensions-card.tsx';
 import { FeedbackCard } from './feedback-card.tsx';
@@ -289,7 +288,6 @@ export function SettingsPage({
             <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
             <AnthropicCard {...card} entry={entry('anthropic')} />
             <LocalCard {...card} entry={entry('local')} />
-            {workspace.source && <ConnectionsCard source={workspace.source} changed={header} />}
           </Panel>
           <Panel id="crews" open={section}>
             <CrewsCard catalog={catalog} projects={projects} />
@@ -315,6 +313,7 @@ export function SettingsPage({
               onShowWelcome={onShowWelcome}
               source={workspace.source}
               threadId={threadId}
+              changed={header}
             />
             <FeedbackCard source={workspace.source} catalog={catalog} />
             <WebhookCard source={workspace.source} />

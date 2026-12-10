@@ -330,3 +330,43 @@
   align-items: center;
   gap: var(--space-4);
 }
+
+/* The composer's set chip: Set 1 and Set 2 as two toggles. The account a hand assignment puts
+   outside the set follows them, cut at a fixed width and read in full in the group's title. */
+.th-set {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.th-set-option {
+  height: var(--space-15);
+  padding: 0 var(--space-5);
+  border: 0;
+  border-radius: var(--radius-4);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.th-set-option:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.th-set-option[aria-pressed="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-ring-accent);
+}
+.th-set-option:disabled {
+  opacity: 0.6;
+}
+.th-set-hand {
+  max-width: 120px;
+  margin-left: var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

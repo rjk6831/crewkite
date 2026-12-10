@@ -1,4 +1,6 @@
 import {
+  type AccountSet,
+  accountName,
   type ChatFamily,
   type ChatThread,
   CONNECTION_COPY,
@@ -13,7 +15,10 @@ import {
   CHARGES_APPLY,
   connectionAttention,
   connectionName,
+  effectiveAccount,
+  readyAccounts,
   readyApiConnections,
+  secondAccount,
   turnRoutes,
 } from '../settings/connection-view.ts';
 import { connectionsChanged, useConnections } from '../settings/use-catalog.ts';
@@ -62,6 +67,29 @@ export function useCrewBilling(
       connectionsChanged();
     }
   }
+  // An account choice is a saved thread's. A new thread names its set on the composer's chip.
+  const set: AccountSet = thread?.accountSet ?? 1;
+  async function changeAccount(role: ConnectionRole, family: ChatFamily, account: AccountSet) {
+    if (!billingTask) return;
+    const second = secondAccount(read, family);
+    try {
+      if (account === 2 && second)
+        await assignConnection(source, {
+          taskId: billingTask,
+          role,
+          connectionId: second.connectionId,
+        });
+      else if (read?.assignments.some((row) => row.role === role && row.family === family)) {
+        await unassignConnection(source, billingTask, role, family as 'openai' | 'anthropic');
+      } else if (effectiveAccount(read, set, role, family) === 2)
+        // The set puts the thread on its second accounts, and no hand assignment can undo that.
+        throw new Error(
+          'This thread runs on set 2. Choose set 1 in the composer to use account 1.',
+        );
+    } finally {
+      connectionsChanged();
+    }
+  }
   const offered = !!(billingTask || draftBilling);
   const roles = thread ? turnRoutes(thread) : [];
   const assignments = draftBilling
@@ -79,6 +107,9 @@ export function useCrewBilling(
     offered,
     assignedId,
     change,
+    changeAccount,
+    accountOffered: !!billingTask,
+    set,
     disabled: draftBilling?.disabled,
     summary: offered ? billingSummary(read, assignments, roles) : null,
   };
@@ -198,5 +229,81 @@ export function ApiBilling({
     </div>
   ) : (
     control
+  );
+}
+
+/**
+ * Account for one crew role, or for the whole thread: which of a provider's accounts its turns
+ * run on. It lists the ready accounts by name, one choice for each provider the role runs on that
+ * has a second account. The thread's set picks the account until a choice here says otherwise. A
+ * role on an API connection shows nothing, since that connection carries its turns.
+ */
+export function AccountChoice({
+  read,
+  set,
+  slot,
+  families,
+  label,
+  heading,
+  disabled = false,
+  onNote,
+  onChange,
+}: {
+  read: ConnectionsRead | null;
+  set: AccountSet;
+  /** The role the choice is for, or the whole thread. */
+  slot: ConnectionRole;
+  /** The families the role runs on. Null for the whole thread, which offers every provider. */
+  families: readonly ChatFamily[] | null;
+  /** The role's name, for each control's accessible label. */
+  label: string;
+  heading?: string;
+  disabled?: boolean;
+  onNote: (note: string | null) => void;
+  onChange: (family: ChatFamily, account: AccountSet) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const offered = [...new Set(families ?? (['openai', 'anthropic'] as const))].filter(
+    (family) => readyAccounts(read, family).length > 0,
+  );
+  const controls = offered.flatMap((family) => {
+    const account = effectiveAccount(read, set, slot, family);
+    return account === null ? [] : [{ family, account }];
+  });
+  if (controls.length === 0) return null;
+  async function change(family: ChatFamily, account: AccountSet) {
+    setBusy(true);
+    try {
+      await onChange(family, account);
+      onNote(null);
+    } catch (failure) {
+      onNote(failure instanceof Error ? failure.message : 'The change was not saved.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const body = controls.map(({ family, account }) => (
+    <span className="th-crew-billing" key={family}>
+      <Select
+        aria-label={`${label}, ${familyName(family)}: Account`}
+        value={String(account)}
+        disabled={busy || disabled}
+        onChange={(event) => void change(family, event.target.value === '2' ? 2 : 1)}
+      >
+        {readyAccounts(read, family).map((value) => (
+          <option key={value} value={value}>
+            {accountName(familyName(family), value)}
+          </option>
+        ))}
+      </Select>
+    </span>
+  ));
+  return heading ? (
+    <div className="th-billing">
+      <span className="role-name">{heading}</span>
+      {body}
+    </div>
+  ) : (
+    body
   );
 }

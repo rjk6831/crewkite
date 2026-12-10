@@ -1,4 +1,5 @@
 import type {
+  AccountSet,
   ChatAttachment,
   ChatCatalogRead,
   ChatModelSelection,
@@ -40,7 +41,7 @@ import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
 import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { tryWithChoices } from './file-fit.ts';
-import { LimitOfferCard } from './handoff-card.tsx';
+import { LimitOfferCard, SetPauseCard } from './handoff-card.tsx';
 import { limitOffer } from './handoff-offer.ts';
 import type { HistoryFind } from './history-reveal.ts';
 import { Inspector, type InspectorTab } from './inspector.tsx';
@@ -243,6 +244,13 @@ function ThreadBody({
     [state.turnMeta],
   );
   const offer = useMemo(() => limitOffer(state), [state]);
+  // Every provider in the set is capped. The card stays after Continue to say which set I chose.
+  const pause = thread?.setPause ?? null;
+  const [continued, setContinued] = useState<{ turnId: string | null; set: AccountSet } | null>(
+    null,
+  );
+  const chosenSet =
+    continued && (!pause || pause.turnId === continued.turnId) ? continued.set : null;
 
   // One polite live region says a reply finished or a permission request arrived. The first view
   // of a thread is the baseline and says nothing.
@@ -730,12 +738,24 @@ function ThreadBody({
             items={items}
             empty={empty}
             footer={
-              (starting || (planned && !planInline) || checked || offer) && (
+              (starting || (planned && !planInline) || checked || offer || pause || chosenSet) && (
                 <>
                   {starting}
                   {!planInline && planned}
                   {checked}
-                  {offer && (
+                  {(pause || chosenSet) && (
+                    <SetPauseCard
+                      key={pause?.turnId ?? 'chosen'}
+                      source={source}
+                      taskId={task.id}
+                      set={thread?.accountSet ?? 1}
+                      pause={pause}
+                      chosen={chosenSet}
+                      startAt={thread?.startAt}
+                      onContinued={(set) => setContinued({ turnId: pause?.turnId ?? null, set })}
+                    />
+                  )}
+                  {offer && !pause && (
                     <LimitOfferCard
                       key={offer.turnId}
                       source={source}

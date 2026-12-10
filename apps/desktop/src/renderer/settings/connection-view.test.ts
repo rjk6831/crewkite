@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ChatCrew, Connection, ConnectionsRead } from '@crewkite/contracts';
-import { billingSummary, readyApiConnections, turnRoutes } from './connection-view.ts';
+import type { ChatCatalogRead, ChatCrew, Connection, ConnectionsRead } from '@crewkite/contracts';
+import {
+  accountActions,
+  accountUsage,
+  billingSummary,
+  effectiveAccount,
+  handAssigned,
+  newThreadSet,
+  readyApiConnections,
+  turnRoutes,
+} from './connection-view.ts';
 
 const at = '2026-11-18T08:00:00.000Z';
 const id = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
@@ -119,4 +128,156 @@ test('the crew pill names each billing connection once', () => {
   ];
   for (const [name, input, expected] of rows)
     assert.equal(billingSummary(...input), expected, name);
+});
+
+const second = (n: number, family: 'openai' | 'anthropic', patch: Partial<Connection> = {}) =>
+  ({
+    ...ready,
+    connectionId: id(n),
+    family,
+    billingMode: 'subscription',
+    observedMode: 'subscription',
+    ...patch,
+  }) as Connection;
+const window = (percent: number | null) => ({
+  windowId: 'weekly',
+  label: 'Weekly',
+  percent,
+  resetsAt: null,
+  observedAt: at,
+});
+const catalogAt = (openai: number, anthropic: number) =>
+  ({
+    families: [
+      { family: 'openai', connected: true, defaultModel: 'm', remaining: [window(openai)] },
+      { family: 'anthropic', connected: true, defaultModel: 'm', remaining: [window(anthropic)] },
+    ],
+  }) as unknown as ChatCatalogRead;
+const withSecond = (
+  openai: number | null,
+  anthropic: number | null,
+  patch = {},
+): ConnectionsRead => ({
+  connections: [second(7, 'openai', patch), second(8, 'anthropic', patch)],
+  assignments: [],
+  spend: [],
+  loginLines: [],
+  usage: [
+    { connectionId: id(7), windows: openai === null ? [] : [window(openai)], readAt: at },
+    { connectionId: id(8), windows: anthropic === null ? [] : [window(anthropic)], readAt: at },
+  ],
+});
+
+// Claim: a new thread starts on the set whose tightest window has more room, the pin keeps it on
+// set 1, and a second account that cannot run a turn or has no reading never wins on a guess.
+test('a new thread starts on the set with more room unless set 1 is pinned', () => {
+  const rows: [string, ChatCatalogRead | null, ConnectionsRead | null, boolean, number][] = [
+    ['set 2 has more room', catalogAt(20, 40), withSecond(70, 60), false, 2],
+    ['set 1 has more room', catalogAt(70, 90), withSecond(30, 90), false, 1],
+    ['a tie stays on set 1', catalogAt(50, 50), withSecond(50, 50), false, 1],
+    ['the pin keeps set 1', catalogAt(20, 40), withSecond(70, 60), true, 1],
+    ['no second account', catalogAt(20, 40), { ...read, connections: [ready] }, false, 1],
+    ['no reading on set 2', catalogAt(20, 40), withSecond(null, null), false, 1],
+    [
+      'a second account that needs sign-in',
+      catalogAt(20, 40),
+      withSecond(70, 60, { readiness: 'needs-attention' }),
+      false,
+      1,
+    ],
+    ['no catalog yet', null, withSecond(70, 60), false, 2],
+  ];
+  for (const [name, catalog, connections, pinned, expected] of rows)
+    assert.equal(newThreadSet(catalog, connections, pinned), expected, name);
+});
+
+// Claim: each account's row offers only the actions its state allows: OpenAI signs the second
+// account in from the app, every other row shows its terminal line while it needs one, and only an
+// API connection can be disconnected.
+test('an account row offers the actions its state allows', () => {
+  const rows: [string, Connection, boolean, Record<string, unknown>][] = [
+    [
+      'OpenAI second account, signed out',
+      second(7, 'openai', { readiness: 'needs-attention', observedMode: null, observedAt: null }),
+      false,
+      { signIn: true, copyLine: false, disconnect: false, forget: 'Sign out' },
+    ],
+    [
+      'Anthropic second account, signed out',
+      second(8, 'anthropic', {
+        readiness: 'needs-attention',
+        observedMode: null,
+        observedAt: null,
+      }),
+      true,
+      { signIn: false, copyLine: true, disconnect: false, forget: 'Sign out' },
+    ],
+    [
+      'second account, ready',
+      second(7, 'openai'),
+      true,
+      { signIn: false, copyLine: false, disconnect: false, forget: 'Sign out' },
+    ],
+    [
+      'API connection, needs sign-in',
+      { ...ready, readiness: 'needs-attention' },
+      true,
+      { signIn: false, copyLine: true, disconnect: true, forget: 'Forget' },
+    ],
+    [
+      'API connection, disconnected',
+      { ...ready, readiness: 'disconnected' },
+      true,
+      { signIn: false, copyLine: false, disconnect: false, forget: 'Forget' },
+    ],
+  ];
+  for (const [name, connection, line, expected] of rows)
+    assert.deepEqual(accountActions(connection, line), expected, name);
+});
+
+// Claim: an account with no reading reads as unknown, never as full, and a window at zero is a cap.
+test('an account usage reading says unknown, capped or room left', () => {
+  const entry = (...percents: (number | null)[]) => ({
+    connectionId: id(7),
+    windows: percents.map(window),
+    readAt: at,
+  });
+  assert.deepEqual(accountUsage(undefined), { kind: 'unknown' });
+  assert.deepEqual(accountUsage(entry()), { kind: 'unknown' });
+  assert.deepEqual(accountUsage(entry(null)), { kind: 'unknown' });
+  assert.equal(accountUsage(entry(0.4, 60)).kind, 'capped');
+  assert.deepEqual(accountUsage(entry(72.9, 30.2)), {
+    kind: 'room',
+    percent: 30,
+    label: 'Weekly',
+    resetsAt: null,
+  });
+});
+
+// Claim: the chip names an account only when a hand assignment differs from the set, and a role
+// follows its own assignment, then the thread's, then the set.
+test('the chip and the Crew tab read hand assignments against the set', () => {
+  const connections = withSecond(70, 60);
+  const handed: ConnectionsRead = {
+    ...connections,
+    assignments: [
+      { taskId: 'tsk_0', role: 'builder', family: 'openai', connectionId: id(7) },
+    ] as ConnectionsRead['assignments'],
+  };
+  assert.deepEqual(handAssigned(handed, 1), ['OpenAI account 2']);
+  assert.deepEqual(handAssigned(handed, 2), []);
+  assert.deepEqual(handAssigned(connections, 1), []);
+  assert.equal(effectiveAccount(handed, 1, 'builder', 'openai'), 2);
+  assert.equal(effectiveAccount(handed, 1, 'reviewer', 'openai'), 1);
+  assert.equal(effectiveAccount(handed, 1, 'builder', 'anthropic'), 1);
+  assert.equal(effectiveAccount(connections, 2, 'reviewer', 'anthropic'), 2);
+  // An API connection carries its role, so the account choice has nothing to say there.
+  const api: ConnectionsRead = {
+    ...connections,
+    connections: [...connections.connections, ready],
+    assignments: [
+      { taskId: 'tsk_0', role: 'thread', family: 'openai', connectionId: id(1) },
+    ] as ConnectionsRead['assignments'],
+  };
+  assert.equal(effectiveAccount(api, 2, 'builder', 'openai'), null);
 });

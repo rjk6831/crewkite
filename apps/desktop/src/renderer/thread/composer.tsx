@@ -41,6 +41,7 @@ import { lastSeen, observeOpenConnection } from '../local-setup-flow.ts';
 import { provide } from '../palette/actions.ts';
 import { CHARGES_APPLY } from '../settings/connection-view.ts';
 import { flightModes, preferredSelection } from '../settings/preferences.ts';
+import { SetChip, useSetChip } from './account-set.tsx';
 import { useCrewBilling } from './api-billing.tsx';
 import { type ChipFile, chipOf, FileChips, keepThumbnail } from './attach.tsx';
 import {
@@ -294,6 +295,7 @@ export function Composer({
   // The crew pill names any API connection a role bills through, so nobody sends on one unseen.
   // The Crew tab it opens changes the same assignments.
   const billed = useCrewBilling(source, thread, taskId === null, draftBilling).summary;
+  const setChip = useSetChip(source, thread, taskId, draftBilling?.accountSet);
   // The pill names the thread's stops after its billing. While the box holds text, the next send's
   // forecast for the model and effort it goes to shows under the box as plain text, read again
   // when a turn ends, a stop changes or another model or effort is picked.
@@ -804,6 +806,22 @@ export function Composer({
               )}
               {stopWords && <span className="th-flight-stops">· {stopWords}</span>}
             </button>
+          )}
+          {setChip.shown && (
+            <SetChip
+              value={setChip.value}
+              hand={setChip.hand}
+              disabled={running || (draftBilling?.disabled ?? false)}
+              onChoose={(set) =>
+                void setChip
+                  .choose(set)
+                  .catch((failure: unknown) =>
+                    setNote(
+                      failure instanceof Error ? failure.message : 'The set was not changed.',
+                    ),
+                  )
+              }
+            />
           )}
           <div className="th-bar-end">
             {estimate && (

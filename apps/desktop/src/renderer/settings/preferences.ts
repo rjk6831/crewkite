@@ -225,6 +225,31 @@ export function writeFamilyDefault(
   for (const listener of listeners) listener();
 }
 
+// Whether new threads start on set 1 whatever the suggestion says (CONNECTION_COPY.pinSetOne).
+const pinSetKey = 'crewkite-pin-set-one-v1';
+const pinListeners = new Set<() => void>();
+
+/** Calls `listener` after the pin changes. Returns the call that stops it. */
+export function onPinSetOne(listener: () => void): () => void {
+  pinListeners.add(listener);
+  return () => void pinListeners.delete(listener);
+}
+
+export function readPinSetOne(store: Store | null = browserStore()): boolean {
+  try {
+    return store?.getItem(pinSetKey) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writePinSetOne(pinned: boolean, store: Store | null = browserStore()) {
+  try {
+    store?.setItem(pinSetKey, pinned ? 'true' : 'false');
+  } catch {}
+  for (const listener of pinListeners) listener();
+}
+
 /**
  * The model a family's allowance and default pick follow: the person's choice while the family
  * still lists it, else the catalog's default. A choice the catalog dropped stays saved, so it

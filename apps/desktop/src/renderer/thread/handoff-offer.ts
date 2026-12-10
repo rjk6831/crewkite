@@ -3,6 +3,7 @@ import {
   type ChatFamily,
   type ChatHandoffMode,
   type ChatModelSelection,
+  type ChatThread,
   rankFamilies,
   tightestAllowance,
 } from '@crewkite/contracts';
@@ -91,4 +92,18 @@ export function resetStart(
   const entry = catalog.families.find((value) => value.family === family);
   const at = entry ? tightestAllowance(entry, familyModel(entry)).resetsAt : null;
   return at && Date.parse(at) > now ? at : null;
+}
+
+export type SetPauseAction = 'continue' | 'wait' | 'by-hand';
+
+/**
+ * What the limit card offers. Continue on the other set needs an account there with room, so a
+ * pause with no such set offers Wait for reset and a provider by hand only.
+ */
+export function setPauseActions(pause: Pick<NonNullable<ChatThread['setPause']>, 'other'>) {
+  return [
+    ...(pause.other === null ? [] : ['continue' as const]),
+    'wait',
+    'by-hand',
+  ] as SetPauseAction[];
 }
