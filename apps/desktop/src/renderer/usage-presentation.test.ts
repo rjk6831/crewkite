@@ -14,6 +14,7 @@ import { formatSize } from './format-size.ts';
 import {
   anthropicReadReason,
   anthropicUsageCard,
+  apiFigure,
   gaugeAge,
   gaugeColor,
   gaugeHue,
@@ -987,6 +988,16 @@ test('the rail detail sentence says what is known for each state', () => {
       null,
       'OpenAI \u00b7 nothing left \u00b7 resets in 1 min',
     ],
+    [
+      'credits at zero',
+      row('openai', {
+        bars: [{ text: 'No credits', percent: 0 }],
+        resetsIn: 60_000,
+        credit: 'No credits',
+      }),
+      null,
+      'OpenAI \u00b7 nothing left \u00b7 No credits \u00b7 resets in 1 min',
+    ],
     ['unreported', row('openai', { unreported: true }), null, 'OpenAI \u00b7 usage not reported'],
     ['local', row('local'), 'qwen', 'Local \u00b7 no limits \u00b7 qwen'],
   ];
@@ -1066,10 +1077,12 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
     cells.map((cell) =>
       cell.kind === 'api' ? `api ${cell.figure.short}` : `${cell.family}${cell.account ?? ''}`,
     );
+  const groupsOf = (families: ChatCatalogRead, value: ConnectionsRead | null) =>
+    railGroups(railFamilies(families, nowMs), families, value, nowMs);
   const openai = (value: ConnectionsRead | null, ...more: ReturnType<typeof entry>[]) =>
-    railGroups(catalog(entry('openai', 80), ...more), value, nowMs).find(
-      (group) => group.key === 'openai',
-    )?.cells ?? [];
+    groupsOf(catalog(entry('openai', 80), ...more), value).find((group) => group.key === 'openai')
+      ?.cells ?? [];
+  const signedOut = { ...entry('openai', 80), connected: false, remaining: [], needsConnect: true };
   const cases: [string, RailCell[], string[]][] = [
     ['one account fills the line', openai(null), ['openai']],
     ['two subscriptions', openai(read([sub()], usage(40))), ['openai1', 'openai2']],
@@ -1090,23 +1103,81 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
       ['openai'],
     ],
     ['an account at zero keeps its place', openai(read([sub()], usage(0))), ['openai1', 'openai2']],
+    [
+      'a second account alone takes the full line and keeps its numeral',
+      groupsOf(catalog(signedOut as ReturnType<typeof entry>), read([sub()], usage(40)))[0].cells,
+      ['openai2'],
+    ],
+    [
+      'an API connection with unreported spend shows a dash and says so on hover',
+      groupsOf(catalog(signedOut as ReturnType<typeof entry>), {
+        ...read([conn(3)]),
+        spend: [
+          {
+            connectionId: conn(3).connectionId,
+            spend: { reported: null, estimated: null, unreportedTurns: 2 },
+          },
+        ],
+      })[0].cells,
+      ['api -'],
+    ],
   ];
   for (const [claim, cells, expected] of cases) assert.deepEqual(shape(cells), expected, claim);
 
   // An API-only provider draws a real line, and its Connect tile goes.
-  const apiOnly = { ...entry('openai', 80), connected: false, remaining: [], needsConnect: true };
-  const only = catalog(apiOnly as ReturnType<typeof entry>);
-  const groups = railGroups(only, read([conn(1), conn(2)]), nowMs);
+  const only = catalog(signedOut as ReturnType<typeof entry>);
+  const groups = groupsOf(only, read([conn(1), conn(2)]));
   assert.deepEqual(
     groups.map((group) => [group.key, shape(group.cells)]),
     [['openai', ['api $0.42', 'api -']]],
   );
   assert.deepEqual(railWaiting(railFamilies(only, nowMs), groups, ['openai']), []);
 
+  assert.equal(
+    apiFigure({ reported: null, estimated: null, unreportedTurns: 2 }).long,
+    'Spend not reported',
+  );
+  // The G line pairs Google and Grok, a lone Grok fills it, and Local is one cell.
+  const lines = (families: ReturnType<typeof entry>[]) =>
+    groupsOf(catalog(...families), null).map((group) => [group.key, shape(group.cells)]);
+  const grokOnly = { ...entry('google', 70), connected: false, remaining: [], needsConnect: true };
+  const local = { ...entry('google', 0), family: 'local', remaining: [] } as unknown as ReturnType<
+    typeof entry
+  >;
+  assert.deepEqual(lines([entry('google', 70), entry('xai', 55)]), [['google', ['google', 'xai']]]);
+  assert.deepEqual(lines([grokOnly, entry('xai', 55)]), [['google', ['xai']]]);
+  assert.deepEqual(lines([local]), [['local', ['local']]]);
+
+  // A reading past its reset says it waits on a new one for an O or A account, and the G pair keeps
+  // its own sentence.
+  const past = (family: 'google' | 'openai') =>
+    entry(family, 50, {
+      remaining: [
+        {
+          windowId: 'weekly',
+          label: 'weekly',
+          percent: 50,
+          resetsAt: at(-10),
+          observedAt: at(-90),
+        },
+      ],
+    });
+  const stale = groupsOf(catalog(past('google'), past('openai')), null);
+  assert.equal(stale[0].cells[0].detail, 'Google \u00b7 usage unknown \u00b7 reset time unknown');
+  assert.equal(
+    stale[1].cells[0].detail,
+    'OpenAI \u00b7 reset passed \u00b7 waiting for a new reading',
+  );
+
   // The second account's figure is its own, and no cell carries a count or a pool.
   const [first, second] = openai(read([sub()], usage(40)));
   assert.equal(first.kind === 'allowance' && Math.floor(tightest(first.row) ?? -1), 80);
   assert.equal(second.kind === 'allowance' && Math.floor(tightest(second.row) ?? -1), 40);
+  assert.match(
+    groupsOf(catalog(signedOut as ReturnType<typeof entry>), read([sub()], usage(40)))[0].cells[0]
+      .detail,
+    /^OpenAI account 2 \u00b7 40% left/,
+  );
   assert.match(second.detail, /^OpenAI account 2 \u00b7 40% left/);
   assert.doesNotMatch(first.detail + second.detail, /of 2|available/);
 
@@ -1121,8 +1192,9 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
     pickRailCells(named).map((value) => value.id),
     ['a', 'd'],
   );
+  // With no more than two accounts, off changes nothing.
   assert.deepEqual(
-    pickRailCells(named.slice(0, 1).concat(named.slice(2, 3))).map((value) => value.id),
+    pickRailCells([{ id: 'a', showOnRail: false }, { id: 'c' }]).map((value) => value.id),
     ['a', 'c'],
   );
 });

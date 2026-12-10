@@ -652,8 +652,6 @@ export function railDetail(
   const window = windowLabel ? windowPhrase(windowLabel) : null;
   if (left === 0)
     return [name, 'nothing left', row.credit, reset, window].filter(Boolean).join(SEP);
-  if (left === null && row.resetPassed)
-    return [name, 'reset passed', 'waiting for a new reading'].join(SEP);
   const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
   return [name, percent, reset, window].filter(Boolean).join(SEP);
 }
@@ -933,6 +931,8 @@ export function apiFigure(spend: Spend | null): { short: string; long: string } 
   // A turn that reported no cost still cost something, so a known amount carries a plus.
   if (amount)
     return { short: spend.unreportedTurns > 0 ? `${amount}+` : amount, long: spendText(spend) };
+  // "Unreported" needs about 59px and a half cell has 32px to 50px left, so the short form is a
+  // dash and the sentence is in the hover.
   return {
     short: '-',
     long: spend.unreportedTurns > 0 ? CONNECTION_COPY.spendNotReported : 'No turns yet',
@@ -971,9 +971,12 @@ const RAIL_CELLS_MAX = 2;
  * The cells of one account row, in the rail's order: the first sign-in, the second subscription
  * account, then API connections as they were added. A home with more than two draws the first two
  * unless Show on rail says otherwise: an account set to off is skipped and one set to on goes
- * first. The order never follows usage.
+ * first. With two accounts or fewer both draw, whatever the switch says. The order never follows
+ * usage.
  */
 export function pickRailCells<T extends { showOnRail?: boolean }>(candidates: readonly T[]): T[] {
+  // Show on rail only decides between accounts when more than two compete for the two places.
+  if (candidates.length <= RAIL_CELLS_MAX) return [...candidates];
   const eligible = candidates.filter((candidate) => candidate.showOnRail !== false);
   const preferred = eligible.filter((candidate) => candidate.showOnRail === true);
   const chosen = new Set(
@@ -1005,25 +1008,33 @@ function shownWindow(entry: Pick<ChatCatalogEntry, 'remaining'>, row: RailFamily
  * connections draws a real line. A family with no cell shows Connect and is left out here.
  */
 export function railGroups(
+  rows: readonly RailFamily[],
   catalog: ChatCatalogRead | null,
   read: ConnectionsRead | null,
   nowMs: number,
   options: RailOptions & { localModel?: string | null } = {},
 ): RailGroup[] {
-  const rows = railFamilies(catalog, nowMs, options);
   const byFamily = new Map(rows.map((row) => [row.family, row]));
   const entryOf = (family: ChatFamily) => catalog?.families.find((item) => item.family === family);
   const detailOf = (
     row: RailFamily,
     entry: Pick<ChatCatalogEntry, 'remaining'> | undefined,
     name?: string,
-  ) =>
-    railDetail(
+    account = false,
+  ) => {
+    // Only an OpenAI or Anthropic account says its reading is waiting on a new one.
+    if (account && railConnected(row) && row.resetPassed && tightest(row) === null)
+      return [name ?? familyName(row.family), 'reset passed', 'waiting for a new reading'].join(
+        SEP,
+      );
+    const current = entry ? currentAllowance(entry, nowMs) : undefined;
+    return railDetail(
       row,
       options.localModel ?? null,
-      entry ? (shownWindow(entry, row)?.label ?? null) : null,
+      current ? (shownWindow(current, row)?.label ?? null) : null,
       name,
     );
+  };
   const own = (family: ChatFamily, account: 1 | null = null, name?: string): RailCell[] => {
     const row = byFamily.get(family);
     if (!row || !railConnected(row)) return [];
@@ -1034,7 +1045,7 @@ export function railGroups(
         family,
         account,
         row,
-        detail: detailOf(row, entryOf(family), name),
+        detail: detailOf(row, entryOf(family), name, family === 'openai' || family === 'anthropic'),
       },
     ];
   };
@@ -1062,10 +1073,10 @@ export function railGroups(
         ...primary,
         connected: true,
         reason: null,
-        remaining: (usage?.windows ?? []).map((window) => ({ ...window, observedAt: readAt })),
+        remaining: usage?.windows ?? [],
         readAt,
         credits: usage?.credits ?? null,
-        creditSpending: second.creditSpending,
+        creditSpending: second.creditSpending ?? false,
       };
       const row = railRow(entry, nowMs, options);
       candidates.push({
@@ -1075,7 +1086,7 @@ export function railGroups(
           family,
           account: 2,
           row,
-          detail: detailOf(row, currentAllowance(entry, nowMs), name(2)),
+          detail: detailOf(row, entry, name(2), true),
         },
         showOnRail: second.showOnRail,
       });

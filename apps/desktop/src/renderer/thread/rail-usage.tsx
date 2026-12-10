@@ -115,7 +115,7 @@ export function RailUsage({
   }
   const connect = (family: ChatFamily) =>
     family === 'local' ? void connectLocal() : settings(family);
-  const groups = railGroups(catalog, connections, now, {
+  const groups = railGroups(rows, catalog, connections, now, {
     modelFor: (entry) => familyModel(entry),
     hardware: header.localHardware,
     localSetup: header.localSetup,

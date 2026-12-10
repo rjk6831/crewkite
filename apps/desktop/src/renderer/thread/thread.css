@@ -1645,7 +1645,7 @@
 .rail-api-tag {
   flex-shrink: 0;
   color: var(--text-muted);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
 }
 .rail-api-spend {
@@ -1693,11 +1693,6 @@
   border: 0;
   background: transparent;
   cursor: pointer;
-}
-/* The numeral 2 sits on the mark the way the x sits on Gx: same baseline, same side tracks. */
-.rail-line .family-mark.has-numeral {
-  --mark-side: calc((var(--mark) - 2px - 0.75em) / 2);
-  grid-template-columns: var(--mark-side) auto var(--mark-side);
 }
 .rail-line .family-mark,
 .rail-connect-tile .family-mark {
