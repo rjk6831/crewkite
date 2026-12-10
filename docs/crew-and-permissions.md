@@ -67,6 +67,14 @@ The forecast shows beside the stops, under the composer while a message is draft
 
 From a terminal, `crewkite thread usage-stop <task-id> <openai|anthropic|google> <1-99> --pause|--handoff|--stop` sets a stop, with `--role <role>` or `--builder <name>` for one role, and `crewkite thread usage-stop <task-id> <provider> --off` clears it. `crewkite thread forecast <task-id>` prints the forecast for the next send, `--plan` for the slices a plan has not run, and `--json` for the read itself. `thread show` lists the stops, and `thread send` and `thread new` print the forecast on stderr before they send, for the model the message goes to.
 
+## Account choice
+
+With a second OpenAI or Anthropic account connected ([Preview](providers.md#two-accounts)), the composer shows a set chip with Set 1 and Set 2, and the inspector's Crew tab offers an Account control for the thread and for each role, beside Use API billing. The chip assigns that set's OpenAI and Anthropic accounts to the thread in one step. A new thread starts on the set with more room, and on set 1 the chip names a second account that I assigned by hand. The Account control lists the provider's ready accounts by label. A role's choice covers only that role's turns on that provider.
+
+A plan's slices run on their thread's set. `crewkite thread use-account <task-id> <1|2> --confirm` sets the same choice from a terminal, and without `--confirm` it assigns nothing. [Routing](routing.md#account-sets) says what happens when a set reaches its limits.
+
+A grant from Allow for this thread stays with the account it was given on, so the second account of a provider asks for itself.
+
 ## Handoff
 
 A thread moves to another provider when I switch, on a usage limit, on a usage stop set to hand off, or when credit spending is off. A missing provider moves a plan slice by the plan's handoff rule. What I set for the thread moves with it: the flight mode, the Permissions policy, my MCP servers' settings and the project checks I allowed. Each is read again when the next turn starts. What I allowed in answer to a provider's ask stays with that provider and its sign-in, so the provider that takes over asks again ([ADR 0067](adr/0067-allow-for-this-thread-stays-with-the-provider-and-sign-in-it-was-given-on.md)).

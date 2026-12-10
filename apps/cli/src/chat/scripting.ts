@@ -8,6 +8,7 @@ import {
   type WorkflowResult,
 } from '@crewkite/client';
 import {
+  AccountSetSchema,
   type AgentEvent,
   type ChatAdmission,
   type ChatAttachment,
@@ -75,6 +76,7 @@ export const threadHelp = `Usage: crewkite thread new <project-id> <message> [--
        crewkite thread prepare <task-id> [--json]
        crewkite thread use-api <task-id> <connection-id> [--role builder|reviewer|challenger|fixer|orchestrator] --confirm [--json]
        crewkite thread use-api <task-id> --off [--role ...] [--json]
+       crewkite thread use-account <task-id> <1|2> --confirm [--json]
        crewkite thread usage-stop <task-id> <openai|anthropic|google> <1-99> --pause|--handoff|--stop [--role builder|reviewer|challenger|fixer|orchestrator | --builder name] [--json]
        crewkite thread usage-stop <task-id> <openai|anthropic|google> --off [--role ... | --builder name] [--json]
        crewkite thread forecast <task-id> [--plan] [--json]
@@ -93,15 +95,17 @@ merge-check merges the accepted commit onto the base of the thread's pull reques
 fetched from the remote the thread pushed to. A conflict moves the merge into the thread's copy
 and starts the fixer, and Accept then takes the result. prepare copies the project's installed
 dependencies into the thread's copy so its checks can run. It installs nothing and answers when
-the copy is done. use-api picks an API connection from crewkite connections for the thread's
-turns on its provider, or with --role for one role's turns. Provider charges apply. Without
---confirm it only says what it would do, and --off removes the choice. usage-stop says what
-happens once a provider reads at or below a percent left: --pause holds new turns on it, --handoff
-moves the step to the next provider, --stop holds every new turn in the thread. With --role or
---builder the stop covers that role's or named builder's turns and replaces the thread's for that
-provider. --off clears it. forecast prints how much of each provider's allowance the next send
-took before, from turns CrewKite measured, or with --plan the slices a plan has not run. send and
-new print the same lines on stderr before they send.
+the copy is done. use-api picks an API connection from crewkite connections for the thread's turns
+on its provider, or with --role for one role's turns. Provider charges apply. Without --confirm it
+only says what it would do, and --off removes the choice. use-account puts the thread on account
+set 1 or 2: the OpenAI account and the Anthropic account of that set. Without --confirm it only
+says what it would do. usage-stop says what happens once a provider reads at or below a percent
+left: --pause holds new turns on it, --handoff moves the step to the next provider, --stop holds
+every new turn in the thread. With --role or --builder the stop covers that role's or named
+builder's turns and replaces the thread's for that provider. --off clears it. forecast prints how
+much of each provider's allowance the next send took before, from turns CrewKite measured, or with
+--plan the slices a plan has not run. send and new print the same lines on stderr before they
+send.
 
 release-check   Release a thread held by a check whose process CrewKite lost track of
 `;
@@ -859,6 +863,7 @@ const threadActions = new Set([
   'merge-check',
   'prepare',
   'use-api',
+  'use-account',
   'usage-stop',
   'forecast',
   'release-check',
@@ -1192,6 +1197,23 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         });
         const code = await report('AssignConnection', result, taskId);
         if (!json && code === 0) await io.out(`${name} now runs ${runs}. ${CHARGES_APPLY}\n`);
+        return code;
+      }
+      case 'use-account': {
+        const taskId = need(first, 'thread ID');
+        const set = AccountSetSchema.safeParse(Number(second));
+        if (!set.success) throw new UsageError('Give set 1 or 2.');
+        if (!values.confirm)
+          throw new UsageError(
+            `This runs the thread's OpenAI and Anthropic turns on the accounts of set ${set.data}. Each account is billed and capped on its own. Run it again with --confirm to use it.`,
+          );
+        const result = await client.send('AssignAccountSet', {
+          taskId,
+          set: set.data,
+          consent: 'explicit',
+        });
+        const code = await report('AssignAccountSet', result, taskId);
+        if (!json && code === 0) await io.out(`This thread now runs on set ${set.data}.\n`);
         return code;
       }
       case 'usage-stop': {

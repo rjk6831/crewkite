@@ -1,12 +1,16 @@
 import { parseArgs } from 'node:util';
 import {
   AddConnectionPayloadSchema,
+  accountName,
   CLI_EXIT,
+  CONNECTION_COPY,
   type CommandResult,
+  type Connection,
   ConnectionAddedSchema,
   type ConnectionsRead,
   ConnectionsReadSchema,
 } from '@crewkite/contracts';
+import { familyName } from '../../../desktop/src/renderer/family-name.ts';
 import {
   connectionAttention,
   connectionName,
@@ -34,6 +38,7 @@ import {
 
 export const connectionsHelp = `Usage: crewkite connections [--json] [--home path]
        crewkite connections add <openai|anthropic> [--label text] [--json] [--home path]
+       crewkite connections add --subscription <openai|anthropic> [--label text] --confirm [--json] [--home path]
        crewkite connections check <connection-id> [--json] [--home path]
        crewkite connections keep <connection-id> on|off [--json] [--home path]
        crewkite connections disconnect <connection-id> [--json] [--home path]
@@ -48,6 +53,11 @@ with, which takes up to 30 seconds, and makes the connection ready when it repor
 disconnect keeps the connection and its assignments, and turns on it are refused until check
 connects it again. forget removes it and its assignments and signs out its own profile. Exit
 status: 0 done, 1 failed, 2 nothing was done.
+
+add --subscription adds a second subscription account for that provider, with its own client
+profile. It is billed, capped and metered on its own, and a limit on one account never moves work
+to the other. Without --confirm it only says what it would do. Run the sign-in line it prints in
+your terminal, then run check. Assign the account to a thread with crewkite thread use-account.
 `;
 
 /** Joins sentences that may or may not end with a period. */
@@ -57,20 +67,40 @@ export const sentences = (parts: (string | null | false)[]) =>
     .map((part) => part.replace(/\.$/, ''))
     .join('. ')}.`;
 
-/** Each API connection in two lines, and its sign-in line while it needs one. */
+/** A second subscription account is named the way the app names it, and says it is a preview. */
+const isSecondAccount = (connection: Connection) => connection.billingMode === 'subscription';
+
+/** How the list, add, check and forget lines name a connection. */
+const accountLabel = (connection: Connection) =>
+  isSecondAccount(connection)
+    ? `${accountName(familyName(connection.family), 2)} (${CONNECTION_COPY.preview})`
+    : connectionName(connection);
+
+function secondAccountStatus(connection: Connection) {
+  if (connection.readiness === 'disconnected') return 'Disconnected';
+  if (connection.observedMode === null) return 'Sign-in not confirmed';
+  if (connection.observedMode !== 'subscription' || connection.readiness !== 'ready')
+    return CONNECTION_COPY.accountSignInChanged;
+  return `Ready, ${observedModeText('subscription')}`;
+}
+
+/** Each API connection and second account in two lines, and its sign-in line while it needs one. */
 export function connectionsText(read: ConnectionsRead): string {
   return read.connections
-    .filter(isApiConnection)
+    .filter((connection) => isApiConnection(connection) || isSecondAccount(connection))
     .map((connection) => {
       const line = read.loginLines.find((row) => row.connectionId === connection.connectionId);
+      const second = isSecondAccount(connection);
       const spend = read.spend.find((row) => row.connectionId === connection.connectionId);
-      const status = connectionAttention(connection) ?? `Ready, ${observedModeText('api')}`;
+      const status = second
+        ? secondAccountStatus(connection)
+        : (connectionAttention(connection) ?? `Ready, ${observedModeText('api')}`);
       return [
-        `${connection.connectionId}  ${connectionName(connection)}`,
+        `${connection.connectionId}  ${accountLabel(connection)}`,
         `  ${sentences([
           status,
           `Keep connected ${connection.keepConnected ? 'on' : 'off'}`,
-          spendText(spend?.spend ?? null),
+          second ? null : spendText(spend?.spend ?? null),
         ])}`,
         // The OpenAI sign-in is a block of several lines, so each one is indented under the label.
         ...(connection.readiness === 'needs-attention' && line
@@ -97,6 +127,7 @@ export async function runConnectionsCommand(
         json: { type: 'boolean' },
         home: { type: 'string' },
         label: { type: 'string' },
+        subscription: { type: 'string' },
         confirm: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -116,10 +147,18 @@ export async function runConnectionsCommand(
         action === 'add' ? 'Quote a label that has spaces.' : 'Too many arguments.',
       );
     // Arguments are checked here, so a mistake never reaches the controller.
-    let added: { family: 'openai' | 'anthropic'; label?: string } | null = null;
+    let added: {
+      family: 'openai' | 'anthropic';
+      label?: string;
+      billingMode: 'subscription' | 'api';
+    } | null = null;
     if (action === 'add') {
+      const subscription = values.subscription !== undefined;
+      if (subscription && first !== undefined)
+        throw new UsageError('Give the provider once, after --subscription.');
       const parsed = AddConnectionPayloadSchema.safeParse({
-        family: first,
+        family: subscription ? values.subscription : first,
+        billingMode: subscription ? 'subscription' : 'api',
         ...(values.label === undefined ? {} : { label: values.label.trim() }),
       });
       if (!parsed.success)
@@ -127,6 +166,10 @@ export async function runConnectionsCommand(
           'Give openai or anthropic, and a --label of up to 60 characters on one line.',
         );
       added = parsed.data;
+      if (subscription && !values.confirm)
+        throw new UsageError(
+          `This adds a second ${added.family === 'openai' ? 'OpenAI' : 'Anthropic'} subscription account with its own sign-in folder. It is billed and capped on its own, Two paid accounts on one device carry the risk the provider's terms set. Run it again with --confirm to add it.`,
+        );
     } else if (['check', 'keep', 'disconnect', 'forget'].includes(action)) connectionIdArg(first);
     else if (action !== 'list') throw new UsageError(`Unknown connections command: ${action}.`);
     if (action === 'keep' && second !== 'on' && second !== 'off')
@@ -149,7 +192,10 @@ export async function runConnectionsCommand(
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const text = connectionsText(ConnectionsReadSchema.parse(rest));
         if (text) await io.out(text);
-        else io.err('No API connections. Add one with crewkite connections add openai.\n');
+        else
+          io.err(
+            'No API connections or second accounts. Add one with crewkite connections add openai.\n',
+          );
         return 0;
       }
       case 'add': {
@@ -158,9 +204,12 @@ export async function runConnectionsCommand(
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
         // The OpenAI block asks for the key in the terminal with echo off.
-        const key = connection.family === 'openai' ? ' Enter your API key when it asks.' : '';
+        const key =
+          connection.family === 'openai' && connection.billingMode === 'api'
+            ? ' Enter your API key when it asks.'
+            : '';
         io.err(
-          `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this in your terminal, then run crewkite connections check ${connection.connectionId}.${key}\n`,
+          `Added ${connection.connectionId}, ${terminalText(accountLabel(connection))}. Run this in your terminal, then run crewkite connections check ${connection.connectionId}.${key}\n`,
         );
         await io.out(`${terminalText(loginLine)}\n`);
         return 0;
@@ -168,11 +217,14 @@ export async function runConnectionsCommand(
       case 'check': {
         if (!json)
           io.err('Asking the client which mode it is signed in with. This takes up to 30 s.\n');
+        const { connection } = await findConnection(client, id);
         const result = await client.send('ProveConnection', { connectionId: id });
         return await report(
           'ProveConnection',
           result,
-          `Ready. The client reports ${observedModeText('api')}.`,
+          isSecondAccount(connection)
+            ? 'Ready.'
+            : `Ready. The client reports ${observedModeText('api')}.`,
         );
       }
       case 'keep': {
@@ -192,10 +244,10 @@ export async function runConnectionsCommand(
       }
       default: {
         const { connection } = await findConnection(client, id);
-        const name = terminalText(connectionName(connection));
+        const name = terminalText(accountLabel(connection));
         if (!values.confirm)
           throw new UsageError(
-            `This removes ${name}, and threads and roles set to use it go back to the subscription. Its own profile is signed out. Run it again with --confirm to forget it.`,
+            `This removes ${name}, and threads and roles set to use it go back to ${isSecondAccount(connection) ? 'the first account' : 'the subscription'}. Its own profile is signed out. Run it again with --confirm to forget it.`,
           );
         const result = await client.send('ForgetConnection', { connectionId: id });
         return await report('ForgetConnection', result, `Forgot ${name}.`);

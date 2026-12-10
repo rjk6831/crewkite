@@ -105,6 +105,7 @@ pnpm crewkite thread show <task-id>
 pnpm crewkite thread changes <task-id> [--json]
 pnpm crewkite thread use-api <task-id> <connection-id> [--role role] --confirm
 pnpm crewkite thread use-api <task-id> --off [--role role]
+pnpm crewkite thread use-account <task-id> 1|2 --confirm
 pnpm crewkite thread release-check <task-id> --confirm --note text
 pnpm crewkite -p "message" [--thread task-id | --project project-id | --register] [--model family[/model[:effort]]] [--permission-policy policy] [--file path ...]
 ```
@@ -162,6 +163,7 @@ pnpm crewkite results --export results.json [--project project-id] [--recipe rec
 ```sh
 pnpm crewkite connections
 pnpm crewkite connections add openai|anthropic [--label text]
+pnpm crewkite connections add --subscription openai|anthropic [--label text] --confirm
 pnpm crewkite connections check <connection-id>
 pnpm crewkite connections keep <connection-id> on|off
 pnpm crewkite connections disconnect <connection-id>
@@ -171,6 +173,12 @@ pnpm crewkite connections forget <connection-id> --confirm
 Each provider runs on your subscription. An API connection bills the provider's API rates to your own key, and only for the thread or role you assign it to. `connections add` makes the connection with its own client profile and prints the line that signs that profile in. Run it in your terminal. The OpenAI client reads the key only from stdin, so its sign-in is a short block that asks for the key with echo off and pipes it to the client. The Anthropic line opens the Console login. Either way the key never passes through CrewKite. `connections check` then asks the client which mode the profile is signed in with. It takes up to 30 seconds, and the connection is ready only when the client reports API billing. `connections` lists each one with its state, Keep connected and spend, and the sign-in line again while it needs one. `keep on` restores the connection after a restart and starts no work. `disconnect` keeps the connection and its assignments, and turns on it are refused until the next check. `forget` without `--confirm` says what it removes and sends nothing.
 
 `thread use-api` assigns a ready connection to the thread, where it runs the turns on that connection's provider, or with `--role` to one crew role. Without `--confirm` it names the connection, says provider charges apply and sends nothing. It refuses a connection that is not ready, and one whose provider is not the role's. `--off` removes the choice. The desktop does the same from the Crew tab.
+
+### Second accounts (Preview)
+
+`connections add --subscription openai` or `anthropic` adds a second subscription account for that provider, with its own client profile. A provider takes one. Without `--confirm` it says what it would add and sends nothing. With it, the command prints the sign-in line for the profile. Run the line in your terminal, then run `connections check`. The account is ready only when its client reports a subscription sign-in. [ADR 0075](../../docs/adr/0075-a-second-subscription-account-per-provider.md) records the rules.
+
+`thread use-account <task-id> 1|2` puts a thread on account set 1 or 2. Set 1 is the two first sign-ins and set 2 is the two second accounts. Without `--confirm` it names the set and sends nothing. The CLI never moves a thread to the other set after a limit. That takes the Continue click in the desktop.
 
 ### Exit status
 
