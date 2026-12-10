@@ -1,5 +1,5 @@
 import type { WorkspaceState } from '@crewkite/contracts';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type KiteSlice, LAUNCH, livingKite } from './living-kite.ts';
 import { LivingKiteSvg } from './living-kite-svg.ts';
 import { familyModel } from './settings/preferences.ts';
@@ -86,7 +86,9 @@ export function BrandLogo({
   const latest = useRef(mark);
   latest.current = mark;
   const signature = mark.slices.map((slice) => `${slice.id}:${slice.tone}`).join(',');
-  useEffect(() => {
+  // A layout effect starts the glide before the first paint, so the assembled kite never shows
+  // for a frame before it launches.
+  useLayoutEffect(() => {
     const host = root.current;
     played.current = false;
     if (!host || reduced) return;
