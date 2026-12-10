@@ -1631,6 +1631,30 @@
   gap: var(--space-1);
   color: var(--text);
 }
+/* An API cell is the mark, the API tag and its spend, with no bar and no percent. The spend sits
+   at the right edge, where the figures of the rows around it sit, and truncates before the tag
+   does. The full sentence is on hover and focus. */
+.rail-api {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.rail-api-tag {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.rail-api-spend {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
 .rail-local {
   grid-column: 2 / -1;
   display: flex;

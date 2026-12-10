@@ -1,4 +1,5 @@
 import {
+  accountName,
   allowanceExhausted,
   type ChatCatalogEntry,
   type ChatCatalogRead,
@@ -20,7 +21,6 @@ import {
 
 import { familyName } from './family-name.ts';
 import { formatSize } from './format-size.ts';
-import { connectionAttention } from './settings/connection-view.ts';
 import type { UsageCard, UsageReading } from './usage-gauges.tsx';
 
 type Reserve = Policy['reserves'][number];
@@ -637,8 +637,12 @@ export function windowPhrase(label: string) {
 }
 
 /** The sentence a line, half or tile speaks on hover, focus and to assistive tech. */
-export function railDetail(row: RailFamily, model: string | null, windowLabel: string | null) {
-  const name = familyName(row.family);
+export function railDetail(
+  row: RailFamily,
+  model: string | null,
+  windowLabel: string | null,
+  name = familyName(row.family),
+) {
   if (!railConnected(row)) return `${name}${SEP}not connected`;
   if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
   if (row.unreported) return [name, 'usage not reported'].join(SEP);
@@ -646,7 +650,8 @@ export function railDetail(row: RailFamily, model: string | null, windowLabel: s
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
   const window = windowLabel ? windowPhrase(windowLabel) : null;
-  if (left === 0) return [name, 'nothing left', reset, window].filter(Boolean).join(SEP);
+  if (left === 0)
+    return [name, 'nothing left', row.credit, reset, window].filter(Boolean).join(SEP);
   const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
   return [name, percent, reset, window].filter(Boolean).join(SEP);
 }
@@ -672,6 +677,8 @@ export type RailFamily = {
   detail: string | null;
   /** The client reports no usage. The row names that and draws no bar. */
   unreported: boolean;
+  /** What the account's credits say once its included allowance is used up, else null. */
+  credit: string | null;
 };
 
 /** One weekly dial from the catalog, or nothing when the client did not report a pool. */
@@ -733,17 +740,18 @@ export function creditText(
  * window with the least left for the family's model wins, so a weekly pool for another model does
  * not count. The reset line follows the tightest window overall, the same one the picker shows.
  */
+type RailOptions = {
+  modelFor?: (entry: ChatCatalogEntry) => string | null;
+  hardware?: LocalHardwareStatus | null;
+  localSetup?: LocalSetup | null;
+};
+
 export function railFamilies(
   catalog: ChatCatalogRead | null,
   nowMs: number,
-  options: {
-    modelFor?: (entry: ChatCatalogEntry) => string | null;
-    hardware?: LocalHardwareStatus | null;
-    localSetup?: LocalSetup | null;
-  } = {},
+  options: RailOptions = {},
 ): RailFamily[] {
   if (!catalog) return [];
-  const modelFor = options.modelFor ?? ((entry) => entry.defaultModel);
   // Local is on the rail whatever its state, so a machine that never set it up can start there.
   const entries = inDisplayOrder(
     catalog.families.some(({ family }) => family === 'local')
@@ -752,129 +760,134 @@ export function railFamilies(
   );
   return entries
     .filter((listed) => !(listed.optional === true && listed.enabled !== true))
-    .map((listed) => {
-      const entry = currentAllowance(listed, nowMs);
-      const model = modelFor(entry);
-      // A family this computer cannot run keeps its row, greyed, so every computer shows the same
-      // four rows in the same order. Today that is Google on Linux.
-      const unavailable = entry.reason === 'unsupported-platform';
-      // A connected Google setup whose agent is being checked keeps its gauge and asks for nothing.
-      const checking = entry.reason === 'client-checking';
-      const setUp =
-        entry.family === 'local' &&
-        !entry.connected &&
-        (options.localSetup ? options.localSetup.endpoint === null : entry.needsConnect !== true);
-      const unlimited = entry.family === 'local' && entry.remaining.length === 0 && !setUp;
-      const reported = entry.remaining.map((window) => window.windowId);
-      const applies = entry.remaining.filter((window) => windowAppliesTo(window, model, reported));
-      const period = (label: keyof typeof barNames) =>
-        tightestAllowance(
-          { remaining: applies.filter((window) => window.label.toLowerCase() === label) },
-          null,
-        );
-      const both = (['five-hour', 'weekly'] as const).every((label) =>
-        applies.some((window) => window.label.toLowerCase() === label),
-      );
-      const tightest = tightestAllowance(entry, model);
-      const credit = creditText(entry, model);
-      // A plan with no five-hour window but a weekly window for one model, such as Anthropic Ultra
-      // since 6 November 2026, keeps two lines: the provider's weekly window and that model's. The
-      // model window that limits the family's model comes first, else the one with the least left.
-      const fiveHour = entry.remaining.some((window) => window.label.toLowerCase() === 'five-hour');
-      const weekly = entry.remaining.find(
-        (window) => window.windowId === 'weekly' && window.percent !== null,
-      );
-      const scoped = entry.remaining.filter(
-        (window) =>
-          window.windowId.startsWith('weekly-') &&
-          window.label.toLowerCase() === 'weekly' &&
-          window.percent !== null,
-      );
-      const modelWindow =
-        scoped.find((window) => applies.includes(window)) ??
-        [...scoped].sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
-      const pair = !fiveHour && !both && weekly && modelWindow ? [weekly, modelWindow] : null;
-      // A slot the provider client reported with no length, such as main:primary, keeps its own name.
-      // When it limits the family's model it gets a bar beside the period bars, and the one with the
-      // least left wins if there are several. A named pool, such as Google's 3p-5h, is not a slot and
-      // gets no bar of its own.
-      const periods = (['five-hour', 'weekly'] as const).filter((label) =>
-        applies.some((window) => window.label.toLowerCase() === label),
-      );
-      const unnamed = applies
-        .filter(
-          (window) =>
-            window.percent !== null &&
-            bucketWindow.test(window.windowId) &&
-            !(periods as readonly string[]).includes(window.label.toLowerCase()),
-        )
-        .sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
-      const periodBars = periods.map((label) => {
-        const { percent } = period(label);
-        return { text: `${barNames[label]} ${percentText(percent)}`, percent };
-      });
-      const ownBar = unnamed
-        ? [
-            {
-              text: `${windowLabel(unnamed.windowId).split(',')[0] ?? unnamed.windowId} ${percentText(unnamed.percent)}`,
-              percent: unnamed.percent,
-            },
-          ]
-        : [];
-      // A provider that is not connected and has read nothing keeps its row with Connect, so the
-      // rail shows one gauge per provider. It has no bar to draw yet. Google reads its quota only
-      // once it is connected, so until then its row is Connect alone, whatever an older read left.
-      const unread =
-        entry.family !== 'local' &&
-        !entry.connected &&
-        !checking &&
-        (entry.family === 'google' || !entry.remaining.some((window) => window.percent !== null));
-      const unreported =
-        entry.family === 'xai' && !entry.remaining.some((window) => window.percent !== null);
-      const bars: RailBar[] =
-        unreported || unlimited || setUp || unread || unavailable
-          ? []
-          : credit
-            ? [{ text: credit, percent: tightest.percent }]
-            : both
+    .map((listed) => railRow(listed, nowMs, options));
+}
+
+/** One catalog entry as a rail row. A second account's entry goes through the same reading. */
+export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOptions): RailFamily {
+  const modelFor = options.modelFor ?? ((entry: ChatCatalogEntry) => entry.defaultModel);
+  const entry = currentAllowance(listed, nowMs);
+  const model = modelFor(entry);
+  // A family this computer cannot run keeps its row, greyed, so every computer shows the same
+  // four rows in the same order. Today that is Google on Linux.
+  const unavailable = entry.reason === 'unsupported-platform';
+  // A connected Google setup whose agent is being checked keeps its gauge and asks for nothing.
+  const checking = entry.reason === 'client-checking';
+  const setUp =
+    entry.family === 'local' &&
+    !entry.connected &&
+    (options.localSetup ? options.localSetup.endpoint === null : entry.needsConnect !== true);
+  const unlimited = entry.family === 'local' && entry.remaining.length === 0 && !setUp;
+  const reported = entry.remaining.map((window) => window.windowId);
+  const applies = entry.remaining.filter((window) => windowAppliesTo(window, model, reported));
+  const period = (label: keyof typeof barNames) =>
+    tightestAllowance(
+      { remaining: applies.filter((window) => window.label.toLowerCase() === label) },
+      null,
+    );
+  const both = (['five-hour', 'weekly'] as const).every((label) =>
+    applies.some((window) => window.label.toLowerCase() === label),
+  );
+  const tightest = tightestAllowance(entry, model);
+  const credit = creditText(entry, model);
+  // A plan with no five-hour window but a weekly window for one model, such as Anthropic Ultra
+  // since 6 November 2026, keeps two lines: the provider's weekly window and that model's. The
+  // model window that limits the family's model comes first, else the one with the least left.
+  const fiveHour = entry.remaining.some((window) => window.label.toLowerCase() === 'five-hour');
+  const weekly = entry.remaining.find(
+    (window) => window.windowId === 'weekly' && window.percent !== null,
+  );
+  const scoped = entry.remaining.filter(
+    (window) =>
+      window.windowId.startsWith('weekly-') &&
+      window.label.toLowerCase() === 'weekly' &&
+      window.percent !== null,
+  );
+  const modelWindow =
+    scoped.find((window) => applies.includes(window)) ??
+    [...scoped].sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
+  const pair = !fiveHour && !both && weekly && modelWindow ? [weekly, modelWindow] : null;
+  // A slot the provider client reported with no length, such as main:primary, keeps its own name.
+  // When it limits the family's model it gets a bar beside the period bars, and the one with the
+  // least left wins if there are several. A named pool, such as Google's 3p-5h, is not a slot and
+  // gets no bar of its own.
+  const periods = (['five-hour', 'weekly'] as const).filter((label) =>
+    applies.some((window) => window.label.toLowerCase() === label),
+  );
+  const unnamed = applies
+    .filter(
+      (window) =>
+        window.percent !== null &&
+        bucketWindow.test(window.windowId) &&
+        !(periods as readonly string[]).includes(window.label.toLowerCase()),
+    )
+    .sort((left, right) => (left.percent ?? 0) - (right.percent ?? 0))[0];
+  const periodBars = periods.map((label) => {
+    const { percent } = period(label);
+    return { text: `${barNames[label]} ${percentText(percent)}`, percent };
+  });
+  const ownBar = unnamed
+    ? [
+        {
+          text: `${windowLabel(unnamed.windowId).split(',')[0] ?? unnamed.windowId} ${percentText(unnamed.percent)}`,
+          percent: unnamed.percent,
+        },
+      ]
+    : [];
+  // A provider that is not connected and has read nothing keeps its row with Connect, so the
+  // rail shows one gauge per provider. It has no bar to draw yet. Google reads its quota only
+  // once it is connected, so until then its row is Connect alone, whatever an older read left.
+  const unread =
+    entry.family !== 'local' &&
+    !entry.connected &&
+    !checking &&
+    (entry.family === 'google' || !entry.remaining.some((window) => window.percent !== null));
+  const unreported =
+    entry.family === 'xai' && !entry.remaining.some((window) => window.percent !== null);
+  const bars: RailBar[] =
+    unreported || unlimited || setUp || unread || unavailable
+      ? []
+      : credit
+        ? [{ text: credit, percent: tightest.percent }]
+        : both
+          ? [...periodBars, ...ownBar]
+          : pair
+            ? [
+                ...pair.map((window, index) => ({
+                  text: `${index === 0 ? barNames.weekly : (windowLabel(window.windowId).split(',')[0] ?? window.windowId)} ${percentText(window.percent)}`,
+                  percent: window.percent,
+                })),
+                ...ownBar,
+              ]
+            : periods.length === 1 && unnamed
               ? [...periodBars, ...ownBar]
-              : pair
-                ? [
-                    ...pair.map((window, index) => ({
-                      text: `${index === 0 ? barNames.weekly : (windowLabel(window.windowId).split(',')[0] ?? window.windowId)} ${percentText(window.percent)}`,
-                      percent: window.percent,
-                    })),
-                    ...ownBar,
-                  ]
-                : periods.length === 1 && unnamed
-                  ? [...periodBars, ...ownBar]
-                  : [
-                      {
-                        text:
-                          tightest.percent === null
-                            ? 'unknown'
-                            : `${percentText(tightest.percent)} left`,
-                        percent: tightest.percent,
-                      },
-                    ];
-      const until = tightest.resetsAt ? Date.parse(tightest.resetsAt) - nowMs : null;
-      return {
-        family: entry.family,
-        bars,
-        unlimited,
-        resetsIn: until !== null && until > 0 ? until : null,
-        resetPassed: until !== null && until <= 0,
-        needsConnect: !entry.connected && !setUp && !unavailable && !checking,
-        unavailable,
-        setUp,
-        unreported,
-        read: readAgo(entry.readAt, nowMs, true),
-        detail:
-          entry.family === 'local'
-            ? localFacts(options.hardware, options.localSetup, entry.lastTurnStats).line
-            : null,
-      };
-    });
+              : [
+                  {
+                    text:
+                      tightest.percent === null
+                        ? 'unknown'
+                        : `${percentText(tightest.percent)} left`,
+                    percent: tightest.percent,
+                  },
+                ];
+  const until = tightest.resetsAt ? Date.parse(tightest.resetsAt) - nowMs : null;
+  return {
+    family: entry.family,
+    bars,
+    unlimited,
+    resetsIn: until !== null && until > 0 ? until : null,
+    resetPassed: until !== null && until <= 0,
+    needsConnect: !entry.connected && !setUp && !unavailable && !checking,
+    unavailable,
+    setUp,
+    unreported,
+    read: readAgo(entry.readAt, nowMs, true),
+    detail:
+      entry.family === 'local'
+        ? localFacts(options.hardware, options.localSetup, entry.lastTurnStats).line
+        : null,
+    credit,
+  };
 }
 
 type Money = { amountMicros: number; currency: string };
@@ -907,35 +920,217 @@ export function spendText(spend: Spend | null): string {
     .join(', ');
 }
 
-/**
- * One API connection under its family on the rail: its name, its spend, and what it needs before
- * it can run, if anything.
- */
-export type RailConnection = {
-  connectionId: string;
-  label: string;
-  spend: string;
-  attention: string | null;
-};
+/** One API cell's figure: a short form for a half cell and a long one for a full row. */
+export function apiFigure(spend: Spend | null): { short: string; long: string } {
+  if (!spend) return { short: '-', long: 'No turns yet' };
+  const amount = spend.reported
+    ? money(spend.reported)
+    : spend.estimated
+      ? `~${money(spend.estimated)}`
+      : null;
+  // A turn that reported no cost still cost something, so a known amount carries a plus.
+  if (amount)
+    return { short: spend.unreportedTurns > 0 ? `${amount}+` : amount, long: spendText(spend) };
+  // "Unreported" needs about 59px and a half cell has 32px to 50px left, so the short form is a
+  // dash and the sentence is in the hover.
+  return {
+    short: '-',
+    long: spend.unreportedTurns > 0 ? CONNECTION_COPY.spendNotReported : 'No turns yet',
+  };
+}
+
+type Candidate = { cell: RailCell; showOnRail?: boolean };
+
+export type RailCell =
+  | {
+      kind: 'allowance';
+      key: string;
+      family: ChatFamily;
+      /** 2 draws the numeral on the mark. Null for a family's first sign-in. */
+      account: 1 | 2 | null;
+      row: RailFamily;
+      /** The hover sentence, which is also the accessible name. */
+      detail: string;
+    }
+  | {
+      kind: 'api';
+      key: string;
+      family: ChatFamily;
+      connectionId: string;
+      label: string;
+      figure: { short: string; long: string };
+      detail: string;
+    };
+
+/** One rail line: the G pair or one of O, A and L. It holds one cell or two. */
+export type RailGroup = { key: 'google' | 'openai' | 'anthropic' | 'local'; cells: RailCell[] };
+
+const RAIL_CELLS_MAX = 2;
 
 /**
- * The API connections of one family, each on its own line under the family's allowance. A line
- * shows spend and never a percent, and Local, which bills nothing, never has one.
+ * The cells of one account row, in the rail's order: the first sign-in, the second subscription
+ * account, then API connections as they were added. A home with more than two draws the first two
+ * unless Show on rail says otherwise: an account set to off is skipped and one set to on goes
+ * first. With two accounts or fewer both draw, whatever the switch says. The order never follows
+ * usage.
  */
-export function railConnections(
+export function pickRailCells<T extends { showOnRail?: boolean }>(candidates: readonly T[]): T[] {
+  // Show on rail only decides between accounts when more than two compete for the two places.
+  if (candidates.length <= RAIL_CELLS_MAX) return [...candidates];
+  const eligible = candidates.filter((candidate) => candidate.showOnRail !== false);
+  const preferred = eligible.filter((candidate) => candidate.showOnRail === true);
+  const chosen = new Set(
+    [...preferred, ...eligible.filter((candidate) => candidate.showOnRail !== true)].slice(
+      0,
+      RAIL_CELLS_MAX,
+    ),
+  );
+  return eligible.filter((candidate) => chosen.has(candidate));
+}
+
+function shownWindow(entry: Pick<ChatCatalogEntry, 'remaining'>, row: RailFamily) {
+  const left = tightest(row);
+  const windows = entry.remaining.filter((window) => window.percent !== null);
+  return (
+    windows.find((window) => window.percent === left) ??
+    windows.reduce<(typeof windows)[number] | null>(
+      (best, window) =>
+        best === null || (window.percent ?? 100) < (best.percent ?? 100) ? window : best,
+      null,
+    )
+  );
+}
+
+/**
+ * The rail's lines in GOAL order, each with the cells it draws. G pairs Google and Grok, and O and
+ * A pair any two of their accounts, so the three go through one path. A signed-out or
+ * disconnected account has no cell, and the other takes the full line. A provider with only API
+ * connections draws a real line. A family with no cell shows Connect and is left out here.
+ */
+export function railGroups(
+  rows: readonly RailFamily[],
+  catalog: ChatCatalogRead | null,
   read: ConnectionsRead | null,
-  family: ChatFamily,
-): RailConnection[] {
-  return (read?.connections ?? [])
-    .filter((connection) => connection.family === family && connection.billingMode === 'api')
-    .map((connection) => ({
-      connectionId: connection.connectionId,
-      label: connection.label ?? CONNECTION_COPY.apiLabel,
-      spend: spendText(
-        read?.spend.find((row) => row.connectionId === connection.connectionId)?.spend ?? null,
-      ),
-      attention: connectionAttention(connection),
-    }));
+  nowMs: number,
+  options: RailOptions & { localModel?: string | null } = {},
+): RailGroup[] {
+  const byFamily = new Map(rows.map((row) => [row.family, row]));
+  const entryOf = (family: ChatFamily) => catalog?.families.find((item) => item.family === family);
+  const detailOf = (
+    row: RailFamily,
+    entry: Pick<ChatCatalogEntry, 'remaining'> | undefined,
+    name?: string,
+    account = false,
+  ) => {
+    // Only an OpenAI or Anthropic account says its reading is waiting on a new one.
+    if (account && railConnected(row) && row.resetPassed && tightest(row) === null)
+      return [name ?? familyName(row.family), 'reset passed', 'waiting for a new reading'].join(
+        SEP,
+      );
+    const current = entry ? currentAllowance(entry, nowMs) : undefined;
+    return railDetail(
+      row,
+      options.localModel ?? null,
+      current ? (shownWindow(current, row)?.label ?? null) : null,
+      name,
+    );
+  };
+  const own = (family: ChatFamily, account: 1 | null = null, name?: string): RailCell[] => {
+    const row = byFamily.get(family);
+    if (!row || !railConnected(row)) return [];
+    return [
+      {
+        kind: 'allowance',
+        key: family,
+        family,
+        account,
+        row,
+        detail: detailOf(row, entryOf(family), name, family === 'openai' || family === 'anthropic'),
+      },
+    ];
+  };
+  const groups: RailGroup[] = [];
+  const push = (key: RailGroup['key'], cells: RailCell[]) => {
+    if (cells.length > 0) groups.push({ key, cells });
+  };
+  push('google', [...own('google'), ...own('xai')]);
+  for (const family of ['openai', 'anthropic'] as const) {
+    const primary = entryOf(family);
+    const connections = (read?.connections ?? []).filter(
+      (connection) => connection.family === family && connection.readiness === 'ready',
+    );
+    const second = connections.find((connection) => connection.billingMode === 'subscription');
+    const name = (account: 1 | 2) => accountName(familyName(family), account);
+    const candidates: Candidate[] = own(
+      family,
+      second ? 1 : null,
+      second ? name(1) : undefined,
+    ).map((cell) => ({ cell }));
+    if (second && primary) {
+      const usage = read?.usage?.find((item) => item.connectionId === second.connectionId);
+      const readAt = usage?.readAt ?? null;
+      const entry: ChatCatalogEntry = {
+        ...primary,
+        connected: true,
+        reason: null,
+        remaining: usage?.windows ?? [],
+        readAt,
+        credits: usage?.credits ?? null,
+        creditSpending: second.creditSpending ?? false,
+      };
+      const row = railRow(entry, nowMs, options);
+      candidates.push({
+        cell: {
+          kind: 'allowance',
+          key: second.connectionId,
+          family,
+          account: 2,
+          row,
+          detail: detailOf(row, entry, name(2), true),
+        },
+        showOnRail: second.showOnRail,
+      });
+    }
+    for (const connection of connections.filter((value) => value.billingMode === 'api')) {
+      const spend =
+        read?.spend.find((item) => item.connectionId === connection.connectionId)?.spend ?? null;
+      const figure = apiFigure(spend);
+      const label = connection.label ?? CONNECTION_COPY.apiLabel;
+      candidates.push({
+        cell: {
+          kind: 'api',
+          key: connection.connectionId,
+          family,
+          connectionId: connection.connectionId,
+          label,
+          figure,
+          detail: [familyName(family), label, figure.long, 'runs only where you assign it'].join(
+            SEP,
+          ),
+        },
+        showOnRail: connection.showOnRail,
+      });
+    }
+    push(
+      family,
+      pickRailCells(candidates).map(({ cell }) => cell),
+    );
+  }
+  push('local', own('local'));
+  return groups;
+}
+
+/** The families whose rail line is Connect: a row exists, nothing connected, and it can run here. */
+export function railWaiting(
+  rows: readonly RailFamily[],
+  groups: readonly RailGroup[],
+  order: readonly ChatFamily[],
+): ChatFamily[] {
+  const drawn = new Set(groups.flatMap((group) => group.cells.map((cell) => cell.family)));
+  return order.filter((family) => {
+    const row = rows.find((value) => value.family === family);
+    return row !== undefined && !drawn.has(family) && !row.unavailable;
+  });
 }
 
 // A catalog that predates Local, or one read before it, still gets a Local row.

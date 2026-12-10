@@ -1,16 +1,17 @@
 import type { ChatFamily, WorkspaceState } from '@crewkite/contracts';
 import { Clock } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
-import { useCatalog, useClock } from '../settings/use-catalog.ts';
+import { useCatalog, useClock, useConnections } from '../settings/use-catalog.ts';
 import {
   formatSpan,
-  type RailFamily,
-  railConnected,
+  type RailCell,
   railDetail,
   railFamilies,
+  railGroups,
+  railWaiting,
   tightest,
 } from '../usage-presentation.ts';
 import type { ThreadSource } from './commands.ts';
@@ -46,8 +47,9 @@ function placeTip(button: HTMLElement) {
 }
 
 /**
- * The provider rail. One short line per connected provider, in GOAL order, and a single Connect
- * line for the rest. Google and Grok share one line and split it when both are connected.
+ * The provider rail. One short line per provider with an account, in GOAL order, and a single
+ * Connect line for the rest. A line holds one cell, or two side by side: Google and Grok, or two
+ * accounts of OpenAI or Anthropic.
  */
 export function RailUsage({
   source,
@@ -61,6 +63,7 @@ export function RailUsage({
   refresh?: () => Promise<WorkspaceState>;
 }) {
   const { catalog } = useCatalog(source, header);
+  const connections = useConnections(source, header);
   const now = useClock(null, 30_000);
   const [, refreshClock] = useState(0);
   useEffect(() => onFamilyDefaults(() => refreshClock((count) => count + 1)), []);
@@ -112,49 +115,46 @@ export function RailUsage({
   }
   const connect = (family: ChatFamily) =>
     family === 'local' ? void connectLocal() : settings(family);
-  const connected = (family: ChatFamily) => {
-    const row = byFamily.get(family);
-    return row ? railConnected(row) : false;
-  };
-  const google = byFamily.get('google');
-  const grok = byFamily.get('xai');
-  const split = connected('google') && connected('xai');
-  const lines: ChatFamily[] = [];
-  if (connected('google') || connected('xai')) lines.push('google');
-  for (const family of ['openai', 'anthropic', 'local'] as const) {
-    if (connected(family)) lines.push(family);
-  }
-  const waiting = GOAL.filter(
-    (family) => byFamily.has(family) && !connected(family) && !byFamily.get(family)?.unavailable,
-  );
+  const groups = railGroups(rows, catalog, connections, now, {
+    modelFor: (entry) => familyModel(entry),
+    hardware: header.localHardware,
+    localSetup: header.localSetup,
+    localModel,
+  });
+  const waiting = railWaiting(rows, groups, GOAL);
 
-  const cell = (row: RailFamily) => {
+  const cell = (item: RailCell, half: boolean) => {
+    const open = (
+      <span className="rail-tip" aria-hidden="true">
+        {item.detail}
+      </span>
+    );
+    const props = {
+      type: 'button' as const,
+      className: 'rail-line',
+      'aria-label': item.detail,
+      onMouseEnter: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
+      onFocus: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
+      onClick: () => settings(item.family),
+    };
+    if (item.kind === 'api')
+      return (
+        <button {...props} data-kind="api">
+          {open}
+          <FamilyMark family={item.family} />
+          <span className="rail-api">
+            <span className="rail-api-tag">API</span>
+            <span className="rail-api-spend">{half ? item.figure.short : item.figure.long}</span>
+          </span>
+        </button>
+      );
+    const { row } = item;
     const left = tightest(row);
     const limited = left === 0;
-    const entry = catalog?.families.find((item) => item.family === row.family);
-    const windows = entry?.remaining.filter((window) => window.percent !== null) ?? [];
-    const shown =
-      windows.find((window) => window.percent === left) ??
-      windows.reduce<(typeof windows)[number] | null>(
-        (best, window) =>
-          best === null || (window.percent ?? 100) < (best.percent ?? 100) ? window : best,
-        null,
-      );
-    const detail = railDetail(row, localModel, shown?.label ?? null);
     return (
-      <button
-        key={row.family}
-        type="button"
-        className="rail-line"
-        aria-label={detail}
-        onMouseEnter={(event) => placeTip(event.currentTarget)}
-        onFocus={(event) => placeTip(event.currentTarget)}
-        onClick={() => settings(row.family)}
-      >
-        <span className="rail-tip" aria-hidden="true">
-          {detail}
-        </span>
-        <FamilyMark family={row.family} />
+      <button {...props}>
+        {open}
+        <FamilyMark family={row.family} numeral={item.account === 2 ? 2 : null} />
         {row.family === 'local' ? (
           <span className="rail-local">
             <span aria-hidden="true">∞</span>
@@ -195,20 +195,17 @@ export function RailUsage({
       <div className="rail-toast" role="status" aria-live="polite" hidden={!toast}>
         {toast}
       </div>
-      {lines.map((family) => {
-        if (family === 'google' && split && google && grok) {
-          return (
-            <div key="g-split" className="rail-split">
-              {cell(google)}
-              <span className="rail-split-gap" />
-              {cell(grok)}
-            </div>
-          );
-        }
-        const row =
-          family === 'google' ? (connected('google') ? google : grok) : byFamily.get(family);
-        return row ? cell(row) : null;
-      })}
+      {groups.map((group) =>
+        group.cells.length === 2 ? (
+          <div key={group.key} className="rail-split">
+            {cell(group.cells[0], true)}
+            <span className="rail-split-gap" />
+            {cell(group.cells[1], true)}
+          </div>
+        ) : (
+          <Fragment key={group.key}>{cell(group.cells[0], false)}</Fragment>
+        ),
+      )}
       {waiting.length > 0 && (
         <div className="rail-connect">
           <span>Connect</span>

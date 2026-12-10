@@ -37,6 +37,7 @@ import { acceptPreview } from './thread/preview-accept.ts';
 import { githubPreview } from './thread/preview-github.ts';
 import { createThreadScript } from './thread/preview-script.ts';
 import { workPreview } from './thread/preview-work.ts';
+import { railCatalog, railCommand } from './thread/rail-preview.ts';
 
 export function createPreviewSource(): DesktopSource {
   const fixtures = createDemoFixtures();
@@ -487,13 +488,18 @@ export function createPreviewSource(): DesktopSource {
       }
       const catalog = chat.data as ChatCatalogRead | undefined;
       if (input.command === 'ReadChatCatalog' && catalog)
-        catalog.families = kiteCatalog(
+        catalog.families = railCatalog(
           named,
-          firstRunCatalog(named, providerCatalog(named, catalog.families), DEMO_TIME),
+          kiteCatalog(
+            named,
+            firstRunCatalog(named, providerCatalog(named, catalog.families), DEMO_TIME),
+          ),
         );
       return chat;
     }
-    const connected = connections.command(name, input.payload as Record<string, unknown>);
+    const connected =
+      railCommand(named, name, Date.now()) ??
+      connections.command(name, input.payload as Record<string, unknown>);
     if (connected) return connected;
     switch (input.command) {
       case 'CreateTask': {

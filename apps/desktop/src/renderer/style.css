@@ -821,8 +821,10 @@ kbd {
   color: color-mix(in srgb, var(--text-muted) 85%, transparent);
 }
 /* Gx: the G sits where it sits in every square tile, and the x follows on the same baseline. The
-   G of the UI face is 0.75em wide, so each side track is the margin a square tile leaves it. */
-.family-mark.family-xai {
+   G of the UI face is 0.75em wide, so each side track is the margin a square tile leaves it. The
+   numeral 2 on a second account's mark sits the same way. */
+.family-mark.family-xai,
+.family-mark.has-numeral {
   --mark-side: calc((var(--mark) - 2px - 0.75em) / 2);
   grid-template-columns: var(--mark-side) auto var(--mark-side);
 }

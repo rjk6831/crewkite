@@ -1306,8 +1306,33 @@ const touched = [
     },
   ],
 ];
+// The provider rail with one or two accounts on OpenAI and Anthropic. Each shot waits for the
+// rail's lines and then focuses the right cell of OpenAI, so its hover sentence shows. The Google
+// and Grok pair is in every state, so a change to it shows in all seven.
+const railStates = [
+  'rail-one',
+  'rail-two-sub',
+  'rail-sub-api',
+  'rail-two-api',
+  'rail-api-only',
+  'rail-signed-out',
+  'rail-credit',
+];
+const railState = async (page) => {
+  await page.locator('.rail-usage .rail-line').first().waitFor();
+};
+for (const name of railStates) touched.push([name, name, railState]);
+touched.push([
+  'rail-two-sub-focus',
+  'rail-two-sub',
+  async (page) => {
+    await railState(page);
+    await page.locator('.rail-usage .rail-split').nth(1).locator('.rail-line').last().focus();
+  },
+]);
 // The smallest window the app allows.
 const touchedNarrow = [
+  ...railStates,
   'usage-stops-crew',
   'provider-sign-in',
   'check-failed',
