@@ -34,17 +34,30 @@ export function useCrewBilling(
 ) {
   const billingTask = !draft && thread ? thread.taskId : null;
   const read = useConnections(source, null, billingTask);
+  // A role can also hold a second account from its account set. This control shows and removes
+  // only the role's API connection.
+  const api = (connectionId: string) =>
+    read?.connections.find(
+      (value) => value.connectionId === connectionId && value.billingMode === 'api',
+    );
+  function assignedApi(role: ConnectionRole) {
+    const found = read?.assignments.find((value) => value.role === role && api(value.connectionId));
+    return found ?? null;
+  }
   function assignedId(role: ConnectionRole) {
     return draftBilling
       ? (draftBilling.choices?.get(role) ?? null)
-      : (read?.assignments.find((value) => value.role === role)?.connectionId ?? null);
+      : (assignedApi(role)?.connectionId ?? null);
   }
   async function change(role: ConnectionRole, connectionId: string | null) {
     if (draftBilling) return draftBilling.onChange(role, connectionId);
     if (!billingTask) return;
     try {
       if (connectionId) await assignConnection(source, { taskId: billingTask, role, connectionId });
-      else await unassignConnection(source, billingTask, role);
+      else {
+        const current = assignedApi(role);
+        if (current) await unassignConnection(source, billingTask, role, current.family);
+      }
     } finally {
       connectionsChanged();
     }

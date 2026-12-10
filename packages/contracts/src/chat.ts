@@ -802,6 +802,9 @@ export const ChatAdmissionSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('refused'),
     reason: z.enum([
       'credits-paused',
+      // Every provider in the thread's account set reached a limit (ADR 0075). The thread holds a
+      // set pause, and only the person's click moves it to the other set.
+      'set-capped',
       'no-eligible-provider',
       'provider-not-ready',
       'ownership-unknown',
@@ -1002,6 +1005,27 @@ export const ChatThreadSchema = z.strictObject({
   handoffMode: ChatSavedHandoffModeSchema.default('most-left'),
   /** The account set the thread runs on. Missing reads as set 1, as on every 1.0.0 thread. */
   accountSet: AccountSetSchema.optional(),
+  /**
+   * Every provider in the thread's set reached a limit, so the thread paused with its checkpoint.
+   * The limit card names each capped account and its reset. `other` is the set the card offers,
+   * null when no account there has room. It clears when a turn starts.
+   */
+  setPause: z
+    .strictObject({
+      turnId: ChatTurnIdSchema,
+      capped: z
+        .array(
+          z.strictObject({
+            family: ChatFamilySchema,
+            /** Which of the family's accounts: 1 for its first sign-in, 2 for its second. */
+            account: AccountSetSchema,
+            resetsAt: timestamp.nullable(),
+          }),
+        )
+        .max(8),
+      other: AccountSetSchema.nullable(),
+    })
+    .optional(),
   /**
    * Messages sent while a turn was running, oldest first. Each starts its own turn, in order,
    * once the thread is free, unless the queue is paused.
@@ -1717,9 +1741,14 @@ export const SetFamilyModelPayloadSchema = z
     selection: ChatModelSelectionSchema.nullable(),
   })
   .refine((payload) => !payload.selection || payload.selection.family === payload.family);
+/**
+ * With a connection, the switch of that second account alone (ADR 0075). Without one, the
+ * family's first sign-in. One account's switch never reaches the other.
+ */
 export const SetCreditSpendingPayloadSchema = z.strictObject({
   family: CreditFamilySchema,
   allowed: z.boolean(),
+  connectionId: id('con').optional(),
 });
 /** Turns the Grok preview on or off and records the one-time acknowledgment. */
 export const SetXaiPreviewPayloadSchema = z.strictObject({

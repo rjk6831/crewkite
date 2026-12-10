@@ -94,6 +94,7 @@ import { authStatusMode } from '../providers/anthropic/discovery.ts';
 import { type AnthropicLiveModel, readAnthropicModels } from '../providers/anthropic/models.ts';
 import type { NativeConnectionChecks } from '../providers/anthropic/native-connection.ts';
 import {
+  ANTHROPIC_SECOND_ACCOUNT,
   anthropicApiLoginLine,
   prepareClaudeConfigDir,
   startNativeAuthStatus,
@@ -164,7 +165,11 @@ import {
 } from '../providers/managed-client.ts';
 import { openAiChatAdapter } from '../providers/openai/chat.ts';
 import { openAiCreditReading } from '../providers/openai/discovery.ts';
-import { openAiApiLoginLine, startOpenAiAccountStep } from '../providers/openai/login.ts';
+import {
+  OPENAI_SECOND_ACCOUNT,
+  openAiApiLoginLine,
+  startOpenAiAccountStep,
+} from '../providers/openai/login.ts';
 import {
   modelReadFailure,
   type OpenAiModelCatalogObservation,
@@ -1034,6 +1039,8 @@ export class Controller {
             ? anthropicApiLoginLine(environment(connection), connection.profileId)
             : openAiApiLoginLine(environment(connection), connection.profileId),
         readMode: (connection) => this.readConnectionMode(connection),
+        secondAccount: (family) =>
+          family === 'openai' ? OPENAI_SECOND_ACCOUNT : ANTHROPIC_SECOND_ACCOUNT,
         signOut: (connection) =>
           connection.family === 'anthropic'
             ? this.signOutAnthropicConnection(connection)

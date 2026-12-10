@@ -354,8 +354,17 @@ export const assignConnection = (
     'AssignConnection',
     AssignConnectionPayloadSchema.parse({ ...input, consent: 'explicit' }),
   );
-export const unassignConnection = (source: ThreadSource, taskId: string, role: ConnectionRole) =>
-  run(source, 'UnassignConnection', UnassignConnectionPayloadSchema.parse({ taskId, role }));
+export const unassignConnection = (
+  source: ThreadSource,
+  taskId: string,
+  role: ConnectionRole,
+  family?: 'openai' | 'anthropic',
+) =>
+  run(
+    source,
+    'UnassignConnection',
+    UnassignConnectionPayloadSchema.parse({ taskId, role, ...(family ? { family } : {}) }),
+  );
 
 /** Tells the controller the person's default model for one family. Null leaves it to the client. */
 export const setFamilyModel = (source: ThreadSource, family: ChatFamily, model: string | null) =>

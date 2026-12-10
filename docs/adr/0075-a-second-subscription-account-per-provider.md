@@ -42,5 +42,6 @@ I ruled out one combined percent. Two plans with different windows have no hones
 
 - The connection record gains Show on rail, and assignments are kept per thread, role and family, so a thread can hold one account choice for each provider.
 - A 1.0.0 home reads with no change to its data. Its threads are on set 1.
+- Continue names a set, since it moves every provider of the thread at once. A plan's slices run on their thread's set, and a recipe names the set its thread runs on.
 - Two paid accounts on one device carry my own risk under each provider's terms. OpenAI limits paid accounts per device and does not publish the number. The provider's own words show when it refuses.
 - Live checks are still to do: that each Anthropic folder keeps its own Keychain entry, and whether a keyless Console sign-in signs out every claude.ai login on the machine.

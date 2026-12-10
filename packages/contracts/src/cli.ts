@@ -82,7 +82,7 @@ export type CliJsonLine = z.infer<typeof CliJsonLineSchema>;
 
 /** The hash of the shape `CLI_JSON_LINE_VERSION` names. Change them together. */
 export const CLI_JSON_LINE_SHAPE =
-  'b769607c446919666e82ae3b39cd43827259fe63f4631b86093afd21c9d13abd';
+  'e7eaace841270a0b3043f8e39f8825f9a2de96ec4072a7434bddd9b1789e742d';
 
 /**
  * Exit codes of every CLI command. 0: the request applied, or the followed turn finished. 1: it

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
+  type AccountSet,
   AccountSetSchema,
+  ChatCreditsSchema,
   ChatCrewRoleSchema,
   type ChatFamily,
   ChatFamilySchema,
@@ -64,6 +66,13 @@ export const ConnectionSchema = z
      * the rail's order: subscription first, then API connections in the order they were added.
      */
     showOnRail: z.boolean().optional(),
+    /**
+     * The identity the client reported for a second account, such as its email, shown on its card
+     * and compared with the first sign-in's. Missing when the client reports none.
+     */
+    identity: z.string().min(1).max(200).optional(),
+    /** A second account's own Allow credit spending switch. Missing reads as off (ADR 0052). */
+    creditSpending: z.boolean().optional(),
   })
   .refine(
     (connection) => (connection.observedMode === null) === (connection.observedAt === null),
@@ -232,6 +241,8 @@ export const ConnectionsReadSchema = z.strictObject({
         connectionId: ConnectionIdSchema,
         windows: ConnectionUsageWindowsSchema,
         readAt: timestamp.nullable(),
+        /** What the provider last said about paid use past this account's allowance. */
+        credits: ChatCreditsSchema.nullable().optional(),
       }),
     )
     .max(MAX_CONNECTIONS)
@@ -260,6 +271,16 @@ export const ConnectionAddedSchema = z.strictObject({
  */
 export const ProveConnectionPayloadSchema = z.strictObject({ connectionId: ConnectionIdSchema });
 
+/**
+ * Starts a second account's sign-in through its provider's own flow in the connection's profile,
+ * for a provider whose client signs in from CrewKite. The person completes it in the provider's
+ * page. CrewKite receives no token.
+ */
+export const SignInConnectionPayloadSchema = z.strictObject({
+  connectionId: ConnectionIdSchema,
+  consent: z.literal('explicit'),
+});
+
 /** Disconnect ends availability. The restoration record stays. */
 export const DisconnectConnectionPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
@@ -275,6 +296,15 @@ export const ForgetConnectionPayloadSchema = z.strictObject({ connectionId: Conn
  * parentheses also make the shell read the whole block before `read` takes the terminal, so a
  * paste never feeds a later line in as the key. It runs in zsh and bash.
  */
+/** The limit card's action that moves a thread to the other set. */
+export const continueOnSetLabel = (set: AccountSet) => `Continue on set ${set}`;
+/** The handoff line after the person moved a thread to the other set. */
+export const chosenSetLine = (set: AccountSet) =>
+  `You chose set ${set} after set ${set === 1 ? 2 : 1} reached its limits.`;
+/** How the rail, the cards, the chip, the limit card and the CLI name one account. */
+export const accountName = (familyName: string, account: AccountSet) =>
+  `${familyName} account ${account}`;
+
 export function apiKeySignInBlock(prompt: string, command: string): string {
   return [
     `( unset crewkite_key; printf '%s' '${prompt.replaceAll("'", "'\\''")}: ' >&2`,
@@ -304,10 +334,8 @@ export const CONNECTION_COPY = {
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
   pinSetOne: 'Start new threads on set 1',
-  continueOnSet: 'Continue on set {set}',
   waitForReset: 'Wait for reset',
   chooseByHand: 'Choose a provider by hand',
-  chosenSet: 'You chose set {set} after set {from} reached its limits.',
   localRuntime: 'Local runtime. No provider billing.',
   apiUnverified: 'Provider API billing is not verified for this client.',
 } as const;
