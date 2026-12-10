@@ -18,6 +18,7 @@ import {
   windowAppliesTo,
 } from '@crewkite/contracts';
 
+import { familyName } from './family-name.ts';
 import { formatSize } from './format-size.ts';
 import { connectionAttention } from './settings/connection-view.ts';
 import type { UsageCard, UsageReading } from './usage-gauges.tsx';
@@ -604,29 +605,50 @@ export function readAgo(
   return short ? label : `${label[0].toUpperCase()}${label.slice(1)}`;
 }
 
-export type RailGroup =
-  | { kind: 'row'; row: RailFamily }
-  | { kind: 'pair'; rows: [RailFamily, RailFamily] };
+export const railConnected = (row: RailFamily) =>
+  !row.needsConnect && !row.unavailable && !row.setUp;
 
-const railConnected = (row: RailFamily) => !row.needsConnect && !row.unavailable && !row.setUp;
+/** The smallest percent left across a row's bars, or null when none reports one. */
+export function tightest(row: RailFamily): number | null {
+  const values = row.bars.flatMap((bar) => (bar.percent === null ? [] : [bar.percent]));
+  return values.length === 0 ? null : Math.min(...values);
+}
 
-/**
- * Google and Grok share one row when both are on the rail and both are connected.
- * A client-checking Google row counts as connected because it keeps its gauge.
- * Every other case stays one full-width row, in the same order.
- */
-export function groupRailRows(rows: readonly RailFamily[]): RailGroup[] {
-  const google = rows.find((row) => row.family === 'google');
-  const xai = rows.find((row) => row.family === 'xai');
-  const pair =
-    google !== undefined && xai !== undefined && railConnected(google) && railConnected(xai);
-  const groups: RailGroup[] = [];
-  for (const row of rows) {
-    if (pair && row.family === 'google') groups.push({ kind: 'pair', rows: [google, xai] });
-    else if (pair && row.family === 'xai') continue;
-    else groups.push({ kind: 'row', row });
-  }
-  return groups;
+/** A span as "4 h 56 min", or "4 h 56 m" when `short` is set for narrow places such as the rail. */
+export function formatSpan(ms: number, short = false) {
+  const minutes = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 60_000)) : 0;
+  const unit = short ? 'm' : 'min';
+  if (minutes < 1) return `under 1 ${unit}`;
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const rest = minutes % 60;
+  if (days > 0) return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
+  if (hours > 0) return rest > 0 ? `${hours} h ${rest} ${unit}` : `${hours} h`;
+  return `${rest} ${unit}`;
+}
+
+const SEP = ' \u00b7 ';
+
+/** The provider's own window name, as the usage record labels it. */
+export function windowPhrase(label: string) {
+  const lower = label.trim().toLowerCase();
+  if (lower === 'five-hour') return '5-hour window';
+  return lower.endsWith('window') ? lower : `${lower} window`;
+}
+
+/** The sentence a line, half or tile speaks on hover, focus and to assistive tech. */
+export function railDetail(row: RailFamily, model: string | null, windowLabel: string | null) {
+  const name = familyName(row.family);
+  if (!railConnected(row)) return `${name}${SEP}not connected`;
+  if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
+  if (row.unreported) return [name, 'usage not reported'].join(SEP);
+  const left = tightest(row);
+  const reset =
+    row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
+  const window = windowLabel ? windowPhrase(windowLabel) : null;
+  if (left === 0) return [name, 'nothing left', reset, window].filter(Boolean).join(SEP);
+  const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
+  return [name, percent, reset, window].filter(Boolean).join(SEP);
 }
 
 export type RailBar = { text: string; percent: number | null };

@@ -29,6 +29,9 @@
   --family-anthropic: #f0917c;
   --family-google: #9aa2ec;
   --family-local: #e8c56e;
+  /* The wordmark letters are white on the dark sidebar. The kite tail uses the same ink. */
+  --wordmark: #fff;
+  --kite-muted: 0.72;
   --shadow-overlay: 0 24px 100px #0007;
 }
 
@@ -58,6 +61,9 @@
   --family-anthropic: #b4482f;
   --family-google: #3d45a0;
   --family-local: #7a5d10;
+  /* The wordmark letters are this navy on the light sidebar. The kite tail uses the same ink. */
+  --wordmark: #152e5a;
+  --kite-muted: 0.6;
   --shadow-overlay: 0 24px 100px #34482d25;
 }
 
@@ -123,4 +129,12 @@
   --radius-8: 16px;
   --radius-9: 18px;
   --radius-pill: 999px;
+
+  /* The logo kite. Muted is disconnected or empty. Lit is connected. The glide overshoots,
+     then settles. The stagger is the GOAL step. */
+  --motion-kite: 700ms;
+  --motion-stagger: 80ms;
+  --motion-state: 240ms;
+  --motion-kite-ease: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --kite-lit: 1;
 }

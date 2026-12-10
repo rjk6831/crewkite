@@ -1,7 +1,10 @@
 import type { Observation, Window } from '@crewkite/contracts';
 import { CircleAlert, CircleHelp, CircleSlash, Clock, Target } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useState } from 'react';
-import { gaugeAge, gaugeColor, pastReset } from './usage-presentation.ts';
+import { formatSpan, gaugeAge, gaugeColor, pastReset } from './usage-presentation.ts';
+
+export { formatSpan };
+
 import './usage-gauges.css';
 
 export type UsageAmount = NonNullable<Observation['remaining']>;
@@ -64,19 +67,6 @@ export type UsageGaugesProps = {
   /** A control in a card's header, such as its provider's Refresh. */
   action?: (card: UsageCard) => ReactNode;
 };
-
-/** A span as "4 h 56 min", or "4 h 56 m" when `short` is set for narrow places such as the rail. */
-export function formatSpan(ms: number, short = false) {
-  const minutes = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 60_000)) : 0;
-  const unit = short ? 'm' : 'min';
-  if (minutes < 1) return `under 1 ${unit}`;
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor((minutes % 1440) / 60);
-  const rest = minutes % 60;
-  if (days > 0) return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
-  if (hours > 0) return rest > 0 ? `${hours} h ${rest} ${unit}` : `${hours} h`;
-  return `${rest} ${unit}`;
-}
 
 const sourceText: Record<Observation['source'], string> = {
   provider: 'Provider report',
