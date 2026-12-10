@@ -69,9 +69,9 @@ From a terminal, `crewkite thread usage-stop <task-id> <openai|anthropic|google>
 
 ## Account choice
 
-With a second OpenAI or Anthropic account connected ([Preview](providers.md#two-accounts)), the composer shows a set chip, 1 or 2, and the inspector's Crew tab offers an Account choice on the thread and on each role, beside Use API billing. The chip assigns that set's OpenAI and Anthropic accounts to the thread in one step. A new thread starts on the set with more room, and the chip names an account when a hand choice differs from the set. The Account choice lists the provider's ready accounts by label. A role's choice covers only that role's turns on that provider.
+With a second OpenAI or Anthropic account connected ([Preview](providers.md#two-accounts)), the composer shows a set chip with Set 1 and Set 2, and the inspector's Crew tab offers an Account control for the thread and for each role, beside Use API billing. The chip assigns that set's OpenAI and Anthropic accounts to the thread in one step. A new thread starts on the set with more room, and on set 1 the chip names a second account that I assigned by hand. The Account control lists the provider's ready accounts by label. A role's choice covers only that role's turns on that provider.
 
-A plan card shows the account for each lane before Run, and the orchestrator can propose lanes on either set. CrewKite assigns only what the approved card shows. `crewkite thread use-account <task-id> <1|2> --confirm` sets the same choice from a terminal, and without `--confirm` it assigns nothing. [Routing](routing.md#account-sets) says what happens when a set reaches its limits.
+A plan's slices run on their thread's set. `crewkite thread use-account <task-id> <1|2> --confirm` sets the same choice from a terminal, and without `--confirm` it assigns nothing. [Routing](routing.md#account-sets) says what happens when a set reaches its limits.
 
 A grant from Allow for this thread stays with the account it was given on, so the second account of a provider asks for itself.
 

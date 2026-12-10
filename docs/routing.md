@@ -54,13 +54,13 @@ Each of OpenAI and Anthropic can hold a second subscription account ([Preview](p
 Rules I hold the router to:
 
 - A thread runs on one set. It resolves exactly one account per provider: the one in its set, or one I assigned by hand on the Crew tab. Ranking sees one account per provider and never an API connection, so no handoff mode weighs account 1 against account 2.
-- A new thread starts on the set whose tightest window has more room, and I can pin new threads to set 1 in Settings. The composer shows the choice and my send confirms it. A loop or a recipe names its set and gets no suggestion.
+- A new thread starts on the set whose tightest window has more room, and I can pin new threads to set 1 in Settings. The composer shows the choice and my send confirms it. A recipe names its set, and a loop follows its recipe.
 - Automatic handoff across providers stays as shipped, inside the thread's set.
 - A limit, a credit pause, a usage stop and the plan's handoff rule never land on the sibling of an account the thread has run on. That holds directly and through another provider, so OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked the same as OpenAI 1 to OpenAI 2.
 - An API connection never joins a set and never receives an automatic move.
 - Each account reads its own windows. No figure sums or averages two accounts, and a second account with no reading shows unknown, never full.
 
-When every provider in the set is capped and the other set has a ready account with allowance, the thread pauses with its checkpoint and shows a card. The card names each capped account with its reset time and offers Continue on set 2, Wait for reset and Choose a provider by hand. Continue on set 2 records my consent, moves the thread's accounts to set 2 and starts a fresh native session from the tagged brief of [ADR 0068](adr/0068-the-handoff-brief-says-where-each-item-came-from.md). It never resumes the first account's session. The handoff line reads "You chose set 2 after set 1 reached its limits." On set 2 the chain across providers runs again. A second pause offers Wait for reset only, unless set 1 has reset by then.
+When every provider in the set is capped and the other set has a ready account with allowance, the thread pauses with its checkpoint and shows a card. The card names each capped account with its reset time and offers Continue on set 2, Wait for reset and Choose a provider by hand. Continue on set 2 records my consent, moves the thread's accounts to set 2 and starts a fresh native session from the tagged brief of [ADR 0068](adr/0068-the-handoff-brief-says-where-each-item-came-from.md). It never resumes the first account's session. The handoff line reads "You chose set 2 after set 1 reached its limits." On set 2 the chain across providers runs again. A second pause offers Wait for reset and Choose a provider by hand, and Continue on set 1 once set 1 has room again.
 
 Only a subscription cap offers Continue. A safety refusal, an organization restriction, a suspension, a sign-in error, "Device limit reached" and a 429 with no limit evidence stop the turn with the provider's own words and offer no other account.
 

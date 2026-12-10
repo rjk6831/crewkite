@@ -70,6 +70,12 @@ export const sentences = (parts: (string | null | false)[]) =>
 /** A second subscription account is named the way the app names it, and says it is a preview. */
 const isSecondAccount = (connection: Connection) => connection.billingMode === 'subscription';
 
+/** How the list, add, check and forget lines name a connection. */
+const accountLabel = (connection: Connection) =>
+  isSecondAccount(connection)
+    ? `${accountName(familyName(connection.family), 2)} (${CONNECTION_COPY.preview})`
+    : connectionName(connection);
+
 function secondAccountStatus(connection: Connection) {
   if (connection.readiness === 'disconnected') return 'Disconnected';
   if (connection.observedMode === null) return 'Sign-in not confirmed';
@@ -90,11 +96,7 @@ export function connectionsText(read: ConnectionsRead): string {
         ? secondAccountStatus(connection)
         : (connectionAttention(connection) ?? `Ready, ${observedModeText('api')}`);
       return [
-        `${connection.connectionId}  ${
-          second
-            ? `${accountName(familyName(connection.family), 2)} (${CONNECTION_COPY.preview})`
-            : connectionName(connection)
-        }`,
+        `${connection.connectionId}  ${accountLabel(connection)}`,
         `  ${sentences([
           status,
           `Keep connected ${connection.keepConnected ? 'on' : 'off'}`,
@@ -166,7 +168,7 @@ export async function runConnectionsCommand(
       added = parsed.data;
       if (subscription && !values.confirm)
         throw new UsageError(
-          `This adds a second ${added.family === 'openai' ? 'OpenAI' : 'Anthropic'} subscription account with its own sign-in folder. It is billed and capped on its own, and holding two paid accounts on one device is under the provider's own terms. Run it again with --confirm to add it.`,
+          `This adds a second ${added.family === 'openai' ? 'OpenAI' : 'Anthropic'} subscription account with its own sign-in folder. It is billed and capped on its own, Two paid accounts on one device carry the risk the provider's terms set. Run it again with --confirm to add it.`,
         );
     } else if (['check', 'keep', 'disconnect', 'forget'].includes(action)) connectionIdArg(first);
     else if (action !== 'list') throw new UsageError(`Unknown connections command: ${action}.`);
@@ -190,7 +192,10 @@ export async function runConnectionsCommand(
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const text = connectionsText(ConnectionsReadSchema.parse(rest));
         if (text) await io.out(text);
-        else io.err('No API connections. Add one with crewkite connections add openai.\n');
+        else
+          io.err(
+            'No API connections or second accounts. Add one with crewkite connections add openai.\n',
+          );
         return 0;
       }
       case 'add': {
@@ -204,7 +209,7 @@ export async function runConnectionsCommand(
             ? ' Enter your API key when it asks.'
             : '';
         io.err(
-          `Added ${connection.connectionId}, ${terminalText(connectionName(connection))}. Run this in your terminal, then run crewkite connections check ${connection.connectionId}.${key}\n`,
+          `Added ${connection.connectionId}, ${terminalText(accountLabel(connection))}. Run this in your terminal, then run crewkite connections check ${connection.connectionId}.${key}\n`,
         );
         await io.out(`${terminalText(loginLine)}\n`);
         return 0;
@@ -212,11 +217,14 @@ export async function runConnectionsCommand(
       case 'check': {
         if (!json)
           io.err('Asking the client which mode it is signed in with. This takes up to 30 s.\n');
+        const { connection } = await findConnection(client, id);
         const result = await client.send('ProveConnection', { connectionId: id });
         return await report(
           'ProveConnection',
           result,
-          `Ready. The client reports ${observedModeText('api')}.`,
+          isSecondAccount(connection)
+            ? 'Ready.'
+            : `Ready. The client reports ${observedModeText('api')}.`,
         );
       }
       case 'keep': {
@@ -236,10 +244,10 @@ export async function runConnectionsCommand(
       }
       default: {
         const { connection } = await findConnection(client, id);
-        const name = terminalText(connectionName(connection));
+        const name = terminalText(accountLabel(connection));
         if (!values.confirm)
           throw new UsageError(
-            `This removes ${name}, and threads and roles set to use it go back to the subscription. Its own profile is signed out. Run it again with --confirm to forget it.`,
+            `This removes ${name}, and threads and roles set to use it go back to ${isSecondAccount(connection) ? 'the first account' : 'the subscription'}. Its own profile is signed out. Run it again with --confirm to forget it.`,
           );
         const result = await client.send('ForgetConnection', { connectionId: id });
         return await report('ForgetConnection', result, `Forgot ${name}.`);

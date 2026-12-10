@@ -29,7 +29,7 @@ const connection: Connection = {
 };
 
 // A controller that answers the two reads use-api makes and records every command it receives.
-function controller() {
+function controller(listed: Connection[] = [connection]) {
   const sent: Command[] = [];
   const answer = (command: Command): CommandResult => {
     if (command.command === 'ReadConnections')
@@ -37,7 +37,7 @@ function controller() {
         outcome: 'applied',
         data: {
           kind: 'connections',
-          connections: [connection],
+          connections: listed,
           assignments: [],
           spend: [],
           loginLines: [],
@@ -72,6 +72,11 @@ function controller() {
           liveEvents: [],
           cursor: '0',
         },
+      };
+    if (command.command === 'AddConnection')
+      return {
+        outcome: 'applied',
+        data: { kind: 'connection-added', connection: listed[0], loginLine: 'codex login' },
       };
     return { outcome: 'applied' };
   };
@@ -196,4 +201,37 @@ test('connections lists a second account as the app names it, with Preview, besi
     text,
     /^con_01KA0000000000000000000003 {2}OpenAI account 2 \(Preview\)\n {2}Ready, Subscription\. Keep connected on\.$/m,
   );
+});
+
+test('add and check name a second account as the app does and check says only Ready', async () => {
+  const second: Connection = {
+    ...connection,
+    connectionId: 'con_01KA0000000000000000000003',
+    family: 'openai',
+    billingMode: 'subscription',
+    label: undefined,
+    observedMode: 'subscription',
+  };
+  const { connect } = controller([second]);
+
+  const added = capture();
+  assert.equal(
+    await runConnectionsCommand(
+      ['add', '--subscription', 'openai', '--confirm'],
+      added.output,
+      connect,
+    ),
+    0,
+  );
+  assert.match(
+    added.io.err,
+    /^Added con_01KA0000000000000000000003, OpenAI account 2 \(Preview\)\./,
+  );
+
+  const checked = capture();
+  assert.equal(
+    await runConnectionsCommand(['check', second.connectionId], checked.output, connect),
+    0,
+  );
+  assert.equal(checked.io.out, 'Ready.\n');
 });
