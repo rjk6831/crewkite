@@ -8,6 +8,7 @@ import {
   ConnectionSchema,
   ConnectionsReadSchema,
   routeFor,
+  suggestedSet,
 } from './connections.ts';
 
 const id = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
@@ -128,4 +129,19 @@ test('a second account is one subscription connection on OpenAI or Anthropic', (
   ];
   for (const [name, actual, expected] of rows) assert.equal(actual, expected, name);
   assert.equal(AddConnectionPayloadSchema.parse({ family: 'openai' }).billingMode, 'api');
+});
+
+// Claim: a new thread is suggested the set with more room, and never set 2 without a second
+// account, without a reading or against the person's pin.
+test('the suggested set is the one whose tightest window has more room', () => {
+  const rows: [string, Parameters<typeof suggestedSet>, 1 | 2][] = [
+    ['set 2 has more room', [{ 1: 10, 2: 60 }, true, false], 2],
+    ['set 1 has more room', [{ 1: 70, 2: 60 }, true, false], 1],
+    ['a tie stays on set 1', [{ 1: 50, 2: 50 }, true, false], 1],
+    ['set 1 has no reading', [{ 1: null, 2: 40 }, true, false], 2],
+    ['set 2 has no reading', [{ 1: 5, 2: null }, true, false], 1],
+    ['no second account', [{ 1: 0, 2: 90 }, false, false], 1],
+    ['pinned to set 1', [{ 1: 0, 2: 90 }, true, true], 1],
+  ];
+  for (const [name, input, expected] of rows) assert.equal(suggestedSet(...input), expected, name);
 });

@@ -1006,6 +1006,11 @@ export const ChatThreadSchema = z.strictObject({
   /** The account set the thread runs on. Missing reads as set 1, as on every 1.0.0 thread. */
   accountSet: AccountSetSchema.optional(),
   /**
+   * When the person last chose the thread's set. An automatic move never lands on the sibling of
+   * an account a turn ran on after this time. Missing counts every turn.
+   */
+  accountSetAt: timestamp.optional(),
+  /**
    * Every provider in the thread's set reached a limit, so the thread paused with its checkpoint.
    * The limit card names each capped account and its reset. `other` is the set the card offers,
    * null when no account there has room. It clears when a turn starts.

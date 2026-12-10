@@ -296,6 +296,22 @@ export const ForgetConnectionPayloadSchema = z.strictObject({ connectionId: Conn
  * parentheses also make the shell read the whole block before `read` takes the terminal, so a
  * paste never feeds a later line in as the key. It runs in zsh and bash.
  */
+/**
+ * The set a new thread starts on: the one whose tightest window has more room. `tightest` is the
+ * lowest percent left over the set's OpenAI and Anthropic accounts, null when none reads. A set
+ * with no reading, a tie, or a person who pinned new threads to set 1 gets set 1. Set 2 is offered
+ * only when a second account exists.
+ */
+export function suggestedSet(
+  tightest: Record<AccountSet, number | null>,
+  secondAccount: boolean,
+  pinnedToOne: boolean,
+): AccountSet {
+  if (!secondAccount || pinnedToOne) return 1;
+  const [one, two] = [tightest[1], tightest[2]];
+  return two !== null && (one === null || two > one) ? 2 : 1;
+}
+
 /** The limit card's action that moves a thread to the other set. */
 export const continueOnSetLabel = (set: AccountSet) => `Continue on set ${set}`;
 /** The handoff line after the person moved a thread to the other set. */
