@@ -1,0 +1,35 @@
+.living-kite {
+  display: block;
+  overflow: visible;
+  width: auto;
+  height: var(--kite-size);
+}
+
+.living-kite-slice {
+  fill: var(--family-fill);
+  opacity: var(--kite-muted);
+}
+
+.living-kite-slice.is-lit {
+  opacity: var(--kite-lit);
+}
+
+.living-kite-tail {
+  fill: none;
+  stroke: var(--wordmark);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .living-kite-slice,
+  .living-kite-tail {
+    transform: none;
+    animation: none;
+  }
+
+  .living-kite-tail {
+    opacity: 1;
+  }
+}

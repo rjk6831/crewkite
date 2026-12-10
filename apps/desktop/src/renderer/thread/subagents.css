@@ -35,8 +35,7 @@
   font-weight: 600;
 }
 .sa-role .family-mark {
-  width: 15px;
-  height: 15px;
+  --mark: 15px;
   font-size: 9px;
 }
 /* The model ID is the part that gives way when the row is narrow. */
