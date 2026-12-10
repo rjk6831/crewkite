@@ -729,13 +729,14 @@ class OpenAiChatTurn {
     return this.request.connection?.billingMode ?? 'subscription';
   }
 
-  /** An API connection keeps its own Codex home, so its key never replaces the subscription. */
+  /**
+   * A connection keeps its own Codex home. An API key never replaces the first sign-in, and a
+   * second account's sessions and sign-in stay apart from the first's.
+   */
   private profileEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     const { CREWKITE_CODEX_PROFILE: _own, ...rest } = source;
     const connection = this.request.connection;
-    return connection?.billingMode === 'api'
-      ? { ...rest, CREWKITE_CODEX_PROFILE: connection.profileId }
-      : rest;
+    return connection ? { ...rest, CREWKITE_CODEX_PROFILE: connection.profileId } : rest;
   }
 
   private launch(deps: OpenAiChatDeps): ChatFailure | null {

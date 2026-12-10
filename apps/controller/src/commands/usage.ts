@@ -224,6 +224,8 @@ export class UsageCommands {
 
   refreshUsage(this: Controller, trigger: 'start' | 'connect' | 'interval'): Promise<void> {
     const reads = {
+      // Each second OpenAI account reads its own quota in its own home.
+      openaiAccounts: this.refreshOpenAiConnectionUsage(trigger),
       google: this.refreshGoogleUsage(trigger),
       openai:
         trigger === 'start' && this.store.hasConnectedOnce('openai')
@@ -850,7 +852,11 @@ export class UsageCommands {
    */
   readAfterTurn(this: Controller, family: ChatFamily): Promise<unknown> | undefined {
     if (family === 'anthropic') return this.anthropicUsage().refreshWhenDue(this.id('cmd'));
-    if (family === 'openai') return this.refreshOpenAiUsage('turn');
+    if (family === 'openai')
+      return Promise.all([
+        this.refreshOpenAiUsage('turn'),
+        this.refreshOpenAiConnectionUsage('turn'),
+      ]);
     if (family === 'google') return this.refreshGoogleUsage('turn');
     if (family === 'xai') return this.refreshXaiUsage();
     return undefined;

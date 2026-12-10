@@ -23,6 +23,11 @@ export type AccountResult = {
    * undefined for an account type CrewKite cannot place.
    */
   mode?: BillingMode | null;
+  /**
+   * A read step only: the email the client reports for a ChatGPT sign-in, lower case, or null when
+   * it reports none. Two homes with the same identity are one account.
+   */
+  identity?: string | null;
 };
 
 /**
@@ -51,10 +56,23 @@ export function openAiApiLoginLine(environment: NodeJS.ProcessEnv, profileId: st
 }
 
 /**
- * Whether this build signs an OpenAI second account in (ADR 0075). The OpenAI provider package
- * turns it on with the sign-in, the mode check and the duplicate check.
+ * The line a person runs in their own terminal to sign one subscription connection's home in
+ * with the client's own login, when the Connect button cannot. It names no method, so the client
+ * offers its own choices and CrewKite checks what the person chose with a read step.
  */
-export const OPENAI_SECOND_ACCOUNT = false;
+export function openAiSubscriptionLoginLine(
+  environment: NodeJS.ProcessEnv,
+  profileId: string,
+): string {
+  const home = crewKiteCodexHome({ ...environment, CREWKITE_CODEX_PROFILE: profileId });
+  return `CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login`;
+}
+
+/**
+ * Whether this build signs an OpenAI second account in (ADR 0075): the sign-in in the
+ * connection's own home, the mode check each turn makes, and the duplicate check.
+ */
+export const OPENAI_SECOND_ACCOUNT = true;
 
 const MAX_LINE_BYTES = 65_536;
 const loginStarted = z.object({
@@ -65,7 +83,9 @@ const loginStarted = z.object({
     .max(2048)
     .refine((value) => value.startsWith('https://'), 'The sign-in page must use https.'),
 });
-const accountRead = z.object({ account: z.object({ type: z.string().max(40) }).nullable() });
+const accountRead = z.object({
+  account: z.object({ type: z.string().max(40), email: z.string().max(320).nullish() }).nullable(),
+});
 const loginCompleted = z.object({
   loginId: z.string().max(200).nullable().optional(),
   success: z.boolean(),
@@ -181,6 +201,7 @@ export class CodexAccountTranscript implements NativeTranscript<AccountResult> {
         success: true,
         error: null,
         mode: openAiAccountMode(read.account === null ? null : read.account.type),
+        identity: read.account?.email?.trim().toLowerCase() || null,
       };
       return;
     }

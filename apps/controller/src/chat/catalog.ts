@@ -515,7 +515,7 @@ function remaining(input: ChatCatalogInput, family: ChatFamily): Entry['remainin
  * long either one is, and some plans have no five-hour limit, so a slot with no reported length
  * keeps its id.
  */
-function windowLabel(observation: CatalogObservation): string {
+export function windowLabel(observation: CatalogObservation): string {
   const id = observation.windowId;
   const period = observation.semantics?.periodSeconds;
   if (period === 18_000) return 'five-hour';
