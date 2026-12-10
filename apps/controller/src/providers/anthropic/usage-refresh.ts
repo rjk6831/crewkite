@@ -9,6 +9,8 @@ import {
   CommandIdSchema,
   type CommandResult,
   CommandSchema,
+  type Connection,
+  type ConnectionUsageWindow,
   canonicalJson,
   HashSchema,
   TimestampSchema,
@@ -130,6 +132,17 @@ export class AnthropicUsageRefresh {
     // The read above saved its attempt time before it returned, so the next one lands five
     // minutes after it.
     this.armPeriodic();
+  }
+
+  private peerBusy: () => boolean = () => false;
+  /** Names the second accounts' reader. While it reads, this one skips a periodic read and refuses a manual one. */
+  skipWhile(peerBusy: () => boolean) {
+    this.peerBusy = peerBusy;
+  }
+
+  /** True while a read of the person's own account runs. */
+  busy(): boolean {
+    return this.active !== undefined;
   }
 
   private anthropicTurnRunning(): boolean {
@@ -385,6 +398,7 @@ export class AnthropicUsageRefresh {
       return result;
     };
     if (this.active) return refused('anthropic-metadata-ownership-pending');
+    if (this.peerBusy()) return refused('anthropic-usage-busy');
     const blocker = this.blocker() ?? this.options.blocked();
     if (blocker) return refused(blocker);
     let binding: ReturnType<AnthropicUsageRefresh['binding']>;
@@ -570,7 +584,7 @@ export class AnthropicUsageRefresh {
           () => undefined,
           () => undefined,
         );
-      if (this.blocker() || this.options.blocked()) return;
+      if (this.blocker() || this.options.blocked() || this.peerBusy()) return;
       const binding = this.binding();
       if (!binding) return;
       const previous = this.state();
@@ -666,5 +680,170 @@ export class AnthropicUsageRefresh {
     this.active.stopped = true;
     this.active.handle?.stop();
     return this.active.done;
+  }
+}
+
+type UsageReading = z.output<typeof AnthropicUsageReadingSchema>;
+
+function windowLabel(windowId: string): string {
+  if (windowId === 'five-hour') return 'Five-hour';
+  if (windowId === 'weekly') return 'Weekly';
+  const model = /^weekly-(.+)$/.exec(windowId)?.[1]?.replace(/-/g, ' ');
+  return model ? `${model[0].toUpperCase()}${model.slice(1)}, weekly` : windowId;
+}
+
+/**
+ * A /usage reading as the windows one subscription connection keeps, the shape the catalog uses:
+ * percent left, with the window's own reset and the time of the read. The row holds eight at most.
+ */
+export function connectionWindows(reading: UsageReading): ConnectionUsageWindow[] {
+  return reading.windows.slice(0, 8).map((window) => ({
+    windowId: window.windowId,
+    label: windowLabel(window.windowId),
+    percent: window.remaining.value,
+    resetsAt: window.resetsAt,
+    observedAt: reading.receivedAt,
+    scope: window.windowId.startsWith('weekly-') ? ('model' as const) : ('provider' as const),
+  }));
+}
+
+/**
+ * The background read of each Anthropic subscription connection, in its own configuration folder.
+ * One read runs at a time across the connections, and none starts while the person's own
+ * account is being read, so two accounts never overlap. It runs /usage, which sends no prompt.
+ * A connection with no reading has no row, so it shows as unknown and never as full.
+ * shortcut: no ownership journal, unlike the primary read, so a crash can leave a /usage process
+ * that the client's own 30 second limit ends. Upgrade: journal the group as AnthropicUsageRefresh
+ * does.
+ */
+export class AnthropicConnectionUsage {
+  private running?: Promise<void>;
+  private reading = false;
+  private closed = false;
+  private cancel?: () => void;
+  private reads = 0;
+  private handle?: ReturnType<typeof startAnthropicUsageReader>;
+  private readonly options: {
+    store: Store;
+    home: string;
+    now: () => string;
+    resolve: () => NativeProfileResolution;
+    /** The connection's own CLAUDE_CONFIG_DIR. */
+    folder: (connection: Connection) => string;
+    /** True while the person's own account is being read. */
+    primaryBusy: () => boolean;
+    schedule?: Schedule;
+    reader?: Parameters<typeof startAnthropicUsageReader>[1];
+  };
+  constructor(options: AnthropicConnectionUsage['options']) {
+    this.options = options;
+  }
+
+  /** True while a read runs, so the person's own read waits for it. */
+  busy(): boolean {
+    return this.reading;
+  }
+
+  /** Reads every five minutes until close. The first sweep is the caller's, once sign-ins are restored. */
+  start() {
+    if (this.closed || this.cancel) return;
+    const arm = () => {
+      // The timer is a real one even when a test injects a schedule for the reader's deadlines, so
+      // it never joins the timers a test counts.
+      this.cancel = defaultSchedule(() => {
+        void this.readAll().finally(() => {
+          if (!this.closed) arm();
+        });
+      }, periodicReadMs);
+    };
+    arm();
+  }
+
+  /** Joins the read already running, so a caller never starts a second one beside it. */
+  readAll(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    // A sweep that throws, such as a store read failing, must never become an unhandled rejection.
+    this.running ??= this.sweep()
+      .catch(() => {})
+      .finally(() => {
+        this.running = undefined;
+      });
+    return this.running;
+  }
+
+  private async sweep() {
+    const { store } = this.options;
+    for (const connection of store.connections()) {
+      if (this.closed || this.options.primaryBusy()) return;
+      if (
+        connection.family !== 'anthropic' ||
+        connection.billingMode !== 'subscription' ||
+        connection.readiness !== 'ready'
+      )
+        continue;
+      // A turn running in this folder does not stop the read: /usage is a local command that
+      // sends no prompt and keeps no session, so it shares nothing with the turn.
+      this.reading = true;
+      try {
+        const reading = await this.read(connection);
+        // The connection may have been forgotten while the read ran.
+        if (
+          reading?.status === 'reported' &&
+          reading.windows.length &&
+          !this.closed &&
+          store.connection(connection.connectionId)
+        )
+          store.transaction(() =>
+            store.putConnectionUsage(
+              connection.connectionId,
+              connectionWindows(reading),
+              reading.receivedAt,
+            ),
+          );
+      } catch {
+        // A failed read keeps the last one. The next sweep tries again.
+      } finally {
+        this.reading = false;
+      }
+    }
+  }
+
+  private async read(connection: Connection): Promise<UsageReading | null> {
+    const profile = this.options.resolve();
+    if (!profile.facts.available || !profile.client || !profile.environment?.HOME) return null;
+    const directory = join(this.options.home, `anthropic-usage-${connection.profileId}`);
+    const temporary = join(directory, 'tmp');
+    mkdirSync(temporary, { recursive: true, mode: 0o700 });
+    const context = {
+      operationId: `account-usage-${connection.profileId}-${++this.reads}`,
+      executable: profile.client.executable,
+      executableSha256: profile.client.sha256,
+      clientVersion: profile.client.version,
+      ...(profile.environment.PATH ? { path: profile.environment.PATH } : {}),
+      sessionId: randomUUID(),
+      directory,
+      home: profile.environment.HOME,
+      temporary,
+      configDir: this.options.folder(connection),
+    };
+    const handle = startAnthropicUsageReader(
+      {
+        ...context,
+        trust: { nativeTrust: 'accepted', scopeHash: anthropicUsageReaderScope(context).scopeHash },
+        lifecycle: { intent: () => {}, owned: () => {}, quiescent: () => {} },
+      },
+      { ...this.options.reader, schedule: this.options.schedule, receivedAt: this.options.now },
+    );
+    this.handle = handle;
+    const outcome = await handle.result;
+    this.handle = undefined;
+    return outcome.quiescent && !outcome.reason ? outcome.reading : null;
+  }
+
+  close(): Promise<void> | undefined {
+    this.closed = true;
+    this.cancel?.();
+    this.handle?.stop();
+    return this.running;
   }
 }
