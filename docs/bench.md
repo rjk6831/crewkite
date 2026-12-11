@@ -87,7 +87,7 @@ The question I want answered is what the crew buys over one subscription on its 
 |---------------|-------|
 | One subscription alone | One provider, one account, one thread. No handoff. |
 | The crew | Several providers, with the crew's roles and automatic handoff on a limit. One account per provider. |
-| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. |
+| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. A plan lane's set is mine to choose on the plan card before Run. |
 | Local | One model on this machine through the Local route. |
 
 Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints one row per configuration:
