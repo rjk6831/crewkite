@@ -38,5 +38,5 @@ The guard reads every turn the thread ran since I last chose its set, lanes incl
 - A plan card stored before this record reads as it did: no lane has a set, so every lane follows its thread.
 - The busy guard, the credit gate, the handoff ranking and a usage stop's reading use the account a lane resolves, so two lanes of one plan on OpenAI 1 and OpenAI 2 run side by side.
 - A usage stop that holds a provider for a member of the plan holds both of that provider's accounts. That is wider than the lane's own account, and it never moves work.
-- The plan's usage forecast still reads the thread's account. A later change can read each lane's.
+- The plan's usage forecast still reads the thread's account, and the card's assignment reads the thread's set when the plan is proposed. A later change can read each lane's. The run itself always checks the lane's own account.
 - The terminal has no command for a lane's set yet. A plan started from the CLI runs every lane on its thread's set.

@@ -1224,7 +1224,7 @@ const sliceTurns = (run: ReturnType<typeof home>) =>
 
 // Claim: a slice's set changes only on the thread's current card before Run. The model picks the
 // plan ID and can repeat it, so another orchestrator turn is refused. Set 2 needs a second account
-// on the slice's provider, as AssignAccountSet does, and a plan that started keeps every set.
+// on the home, as AssignAccountSet does, and a plan that started keeps every set.
 test('a slice set change is refused for another plan, with no second account, and after start', {
   timeout: 30000,
 }, async (t) => {
