@@ -69,7 +69,7 @@ From a terminal, `crewkite thread usage-stop <task-id> <openai|anthropic|google>
 
 ## Account choice
 
-With a second OpenAI or Anthropic account connected ([Preview](providers.md#two-accounts)), the composer shows a set chip with Set 1 and Set 2, and the inspector's Crew tab offers an Account control for the thread and for each role, beside Use API billing. The chip assigns that set's OpenAI and Anthropic accounts to the thread in one step. A new thread starts on the set with more room, and on set 1 the chip names a second account that I assigned by hand. The Account control lists the provider's ready accounts by label. A role's choice covers only that role's turns on that provider.
+With a second OpenAI or Anthropic account connected ([Preview](providers.md#two-accounts)), the composer shows a set chip with Set 1 and Set 2, and the inspector's Crew tab offers an Account control for the thread and for each role, beside Use API billing. The chip assigns that set's OpenAI and Anthropic accounts to the thread in one step. A new thread starts on set 1, or on the set with more room when I turn on balancing in Settings. On set 1 the chip names a second account that I assigned by hand. The Account control lists the provider's ready accounts by label. A role's choice covers only that role's turns on that provider.
 
 A plan's slices run on their thread's set. `crewkite thread use-account <task-id> <1|2> --confirm` sets the same choice from a terminal, and without `--confirm` it assigns nothing. [Routing](routing.md#account-sets) says what happens when a set reaches its limits.
 

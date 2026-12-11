@@ -359,10 +359,10 @@ export const ForgetConnectionPayloadSchema = z.strictObject({ connectionId: Conn
  * paste never feeds a later line in as the key. It runs in zsh and bash.
  */
 /**
- * The set a new thread starts on: the one whose tightest window has more room. `tightest` is the
- * lowest percent left over the set's OpenAI and Anthropic accounts, null when none reads. A set
- * with no reading, a tie, or a person who pinned new threads to set 1 gets set 1. Set 2 is offered
- * only when a second account exists.
+ * The set a balanced new thread starts on: the one whose tightest window has more room. `tightest`
+ * is the lowest percent left over the set's OpenAI and Anthropic accounts, null when none reads. A
+ * set with no reading or a tie gets set 1, and so does every new thread when `pinnedToOne` is true.
+ * Set 2 is offered only when a second account exists.
  */
 export function suggestedSet(
   tightest: Record<AccountSet, number | null>,
@@ -411,7 +411,7 @@ export const CONNECTION_COPY = {
   previewDetail: 'Not yet qualified with a live sign-in.',
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
-  pinSetOne: 'Start new threads on set 1',
+  balanceSets: 'Balance new threads across sets',
   waitForReset: 'Wait for reset',
   chooseByHand: 'Choose a provider by hand',
   raiseBudget: 'Raise budget',
