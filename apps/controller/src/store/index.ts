@@ -1599,11 +1599,15 @@ export class Store {
     )[0];
   }
 
-  /** Removes the connection, every assignment to it, its usage reading and its budget. */
+  /**
+   * Removes the connection, every assignment to it, its usage reading, its budget and its sign-in
+   * epoch.
+   */
   deleteConnection(connectionId: string) {
     this.deleteAssignmentsTo(connectionId);
     this.db.prepare('DELETE FROM connection_usage WHERE connection_id=?').run(connectionId);
     this.db.prepare('DELETE FROM api_budgets WHERE connection_id=?').run(connectionId);
+    this.db.prepare('DELETE FROM connection_sign_ins WHERE connection_id=?').run(connectionId);
     this.db.prepare('DELETE FROM connections WHERE connection_id=?').run(connectionId);
   }
 
@@ -1773,6 +1777,28 @@ export class Store {
         at,
       );
     if (result.changes !== 1) throw new Error('A connection cannot change its family or mode.');
+    // A client that reports no identity, as after a sign-out, leaves the last one in place, so a
+    // sign-out and a sign-in to another account still moves the epoch on.
+    if (value.identity !== undefined)
+      this.db
+        .prepare(
+          `INSERT INTO connection_sign_ins(connection_id,epoch,identity) VALUES (?,0,?)
+          ON CONFLICT(connection_id) DO UPDATE SET identity=excluded.identity,
+            epoch=epoch+(lower(identity)<>lower(excluded.identity))`,
+        )
+        .run(value.connectionId, value.identity);
+  }
+
+  /**
+   * A second account's sign-in epoch: how many times its client reported another identity than
+   * the one before (ADR 0075). The forecast keys its history by it, so history from an earlier
+   * account in the same connection never stands for the next. No identity yet reads as 0.
+   */
+  signInEpoch(connectionId: string): number {
+    const row = this.db
+      .prepare('SELECT epoch FROM connection_sign_ins WHERE connection_id=?')
+      .get(connectionId);
+    return Number(row?.epoch ?? 0);
   }
 
   connectionAssignments(taskId: string): (ConnectionAssignment & { assignedAt: string })[] {

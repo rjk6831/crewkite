@@ -450,3 +450,73 @@ test('a second account forecasts from its own samples and never from the first s
     );
   }
 });
+
+// Claim: a second account's sign-in epoch moves on only when its client reports another identity
+// than the one before (ADR 0075), and its forecast then counts no percent from the turns before.
+// The same identity in another case keeps the epoch. The row's account names the connection and
+// the epoch, never the identity, since rows reach the results export.
+test('a second account signed in to another identity counts no percent from the account before', (t) => {
+  const f = usageLog(t);
+  const two: Connection = {
+    connectionId: id('con', 2),
+    family: 'anthropic',
+    backend: 'native-client',
+    billingMode: 'subscription',
+    profileId: 'account-02',
+    keepConnected: true,
+    readiness: 'ready',
+    proofGeneration: 1,
+    observedMode: 'subscription',
+    observedAt: at(0),
+  };
+  const signedIn = (identity: string) =>
+    f.store.transaction(() => f.store.putConnection({ ...two, identity }, f.clock.now));
+  const reading = (time: string, percent: number) =>
+    f.store.transaction(() =>
+      f.store.putConnectionUsage(
+        two.connectionId,
+        [{ windowId: 'five-hour', label: 'Five-hour', percent, resetsAt: RESET, observedAt: time }],
+        time,
+      ),
+    );
+  const ran = (start: number, tokens: number) => {
+    reading(at(start - 1), 80);
+    f.clock.now = at(start);
+    const turn = f.turn(at(start), { connectionId: two.connectionId });
+    f.log.opened(turn, projectId, facts(turn.id));
+    f.clock.now = at(start + 2);
+    f.end(turn, at(start + 2), { input: tokens, output: 0, cacheRead: null, cacheWrite: null });
+    f.log.settled(turn.id);
+    reading(at(start + 3), 70);
+    f.log.sweep();
+    return f.row(turn.id)?.account;
+  };
+  const key: UsageKey = {
+    family: 'anthropic',
+    model: 'anthropic-model',
+    effort: 'default',
+    graph: 'solo',
+    flight: 'glide',
+    unit: 'send',
+  };
+  const forecast = () => [
+    f.log.samples(key, two).samples,
+    f.log.rate('anthropic', key.model, two).window,
+  ];
+
+  signedIn('two@example.test');
+  assert.equal(ran(0, 100), `${two.connectionId}#0`);
+  signedIn('TWO@example.test');
+  assert.deepEqual(forecast(), [[{ tokens: 100, percent: 10 }], 'five-hour']);
+
+  signedIn('other@example.test');
+  assert.deepEqual(forecast(), [[{ tokens: 100, percent: null }], null]);
+  assert.equal(ran(10, 200), `${two.connectionId}#1`);
+  assert.deepEqual(forecast(), [
+    [
+      { tokens: 200, percent: 10 },
+      { tokens: 100, percent: null },
+    ],
+    'five-hour',
+  ]);
+});
