@@ -1,8 +1,24 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { CHAT_KNOWN_EFFORTS, ChatEffortSchema, ChatFamilySchema } from '@crewkite/contracts';
+import {
+  CHAT_KNOWN_EFFORTS,
+  ChatEffortSchema,
+  ChatFamilySchema,
+  type ChatModelSelection,
+} from '@crewkite/contracts';
+import {
+  builderOf,
+  type CrewSetup,
+  crewFamilies,
+  crewSetup,
+  describeLaunch,
+  parseCrew,
+  SCRIPTED_CREW,
+  scriptedLimits,
+} from './crew.ts';
 import { loadTasks, type Task } from './manifest.ts';
 import {
   CONFIGURATIONS,
@@ -13,7 +29,7 @@ import {
   summarize,
   writeRun,
 } from './report.ts';
-import { runBench, selectTasks } from './runner.ts';
+import { preflight, runBench, selectTasks } from './runner.ts';
 import { oraclePlan } from './scripted.ts';
 import { verificationRecord, verifyTask } from './verify.ts';
 import { createWorkDirectory } from './workspace.ts';
@@ -34,12 +50,36 @@ Run options:
   --keep                   keep the work folder, with each task's scratch copy and check copy
   --configuration <name>   label the run for a comparison: ${CONFIGURATIONS.join(', ')}
   --allow-all              let the client run any command during a task (default: edits only)
+  --crew <file>            the crew a crew configuration builds: a JSON crew, as a saved crew holds it
+  --home <folder>          a CrewKite home where the providers are connected, and any second accounts. Needed for a live crew run
+  --dry-run                list what a crew run would launch and on which accounts, and start nothing
 Every command takes --tasks-dir <folder> more than once to add task folders. The default folder is
 packages/bench/tasks. A live run uses the clients installed on this machine through the normal
 adapters. Task files, run files and the table are described in docs/bench.md.
 `;
 
 class UsageError extends Error {}
+
+/**
+ * Asks one question on the terminal. Anything but y or yes answers no, and so does an input that
+ * is not a terminal or that closes before an answer, since readline never settles a question on
+ * a closed input. Ctrl+C closes the question and runs `interrupt`.
+ */
+async function askAtTerminal(question: string, interrupt: () => void): Promise<boolean> {
+  if (!process.stdin.isTTY) return false;
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  const closed = new Promise<string>((resolve) => lines.once('close', () => resolve('')));
+  lines.once('SIGINT', () => {
+    lines.close();
+    interrupt();
+  });
+  try {
+    const answer = await Promise.race([lines.question(question).catch(() => ''), closed]);
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    lines.close();
+  }
+}
 
 function load(folders: readonly string[]): Task[] {
   const tasks = folders.flatMap((folder) => loadTasks(folder));
@@ -92,6 +132,9 @@ export async function main(
         'allow-all': { type: 'boolean' },
         out: { type: 'string' },
         configuration: { type: 'string' },
+        crew: { type: 'string' },
+        home: { type: 'string' },
+        'dry-run': { type: 'boolean' },
         'tasks-dir': { type: 'string', multiple: true },
         'timeout-minutes': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
@@ -163,42 +206,107 @@ export async function main(
     }
 
     if (command) throw new UsageError(`Unknown command ${command}.`);
-    const family = ChatFamilySchema.safeParse(values.family);
-    if (!family.success)
-      throw new UsageError(`Give --family as one of ${ChatFamilySchema.options.join(', ')}.`);
-    const model = values.model ?? (values.scripted ? 'model-a' : undefined);
-    if (!model) throw new UsageError('Give --model.');
-    const effort = ChatEffortSchema.safeParse(
-      values.effort ?? (values.scripted ? 'default' : undefined),
-    );
-    if (!effort.success)
-      throw new UsageError(
-        `Give --effort as a level the client names, such as ${CHAT_KNOWN_EFFORTS.join(', ')}.`,
-      );
     const configuration = values.configuration;
     if (
       configuration !== undefined &&
       !(CONFIGURATIONS as readonly string[]).includes(configuration)
     )
       throw new UsageError(`Give --configuration as one of ${CONFIGURATIONS.join(', ')}.`);
-    if (configuration === 'crew' || configuration === 'crew-two-accounts')
+    const crewConfiguration =
+      configuration === 'crew' || configuration === 'crew-two-accounts' ? configuration : null;
+    if (!crewConfiguration && (values.crew || values['dry-run']))
       throw new UsageError(
-        'The runner drives one thread on one model and does not build a crew yet, so it cannot record this configuration.',
+        '--crew and --dry-run belong to --configuration crew or crew-two-accounts.',
       );
+    if (values.scripted && values.home)
+      throw new UsageError('A scripted run makes its own home, so it takes no --home.');
+    if (values.home && !existsSync(resolve(values.home)))
+      throw new UsageError(`The home ${values.home} does not exist.`);
+    // The controller finds the provider folders and clients through the environment, not through
+    // the home it is given, so the two have to name the same folder.
+    if (values.home && resolve(process.env.CREWKITE_HOME ?? '') !== resolve(values.home))
+      throw new UsageError(
+        `Set CREWKITE_HOME to ${resolve(values.home)} for this run, so the provider folders and clients come from that home.`,
+      );
+    let setup: CrewSetup | undefined;
+    let selection: ChatModelSelection;
+    if (crewConfiguration) {
+      if (values.family || values.model || values.effort || values.review)
+        throw new UsageError(
+          'A crew run takes its models from the crew and runs its own review step.',
+        );
+      if (!values.crew && !values.scripted) throw new UsageError('Give --crew <file>.');
+      // A new home has no provider connected, so a live run on one would exclude every task.
+      if (!values.scripted && !values.home)
+        throw new UsageError(
+          'A live crew run needs --home, a CrewKite home where the providers are connected.',
+        );
+      let crew: typeof SCRIPTED_CREW;
+      try {
+        crew = values.crew ? parseCrew(readFileSync(resolve(values.crew), 'utf8')) : SCRIPTED_CREW;
+      } catch (error) {
+        throw new UsageError(
+          `The crew file does not hold a usable crew. ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (
+        values.scripted &&
+        crewFamilies(crew).some((name) => !['openai', 'anthropic'].includes(name))
+      )
+        throw new UsageError('A scripted crew run has an OpenAI and an Anthropic client only.');
+      setup = crewSetup(crew, crewConfiguration);
+      selection = builderOf(crew);
+    } else {
+      const family = ChatFamilySchema.safeParse(values.family);
+      if (!family.success)
+        throw new UsageError(`Give --family as one of ${ChatFamilySchema.options.join(', ')}.`);
+      const model = values.model ?? (values.scripted ? 'model-a' : undefined);
+      if (!model) throw new UsageError('Give --model.');
+      const effort = ChatEffortSchema.safeParse(
+        values.effort ?? (values.scripted ? 'default' : undefined),
+      );
+      if (!effort.success)
+        throw new UsageError(
+          `Give --effort as a level the client names, such as ${CHAT_KNOWN_EFFORTS.join(', ')}.`,
+        );
+      selection = { family: family.data, model, effort: effort.data };
+    }
     const minutes = Number(values['timeout-minutes'] ?? 30);
     if (!Number.isFinite(minutes) || minutes <= 0)
       throw new UsageError('Give --timeout-minutes as a positive number.');
 
     const picked = selectTasks(all, spec(values.tasks));
+    const allowAll = values['allow-all'] === true;
+    if (values['dry-run'] && setup) {
+      const left = picked.tasks.flatMap((task) => {
+        const why = preflight(task, SELF);
+        return why ? [{ taskId: task.id, ...why }] : [];
+      });
+      const gone = new Set(left.map((item) => item.taskId));
+      for (const line of describeLaunch({
+        configuration: configuration ?? '',
+        setup,
+        tasks: picked.tasks.filter((task) => !gone.has(task.id)).map((task) => task.id),
+        excluded: [...picked.exclusions, ...left].map((item) => `${item.taskId} (${item.reason})`),
+        home: values.home ? resolve(values.home) : null,
+        permissionPolicy: allowAll ? 'allow-all' : 'allow-edits',
+        scripted: values.scripted === true,
+      }))
+        log(line);
+      return 0;
+    }
     const out = resolve(values.out ?? join(SELF, 'internal/bench'));
     const startedAt = Date.now();
-    const runId = `${stamp(startedAt)}-${family.data}-${slug(model)}-${effort.data}`;
+    const runId = `${stamp(startedAt)}-${
+      crewConfiguration
+        ? `${crewConfiguration}-${slug(selection.model)}`
+        : `${selection.family}-${slug(selection.model)}-${selection.effort}`
+    }`;
     const write = (report: RunReport) => void writeRun(out, report);
     // The work folder holds each task's scratch copy, so it goes under the system temporary
     // directory, outside this checkout and every other repository. Only run files go in `out`.
     const workDirectory = createWorkDirectory();
     const keep = values.keep === true;
-    const allowAll = values['allow-all'] === true;
     if (allowAll)
       log(
         'Warning: --allow-all lets the client run any command in each task with your own permissions.',
@@ -215,11 +323,19 @@ export async function main(
         self: SELF,
         workDirectory,
         permissionPolicy: allowAll ? 'allow-all' : 'allow-edits',
-        selection: { family: family.data, model, effort: effort.data },
+        selection,
+        ...(setup ? { crew: setup } : {}),
+        ...(values.home ? { home: resolve(values.home) } : {}),
+        ...(setup?.secondAccounts && !values.scripted
+          ? { confirm: (question: string) => askAtTerminal(question, interrupt) }
+          : {}),
         tasks: picked.tasks,
         exclusions: picked.exclusions,
         review: values.review === true,
         ...(values.scripted ? { scripted: oraclePlan(SELF) } : {}),
+        ...(values.scripted && setup
+          ? { scriptedCapped: scriptedLimits((task) => picked.tasks.indexOf(task)) }
+          : {}),
         timeoutMs: minutes * 60_000,
         runId,
         ...(configuration

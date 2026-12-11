@@ -12,8 +12,8 @@ For each task, family, model and effort, one run file records:
 - the number of files the turn changed;
 - the findings a review turn stated on its `Findings: N` line, when I run with `--review`, with the review's own tokens in and out and totals that count the unknown ones;
 - how the checks failed on the base commit, which the table shows as the base failure column;
-- `spendUsd`, the dollars charged beyond the plan for the task, from the provider's own report. Zero means the task stayed inside the plan. Null means nothing was reported, and the comparison table counts those tasks as unreported and never as zero. I fill it in by hand;
-- `stalls`, the stretches the task waited at a provider limit, each with a start and an end. I fill it in by hand from the thread's own record. The turn's wall time leaves the wait out, so the two never overlap;
+- `spendUsd`, the dollars charged beyond the plan for the task, from the provider's own report. Zero means the task stayed inside the plan. Null means nothing was reported, and the comparison table counts those tasks as unreported and never as zero. I fill it in by hand, except in a crew run, which writes zero when every turn ran on a subscription and credit spending was off when the run started;
+- `stalls`, the stretches the task waited at a provider limit, each with a start and an end. I fill it in by hand from the thread's own record, except in a crew run, which writes it from the thread. The turn's wall time leaves the wait out, so the two never overlap;
 - a `bugsFoundAfter` field. It stays null until I fill it in by hand after a later pass over the accepted changes. Null means I have not looked yet, and zero means I looked and found none.
 
 A task that failed, errored, timed out or was left out appears in the file with its reason. The summary line counts requested, ran, passed, failed, errored, timed out and excluded tasks.
@@ -41,6 +41,7 @@ Other options:
 - `--out <folder>` sets where the run files go. The default is `internal/bench`.
 - `--keep` keeps the work folder with each task's scratch copy and check copy. Without it, the folder is removed when the run ends, and also when I stop the run with Ctrl+C.
 - `--allow-all` sets the permission policy to allow all, as described above.
+- `--crew <file>`, `--home <folder>` and `--dry-run` belong to the two crew configurations and are described under Running a crew.
 - `--configuration <name>` records which setup the run belongs to, for the comparison below. The names are `subscription-alone`, `crew`, `crew-two-accounts` and `local`.
 - `--scripted` replaces the provider with a scripted adapter that writes each task's solution files. I use it in CI to test the mechanics. A scripted run says nothing about any model.
 - `--tasks-dir <folder>` adds a folder of task files. Give it more than once to add several.
@@ -87,7 +88,7 @@ The question I want answered is what the crew buys over one subscription on its 
 |---------------|-------|
 | One subscription alone | One provider, one account, one thread. No handoff. |
 | The crew | Several providers, with the crew's roles and automatic handoff on a limit. One account per provider. |
-| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. A plan lane's set is mine to choose on the plan card before Run. |
+| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. A plan lane's set is mine to choose on the plan card before Run. The bench follows that rule: a live run asks me before it moves a thread to set 2 and sends Continue only on my yes. |
 | Local | One model on this machine through the Local route. |
 
 Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints one row per configuration:
@@ -100,7 +101,82 @@ Each configuration is one or more run files with the same `--configuration` name
 
 `compare` refuses a run file with no configuration and refuses to mix scripted and live runs in one row. A scripted row carries "(scripted)" in its label. The repository holds four small fixture files in `packages/bench/fixtures`, one per configuration, so the report has something to read in tests. Their numbers are made up and say nothing about any model.
 
-The runner drives one thread on one model today. The subscription alone and Local configurations run with the flags above. The two crew configurations need the runner to build a crew and an account set on the thread, and I have not built that, so `--configuration` refuses `crew` and `crew-two-accounts` for now and those rows stay empty. When they exist, lanes that wait at a limit at the same time each count their own stall. I fill `spendUsd` and `stalls` in by hand after a run, the same way I fill `bugsFoundAfter`.
+The subscription alone and Local configurations run one thread on one model with the flags above. The two crew configurations build a crew on the thread, as described next. When lanes wait at a limit at the same time, each counts its own stall. I fill `spendUsd` and `stalls` in by hand after a single-thread run, the same way I fill `bugsFoundAfter`.
+
+### Running a crew
+
+`--configuration crew` and `--configuration crew-two-accounts` build a crew on each task's thread before the task text goes in. The crew comes from `--crew <file>`, a JSON crew in the shape a saved crew has:
+
+```json
+{
+  "name": "bench crew",
+  "members": [
+    { "role": "builder", "selection": { "family": "openai", "model": "<model id>", "effort": "high" } },
+    { "role": "reviewer", "selection": { "family": "anthropic", "model": "<model id>", "effort": "high" } }
+  ]
+}
+```
+
+The runner sets the crew with the flight mode glide, which runs the chain to its end and turns automatic handoff on, so a limit moves the message to the next provider the thread's handoff mode ranks first. A crew with an orchestrator is refused. Its plan runs as slices in lanes, and the record keeps the thread's own turns only, so the lane turns would go unrecorded. The runner changes nothing about how work moves between accounts or stops at a budget. It sends the same commands I would send and records what the controller does.
+
+A new home has no provider connected, so a live crew run takes `--home <folder>`, a CrewKite home where OpenAI and Anthropic are connected, and the CLI refuses a live crew run without it. For `crew-two-accounts` that home also holds both second accounts, signed in and checked. I prepare it once, apart from my own home. From a checkout I start the desktop on it. `pnpm desktop` builds first and needs `pnpm desktop:install` once to fetch the Electron binary:
+
+```
+CREWKITE_HOME=$HOME/bench-home CREWKITE_PROFILE=$HOME/bench-profile pnpm desktop
+```
+
+Both folders have to sit inside my home folder and apart from each other. In Settings > App > Providers I press Connect on the OpenAI and Anthropic cards. With the desktop still running, I add each second account from a terminal:
+
+```
+pnpm crewkite connections add --subscription openai --confirm --home $HOME/bench-home
+pnpm crewkite connections add --subscription anthropic --confirm --home $HOME/bench-home
+```
+
+Each command prints the connection ID and the sign-in line for that account's own folder. I run the line in my terminal, sign in, and then run:
+
+```
+pnpm crewkite connections check <connection-id> --home $HOME/bench-home
+```
+
+A home has one controller, so I quit the desktop on it before a run. The run reads the connection records when it starts and refuses to go on when a second account the crew needs is not ready, or when credit spending is on for any account, since the run records spend beyond the plan as zero.
+
+The command for a live pass:
+
+```
+CREWKITE_HOME=$HOME/bench-home pnpm bench --configuration crew-two-accounts --crew $HOME/bench/crew.json --home $HOME/bench-home --tasks all
+```
+
+The controller finds the provider folders and clients through the environment, so a run refuses `--home` unless `CREWKITE_HOME` names the same folder. With `--configuration crew` the command runs the same crew on the first sign-ins only. `--home` also works for the single-thread configurations. A live run on `--home` adds a project and a task for each bench task to that home and leaves them there. `--dry-run` takes the same flags, sets `CREWKITE_HOME` the same way, and prints what the run would launch, then stops. It starts no controller, signs in nowhere, reads no credential and calls no provider. It reads the crew file and the task commits. For two tasks it prints:
+
+```
+Dry run. Nothing was started: no controller, no sign-in, no credential read, no provider call.
+Configuration: crew-two-accounts
+Crew bench crew, flight mode glide, automatic handoff on a limit:
+  builder    openai <model id> high. Set 1: OpenAI account 1, the first sign-in, set 2: OpenAI account 2
+  reviewer   anthropic <model id> high. Set 1: Anthropic account 1, the first sign-in, set 2: Anthropic account 2
+Account set 2 is OpenAI account 2 and Anthropic account 2. The run checks that each one the crew uses is ready in the home when it starts, and refuses to start when one is not.
+Choice: When every provider in set 1 is at a limit and set 2 has room, the runner asks you in the terminal and sends Continue on set 2 only when you answer yes. The record says person.
+Home: /Users/me/bench-home
+Permission policy: allow-edits
+Launches: 2, each a new thread on set 1, in this order.
+  check-allow-for-thread: builder on OpenAI account 1, reviewer on Anthropic account 1
+  cli-typed-model-id: builder on OpenAI account 1, reviewer on Anthropic account 1
+```
+
+Each thread starts on set 1. In `crew-two-accounts`, when every provider in set 1 is at a limit and set 2 has room, the thread holds a set pause, and [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md) leaves the move to my click. A live run asks me on the terminal, `<task>: every provider in set 1 is at a limit. Continue on set 2? [y/N]`, and sends Continue on set 2 only when I answer yes. It asks at most once for each task and only about set 2. Any other answer, a closed input and an input that is not a terminal leave the task at the limit, recorded as failed. Ctrl+C at the prompt stops the run. The stall then includes the time I took to answer. It writes my yes under `choices` with the source `person`, and the rule in the run's `crew.choiceRule`. It sends nothing else for me: no choice of set at the start, no move back to set 1 and no credit switch. In `crew` there is no second account to move to, so a task with every provider at its limit ends there, unsolved, and the runner does not wait for a reset.
+
+A crew run records these for each task:
+
+- solved or not, from the checks, run when the builder finished even if a later step stopped at a limit;
+- `spendUsd`, zero for a task whose turns all ran on a subscription;
+- tokens, summed over the turns, unknown when any turn reported none;
+- wall time, the sum of the turns' own time, which leaves the waits out;
+- `stalls`, one for each limit: the account that reached it, the reset time the provider gave, the start, and the end. A stall starts when a turn ends on a limit and ends when the next turn starts. When no turn starts, it ends when the run stops waiting and says `run-ended`;
+- `crew.turns`, every turn with its role, provider, model, account (1 is the first sign-in, 2 the second account), state, stop reason, time and tokens;
+- `crew.handoffs`, every change of account after a limit, with the turn it followed and whether the controller made it on its own, I did with a yes (`person`), or a scripted run did (`scripted-click`);
+- `crew.choices`, each Continue on set 2 the run sent, with who answered.
+
+`--scripted` with a crew configuration builds the same crew on scripted OpenAI and Anthropic clients, with a scripted second account for each when the configuration has them, and needs no crew file. Its limits follow a made-up pattern over the order of the tasks, repeating every four: no limit, OpenAI account 1 capped, both first sign-ins capped, and every first sign-in capped for the reviewer step only. When a scripted turn hits its limit, the runner writes a 0% weekly reading for that first sign-in, as the provider's own reading would show, so the controller does not pick it again. Nobody is there to answer the set 2 question, so a scripted run answers yes for me and records `scripted-click`. The run file and the table say scripted, `compare` labels the row scripted and counts the scripted set 2 clicks in its label, and the numbers say nothing about any model.
 
 ## Results
 
