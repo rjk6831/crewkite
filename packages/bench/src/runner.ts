@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { followWorkflow, sinceNextTurn, type WorkflowSource } from '@crewkite/client';
 import { connectController, createCommandKey, readControllerEndpoint } from '@crewkite/client/node';
 import {
@@ -11,13 +11,28 @@ import {
   type ChatTurn,
   type CommandResult,
   CommandSchema,
+  ConnectionsReadSchema,
   ProjectSchema,
   TaskSchema,
 } from '@crewkite/contracts';
 import { chatScratchDirectory, startController } from '@crewkite/controller';
 import { checkEnvironment, runChecks } from './checks.ts';
+import {
+  builderOf,
+  type CrewSetup,
+  crewFamilies,
+  crewRecord,
+  insidePlanProblem,
+  runCrew,
+  scriptedCrewOptions,
+  scriptedReading,
+  scriptedRoutes,
+  scriptedSecondAccounts,
+  secondAccountsProblem,
+  withScriptedLimits,
+} from './crew.ts';
 import { isVerified, type Task } from './manifest.ts';
-import type { Configuration, Exclusion, RunReport, TaskResult } from './report.ts';
+import type { Configuration, CrewTask, Exclusion, RunReport, TaskResult } from './report.ts';
 import { type ScriptedPlan, scriptedAdapter } from './scripted.ts';
 import {
   assertWorkOutsideRepositories,
@@ -51,6 +66,22 @@ export type RunOptions = {
    */
   permissionPolicy?: 'allow-edits' | 'allow-all';
   selection: ChatModelSelection;
+  /**
+   * Builds this crew on every thread, with automatic handoff on a limit. With second accounts the
+   * runner also sends the person's Continue on set 2, once per task, and records it.
+   */
+  crew?: CrewSetup;
+  /**
+   * A CrewKite home that already holds the connected providers and the second accounts. Without
+   * it the run makes a new home inside the work folder, which holds none of them.
+   */
+  home?: string;
+  /**
+   * Asks the person a yes or no question and answers it. A live crew run with second accounts asks
+   * before it sends Continue on set 2, since ADR 0075 leaves that move to the person's click. A
+   * scripted run with none answers yes for the person and records it as a scripted click.
+   */
+  confirm?: (question: string) => Promise<boolean>;
   tasks: readonly Task[];
   /** Exclusions found before the run, for example tasks that were not verified. */
   exclusions?: readonly Exclusion[];
@@ -58,6 +89,8 @@ export type RunOptions = {
   review?: boolean;
   /** Present for a scripted run. Absent means the person's own installed client does the work. */
   scripted?: ScriptedPlan;
+  /** In a scripted crew run, the accounts that end a task's turn on a usage limit. */
+  scriptedCapped?: Parameters<typeof withScriptedLimits>[1];
   /** Per task limit for the work turn, in milliseconds. */
   timeoutMs: number;
   runId: string;
@@ -104,6 +137,7 @@ function connect(transport: Awaited<ReturnType<typeof connectController>>) {
       read('ReadChatThread', { taskId, limit: 200 }, ChatThreadReadSchema),
     changes: (taskId: string) => read('ReadChatChanges', { taskId }, ChatChangesReadSchema),
     catalog: () => read('ReadChatCatalog', {}, ChatCatalogReadSchema),
+    connections: () => read('ReadConnections', {}, ConnectionsReadSchema),
   };
 }
 
@@ -158,46 +192,79 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     ...(options.configuration ? { configuration: options.configuration } : {}),
     selection: options.selection,
     reviewStep: options.review === true,
+    ...(options.crew ? { crew: runCrew(options.crew, options.scripted !== undefined) } : {}),
     permissionPolicy,
     host: { node: process.version, platform: process.platform, arch: process.arch },
     results: [],
     exclusions: [...(options.exclusions ?? [])],
   };
-  const home = join(options.workDirectory, 'home');
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  chmodSync(home, 0o700);
+  const home = options.home ?? join(options.workDirectory, 'home');
+  if (options.home) assertWorkOutsideRepositories(home, options.self);
+  else {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    chmodSync(home, 0o700);
+  }
 
   // Git run from inside a scratch copy stops at the work folder's parent. The variable also goes
   // to every check. The clients build their own environment, so the folder outside any repository
   // is what keeps a turn away from the person's checkout.
-  const ceiling = ceilingOf(options.workDirectory);
+  // The checks run in the work folder and the clients work in the home, so git stops above both.
+  const ceiling = [...new Set([ceilingOf(options.workDirectory), ceilingOf(home)])].join(delimiter);
   const priorCeiling = process.env.GIT_CEILING_DIRECTORIES;
   const environment = checkEnvironment(options.workDirectory, ceiling);
 
   let current: Task | null = null;
   const { family } = options.selection;
+  const routes = options.scripted && options.crew ? scriptedRoutes() : [];
+  // Set once the controller is up. A limit writes the account's own reading, as the provider's
+  // would show, before the controller looks for another provider.
+  let reading: ReturnType<typeof scriptedReading> = () => {};
+  const crewPlan =
+    options.scripted && options.crew
+      ? withScriptedLimits(options.scripted, options.scriptedCapped ?? (() => false), (route) =>
+          reading(route.family, 0),
+        )
+      : undefined;
   const runtime = await startController({
     home,
-    ...(options.scripted
-      ? {
-          nativeProfiles: () => [],
-          nativeSpawn: () => {
-            throw new Error('A scripted run starts no provider client.');
-          },
-          chatAdapters: new Map([
-            [family, scriptedAdapter(family, options.scripted, () => current) as never],
-          ]),
-        }
-      : {}),
+    ...(crewPlan
+      ? scriptedCrewOptions(crewPlan, () => current, routes)
+      : options.scripted
+        ? {
+            nativeProfiles: () => [],
+            nativeSpawn: () => {
+              throw new Error('A scripted run starts no provider client.');
+            },
+            chatAdapters: new Map([
+              [family, scriptedAdapter(family, options.scripted, () => current) as never],
+            ]),
+          }
+        : {}),
   });
   const transport = await connectController({ ...readControllerEndpoint(home), actor });
   process.env.GIT_CEILING_DIRECTORIES = ceiling;
   try {
     const api = connect(transport);
     let blocked: Exclusion['detail'] | null = null;
-    if (!options.scripted) {
-      const entry = (await api.catalog()).families.find((value) => value.family === family);
-      if (!entry?.connected) blocked = entry?.reason ?? `${family} is not connected.`;
+    if (options.scripted && options.crew) {
+      // Two ready clients and, when the configuration has them, two ready second accounts.
+      const at = new Date(options.now()).toISOString();
+      reading = scriptedReading(runtime.controller.store, routes);
+      runtime.controller.store.transaction(() => {
+        for (const value of ['openai', 'anthropic'] as const)
+          runtime.controller.store.markConnectedOnce(value);
+        if (options.crew?.secondAccounts)
+          for (const account of scriptedSecondAccounts(at))
+            runtime.controller.store.putConnection(account, at);
+      });
+    } else if (!options.scripted) {
+      const families = options.crew ? crewFamilies(options.crew.crew) : [family];
+      const catalog = await api.catalog();
+      for (const name of families) {
+        const entry = catalog.families.find((value) => value.family === name);
+        if (!entry?.connected) blocked ??= entry?.reason ?? `${name} is not connected.`;
+      }
+      if (options.crew) await assertCrewReady(api, options.crew, catalog);
     }
     for (const task of options.tasks) {
       const excluded = blocked
@@ -209,6 +276,8 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
         continue;
       }
       current = task;
+      reading('openai', 100);
+      reading('anthropic', 100);
       report.results.push(
         await runTask(task, options, api, transport, home, permissionPolicy, environment),
       );
@@ -227,7 +296,33 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
   return report;
 }
 
-function preflight(task: Task, self: string): Pick<Exclusion, 'reason' | 'detail'> | null {
+/**
+ * Refuses a crew run the home cannot carry out. Only the controller's own records are read. A
+ * second account proves its sign-in in the background after the controller starts, so the check
+ * waits for that.
+ */
+async function assertCrewReady(
+  api: Api,
+  setup: CrewSetup,
+  catalog: Awaited<ReturnType<Api['catalog']>>,
+) {
+  const read = () => api.connections();
+  let connections = await read();
+  if (setup.secondAccounts) {
+    const families = crewFamilies(setup.crew);
+    // shortcut: waits up to a minute with a plain timer. Upgrade: follow the connection events.
+    for (let waited = 0; secondAccountsProblem(connections, families) && waited < 60; waited++) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      connections = await read();
+    }
+    const problem = secondAccountsProblem(connections, families);
+    if (problem) throw new Error(problem);
+  }
+  const problem = insidePlanProblem(catalog, connections);
+  if (problem) throw new Error(problem);
+}
+
+export function preflight(task: Task, self: string): Pick<Exclusion, 'reason' | 'detail'> | null {
   const repository = repositoryOf(task, self);
   if (!existsSync(repository))
     return {
@@ -287,27 +382,98 @@ async function runTask(
     // Nobody is there to answer a question, so a command the policy does not allow waits for the
     // limit and the turn is recorded as timed out.
     await api.run('ConfigureChatThread', { taskId: created.id, permissionPolicy });
+    // Glide runs the chain to its end and turns automatic handoff on, so a limit moves the work.
+    if (options.crew)
+      await api.run('ConfigureChatThread', {
+        taskId: created.id,
+        crew: options.crew.crew,
+        flightMode: 'glide',
+        selection: builderOf(options.crew.crew),
+      });
 
-    const turn = await sendAndWait(api, transport, created.id, task.text, 'assistant', options);
-    result.wallMs = turn.wallMs;
-    result.turn = { state: turn.state, failure: turn.failure };
-    result.tokensIn = turn.tokensIn;
-    result.tokensOut = turn.tokensOut;
-    if (turn.state === 'timed-out') {
+    const choices: CrewTask['choices'] = [];
+    const turn = await sendAndWait(api, transport, created.id, 'assistant', options, () =>
+      api.send('SendChatMessage', {
+        taskId: created.id,
+        text: task.text,
+        role: 'assistant',
+        selection: options.selection,
+        files: [],
+      }),
+    );
+    let final = turn;
+    // ADR 0075 leaves the move to the other set to the person's click, so the run asks. It asks
+    // once, and only about set 2.
+    if (options.crew?.secondAccounts && turn.state === 'failed') {
+      const read = await api.thread(created.id);
+      if (read.thread.setPause?.other === 2) {
+        const asked = options.confirm
+          ? await options.confirm(
+              `${task.id}: every provider in set 1 is at a limit. Continue on set 2? [y/N] `,
+            )
+          : options.scripted !== undefined;
+        if (asked) {
+          choices.push({
+            kind: 'continue-on-set',
+            set: 2,
+            // The turn the record's handoffs and stalls name, so the answer lines up with them.
+            afterSequence: Math.max(
+              ...read.turns
+                .filter((value) => value.role !== 'ask' && value.slice === undefined)
+                .map((value) => value.sequence),
+            ),
+            source: options.confirm ? 'person' : 'scripted-click',
+          });
+          final = await sendAndWait(api, transport, created.id, 'assistant', options, () =>
+            api.send('ContinueOnAccount', { taskId: created.id, set: 2, consent: 'explicit' }),
+          );
+        }
+      }
+    }
+    result.wallMs = final.wallMs;
+    result.turn = { state: final.state, failure: final.failure };
+    result.tokensIn = final.tokensIn;
+    result.tokensOut = final.tokensOut;
+    let worked = final.state === 'done';
+    if (options.crew) {
+      const read = await api.thread(created.id);
+      const record = crewRecord(
+        read.turns,
+        choices,
+        new Date(options.now()).toISOString(),
+        (await api.connections()).connections,
+      );
+      result.crew = record.crew;
+      result.stalls = record.stalls;
+      result.wallMs = record.wallMs;
+      result.tokensIn = record.tokensIn;
+      result.tokensOut = record.tokensOut;
+      result.spendUsd = record.spendUsd;
+      // A crew task whose builder finished is checked even when a later step stopped at a limit.
+      worked ||= read.turns.some(
+        (value) => ['assistant', 'fixer'].includes(value.role) && value.state === 'done',
+      );
+    }
+    if (final.state === 'timed-out') {
       result.outcome = 'timed-out';
       return result;
     }
-    if (turn.state !== 'done') return result;
+    if (!worked) {
+      // A crew task left at a limit is unsolved. It did not fail in the harness.
+      if (options.crew) result.outcome = 'failed';
+      return result;
+    }
 
     result.changedFiles = (await api.changes(created.id)).files.length;
     if (options.review) {
-      const review = await sendAndWait(
-        api,
-        transport,
-        created.id,
-        REVIEW_TEXT,
-        'reviewer',
-        options,
+      const review = await sendAndWait(api, transport, created.id, 'reviewer', options, () =>
+        api.send('SendChatMessage', {
+          taskId: created.id,
+          text: REVIEW_TEXT,
+          role: 'reviewer',
+          selection: options.selection,
+          files: [],
+        }),
       );
       result.review = {
         state: review.state,
@@ -338,17 +504,17 @@ async function runTask(
 }
 
 /**
- * Sends one message and follows the thread until its whole workflow ends: the turn and anything it
- * starts. The limit covers the whole workflow. A thread that waits for an answer nobody gives, or
- * runs past the limit, has its open turn stopped.
+ * Starts work with `start`, a send or the person's Continue, and follows the thread until its
+ * whole workflow ends: the turn and anything it starts. The limit covers the whole workflow. A
+ * thread that waits for an answer nobody gives, or runs past the limit, has its open turn stopped.
  */
 async function sendAndWait(
   api: Api,
   transport: Transport,
   taskId: string,
-  text: string,
   role: ChatRole,
   options: RunOptions,
+  start: () => Promise<CommandResult>,
 ) {
   const source: WorkflowSource = {
     readThread: api.thread,
@@ -365,13 +531,7 @@ async function sendAndWait(
   const since = sinceNextTurn(first);
   const follow = followWorkflow(source, first, { since, deadlineMs: options.timeoutMs, clock });
   const began = options.now();
-  const sent = await api.send('SendChatMessage', {
-    taskId,
-    text,
-    role,
-    selection: options.selection,
-    files: [],
-  });
+  const sent = await start();
   if (sent.outcome !== 'applied') {
     follow.stop();
     return {
