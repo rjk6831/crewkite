@@ -971,6 +971,8 @@ export class ChatService {
       // The oldest queued message goes first. One that cannot start any more, say on a family
       // that is gone, blocks the queue until it is removed, so the person hears about that one.
       const started = this.startQueued(task, effects);
+      // A budget refusal is about the connection, so removing the message would change nothing.
+      if (budgetStop(started)) return started;
       if (started.outcome !== 'applied')
         return blocked('queue-blocked', 'Remove the first queued message, then send again.');
     }
@@ -7250,8 +7252,7 @@ export class ChatService {
       effects,
       first.id,
     );
-    if (started.reason === 'budget-reached' || started.reason === 'budget-cap-reached')
-      this.putThread(task, { ...this.thread(task.id), queuePaused: true });
+    if (budgetStop(started)) this.putThread(task, { ...this.thread(task.id), queuePaused: true });
     return started;
   }
 
@@ -7283,7 +7284,10 @@ export class ChatService {
             text: [
               'The first queued message did not start.',
               started.next,
-              'Remove it to let the next one go.',
+              // A budget pauses the whole queue, and Send now starts it once there is room.
+              budgetStop(started)
+                ? 'The queue is paused. Send now starts it once the budget allows.'
+                : 'Remove it to let the next one go.',
             ]
               .filter(Boolean)
               .join(' '),
@@ -10087,6 +10091,10 @@ function withQueue(thread: ChatThread, queued: ChatQueuedMessage[]): ChatThread 
   const { queuePaused, ...rest } = thread;
   return queued.length && queuePaused ? { ...rest, queued, queuePaused } : { ...rest, queued };
 }
+
+/** A refusal for an API connection's budget or the cap (ADR 0076). */
+const budgetStop = (result: CommandResult) =>
+  result.reason === 'budget-reached' || result.reason === 'budget-cap-reached';
 
 function endedOnLimit(turn: ChatTurn): boolean {
   return turn.stopReason

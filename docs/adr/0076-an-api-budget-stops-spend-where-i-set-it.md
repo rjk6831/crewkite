@@ -19,7 +19,7 @@ Providers offer spend limits of their own on an API account. They cover the whol
 - Each API turn's spend goes into a ledger row when the turn settles, with the time it ended. The row has no tie to its thread or its connection, so deleting a thread or forgetting a connection never frees room under a budget or the cap. The cap counts turns on connections I have since forgotten.
 - At 100 percent of the connection's budget or of the cap, the next turn on that connection is refused before it is sent, with the reason `budget-reached` or `budget-cap-reached`. The check runs at admission and again right before the adapter sends, with the readiness checks of ADR 0056. The thread shows a card with Raise budget, Wait for next month and Choose a provider by hand. Raise budget saves an amount above both the limit and the month's spend in place. Wait for next month says the date the month starts again and does nothing else. A turn refused at the second check fails unsent as a usage limit, with a stop reason that is no limit, so nothing hands it on.
 - A queued message the budget refuses pauses the thread's queue. After a raise or at the new month, nothing queued starts until I choose Send now.
-- A plan slice whose crew member runs on a connection out of budget, or past the cap, is held with the budget line and the three choices. No other crew member takes it, and the handoff rule does not move it.
+- A plan slice is held when a crew member that would take it before any member that can run is on a connection out of budget, or past the cap. It gets the budget line and the three choices. No other crew member takes it on its own, and the handoff rule does not move it. The crew members that can run stay on the plan card as choices.
 - A running turn is never cut off. It finishes, and its cost counts. Lowering a budget below what the month already spent stops nothing that runs.
 - Nothing moves on its own. No automatic handoff, credit rule or plan handoff rule moves work off a connection out of budget. Only my choice on the card does.
 - At 80 percent of the budget or of the cap, the connection's rail cell and its budget line in Settings turn amber. At 100 percent they turn red.
@@ -48,6 +48,6 @@ I ruled out a budget per thread or per role. Money is paid per key, and the conn
 - A connection can end a month up to one turn past for each turn running on it when the budget is crossed, and the cap the same across every API connection. The budget field's hint says a running turn finishes.
 - A connection whose client reports no cost spends with no brake. Its turn count shows on the rail.
 - An estimate from an old price table can stop a connection early.
-- A held slice stops the plan when its turn comes, the way a slice with no model to run on does, and the plan waits for me.
+- A held slice stops the plan when its turn comes, the way a slice with no model to run on does, and the plan's stop line repeats the budget line. The plan waits for me.
 - After travel, the month follows the new zone at the next restart.
 - The counting rule lives in the controller and in the window, which draws the bar. It belongs in the shared contracts, and moves there with the next contract change.
