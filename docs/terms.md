@@ -1,5 +1,54 @@
 # Terms
 
+This page says how CrewKite stands with each provider: how you sign in, what I built it never to do, what stays with you, and when I last read the provider's terms. The details and the links to each provider's own pages are in [Provider routes](providers.md). I am not a lawyer, and a provider can change its terms after the date I give. Read the terms of your own account.
+
+## What CrewKite never does
+
+These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) records the rule.
+
+- It handles no token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token.
+- It runs no proxy. The controller sends no request to a provider's API. Its only requests toward a provider's hosts download the clients' published builds, and they carry no credentials. The clients make their own requests, to their own provider.
+- It modifies no client. It starts the vendor's build as published and checks the file's digest or signature before each run.
+- It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only your click on Continue moves a thread to the other account set.
+- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one.
+- It never buys credits, tops up an account or changes a plan. Spending existing credits is a switch per provider, and it is off until you turn it on.
+
+## OpenAI
+
+- CrewKite signs in through the OpenAI client's own flow. Connect on the OpenAI card runs the client's ChatGPT sign-in in a client home that CrewKite keeps for itself, and the client keeps and refreshes the sign-in there. Sign out sends the client's own logout.
+- It never reads or copies the credential file of your own OpenAI client, ignores a client home you set for your own use, and sets no API key. A turn on a subscription route stops before it sends if the client reports an API key sign-in.
+- A second OpenAI account is in Preview. It signs in the same way in a folder of its own, and a usage limit on the first account never moves a thread to it on its own.
+- You are responsible for your OpenAI plan, its limits and OpenAI's terms for your account. If you hold two paid accounts, you carry the risk under OpenAI's terms, including any limit it sets on paid accounts per device.
+- I read OpenAI's plan and sign-in pages on 31 October 2026 and its terms on credential sharing, rate limits and multiple accounts on 9 December 2026. None of them names CrewKite, and OpenAI has not ruled on software that moves a job between one person's two accounts. See [OpenAI and your account](providers.md#openai-and-your-account).
+
+## Anthropic
+
+- You sign in to Anthropic's client yourself, with your own subscription. CrewKite starts the client you installed and does not run a sign-in for the first account. A second Anthropic account is in Preview. CrewKite shows one line for your terminal that signs that account in to a folder of its own, and the line carries no flag that picks a sign-in method.
+- It passes no API key to the client and keeps the controller's other variables out of its environment. A turn stops before its first request if the client reports an API key source.
+- You are responsible for your Anthropic plan, its limits and the terms that apply to your account. If you hold two paid accounts, you carry the risk under Anthropic's terms. I have not yet confirmed two open points about the second account, which [Anthropic and your account](providers.md#anthropic-and-your-account) lists.
+- I read Anthropic's legal and plan pages on 31 October 2026 and its terms and sign-in pages on 9 December 2026. None of them names CrewKite, and Anthropic has not ruled on software that moves a job between one person's two accounts.
+
+## Google
+
+- CrewKite signs in through Google's published agent. One press of Connect Google downloads the reviewed official agent from Google's download host, verifies its signature, and opens the browser for your Google sign-in. The controller never starts that sign-in on its own.
+- Connect Google stays off until you tick a box saying you have read Google's terms, accept the risk and that the company behind CrewKite is not liable for Google's actions against your account. The controller refuses a Google connection without it, and asks again when the text changes.
+- Google's own FAQ says third-party access through its login violates its terms, and Google has made no exception for CrewKite. Using the Google route is your own choice and your own risk.
+- I read Google's FAQ pages on 21 October 2026. See [Google and your account](providers.md#google-and-your-account).
+
+## Local
+
+- Local has no provider account. It talks to a model server on your computer. CrewKite sends no key, so a server that needs one does not connect.
+- The endpoint has to be on this computer or a private network address. A name that resolves anywhere else is refused before the first request.
+- You are responsible for the licenses of the models you run and for what the server does with your data.
+- There are no provider terms to read, so this section has no reading date.
+
+## Grok
+
+- Grok is a preview. It runs through Grok's own client on your own Grok sign-in, and CrewKite authenticates with the cached token only. It does not read the client's credential file, and the client's environment holds your home folder and PATH.
+- I have not finished a terms review for it, and I do not call it qualified. [Provider routes](providers.md#grok-build-preview) has what I read on 7 December 2026.
+
+## Setup words
+
 Five words name the parts of a project's setup in CrewKite: context, hooks, loops, graphs and results. This page says what each one is here and where it lives. The file on disk and the CLI use one more word. A recipe is a graph with its hooks and its loop, saved as one JSON file in the project ([Proposed ADR 0057](adr/0057-a-recipe-is-one-file-and-only-a-saved-version-runs.md)).
 
 | Term | What it is here | Where I set it | Where it is kept |
@@ -12,7 +61,7 @@ Five words name the parts of a project's setup in CrewKite: context, hooks, loop
 
 The Recipes page gives Graph, Hooks and Loop one line each in its empty state and beside its list. Each row in the list names Hooks when the recipe has a check command and Loop when it has a trigger or an armed loop. Together the five make up a project's harness: what the project sets up around each turn. Settings > Project > Harness shows all five for one project, and a Recipes row that counts the project's recipes. Each row has one line on whether it is set up and a button. The Context, Hooks, Loops, Recipes and Results buttons open the place that changes that part. The Graphs button moves to the Graphs card under the rows, which shows each graph. A graph changes in a recipe, or on the plan card for one plan.
 
-## Graph steps
+### Graph steps
 
 Every graph runs its steps in one order. A run splits the request into slices, builds each slice in its own copy, runs the slice checks, reviews, fixes what a check or the review found, merges, runs the checks on the merged copy, has the challenger argue against the result, and stops at ready for Accept. A graph cannot add a step or change the order. It sets how many review rounds and fixes a slice gets, who fixes, when the challenger runs, which builder takes which slice, whether a Local build that outgrows its window is built again, and which checks run at each stage ([Proposed ADR 0062](adr/0062-a-recipe-graph-is-data-the-runner-obeys.md)). A step a graph leaves out does not run, so a crew with no reviewer has no review. The ordinary plan picker offers Solo, Tandem and Balanced. For each plan the controller picks the one of those three whose roles the crew has, and I can pick another of them on the plan card before Run. A crew none of them fits runs a step for each role it has. A recipe run follows its recipe's graph ([Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)).
 
@@ -20,12 +69,12 @@ A report recipe keeps the split and the challenge. Its slices only read, it has 
 
 Graphs I can draw myself are not in this release.
 
-## Long run
+### Long run
 
 Choose Long run as the work of a recurring Glide loop. Give each feature an ID, a request and the recipe checks that verify it. The loop starts one feature at a time from project HEAD and keeps its progress across restarts. A feature is verified when its checks pass on the exact merged copy and that copy holds a change. The run then waits for Accept. If I edit a verified candidate, I restore the verified copy before accepting it or start a new thread for the amended request. A feature that depends on the previous one waits until that candidate is accepted and its verified files are at project HEAD.
 
 If checks fail, retry the feature in its thread or discard the failed attempt before resuming the loop. The loop uses the recipe's allowance and waiting limits. A builder that reaches a provider limit during work leaves its draft isolated and pauses the feature. Retry starts a fresh copy and keeps the earlier draft. Each candidate stays isolated until I accept it. The loop leaves branch publication to me. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
 
-## What the CLI calls them
+### What the CLI calls them
 
 The CLI shares the word loop: `crewkite recipe list`, `crewkite loop list`, `crewkite results`. `crewkite recipe show` prints a recipe's crew and its checks under those two names. Inside the controller the stored names still say schedule, in the table `recipe_schedules` and in commands such as `ReadSchedules`. They show in `--json` output and nowhere else a person reads, so they stayed.
