@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -60,6 +60,49 @@ test('resolution finds grok, names the computer, and refuses a shared-write copy
     );
     assert.equal(wrongHome.client, null);
     assert.match(wrongHome.line, /native home/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Claim: the official installer path is the home's .grok/bin, even when PATH does not list it.
+// A probe that exits without a version says so with the exit code. A home with no binary says
+// it was not found on PATH.
+test('resolution finds grok in the home installer directory and reports a failed probe', () => {
+  mkdirSync(resolve('internal'), { recursive: true });
+  const root = mkdtempSync(resolve('internal/xai-home-'));
+  const host = { platform: 'linux' as const, arch: 'x64' as const };
+  const home = join(root, 'home');
+  const binDir = join(home, '.grok', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  try {
+    const path = bin(binDir, script);
+    const found = resolveXaiClient(
+      { HOME: home, PATH: '/usr/bin:/bin' },
+      { host, accountHome: home },
+    );
+    assert.equal(found.client?.executable, realpathSync(path));
+    assert.equal(found.client?.version, '1.2.3');
+
+    const badHome = join(root, 'bad');
+    const badBin = join(badHome, '.grok', 'bin');
+    mkdirSync(badBin, { recursive: true });
+    bin(badBin, `#!${process.execPath}\nprocess.exit(2);\n`);
+    const failed = resolveXaiClient(
+      { HOME: badHome, PATH: '/usr/bin:/bin' },
+      { host, accountHome: badHome },
+    );
+    assert.equal(failed.client, null);
+    assert.match(failed.line, /version probe failed with exit code 2/);
+
+    const empty = join(root, 'empty');
+    mkdirSync(empty);
+    const missed = resolveXaiClient(
+      { HOME: empty, PATH: '/usr/bin:/bin' },
+      { host, accountHome: empty },
+    );
+    assert.equal(missed.client, null);
+    assert.match(missed.line, /not found on PATH/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

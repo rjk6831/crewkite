@@ -261,15 +261,23 @@ Each fact is recorded as supported, unsupported or unknown. Discovery spends no 
 
 ## Grok Build (preview)
 
-Dated December 2026. This route is a preview. It is not qualified, and I have not finished a terms review.
+Dated December 2026. This route is a preview. It is not qualified, and I have not finished a terms review. It stays off until I enable it in Settings, and the card and the rail mark it Preview.
 
-Grok runs through `grok agent stdio --no-auto-update` on your own Grok sign-in. CrewKite calls `authenticate` with `cached_token` only. It does not read `~/.grok/auth.json`. The child environment is the same whitelist the Google ACP client uses, with your real `HOME`, so the client can find its sign-in. `XAI_API_KEY`, `GROK_*`, and the other provider keys do not cross. Your `~/.grok/config.toml` still applies to the client.
+Grok runs through `grok agent stdio` on your own Grok sign-in. CrewKite looks for `grok` on PATH, then in `~/.grok/bin`, where the official installer puts it. Grok 1.0.106 rejects `--no-auto-update`, so the launch passes only those two words. The child environment carries your real `HOME` and the search PATH, so the client can find its sign-in. `XAI_API_KEY`, `GROK_*`, and the other provider keys do not cross. Your `~/.grok/config.toml` still applies to the client.
 
-With Allow credit spending off, turns run on Grok 4.7, Grok 4.6, Grok 4.5 and Composer 2.5, the models listed on grok.com/help/account-and-billing/pricing when I read it on 7 Dec 2026. Any other model is refused before launch. Unknown ids count as not included. The switch defaults off. CrewKite cannot read a Grok credit balance.
+CrewKite authenticates with a method the client lists on initialize. It picks `grok.com` when listed, then `cached_token`, and never `xai.api_key`. On grok 1.0.106 a signed-out client lists only `grok.com`, and a signed-in one lists `cached_token` and `grok.com`. CrewKite does not read `~/.grok/auth.json`. When no usable method is listed, the turn ends with the methods the client named and the next step: run `grok login` in a terminal, then Connect Grok.
 
-On launch and after each turn, CrewKite runs `grok usage --json` on the checked grok binary. The command sends no model call. It is listed in the CLI's own help. The page at docs.grok.com does not list it. When the output can be read as one weekly pool, the rail, the usage screen and the Grok card show one weekly bar and its reset. Otherwise they say usage is not reported. The JSON field names and the unit of `usedPercent` are unconfirmed until a probe on a signed-in Mac. Connect saves the digest and the proof id of the copy that passed. A changed grok is checked again before it runs, and a failed check is named. A usage stop with no current reading pauses. A current weekly reading is percent left: at or below the line the stop pauses, and above the line the turn can start. Builder turns stay closed until a session proves a mode that asks before edits. Until then, only read-only turns run.
+The client streams its own `_x.ai/*` notifications around every reply. Connect reads past them. A turn takes its output only from `session/update`. A failed Connect names the step and the JSON-RPC error or the exit code.
 
-Sources I read on 7 Dec 2026: the xAI headless and ACP docs, the Grok Build shell README, and the pricing page named above. A tested build number is not recorded yet. A signature pin is not recorded yet.
+With Allow credit spending off, turns run only on the models the Grok client lists. Unknown ids count as not included, and a refused model ends the turn before any prompt is sent. The switch defaults off. CrewKite cannot read a Grok credit balance. No model version is pinned.
+
+Sign in with `grok login` in a terminal. CrewKite never asks for the password. In Settings, enable Grok, acknowledge the preview, and choose Connect Grok.
+
+On launch and after each turn, CrewKite runs `grok usage --json` on the checked grok binary. The command sends no model call. A reading under 30 seconds old is reused. The command is listed in the CLI's own help. The page at docs.grok.com does not list it. The plan limit needs Grok's background service. When the output can be read as one weekly pool, the rail, the usage screen and the Grok card show one weekly bar and its reset. Otherwise they say usage is not reported and draw no bar. Connect saves the digest and the proof id of the copy that passed. A changed grok, including one an update replaced, is checked again before it runs, and a failed check is named. A usage stop with no current reading pauses. A current weekly reading is percent left: at or below the line the stop pauses, and above the line the turn can start. Grok 1.0.106 returns no session mode that asks before edits, so builder turns stay closed and only read-only turns run.
+
+What I checked on a signed-in Mac with grok 1.0.106: initialize, authenticate with `grok.com` and session/new answer, and the model list arrives in the initialize and session replies. What I have not checked live yet: Connect from the app after the notification fix, a full turn, a permission card, a usage reading, the JSON field names and the unit of `usedPercent`, and the limit wording the client sends. The tests replay the recorded frame order on a scripted peer.
+
+Sources I read on 7 Dec 2026: the xAI headless and ACP docs and the Grok Build shell README. A tested build number is not recorded yet. A signature pin is not recorded yet.
 
 ## Writers
 

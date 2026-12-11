@@ -25,14 +25,21 @@ import {
   XAI_SIGN_IN,
   XAI_SIGN_IN_NEXT,
   XaiProofError,
+  xaiAuthMethod,
+  xaiConnectFailure,
   xaiTurnEnvironment,
 } from './profile.ts';
 
-// Documented example sends this. Whether it changes billing is unknown until a probe.
-const HEADLESS = { headless: true } as const;
-
 const handshake = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
+  agentCapabilities: z.object({ loadSession: z.boolean().optional() }).optional(),
+  _meta: z
+    .object({
+      modelState: z
+        .object({ availableModels: z.array(z.object({ modelId: z.string() })).optional() })
+        .optional(),
+    })
+    .optional(),
 });
 const sessionReply = z.object({
   sessionId: z.string().min(1),
@@ -115,11 +122,13 @@ const optionKind = (value: unknown) => {
 
 /**
  * Grok Build over ACP. Builder turns stay closed until a session proves a mode that asks
- * before edits. Read-only turns run. Authentication is cached_token only.
+ * before edits. Read-only turns run. Authentication uses the method initialize lists.
  */
 export function xaiChatAdapter(deps: {
   resolve: (request: ChatTurnRequest) => XaiClientIdentity | null;
   spawn?: AcpSpawn;
+  /** Ids the client listed. Empty until Connect has read them. */
+  models?: () => readonly string[];
 }): ChatAdapter {
   return {
     family: 'xai',
@@ -148,6 +157,7 @@ export function xaiChatAdapter(deps: {
         let assistant = '';
         let thought = '';
         let sessionId: string | null = null;
+        let replay = false;
         const changed = new Set<string>();
         const finish = (
           reason: 'done' | 'stopped' | 'limit' | 'error',
@@ -174,7 +184,11 @@ export function xaiChatAdapter(deps: {
           closed = true;
         };
         try {
-          const decision = decideModel(request.selection.model, request.creditSpending === true);
+          // With no saved list, the decision waits for the list the client sends before any prompt.
+          const saved = deps.models?.() ?? [];
+          const decision = saved.length
+            ? decideModel(request.selection.model, request.creditSpending === true, saved)
+            : ({ allowed: true, credit: false, line: null } as const);
           if (!decision.allowed) {
             finish(
               'error',
@@ -265,7 +279,9 @@ export function xaiChatAdapter(deps: {
                 onStop(() => {
                   if (sessionId) live.notify('session/cancel', { sessionId });
                 });
-                live.onNotification = (_method, params) => {
+                // grok also streams its own `_x.ai/*` notifications. Only session/update carries turn output.
+                live.onNotification = (method, params) => {
+                  if (replay || method !== 'session/update') return;
                   const update = z
                     .object({ update: z.record(z.string(), z.unknown()).optional() })
                     .safeParse(params).data?.update;
@@ -400,24 +416,82 @@ export function xaiChatAdapter(deps: {
                   }),
                 );
                 const methods = opened.authMethods?.map((method) => method.id) ?? [];
-                if (!methods.includes('cached_token')) throw new TurnFailure(signedOut(false));
-                await live.request('authenticate', {
-                  methodId: 'cached_token',
-                  _meta: HEADLESS,
-                });
-                const session = sessionReply.parse(
-                  await live.request('session/new', {
-                    cwd: scratch,
-                    mcpServers: request.threadTools === false ? [] : googleMcpEntries(request.mcp),
-                  }),
-                );
-                sessionId = session.sessionId;
-                const listed = session.models?.availableModels?.map((model) => model.modelId) ?? [];
-                if (listed.includes(request.selection.model))
+                const methodId = xaiAuthMethod(methods);
+                if (!methodId)
+                  throw new TurnFailure(
+                    chatFailure({
+                      stage: 'session',
+                      kind: 'signed-out',
+                      message: xaiConnectFailure({
+                        step: 'initialize',
+                        rpcMessage: `listed auth methods ${methods.join(', ') || 'none'}`,
+                      }),
+                      nextAction: XAI_SIGN_IN_NEXT,
+                    }),
+                  );
+                await live.request('authenticate', { methodId });
+                const mcpServers =
+                  request.threadTools === false ? [] : googleMcpEntries(request.mcp);
+                const prior = request.session?.family === 'xai' ? request.session : null;
+                if (prior && opened.agentCapabilities?.loadSession) {
+                  replay = true;
+                  try {
+                    await live.request('session/load', {
+                      sessionId: prior.sessionId,
+                      cwd: scratch,
+                      mcpServers,
+                    });
+                    sessionId = prior.sessionId;
+                  } catch (error) {
+                    if (live.failed) throw error;
+                    sessionId = null;
+                  } finally {
+                    replay = false;
+                  }
+                }
+                let listed =
+                  opened._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
+                if (!sessionId) {
+                  const session = sessionReply.parse(
+                    await live.request('session/new', { cwd: scratch, mcpServers }),
+                  );
+                  sessionId = session.sessionId;
+                  listed = session.models?.availableModels?.map((model) => model.modelId) ?? listed;
+                }
+                if (!saved.length) {
+                  const late = decideModel(
+                    request.selection.model,
+                    request.creditSpending === true,
+                    listed,
+                  );
+                  if (!late.allowed)
+                    throw new TurnFailure(
+                      chatFailure({
+                        stage: 'launch',
+                        kind: 'model-unavailable',
+                        message: late.message,
+                      }),
+                    );
+                  if (late.line)
+                    send({
+                      type: 'provider.notice',
+                      turnId: request.turnId,
+                      level: 'info',
+                      message: late.line,
+                    });
+                }
+                if (!request.session || request.session.sessionId !== sessionId) {
+                  if (listed.includes(request.selection.model))
+                    await live.request('session/set_model', {
+                      sessionId,
+                      modelId: request.selection.model,
+                    });
+                } else if (request.selection.model) {
                   await live.request('session/set_model', {
                     sessionId,
                     modelId: request.selection.model,
                   });
+                }
                 // No probe has named a mode that asks before edits, so a builder turn stops here.
                 if (!request.readOnly) throw new TurnFailure(readOnlyBuilder());
                 const prompted = promptReply.parse(

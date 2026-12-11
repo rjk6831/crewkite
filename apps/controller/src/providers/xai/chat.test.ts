@@ -12,7 +12,7 @@ import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import type { AcpSpawn } from '../google/acp/client.ts';
 import { xaiChatAdapter } from './chat.ts';
-import { XAI_BUILDER, XAI_BUILDER_NEXT, XAI_SIGN_IN } from './profile.ts';
+import { XAI_BUILDER, XAI_BUILDER_NEXT } from './profile.ts';
 
 const sha = (value: Buffer) => createHash('sha256').update(value).digest('hex');
 const suffix = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -96,7 +96,11 @@ async function run(scenario: AcpChatPeerCase, patch: Partial<ChatTurnRequest> = 
     return child;
   };
   const events: ReturnType<typeof AgentEventSchema.parse>[] = [];
-  const adapter = xaiChatAdapter({ resolve: () => f.client, spawn });
+  const adapter = xaiChatAdapter({
+    resolve: () => f.client,
+    spawn,
+    models: () => ['grok-4.7'],
+  });
   const handle = adapter.startTurn(request(f, patch), (event) => {
     events.push(AgentEventSchema.parse(event));
   });
@@ -108,11 +112,11 @@ async function run(scenario: AcpChatPeerCase, patch: Partial<ChatTurnRequest> = 
 
 const methods = (frames: { method?: string }[]) => frames.map((frame) => frame.method);
 
-test('a read-only turn authenticates with cached_token and keeps provider keys out of the child', async () => {
+test('a read-only turn authenticates with the listed cached_token and keeps provider keys out of the child', async () => {
   for (const key of keys) process.env[key] = 'secret';
   try {
     const { events, frames, result, args, launched } = await run('xai-turn');
-    assert.deepEqual(args, ['agent', 'stdio', '--no-auto-update']);
+    assert.deepEqual(args, ['agent', 'stdio']);
     assert.equal(args.includes('--always-approve'), false);
     for (const key of keys) assert.equal(launched[key], undefined, key);
     assert.equal(launched.HOME, userInfo().homedir);
@@ -132,6 +136,21 @@ test('a read-only turn authenticates with cached_token and keeps provider keys o
   }
 });
 
+test('a later turn loads the saved session and does not open a new one', async () => {
+  const { frames, result } = await run('xai-turn', {
+    session: {
+      family: 'xai',
+      sessionId: 'chat-session-1',
+      model: 'grok-4.7',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+    },
+  });
+  assert.equal(methods(frames).includes('session/load'), true);
+  assert.equal(methods(frames).includes('session/new'), false);
+  assert.equal(result.stopReason, 'done');
+  assert.equal(result.assistantText.includes('old answer'), false);
+});
+
 test('cached_token is chosen when the agent also offers an API key, and an API key alone never authenticates', async () => {
   const both = await run('xai-turn');
   const auth = both.frames.find((frame) => frame.method === 'authenticate');
@@ -139,7 +158,7 @@ test('cached_token is chosen when the agent also offers an API key, and an API k
   const only = await run('xai-api-only');
   assert.equal(methods(only.frames).includes('authenticate'), false);
   assert.equal(only.result.stopReason, 'error');
-  assert.match(only.result.failure?.message ?? '', new RegExp(XAI_SIGN_IN));
+  assert.match(only.result.failure?.message ?? '', /failed at initialize/);
 });
 
 test('a file service request fails the turn and a read-only permission is declined', async () => {
@@ -169,7 +188,11 @@ test('stop sends session/cancel and settles stopped', async () => {
     }) as typeof child.stdin.write;
     return child;
   };
-  const adapter = xaiChatAdapter({ resolve: () => f.client, spawn });
+  const adapter = xaiChatAdapter({
+    resolve: () => f.client,
+    spawn,
+    models: () => ['grok-4.7'],
+  });
   const handle = adapter.startTurn(request(f), () => {});
   const started = Date.now();
   while (!frames.some((frame) => frame.method === 'session/prompt')) {

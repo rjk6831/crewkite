@@ -3,8 +3,7 @@ import { connectXaiPreview, setXaiPreview } from '../thread/commands.ts';
 import { xaiUsageCards } from '../usage-presentation.ts';
 import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 
-const INCLUDED =
-  'With credit spending off, turns run on Grok 4.7, Grok 4.6, Grok 4.5 and Composer 2.5.';
+const INCLUDED = 'With credit spending off, turns run on the models the Grok client lists.';
 
 const PREVIEW =
   'Grok Build is a preview. It is not qualified, and an xAI terms review is still pending.';

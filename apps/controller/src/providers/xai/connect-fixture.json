@@ -1,0 +1,58 @@
+{
+  "signedOut": {
+    "source": "grok 1.0.106 (f5c6f2a85b5a) agent stdio, no auth file",
+    "initialize": {
+      "authMethods": [
+        {
+          "id": "grok.com",
+          "name": "Grok",
+          "description": "Sign in with Grok"
+        }
+      ],
+      "defaultAuthMethodId": null,
+      "agentVersion": "1.0.106"
+    },
+    "sessionNewError": {
+      "code": -32000,
+      "message": "Authentication required",
+      "data": "no auth method id provided"
+    }
+  },
+  "signedIn": {
+    "source": "grok 1.0.106 agent stdio on a signed-in Mac, 12 Dec 2026, trimmed to the fields CrewKite reads",
+    "initialize": {
+      "authMethods": [
+        {
+          "id": "cached_token",
+          "name": "cached_token"
+        },
+        {
+          "id": "grok.com",
+          "name": "Grok",
+          "description": "Sign in with Grok"
+        }
+      ],
+      "defaultAuthMethodId": "cached_token",
+      "agentVersion": "1.0.106"
+    },
+    "authenticate": {},
+    "sessionNew": {
+      "models": {
+        "availableModels": [
+          {
+            "modelId": "grok-4.7"
+          },
+          {
+            "modelId": "grok-4.7-build-fast"
+          },
+          {
+            "modelId": "grok-4.6"
+          },
+          {
+            "modelId": "grok-4.5"
+          }
+        ]
+      }
+    }
+  }
+}

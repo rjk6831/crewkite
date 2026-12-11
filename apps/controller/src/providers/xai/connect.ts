@@ -3,15 +3,31 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
+  AcpError,
   type AcpSpawn,
   chatAcpLimits,
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
-import { assertXaiIdentity, XAI_LAUNCH_ARGS, XAI_SIGN_IN, xaiTurnEnvironment } from './profile.ts';
+import {
+  assertXaiIdentity,
+  XAI_LAUNCH_ARGS,
+  xaiAuthMethod,
+  xaiConnectFailure,
+  xaiTurnEnvironment,
+} from './profile.ts';
 
 const opened = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
+  _meta: z
+    .object({
+      modelState: z
+        .object({
+          availableModels: z.array(z.object({ modelId: z.string() })).optional(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 const session = z.object({
   models: z
@@ -31,6 +47,7 @@ export async function connectXai(options: {
   const environment = xaiTurnEnvironment(options.environment);
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
   const groups: number[] = [];
+  let reported: string | null = null;
   try {
     const running = startAcpProcess(
       {
@@ -50,32 +67,73 @@ export async function connectXai(options: {
         spawn: options.spawn,
       },
       async (live) => {
-        const handshake = opened.parse(
-          await live.request('initialize', {
-            protocolVersion: 1,
-            clientCapabilities: {
-              fs: { readTextFile: false, writeTextFile: false },
-              terminal: false,
-            },
-            clientInfo: { name: 'crewkite', version: '1.0.0' },
-          }),
-        );
-        const methods = handshake.authMethods?.map((method) => method.id) ?? [];
-        if (!methods.includes('cached_token')) throw new Error(XAI_SIGN_IN);
-        await live.request('authenticate', {
-          methodId: 'cached_token',
-          _meta: { headless: true },
-        });
-        const created = session.parse(
-          await live.request('session/new', { cwd: directory, mcpServers: [] }),
-        );
-        return created.models?.availableModels?.map((model) => model.modelId) ?? [];
+        // grok streams `_x.ai/*` and session/update notifications around every reply. Connect
+        // needs only the replies, so the notifications are read and dropped.
+        live.onNotification = () => {};
+        let step = 'initialize';
+        try {
+          const handshake = opened.parse(
+            await live.request('initialize', {
+              protocolVersion: 1,
+              clientCapabilities: {
+                fs: { readTextFile: false, writeTextFile: false },
+                terminal: false,
+              },
+              clientInfo: { name: 'crewkite', version: '1.0.0' },
+            }),
+          );
+          const methods = handshake.authMethods?.map((method) => method.id) ?? [];
+          const methodId = xaiAuthMethod(methods);
+          if (!methodId) {
+            throw new Error(
+              xaiConnectFailure({
+                step,
+                rpcMessage: `listed auth methods ${methods.join(', ') || 'none'}`,
+              }),
+            );
+          }
+          step = 'authenticate';
+          await live.request('authenticate', { methodId });
+          step = 'session/new';
+          const created = session.parse(
+            await live.request('session/new', { cwd: directory, mcpServers: [] }),
+          );
+          const listed = created.models?.availableModels?.map((model) => model.modelId) ?? [];
+          const fromInit =
+            handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
+          return listed.length ? listed : fromInit;
+        } catch (error) {
+          reported = connectReported(step, error);
+          throw error;
+        }
       },
     );
     const outcome = await running.result;
-    if (outcome.reason) throw new Error(XAI_SIGN_IN);
+    if (reported) throw new Error(reported);
+    if (outcome.reason)
+      throw new Error(
+        xaiConnectFailure({
+          step: outcome.diagnostic?.method ?? outcome.reason,
+          rpcCode: outcome.diagnostic?.rpcCode,
+          exitCode: outcome.exitCode,
+        }),
+      );
     return { models: outcome.metadata ?? [] };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+function connectReported(step: string, error: unknown): string {
+  if (error instanceof Error && error.message.startsWith('Grok sign-in check failed'))
+    return error.message;
+  if (error instanceof AcpError)
+    return xaiConnectFailure({
+      step: error.diagnostic?.method ?? step,
+      rpcCode: error.diagnostic?.rpcCode,
+    });
+  return xaiConnectFailure({
+    step,
+    rpcMessage: error instanceof Error ? error.message : null,
+  });
 }
