@@ -639,7 +639,7 @@ export function BalanceSets({ source, changed }: { source: ThreadSource; changed
   return (
     <div className="st-row">
       <RowSwitch
-        label="Balance new threads across sets"
+        label={CONNECTION_COPY.balanceSets}
         hint="Off, every new thread starts on set 1. On, the composer suggests the set with more room, and you can still choose a set yourself."
         checked={balance}
         disabled={false}

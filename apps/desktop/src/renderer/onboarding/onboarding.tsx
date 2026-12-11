@@ -8,20 +8,20 @@ import {
 import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
-import { AnthropicCard } from '../settings/anthropic-card.tsx';
 import { saveCrew, setDefaultCrew } from '../settings/crew-store.ts';
 import { CrewDialog, CrewSelect, useCrewChoices } from '../settings/crews-card.tsx';
-import { GoogleCard } from '../settings/google-card.tsx';
-import { LocalCard } from '../settings/local-card.tsx';
-import { OpenAiCard } from '../settings/openai-card.tsx';
 import { useProviderActions } from '../settings/provider-actions.ts';
-import type { CardProps, CatalogEntry } from '../settings/provider-card.tsx';
+import type { CatalogEntry } from '../settings/provider-card.tsx';
+import { ProviderCardFor } from '../settings/provider-cards.tsx';
 import { useClock } from '../settings/use-catalog.ts';
-import { XaiCard } from '../settings/xai-card.tsx';
 import '../settings/settings.css';
 import type { Workspace } from '../source.ts';
 import { FamilyMark } from '../thread/family-mark.tsx';
-import { FAMILY_DISPLAY_ORDER, projectUsagePresentation } from '../usage-presentation.ts';
+import {
+  FAMILY_DISPLAY_ORDER,
+  projectUsagePresentation,
+  sharesRailLine,
+} from '../usage-presentation.ts';
 import {
   ONBOARDING_STEPS,
   type OnboardingStep,
@@ -75,8 +75,8 @@ function FamilyRow({
         : entry
           ? 'Not connected'
           : 'Unknown';
-  // Google and Grok share the G row, the same way the rail splits its G line.
-  const half = family === 'google' || family === 'xai';
+  // Providers that share a rail line share a row here, the way the rail splits its G line.
+  const half = sharesRailLine(family);
   return (
     <li
       className={['onb-family', half && 'is-half', unavailable && 'is-unavailable']
@@ -156,20 +156,6 @@ function ProviderStep({
     scopes: projectUsagePresentation(header, null, now),
   };
   const entry = (family: ChatFamily) => catalog?.families.find((value) => value.family === family);
-  const card = (family: ChatFamily): ReactNode => {
-    const props: CardProps = { ...shared, entry: entry(family) };
-    return family === 'openai' ? (
-      <OpenAiCard {...props} modelRead={modelRead} />
-    ) : family === 'anthropic' ? (
-      <AnthropicCard {...props} />
-    ) : family === 'google' ? (
-      <GoogleCard {...props} />
-    ) : family === 'xai' ? (
-      <XaiCard {...props} />
-    ) : (
-      <LocalCard {...props} />
-    );
-  };
   return (
     <>
       <p className="onb-lead">
@@ -187,7 +173,7 @@ function ProviderStep({
               family === 'google' && !!entry(family)?.connected && !ready.includes(family)
             }
           >
-            {card(family)}
+            <ProviderCardFor family={family} catalog={catalog} modelRead={modelRead} {...shared} />
           </FamilyRow>
         ))}
       </ul>

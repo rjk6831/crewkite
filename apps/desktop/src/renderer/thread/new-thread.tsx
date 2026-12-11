@@ -24,8 +24,9 @@ import {
   startCrew,
 } from '../settings/preferences.ts';
 import { focusSettingsCard } from '../settings/provider-card.tsx';
+import { useClock } from '../settings/use-catalog.ts';
 import type { DesktopCommand } from '../source.ts';
-import { FAMILY_DISPLAY_ORDER } from '../usage-presentation.ts';
+import { FAMILY_DISPLAY_ORDER, railFamilies, railWaiting } from '../usage-presentation.ts';
 import { useDraftAccountSet } from './account-set.tsx';
 import { configureThread, importAttachment, type ThreadSource } from './commands.ts';
 import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
@@ -40,8 +41,19 @@ import { Select } from '../select.tsx';
 
 const NO_PROVIDER = 'Connect a provider in Settings';
 
-/** What New thread shows while no family is connected. Each family links to its Settings card. */
-function FirstRun({ onOpenSettings }: { onOpenSettings?: () => void }) {
+/**
+ * What New thread shows while no family is connected. It lists what the rail would offer to
+ * connect, in the rail's order, and each family links to its Settings card.
+ */
+function FirstRun({
+  catalog,
+  onOpenSettings,
+}: {
+  catalog: ChatCatalogRead;
+  onOpenSettings?: () => void;
+}) {
+  const now = useClock(null, 30_000);
+  const families = railWaiting(railFamilies(catalog, now), [], FAMILY_DISPLAY_ORDER);
   return (
     <div className="th-empty th-first-run">
       <p>Connect a provider to start</p>
@@ -49,7 +61,7 @@ function FirstRun({ onOpenSettings }: { onOpenSettings?: () => void }) {
         {onOpenSettings ? 'Pick one to open its card in Settings.' : 'Connect one in Settings.'}
       </p>
       <ul className="th-first-run-list" aria-label="Providers">
-        {FAMILY_DISPLAY_ORDER.map((family) => (
+        {families.map((family) => (
           <li key={family}>
             {onOpenSettings ? (
               <button
@@ -323,8 +335,8 @@ export function NewThread({
         </header>
         <div className="th-scroll-frame">
           <div className="th-blank">
-            {project && firstRun ? (
-              <FirstRun onOpenSettings={onOpenSettings} />
+            {project && catalog && firstRun ? (
+              <FirstRun catalog={catalog} onOpenSettings={onOpenSettings} />
             ) : project ? (
               <EmptyThread onPick={(text) => composer.current?.fill(text)} />
             ) : (
