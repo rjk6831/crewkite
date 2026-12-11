@@ -5,7 +5,7 @@ import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import type { XaiSetup } from '@crewkite/contracts';
-import { parseXaiUsage, readCheckedXaiUsage, XAI_USAGE_ARGS } from './usage.ts';
+import { parseXaiUsage, readCheckedXaiUsage, XAI_USAGE_ARGS, xaiUsageFresh } from './usage.ts';
 
 const now = '2026-12-07T00:00:00.000Z';
 
@@ -63,6 +63,17 @@ test('grok usage json becomes one weekly remainder, and a missing report does no
     JSON.stringify({ status: 'ok', period: 'weekly', usedPercent: -1, resetsAt: now }),
   ])
     assert.equal(parseXaiUsage(text, now), null);
+});
+
+test('a usage reading under 30 seconds old is reused', () => {
+  const reading = {
+    remainingPercent: 57.5,
+    resetsAt: '2026-12-14T00:00:00.000Z',
+    observedAt: now,
+  };
+  assert.equal(xaiUsageFresh(reading, '2026-12-07T00:00:29.000Z'), true);
+  assert.equal(xaiUsageFresh(reading, '2026-12-07T00:00:30.000Z'), false);
+  assert.equal(xaiUsageFresh(null, now), false);
 });
 
 // Claim: a grok that no longer matches the saved proof, and is shared-write, is not run for usage.

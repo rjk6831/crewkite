@@ -52,6 +52,19 @@ export function xaiUsageEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
   return result;
 }
 
+const USAGE_REUSE_MS = 30_000;
+
+/** A reading younger than 30 seconds is reused. No second `grok usage` call runs. */
+export function xaiUsageFresh(
+  usage: XaiSetup['usage'],
+  now: string,
+  reuseMs = USAGE_REUSE_MS,
+): boolean {
+  if (!usage) return false;
+  const age = Date.parse(now) - Date.parse(usage.observedAt);
+  return Number.isFinite(age) && age >= 0 && age < reuseMs;
+}
+
 /** True when two plan limits are the same reading, including both missing. */
 export function xaiUsageUnchanged(previous: XaiSetup['usage'], next: XaiSetup['usage']): boolean {
   if (previous === null || next === null) return previous === next;
@@ -75,6 +88,7 @@ export async function readCheckedXaiUsage(input: {
   save: (client: XaiClientIdentity) => void;
   run?: (client: XaiClientIdentity, environment: NodeJS.ProcessEnv) => Promise<string | null>;
 }): Promise<XaiUsageReading | null> {
+  if (xaiUsageFresh(input.setup.usage, input.now)) return input.setup.usage;
   let client: XaiClientIdentity | null = null;
   try {
     client = resolveXaiLaunch({

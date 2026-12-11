@@ -112,7 +112,7 @@ test('a read-only turn authenticates with cached_token and keeps provider keys o
   for (const key of keys) process.env[key] = 'secret';
   try {
     const { events, frames, result, args, launched } = await run('xai-turn');
-    assert.deepEqual(args, ['agent', 'stdio', '--no-auto-update']);
+    assert.deepEqual(args, ['agent', 'stdio']);
     assert.equal(args.includes('--always-approve'), false);
     for (const key of keys) assert.equal(launched[key], undefined, key);
     assert.equal(launched.HOME, userInfo().homedir);
@@ -130,6 +130,21 @@ test('a read-only turn authenticates with cached_token and keeps provider keys o
   } finally {
     for (const key of keys) delete process.env[key];
   }
+});
+
+test('a later turn loads the saved session and does not open a new one', async () => {
+  const { frames, result } = await run('xai-turn', {
+    session: {
+      family: 'xai',
+      sessionId: 'chat-session-1',
+      model: 'grok-4.7',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+    },
+  });
+  assert.equal(methods(frames).includes('session/load'), true);
+  assert.equal(methods(frames).includes('session/new'), false);
+  assert.equal(result.stopReason, 'done');
+  assert.equal(result.assistantText.includes('old answer'), false);
 });
 
 test('cached_token is chosen when the agent also offers an API key, and an API key alone never authenticates', async () => {
