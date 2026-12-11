@@ -230,9 +230,10 @@ export const SetApiBudgetCapPayloadSchema = z.strictObject({
 
 /**
  * This month's budgets and spend on API connections. A month is the calendar month in the time
- * zone of the controller's own process. The controller runs as the person on their own computer,
- * and the window and the CLI talk to it there, so that zone is their local one and all three read
- * the same month.
+ * zone the controller read when it started. The controller runs as the person on their own
+ * computer, and the window and the CLI talk to it there, so that zone is their local one and all
+ * three read the same month. After travel the month boundary follows the new zone at the next
+ * restart. Spend in a currency other than US dollars counts as unreported.
  */
 export const ApiBudgetsSchema = z.strictObject({
   /** The month the spend covers, as YYYY-MM. */
@@ -248,7 +249,7 @@ export const ApiBudgetsSchema = z.strictObject({
         usdMicros: ApiBudgetMicrosSchema.nullable(),
         /**
          * What the connection's turns cost this month, reported, estimated and unreported kept
-         * apart. Null when no turn ran on it this month.
+         * apart. The rail's API cell draws this figure. Null when no turn ran on it this month.
          */
         spend: SpendSchema.nullable(),
       }),
@@ -256,7 +257,11 @@ export const ApiBudgetsSchema = z.strictObject({
     .max(MAX_CONNECTIONS),
   /** The cap over every API connection together. Null when the person set none. */
   capUsdMicros: ApiBudgetMicrosSchema.nullable(),
-  /** Every API connection's spend this month, summed. Null when no API turn ran this month. */
+  /**
+   * Every API turn that ended this month, summed, including turns on connections since forgotten
+   * and in threads since deleted, so housekeeping never frees room under the cap. Null when no API
+   * turn ended this month.
+   */
   total: SpendSchema.nullable(),
 });
 export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
@@ -270,8 +275,9 @@ export const ConnectionsReadSchema = z.strictObject({
     .array(ConnectionAssignmentSchema)
     .max(ConnectionRoleSchema.options.length * ChatFamilySchema.options.length),
   /**
-   * What the turns on each API connection cost, summed over every thread. A connection with no
-   * turn yet has no row. It is never an allowance and never joins one.
+   * What the turns on each API connection cost, summed over every thread and every month, for the
+   * connection's card. The rail's API cell draws this month's spend from `budgets`. A connection
+   * with no turn yet has no row. It is never an allowance and never joins one.
    */
   spend: z
     .array(z.strictObject({ connectionId: ConnectionIdSchema, spend: SpendSchema }))

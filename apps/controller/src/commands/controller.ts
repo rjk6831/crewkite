@@ -286,6 +286,11 @@ const notAvailable = (): CommandResult => ({
 export type ControllerOptions = {
   home: string;
   now?: () => string;
+  /**
+   * The IANA zone that decides where a calendar month starts for API budgets. It is read once at
+   * start, so after travel the month boundary follows the new zone at the next restart.
+   */
+  timeZone?: string;
   id?: (prefix: IdPrefix) => string;
   routes?: Route[];
   observations?: Observation[];
@@ -380,6 +385,7 @@ export class Controller {
   /** Read once at startup. Each launch intent writes it in the intent's own transaction. */
   readonly launchIdentity!: LaunchIdentity;
   readonly now: () => string;
+  readonly timeZone: string;
   readonly id: (prefix: IdPrefix) => string;
 
   artifacts!: ArtifactFiles;
@@ -534,6 +540,7 @@ export class Controller {
     this.profiles = [];
     this.home = options.home;
     this.now = () => TimestampSchema.parse((options.now ?? (() => new Date().toISOString()))());
+    this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.id = options.id ?? createIds(this.now);
     mkdirSync(this.home, { recursive: true, mode: 0o700 });
     const home = lstatSync(this.home);
