@@ -52,6 +52,7 @@ import {
   type WorkspaceContinuation,
 } from '@crewkite/contracts';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
+import { runAcceptanceCommand } from './chat/acceptance.ts';
 import { runUsageAnalytics } from './chat/analytics.ts';
 import { assertSameSchema, connectChat } from './chat/connect.ts';
 import { runConnectionsCommand } from './chat/connections.ts';
@@ -84,6 +85,7 @@ const help = `Usage: crewkite                     interactive mode in a terminal
        crewkite -p <message> [--thread task-id | --project project-id | --register] [--model family[/model[:effort]]] [--permission-policy ask|allow-edits|allow-all] [--file path ...] [--json]
        crewkite thread <new|send|watch|permit|deny|stop|accept|push|pr|list|show|changes> ... (crewkite thread --help)
        crewkite connections [add|check|keep|disconnect|forget|budget|cap] ... (crewkite connections --help)
+       crewkite acceptance <list|run> [--only id[,id...]] (crewkite acceptance --help)
        crewkite recipe <list|show|run> ... (crewkite recipe --help)
        crewkite loop <list|pause|resume|restart> ... (crewkite loop --help)
        crewkite results [--project id] [--recipe r] [--export file] [--json] (crewkite results --help)
@@ -174,6 +176,7 @@ export async function runCli(
   if (args[0] === 'search') return runSearchCommand(args.slice(1), output, connect);
   if (args[0] === 'notes') return runNotesCommand(args.slice(1), output, connect);
   if (args[0] === 'connections') return runConnectionsCommand(args.slice(1), output, connect);
+  if (args[0] === 'acceptance') return runAcceptanceCommand(args.slice(1), output, connect);
   if (args[0] === 'recipe') return runRecipeCommand(args.slice(1), output, connect);
   if (args[0] === 'loop') return runScheduleCommand(args.slice(1), output, connect);
   if (args[0] === 'results') return runResultsCommand(args.slice(1), output, connect);
