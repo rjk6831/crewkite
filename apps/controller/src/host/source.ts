@@ -168,10 +168,26 @@ export function gitFromFile(directory: string, args: string[], file: string): Bu
   }
 }
 
+// A partial clone or a pruned object store can lack a blob the base names. Fetching it is the
+// person's call, so the message says what to do and CrewKite never fetches.
+const UNAVAILABLE =
+  'A committed blob is unavailable locally. Fetch it outside this workspace and prepare again.';
+
 /** Write one committed blob to a new file with no filters, streamed from git. */
 export function blobToFile(repository: string, oid: string, file: string) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) throw new Error('Invalid blob identity.');
-  gitToFile(repository, ['cat-file', 'blob', oid], undefined, file);
+  try {
+    gitToFile(repository, ['cat-file', 'blob', oid], undefined, file);
+  } catch (error) {
+    let present = true;
+    try {
+      git(repository, ['cat-file', '-e', oid]);
+    } catch {
+      present = false;
+    }
+    if (!present) throw new Error(UNAVAILABLE);
+    throw error;
+  }
 }
 
 export function projectRoot(path: string): string {
@@ -237,6 +253,7 @@ function scanSource(projectId: string, path: string) {
   );
   const dirty = new Set<string>();
   const files = new Map<string, SourceFileDetail>();
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
   const changed = (
     path: string,
     status: SourceFileDetail['status'],
@@ -331,16 +348,22 @@ function scanSource(projectId: string, path: string) {
     }
     try {
       const state = fstatSync(fd);
-      if (!state.isFile() || state.size > MAX_SOURCE_BYTES) {
+      if (!state.isFile()) {
         dirty.add(name);
         continue;
       }
-      const bytes = readFileSync(fd);
-      const digest = createHash(oid.length === 64 ? 'sha256' : 'sha1')
-        .update(`blob ${bytes.length}\0`)
-        .update(bytes)
-        .digest('hex');
-      if (digest !== oid || (state.mode & 0o111 ? '100755' : '100644') !== mode)
+      // Hashed as it streams, so a file of any size is checked and none sits whole in memory.
+      const hash = createHash(oid.length === 64 ? 'sha256' : 'sha1').update(`blob ${state.size}\0`);
+      let read = 0;
+      for (let count = 1; count > 0; read += count) {
+        count = readSync(fd, chunk, 0, chunk.length, null);
+        hash.update(chunk.subarray(0, count));
+      }
+      if (
+        read !== state.size ||
+        hash.digest('hex') !== oid ||
+        (state.mode & 0o111 ? '100755' : '100644') !== mode
+      )
         changed(name, 'modified', false, true);
     } finally {
       closeSync(fd);
@@ -607,14 +630,12 @@ function blobSizes(path: string, oids: readonly string[]): number[] {
       oids.length * 160 + 1024,
     ).toString('utf8');
   } catch {
-    throw new Error(
-      'A committed blob is unavailable locally. Fetch it outside this workspace and prepare again.',
-    );
+    throw new Error(UNAVAILABLE);
   }
   const lines = out.split('\n');
   return oids.map((oid, index) => {
     const match = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (0|[1-9][0-9]*)$/.exec(lines[index] ?? '');
-    if (!match || match[1] !== oid) throw Error('A committed blob is unavailable locally.');
+    if (!match || match[1] !== oid) throw Error(UNAVAILABLE);
     return Number(match[2]);
   });
 }
@@ -640,9 +661,7 @@ function readBlobs(path: string, oids: readonly string[], limit = MAX_SOURCE_BYT
       limit + oids.length * 96,
     );
   } catch {
-    throw new Error(
-      'A committed blob is unavailable locally. Fetch it outside this workspace and prepare again.',
-    );
+    throw new Error(UNAVAILABLE);
   }
   let offset = 0,
     total = 0;
@@ -653,7 +672,11 @@ function readBlobs(path: string, oids: readonly string[], limit = MAX_SOURCE_BYT
       batch.subarray(offset, end).toString('utf8'),
     );
     if (!header || header[1] !== oid)
-      throw Error('A committed blob is unavailable locally or changed identity.');
+      throw Error(
+        batch.subarray(offset, end).toString('utf8') === `${oid} missing`
+          ? UNAVAILABLE
+          : 'A committed blob is unavailable locally or changed identity.',
+      );
     const size = Number(header[2]);
     total += size;
     if (!Number.isSafeInteger(size) || total > limit) throw Error('Source exceeds the byte limit.');

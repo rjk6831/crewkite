@@ -34,10 +34,12 @@ import {
   scratchPlan,
 } from '../host/source.ts';
 import {
+  alignLines,
   decodeText,
   type HunkRange,
   hunkRanges,
-  lineDiff,
+  MAXIMUM_EDITS,
+  MAXIMUM_LINES,
   type Op,
   renderPatch,
   textLines,
@@ -159,7 +161,11 @@ export function listingDigest(base: string, listing: ChangeListing): string {
   return hash.digest('hex');
 }
 
-/** The diff of one text file, and whether its hunks take per hunk controls. */
+/**
+ * The diff of one file, and whether its hunks take per hunk controls. A binary file and a text
+ * file too different to compare by line get a short `note` in place of a patch, with no hunks and
+ * no counts, so no count claims lines nobody compared.
+ */
 export type FileHunks = {
   ops: Op[];
   hunks: HunkRange[];
@@ -167,22 +173,34 @@ export type FileHunks = {
   additions: number;
   deletions: number;
   controls: boolean;
+  note: boolean;
 };
 
 type Side = { content: Buffer; mode: string };
 
 /**
- * The hunks of one changed file from its two contents. Null for binary text on either side. Only
- * a text file the base and the copy both hold, with an unchanged mode, sides of at most 4 MiB, a
- * patch that fits one read and at most `MAX_FILE_HUNKS` hunks, takes per hunk controls.
+ * The hunks of one changed file from its two contents. Only a text file the base and the copy
+ * both hold, with an unchanged mode, sides of at most 4 MiB, a patch that fits one read and at most
+ * `MAX_FILE_HUNKS` hunks, takes per hunk controls.
  */
-export function fileHunks(path: string, old?: Side, next?: Side): FileHunks | null {
+export function fileHunks(path: string, old?: Side, next?: Side): FileHunks {
+  const modes = old && next && old.mode !== next.mode ? { old: old.mode, next: next.mode } : null;
+  const moved = modes ? ` The mode changes from ${modes.old} to ${modes.next}.` : '';
   const before = old ? decodeText(old.content) : '';
   const after = next ? decodeText(next.content) : '';
-  if (before === null || after === null) return null;
-  const ops = lineDiff(textLines(before), textLines(after));
+  if (before === null || after === null)
+    return noted(
+      `Binary file\nBase ${sideBytes(old)}, copy ${sideBytes(next)}.${moved} CrewKite compares text only. Accept takes the file whole. Open it in your editor to review it.\n`,
+    );
+  const a = textLines(before);
+  const b = textLines(after);
+  const ops = alignLines(a, b);
+  if (!ops)
+    return noted(
+      `Not compared by line\nThe base has ${count(a.length)} lines and the copy ${count(b.length)}. One comparison reads at most ${count(MAXIMUM_LINES)} lines and ${count(MAXIMUM_EDITS)} changed lines, so this file has no line counts.${moved} Accept takes the file whole. Open it in your editor to review it.\n`,
+    );
   const hunks = hunkRanges(ops);
-  const patch = renderPatch(path, { old: Boolean(old), next: Boolean(next) }, ops, hunks);
+  const patch = renderPatch(path, { old: Boolean(old), next: Boolean(next) }, ops, hunks, modes);
   const controls =
     old !== undefined &&
     next !== undefined &&
@@ -200,7 +218,26 @@ export function fileHunks(path: string, old?: Side, next?: Side): FileHunks | nu
     additions: ops.filter((op) => op.op === '+').length,
     deletions: ops.filter((op) => op.op === '-').length,
     controls,
+    note: false,
   };
+}
+
+const count = (value: number) => value.toLocaleString('en-US');
+const sideBytes = (side?: Side) =>
+  side ? `${count(side.content.length)} ${side.content.length === 1 ? 'byte' : 'bytes'}` : 'none';
+const noted = (patch: string): FileHunks => ({
+  ops: [],
+  hunks: [],
+  patch,
+  additions: 0,
+  deletions: 0,
+  controls: false,
+  note: true,
+});
+
+/** Stands in for a patch longer than one read holds. Its counts are exact. */
+function tooLarge(patch: string): string {
+  return `Patch too large to show\nThis patch is ${(Buffer.byteLength(patch) / 1024).toFixed(0)} KiB, and one read shows at most ${PATCH_CHARACTERS / 1024} KiB. The line counts are exact. Accept takes the file whole. Open it in your editor to review it.\n`;
 }
 
 /** The base bytes and the copy bytes of one listed file. */
@@ -252,22 +289,20 @@ export function changesPage(
     const sides = readSides(repository, scratch, entry);
     const diff = fileHunks(entry.path, sides.old, sides.next);
     read += size;
-    if (!diff) {
-      files.push({ path: entry.path, additions: 0, deletions: 0, patch: null, ...wholeFile });
-      continue;
-    }
     const cost =
       Buffer.byteLength(diff.patch) + (diff.controls ? diff.hunks.length * HUNK_BYTES : 0);
     const fits = diff.patch.length <= PATCH_CHARACTERS && cost <= budget;
     if (!fits && files.length && cost <= TOTAL_PATCH_BYTES) break;
-    if (fits) budget -= cost;
+    // Past here a patch that does not fit can never fit one read, so a short note takes its place.
+    const patch = fits ? diff.patch : tooLarge(diff.patch);
+    budget -= fits ? cost : Buffer.byteLength(patch);
     const accepted = decisions.get(entry.path);
     const controls = fits && diff.controls;
     files.push({
       path: entry.path,
       additions: diff.additions,
       deletions: diff.deletions,
-      patch: fits ? diff.patch : null,
+      patch,
       hunks: controls
         ? diff.hunks.map((hunk) => ({
             key: hunk.key,
@@ -324,12 +359,17 @@ export function scratchChanges(
         diff = hunks
           ? { path, additions: hunks.additions, deletions: hunks.deletions, patch: hunks.patch }
           : { path, additions: 0, deletions: 0, patch: null };
+        notice = Boolean(hunks?.note);
+        if (hunks && hunks.patch.length > PATCH_CHARACTERS) {
+          diff.patch = tooLarge(hunks.patch);
+          notice = true;
+        }
       }
     }
     const bytes = diff.patch === null ? 0 : Buffer.byteLength(diff.patch);
     const keep = diff.patch !== null && diff.patch.length <= PATCH_CHARACTERS && bytes <= budget;
     if (keep) budget -= bytes;
-    // A not-compared note is a short explanation of a cause, so it stays whatever the budget.
+    // A note is a short explanation of a cause, so it stays whatever the budget.
     files.push({ ...diff, patch: keep || notice ? diff.patch : null });
   }
   return files;

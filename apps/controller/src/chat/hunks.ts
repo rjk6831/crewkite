@@ -14,8 +14,10 @@ export type HunkRange = {
   newLines: number;
 };
 
-const MAXIMUM_LINES = 50_000;
-const MAXIMUM_EDITS = 2_000;
+// One line comparison reads at most this many lines on the two sides together, and stops looking
+// past this many changed lines. Memory grows with the square of the changed lines.
+export const MAXIMUM_LINES = 50_000;
+export const MAXIMUM_EDITS = 2_000;
 const CONTEXT = 3;
 
 /** Text as UTF-8, with any byte order mark kept. Null for binary or invalid UTF-8. */
@@ -45,12 +47,27 @@ export function textLines(text: string): string[] {
 
 /** Shortest edit script (Myers). Falls back to replace-all when the files barely match. */
 export function lineDiff(a: readonly string[], b: readonly string[]): Op[] {
-  const replaceAll = (): Op[] => [
-    ...a.map((line) => ({ op: '-' as const, line })),
-    ...b.map((line) => ({ op: '+' as const, line })),
-  ];
+  return (
+    alignLines(a, b) ?? [
+      ...a.map((line) => ({ op: '-' as const, line })),
+      ...b.map((line) => ({ op: '+' as const, line })),
+    ]
+  );
+}
+
+/**
+ * Shortest edit script (Myers), or null past `MAXIMUM_LINES` or `MAXIMUM_EDITS`. A replace-all
+ * script there would count every line as changed, so a caller that shows counts says so instead.
+ */
+export function alignLines(a: readonly string[], b: readonly string[]): Op[] | null {
+  // An added or deleted file needs no search: every line is an edit, and the counts are exact.
+  if (!a.length || !b.length)
+    return [
+      ...a.map((line) => ({ op: '-' as const, line })),
+      ...b.map((line) => ({ op: '+' as const, line })),
+    ];
   const max = a.length + b.length;
-  if (max > MAXIMUM_LINES) return replaceAll();
+  if (max > MAXIMUM_LINES) return null;
   const offset = max + 1;
   const v = new Int32Array(2 * max + 3);
   const trace: Int32Array[] = [];
@@ -73,7 +90,7 @@ export function lineDiff(a: readonly string[], b: readonly string[]): Op[] {
       }
     }
   }
-  if (found < 0) return replaceAll();
+  if (found < 0) return null;
   const ops: Op[] = [];
   let x = a.length;
   let y = b.length;
@@ -162,10 +179,13 @@ export function renderPatch(
   sides: { old: boolean; next: boolean },
   ops: readonly Op[],
   hunks: readonly HunkRange[],
+  modes: { old: string; next: string } | null = null,
 ): string {
+  // Mode lines follow the header, so a reader that matches the header by path still finds it first.
   const header = [
     `--- ${sides.old ? `a/${path}` : '/dev/null'}`,
     `+++ ${sides.next ? `b/${path}` : '/dev/null'}`,
+    ...(modes ? [`old mode ${modes.old}`, `new mode ${modes.next}`] : []),
   ];
   return `${[...header, ...hunks.flatMap((hunk) => hunkText(ops, hunk))].join('\n')}\n`;
 }

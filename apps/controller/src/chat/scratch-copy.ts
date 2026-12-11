@@ -48,7 +48,15 @@ export type ScratchCopyOptions = {
   chunkBytes?: number;
   /** Free bytes on the disk that holds a path. Tests pass their own. */
   free?: (path: string) => number;
+  /** Writes one new file from bytes in memory. Tests pass their own to fail a write. */
+  write?: (target: string, bytes: Buffer) => void;
 };
+
+const writeNew = (target: string, bytes: Buffer) =>
+  writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
+
+// A write refused for lack of space or quota. Either way the person frees space and tries again.
+const FULL = new Set(['ENOSPC', 'EDQUOT']);
 
 const CHUNK_BYTES = 32 * 1024 * 1024;
 // The free space a copy leaves on the disk, so the computer and the turn's own writes keep room.
@@ -121,14 +129,16 @@ export function copyScratch(
   };
   const chunkBytes = options.chunkBytes ?? CHUNK_BYTES;
   const free = options.free ?? freeBytes;
+  const write = options.write ?? writeNew;
+  const noRoom = (needed: number, available: number) =>
+    new ScratchNoRoom(
+      `The scratch copy of ${name} needs about ${gigabytes(needed + HEADROOM_BYTES)} free, counting 1 GB of room to spare, and the disk has ${gigabytes(available)}.${process.platform === 'darwin' ? ' Finder can show more, because it counts space macOS can purge.' : ''} Free some space and send the message again.`,
+    );
   // A clone takes no new space, so a copy that may clone checks only the headroom up front. Once
   // it writes, from the start or after the volume refused a clone, it checks what is left to copy.
   const room = (needed: number) => {
     const available = free(directory);
-    if (available < needed + HEADROOM_BYTES)
-      throw new ScratchNoRoom(
-        `The scratch copy of ${name} needs about ${gigabytes(needed + HEADROOM_BYTES)} free, counting 1 GB of room to spare, and the disk has ${gigabytes(available)}.${process.platform === 'darwin' ? ' Finder can show more, because it counts space macOS can purge.' : ''} Free some space and send the message again.`,
-      );
+    if (available < needed + HEADROOM_BYTES) throw noRoom(needed, available);
   };
   room(cloning ? 0 : total);
   try {
@@ -136,6 +146,10 @@ export function copyScratch(
   } catch (error) {
     // A copy that stopped part way is never used, and on a full disk its bytes are what is short.
     rmSync(directory, { recursive: true, force: true });
+    // The free-space checks run between writes, so another program can still fill the disk in
+    // between. The raw system error names no action, so it becomes the same sentence.
+    if (FULL.has((error as NodeJS.ErrnoException).code ?? ''))
+      throw noRoom(total - bytes, free(directory));
     throw error;
   }
 
@@ -154,8 +168,15 @@ export function copyScratch(
         rmSync(target, { force: true });
         if (!('content' in file) && options.stream && file.bytes > chunkBytes) {
           room(file.bytes);
-          options.stream(file, target);
-        } else writeFileSync(target, bytesOf(file), { flag: 'wx', mode: 0o600 });
+          try {
+            options.stream(file, target);
+          } catch (error) {
+            // git writes the file itself and fails with its own message when the disk fills, so
+            // free space decides whether that was the cause.
+            room(file.bytes);
+            throw error;
+          }
+        } else write(target, bytesOf(file));
         written++;
         writtenBytes += file.bytes;
         if (writtenBytes - checkedAt >= ROOM_CHECK_BYTES) {
