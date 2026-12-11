@@ -213,6 +213,12 @@ test('an account row offers the actions its state allows', () => {
       { signIn: false, copyLine: true, disconnect: false, forget: 'Sign out' },
     ],
     [
+      'Anthropic second account, disconnected by a sign-out',
+      second(8, 'anthropic', { readiness: 'disconnected', observedMode: null, observedAt: null }),
+      true,
+      { signIn: false, copyLine: true, disconnect: false, forget: 'Sign out' },
+    ],
+    [
       'second account, ready',
       second(7, 'openai'),
       true,

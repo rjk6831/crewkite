@@ -1194,7 +1194,7 @@ const touched = [
   [
     'connections-console-signed-out',
     'connections-console',
-    connectionChecked('Anthropic', 'Client work', /^Anthropic account 1 signed out/),
+    connectionChecked('Anthropic', 'Client work', /^Anthropic account 1 now reads signed out/),
   ],
   [
     'connections-forget',
@@ -1209,6 +1209,7 @@ const touched = [
   ['accounts-ready', 'accounts-ready', secondAccount('openai')],
   ['accounts-capped', 'accounts-capped', secondAccount('anthropic')],
   ['accounts-unknown', 'accounts-unknown', secondAccount('openai')],
+  ['accounts-disconnected', 'accounts-disconnected', secondAccount('anthropic')],
   ['accounts-mismatch', 'accounts-mismatch', secondAccount('anthropic')],
   ['accounts-duplicate', 'accounts-duplicate', secondDuplicate],
   ['accounts-crew', 'accounts-hand', inspector('Crew')],

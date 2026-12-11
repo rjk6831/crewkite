@@ -69,7 +69,7 @@ export const SUBSCRIPTION_SIGNED_OUT = 'subscription-signed-out';
 
 /** The card above an Anthropic API connection's sign-in line. */
 export const CONSOLE_CHOICE =
-  'Choose "Create an API key", because the other choice signs your Anthropic subscription out on this computer.';
+  'Choose "Create an API key", because the other choice can sign your Anthropic subscription out on this computer.';
 
 /**
  * The line for an Anthropic API connection whose folder reports a subscription sign-in and no
@@ -215,12 +215,14 @@ export function accountActions(connection: Connection, hasLoginLine: boolean) {
   const second = isSecondAccount(connection);
   return {
     // OpenAI signs the second account in from CrewKite. Every other row signs in from a terminal,
-    // and its line shows while the account needs attention.
+    // and its line shows while the account needs attention. A second account that a sign-out
+    // disconnected shows it too, since that is where the person signs it in again.
     signIn: second && connection.family === 'openai' && connection.readiness !== 'ready',
     copyLine:
       !(second && connection.family === 'openai') &&
       hasLoginLine &&
-      connection.readiness === 'needs-attention',
+      (connection.readiness === 'needs-attention' ||
+        (second && connection.readiness === 'disconnected')),
     // An API connection can be disconnected without signing its profile out.
     disconnect: !second && connection.readiness !== 'disconnected',
     forget: second ? 'Sign out' : 'Forget',

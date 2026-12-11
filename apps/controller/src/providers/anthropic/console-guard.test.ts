@@ -68,8 +68,8 @@ function folderOf(line: string): string {
 // already had, and nothing is written to the person's own client home.
 test('the settings write keeps other keys and lands only in the connection folder', (t) => {
   const { home } = temporaryHome(t);
-  const environment = { HOME: home };
   const own = join(home, '.claude');
+  const environment = { HOME: home, CLAUDE_CONFIG_DIR: own };
   mkdirSync(own);
   writeFileSync(join(own, 'settings.json'), '{"theme":"dark"}\n');
   guardConsoleSignIn(environment, 'api-abc');
@@ -94,19 +94,30 @@ test('the settings write keeps other keys and lands only in the connection folde
 // the sign-in line is never shown without it.
 test('a settings file that is not a plain JSON object is refused and left alone', (t) => {
   const { home, directory } = temporaryHome(t);
+  t.after(startTimingLog(directory));
   const folder = join(home, '.crewkite/providers/anthropic/claude-profiles/api-abc');
   guardConsoleSignIn({ HOME: home }, 'api-abc');
   for (const text of ['[]', 'not json', '"console"']) {
     writeFileSync(join(folder, 'settings.json'), text);
-    assert.throws(() => guardConsoleSignIn({ HOME: home }, 'api-abc'), text);
+    assert.throws(
+      () => guardConsoleSignIn({ HOME: home }, 'api-abc'),
+      /not a JSON object|JSON/,
+      text,
+    );
     assert.equal(readFileSync(join(folder, 'settings.json'), 'utf8'), text);
   }
   const target = join(directory, 'elsewhere.json');
   writeFileSync(target, '{}');
   rmSync(join(folder, 'settings.json'));
   symlinkSync(target, join(folder, 'settings.json'));
-  assert.throws(() => guardConsoleSignIn({ HOME: home }, 'api-abc'));
+  assert.throws(() => guardConsoleSignIn({ HOME: home }, 'api-abc'), /not a plain file/);
   assert.equal(readFileSync(target, 'utf8'), '{}');
+  // One line says the guard refused, once for the connection, with no path in it.
+  const lines = readFileSync(join(directory, 'controller.log'), 'utf8')
+    .split('\n')
+    .filter((line) => line.includes('console guard'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0] ?? '', /anthropic console guard refused profile=api-abc$/);
 });
 
 function controllerHome(
@@ -114,7 +125,7 @@ function controllerHome(
   status: (folder: string | undefined) => { authMethod: string; email?: string },
 ) {
   const { directory, home } = temporaryHome(t);
-  const saved = { HOME: process.env.HOME, PATH: process.env.PATH };
+  const saved = { HOME: process.env.HOME };
   process.env.HOME = home;
   const clock = createTestClock('2026-12-11T10:00:00.000Z');
   const stateHome = join(directory, 'controller');
@@ -236,7 +247,10 @@ test('a subscription that was ready and reads signed out after Check sign-in is 
   reports.second = { authMethod: 'none' };
   const lost = await run('ProveConnection', { connectionId: apiId });
   assert.equal(lost.reason, 'subscription-signed-out');
-  assert.match(lost.next ?? '', /^Anthropic account 1 and Anthropic account 2 signed out/);
+  assert.match(
+    lost.next ?? '',
+    /^Anthropic account 1 and Anthropic account 2 now read signed out\. Their last checks found them signed in/,
+  );
   assert.match(lost.next ?? '', /claude auth login/);
   assert.equal(controller.store.connection(secondId)?.readiness, 'disconnected');
   assert.equal(controller.store.connection(apiId)?.readiness, 'ready');
@@ -264,4 +278,36 @@ test('a profile sign-in with no key refuses the API connection and says why', as
   const saved = controller.store.connection(connectionId);
   assert.equal(saved?.readiness, 'needs-attention');
   assert.equal(saved?.observedMode, 'subscription');
+});
+
+// Claim: a first sign-in whose read fails is unknown and raises no card, even though it was saved
+// as signed in. When it did read signed out beside a refused API proof, the answer keeps both.
+test('a failed read raises no card and a signed-out read keeps the proof refusal', async (t) => {
+  const reports = { own: { authMethod: 'claude.ai' } as { authMethod: string } };
+  const { run } = controllerHome(t, (folder) =>
+    folder === undefined ? reports.own : { authMethod: 'claude.ai' },
+  );
+  assert.equal(
+    (await run('CheckNativeConnection', { family: 'anthropic', consent: 'explicit' })).outcome,
+    'applied',
+  );
+  const added = await run('AddConnection', { family: 'anthropic', billingMode: 'api' });
+  assert(added.data?.kind === 'connection-added');
+  const { connectionId } = added.data.connection;
+
+  reports.own = { authMethod: 'not-a-method' };
+  const unread = await run('ProveConnection', { connectionId });
+  assert.equal(unread.reason, 'mode-mismatch');
+  assert.equal(unread.next, API_PROFILE_HAS_SUBSCRIPTION);
+
+  reports.own = { authMethod: 'claude.ai' };
+  await run('CheckNativeConnection', { family: 'anthropic', consent: 'explicit' });
+  reports.own = { authMethod: 'none' };
+  const both = await run('ProveConnection', { connectionId });
+  assert.equal(both.reason, 'subscription-signed-out');
+  assert.match(
+    both.next ?? '',
+    /^Anthropic account 1 now reads signed out\. Its last check found it/,
+  );
+  assert.ok(both.next?.endsWith(API_PROFILE_HAS_SUBSCRIPTION));
 });
