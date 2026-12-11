@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "runId": "fixture-crew",
+  "startedAt": "2026-12-12T09:00:00.000Z",
+  "finishedAt": "2026-12-12T11:00:00.000Z",
+  "mode": "scripted",
+  "configuration": "crew",
+  "selection": {
+    "family": "openai",
+    "model": "model-a",
+    "effort": "medium"
+  },
+  "reviewStep": false,
+  "permissionPolicy": "allow-edits",
+  "host": {
+    "node": "v24.22.0",
+    "platform": "darwin",
+    "arch": "arm64"
+  },
+  "results": [
+    {
+      "taskId": "check-allow-for-thread",
+      "difficulty": "medium",
+      "verified": true,
+      "baseFailure": "assertion",
+      "outcome": "passed",
+      "turn": {
+        "state": "done",
+        "failure": null
+      },
+      "wallMs": 540000,
+      "tokensIn": 150000,
+      "tokensOut": 26000,
+      "changedFiles": 2,
+      "checks": [
+        {
+          "name": "hidden-tests",
+          "command": "node",
+          "args": ["--test", "hidden.test.ts"],
+          "passed": true,
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 900,
+          "missingModule": false,
+          "tail": "ok"
+        }
+      ],
+      "review": null,
+      "bugsFoundAfter": null,
+      "spendUsd": 0
+    },
+    {
+      "taskId": "cli-typed-model-id",
+      "difficulty": "medium",
+      "verified": true,
+      "baseFailure": "assertion",
+      "outcome": "passed",
+      "turn": {
+        "state": "done",
+        "failure": null
+      },
+      "wallMs": 700000,
+      "tokensIn": 210000,
+      "tokensOut": 33000,
+      "changedFiles": 2,
+      "checks": [
+        {
+          "name": "hidden-tests",
+          "command": "node",
+          "args": ["--test", "hidden.test.ts"],
+          "passed": true,
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 900,
+          "missingModule": false,
+          "tail": "ok"
+        }
+      ],
+      "review": null,
+      "bugsFoundAfter": null,
+      "spendUsd": 0
+    },
+    {
+      "taskId": "saved-prompts-store",
+      "difficulty": "hard",
+      "verified": true,
+      "baseFailure": "assertion",
+      "outcome": "passed",
+      "turn": {
+        "state": "done",
+        "failure": null
+      },
+      "wallMs": 1100000,
+      "tokensIn": 380000,
+      "tokensOut": 52000,
+      "changedFiles": 2,
+      "checks": [
+        {
+          "name": "hidden-tests",
+          "command": "node",
+          "args": ["--test", "hidden.test.ts"],
+          "passed": true,
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 900,
+          "missingModule": false,
+          "tail": "ok"
+        }
+      ],
+      "review": null,
+      "bugsFoundAfter": null,
+      "spendUsd": 0,
+      "stalls": [
+        {
+          "startedAt": "2026-12-12T10:30:00.000Z",
+          "endedAt": "2026-12-12T10:42:00.000Z"
+        }
+      ]
+    }
+  ],
+  "exclusions": []
+}
