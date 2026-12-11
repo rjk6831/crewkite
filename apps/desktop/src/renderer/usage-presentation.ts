@@ -1067,7 +1067,7 @@ export function apiFigure(state: ApiBudgetState): {
   const forms =
     !priced && turns > 0
       ? [`${turns} turn${turns === 1 ? '' : 's'}`]
-      : // With a budget the last form is the spend alone, since the bar still shows the budget.
+      : // With a budget the last form is the spend alone. Its tone and hover still carry the budget.
         [...new Set([...of(amount), ...of(short), ...tight(short), short])];
   const when = month ? 'this month' : 'so far';
   const after = month ? nextMonthStart(month) : 'next month';
@@ -1090,13 +1090,13 @@ export function apiFigure(state: ApiBudgetState): {
     budget === null
       ? 'no budget'
       : state.reached === 'budget'
-        ? `budget of ${budgetDollars(budget)} reached, new turns wait for ${after}`
+        ? `budget of ${budgetDollars(budget)} reached, new turns are refused until ${after}`
         : `${Math.floor((counted / budget) * 100)}% of the ${budgetDollars(budget)} budget`,
     cap !== null &&
       state.reached !== 'budget' &&
       capCounted >= cap * 0.8 &&
       (capCounted >= cap
-        ? `cap of ${budgetDollars(cap)} on all API connections reached, new turns wait for ${after}`
+        ? `cap of ${budgetDollars(cap)} on all API connections reached, new turns are refused until ${after}`
         : `${Math.floor((capCounted / cap) * 100)}% of the ${budgetDollars(cap)} cap on all API connections`),
   ];
   return {
@@ -1165,7 +1165,13 @@ export function apiCell(
     connectionId: connection.connectionId,
     label,
     figure,
-    detail: [familyName(family), label, figure.long, 'runs only where you assign it'].join(SEP),
+    // The hover and the accessible name say API billing even under the person's own label.
+    detail: [
+      familyName(family),
+      connection.label ? `${connection.label} (${CONNECTION_COPY.apiLabel})` : label,
+      figure.long,
+      'runs only where you assign it',
+    ].join(SEP),
   };
 }
 

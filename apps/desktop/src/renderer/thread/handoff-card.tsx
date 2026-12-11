@@ -414,17 +414,22 @@ export function BudgetStopCard({
   taskId,
   stop,
   handoffMode,
+  onRaised,
 }: {
   source: ThreadSource;
   taskId: string;
   stop: BudgetStop;
   handoffMode?: ChatThread['handoffMode'];
+  /** A raise saved. The thread moves focus to the composer. */
+  onRaised?: () => void;
 }) {
   const ids = useId();
   const { connection, state } = stop;
   const cap = state.reached === 'cap';
   const limit = (cap ? state.cap : state.budget) ?? 0;
   const spent = cap ? state.capCounted : state.counted;
+  // A new limit at or under what the month already spent would refuse the next turn again.
+  const floor = Math.max(limit, spent);
   const name = connection.label ?? `${familyName(connection.family)} ${CONNECTION_COPY.apiLabel}`;
   const after = state.month ? nextMonthStart(state.month) : 'next month';
   const [open, setOpen] = useState<'raise' | 'wait' | 'hand' | null>(null);
@@ -455,6 +460,8 @@ export function BudgetStopCard({
     setProblem(null);
     try {
       await step();
+      // The card leaves once the read shows room, so focus goes where the next message is typed.
+      if (key === 'raise') onRaised?.();
     } catch (failure) {
       setProblem(reason(failure, fallback));
     } finally {
@@ -472,7 +479,8 @@ export function BudgetStopCard({
         {cap
           ? `API connections reached the monthly cap of ${budgetDollars(limit)}, with ${money(spent)} spent this month.`
           : `${name} reached its monthly budget of ${budgetDollars(limit)}, with ${money(spent)} spent this month.`}{' '}
-        The next message on {name} is not sent. A turn already running finishes.
+        Messages on {name} are not sent until the {cap ? 'cap' : 'budget'} is raised or the month
+        ends.
       </p>
       <div className="th-offer-options">
         <button
@@ -487,7 +495,7 @@ export function BudgetStopCard({
         <button
           type="button"
           className="th-offer-option"
-          aria-pressed={open === 'wait'}
+          aria-expanded={open === 'wait'}
           disabled={busy !== null}
           onClick={() => toggle('wait')}
         >
@@ -508,7 +516,7 @@ export function BudgetStopCard({
           className="th-offer-raise"
           onSubmit={(event) => {
             event.preventDefault();
-            if (typed === null || typed <= limit) return;
+            if (typed === null || typed <= floor) return;
             void run(
               'raise',
               () =>
@@ -538,12 +546,12 @@ export function BudgetStopCard({
           <button
             type="submit"
             className="th-offer-option"
-            disabled={busy !== null || typed === null || typed <= limit}
+            disabled={busy !== null || typed === null || typed <= floor}
           >
             Save
           </button>
           <span className="th-muted" id={`${ids}-raise-hint`}>
-            Above {budgetDollars(limit)}. Then send your message again.
+            Above {money(floor)}. Then send your message again.
           </span>
         </form>
       )}

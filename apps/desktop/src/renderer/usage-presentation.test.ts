@@ -888,7 +888,7 @@ test('an API cell draws the month against its budget in dollars', () => {
       ['$50.30 / $50', '$50 / $50', '$50/$50', '$50'],
       'limit',
       1,
-      /budget of \$50 reached, new turns wait for 1 January/,
+      /budget of \$50 reached, new turns are refused until 1 January/,
     ],
     [
       'the cap warns a connection with no budget of its own',

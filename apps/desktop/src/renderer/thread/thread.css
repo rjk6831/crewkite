@@ -1652,9 +1652,9 @@
   flex: 1 1 0;
   min-width: var(--space-8);
 }
-/* A half cell has no room for the tag beside a bar, and the dollar figure already says what the
-   cell is. The hover sentence names the connection. */
-.rail-split .rail-api:has(.rail-api-bar) .rail-api-tag {
+/* A half cell has no room for the tag, a bar and a figure. The tag says what the cell is, so the
+   bar goes, and the figure keeps the spend over budget and its tone. */
+.rail-split .rail-api-bar {
   display: none;
 }
 .rail-api-spend {

@@ -771,6 +771,7 @@ function ThreadBody({
                       taskId={task.id}
                       stop={budgetStop}
                       handoffMode={thread?.handoffMode}
+                      onRaised={() => composer.current?.focus()}
                     />
                   )}
                   {offer && !pause && (
