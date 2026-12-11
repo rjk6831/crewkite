@@ -19,7 +19,7 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 - Approve what runs. Commands, edits and tool calls ask first unless your policy allows them, and subagents a provider starts show under the step that started them.
 - Run your tests on demand. Run tests runs the project's test command in the thread's copy and shows the exit status and output, with no model involved and no credits spent.
 - Run a local model beside the cloud ones. An LM Studio model assigned to a crew role takes slices that fit its context, at no cost beyond your hardware.
-- Work on large repositories. A thread's copy has no file count cap and checks free disk space before it starts.
+- Work on large repositories. A thread's copy has no file count cap and checks free disk space before it starts. A copy that runs out of disk leaves nothing behind, and Changes says when a file has no line diff and why.
 - Keep your work on your computer. CrewKite has no account, sends no telemetry and hosts nothing. It is Apache 2.0.
 
 ## Status
@@ -104,7 +104,7 @@ The [roadmap](docs/roadmap.md) tracks work after 1.0.0. Checklist work for loops
 - Google on Linux, plus Linux task writers, formatting and verification.
 - Large repository work off the controller's main thread, and per-hunk review for large files.
 - Project notes fetched when a model needs them, and routing that weighs context size beside allowance.
-- Published bench results: tokens, time and checks passed per family on the same tasks.
+- Published bench results: tokens, time and checks passed per family on the same tasks. The runner builds the crew configurations on scripted peers, and the live pass is mine to run.
 
 ## Why I built it
 
