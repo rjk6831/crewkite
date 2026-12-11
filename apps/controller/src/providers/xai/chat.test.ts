@@ -96,7 +96,11 @@ async function run(scenario: AcpChatPeerCase, patch: Partial<ChatTurnRequest> = 
     return child;
   };
   const events: ReturnType<typeof AgentEventSchema.parse>[] = [];
-  const adapter = xaiChatAdapter({ resolve: () => f.client, spawn });
+  const adapter = xaiChatAdapter({
+    resolve: () => f.client,
+    spawn,
+    models: () => ['grok-4.7'],
+  });
   const handle = adapter.startTurn(request(f, patch), (event) => {
     events.push(AgentEventSchema.parse(event));
   });
@@ -184,7 +188,11 @@ test('stop sends session/cancel and settles stopped', async () => {
     }) as typeof child.stdin.write;
     return child;
   };
-  const adapter = xaiChatAdapter({ resolve: () => f.client, spawn });
+  const adapter = xaiChatAdapter({
+    resolve: () => f.client,
+    spawn,
+    models: () => ['grok-4.7'],
+  });
   const handle = adapter.startTurn(request(f), () => {});
   const started = Date.now();
   while (!frames.some((frame) => frame.method === 'session/prompt')) {
