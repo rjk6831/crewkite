@@ -104,7 +104,13 @@ function grok106() {
     version: '1.0.106',
     sha256: createHash('sha256').update(readFileSync(executable)).digest('hex'),
   };
-  return { home, scratch, work, client, dispose: () => rmSync(home, { recursive: true, force: true }) };
+  return {
+    home,
+    scratch,
+    work,
+    client,
+    dispose: () => rmSync(home, { recursive: true, force: true }),
+  };
 }
 
 test('connect reads the models through the notifications grok 1.0.106 streams', async () => {

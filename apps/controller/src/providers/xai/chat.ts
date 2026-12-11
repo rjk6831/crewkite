@@ -466,7 +466,11 @@ export function xaiChatAdapter(deps: {
                   );
                   if (!late.allowed)
                     throw new TurnFailure(
-                      chatFailure({ stage: 'launch', kind: 'model-unavailable', message: late.message }),
+                      chatFailure({
+                        stage: 'launch',
+                        kind: 'model-unavailable',
+                        message: late.message,
+                      }),
                     );
                   if (late.line)
                     send({
