@@ -34,6 +34,7 @@ import {
 import { firstRunCatalog, firstRunFacts } from './settings/providers/preview-first-run.ts';
 import type { DesktopCommand, DesktopSource } from './source.ts';
 import { acceptPreview } from './thread/preview-accept.ts';
+import { FIRST_SELECTION } from './thread/preview-data.ts';
 import { githubPreview } from './thread/preview-github.ts';
 import { createThreadScript } from './thread/preview-script.ts';
 import { workPreview } from './thread/preview-work.ts';
@@ -398,9 +399,13 @@ export function createPreviewSource(): DesktopSource {
           cursor: () => state.cursor,
         },
         taskId,
-        taskId === fixtures.task.id,
+        taskId === fixtures.task.id && named !== 'handoff',
       );
       scripts.set(taskId, script);
+      // ?preview=1&state=handoff starts an empty thread on OpenAI, whose window is used up, so a
+      // first message stops on its limit and the offer to continue on another provider follows.
+      if (taskId === fixtures.task.id && named === 'handoff')
+        script.patch({ selection: FIRST_SELECTION });
       if (taskId === fixtures.task.id && github.thread) script.patch(github.thread);
       if (taskId === fixtures.task.id && openPushes.length) script.patch({ openPushes });
       if (taskId === fixtures.task.id && work.thread) script.patch(work.thread);

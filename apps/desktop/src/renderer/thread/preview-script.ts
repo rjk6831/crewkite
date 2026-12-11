@@ -631,11 +631,15 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
       case 'HandoffChatThread': {
         const next = payload.selection as ChatModelSelection;
         const from = thread.selection?.family ?? 'openai';
+        const limit = payload.reason === 'limit';
         say(
           { kind: 'system', turnId: null },
-          `Continued on ${familyNames[next.family]} (${next.model}) from ${familyNames[from]}. Reason: chosen in the composer.`,
+          `Continued on ${familyNames[next.family]} (${next.model}) from ${familyNames[from]}. Reason: ${limit ? 'five-hour limit reached, resets in 1 h 40 min' : 'chosen in the composer'}.`,
         );
         setThread({ selection: next });
+        // The controller runs the stopped message again on the new provider.
+        const stopped = messages.findLast(({ author }) => author.kind === 'user');
+        if (limit && stopped) void answer(stopped.text);
         return ok;
       }
       // The controller's refusals and its line, so the line shows only where it could.

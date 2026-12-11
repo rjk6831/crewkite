@@ -6,6 +6,7 @@
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> github [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> work [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> states [name-prefix]
+//   pnpm build && node scripts/capture-desktop.mjs <output-dir> states handoff
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> setup [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> settings [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> graphs [name-prefix]
@@ -19,7 +20,8 @@
 // GitHub, in dark and light, plus a narrow window. The work mode writes the Work tab on a queued, running, dependency blocked and finished plan, in dark
 // and light, with a row reached by the arrow keys, a thread held by a check with its release panel
 // open, and a narrow window. The states mode writes each
-// named state of the provider cards, Accept's required checks, the Work tab, the writing rules,
+// named state of the provider cards, the four ordered frames of a limit hit and handoff (prefix
+// handoff, then narrow-handoff for the smallest window), Accept's required checks, the Work tab, the writing rules,
 // feedback, API connections and usage stops, in dark and light, some at the smallest window and
 // some with keyboard focus. The setup mode writes the Harness card in Settings with every part set up,
 // with some set up and one read failing, and with nothing set up, in dark and light, at the three
@@ -1139,7 +1141,35 @@ const roleChoices = async (page) => {
   await page.getByRole('combobox', { name: 'Builder: Use API billing' }).click();
   await page.getByRole('option', { name: 'Client work (Anthropic)' }).waitFor();
 };
+// The handoff frames drive one empty thread on OpenAI, whose window is used up in the preview, so a
+// first message stops on its limit. Each frame adds one step, in the order a short demo plays them.
+const handoffRequest = async (page) => {
+  await page
+    .getByRole('textbox', { name: 'Message', exact: true })
+    .fill('Add netMinor to net.mjs and reject negative input.');
+};
+const handoffLimit = async (page) => {
+  await handoffRequest(page);
+  await button(page, 'Send').click();
+  const offer = page.getByRole('region', { name: 'Continue on another provider' });
+  await offer.getByRole('button', { name: /^Continue on Anthropic/ }).waitFor();
+  await into(offer);
+};
+const handoffContinued = async (page) => {
+  await handoffLimit(page);
+  await page.getByRole('button', { name: /^Continue on Anthropic/ }).click();
+  await page.getByText(/^Continued on Anthropic/).waitFor();
+};
+const handoffDone = async (page) => {
+  await handoffContinued(page);
+  await page.getByText(/This is a scripted reply from Anthropic/).waitFor();
+  await page.waitForTimeout(400);
+};
 const touched = [
+  ['handoff-01-request', 'handoff', handoffRequest],
+  ['handoff-02-limit', 'handoff', handoffLimit],
+  ['handoff-03-continued', 'handoff', handoffContinued],
+  ['handoff-04-done', 'handoff', handoffDone],
   ['welcome-last-step', 'onboarding', welcome],
   ['reply-edited', 'onboarding', replied],
   ['provider-fresh', 'provider-fresh', providerCard('openai')],
@@ -1333,6 +1363,10 @@ touched.push([
 // The smallest window the app allows.
 const touchedNarrow = [
   ...railStates,
+  'handoff-01-request',
+  'handoff-02-limit',
+  'handoff-03-continued',
+  'handoff-04-done',
   'usage-stops-crew',
   'provider-sign-in',
   'check-failed',
