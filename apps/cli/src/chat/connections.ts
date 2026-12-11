@@ -201,7 +201,6 @@ export async function runConnectionsCommand(
     if (action === 'keep' && second !== 'on' && second !== 'off')
       throw new UsageError('Give on or off after the connection ID.');
     client = await connect(crewkiteHome(values.home));
-    const connected = client;
     const report = async (command: string, result: CommandResult, done: string) => {
       if (json) await io.out(jsonLine(resultLine(command, result, null)));
       if (!applied(result)) {
@@ -212,13 +211,21 @@ export async function runConnectionsCommand(
       return 0;
     };
     const id = first as string;
-    // A read prints the line, or with --json the whole read, which carries the budgets.
-    const readBudget = async (line: string) => {
-      if (!json) {
-        await io.out(`${terminalText(line)}\n`);
-        return 0;
-      }
-      return await report('ReadConnections', await connected.send('ReadConnections', {}), '');
+    // A budget or cap read prints its line, or with --json the read it came from, which carries
+    // the budgets.
+    const readBudget = async (read: ConnectionsRead, line: string) => {
+      if (json)
+        await io.out(
+          jsonLine(
+            resultLine(
+              'ReadConnections',
+              { outcome: 'applied', data: { kind: 'connections', ...read } },
+              null,
+            ),
+          ),
+        );
+      else await io.out(`${terminalText(line)}\n`);
+      return 0;
     };
     switch (action) {
       case 'list': {
@@ -275,7 +282,7 @@ export async function runConnectionsCommand(
         if (!isApiConnection(connection))
           throw new UsageError(`${name} is not an API connection. Its provider caps it.`);
         if (amount === undefined)
-          return await readBudget(`${name}: ${budgetLine(apiBudgetState(read, id))}`);
+          return await readBudget(read, `${name}: ${budgetLine(apiBudgetState(read, id))}`);
         const result = await client.send('SetApiBudget', { connectionId: id, usdMicros });
         return await report(
           'SetApiBudget',
@@ -288,7 +295,10 @@ export async function runConnectionsCommand(
       case 'cap': {
         if (amount === undefined) {
           const read = await client.readConnections();
-          return await readBudget(`API connections: ${budgetLine(capBudgetState(read), 'cap')}`);
+          return await readBudget(
+            read,
+            `API connections: ${budgetLine(capBudgetState(read), 'cap')}`,
+          );
         }
         const result = await client.send('SetApiBudgetCap', { usdMicros });
         return await report(
