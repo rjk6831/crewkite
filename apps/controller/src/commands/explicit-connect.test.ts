@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import {
+  type ChildProcess,
+  type SpawnOptionsWithStdioTuple,
+  type StdioPipe,
+  spawn,
+} from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -65,6 +70,30 @@ async function launchFixture(t: Parameters<typeof setup>[0], models: Models = { 
   const home = join(person, 'home');
   const ownProfile = { ...profile, environment: { HOME: person, CREWKITE_HOME: home } };
   const started: string[] = [];
+  // The background steps of a sign-out start a client after the command has answered. The schedule
+  // below never fires, so such a client is never told to stop, and a live one keeps the test
+  // process open. The test owns every client it spawns, and starts none once it has ended.
+  const clients = new Set<ChildProcess>();
+  let ended = false;
+  const ownedSpawn = (
+    executable: string,
+    args: string[],
+    options: SpawnOptionsWithStdioTuple<StdioPipe, StdioPipe, StdioPipe>,
+  ) => {
+    if (ended) throw new Error('The test has ended.');
+    const child = spawn(executable, args, options);
+    clients.add(child);
+    child.once('close', () => clients.delete(child));
+    return child;
+  };
+  t.after(() => {
+    ended = true;
+    for (const child of clients)
+      if (child.pid)
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {}
+  });
   const context = await setup(t, {
     home,
     // The chat path's profile, so a catalog read would start a model read.
@@ -72,7 +101,7 @@ async function launchFixture(t: Parameters<typeof setup>[0], models: Models = { 
     nativeSpawn: (executable, args, options) => {
       const phase = args.at(-1) === 'list' ? 'features' : 'app-server';
       started.push(`models ${phase}`);
-      const child = spawn(executable, ['-e', models.script, 'success', phase], options);
+      const child = ownedSpawn(executable, ['-e', models.script, 'success', phase], options);
       if (phase === 'app-server' && models.started) {
         const during = models.started;
         models.started = undefined;
@@ -86,7 +115,7 @@ async function launchFixture(t: Parameters<typeof setup>[0], models: Models = { 
     schedule: () => () => {},
     openAiUsageSpawn: (executable, args, options) => {
       started.push(`usage ${args.at(-1) === 'list' ? 'features' : 'app-server'}`);
-      return spawn(
+      return ownedSpawn(
         executable,
         ['-e', answering, 'success', args.at(-1) === 'list' ? 'features' : 'prepare'],
         options,
