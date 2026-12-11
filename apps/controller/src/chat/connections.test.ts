@@ -17,6 +17,8 @@ import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/te
 import { Controller } from '../commands/controller.ts';
 import { Store } from '../store/index.ts';
 import {
+  budgetMonth,
+  budgetRefusal,
   Connections,
   type ConnectionsCommand,
   connectionRefusal,
@@ -30,7 +32,7 @@ const OPENAI_KEPT = 'con_01KA0000000000000000000003';
 
 function home(
   t: TestContext,
-  second: { families?: readonly string[]; sameAsPrimary?: boolean } = {},
+  second: { families?: readonly string[]; sameAsPrimary?: boolean; timeZone?: string } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-connections-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -54,6 +56,7 @@ function home(
   const connections = new Connections({
     store,
     now: clock.now,
+    timeZone: second.timeZone ?? 'UTC',
     // The controller lends a message ID's time-ordered suffix the same way.
     id: () => `con_${ids('msg').slice(4)}`,
     client: {
@@ -543,4 +546,140 @@ test('a second account is one per provider and never the first sign-in again', a
   other.second.sameAsPrimary = true;
   assert.equal((await other.connections.prove(id, true)).reason, 'duplicate-account');
   assert.equal(other.store.connection(id)?.readiness, 'needs-attention');
+});
+
+// Claim: a budget month is the calendar month in the controller's own zone, from local midnight on
+// the first, across a clock change. A turn that ended late on 30 November in UTC counts toward
+// December in Bangkok.
+test('the budget month starts at local midnight in the controller zone', (t) => {
+  const rows: [string, string, string, ReturnType<typeof budgetMonth>][] = [
+    [
+      'Bangkok is already in December',
+      '2026-11-30T17:30:00.000Z',
+      'Asia/Bangkok',
+      { month: '2026-12', from: '2026-11-30T17:00:00.000Z', to: '2026-12-31T17:00:00.000Z' },
+    ],
+    [
+      'UTC is still in November',
+      '2026-11-30T17:30:00.000Z',
+      'UTC',
+      { month: '2026-11', from: '2026-11-01T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z' },
+    ],
+    [
+      'New York leaves summer time inside the month',
+      '2026-11-15T12:00:00.000Z',
+      'America/New_York',
+      { month: '2026-11', from: '2026-11-01T04:00:00.000Z', to: '2026-12-01T05:00:00.000Z' },
+    ],
+    [
+      'December ends at the new year',
+      '2026-12-31T23:59:00.000Z',
+      'UTC',
+      { month: '2026-12', from: '2026-12-01T00:00:00.000Z', to: '2027-01-01T00:00:00.000Z' },
+    ],
+  ];
+  for (const [claim, at, zone, expected] of rows)
+    assert.deepEqual(budgetMonth(at, zone), expected, claim);
+
+  // The same ledger row falls in a different month by zone.
+  for (const [timeZone, counted] of [
+    ['Asia/Bangkok', true],
+    ['UTC', false],
+  ] as const) {
+    const { store, put } = home(t, { timeZone });
+    put(OPENAI_API, 'openai');
+    store.transaction(() =>
+      store.putApiSpend('trn_01KA0000000000000000000001', OPENAI_API, '2026-11-30T17:30:00.000Z', {
+        reported: { amountMicros: 2_000_000, currency: 'USD' },
+        estimated: null,
+        unreportedTurns: 0,
+      }),
+    );
+    const { budgets } = new Connections({
+      store,
+      now: () => '2026-12-05T00:00:00.000Z',
+      timeZone,
+      id: () => OPENAI_KEPT,
+      client: {
+        prepare: () => {},
+        loginLine: () => 'sign in',
+        readMode: async () => undefined,
+        signOut: async () => {},
+      },
+    }).read();
+    assert.equal(budgets?.month, '2026-12', timeZone);
+    assert.equal(budgets?.total !== null, counted, timeZone);
+  }
+});
+
+// Claim: the cap counts every API turn of the month together, on every connection and on ones
+// since forgotten, with estimates in full and unpriced turns as nothing. A connection's own budget
+// is the reason when both are used up, and only an API connection takes a budget.
+test('the cap counts every API connection together', (t) => {
+  const { store, put, run } = home(t);
+  put(OPENAI_API, 'openai');
+  put(ANTHROPIC_API, 'anthropic');
+  const at = '2026-10-15T12:00:00.000Z';
+  const usd = (dollars: number) => ({ amountMicros: dollars * 1_000_000, currency: 'USD' });
+  let n = 0;
+  const spent = (connectionId: string, spend: Parameters<Store['putApiSpend']>[3]) =>
+    store.transaction(() =>
+      store.putApiSpend(
+        `trn_01KA00000000000000000000${String(++n).padStart(2, '0')}`,
+        connectionId,
+        at,
+        spend,
+      ),
+    );
+  assert.equal(
+    run('SetApiBudget', { connectionId: OPENAI_API, usdMicros: usd(30).amountMicros }).outcome,
+    'applied',
+  );
+  assert.equal(run('SetApiBudgetCap', { usdMicros: usd(100).amountMicros }).outcome, 'applied');
+  spent(OPENAI_API, { reported: usd(20), estimated: null, unreportedTurns: 0 });
+  spent(ANTHROPIC_API, {
+    reported: null,
+    estimated: { ...usd(50), basis: 'price-table', at },
+    unreportedTurns: 0,
+  });
+  spent(ANTHROPIC_API, { reported: null, estimated: null, unreportedTurns: 1 });
+  // A connection forgotten earlier this month still counts.
+  spent(OPENAI_KEPT, { reported: usd(29), estimated: null, unreportedTurns: 0 });
+  const refusal = (connectionId: string) => {
+    const connection = store.connection(connectionId);
+    assert(connection);
+    return budgetRefusal(store, connection, at, 'UTC')?.reason ?? null;
+  };
+  assert.deepEqual([refusal(OPENAI_API), refusal(ANTHROPIC_API)], [null, null]);
+
+  spent(ANTHROPIC_API, { reported: usd(1), estimated: null, unreportedTurns: 0 });
+  assert.deepEqual(
+    [refusal(OPENAI_API), refusal(ANTHROPIC_API)],
+    ['budget-cap-reached', 'budget-cap-reached'],
+  );
+  spent(OPENAI_API, { reported: usd(10), estimated: null, unreportedTurns: 0 });
+  assert.equal(refusal(OPENAI_API), 'budget-reached');
+
+  const read = run('ReadConnections', {});
+  assert(read.data?.kind === 'connections');
+  assert.deepEqual(read.data.budgets?.total, {
+    reported: usd(60),
+    estimated: { ...usd(50), basis: 'price-table', at },
+    unreportedTurns: 1,
+  });
+  // Raising the cap frees the other connection. Its own budget still holds the first.
+  assert.equal(run('SetApiBudgetCap', { usdMicros: null }).outcome, 'applied');
+  assert.deepEqual([refusal(OPENAI_API), refusal(ANTHROPIC_API)], ['budget-reached', null]);
+
+  // A second account is capped by its provider and takes no budget.
+  const second = home(t, { families: ['openai'] });
+  const added = second.run('AddConnection', { family: 'openai', billingMode: 'subscription' });
+  assert(added.data?.kind === 'connection-added');
+  assert.equal(
+    second.run('SetApiBudget', {
+      connectionId: added.data.connection.connectionId,
+      usdMicros: 1_000_000,
+    }).reason,
+    'not-api-connection',
+  );
 });

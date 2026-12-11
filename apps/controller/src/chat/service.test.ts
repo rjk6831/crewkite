@@ -13771,3 +13771,87 @@ test('a turn on an API connection starts only on a proven matching mode, and its
     'Stopped: you disconnected or forgot the connection this turn ran on.',
   );
 });
+
+// Claim: once an API connection has spent its monthly budget, the next turn there is refused before
+// the adapter hears of it, with the budget as the reason. A turn already running when the budget
+// is crossed or lowered finishes, and its reported cost counts.
+test('a turn on an API connection at its budget is refused unsent, and a running one finishes', {
+  timeout: 30000,
+}, async (t) => {
+  const now = createTestClock().now();
+  const connectionId = 'con_01KA0000000000000000000003';
+  const pick = { family: 'openai', model: 'openai-model', effort: 'default' } as const;
+  const usd = (dollars: number) => ({ amountMicros: dollars * 1_000_000, currency: 'USD' });
+  const scripted = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [
+      [
+        { kind: 'permission', requestId: 'edit-1', question: 'Edit net.mjs?' },
+        { kind: 'text', itemId: 'r', chunks: ['Done.'] },
+      ],
+    ],
+  });
+  // The client reports $20 for every turn it runs.
+  const adapter: ChatAdapter = {
+    ...scripted,
+    connectionModes: ['api'],
+    startTurn: (request, emit) => {
+      const handle = scripted.startTurn(request as unknown as ScriptedChatRequest, emit);
+      return {
+        ...handle,
+        result: handle.result.then((result) => ({
+          ...result,
+          spend: { reported: usd(20), estimated: null, unreportedTurns: 0 },
+        })),
+      };
+    },
+  };
+  const thread = standalone(t, {
+    adapters: new Map([['openai', adapter]]),
+    timeZone: 'UTC',
+  });
+  assignConnection(
+    thread.store,
+    thread.taskId,
+    'thread',
+    apiConnection(connectionId, 'openai', now),
+  );
+  thread.store.transaction(() =>
+    thread.store.setApiBudget(connectionId, usd(50).amountMicros, now),
+  );
+  const parked = turnReaches(thread, 'waiting-permission');
+  assert.equal(thread.send('Fix the rounding.', pick).outcome, 'applied');
+  const running = await parked;
+
+  // While it waits, the budget drops under what the month already spent. Nothing stops it.
+  thread.store.transaction(() =>
+    thread.store.setApiBudget(connectionId, usd(10).amountMicros, now),
+  );
+  const done = turnReaches(thread, 'done');
+  act(thread.store, (effects) =>
+    thread.service.resolvePermission(
+      { taskId: thread.taskId, turnId: running.id, requestId: 'edit-1', choice: 'allow-once' },
+      effects,
+    ),
+  );
+  const ended = await done;
+  assert.deepEqual(ended.spend, { reported: usd(20), estimated: null, unreportedTurns: 0 });
+  assert.deepEqual(
+    thread.store.apiSpendBetween('2000-01-01T00:00:00.000Z', '2100-01-01T00:00:00.000Z'),
+    [{ turnId: running.id, connectionId, endedAt: ended.endedAt, spend: ended.spend }],
+  );
+
+  // The next send is refused before anything reaches the client, and the thread says why.
+  const next = 'Raise budget, wait for next month or choose a provider by hand.';
+  assert.deepEqual(thread.send('Then the totals.', pick), {
+    outcome: 'blocked',
+    reason: 'budget-reached',
+    next,
+  });
+  assert.equal(scripted.requests.length, 1);
+  assert.equal(thread.read().turns.length, 1);
+  assert.equal(
+    thread.read().messages.at(-1)?.text,
+    `API billing reached its monthly budget of $10, with $20.00 spent this month. ${next}`,
+  );
+});

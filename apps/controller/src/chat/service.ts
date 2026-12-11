@@ -226,7 +226,7 @@ import {
   watchCopy,
   withRun,
 } from './checks.ts';
-import { connectionRefusal, UNREPORTED } from './connections.ts';
+import { budgetRefusal, connectionRefusal, UNREPORTED } from './connections.ts';
 import {
   dropStaged,
   FileRefused,
@@ -328,6 +328,8 @@ export type ChatServiceDeps = {
   artifacts: ArtifactFiles;
   home: string;
   now: () => string;
+  /** The zone whose calendar month an API budget covers. Missing: the process's own. */
+  timeZone?: string;
   id: (prefix: 'msg' | 'trn') => string;
   emit: (
     type: Event['type'],
@@ -8268,10 +8270,18 @@ export class ChatService {
     );
   }
 
-  /** Why an assigned connection cannot run a turn now, or null when it can. */
+  /** Why an assigned connection cannot run a turn now, its budget included, or null when it can. */
   private unready(connection: Connection) {
     const adapter = this.deps.adapters.get(connection.family);
-    return connectionRefusal(connection, adapter?.connectionModes ?? []);
+    return (
+      connectionRefusal(connection, adapter?.connectionModes ?? []) ??
+      budgetRefusal(
+        this.deps.store,
+        connection,
+        this.deps.now(),
+        this.deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      )
+    );
   }
 
   private activeLive(taskId: string, turnId: string): LiveTurn | undefined {
@@ -9763,6 +9773,9 @@ export class ChatService {
         'INSERT INTO chat_turns(id,task_id,sequence,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
       )
       .run(value.id, task.id, value.sequence, canonicalJson(value));
+    // An ended API turn's cost goes to the ledger budgets read, which outlives the thread.
+    if (value.connectionId && value.endedAt && value.spend)
+      this.deps.store.putApiSpend(value.id, value.connectionId, value.endedAt, value.spend);
     this.deps.emit('chat.turn', task.id, task.revision, value);
   }
 

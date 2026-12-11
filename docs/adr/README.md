@@ -73,6 +73,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0073](0073-verify-slice-syntax-before-replay.md) | Check slice syntax before replay | Proposed |
 | [0074](0074-a-second-provider-in-the-g-row.md) | Add Grok as a second provider in the G row, as a preview | Proposed |
 | [0075](0075-a-second-subscription-account-per-provider.md) | Allow a second subscription account for OpenAI and Anthropic, moved between only by my click | Proposed |
+| [0076](0076-an-api-budget-stops-spend-where-i-set-it.md) | An API budget stops spend where I set it | Proposed |
 
 ## Writing a new record
 
