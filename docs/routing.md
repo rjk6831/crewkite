@@ -49,12 +49,12 @@ Ordered selection chooses the first eligible route in the saved primary and fall
 
 ## Account sets
 
-Each of OpenAI and Anthropic can hold a second subscription account ([Preview](providers.md#two-accounts), [Proposed ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). An account set is one OpenAI account and one Anthropic account. Set 1 holds the two first sign-ins and set 2 holds the two second accounts. A provider with one account lends it to both sets. Google, Grok and Local belong to both.
+Each of OpenAI and Anthropic can hold a second subscription account ([Preview](providers.md#two-accounts), [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). An account set is one OpenAI account and one Anthropic account. Set 1 holds the two first sign-ins and set 2 holds the two second accounts. A provider with one account lends it to both sets. Google, Grok and Local belong to both.
 
 Rules I hold the router to:
 
 - A thread runs on one set. It resolves exactly one account per provider: the one in its set, or one I assigned by hand on the Crew tab. Ranking sees one account per provider and never an API connection, so no handoff mode weighs account 1 against account 2.
-- A new thread starts on the set whose tightest window has more room, and I can pin new threads to set 1 in Settings. The composer shows the choice and my send confirms it. A recipe names its set, and a loop follows its recipe.
+- A new thread starts on set 1. Settings has a switch, off by default, that balances new threads across sets: with it on, a new thread starts on the set whose tightest window has more room. The composer shows the choice and my send confirms it. A recipe names its set, and a loop follows its recipe.
 - Automatic handoff across providers stays as shipped, inside the thread's set.
 - A limit, a credit pause, a usage stop and the plan's handoff rule never land on the sibling of an account the thread has run on. That holds directly and through another provider, so OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked the same as OpenAI 1 to OpenAI 2.
 - An API connection never joins a set and never receives an automatic move.
