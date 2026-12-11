@@ -201,6 +201,55 @@ test('a second account reads its own usage and credits, and a connection with no
   });
 });
 
+// Claim: after a turn on account 2, while the first sign-in's reading is fresh, the read after the
+// turn reads account 2 and leaves the first sign-in alone. Account 2's turn spends none of the first
+// sign-in's window, so it moves no floor there and that reading stays fresh.
+test('a read after a set 2 turn reads account 2 and leaves the first sign-in fresh', async (t) => {
+  const { controller, id, run, requests, draft, profileId, clock } = await withHomes(t, (own) => ({
+    'codex-home': { account: chatgpt('one@example.test'), limits: limits(10) },
+    [own]: { account: chatgpt('two@example.test'), limits: limits(25) },
+  }));
+  await run('ProveConnection', { connectionId: id });
+  const { id: taskId } = (await controller.execute(draft as never, 'local-owner')).entity as {
+    id: string;
+  };
+  const internals = controller as unknown as {
+    readingFresh(family: string): boolean;
+    readAndSweep(family: string, taskId: string): Promise<unknown> | undefined;
+  };
+  assert.equal(internals.readingFresh('openai'), true);
+  const floor = controller.store.readingFloor('openai');
+  clock.advance(1000);
+  controller.store.transaction(() =>
+    controller.store.putConnectionAssignment(
+      { taskId, role: 'thread', family: 'openai', connectionId: id },
+      clock.now(),
+    ),
+  );
+  // Account 2's turn as the usage log records it, ended after the first sign-in's reading.
+  controller.store.db
+    .prepare(
+      `INSERT INTO turn_usage (turn_id, project_id, task_id, family, model, effort, graph_kind,
+         flight, unit, anchor, account, pair, body, started_at, ended_at)
+       SELECT 'trn_two', json_extract(body,'$.projectId'), id, 'openai', 'm', 'default', NULL,
+         'glide', 'send', 'trn_two', ?2 || '#0', 'open', '{}', ?3, ?3
+       FROM entities WHERE id=?1`,
+    )
+    .run(taskId, id, clock.now());
+  const before = requests().length;
+
+  await internals.readAndSweep('openai', taskId);
+  assert.deepEqual(
+    requests()
+      .slice(before)
+      .filter((request) => request.method === 'account/rateLimits/read')
+      .map((request) => request.home),
+    [profileId],
+  );
+  assert.equal(controller.store.readingFloor('openai'), floor);
+  assert.equal(internals.readingFresh('openai'), true);
+});
+
 test('a client that never answers the sign-in is stopped and the command settles', async (t) => {
   const { run, id, children } = await withHomes(
     t,
