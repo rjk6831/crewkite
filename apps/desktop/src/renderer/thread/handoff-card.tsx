@@ -428,8 +428,9 @@ export function BudgetStopCard({
   const cap = state.reached === 'cap';
   const limit = (cap ? state.cap : state.budget) ?? 0;
   const spent = cap ? state.capCounted : state.counted;
-  // A new limit at or under what the month already spent would refuse the next turn again.
-  const floor = Math.max(limit, spent);
+  // A new limit at or under what the month already spent would refuse the next turn again. It is
+  // rounded up to the cent, so the check and the hint name the same amount.
+  const floor = Math.ceil(Math.max(limit, spent) / 10_000) * 10_000;
   const name = connection.label ?? `${familyName(connection.family)} ${CONNECTION_COPY.apiLabel}`;
   const after = state.month ? nextMonthStart(state.month) : 'next month';
   const [open, setOpen] = useState<'raise' | 'wait' | 'hand' | null>(null);
