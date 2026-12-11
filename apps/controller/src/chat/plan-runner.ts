@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import {
+  type AccountSet,
   beforeRun,
   type ChatCatalogRead,
   type ChatCheck,
@@ -54,6 +55,7 @@ import {
   stepTurn,
 } from '../recipes/events.ts';
 import { featureCommands, verifiedFeature } from '../recipes/feature-checks.ts';
+import { NO_SECOND_ACCOUNT } from './account-routes.ts';
 import { listChanges, readScratchCandidates } from './changes.ts';
 import {
   type CheckStage,
@@ -275,10 +277,15 @@ export type PlanHost = {
   /**
    * Whether a turn is open on the route a turn of this role on this family would run on, in any
    * thread, this one included. A route is the assigned connection, else the family (ADR 0075).
+   * With `slice`, the route that slice resolves on its own set (ADR 0077).
    */
-  familyBusy: (taskId: string, family: ChatFamily, role: ChatRole) => boolean;
+  familyBusy: (taskId: string, family: ChatFamily, role: ChatRole, slice?: number) => boolean;
   /** The route a turn of this role on this family runs on, so two slices on one route take turns. */
-  routeOf: (taskId: string, family: ChatFamily, role: ChatRole) => string;
+  routeOf: (taskId: string, family: ChatFamily, role: ChatRole, slice?: number) => string;
+  /** Whether the home holds a second account on this provider. Absent means none. */
+  secondAccount?: (family: ChatFamily) => boolean;
+  /** The account set a recipe's run names, the default for its plans' slices. */
+  recipeSet?: (taskId: string) => AccountSet | undefined;
   /**
    * Whether landing this role on this family would put the thread on the sibling of an account it
    * ran on. The plan's handoff rule skips such a family. Absent means never.
@@ -288,7 +295,12 @@ export type PlanHost = {
    * The family is out of included allowance and its credit switch is off, so a turn of this role
    * there would spend credits the person did not allow. Absent means never.
    */
-  creditsPaused?: (taskId: string, selection: ChatModelSelection, role: ChatRole) => boolean;
+  creditsPaused?: (
+    taskId: string,
+    selection: ChatModelSelection,
+    role: ChatRole,
+    slice?: number,
+  ) => boolean;
   /** Where an automatic handoff would move this role's work off `from`, or null. */
   nextFamily?: (
     taskId: string,
@@ -1170,6 +1182,44 @@ export class PlanRunner {
     return { outcome: 'applied' };
   }
 
+  /**
+   * Put one slice of a proposed plan on an account set, or with null back on the thread's
+   * (ADR 0077). Only the card of the thread's current plan takes it: the model picks `planId` and
+   * can repeat one, so the orchestrator turn must match too. Set 2 needs a second account on the
+   * provider the slice runs on, the rule AssignAccountSet holds the thread to. A plan that has
+   * started keeps every slice's set.
+   */
+  setSliceSet(payload: Payload<'SetChatPlanSliceSet'>): CommandResult {
+    const task = this.host.task(payload.taskId);
+    if (!task) return blocked('task-not-found');
+    const thread = this.host.thread(task.id);
+    const plan = thread.plan;
+    if (
+      !plan ||
+      plan.planId !== payload.planId ||
+      plan.orchestratorTurnId !== payload.orchestratorTurnId
+    )
+      return blocked('plan-not-found', 'Refresh the thread and use the plan card shown.');
+    if (!beforeRun(plan))
+      return blocked('plan-started', 'A slice keeps its account set once the plan starts.');
+    const slice = find(plan, payload.sliceId);
+    if (!slice)
+      return blocked('slice-not-found', 'Refresh the thread and use the plan card shown.');
+    const family = slice.assignment?.family;
+    if (payload.accountSet === 2 && !(family && this.host.secondAccount?.(family)))
+      return blocked(...NO_SECOND_ACCOUNT);
+    const { accountSet: _set, ...rest } = slice;
+    const next = payload.accountSet === null ? rest : { ...rest, accountSet: payload.accountSet };
+    this.host.putThread(task, {
+      ...thread,
+      plan: {
+        ...plan,
+        slices: plan.slices.map((value) => (value.id === slice.id ? next : value)),
+      },
+    });
+    return { outcome: 'applied' };
+  }
+
   /** Cancel a proposed plan, or stop a running one. */
   cancel(payload: Payload<'CancelChatPlan'>, effects: Effects): CommandResult {
     const task = this.host.task(payload.taskId);
@@ -1280,7 +1330,12 @@ export class PlanRunner {
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
       sibling: (family, role) => this.host.sibling?.(task.id, family, role) ?? false,
     });
-    const slices = rows.map((row) => this.declaredRow(thread, plan, row));
+    // A recipe's set is each slice's default, so its plans stay on it whatever the thread does.
+    const set = this.host.recipeSet?.(task.id);
+    const slices = rows.map((row) => ({
+      ...this.declaredRow(thread, plan, row),
+      ...(set === undefined ? {} : { accountSet: set }),
+    }));
     // The person may switch to a smaller crew while the orchestrator plans, or before a rerun of
     // its turn. A crew that lacks a role or builder the graph uses leaves the card waiting, and Run
     // refuses with the same line until the crew has it again. A new plan starts with no pick of
@@ -1782,7 +1837,7 @@ export class PlanRunner {
         return;
       }
       const { role } = this.stepStop(thread, slice, slice.lane);
-      if (this.host.familyBusy(task.id, selection.family, role)) continue;
+      if (this.host.familyBusy(task.id, selection.family, role, slice.id)) continue;
       thread = this.openStep(task, thread, slice, selection, effects);
       if (thread.plan?.phase !== 'running') return;
     }
@@ -1792,14 +1847,14 @@ export class PlanRunner {
     const buildRole = (slice: Slice) => (slice.readOnly ? 'ask' : 'assistant');
     const routeOf = (slice: Slice) =>
       slice.assignment
-        ? this.host.routeOf(task.id, slice.assignment.family, buildRole(slice))
+        ? this.host.routeOf(task.id, slice.assignment.family, buildRole(slice), slice.id)
         : undefined;
     const busy = new Set(
       thread.plan.slices.flatMap((slice) => {
         const route = routeOf(slice);
         return slice.assignment &&
           route !== undefined &&
-          this.host.familyBusy(task.id, slice.assignment.family, buildRole(slice))
+          this.host.familyBusy(task.id, slice.assignment.family, buildRole(slice), slice.id)
           ? [route]
           : [];
       }),
@@ -1894,9 +1949,9 @@ export class PlanRunner {
     // switch the way a single turn does. It moves to the family a handoff would pick, or the plan
     // pauses.
     let selection = opening;
-    if (this.host.creditsPaused?.(task.id, selection, role)) {
+    if (this.host.creditsPaused?.(task.id, selection, role, slice.id)) {
       const next = this.host.nextFamily?.(task.id, selection.family, role, facts);
-      if (!next || this.host.familyBusy(task.id, next.family, role)) {
+      if (!next || this.host.familyBusy(task.id, next.family, role, slice.id)) {
         this.halt(task, `slice ${slice.id} needs credits that are off`);
         const text = `Plan paused: ${familyName[selection.family]} is out of included allowance and credit spending is off. Turn it on in Settings or run the slice from the plan card later.`;
         this.host.line(task, text);
@@ -3068,7 +3123,7 @@ export class PlanRunner {
       taker && this.heldWhy(task.id, taker.family, role, facts) === undefined ? taker : null;
     // A slice waiting for a busy taker waits in its lane. The base check reads the whole thread
     // copy, so it runs only once the taker is free.
-    if (free && this.host.familyBusy(task.id, free.family, role)) return null;
+    if (free && this.host.familyBusy(task.id, free.family, role, slice.id)) return null;
     const blocked = free ? (this.host.stopHandoffBlocked?.(task.id, slice.id) ?? null) : null;
     const next = blocked ? null : free;
     if (!next) {

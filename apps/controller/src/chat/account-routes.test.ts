@@ -1038,3 +1038,249 @@ test('a second account has its own credit switch, which a set 2 thread reads', {
   ])
     assert.equal((await set(payload)).reason, 'connection-family');
 });
+
+// Plan lanes on their own set (ADR 0077). Each plan here has read-only slices on the crew's
+// OpenAI builder, so a slice's turn shows the account it ran on and nothing merges.
+const readSlice = (id: number) => ({
+  id,
+  title: `Read part ${id}`,
+  brief: `Read part ${id} of net.mjs.`,
+  files: ['net.mjs'],
+  depends: [],
+  difficulty: 'medium',
+  readOnly: true,
+  doneWhen: [],
+});
+const planReply = (count: number) =>
+  reply(
+    '```json plan\n' +
+      JSON.stringify({
+        planId: 'p1',
+        goal: 'Read net.mjs.',
+        slices: Array.from({ length: count }, (_, index) => readSlice(index + 1)),
+      }) +
+      '\n```',
+  );
+
+/** Puts a builder and an orchestrator on the thread in Balanced and waits for the proposed card. */
+async function proposed(run: ReturnType<typeof home>, orchestrator: ChatFamily = 'openai') {
+  run.act((effects) =>
+    run.service.configure(
+      {
+        taskId: run.taskId,
+        crew: {
+          name: 'Crew',
+          members: [
+            { role: 'builder', selection: on('openai') },
+            { role: 'orchestrator', selection: on(orchestrator) },
+          ],
+        },
+        flightMode: 'balanced',
+      },
+      effects,
+    ),
+  );
+  const card = run.until(() => run.read().thread.plan?.phase === 'proposed');
+  run.send('Make a plan.', on(orchestrator));
+  await card;
+  const plan = run.read().thread.plan;
+  assert.ok(plan);
+  return plan;
+}
+
+const setSlice = (
+  run: ReturnType<typeof home>,
+  plan: { planId: string; orchestratorTurnId: string },
+  sliceId: number,
+  accountSet: AccountSet | null,
+) =>
+  run.act(() =>
+    run.service.setPlanSliceSet({
+      taskId: run.taskId,
+      planId: plan.planId,
+      orchestratorTurnId: plan.orchestratorTurnId,
+      sliceId,
+      accountSet,
+      consent: 'explicit',
+    }),
+  );
+
+const runPlan = async (run: ReturnType<typeof home>) => {
+  const ended = run.until(() =>
+    ['finished', 'stopped'].includes(run.read().thread.plan?.phase ?? ''),
+  );
+  assert.equal(
+    run.act((effects) => run.service.runPlan({ taskId: run.taskId, planId: 'p1' }, effects))
+      .outcome,
+    'applied',
+  );
+  await ended;
+};
+
+const sliceTurns = (run: ReturnType<typeof home>) =>
+  run
+    .read()
+    .turns.filter((turn) => turn.slice !== undefined)
+    .map((turn) => [turn.slice, turn.selection.family, turn.connectionId ?? null])
+    .sort(([a], [b]) => Number(a) - Number(b));
+
+// Claim: a slice's set changes only on the thread's current card before Run. The model picks the
+// plan ID and can repeat it, so another orchestrator turn is refused. Set 2 needs a second account
+// on the slice's provider, as AssignAccountSet does, and a plan that started keeps every set.
+test('a slice set change is refused for another plan, with no second account, and after start', {
+  timeout: 30000,
+}, async (t) => {
+  const run = home(t, {
+    families: [entry('openai', 80)],
+    clients: { openai: [planReply(1), reply('Read it.')] },
+  });
+  const plan = await proposed(run);
+  const other = { ...plan, orchestratorTurnId: `trn_${'9'.repeat(26)}` };
+  const refusals = [
+    [setSlice(run, other, 1, 1), 'plan-not-found'],
+    [setSlice(run, plan, 1, 2), 'no-second-account'],
+  ] as const;
+  for (const [result, reason] of refusals)
+    assert.deepEqual([result.outcome, result.reason], ['blocked', reason]);
+  assert.equal(setSlice(run, plan, 1, 1).outcome, 'applied');
+  assert.equal(run.read().thread.plan?.slices[0]?.accountSet, 1);
+  await runPlan(run);
+  const late = setSlice(run, plan, 1, null);
+  assert.deepEqual([late.outcome, late.reason], ['blocked', 'plan-started']);
+  assert.equal(run.read().thread.plan?.slices[0]?.accountSet, 1);
+});
+
+// Claim: each slice routes by its own set. With the thread on set 1, the slice the person put on
+// set 2 runs on OpenAI account 2, the slice with no set runs on the thread's first sign-in, and
+// the thread's own set and assignments stay as they were.
+test('a slice on set 2 runs on the second account while the thread stays on set 1', {
+  timeout: 30000,
+}, async (t) => {
+  const run = home(t, {
+    families: [entry('openai', 80)],
+    clients: { openai: [planReply(2), reply('Part one.'), reply('Part two.')] },
+    accounts: [[connection(OPENAI_2, 'openai', 'subscription'), weekly(80)]],
+  });
+  const plan = await proposed(run);
+  assert.equal(setSlice(run, plan, 1, 2).outcome, 'applied');
+  await runPlan(run);
+  assert.equal(run.read().thread.plan?.phase, 'finished');
+  assert.deepEqual(sliceTurns(run), [
+    [1, 'openai', OPENAI_2],
+    [2, 'openai', null],
+  ]);
+  assert.equal(run.read().thread.accountSet, undefined);
+  assert.deepEqual(run.store.connectionAssignments(run.taskId), []);
+});
+
+// Claim: the sibling guard holds per slice. A slice on set 2 finds OpenAI account 2 used up with
+// credit spending off, and its set's Anthropic account is the sibling of the Anthropic first
+// sign-in the thread's orchestrator ran on, so the plan pauses and nothing runs there. When the
+// thread never ran on Anthropic, the same slice moves to Anthropic account 2.
+test('a capped slice never lands on the sibling of an account the thread ran on', {
+  timeout: 30000,
+}, async (t) => {
+  for (const ranOnAnthropic of [true, false]) {
+    const orchestrator: ChatFamily = ranOnAnthropic ? 'anthropic' : 'openai';
+    const run = home(t, {
+      families: [entry('openai', 80), entry('anthropic', 80)],
+      clients: {
+        openai: ranOnAnthropic ? [] : [planReply(1)],
+        anthropic: ranOnAnthropic ? [planReply(1)] : [reply('Read it.')],
+      },
+      accounts: [
+        [connection(OPENAI_2, 'openai', 'subscription', { creditSpending: false }), weekly(0)],
+        [connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(80)],
+      ],
+    });
+    const plan = await proposed(run, orchestrator);
+    assert.equal(setSlice(run, plan, 1, 2).outcome, 'applied');
+    await runPlan(run);
+    const label = ranOnAnthropic ? 'after the thread ran on Anthropic 1' : 'on a fresh thread';
+    assert.deepEqual(sliceTurns(run), ranOnAnthropic ? [] : [[1, 'anthropic', ANTHROPIC_2]], label);
+    assert.equal(run.read().thread.plan?.phase, ranOnAnthropic ? 'stopped' : 'finished', label);
+  }
+});
+
+// Claim: a recipe's set is each slice's default. Its plan's slices carry the run's set 2 on the
+// card, and the person can still move one lane before Run.
+test("a recipe's run.accountSet is each slice's default until the person changes one", {
+  timeout: 30000,
+}, async (t) => {
+  const run = home(t, {
+    families: [entry('openai', 80)],
+    clients: { openai: [planReply(2)] },
+    accounts: [[connection(OPENAI_2, 'openai', 'subscription'), weekly(80)]],
+  });
+  const recipeId = `rcp_0${'1'.repeat(25)}`;
+  const versionHash = 'a'.repeat(64);
+  const projectId = run.fixtures.task.projectId;
+  const at = run.clock.now();
+  run.store.transaction(() => {
+    run.store.putRecipe({
+      id: recipeId,
+      projectId,
+      path: '.crewkite/recipes/read.json',
+      version: 1,
+      versionHash,
+      updatedAt: at,
+    });
+    run.store.putRecipeVersion(
+      recipeId,
+      1,
+      versionHash,
+      {
+        schema: 1,
+        name: 'Read',
+        description: '',
+        shape: 'change',
+        crew: {
+          name: 'Crew',
+          members: [
+            { role: 'builder', selection: on('openai') },
+            { role: 'orchestrator', selection: on('openai') },
+          ],
+        },
+        run: {
+          flightMode: 'balanced',
+          permissionPolicy: 'ask',
+          handoff: { auto: false, mode: 'most-left' },
+          accountSet: 2,
+          maxSlices: 4,
+        },
+        checks: [],
+        trigger: { kind: 'manual' },
+        budget: null,
+        work: null,
+      },
+      at,
+    );
+    run.store.putRecipeRun({
+      id: `rrn_0${'1'.repeat(25)}`,
+      recipeId,
+      projectId,
+      taskId: run.taskId,
+      version: 1,
+      versionHash,
+      origin: 'manual',
+      item: null,
+      state: 'running',
+      findings: null,
+      changedFiles: null,
+      reason: null,
+      startedAt: at,
+      endedAt: null,
+      allowance: { start: [], end: null },
+    });
+  });
+  const plan = await proposed(run);
+  assert.deepEqual(
+    plan.slices.map((slice) => slice.accountSet),
+    [2, 2],
+  );
+  assert.equal(setSlice(run, plan, 2, 1).outcome, 'applied');
+  assert.deepEqual(
+    run.read().thread.plan?.slices.map((slice) => slice.accountSet),
+    [2, 1],
+  );
+});
