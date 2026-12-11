@@ -360,22 +360,50 @@ test('a thread sees one account per provider, and an API connection reaches no e
   assert.deepEqual(withApi, base);
 });
 
-// Claim: a second account brings its own credit reading. A reached limit lifts once every window
-// that read zero in that reading has reset, the way the first sign-in's lifts at its reset, and
-// stands until the next reading when no such window names a reset.
-test('a second account reads its own credits, and a reached limit lifts at its spent windows reset', () => {
+// Claim: a second account brings its own credit reading, read the way the first sign-in's is. The
+// credits belong to the codex bucket, else the first bucket stored. A reached limit lifts at the
+// latest reset among that bucket's windows at zero, and stands until the next reading when none of
+// them names a reset. A window at zero in another bucket lifts nothing.
+test('a second account reads its own credits, and a reached limit lifts at its bucket reset', () => {
   const credits = (limitReached: boolean): ChatCredits => ({
     state: 'none',
     balance: '0',
     limitReached,
     observedAt: NOW,
   });
+  const window = (windowId: string, percent: number, resetsAt: string | null) => ({
+    ...weekly(percent, resetsAt)[0],
+    windowId,
+  });
   const rows: [string, ChatCredits | undefined, ConnectionUsageWindow[], ChatCredits | null][] = [
-    ['no credit reading', undefined, weekly(40), null],
-    ['not reached', credits(false), weekly(40), credits(false)],
-    ['reached, reset ahead', credits(true), weekly(0, inHours(2)), credits(true)],
-    ['reached, reset passed', credits(true), weekly(0, inHours(-1)), credits(false)],
-    ['reached, no window at zero', credits(true), weekly(40, inHours(-1)), credits(true)],
+    ['no credit reading', undefined, [window('codex:primary', 40, null)], null],
+    ['not reached', credits(false), [window('codex:primary', 40, null)], credits(false)],
+    ['reset ahead', credits(true), [window('codex:primary', 0, inHours(2))], credits(true)],
+    ['reset passed', credits(true), [window('codex:primary', 0, inHours(-1))], credits(false)],
+    [
+      'latest reset ahead',
+      credits(true),
+      [window('codex:primary', 0, inHours(-1)), window('codex:secondary', 0, inHours(2))],
+      credits(true),
+    ],
+    [
+      'zero window names no reset',
+      credits(true),
+      [window('codex:primary', 0, null)],
+      credits(true),
+    ],
+    [
+      'zero window in another bucket',
+      credits(true),
+      [window('codex:primary', 40, inHours(-1)), window('spark:primary', 0, inHours(-1))],
+      credits(true),
+    ],
+    [
+      'no codex bucket, the first one counts',
+      credits(true),
+      [window('alpha:primary', 0, inHours(-1)), window('beta:primary', 0, inHours(2))],
+      credits(false),
+    ],
   ];
   const two = connection(OPENAI_2, 'openai', 'subscription');
   for (const [name, stored, windows, expected] of rows) {

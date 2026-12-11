@@ -31,18 +31,24 @@ export type AccountReading = {
 };
 
 /**
- * An account's credit reading as of now. A reached limit lifts once every window that read zero
- * in the same reading has reset, the way the first sign-in's lifts at its reset. With no such
- * window the reading stands until the next one.
+ * An account's credit reading as of now, read the way the first sign-in's is. Credits belong to
+ * one bucket of the reading: `codex` when a window names it, else the first bucket stored. A
+ * reached limit lifts at the latest reset among that bucket's windows that read zero, ignoring a
+ * window with no reset. With no such reset it stands until the next reading.
  */
 function currentCredits(reading: AccountReading | undefined, nowMs: number): ChatCredits | null {
   const credits = reading?.credits;
   if (!reading || !credits?.limitReached) return credits ?? null;
-  const spent = reading.windows.filter((window) => window.percent === 0);
-  const lifted =
-    spent.length > 0 &&
-    spent.every((window) => window.resetsAt !== null && Date.parse(window.resetsAt) <= nowMs);
-  return lifted ? { ...credits, limitReached: false } : credits;
+  const buckets = reading.windows.map((window) => window.windowId.split(':')[0]);
+  const bucket = buckets.includes('codex') ? 'codex' : buckets[0];
+  const resets = reading.windows
+    .filter((window) => window.windowId.startsWith(`${bucket}:`) && window.percent === 0)
+    .flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
+    .sort();
+  const reset = resets.at(-1);
+  return reset !== undefined && Date.parse(reset) <= nowMs
+    ? { ...credits, limitReached: false }
+    : credits;
 }
 
 /**
