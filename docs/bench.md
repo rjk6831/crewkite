@@ -45,7 +45,7 @@ Other options:
 - `--scripted` replaces the provider with a scripted adapter that writes each task's solution files. I use it in CI to test the mechanics. A scripted run says nothing about any model.
 - `--tasks-dir <folder>` adds a folder of task files. Give it more than once to add several.
 
-A run writes `<run id>.json` and `<run id>.md` in the output folder. `pnpm bench report <run.json>` renders the table again from the JSON, for example after I fill in `bugsFoundAfter`, `spendUsd` or `stalls`.
+A run writes `<run id>.json` and `<run id>.md` in the output folder. `pnpm bench report <run.json>` renders the table again from the JSON, for example after I fill in `bugsFoundAfter`. That table has no spend or stall columns. They show only in `pnpm bench compare`.
 
 ## Task files
 
@@ -87,7 +87,7 @@ The question I want answered is what the crew buys over one subscription on its 
 |---------------|-------|
 | One subscription alone | One provider, one account, one thread. No handoff. |
 | The crew | Several providers, with the crew's roles and automatic handoff on a limit. One account per provider. |
-| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). A thread moves to set 2 only when I click Continue. |
+| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. |
 | Local | One model on this machine through the Local route. |
 
 Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints one row per configuration:
@@ -98,7 +98,7 @@ Each configuration is one or more run files with the same `--configuration` name
 - wall time of the turns;
 - time stalled at limits, the sum of each task's `stalls` intervals.
 
-`compare` refuses a run file with no configuration. The repository holds four small fixture files in `packages/bench/fixtures`, one per configuration, so the report has something to read in tests. Their numbers are made up and say nothing about any model.
+`compare` refuses a run file with no configuration and refuses to mix scripted and live runs in one row. A scripted row carries "(scripted)" in its label. The repository holds four small fixture files in `packages/bench/fixtures`, one per configuration, so the report has something to read in tests. Their numbers are made up and say nothing about any model.
 
 The runner drives one thread on one model today. The subscription alone and Local configurations run with the flags above. The two crew configurations need the runner to build a crew and an account set on the thread, and I have not built that. Until I do, those rows stay empty. I fill `spendUsd` and `stalls` in by hand after a run, the same way I fill `bugsFoundAfter`.
 

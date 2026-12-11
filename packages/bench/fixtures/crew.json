@@ -7,7 +7,7 @@
   "configuration": "crew",
   "selection": {
     "family": "openai",
-    "model": "model-a",
+    "model": "fixture-model",
     "effort": "medium"
   },
   "reviewStep": false,
@@ -23,26 +23,26 @@
       "difficulty": "medium",
       "verified": true,
       "baseFailure": "assertion",
-      "outcome": "passed",
+      "outcome": "failed",
       "turn": {
         "state": "done",
         "failure": null
       },
-      "wallMs": 540000,
-      "tokensIn": 150000,
-      "tokensOut": 26000,
+      "wallMs": 620000,
+      "tokensIn": 130000,
+      "tokensOut": 21000,
       "changedFiles": 2,
       "checks": [
         {
           "name": "hidden-tests",
           "command": "node",
           "args": ["--test", "hidden.test.ts"],
-          "passed": true,
-          "exitCode": 0,
+          "passed": false,
+          "exitCode": 1,
           "timedOut": false,
           "durationMs": 900,
           "missingModule": false,
-          "tail": "ok"
+          "tail": "1 failing"
         }
       ],
       "review": null,
@@ -59,40 +59,9 @@
         "state": "done",
         "failure": null
       },
-      "wallMs": 700000,
-      "tokensIn": 210000,
-      "tokensOut": 33000,
-      "changedFiles": 2,
-      "checks": [
-        {
-          "name": "hidden-tests",
-          "command": "node",
-          "args": ["--test", "hidden.test.ts"],
-          "passed": true,
-          "exitCode": 0,
-          "timedOut": false,
-          "durationMs": 900,
-          "missingModule": false,
-          "tail": "ok"
-        }
-      ],
-      "review": null,
-      "bugsFoundAfter": null,
-      "spendUsd": 0
-    },
-    {
-      "taskId": "saved-prompts-store",
-      "difficulty": "hard",
-      "verified": true,
-      "baseFailure": "assertion",
-      "outcome": "passed",
-      "turn": {
-        "state": "done",
-        "failure": null
-      },
-      "wallMs": 1100000,
-      "tokensIn": 380000,
-      "tokensOut": 52000,
+      "wallMs": 880000,
+      "tokensIn": 190000,
+      "tokensOut": 30000,
       "changedFiles": 2,
       "checks": [
         {
@@ -112,10 +81,45 @@
       "spendUsd": 0,
       "stalls": [
         {
-          "startedAt": "2026-12-12T10:30:00.000Z",
-          "endedAt": "2026-12-12T10:42:00.000Z"
+          "startedAt": "2026-12-12T09:40:00.000Z",
+          "endedAt": "2026-12-12T10:00:00.000Z"
+        },
+        {
+          "startedAt": "2026-12-12T10:20:00.000Z",
+          "endedAt": "2026-12-12T10:30:00.000Z"
         }
       ]
+    },
+    {
+      "taskId": "saved-prompts-store",
+      "difficulty": "hard",
+      "verified": true,
+      "baseFailure": "assertion",
+      "outcome": "passed",
+      "turn": {
+        "state": "done",
+        "failure": null
+      },
+      "wallMs": 1180000,
+      "tokensIn": 300000,
+      "tokensOut": 44000,
+      "changedFiles": 2,
+      "checks": [
+        {
+          "name": "hidden-tests",
+          "command": "node",
+          "args": ["--test", "hidden.test.ts"],
+          "passed": true,
+          "exitCode": 0,
+          "timedOut": false,
+          "durationMs": 900,
+          "missingModule": false,
+          "tail": "ok"
+        }
+      ],
+      "review": null,
+      "bugsFoundAfter": null,
+      "spendUsd": 0
     }
   ],
   "exclusions": []

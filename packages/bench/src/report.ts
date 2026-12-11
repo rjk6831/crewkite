@@ -235,12 +235,16 @@ export function compare(reports: readonly RunReport[]) {
   return CONFIGURATIONS.flatMap((configuration) => {
     const runs = reports.filter((report) => report.configuration === configuration);
     if (runs.length === 0) return [];
+    // A scripted run says nothing about a model, so it never shares a row with a live one.
+    if (new Set(runs.map((run) => run.mode)).size > 1)
+      throw new Error(`Configuration ${configuration} mixes scripted and live runs.`);
     const results = runs.flatMap((report) => report.results);
     const solved = results.filter((result) => result.outcome === 'passed').length;
     const spend = sum(results.map((result) => result.spendUsd ?? null));
     return [
       {
         configuration,
+        scripted: runs[0]?.mode === 'scripted',
         requested: runs.reduce((total, run) => total + summarize(run).requested, 0),
         ran: results.length,
         solved,
@@ -278,7 +282,7 @@ export function renderComparison(reports: readonly RunReport[]): string {
   ];
   const minutes = (ms: number) => `${(ms / 60_000).toFixed(1)} min`;
   const rows = compare(reports).map((row) => [
-    LABELS[row.configuration],
+    `${LABELS[row.configuration]}${row.scripted ? ' (scripted)' : ''}`,
     `${row.ran} of ${row.requested}`,
     String(row.solved),
     row.solved === 0

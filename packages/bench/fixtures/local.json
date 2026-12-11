@@ -7,7 +7,7 @@
   "configuration": "local",
   "selection": {
     "family": "local",
-    "model": "model-l",
+    "model": "fixture-model",
     "effort": "medium"
   },
   "reviewStep": false,
@@ -28,7 +28,7 @@
         "state": "done",
         "failure": null
       },
-      "wallMs": 1500000,
+      "wallMs": 590000,
       "tokensIn": null,
       "tokensOut": null,
       "changedFiles": 2,
@@ -54,12 +54,12 @@
       "difficulty": "medium",
       "verified": true,
       "baseFailure": "assertion",
-      "outcome": "failed",
+      "outcome": "passed",
       "turn": {
         "state": "done",
         "failure": null
       },
-      "wallMs": 1800000,
+      "wallMs": 890000,
       "tokensIn": null,
       "tokensOut": null,
       "changedFiles": 2,
@@ -68,12 +68,12 @@
           "name": "hidden-tests",
           "command": "node",
           "args": ["--test", "hidden.test.ts"],
-          "passed": false,
-          "exitCode": 1,
+          "passed": true,
+          "exitCode": 0,
           "timedOut": false,
           "durationMs": 900,
           "missingModule": false,
-          "tail": "1 failing"
+          "tail": "ok"
         }
       ],
       "review": null,
@@ -90,7 +90,7 @@
         "state": "done",
         "failure": null
       },
-      "wallMs": 1800000,
+      "wallMs": 1210000,
       "tokensIn": null,
       "tokensOut": null,
       "changedFiles": 2,

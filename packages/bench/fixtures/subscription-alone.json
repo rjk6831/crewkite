@@ -7,7 +7,7 @@
   "configuration": "subscription-alone",
   "selection": {
     "family": "openai",
-    "model": "model-a",
+    "model": "fixture-model",
     "effort": "medium"
   },
   "reviewStep": false,
@@ -78,13 +78,7 @@
       ],
       "review": null,
       "bugsFoundAfter": null,
-      "spendUsd": 0,
-      "stalls": [
-        {
-          "startedAt": "2026-12-12T09:20:00.000Z",
-          "endedAt": "2026-12-12T10:10:00.000Z"
-        }
-      ]
+      "spendUsd": 0
     },
     {
       "taskId": "saved-prompts-store",

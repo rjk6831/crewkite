@@ -1,15 +1,15 @@
 # Terms
 
-This page says how CrewKite stands with each provider: how you sign in, what I built it never to do, what stays with you, and when I last read the provider's terms. The details and the links to each provider's own pages are in [Provider routes](providers.md). I am not a lawyer, and a provider can change its terms after the date I give. Read the terms of your own account.
+This page says how CrewKite stands with each provider: how you sign in, what CrewKite never does, what stays with you, and when I last read the provider's terms. The details and the links to each provider's own pages are in [Provider routes](providers.md). I am not a lawyer, and a provider can change its terms after the date I give. Read the terms of your own account.
 
 ## What CrewKite never does
 
 These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) records the rule.
 
-- It handles no token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token.
-- It runs no proxy. The controller sends no request to a provider's API. Its only requests toward a provider's hosts download the clients' published builds, and they carry no credentials. The clients make their own requests, to their own provider.
+- It handles no provider token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token. Local is the one exception, and its section says what it holds.
+- It runs no proxy. The controller sends no request to a hosted provider's API. Its only requests toward a provider's hosts download the clients' published builds, and they carry no credentials. The clients make their own requests, to their own provider.
 - It modifies no client. It starts the vendor's build as published and checks the file's digest or signature before each run.
-- It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only your click on Continue moves a thread to the other account set.
+- It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only you move a running thread to the other set, with Continue on set 2 or by choosing the set yourself. A recipe you wrote can name set 2 for its runs.
 - It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one.
 - It never buys credits, tops up an account or changes a plan. Spending existing credits is a switch per provider, and it is off until you turn it on.
 
@@ -24,8 +24,8 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 ## Anthropic
 
 - You sign in to Anthropic's client yourself, with your own subscription. CrewKite starts the client you installed and does not run a sign-in for the first account. A second Anthropic account is in Preview. CrewKite shows one line for your terminal that signs that account in to a folder of its own, and the line carries no flag that picks a sign-in method.
-- It passes no API key to the client and keeps the controller's other variables out of its environment. A turn stops before its first request if the client reports an API key source.
-- You are responsible for your Anthropic plan, its limits and the terms that apply to your account. If you hold two paid accounts, you carry the risk under Anthropic's terms. I have not yet confirmed two open points about the second account, which [Anthropic and your account](providers.md#anthropic-and-your-account) lists.
+- It passes no API key to the client and keeps the controller's other variables out of its environment. A turn stops before its first request if the client reports a known API key source.
+- You are responsible for your Anthropic plan, its limits and the terms that apply to your account. If you hold two paid accounts, you carry the risk under Anthropic's terms. I have not yet confirmed two open points about the second account, which [Two accounts](providers.md#two-accounts-1) lists.
 - I read Anthropic's legal and plan pages on 31 October 2026 and its terms and sign-in pages on 9 December 2026. None of them names CrewKite, and Anthropic has not ruled on software that moves a job between one person's two accounts.
 
 ## Google
@@ -37,15 +37,12 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 
 ## Local
 
-- Local has no provider account. It talks to a model server on your computer. CrewKite sends no key, so a server that needs one does not connect.
+- Local has no provider account. It talks to a model server on your computer. A Local server that needs a key gets one only through LM Studio's token entry. On macOS, CrewKite takes the token in a native prompt and keeps it in memory only. It is never saved and is asked for again after a restart. An OpenAI-compatible endpoint is sent no key, so a server that needs one does not connect.
 - The endpoint has to be on this computer or a private network address. A name that resolves anywhere else is refused before the first request.
 - You are responsible for the licenses of the models you run and for what the server does with your data.
-- There are no provider terms to read, so this section has no reading date.
+- I read LM Studio's own post of 8 July 2025 on 31 October 2026. It says the app is free to use at home and at work. See [Provider routes](providers.md#plans-per-family).
 
-## Grok
-
-- Grok is a preview. It runs through Grok's own client on your own Grok sign-in, and CrewKite authenticates with the cached token only. It does not read the client's credential file, and the client's environment holds your home folder and PATH.
-- I have not finished a terms review for it, and I do not call it qualified. [Provider routes](providers.md#grok-build-preview) has what I read on 7 December 2026.
+Grok is a preview, and its terms and sign-in notes are in [Provider routes](providers.md#grok-build-preview).
 
 ## Setup words
 

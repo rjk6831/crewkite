@@ -7,7 +7,7 @@
   "configuration": "crew-two-accounts",
   "selection": {
     "family": "openai",
-    "model": "model-a",
+    "model": "fixture-model",
     "effort": "medium"
   },
   "reviewStep": false,
@@ -28,9 +28,9 @@
         "state": "done",
         "failure": null
       },
-      "wallMs": 520000,
-      "tokensIn": 148000,
-      "tokensOut": 25000,
+      "wallMs": 610000,
+      "tokensIn": 125000,
+      "tokensOut": 20000,
       "changedFiles": 2,
       "checks": [
         {
@@ -59,7 +59,7 @@
         "state": "done",
         "failure": null
       },
-      "wallMs": 690000,
+      "wallMs": 910000,
       "tokensIn": 205000,
       "tokensOut": 32000,
       "changedFiles": 2,
@@ -85,26 +85,26 @@
       "difficulty": "hard",
       "verified": true,
       "baseFailure": "assertion",
-      "outcome": "passed",
+      "outcome": "failed",
       "turn": {
         "state": "done",
         "failure": null
       },
-      "wallMs": 1000000,
-      "tokensIn": 360000,
-      "tokensOut": 50000,
+      "wallMs": 1190000,
+      "tokensIn": 305000,
+      "tokensOut": 46000,
       "changedFiles": 2,
       "checks": [
         {
           "name": "hidden-tests",
           "command": "node",
           "args": ["--test", "hidden.test.ts"],
-          "passed": true,
-          "exitCode": 0,
+          "passed": false,
+          "exitCode": 1,
           "timedOut": false,
           "durationMs": 900,
           "missingModule": false,
-          "tail": "ok"
+          "tail": "1 failing"
         }
       ],
       "review": null,

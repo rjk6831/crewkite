@@ -19,29 +19,39 @@ test('cost per solved task divides spend by solved tasks and shows none when not
   assert.deepEqual(costs, {
     'subscription-alone': 0,
     crew: 0,
-    'crew-two-accounts': 0.5,
+    'crew-two-accounts': 0.75,
     local: null,
   });
   const table = renderComparison(fixtures).split('\n');
-  assert.match(table.find((line) => line.startsWith('| The crew with')) ?? '', /\| \$0\.50 \|/);
-  // Local solved nothing, and its tokens were never reported, so neither shows as zero.
+  assert.match(table.find((line) => line.startsWith('| The crew with')) ?? '', /\| \$0\.75 \|/);
+  // Local reported neither spend nor tokens, so neither shows as zero.
   assert.match(
     table.find((line) => line.startsWith('| Local')) ?? '',
-    /\| none solved \| 0 \(3 unreported\) \| 0 \(3 unreported\) \|/,
+    /\| not reported \| 0 \(3 unreported\) \| 0 \(3 unreported\) \|/,
   );
+  // With no task solved the cost reads none, even where spend was reported.
+  const unsolved = structuredClone(load('crew-two-accounts'));
+  for (const result of unsolved.results) result.outcome = 'failed';
+  assert.match(renderComparison([unsolved]), /\| none solved \|/);
 });
 
 test('time stalled at limits sums the intervals a task waited', () => {
-  const stalled = fixtures[0]?.results[1];
+  const stalled = fixtures[1]?.results[1];
   assert.ok(stalled);
-  assert.equal(stalledMs(stalled), 50 * 60_000);
+  assert.equal(stalledMs(stalled), 30 * 60_000);
   assert.deepEqual(
     compare(fixtures).map((row) => row.stalledMs / 60_000),
-    [50, 12, 0, 0],
+    [0, 30, 0, 0],
   );
 });
 
 test('a run with no configuration cannot be compared', () => {
   const { configuration: _configuration, ...bare } = load('crew');
   assert.throws(() => renderComparison([bare]), /names no configuration/);
+});
+
+test('scripted and live runs never share a row, and a scripted row says so', () => {
+  assert.match(renderComparison(fixtures), /\| Local \(scripted\) \|/);
+  const live = { ...load('crew'), mode: 'live' as const };
+  assert.throws(() => renderComparison([load('crew'), live]), /mixes scripted and live/);
 });

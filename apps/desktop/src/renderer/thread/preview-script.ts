@@ -11,6 +11,7 @@ import type {
   UsageStops,
 } from '@crewkite/contracts';
 import { compactLine } from '@crewkite/contracts';
+import { formatSpan } from '../usage-presentation.ts';
 import {
   BASE,
   catalog,
@@ -632,9 +633,13 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
         const next = payload.selection as ChatModelSelection;
         const from = thread.selection?.family ?? 'openai';
         const limit = payload.reason === 'limit';
+        // The same reset the failure card reads, so the two lines agree on the minute.
+        const resetsAt =
+          Date.parse(turns.findLast(({ failure }) => failure?.resetsAt)?.failure?.resetsAt ?? '') ||
+          Date.now() + 100 * 60_000;
         say(
           { kind: 'system', turnId: null },
-          `Continued on ${familyNames[next.family]} (${next.model}) from ${familyNames[from]}. Reason: ${limit ? 'five-hour limit reached, resets in 1 h 40 min' : 'chosen in the composer'}.`,
+          `Continued on ${familyNames[next.family]} (${next.model}) from ${familyNames[from]}. Reason: ${limit ? `five-hour limit reached, resets in ${formatSpan(resetsAt - Date.now())}` : 'chosen in the composer'}.`,
         );
         setThread({ selection: next });
         // The controller runs the stopped message again on the new provider.
