@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { composeHunks, hunkRanges, lineDiff, textLines } from './hunks.ts';
+import { alignLines, composeHunks, hunkRanges, type Op, textLines } from './hunks.ts';
 
 // Twenty numbered lines, so edits far apart land in separate hunks.
 const base = Array.from({ length: 20 }, (_, index) => `line ${index + 1}\n`).join('');
@@ -11,6 +11,8 @@ const edit = (text: string, changes: Record<number, string | null>) =>
       return change === undefined ? [line] : change === null ? [] : [change];
     })
     .join('');
+// These files are small, so the comparison always finds a script.
+const lineDiff = (a: string[], b: string[]) => alignLines(a, b) as Op[];
 
 test('composing hunks gives the base with exactly the chosen hunks applied', () => {
   const copy = edit(base, { 2: 'line two\n', 10: null, 18: 'line 18\nadded\n' });

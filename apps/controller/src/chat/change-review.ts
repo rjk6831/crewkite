@@ -139,7 +139,7 @@ export function locateHunk(
   if (!entry.old || !entry.next) return { refused: 'hunks-unavailable' };
   const sides = readSides(repository, scratch, entry);
   const diff = fileHunks(path, sides.old, sides.next);
-  if (!diff?.controls) return { refused: 'hunks-unavailable' };
+  if (!diff.controls) return { refused: 'hunks-unavailable' };
   const index = diff.hunks.findIndex((hunk) => hunk.key === key);
   if (index < 0) return { refused: 'hunk-not-found' };
   return {
@@ -246,7 +246,7 @@ export function discardHunk(
   const insert = db.prepare(
     'INSERT OR REPLACE INTO chat_hunk_decisions(task_id,path,hunk,base,blob) VALUES (?,?,?,?,?)',
   );
-  for (const hunk of diff?.controls ? diff.hunks : [])
+  for (const hunk of diff.controls ? diff.hunks : [])
     if (kept.has(hunk.key) && hunk.key !== located.hunks[located.index].key)
       insert.run(at.taskId, path, hunk.key, at.base, entry.next.oid);
 }
@@ -285,7 +285,7 @@ export function acceptedTree(
     if (!sides.next || blobOid(sides.next.content, entry.next.oid.length === 64) !== entry.next.oid)
       throw new Error('A scratch file changed while it was read.');
     const diff = fileHunks(entry.path, sides.old, sides.next);
-    if (!diff?.controls) continue;
+    if (!diff.controls) continue;
     const chosen = new Set(
       diff.hunks.flatMap((hunk, index) => (accepted.has(hunk.key) ? [index] : [])),
     );
