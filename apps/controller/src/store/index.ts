@@ -70,6 +70,8 @@ import {
   type Run,
   type SliceResult,
   SliceResultSchema,
+  type Spend,
+  SpendSchema,
   type Task,
   TimestampSchema,
   type WorkspaceStamp,
@@ -1679,6 +1681,47 @@ export class Store {
         ON CONFLICT(connection_id) DO UPDATE SET usd_micros=excluded.usd_micros,updated_at=excluded.updated_at`,
       )
       .run(connectionId, ApiBudgetMicrosSchema.parse(usdMicros), TimestampSchema.parse(at));
+  }
+
+  /**
+   * One API turn's spend, written when the turn settles and again if its spend changes. The row
+   * stays when the thread is deleted or the connection forgotten.
+   */
+  putApiSpend(turnId: string, connectionId: string, endedAt: string, spend: Spend) {
+    this.recordWrite();
+    this.db
+      .prepare(
+        `INSERT INTO api_spend(turn_id,connection_id,ended_at,spend) VALUES (?,?,?,?)
+        ON CONFLICT(turn_id) DO UPDATE
+        SET connection_id=excluded.connection_id,ended_at=excluded.ended_at,spend=excluded.spend`,
+      )
+      .run(
+        turnId,
+        connectionId,
+        TimestampSchema.parse(endedAt),
+        canonicalJson(SpendSchema.parse(spend)),
+      );
+  }
+
+  /**
+   * Every API turn that ended at or after `fromIso` and before `toIso`, oldest first. Both bounds
+   * and the stored times are UTC ISO strings, so they compare as text.
+   */
+  apiSpendBetween(
+    fromIso: string,
+    toIso: string,
+  ): { turnId: string; connectionId: string; endedAt: string; spend: Spend }[] {
+    return this.db
+      .prepare(
+        'SELECT turn_id,connection_id,ended_at,spend FROM api_spend WHERE ended_at>=? AND ended_at<? ORDER BY ended_at,turn_id',
+      )
+      .all(TimestampSchema.parse(fromIso), TimestampSchema.parse(toIso))
+      .map((row) => ({
+        turnId: row.turn_id as string,
+        connectionId: row.connection_id as string,
+        endedAt: row.ended_at as string,
+        spend: SpendSchema.parse(JSON.parse(row.spend as string)),
+      }));
   }
 
   /** The monthly cap over every API connection together, or null when none is set. */
