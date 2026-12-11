@@ -6,12 +6,12 @@ This page says how CrewKite stands with each provider: how you sign in, what Cre
 
 These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) records the rule.
 
-- It handles no provider token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token. Local is the one exception, and its section says what it holds.
+- It handles no provider token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token. The token of a Local model server on your own machine is the one secret CrewKite can keep, and only if you ask, as the Local section says.
 - It runs no proxy. The controller sends no request to a hosted provider's API. Its only requests toward a provider's hosts download the clients' published builds, and they carry no credentials. The clients make their own requests, to their own provider.
-- It modifies no client. It starts the vendor's build as published and checks the file's digest or signature before each run.
-- It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only you move a running thread to the other set, with Continue on set 2 or by choosing the set yourself. A recipe you wrote can name set 2 for its runs, and a plan lane's set is chosen only by you on the plan card before Run.
-- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one. A monthly budget you set on a connection, or one cap over all of them, stops new turns before they are sent. CrewKite never reads or sets a budget at the provider.
-- It never buys credits, tops up an account or changes a plan. Spending existing credits is a switch per provider, and it is off until you turn it on.
+- It modifies no client. It starts the client you installed, or a copy it fetched itself whose macOS signature names the vendor. Before each launch it checks that the file is the one whose version it read and that no other user can write to it ([ADR 0009](adr/0009-native-client-trust-profile.md)).
+- It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only you move a running thread to the other set, with Continue on set 2 or by choosing the set yourself. A recipe you wrote can name set 2 for its runs. A plan lane runs on the thread's set unless you pick another on the plan card before Run.
+- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one. A monthly budget you set on a connection, or one cap over all of them, stops new turns before they are sent. The budget counts the cost each turn reports. A turn already running finishes, and a turn that reports no cost adds nothing, so spend can pass the budget. CrewKite never reads or sets a budget at the provider.
+- It never buys credits, tops up an account or changes a plan. Spending existing credits is a switch per account, and it is off until you turn it on.
 
 ## OpenAI
 
@@ -23,8 +23,8 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 
 ## Anthropic
 
-- You sign in to Anthropic's client yourself, with your own subscription. CrewKite starts the client you installed and does not run a sign-in for the first account. A second Anthropic account is in Preview. CrewKite shows one line for your terminal that signs that account in to a folder of its own, and the line carries no flag that picks a sign-in method.
-- For an Anthropic API connection, CrewKite sets the Console login method in the connection's own folder before it shows the sign-in line, and reads your subscription sign-ins again after Check sign-in. The guard is meant to keep a keyless Console sign-in from signing out your other logins. I have not run the live check, so I treat it as untested against the real client.
+- You sign in to Anthropic's client yourself, with your own subscription. CrewKite starts the client you installed, or its own copy fetched from Anthropic's release host, and does not run a sign-in for the first account. A second Anthropic account is in Preview. CrewKite shows one line for your terminal that signs that account in to a folder of its own, and the line carries no flag that picks a sign-in method.
+- For an Anthropic API connection, CrewKite sets the Console login method in the connection's own folder before it shows the sign-in line, and reads your subscription sign-ins again after Check sign-in. If one went signed out, Check sign-in names which one to sign in to again. The guard is meant to keep a keyless Console sign-in from signing out your other logins. I have not run the live check, so I treat it as untested against the real client.
 - It passes no API key to the client and keeps the controller's other variables out of its environment. A turn stops before its first request if the client reports a known API key source.
 - You are responsible for your Anthropic plan, its limits and the terms that apply to your account. If you hold two paid accounts, you carry the risk under Anthropic's terms. I have not yet confirmed two open points about the second account, which [Two accounts](providers.md#two-accounts-1) lists.
 - I read Anthropic's legal and plan pages on 31 October 2026 and its terms and sign-in pages on 9 December 2026. None of them names CrewKite, and Anthropic has not ruled on software that moves a job between one person's two accounts.
@@ -38,8 +38,8 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 
 ## Local
 
-- Local has no provider account. It talks to a model server on your computer. A Local server that needs a key gets one only through LM Studio's token entry. On macOS, CrewKite takes the token in a native prompt and keeps it in memory only. It is never saved and is asked for again after a restart. An OpenAI-compatible endpoint is sent no key, so a server that needs one does not connect.
-- The endpoint has to be on this computer or a private network address. A name that resolves anywhere else is refused before the first request.
+- Local has no provider account. It talks to a model server on your computer. A Local server that needs a key gets one only through LM Studio's token entry, which is macOS only. CrewKite takes the token in a native prompt and the controller keeps it in memory. It is saved only if you turn on Remember the token on this device. The token is then encrypted with a key in the macOS keychain and bound to that one endpoint, and Forget deletes it ([ADR 0043](adr/0043-remember-the-local-token-on-this-device.md)). An OpenAI-compatible endpoint is sent no key, so a server that needs one does not connect.
+- The LM Studio connection is the loopback address on this computer. An OpenAI-compatible endpoint has to be on this computer or a private network address, and a name that resolves anywhere else is refused before the first request.
 - You are responsible for the licenses of the models you run and for what the server does with your data.
 - I read LM Studio's own post of 8 July 2025 on 31 October 2026. It says the app is free to use at home and at work. See [Provider routes](providers.md#plans-per-family).
 

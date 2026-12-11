@@ -24,10 +24,10 @@ test('cost per solved task divides spend by solved tasks and shows none when not
   });
   const table = renderComparison(fixtures).split('\n');
   assert.match(table.find((line) => line.startsWith('| The crew with')) ?? '', /\| \$0\.75 \|/);
-  // Local reported neither spend nor tokens, so neither shows as zero.
+  // Local reported no spend and no tokens, so each reads not reported and never zero.
   assert.match(
     table.find((line) => line.startsWith('| Local')) ?? '',
-    /\| not reported \| 0 \(3 unreported\) \| 0 \(3 unreported\) \|/,
+    /\| not reported \| not reported \| not reported \|/,
   );
   // With no task solved the cost reads none, even where spend was reported.
   const unsolved = structuredClone(load('crew-two-accounts'));

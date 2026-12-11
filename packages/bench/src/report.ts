@@ -263,8 +263,10 @@ export function compare(reports: readonly RunReport[]) {
   });
 }
 
-const known = (value: { total: number; unknown: number }) =>
-  `${value.total}${value.unknown > 0 ? ` (${value.unknown} unreported)` : ''}`;
+const known = (value: { total: number; unknown: number }, tasks: number) =>
+  value.unknown === tasks
+    ? 'not reported'
+    : `${value.total}${value.unknown > 0 ? ` (${value.unknown} unreported)` : ''}`;
 
 export function renderComparison(reports: readonly RunReport[]): string {
   const unlabeled = reports.filter((report) => report.configuration === undefined);
@@ -290,8 +292,8 @@ export function renderComparison(reports: readonly RunReport[]): string {
       : row.costPerSolved === null
         ? 'not reported'
         : `$${row.costPerSolved.toFixed(2)}${row.spend.unknown > 0 ? ` (${row.spend.unknown} tasks unreported)` : ''}`,
-    known(row.tokens.in),
-    known(row.tokens.out),
+    known(row.tokens.in, row.ran),
+    known(row.tokens.out, row.ran),
     minutes(row.wallMs),
     minutes(row.stalledMs),
   ]);

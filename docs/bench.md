@@ -100,7 +100,7 @@ Each configuration is one or more run files with the same `--configuration` name
 
 `compare` refuses a run file with no configuration and refuses to mix scripted and live runs in one row. A scripted row carries "(scripted)" in its label. The repository holds four small fixture files in `packages/bench/fixtures`, one per configuration, so the report has something to read in tests. Their numbers are made up and say nothing about any model.
 
-The runner drives one thread on one model today. The subscription alone and Local configurations run with the flags above. The two crew configurations need the runner to build a crew and an account set on the thread, and I have not built that. Until I do, those rows stay empty. I fill `spendUsd` and `stalls` in by hand after a run, the same way I fill `bugsFoundAfter`.
+The runner drives one thread on one model today. The subscription alone and Local configurations run with the flags above. The two crew configurations need the runner to build a crew and an account set on the thread, and I have not built that, so `--configuration` refuses `crew` and `crew-two-accounts` for now and those rows stay empty. When they exist, lanes that wait at a limit at the same time each count their own stall. I fill `spendUsd` and `stalls` in by hand after a run, the same way I fill `bugsFoundAfter`.
 
 ## Results
 

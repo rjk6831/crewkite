@@ -181,6 +181,10 @@ export async function main(
       !(CONFIGURATIONS as readonly string[]).includes(configuration)
     )
       throw new UsageError(`Give --configuration as one of ${CONFIGURATIONS.join(', ')}.`);
+    if (configuration === 'crew' || configuration === 'crew-two-accounts')
+      throw new UsageError(
+        'The runner drives one thread on one model and does not build a crew yet, so it cannot record this configuration.',
+      );
     const minutes = Number(values['timeout-minutes'] ?? 30);
     if (!Number.isFinite(minutes) || minutes <= 0)
       throw new UsageError('Give --timeout-minutes as a positive number.');
