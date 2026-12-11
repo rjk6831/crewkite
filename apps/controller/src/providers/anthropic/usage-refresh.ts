@@ -749,6 +749,8 @@ export class AnthropicConnectionUsage {
     primaryBusy: () => boolean;
     schedule?: Schedule;
     reader?: Parameters<typeof startAnthropicUsageReader>[1];
+    /** Runs after a reading lands, so a turn's usage pair can close on it (ADR 0069). */
+    onRead?: () => void;
   };
   constructor(options: AnthropicConnectionUsage['options']) {
     this.options = options;
@@ -807,7 +809,7 @@ export class AnthropicConnectionUsage {
           reading.windows.length &&
           !this.closed &&
           store.connection(connection.connectionId)
-        )
+        ) {
           store.transaction(() =>
             store.putConnectionUsage(
               connection.connectionId,
@@ -816,6 +818,8 @@ export class AnthropicConnectionUsage {
               connectionCredits(reading),
             ),
           );
+          this.options.onRead?.();
+        }
       } catch {
         // A failed read keeps the last one. The next sweep tries again.
       } finally {

@@ -8,6 +8,7 @@ import {
   type ChatTurn,
   ChatTurnSchema,
   type ChatTurnTokens,
+  type Connection,
   type TurnUsage,
 } from '@crewkite/contracts';
 import { BRACKET_MS } from '../chat/analytics.ts';
@@ -331,4 +332,100 @@ test('a forecast counts only finished samples of the same provider, model, effor
     ],
     window: 'five-hour',
   });
+});
+
+// Claim: each route keeps its own samples (ADR 0075). A second account's turn is paired on that
+// account's own readings, its forecast reads only its own rows, and the first sign-in's reads none
+// of them. Another account's turn inside the bracket spends none of this account's allowance, so
+// the pair still stands. A second account with no history reads none and never the first
+// sign-in's, a reconnect to another identity keeps the tokens and drops the percent, and a turn on
+// an API connection records nothing.
+test('a second account forecasts from its own samples and never from the first sign-in', (t) => {
+  const f = usageLog(t);
+  const connection = (connectionId: string, change: Partial<Connection> = {}): Connection => ({
+    connectionId,
+    family: 'anthropic',
+    backend: 'native-client',
+    billingMode: 'subscription',
+    profileId: `account-${connectionId.slice(-2)}`,
+    keepConnected: true,
+    readiness: 'ready',
+    proofGeneration: 1,
+    observedMode: 'subscription',
+    observedAt: at(0),
+    identity: 'two@example.test',
+    ...change,
+  });
+  const two = connection(id('con', 2));
+  const idle = connection(id('con', 3), { identity: 'three@example.test' });
+  const api = connection(id('con', 4), { billingMode: 'api', observedMode: 'api' });
+  const accountReading = (time: string, percent: number) =>
+    f.store.transaction(() =>
+      f.store.putConnectionUsage(
+        two.connectionId,
+        [
+          {
+            windowId: 'five-hour',
+            label: 'Five-hour',
+            percent,
+            resetsAt: RESET,
+            observedAt: time,
+            scope: 'provider',
+          },
+        ],
+        time,
+      ),
+    );
+  f.store.transaction(() => {
+    for (const value of [two, idle, api]) f.store.putConnection(value, at(0));
+  });
+  const ran = (start: number, tokens: number, connectionId?: string) => {
+    f.clock.now = at(start);
+    const turn = f.turn(at(start), connectionId ? { connectionId } : {});
+    f.log.opened(turn, projectId, facts(turn.id));
+    f.clock.now = at(start + 2);
+    f.end(turn, at(start + 2), { input: tokens, output: 0, cacheRead: null, cacheWrite: null });
+    f.log.settled(turn.id);
+    return turn.id;
+  };
+  f.reading(at(-1), 80);
+  ran(0, 100);
+  f.reading(at(3), 70);
+  f.log.sweep();
+  accountReading(at(9), 50);
+  ran(10, 300, two.connectionId);
+  // The first sign-in runs a turn inside account 2's bracket.
+  f.end(f.turn(at(11)), at(12), { input: 1, output: 0, cacheRead: null, cacheWrite: null });
+  f.clock.now = at(13);
+  accountReading(at(13), 45);
+  f.log.sweep();
+  const apiTurn = ran(20, 900, api.connectionId);
+  assert.equal(f.row(apiTurn), undefined);
+
+  const key: UsageKey = {
+    family: 'anthropic',
+    model: 'anthropic-model',
+    effort: 'default',
+    graph: 'solo',
+    flight: 'glide',
+    unit: 'send',
+  };
+  const rows = [
+    ['first sign-in', null, [{ tokens: 100, percent: 10 }]],
+    ['account 2', two, [{ tokens: 300, percent: 5 }]],
+    ['account 3, no history', idle, []],
+    [
+      'account 2 signed in as another identity',
+      { ...two, identity: 'other@example.test' },
+      [{ tokens: 300, percent: null }],
+    ],
+  ] as const;
+  for (const [name, route, samples] of rows) {
+    assert.deepEqual(f.log.samples(key, route).samples, samples, name);
+    assert.equal(
+      f.log.rate('anthropic', key.model, route).window,
+      samples[0]?.percent ? 'five-hour' : null,
+      name,
+    );
+  }
 });

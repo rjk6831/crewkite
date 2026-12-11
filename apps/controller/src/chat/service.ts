@@ -8098,21 +8098,22 @@ export class ChatService {
     for (const { selection: each, slices } of planned) {
       const family = MeteredFamilySchema.safeParse(each.family);
       if (!family.success) continue;
-      // The usage log pairs the first sign-in's readings, so its samples say nothing about a
-      // second account. Until a log of that account's own readings exists the forecast has no
-      // history there, which reads as none and never as the first sign-in's rate.
-      // shortcut: no calibration on a second account. Upgrade: key the turn usage log by account.
-      const second = this.route(task.id, 'assistant', each.family)?.billingMode === 'subscription';
-      const fit = (!second && log?.rate(family.data, each.model)) || { rate: null, window: null };
-      const past = (!second &&
-        log?.samples({
+      // A second account reads only its own samples and rate, so it never borrows the first
+      // sign-in's history (ADR 0075).
+      const route = this.route(task.id, 'assistant', each.family);
+      const second = route?.billingMode === 'subscription' ? route : null;
+      const fit = log?.rate(family.data, each.model, second) ?? { rate: null, window: null };
+      const past = log?.samples(
+        {
           family: family.data,
           model: each.model,
           effort: each.effort,
           graph,
           flight: thread.flightMode,
           unit,
-        })) || { samples: [], window: null };
+        },
+        second,
+      ) ?? { samples: [], window: null };
       const forecast = forecastOf(past.samples, slices.length, fit.rate);
       const window =
         forecast.kind === 'range' && forecast.basis === 'tokens' ? fit.window : past.window;

@@ -1205,6 +1205,15 @@ export class Controller {
       primaryBusy: () => this.anthropicUsage().busy(),
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
+      // A second account's turn closes its usage pair on the first reading of that account after
+      // it ends, which arrives here and not with the person's own read.
+      onRead: () => {
+        try {
+          this.turnUsage().sweep();
+        } catch {
+          // The next settle or read tries again.
+        }
+      },
     });
     // The person's own read is skipped or refused while an account read runs.
     this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);

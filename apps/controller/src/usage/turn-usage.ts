@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import {
   type ChatTurn,
   ChatTurnSchema,
+  type Connection,
   MAX_RESULT_RECORDS,
   type MeteredFamily,
   MeteredFamilySchema,
@@ -12,13 +14,22 @@ import { BRACKET_MS } from '../chat/analytics.ts';
 import type { Store } from '../store/index.ts';
 import type { CalibrationPair, Rate, UsageSample } from './forecast.ts';
 import { fitRate } from './forecast.ts';
-import { endReading, pairStands, type Reading, sharedBracket, startReading } from './pairs.ts';
+import {
+  accountEndReading,
+  accountStartReading,
+  endReading,
+  pairStands,
+  type Reading,
+  sharedBracket,
+  startReading,
+} from './pairs.ts';
 
 // One row per turn on a metered provider that reached its provider (ADR 0069): the reading on
 // each side of it, the tokens its client reported, and the key a forecast matches on. A pair
 // stands only when the two readings bracket the turn alone, the same rule a step's allowance in
-// the results follows. The log reads the journal and writes only its own table. Nothing here
-// calls a provider.
+// the results follows. A second account keeps rows of its own, paired on its own readings, so its
+// forecast never borrows the first sign-in's history (ADR 0075). The log reads the journal and
+// writes only its own table. Nothing here calls a provider.
 
 /** What the service knows about a turn that the row cannot read from the turn itself. */
 export type TurnUsageFacts = Pick<
@@ -52,6 +63,17 @@ const total = (tokens: TurnUsage['tokens']) =>
   tokens === null
     ? null
     : tokens.input + tokens.output + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0);
+/**
+ * The second account a row's account names, or undefined for the provider's first sign-in, whose
+ * account starts with the provider's own name.
+ */
+const connectionOf = (account: string) => {
+  const head = account.slice(0, account.indexOf('#'));
+  return MeteredFamilySchema.safeParse(head).success ? undefined : head;
+};
+/** The start every account of one route shares: the provider's first sign-in, or a connection. */
+const routePrefix = (family: MeteredFamily, connection: Connection | null) =>
+  `${connection?.connectionId ?? family}#`;
 
 export class TurnUsageLog {
   private readonly deps: { store: Store; now: () => string };
@@ -60,26 +82,41 @@ export class TurnUsageLog {
     this.deps = deps;
   }
 
-  /** The account a reading belongs to: the provider and its sign-in in CrewKite. */
-  account(family: MeteredFamily): string {
-    return `${family}#${this.deps.store.usageEpoch(family)}`;
+  /**
+   * The account a reading belongs to: the provider and its sign-in in CrewKite, or with a second
+   * account its connection and the identity its client reported. A reconnect to another identity
+   * starts a fresh account. A client that names no identity keeps one account per connection.
+   */
+  account(family: MeteredFamily, connection: Connection | null = null): string {
+    if (!connection) return `${family}#${this.deps.store.usageEpoch(family)}`;
+    const identity = connection.identity
+      ? createHash('sha256').update(connection.identity.toLowerCase()).digest('hex').slice(0, 16)
+      : 'unnamed';
+    return `${connection.connectionId}#${identity}`;
   }
 
   /**
-   * A turn reached its provider: record it with the reading that stood at its start. Local, a
-   * turn on an assigned connection and a turn that is not open record nothing. Never throws.
+   * A turn reached its provider: record it with the reading that stood at its start, on the
+   * account it ran on. Local, a turn on an API connection and a turn that is not open record
+   * nothing. Never throws.
    */
   opened(turn: ChatTurn, projectId: string, facts: TurnUsageFacts) {
     try {
       const family = MeteredFamilySchema.safeParse(turn.selection.family);
-      if (!family.success || turn.connectionId) return;
+      if (!family.success) return;
+      const connection = turn.connectionId
+        ? this.deps.store.connection(turn.connectionId)
+        : undefined;
+      if (turn.connectionId && connection?.billingMode !== 'subscription') return;
       const now = this.deps.now();
-      const before = startReading(
-        this.deps.store,
-        family.data,
-        turn.selection.model,
-        Date.parse(now),
-      );
+      const before = connection
+        ? accountStartReading(
+            this.deps.store,
+            connection.connectionId,
+            turn.selection.model,
+            Date.parse(now),
+          )
+        : startReading(this.deps.store, family.data, turn.selection.model, Date.parse(now));
       const row = TurnUsageSchema.parse({
         turnId: turn.id,
         projectId,
@@ -89,7 +126,7 @@ export class TurnUsageLog {
         effort: turn.selection.effort,
         role: turn.role,
         ...facts,
-        account: this.account(family.data),
+        account: this.account(family.data, connection ?? null),
         window: before?.windowId.slice(0, 60) ?? null,
         before: before ? reading(before) : null,
         after: null,
@@ -160,7 +197,10 @@ export class TurnUsageLog {
         }
         const before = row.before as NonNullable<TurnUsage['before']>;
         const end = Date.parse(row.endedAt);
-        const after = endReading(store, row.family, row.window ?? '', end);
+        const connection = connectionOf(row.account);
+        const after = connection
+          ? accountEndReading(store, connection, row.window ?? '', end)
+          : endReading(store, row.family, row.window ?? '', end);
         if (!after) {
           if (now - end > BRACKET_MS) this.put({ ...row, pair: 'lost' });
           continue;
@@ -173,32 +213,37 @@ export class TurnUsageLog {
         };
         const stands =
           pairStands(opened, after, end) &&
-          !sharedBracket(store, row.family, row.turnId, opened.at, after.at);
+          !sharedBracket(store, row.family, row.turnId, opened.at, after.at, connection);
         this.put({ ...row, after: reading(after), pair: stands ? 'stands' : 'lost' });
       }
     });
   }
 
   /**
-   * The samples of one key, newest first, one per slice or send: what its turns on this model
-   * and effort spent together, whatever role ran them. Tokens count only when every turn reported
-   * them. The percent counts only when every turn's pair stood on one window under the current
-   * account, and only for samples on the window of the newest measured one, which the forecast
-   * names. A slice or send is a sample only once every turn anchored on it ended done, on any
-   * model: one still running is not done, and one with a turn that failed or was stopped did not
-   * do the work a forecast plans for.
+   * The samples of one key on one route, newest first, one per slice or send: what its turns on
+   * this model and effort spent together, whatever role ran them. A route is the provider's first
+   * sign-in, or with `connection` that second account, and neither reads the other's rows. Tokens
+   * count only when every turn reported them. The percent counts only when every turn's pair stood
+   * on one window under the current account, and only for samples on the window of the newest
+   * measured one, which the forecast names. A slice or send is a sample only once every turn
+   * anchored on it ended done, on any model: one still running is not done, and one with a turn
+   * that failed or was stopped did not do the work a forecast plans for.
    */
-  samples(key: UsageKey): { samples: UsageSample[]; window: string | null } {
+  samples(
+    key: UsageKey,
+    connection: Connection | null = null,
+  ): { samples: UsageSample[]; window: string | null } {
+    const route = routePrefix(key.family, connection);
     const rows = this.deps.store.db
       .prepare(
         `SELECT usage.body AS body FROM turn_usage AS usage
          WHERE usage.family=? AND usage.model=? AND usage.effort=? AND usage.graph_kind IS ?
-           AND usage.flight=? AND usage.unit=?
+           AND usage.flight=? AND usage.unit=? AND substr(usage.account,1,?)=?
            AND NOT EXISTS (SELECT 1 FROM turn_usage AS other WHERE other.anchor=usage.anchor
              AND (other.ended_at IS NULL OR json_extract(other.body,'$.outcome') IS NOT 'done'))
          ORDER BY usage.ended_at DESC`,
       )
-      .all(key.family, key.model, key.effort, key.graph, key.flight, key.unit);
+      .all(key.family, key.model, key.effort, key.graph, key.flight, key.unit, route.length, route);
     const anchors = new Map<string, TurnUsage[]>();
     for (const row of rows) {
       const parsed = this.parse(row.body as string)[0];
@@ -207,7 +252,7 @@ export class TurnUsageLog {
       group.push(parsed);
       anchors.set(parsed.anchor, group);
     }
-    const account = this.account(key.family);
+    const account = this.account(key.family, connection);
     const measured: { tokens: number | null; percent: number | null; window: string | null }[] = [];
     for (const turns of [...anchors.values()].slice(0, NEWEST)) {
       const tokens = turns.map((turn) => total(turn.tokens));
@@ -239,10 +284,15 @@ export class TurnUsageLog {
   }
 
   /**
-   * Percent per token for the model under the current account, on the window its newest standing
-   * pair read, from the standing pairs with tokens of the last FIT_MS, at most NEWEST of them.
+   * Percent per token for the model under the route's current account, on the window its newest
+   * standing pair read, from the standing pairs with tokens of the last FIT_MS, at most NEWEST of
+   * them.
    */
-  rate(family: MeteredFamily, model: string): { rate: Rate | null; window: string | null } {
+  rate(
+    family: MeteredFamily,
+    model: string,
+    connection: Connection | null = null,
+  ): { rate: Rate | null; window: string | null } {
     const since = new Date(Date.parse(this.deps.now()) - FIT_MS).toISOString();
     const rows = this.deps.store.db
       .prepare(
@@ -250,7 +300,7 @@ export class TurnUsageLog {
          WHERE account=? AND model=? AND pair='stands' AND ended_at>=?
          ORDER BY ended_at DESC LIMIT ?`,
       )
-      .all(this.account(family), model, since, NEWEST)
+      .all(this.account(family, connection), model, since, NEWEST)
       .flatMap((row) => this.parse(row.body as string));
     const window = rows[0]?.window ?? null;
     const pairs: CalibrationPair[] = rows
