@@ -353,8 +353,9 @@ export class OpenAiConnectionCommands {
       this.store.transaction(() =>
         this.store.putConnectionUsage(
           connection.connectionId,
-          connectionUsageWindows(read, readAt),
+          connectionUsageWindows(read.windows, readAt),
           readAt,
+          read.credits && { ...read.credits, observedAt: readAt },
         ),
       );
     } finally {

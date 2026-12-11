@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   AccountSet,
   ChatCatalogRead,
+  ChatCredits,
   ChatFamily,
   ChatModelSelection,
   ChatTurn,
@@ -357,6 +358,75 @@ test('a thread sees one account per provider, and an API connection reaches no e
   assert.deepEqual(primary, base);
   const withApi = read({ anthropic: api }, weekly(35));
   assert.deepEqual(withApi, base);
+});
+
+// Claim: a second account brings its own credit reading. A reached limit lifts once every window
+// that read zero in that reading has reset, the way the first sign-in's lifts at its reset, and
+// stands until the next reading when no such window names a reset.
+test('a second account reads its own credits, and a reached limit lifts at its spent windows reset', () => {
+  const credits = (limitReached: boolean): ChatCredits => ({
+    state: 'none',
+    balance: '0',
+    limitReached,
+    observedAt: NOW,
+  });
+  const rows: [string, ChatCredits | undefined, ConnectionUsageWindow[], ChatCredits | null][] = [
+    ['no credit reading', undefined, weekly(40), null],
+    ['not reached', credits(false), weekly(40), credits(false)],
+    ['reached, reset ahead', credits(true), weekly(0, inHours(2)), credits(true)],
+    ['reached, reset passed', credits(true), weekly(0, inHours(-1)), credits(false)],
+    ['reached, no window at zero', credits(true), weekly(40, inHours(-1)), credits(true)],
+  ];
+  const two = connection(OPENAI_2, 'openai', 'subscription');
+  for (const [name, stored, windows, expected] of rows) {
+    const view = threadCatalog(
+      { families: [entry('openai', 90)] },
+      () => two,
+      [{ connectionId: OPENAI_2, windows, readAt: NOW, ...(stored ? { credits: stored } : {}) }],
+      Date.parse(NOW),
+    );
+    assert.deepEqual(view.families[0].credits, expected, name);
+  }
+});
+
+// Claim: the credit gate reads the account the thread resolves. Account 2's stored credit reading
+// says its allowance is used up and its own switch is off. A thread on set 1 runs on the first
+// sign-in as if account 2 had no reading, and the same thread on set 2 is moved off OpenAI by the
+// gate, onto the provider the ranking picks next.
+test('the credit gate reads account 2 credits for a thread on set 2 and not on set 1', {
+  timeout: 30000,
+}, async (t) => {
+  const run = home(t, {
+    families: [entry('openai', 99, null, false), entry('anthropic', 80, null, false)],
+    clients: { openai: [reply('On account 1.')], anthropic: [reply('On Anthropic.')] },
+    accounts: [[connection(OPENAI_2, 'openai', 'subscription', { creditSpending: false }), []]],
+  });
+  run.store.transaction(() =>
+    run.store.putConnectionUsage(OPENAI_2, weekly(60), NOW, {
+      state: 'none',
+      balance: '0',
+      limitReached: true,
+      observedAt: NOW,
+    }),
+  );
+  const first = run.settled(1);
+  run.send('First.', on('openai'));
+  await first;
+  run.clock.advance(1000);
+  assert.equal(run.assign(2).outcome, 'applied');
+  run.clock.advance(1000);
+  const second = run.settled(2);
+  run.send('Second.', on('openai'));
+  await second;
+  assert.deepEqual(run.turns(), [
+    ['done', 'openai', null],
+    ['done', 'anthropic', null],
+  ]);
+  assert.ok(
+    run
+      .read()
+      .messages.some((message) => message.text.startsWith('Continued on Anthropic from OpenAI.')),
+  );
 });
 
 // Claim: the record of accounts a thread ran on holds each subscription account once, counts

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   AnthropicUsageReadingSchema,
   ArtifactSchema,
+  type ChatCredits,
   type ClientVersionStatus,
   type Command,
   CommandIdSchema,
@@ -708,6 +709,20 @@ export function connectionWindows(reading: UsageReading): ConnectionUsageWindow[
 }
 
 /**
+ * The extra usage switch a /usage reading reported, as the credit reading stored with that
+ * account's windows. The first sign-in's switch reads the same way. Null when the read named none.
+ */
+export function connectionCredits(reading: UsageReading): ChatCredits | null {
+  if (!reading.extraUsage) return null;
+  return {
+    state: reading.extraUsage.is_enabled ? 'extra-usage-on' : 'extra-usage-off',
+    balance: null,
+    limitReached: false,
+    observedAt: reading.receivedAt,
+  };
+}
+
+/**
  * The background read of each Anthropic subscription connection, in its own configuration folder.
  * One read runs at a time across the connections, and none starts while the person's own
  * account is being read, so two accounts never overlap. It runs /usage, which sends no prompt.
@@ -798,6 +813,7 @@ export class AnthropicConnectionUsage {
               connection.connectionId,
               connectionWindows(reading),
               reading.receivedAt,
+              connectionCredits(reading),
             ),
           );
       } catch {

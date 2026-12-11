@@ -3,6 +3,7 @@ import {
   accountName,
   allowanceExhausted,
   type ChatCatalogRead,
+  type ChatCredits,
   type ChatFamily,
   type ChatTurn,
   type Connection,
@@ -26,14 +27,30 @@ export type AccountReading = {
   connectionId: string;
   windows: readonly ConnectionUsageWindow[];
   readAt: string | null;
+  credits?: ChatCredits;
 };
 
 /**
+ * An account's credit reading as of now. A reached limit lifts once every window that read zero
+ * in the same reading has reset, the way the first sign-in's lifts at its reset. With no such
+ * window the reading stands until the next one.
+ */
+function currentCredits(reading: AccountReading | undefined, nowMs: number): ChatCredits | null {
+  const credits = reading?.credits;
+  if (!reading || !credits?.limitReached) return credits ?? null;
+  const spent = reading.windows.filter((window) => window.percent === 0);
+  const lifted =
+    spent.length > 0 &&
+    spent.every((window) => window.resetsAt !== null && Date.parse(window.resetsAt) <= nowMs);
+  return lifted ? { ...credits, limitReached: false } : credits;
+}
+
+/**
  * The catalog as one thread sees it. For OpenAI and Anthropic, a family whose resolved route is a
- * second subscription account carries that account's own windows, credit switch and nothing from
- * the first sign-in, so a ranking sees one account per provider. An account with no reading has
- * no windows, which reads as unknown and never as full. An API connection never reaches the
- * entries, and the second account's credit reading is not stored yet, so its credits read as none.
+ * second subscription account carries that account's own windows, credit reading and credit
+ * switch and nothing from the first sign-in, so a ranking, the credit gate and a usage stop see
+ * one account per provider. An account with no reading has no windows and no credits, which read
+ * as unknown and never as full. An API connection never reaches the entries.
  */
 export function threadCatalog(
   catalog: ChatCatalogRead,
@@ -65,7 +82,7 @@ export function threadCatalog(
           return { ...window, percent: current ? window.percent : null };
         }),
         readAt: reading?.readAt ?? null,
-        credits: null,
+        credits: currentCredits(reading, nowMs),
         creditSpending: connection.creditSpending === true,
       };
     }),
