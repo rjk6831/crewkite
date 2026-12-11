@@ -353,10 +353,13 @@ export class OpenAiConnectionCommands {
       this.store.transaction(() =>
         this.store.putConnectionUsage(
           connection.connectionId,
-          connectionUsageWindows(read, readAt),
+          connectionUsageWindows(read.windows, readAt),
           readAt,
+          read.credits && { ...read.credits, observedAt: readAt },
         ),
       );
+      // A turn on this account closes its usage pair on this reading, whatever read asked for it.
+      this.sweepTurnUsage();
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

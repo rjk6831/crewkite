@@ -3,6 +3,7 @@ import {
   accountName,
   allowanceExhausted,
   type ChatCatalogRead,
+  type ChatCredits,
   type ChatFamily,
   type ChatTurn,
   type Connection,
@@ -26,14 +27,36 @@ export type AccountReading = {
   connectionId: string;
   windows: readonly ConnectionUsageWindow[];
   readAt: string | null;
+  credits?: ChatCredits;
 };
 
 /**
+ * An account's credit reading as of now, read the way the first sign-in's is. Credits belong to
+ * one bucket of the reading: `codex` when a window names it, else the first bucket stored. A
+ * reached limit lifts at the latest reset among that bucket's windows that read zero, ignoring a
+ * window with no reset. With no such reset it stands until the next reading.
+ */
+function currentCredits(reading: AccountReading | undefined, nowMs: number): ChatCredits | null {
+  const credits = reading?.credits;
+  if (!reading || !credits?.limitReached) return credits ?? null;
+  const buckets = reading.windows.map((window) => window.windowId.split(':')[0]);
+  const bucket = buckets.includes('codex') ? 'codex' : buckets[0];
+  const resets = reading.windows
+    .filter((window) => window.windowId.startsWith(`${bucket}:`) && window.percent === 0)
+    .flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
+    .sort();
+  const reset = resets.at(-1);
+  return reset !== undefined && Date.parse(reset) <= nowMs
+    ? { ...credits, limitReached: false }
+    : credits;
+}
+
+/**
  * The catalog as one thread sees it. For OpenAI and Anthropic, a family whose resolved route is a
- * second subscription account carries that account's own windows, credit switch and nothing from
- * the first sign-in, so a ranking sees one account per provider. An account with no reading has
- * no windows, which reads as unknown and never as full. An API connection never reaches the
- * entries, and the second account's credit reading is not stored yet, so its credits read as none.
+ * second subscription account carries that account's own windows, credit reading and credit
+ * switch and nothing from the first sign-in, so a ranking, the credit gate and a usage stop see
+ * one account per provider. An account with no reading has no windows and no credits, which read
+ * as unknown and never as full. An API connection never reaches the entries.
  */
 export function threadCatalog(
   catalog: ChatCatalogRead,
@@ -65,7 +88,7 @@ export function threadCatalog(
           return { ...window, percent: current ? window.percent : null };
         }),
         readAt: reading?.readAt ?? null,
-        credits: null,
+        credits: currentCredits(reading, nowMs),
         creditSpending: connection.creditSpending === true,
       };
     }),
