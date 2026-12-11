@@ -559,6 +559,10 @@
 .st-capped {
   color: var(--amber);
 }
+/* A budget or cap that is used up refuses the next turn, so its line reads like the rail's. */
+.st-over {
+  color: var(--red);
+}
 .st-connections {
   display: grid;
   margin: 0;
@@ -605,4 +609,18 @@
 .st-controls .st-connection-label {
   width: var(--st-select-width);
   max-width: 100%;
+}
+/* A budget field: the dollar sign before a short amount, and a note under the whole row. */
+.st-money {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
+.st-controls .st-money input {
+  width: calc(var(--space-30) * 2);
+}
+.st-budget-note {
+  grid-column: 1 / -1;
+  margin: 0;
 }

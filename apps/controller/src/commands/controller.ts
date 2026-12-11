@@ -278,11 +278,7 @@ const FRESH_READING_MS = 30_000;
 // Commands whose contracts are fixed and whose handlers are not built yet. Each answers blocked
 // before any receipt is written, so the same key runs for real once its handler lands. A handler
 // that lands takes its name off this list.
-const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>([
-  'SetApiBudget',
-  'SetApiBudgetCap',
-  'SetChatPlanSliceSet',
-]);
+const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>(['SetChatPlanSliceSet']);
 const notAvailable = (): CommandResult => ({
   outcome: 'blocked',
   reason: 'not-available',
@@ -1058,6 +1054,7 @@ export class Controller {
     this.connectionsRuntime ??= new Connections({
       store: this.store,
       now: this.now,
+      timeZone: this.timeZone,
       // shortcut: borrows a message ID's time-ordered suffix, like findings do. Upgrade: add 'con'
       // to IdPrefix and to the testkit ID helper.
       id: () => `con_${this.id('msg').slice(4)}`,
@@ -1389,6 +1386,7 @@ export class Controller {
       artifacts: this.artifacts,
       home: this.home,
       now: this.now,
+      timeZone: this.timeZone,
       // shortcut: the shared ID helpers have no turn prefix. A fresh message ID lends its
       // time-ordered suffix. Upgrade: add 'trn' to IdPrefix and to the testkit ID helper.
       id: (prefix) => (prefix === 'trn' ? `trn_${this.id('msg').slice(4)}` : this.id(prefix)),
@@ -3629,6 +3627,8 @@ export class Controller {
       case 'SetKeepConnected':
       case 'DisconnectConnection':
       case 'ForgetConnection':
+      case 'SetApiBudget':
+      case 'SetApiBudgetCap':
         return connectionsCommand(this.connections(), command, effects);
       case 'ReadWritingRules':
         return {

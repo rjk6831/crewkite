@@ -226,7 +226,7 @@ import {
   watchCopy,
   withRun,
 } from './checks.ts';
-import { connectionRefusal, UNREPORTED } from './connections.ts';
+import { budgetRefusal, connectionRefusal, UNREPORTED } from './connections.ts';
 import {
   dropStaged,
   FileRefused,
@@ -328,6 +328,8 @@ export type ChatServiceDeps = {
   artifacts: ArtifactFiles;
   home: string;
   now: () => string;
+  /** The zone whose calendar month an API budget covers. Missing: the process's own. */
+  timeZone?: string;
   id: (prefix: 'msg' | 'trn') => string;
   emit: (
     type: Event['type'],
@@ -821,6 +823,8 @@ function holdingLine(
  */
 export class ChatService {
   private readonly deps: ChatServiceDeps;
+  /** The zone whose calendar month an API budget covers, read once at start. */
+  private readonly timeZone: string;
   private readonly live = new Map<string, LiveTurn>();
   /** Thread folders still being removed after their delete answered. */
   private readonly removing = new Set<Promise<void>>();
@@ -894,6 +898,7 @@ export class ChatService {
 
   constructor(deps: ChatServiceDeps) {
     this.deps = deps;
+    this.timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.plans = new PlanRunner(this.planHost());
     this.checks = new ThreadChecks({
       store: deps.store,
@@ -966,6 +971,8 @@ export class ChatService {
       // The oldest queued message goes first. One that cannot start any more, say on a family
       // that is gone, blocks the queue until it is removed, so the person hears about that one.
       const started = this.startQueued(task, effects);
+      // A budget refusal is about the connection, so removing the message would change nothing.
+      if (budgetStop(started)) return started;
       if (started.outcome !== 'applied')
         return blocked('queue-blocked', 'Remove the first queued message, then send again.');
     }
@@ -3792,9 +3799,15 @@ export class ChatService {
       nextFamily: (taskId, from, role, facts) => this.nextFamily(taskId, from, [role], facts),
       assigned: (taskId, family, role) => {
         const connection = this.route(taskId, role, family);
-        return connection
-          ? { billingMode: connection.billingMode, ready: !this.unready(connection) }
-          : null;
+        if (!connection) return null;
+        const unready = this.unready(connection);
+        const refusal = unready?.reason;
+        return {
+          billingMode: connection.billingMode,
+          ready: !unready,
+          // A budget stop holds the slice where it is (ADR 0076).
+          ...(refusal === 'budget-reached' || refusal === 'budget-cap-reached' ? { refusal } : {}),
+        };
       },
       familyBusy: (taskId, family, role) => this.routeBusy(this.routeKeyOf(taskId, role, family)),
       routeOf: (taskId, family, role) => this.routeKeyOf(taskId, role, family),
@@ -4534,12 +4547,15 @@ export class ChatService {
       throw Error(signedOutLine(turn.selection.family));
     const unready = this.unsent(turn);
     if (!unready) return null;
+    // A budget is a limit on use, so its failure reads as one. The stop reason stays an error, so
+    // no limit handoff moves the turn (ADR 0076).
+    const budget = unready.reason?.startsWith('budget-');
     return {
       ...stoppedResult,
       stopReason: 'error',
       failure: chatFailure({
         stage: 'launch',
-        kind: 'signed-out',
+        kind: budget ? 'usage-limit' : 'signed-out',
         message: unready.message,
         nextAction: unready.next,
       }),
@@ -4547,7 +4563,7 @@ export class ChatService {
   }
 
   /** Why a turn's connection can no longer run it, or null for one that can or has none. */
-  private unsent(turn: ChatTurn): { message: string; next: string } | null {
+  private unsent(turn: ChatTurn): { message: string; next: string; reason?: string } | null {
     if (!turn.connectionId) return null;
     const connection = this.deps.store.connection(turn.connectionId);
     if (!connection)
@@ -7220,18 +7236,24 @@ export class ChatService {
     return { outcome: 'applied', revision: task.revision };
   }
 
-  /** Start the oldest queued message. A refusal writes nothing, so the message keeps its place. */
+  /**
+   * Start the oldest queued message. A refusal keeps the message in its place. A budget refusal
+   * also pauses the queue, so after a raise or at the new month nothing queued starts without the
+   * person's Send now (ADR 0076).
+   */
   private startQueued(task: Task, effects: Effects): CommandResult {
     const thread = this.thread(task.id);
     const [first, ...rest] = thread.queued;
     if (!first) return { outcome: 'applied' };
-    return this.begin(
+    const started = this.begin(
       task,
       withQueue(thread, rest),
       this.plans.route(thread, first),
       effects,
       first.id,
     );
+    if (budgetStop(started)) this.putThread(task, { ...this.thread(task.id), queuePaused: true });
+    return started;
   }
 
   /**
@@ -7262,7 +7284,10 @@ export class ChatService {
             text: [
               'The first queued message did not start.',
               started.next,
-              'Remove it to let the next one go.',
+              // A budget pauses the whole queue, and Send now starts it once there is room.
+              budgetStop(started)
+                ? 'The queue is paused. Send now starts it once the budget allows.'
+                : 'Remove it to let the next one go.',
             ]
               .filter(Boolean)
               .join(' '),
@@ -8268,10 +8293,13 @@ export class ChatService {
     );
   }
 
-  /** Why an assigned connection cannot run a turn now, or null when it can. */
+  /** Why an assigned connection cannot run a turn now, its budget included, or null when it can. */
   private unready(connection: Connection) {
     const adapter = this.deps.adapters.get(connection.family);
-    return connectionRefusal(connection, adapter?.connectionModes ?? []);
+    return (
+      connectionRefusal(connection, adapter?.connectionModes ?? []) ??
+      budgetRefusal(this.deps.store, connection, this.deps.now(), this.timeZone)
+    );
   }
 
   private activeLive(taskId: string, turnId: string): LiveTurn | undefined {
@@ -9763,6 +9791,9 @@ export class ChatService {
         'INSERT INTO chat_turns(id,task_id,sequence,body) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',
       )
       .run(value.id, task.id, value.sequence, canonicalJson(value));
+    // An ended API turn's cost goes to the ledger budgets read, which outlives the thread.
+    if (value.connectionId && value.endedAt && value.spend)
+      this.deps.store.putApiSpend(value.id, value.connectionId, value.endedAt, value.spend);
     this.deps.emit('chat.turn', task.id, task.revision, value);
   }
 
@@ -10060,6 +10091,10 @@ function withQueue(thread: ChatThread, queued: ChatQueuedMessage[]): ChatThread 
   const { queuePaused, ...rest } = thread;
   return queued.length && queuePaused ? { ...rest, queued, queuePaused } : { ...rest, queued };
 }
+
+/** A refusal for an API connection's budget or the cap (ADR 0076). */
+const budgetStop = (result: CommandResult) =>
+  result.reason === 'budget-reached' || result.reason === 'budget-cap-reached';
 
 function endedOnLimit(turn: ChatTurn): boolean {
   return turn.stopReason

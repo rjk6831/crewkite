@@ -17,7 +17,14 @@ import {
   isApiConnection,
   observedModeText,
 } from '../../../desktop/src/renderer/settings/connection-view.ts';
-import { spendText } from '../../../desktop/src/renderer/usage-presentation.ts';
+import {
+  apiBudgetState,
+  budgetDollars,
+  budgetLine,
+  capBudgetState,
+  parseDollars,
+  spendText,
+} from '../../../desktop/src/renderer/usage-presentation.ts';
 import { crewkiteHome } from '../settings.ts';
 import { applied, type ChatClient } from './client.ts';
 import {
@@ -43,6 +50,8 @@ export const connectionsHelp = `Usage: crewkite connections [--json] [--home pat
        crewkite connections keep <connection-id> on|off [--json] [--home path]
        crewkite connections disconnect <connection-id> [--json] [--home path]
        crewkite connections forget <connection-id> --confirm [--json] [--home path]
+       crewkite connections budget <connection-id> [<dollars>|off] [--json] [--home path]
+       crewkite connections cap [<dollars>|off] [--json] [--home path]
 
 An API connection bills the provider's API rates to your own key. Each provider runs on your
 subscription unless you assign a connection to a thread or a role with crewkite thread use-api.
@@ -58,6 +67,13 @@ add --subscription adds a second subscription account for that provider, with it
 profile. It is billed, capped and metered on its own, and a limit on one account never moves work
 to the other. Without --confirm it only says what it would do. Run the sign-in line it prints in
 your terminal, then run check. Assign the account to a thread with crewkite thread use-account.
+
+budget prints an API connection's monthly budget and what it spent this month, or sets the
+budget in US dollars, such as 50 or 12.50. off clears it. cap does the same for one cap over
+every API connection together. A month is the calendar month in this computer's time zone. At
+the budget or the cap the next turn on that connection is refused before it is sent, a running
+turn finishes, and nothing moves to another provider on its own. With --json, a read prints the
+ReadConnections result line, whose data.budgets holds the month, the budgets and the spend.
 `;
 
 /** Joins sentences that may or may not end with a period. */
@@ -102,6 +118,9 @@ export function connectionsText(read: ConnectionsRead): string {
           `Keep connected ${connection.keepConnected ? 'on' : 'off'}`,
           second ? null : spendText(spend?.spend ?? null),
         ])}`,
+        ...(read.budgets && isApiConnection(connection)
+          ? [`  ${budgetLine(apiBudgetState(read, connection.connectionId))}`]
+          : []),
         // The OpenAI sign-in is a block of several lines, so each one is indented under the label.
         ...(connection.readiness === 'needs-attention' && line
           ? ['  Sign in:', ...line.line.split('\n').map((row) => `    ${row}`)]
@@ -140,7 +159,7 @@ export async function runConnectionsCommand(
     }
     if (
       extra.length > 0 ||
-      (action !== 'keep' && second !== undefined) ||
+      (action !== 'keep' && action !== 'budget' && second !== undefined) ||
       (action === 'list' && first !== undefined)
     )
       throw new UsageError(
@@ -170,8 +189,15 @@ export async function runConnectionsCommand(
         throw new UsageError(
           `This adds a second ${added.family === 'openai' ? 'OpenAI' : 'Anthropic'} subscription account with its own sign-in folder. It is billed and capped on its own, Two paid accounts on one device carry the risk the provider's terms set. Run it again with --confirm to add it.`,
         );
-    } else if (['check', 'keep', 'disconnect', 'forget'].includes(action)) connectionIdArg(first);
-    else if (action !== 'list') throw new UsageError(`Unknown connections command: ${action}.`);
+    } else if (['check', 'keep', 'disconnect', 'forget', 'budget'].includes(action))
+      connectionIdArg(first);
+    else if (action !== 'list' && action !== 'cap')
+      throw new UsageError(`Unknown connections command: ${action}.`);
+    // A budget or a cap in dollars, off to clear it, or undefined to read it.
+    const amount = action === 'budget' ? second : action === 'cap' ? first : undefined;
+    const usdMicros = amount === undefined || amount === 'off' ? null : parseDollars(amount);
+    if (amount !== undefined && amount !== 'off' && usdMicros === null)
+      throw new UsageError('Give an amount above zero in dollars, such as 50 or 12.50, or off.');
     if (action === 'keep' && second !== 'on' && second !== 'off')
       throw new UsageError('Give on or off after the connection ID.');
     client = await connect(crewkiteHome(values.home));
@@ -185,6 +211,22 @@ export async function runConnectionsCommand(
       return 0;
     };
     const id = first as string;
+    // A budget or cap read prints its line, or with --json the read it came from, which carries
+    // the budgets.
+    const readBudget = async (read: ConnectionsRead, line: string) => {
+      if (json)
+        await io.out(
+          jsonLine(
+            resultLine(
+              'ReadConnections',
+              { outcome: 'applied', data: { kind: 'connections', ...read } },
+              null,
+            ),
+          ),
+        );
+      else await io.out(`${terminalText(line)}\n`);
+      return 0;
+    };
     switch (action) {
       case 'list': {
         const result = await client.send('ReadConnections', {});
@@ -233,6 +275,39 @@ export async function runConnectionsCommand(
           keepConnected: second === 'on',
         });
         return await report('SetKeepConnected', result, `Keep connected ${second}.`);
+      }
+      case 'budget': {
+        const { read, connection } = await findConnection(client, id);
+        const name = terminalText(accountLabel(connection));
+        if (!isApiConnection(connection))
+          throw new UsageError(`${name} is not an API connection. Its provider caps it.`);
+        if (amount === undefined)
+          return await readBudget(read, `${name}: ${budgetLine(apiBudgetState(read, id))}`);
+        const result = await client.send('SetApiBudget', { connectionId: id, usdMicros });
+        return await report(
+          'SetApiBudget',
+          result,
+          usdMicros === null
+            ? `${name} has no budget.`
+            : `${name} has a monthly budget of ${budgetDollars(usdMicros)}.`,
+        );
+      }
+      case 'cap': {
+        if (amount === undefined) {
+          const read = await client.readConnections();
+          return await readBudget(
+            read,
+            `API connections: ${budgetLine(capBudgetState(read), 'cap')}`,
+          );
+        }
+        const result = await client.send('SetApiBudgetCap', { usdMicros });
+        return await report(
+          'SetApiBudgetCap',
+          result,
+          usdMicros === null
+            ? 'API connections have no cap.'
+            : `API connections have a monthly cap of ${budgetDollars(usdMicros)}.`,
+        );
       }
       case 'disconnect': {
         const result = await client.send('DisconnectConnection', { connectionId: id });

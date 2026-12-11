@@ -37,7 +37,7 @@ import { acceptPreview } from './thread/preview-accept.ts';
 import { githubPreview } from './thread/preview-github.ts';
 import { createThreadScript } from './thread/preview-script.ts';
 import { workPreview } from './thread/preview-work.ts';
-import { railCatalog, railCommand } from './thread/rail-preview.ts';
+import { budgetConnections, railCatalog, railCommand } from './thread/rail-preview.ts';
 
 export function createPreviewSource(): DesktopSource {
   const fixtures = createDemoFixtures();
@@ -233,7 +233,7 @@ export function createPreviewSource(): DesktopSource {
   const connections = connectionsPreview(
     named,
     DEMO_TIME,
-    named === 'api-spend' ? apiSpendPreview() : null,
+    named === 'api-spend' ? apiSpendPreview() : budgetConnections(named, fixtures.task.id),
   );
   const scripts = new Map<string, ReturnType<typeof createThreadScript>>();
   // A gh- state, such as ?preview=1&state=gh-open, starts the demo thread accepted and pushed and

@@ -20,8 +20,8 @@
 // and light, with a row reached by the arrow keys, a thread held by a check with its release panel
 // open, and a narrow window. The states mode writes each
 // named state of the provider cards, Accept's required checks, the Work tab, the writing rules,
-// feedback, API connections and usage stops, in dark and light, some at the smallest window and
-// some with keyboard focus. The setup mode writes the Harness card in Settings with every part set up,
+// feedback, API connections, API budgets and usage stops, in dark and light, some at the smallest
+// window and some with keyboard focus. The setup mode writes the Harness card in Settings with every part set up,
 // with some set up and one read failing, and with nothing set up, in dark and light, at the three
 // sizes the recipes mode uses. The settings mode writes each section of both Settings scopes in
 // dark and light, named scope-section, at 1440 by 900 and at the smallest window, plus Providers
@@ -1333,9 +1333,83 @@ touched.push([
     await page.locator('.rail-usage .rail-split').nth(1).locator('.rail-line').last().focus();
   },
 ]);
+// API budgets: each state puts one API connection beside the OpenAI sign-in, a half cell, and
+// one alone on Anthropic, a full line. The limit and cap states also show the thread's card, the
+// warning and cap states the budget lines in Settings, and one shot has keyboard focus on the
+// budget field.
+const budgetStates = [
+  'budget-none',
+  'budget-under',
+  'budget-warning',
+  'budget-limit',
+  'budget-cap',
+  'budget-estimate',
+  'budget-unreported',
+];
+const budgetCard = async (page) => {
+  await railState(page);
+  const card = page.getByRole('region', { name: /^API (budget|cap) reached$/ });
+  await card.waitFor();
+  await into(card);
+};
+for (const name of budgetStates)
+  touched.push([
+    `rail-${name}`,
+    name,
+    name === 'budget-limit' || name === 'budget-cap' ? budgetCard : railState,
+  ]);
+touched.push(
+  [
+    'rail-budget-unreported-hover',
+    'budget-unreported',
+    async (page) => {
+      await railState(page);
+      await page.locator('.rail-usage .rail-line[data-kind="api"]').last().focus();
+    },
+  ],
+  [
+    'rail-budget-limit-half-hover',
+    'budget-limit',
+    async (page) => {
+      await railState(page);
+      await page.locator('.rail-usage .rail-split .rail-line[data-kind="api"]').focus();
+    },
+  ],
+  [
+    'budget-limit-raise',
+    'budget-limit',
+    async (page) => {
+      await budgetCard(page);
+      await button(page, 'Raise budget').click();
+      await page.getByLabel('New monthly budget for Client work in dollars').waitFor();
+    },
+  ],
+  ['budget-settings-warning', 'budget-warning', connectionsSettings],
+  [
+    'budget-settings-cap',
+    'budget-cap',
+    async (page) => {
+      await settingsTab(page, 'Providers');
+      await atTop(page.locator('#st-card-api-cap'));
+    },
+  ],
+  [
+    'focus-budget-field',
+    'budget-under',
+    async (page) => {
+      await connectionsSettings(page);
+      const field = accountsSection(page, 'openai').getByLabel('Monthly budget');
+      await field.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await tabTo(field);
+    },
+  ],
+);
 // The smallest window the app allows.
 const touchedNarrow = [
   ...railStates,
+  ...budgetStates.map((name) => `rail-${name}`),
+  'rail-budget-unreported-hover',
+  'budget-settings-warning',
   'usage-stops-crew',
   'provider-sign-in',
   'check-failed',

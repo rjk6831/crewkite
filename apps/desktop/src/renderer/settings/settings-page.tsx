@@ -23,6 +23,7 @@ import {
 } from './preferences.ts';
 import { ProjectUsageCard } from './project-usage-card.tsx';
 import { PromptsCard } from './prompts-card.tsx';
+import { ApiCapCard } from './provider-accounts.tsx';
 import { useProviderActions } from './provider-actions.ts';
 import { ProviderCardFor } from './provider-cards.tsx';
 import {
@@ -296,6 +297,7 @@ export function SettingsPage({
                 cards
               );
             })}
+            <ApiCapCard source={workspace.source} changed={header} />
           </Panel>
           <Panel id="crews" open={section}>
             <CrewsCard catalog={catalog} projects={projects} />
