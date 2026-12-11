@@ -20,18 +20,24 @@ import { type Connect, failure, type Io, terminalText, UsageError } from './scri
 // one after the other. The command prints the steps and waits while I sign in or click. Then it
 // reads status through the reads the CLI already makes (ReadConnections, ReadChatCatalog and
 // ReadChatThread), suggests a verdict and records mine. It sends no command that changes
-// anything, signs in to nothing and opens no credential store. docs/live-acceptance.md holds the
+// anything, starts no turn, signs in to nothing and opens no credential store. The catalog read
+// can refresh a stale model list, as the desktop's does. docs/live-acceptance.md holds the
 // same checks in full.
 
 export const acceptanceHelp = `Usage: crewkite acceptance [list] [--home path]
        crewkite acceptance run [--only id[,id...]] [--home path]
 
-The live checks I still owe, in the order docs/live-acceptance.md gives. run prints each check's
-steps, waits while you do them, reads status from the controller, and records pass, fail or
-skipped with the evidence in <home>/acceptance/<date>.json. It signs in to nothing and calls no
-provider. A check already recorded as pass or fail today is left alone, and --only runs the
-ones named again. list shows the checks and today's verdicts. Exit status: 0 the walk finished,
-1 failed, 2 it stopped early.
+Walks the live acceptance checks, the ones that need your own accounts and your own clicks, in the
+order docs/live-acceptance.md gives. run prints each check's steps, waits while you do them, reads
+status from the controller and records pass, fail or skipped with the evidence in
+<home>/acceptance/<date>.json. It starts no turn, sends no prompt and signs in to nothing. The
+catalog read can refresh a stale model list, as the desktop does. A check already recorded as
+pass or fail today is left alone. --only runs the ones you name again. list shows the checks and
+today's verdicts.
+
+Exit status: 0 when the walk finished, whatever verdicts you recorded. A check that records fail
+does not change it. 1 when the command itself failed, for example when it cannot reach the
+controller. 2 when the walk stopped early because you typed q or the input ended.
 `;
 
 type Verdict = 'pass' | 'fail' | 'skipped';
@@ -258,11 +264,13 @@ export const CHECKS: readonly Check[] = [
       const lines = rows.map(({ family, connection }) =>
         !connection
           ? `${familyLabel[family]}: no second account.`
-          : connection.identity
-            ? `${familyLabel[family]}: identity reported, ${/^\S+@\S+\.\S+$/.test(connection.identity) ? 'an email address' : 'not an email address'}.`
-            : `${familyLabel[family]}: no identity reported.`,
+          : !subscriptionReady(connection)
+            ? `${familyLabel[family]}: not ready yet, so it is not judged.`
+            : connection.identity
+              ? `${familyLabel[family]}: identity reported, ${/^\S+@\S+\.\S+$/.test(connection.identity) ? 'an email address' : 'not an email address'}.`
+              : `${familyLabel[family]}: no identity reported.`,
       );
-      const present = rows.filter(({ connection }) => connection);
+      const present = rows.filter(({ connection }) => subscriptionReady(connection));
       return {
         suggest: !present.length
           ? null
@@ -325,12 +333,12 @@ export const CHECKS: readonly Check[] = [
       if (!last.thread) return noThread;
       const before = snapshots.at(-2) as Snapshot;
       const turns = providerTurns(last);
-      const builders = turns.filter(
-        (turn) => turn.role === 'assistant' && routeOf(turn, last.connections) === 'account 1',
-      );
-      const reviewers = turns.filter(
-        (turn) => turn.role === 'reviewer' && routeOf(turn, last.connections) === 'account 2',
-      );
+      const builders = turns.filter((turn) => turn.role === 'assistant');
+      const reviewers = turns.filter((turn) => turn.role === 'reviewer');
+      const wrong = [
+        ...builders.filter((turn) => routeOf(turn, last.connections) !== 'account 1'),
+        ...reviewers.filter((turn) => routeOf(turn, last.connections) !== 'account 2'),
+      ];
       const api = turns.filter((turn) => routeOf(turn, last.connections) === 'api');
       const kept = providerTurns(before).every((turn) => {
         const again = turns.find((other) => other.id === turn.id);
@@ -338,14 +346,14 @@ export const CHECKS: readonly Check[] = [
       });
       return {
         suggest:
-          builders.length && reviewers.length && !api.length && kept
-            ? 'pass'
-            : api.length || !kept
-              ? 'fail'
+          wrong.length || api.length || !kept
+            ? 'fail'
+            : builders.length && reviewers.length
+              ? 'pass'
               : null,
         lines: [
           ...routeLines(last, turns),
-          `Builder turns on account 1: ${builders.length}. Reviewer turns on account 2: ${reviewers.length}. Turns on an API key: ${api.length}.`,
+          `Builder turns: ${builders.length}. Reviewer turns: ${reviewers.length}. On the wrong account: ${wrong.length}. On an API key: ${api.length}.`,
           `Every route kept across the restart: ${word(kept)}.`,
         ],
       };
@@ -396,12 +404,12 @@ export const CHECKS: readonly Check[] = [
     id: 'api-budget-stop',
     title: 'An API connection stops at its budget',
     look: "The connection's reported spend against its budget, and the refusal the next send gets.",
-    pass: 'Reported spend reaches the budget and the next send is refused with budget-reached.',
+    pass: 'Reported spend reaches the budget and the next send is refused. The send prints that the connection reached its monthly budget, and with --json the reason is budget-reached.',
     fail: 'The spend never reads as reported, or the send goes out past the budget.',
     moves: [
       [
         'Use a real API key with little credit. Run: crewkite connections budget <id> 0.50',
-        'Assign the connection to a thread with crewkite thread use-api <task-id> <id> --confirm and send turns until a send is refused. The refusal prints budget-reached.',
+        'Assign the connection to a thread with crewkite thread use-api <task-id> <id> --confirm and send turns until a send is refused. The send prints that the connection reached its monthly budget.',
       ],
     ],
     judge(snapshots) {
@@ -419,7 +427,8 @@ export const CHECKS: readonly Check[] = [
           row.spend.reported.amountMicros >= (row.usdMicros as number),
       );
       return {
-        suggest: reached ? 'pass' : null,
+        // The reads show spend and never the refusal, so the verdict stays mine.
+        suggest: null,
         lines: [
           ...lines,
           reached
@@ -601,6 +610,21 @@ export async function runAcceptanceCommand(
         client.transport.close();
       }
     };
+    // A failed read does not end the walk: the controller may be restarting, so I can try again.
+    const snapshot = async (taskId: string | null): Promise<Snapshot | 'skip' | 'stop'> => {
+      for (;;) {
+        try {
+          return await read(taskId);
+        } catch (error) {
+          await io.out(
+            `The read failed: ${terminalText(error instanceof Error ? error.message : 'unknown error')}\n`,
+          );
+          const answer = await ask('Enter to read again, s to skip this check, q to stop: ');
+          if (answer === null || answer.toLowerCase() === 'q') return 'stop';
+          if (answer.toLowerCase() === 's') return 'skip';
+        }
+      }
+    };
     const save = (result: Result) => {
       const at = results.findIndex((row) => row.id === result.id);
       if (at < 0) results.push(result);
@@ -618,7 +642,7 @@ export async function runAcceptanceCommand(
     };
 
     const stopped = async () => {
-      await io.out('Stopped. Run it again to carry on from the next check.\n');
+      await io.out('Stopped. Run it again to start from the first check not recorded.\n');
       return CLI_EXIT.notDone;
     };
     const wanted = CHECKS.filter((check) => !only || only.includes(check.id));
@@ -685,9 +709,15 @@ export async function runAcceptanceCommand(
         else taskId = given || null;
       }
       const snapshots: Snapshot[] = [];
-      if (!check.noReads) snapshots.push(await read(taskId));
       let skipped = false;
+      if (!check.noReads) {
+        const first = await snapshot(taskId);
+        if (first === 'stop') return await stopped();
+        if (first === 'skip') skipped = true;
+        else snapshots.push(first);
+      }
       for (const [at, move] of check.moves.entries()) {
+        if (skipped) break;
         await io.out(
           `Step ${at + 1} of ${check.moves.length}\n${move.map((line) => `  ${terminalText(line)}`).join('\n')}\n`,
         );
@@ -697,7 +727,12 @@ export async function runAcceptanceCommand(
           skipped = true;
           break;
         }
-        if (!check.noReads) snapshots.push(await read(taskId));
+        if (!check.noReads) {
+          const next = await snapshot(taskId);
+          if (next === 'stop') return await stopped();
+          if (next === 'skip') skipped = true;
+          else snapshots.push(next);
+        }
       }
       if (skipped) {
         await skip();

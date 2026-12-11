@@ -225,7 +225,11 @@ test('a walk only reads status and records the verdict, the evidence and the not
     ),
     0,
   );
-  assert.ok(sent.length > 0 && sent.every((command) => command.startsWith('Read')));
+  assert.deepEqual(
+    [...new Set(sent)].sort(),
+    ['ReadChatCatalog', 'ReadConnections'],
+    'only status reads go out',
+  );
   assert.match(run.io.out, /Enter takes pass/);
   const [row] = recorded(run.home);
   assert.deepEqual(
@@ -281,15 +285,35 @@ test('a run that loses its input keeps what it recorded and the next run starts 
   );
 });
 
-// One rule, several scripted situations: what the reads suggest for a check.
-const suggestions: [string, string, Frame[], string[] | null, 'pass' | 'fail' | null][] = [
-  ['console sign-out', 'console-sign-out', [{}, {}, { anthropicSignedIn: false }], null, 'fail'],
-  ['console sign-out, first sign-in held', 'console-sign-out', [{}, {}, {}], null, null],
+// One rule, several scripted situations: what the reads suggest for a check. Each case is the
+// frames the peer answers, one per snapshot, and the verdict the reads may suggest.
+const budget = (reportedMicros: number) => ({
+  connections: [apiConnection],
+  budget: { connectionId: apiConnection.connectionId, usdMicros: 500000, reportedMicros },
+});
+const builder = turn(1);
+const reviewer = turn(2, { role: 'reviewer', connectionId: secondAnthropic.connectionId });
+const withTurns = (turns: unknown[]): Frame[] => [
+  { connections: [secondAnthropic, apiConnection], turns: [builder, reviewer] },
+  { connections: [secondAnthropic, apiConnection], turns },
+];
+const suggestions: [string, string, Frame[], 'pass' | 'fail' | null][] = [
+  [
+    'console sign-out: first sign-in signs out',
+    'console-sign-out',
+    [{}, {}, { anthropicSignedIn: false }],
+    'fail',
+  ],
+  [
+    'console sign-out: first sign-in held, the menu is mine to judge',
+    'console-sign-out',
+    [{}, {}, {}],
+    null,
+  ],
   [
     'account 2 comes and goes, account 1 holds',
     'anthropic-folder-sign-in',
     [{}, { connections: [secondAnthropic] }, {}, { connections: [secondAnthropic] }],
-    null,
     'pass',
   ],
   [
@@ -301,88 +325,122 @@ const suggestions: [string, string, Frame[], string[] | null, 'pass' | 'fail' | 
       { anthropicSignedIn: false },
       { connections: [secondAnthropic] },
     ],
-    null,
     'fail',
+  ],
+  [
+    'a ready second account reports an identity',
+    'identity-fields',
+    [{ connections: [secondAnthropic] }],
+    'pass',
+  ],
+  [
+    'a second account that is not ready is not judged',
+    'identity-fields',
+    [{ connections: [{ ...secondAnthropic, readiness: 'needs-attention', identity: undefined }] }],
+    null,
   ],
   [
     'the same windows',
     'anthropic-window-sets',
     [{ connections: [secondAnthropic], windows: ['a', 'b'] }],
-    null,
     'pass',
   ],
-  ['no reading yet', 'anthropic-window-sets', [{ connections: [secondAnthropic] }], null, null],
+  ['no usage reading yet', 'anthropic-window-sets', [{ connections: [secondAnthropic] }], null],
   [
-    'spend reached the budget',
-    'api-budget-stop',
-    [
-      {
-        connections: [apiConnection],
-        budget: {
-          connectionId: apiConnection.connectionId,
-          usdMicros: 500000,
-          reportedMicros: 520000,
-        },
-      },
-    ],
-    null,
+    'builder on account 1, reviewer on account 2, kept',
+    'roles-across-restart',
+    withTurns([builder, reviewer]),
     'pass',
   ],
   [
-    'spend short of the budget',
-    'api-budget-stop',
+    'a builder turn on account 2 beside the right ones',
+    'roles-across-restart',
+    withTurns([builder, reviewer, turn(3, { connectionId: secondAnthropic.connectionId })]),
+    'fail',
+  ],
+  [
+    'a reviewer turn on account 1',
+    'roles-across-restart',
+    withTurns([builder, reviewer, turn(3, { role: 'reviewer' })]),
+    'fail',
+  ],
+  [
+    'a turn on an API key',
+    'roles-across-restart',
+    withTurns([builder, reviewer, turn(3, { connectionId: apiConnection.connectionId })]),
+    'fail',
+  ],
+  [
+    'no reviewer turn yet',
+    'roles-across-restart',
     [
-      {
-        connections: [apiConnection],
-        budget: {
-          connectionId: apiConnection.connectionId,
-          usdMicros: 500000,
-          reportedMicros: 100000,
-        },
-      },
+      { connections: [secondAnthropic], turns: [builder] },
+      { connections: [secondAnthropic], turns: [builder] },
     ],
     null,
-    null,
   ],
+  // The reads show spend and never the refusal, so the verdict stays mine either way.
+  ['spend reached the budget', 'api-budget-stop', [budget(520000)], null],
+  ['spend short of the budget', 'api-budget-stop', [budget(100000)], null],
 ];
 
-for (const [name, id, frames, , expected] of suggestions)
-  test(`the reads suggest ${expected ?? 'nothing'} for ${name}`, async () => {
-    const { connect } = peer(frames);
-    const client = await connect();
+test('the reads suggest a verdict only where they can settle one', async () => {
+  for (const [name, id, frames, expected] of suggestions) {
+    const client = await peer(frames).connect();
     const snapshots = [];
     for (const _ of frames)
       snapshots.push({
         connections: await client.readConnections(),
         catalog: await client.readCatalog(),
-        thread: null,
-      });
-    assert.equal(CHECKS.find((check) => check.id === id)?.judge(snapshots).suggest, expected);
-  });
-
-test('builder turns on account 1 and reviewer turns on account 2 pass, and a turn on an API key fails', async () => {
-  const turns = [
-    turn(1),
-    turn(2, { role: 'reviewer', connectionId: secondAnthropic.connectionId }),
-  ];
-  const frames = (extra: unknown[]): Frame[] => [
-    { connections: [secondAnthropic, apiConnection], turns },
-    { connections: [secondAnthropic, apiConnection], turns: [...turns, ...extra] },
-  ];
-  const judge = async (list: Frame[]) => {
-    const client = await peer(list).connect();
-    const snapshots = [];
-    for (const _ of list)
-      snapshots.push({
-        connections: await client.readConnections(),
-        catalog: await client.readCatalog(),
         thread: await client.readThread(taskId),
       });
-    return CHECKS.find((check) => check.id === 'roles-across-restart')?.judge(snapshots);
+    assert.equal(CHECKS.find((check) => check.id === id)?.judge(snapshots).suggest, expected, name);
+  }
+});
+
+test('a thread check reads the typed thread and nothing else that changes state', async (t) => {
+  const run = session(['', 'tsk_01KA0000000000000000000001', '', '', 'f', '']);
+  t.after(run.cleanup);
+  const { connect, sent } = peer([{ connections: [secondAnthropic], turns: [builder] }]);
+  assert.equal(
+    await runAcceptanceCommand(
+      ['run', '--only', 'sign-out-then-run', '--home', run.home],
+      run.output,
+      connect,
+      run.deps,
+    ),
+    0,
+  );
+  assert.ok(sent.includes('ReadChatThread'), 'the typed thread was read');
+  assert.deepEqual([...new Set(sent)].sort(), [
+    'ReadChatCatalog',
+    'ReadChatThread',
+    'ReadConnections',
+  ]);
+  assert.equal(recorded(run.home)[0].verdict, 'fail', 'the verdict is the one I typed');
+});
+
+test('a failed read asks to read again and the walk goes on', async (t) => {
+  const run = session(['', 'r', '', 'f', 'noted']);
+  t.after(run.cleanup);
+  const good = peer([{ connections: [secondAnthropic] }]);
+  let tries = 0;
+  const connect = async () => {
+    if (++tries === 1) throw new Error('The controller is not running.');
+    return good.connect();
   };
-  assert.equal((await judge(frames([])))?.suggest, 'pass');
-  const fallback = await judge(frames([turn(3, { connectionId: apiConnection.connectionId })]));
-  assert.equal(fallback?.suggest, 'fail');
+  assert.equal(
+    await runAcceptanceCommand(
+      ['run', '--only', 'identity-fields', '--home', run.home],
+      run.output,
+      connect,
+      run.deps,
+    ),
+    0,
+  );
+  assert.match(run.io.out, /The read failed: The controller is not running\./);
+  assert.match(run.io.out, /Enter to read again, s to skip this check, q to stop/);
+  assert.equal(recorded(run.home)[0].verdict, 'fail');
 });
 
 test('docs/live-acceptance.md holds every check, in the order the command walks them', () => {

@@ -2,7 +2,7 @@
 
 Sprints 1 and 2 built second accounts, account sets, API budgets and lane sets on scripted peers. Scripted peers cannot show what a provider's client does on a real sign-in, so a set of checks is left that only I can run, on my own accounts. Until they pass, both second accounts carry a Preview badge. This page lists every one of them in the order I run them.
 
-Nothing here runs by itself. No agent signs in, reads a credential store or calls a provider for these checks.
+Nothing here runs by itself. No agent signs in or reads a credential store for these checks, and the command starts no turn and sends no prompt.
 
 ## Running it
 
@@ -12,11 +12,11 @@ pnpm crewkite acceptance run
 pnpm crewkite acceptance run --only identity-fields,api-budget-stop
 ```
 
-`acceptance` with no action lists the checks and today's verdicts. `run` walks them in order. For each check it prints what to look for and what a pass and a fail look like, then the steps, and waits while I do them. The sign-ins and the clicks are mine. After each group of steps I press Enter and the command reads status from the controller: the connections read, the catalog read and, for the checks that need one, the thread read. These are the reads `crewkite connections` and `crewkite thread show` already make. The command sends nothing else to the controller.
+`acceptance` with no action lists the checks and today's verdicts. `run` walks them in order. For each check it prints what to look for and what a pass and a fail look like, then the steps, and waits while I do them. The sign-ins and the clicks are mine. After each group of steps I press Enter and the command reads status from the controller: the connections read, the catalog read and, for the checks that need one, the thread read. The connections read is the one `crewkite connections` makes, the thread read is the one `crewkite thread show` makes, and the catalog read is the one the model pickers make. That last one can refresh a stale model list, as the desktop does. The command sends nothing else to the controller. If a read fails, it says so and asks whether to read again, skip the check or stop.
 
-From the reads it prints the evidence and suggests a verdict when the reads can settle one. Enter takes the suggestion. Some facts no read shows, such as which sign-in choices a client offered, so for those the command suggests nothing and I answer p for pass, f for fail or s for skipped. A one-line note follows, for the words a provider used or the path of a file.
+From the reads it prints the evidence and suggests a verdict when the reads can settle one. Enter takes the suggestion. Some facts no read shows, such as which sign-in choices a client offered, so for those the command suggests nothing and I answer p for pass, f for fail or s for skipped. A one-line note follows, for the words a provider used or the path of a file. The note is free text, so I keep identities and keys out of it.
 
-The record goes to `<home>/acceptance/<date>.json`, one file for each day, in the order of this page. It holds the verdict, the verdict the reads suggested, the platform, the evidence lines and the note. It never holds an identity: a check on identities records only whether one was reported and whether it looks like an email address. A check already recorded as pass or fail today is left alone on the next run. `--only` runs the checks it names again. Typing q or ending the input stops the walk, and what was recorded stays.
+The record goes to `<home>/acceptance/<date>.json`, one file for each day, in the order of this page. It holds the verdict, the verdict the reads suggested, the platform, the evidence lines and the note. It never holds an identity: a check on identities records only whether one was reported and whether it looks like an email address. A check already recorded as pass or fail today is left alone on the next run. A skipped check does not count as done, so the next run offers it again. `--only` runs the checks it names again. Typing q or ending the input stops the walk, which exits 2, and what was recorded stays. A walk that finishes exits 0 whatever the verdicts are, and a recorded fail does not change that.
 
 ## Before I start
 
@@ -36,7 +36,7 @@ Id `console-sign-out`.
 
 Anthropic documents a Console sign-in that needs no API key and signs out every subscription sign-in on the computer. An API connection's folder is set to the Console method before its sign-in line is shown, so the client should not offer the keyless choice on the first attempt. I have not seen that on a real client.
 
-Warning. This check can sign out every Anthropic subscription sign-in on the computer it runs on, mine included. I run it only on a throwaway profile with a throwaway Anthropic account, never on the account I work from. The command asks me to type yes before it starts.
+Warning. This check can sign out every Anthropic subscription sign-in on the computer it runs on, mine included. I run it only on a throwaway profile with a throwaway Anthropic account, never on the account I work from. The command asks me to type yes before it starts. On my main profile I press s at this check, or I start the walk with `--only` and name the checks after it.
 
 1. Sign in the first Anthropic account on the profile and connect Anthropic in CrewKite.
 2. Run `crewkite connections add anthropic --label throwaway`. Run the sign-in line it prints in a terminal. Write down the choices the client offers. Pick nothing yet.
@@ -88,7 +88,7 @@ The duplicate check refuses a second account whose identity matches the first. I
 
 Look for whether each second account carries an identity.
 
-Pass: every second account that exists reports one.
+Pass: every second account that is ready reports one. An account that is not ready yet is left out of the verdict and the evidence says so.
 
 Fail: a second account is ready and reports none. The duplicate check then compares nothing for that provider, and I have to say so on its card.
 
@@ -138,11 +138,11 @@ Fail: a lane ran on the account I did not choose for it, or on an API key.
 Id `api-budget-stop`.
 
 1. Use a real API key with little credit. Run `crewkite connections budget <id> 0.50`.
-2. Assign the connection to a thread with `crewkite thread use-api <task-id> <id> --confirm` and send turns until a send is refused. The refusal reads budget-reached.
+2. Assign the connection to a thread with `crewkite thread use-api <task-id> <id> --confirm` and send turns until a send is refused. The send prints that the connection reached its monthly budget. With `--json` the reason is budget-reached.
 
 Look for the connection's reported spend against its budget, and the refusal on the next send.
 
-Pass: reported spend reaches the budget and the next send is refused with budget-reached.
+Pass: reported spend reaches the budget and the next send is refused. The reads show the spend and never the refusal, so the command suggests no verdict and I record it myself.
 
 Fail: the spend never reads as reported, or a send goes out past the budget.
 
