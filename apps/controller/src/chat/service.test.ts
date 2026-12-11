@@ -13868,3 +13868,83 @@ test('a turn on an API connection at its budget is refused unsent, and a running
     `API billing reached its monthly budget of $10, with $20.00 spent this month. ${choices}`,
   );
 });
+
+// Claim: a plan slice a budget holds stops the plan with a line that names the budget, from the
+// service that proposed the plan and from one started after a restart. The budget as it stands
+// says why, so nothing the first service held in memory is needed (ADR 0076).
+test('a budget-held slice stops its plan naming the budget, before and after a restart', {
+  timeout: 30000,
+}, async (t) => {
+  const plan = {
+    planId: 'p1',
+    goal: 'One part.',
+    slices: [
+      {
+        id: 1,
+        title: 'Part 1',
+        brief: 'Do it.',
+        files: [],
+        depends: [],
+        difficulty: 'medium',
+        readOnly: false,
+        doneWhen: [],
+      },
+    ],
+  };
+  const reply = textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``);
+  const stops: (string | undefined)[] = [];
+  for (const restarts of [false, true]) {
+    const now = createTestClock().now();
+    const connectionId = 'con_01KA0000000000000000000003';
+    const openai = createScriptedChatAdapter({ family: 'openai', turns: [] });
+    const thread = standalone(t, {
+      adapters: new Map<ChatFamily, ChatAdapter>([
+        ['openai', { ...openai, connectionModes: ['api'] }],
+        ['anthropic', createScriptedChatAdapter({ family: 'anthropic', turns: [reply] })],
+      ]),
+      catalog: () => ({
+        families: [familyEntry('openai', 80, null, now), familyEntry('anthropic', 80, null, now)],
+      }),
+      timeZone: 'UTC',
+    });
+    const { store, service, taskId } = thread;
+    assignConnection(store, taskId, 'builder', apiConnection(connectionId, 'openai', now));
+    store.transaction(() => {
+      store.setApiBudget(connectionId, 10_000_000, now);
+      store.putApiSpend('trn_spent', connectionId, now, {
+        reported: { amountMicros: 20_000_000, currency: 'USD' },
+        estimated: null,
+        unreportedTurns: 0,
+      });
+      service.configure({
+        taskId,
+        flightMode: 'balanced',
+        crew: {
+          name: 'Plan crew',
+          members: [
+            { role: 'builder', selection: pick('openai') },
+            { role: 'orchestrator', selection: pick('anthropic') },
+          ],
+        },
+      });
+    });
+    const proposed = next(
+      thread,
+      (event) =>
+        event.type === 'chat.thread' && (event.payload as ChatThread).plan?.phase === 'proposed',
+    );
+    assert.equal(thread.send('Do the part.', pick('anthropic')).outcome, 'applied');
+    await proposed;
+    t.after(() => service.close());
+    const running = restarts ? thread.start() : service;
+    if (restarts) running.recover();
+    assert.equal(
+      act(store, (effects) => running.runPlan({ taskId, planId: 'p1' }, effects)).outcome,
+      'applied',
+    );
+    stops.push(thread.read(running).messages.at(-1)?.text);
+  }
+  const stop =
+    "Plan stopped: slice 1 is held, since OpenAI's API connection reached its monthly budget. Raise budget, wait for next month or choose a provider by hand.";
+  assert.deepEqual(stops, [stop, stop]);
+});
