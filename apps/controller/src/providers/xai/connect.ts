@@ -67,6 +67,9 @@ export async function connectXai(options: {
         spawn: options.spawn,
       },
       async (live) => {
+        // grok streams `_x.ai/*` and session/update notifications around every reply. Connect
+        // needs only the replies, so the notifications are read and dropped.
+        live.onNotification = () => {};
         let step = 'initialize';
         try {
           const handshake = opened.parse(

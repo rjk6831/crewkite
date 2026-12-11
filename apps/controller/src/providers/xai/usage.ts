@@ -88,7 +88,6 @@ export async function readCheckedXaiUsage(input: {
   save: (client: XaiClientIdentity) => void;
   run?: (client: XaiClientIdentity, environment: NodeJS.ProcessEnv) => Promise<string | null>;
 }): Promise<XaiUsageReading | null> {
-  if (xaiUsageFresh(input.setup.usage, input.now)) return input.setup.usage;
   let client: XaiClientIdentity | null = null;
   try {
     client = resolveXaiLaunch({
@@ -102,6 +101,8 @@ export async function readCheckedXaiUsage(input: {
     client = null;
   }
   if (!client) return null;
+  // A checked client with a reading under 30 seconds old keeps that reading. No second run.
+  if (xaiUsageFresh(input.setup.usage, input.now)) return input.setup.usage;
   const environment = input.environment ?? process.env;
   const text = await (input.run ?? runXaiUsage)(client, environment);
   return text ? parseXaiUsage(text, input.now) : null;

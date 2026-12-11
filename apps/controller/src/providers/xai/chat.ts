@@ -33,6 +33,13 @@ import {
 const handshake = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
   agentCapabilities: z.object({ loadSession: z.boolean().optional() }).optional(),
+  _meta: z
+    .object({
+      modelState: z
+        .object({ availableModels: z.array(z.object({ modelId: z.string() })).optional() })
+        .optional(),
+    })
+    .optional(),
 });
 const sessionReply = z.object({
   sessionId: z.string().min(1),
@@ -177,11 +184,11 @@ export function xaiChatAdapter(deps: {
           closed = true;
         };
         try {
-          const decision = decideModel(
-            request.selection.model,
-            request.creditSpending === true,
-            deps.models?.() ?? [],
-          );
+          // With no saved list, the decision waits for the list the client sends before any prompt.
+          const saved = deps.models?.() ?? [];
+          const decision = saved.length
+            ? decideModel(request.selection.model, request.creditSpending === true, saved)
+            : ({ allowed: true, credit: false, line: null } as const);
           if (!decision.allowed) {
             finish(
               'error',
@@ -272,8 +279,9 @@ export function xaiChatAdapter(deps: {
                 onStop(() => {
                   if (sessionId) live.notify('session/cancel', { sessionId });
                 });
-                live.onNotification = (_method, params) => {
-                  if (replay) return;
+                // grok also streams its own `_x.ai/*` notifications. Only session/update carries turn output.
+                live.onNotification = (method, params) => {
+                  if (replay || method !== 'session/update') return;
                   const update = z
                     .object({ update: z.record(z.string(), z.unknown()).optional() })
                     .safeParse(params).data?.update;
@@ -441,13 +449,34 @@ export function xaiChatAdapter(deps: {
                     replay = false;
                   }
                 }
+                let listed =
+                  opened._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
                 if (!sessionId) {
                   const session = sessionReply.parse(
                     await live.request('session/new', { cwd: scratch, mcpServers }),
                   );
                   sessionId = session.sessionId;
-                  const listed =
-                    session.models?.availableModels?.map((model) => model.modelId) ?? [];
+                  listed = session.models?.availableModels?.map((model) => model.modelId) ?? listed;
+                }
+                if (!saved.length) {
+                  const late = decideModel(
+                    request.selection.model,
+                    request.creditSpending === true,
+                    listed,
+                  );
+                  if (!late.allowed)
+                    throw new TurnFailure(
+                      chatFailure({ stage: 'launch', kind: 'model-unavailable', message: late.message }),
+                    );
+                  if (late.line)
+                    send({
+                      type: 'provider.notice',
+                      turnId: request.turnId,
+                      level: 'info',
+                      message: late.line,
+                    });
+                }
+                if (!request.session || request.session.sessionId !== sessionId) {
                   if (listed.includes(request.selection.model))
                     await live.request('session/set_model', {
                       sessionId,

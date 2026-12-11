@@ -112,7 +112,7 @@ async function run(scenario: AcpChatPeerCase, patch: Partial<ChatTurnRequest> = 
 
 const methods = (frames: { method?: string }[]) => frames.map((frame) => frame.method);
 
-test('a read-only turn authenticates with grok.com and keeps provider keys out of the child', async () => {
+test('a read-only turn authenticates with the listed cached_token and keeps provider keys out of the child', async () => {
   for (const key of keys) process.env[key] = 'secret';
   try {
     const { events, frames, result, args, launched } = await run('xai-turn');
@@ -126,7 +126,7 @@ test('a read-only turn authenticates with grok.com and keeps provider keys out o
       terminal: false,
     });
     const auth = frames.find((frame) => frame.method === 'authenticate');
-    assert.equal((auth?.params as { methodId?: string } | undefined)?.methodId, 'grok.com');
+    assert.equal((auth?.params as { methodId?: string } | undefined)?.methodId, 'cached_token');
     assert.equal(methods(frames).includes('session/prompt'), true);
     assert.equal(result.stopReason, 'done');
     assert.match(result.assistantText, /Done/);
@@ -151,10 +151,10 @@ test('a later turn loads the saved session and does not open a new one', async (
   assert.equal(result.assistantText.includes('old answer'), false);
 });
 
-test('grok.com is chosen when the agent also offers an API key, and an API key alone never authenticates', async () => {
+test('cached_token is chosen when the agent also offers an API key, and an API key alone never authenticates', async () => {
   const both = await run('xai-turn');
   const auth = both.frames.find((frame) => frame.method === 'authenticate');
-  assert.equal((auth?.params as { methodId?: string } | undefined)?.methodId, 'grok.com');
+  assert.equal((auth?.params as { methodId?: string } | undefined)?.methodId, 'cached_token');
   const only = await run('xai-api-only');
   assert.equal(methods(only.frames).includes('authenticate'), false);
   assert.equal(only.result.stopReason, 'error');

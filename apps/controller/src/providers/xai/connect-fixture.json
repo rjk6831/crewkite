@@ -2,7 +2,13 @@
   "signedOut": {
     "source": "grok 1.0.106 (f5c6f2a85b5a) agent stdio, no auth file",
     "initialize": {
-      "authMethods": [{ "id": "grok.com", "name": "Grok", "description": "Sign in with Grok" }],
+      "authMethods": [
+        {
+          "id": "grok.com",
+          "name": "Grok",
+          "description": "Sign in with Grok"
+        }
+      ],
       "defaultAuthMethodId": null,
       "agentVersion": "1.0.106"
     },
@@ -13,15 +19,40 @@
     }
   },
   "signedIn": {
-    "source": "same initialize schema, defaultAuthMethodId set, authenticate result empty, models from the signed-out modelState",
+    "source": "grok 1.0.106 agent stdio on a signed-in Mac, 12 Dec 2026, trimmed to the fields CrewKite reads",
     "initialize": {
-      "authMethods": [{ "id": "grok.com", "name": "Grok", "description": "Sign in with Grok" }],
-      "defaultAuthMethodId": "grok.com",
+      "authMethods": [
+        {
+          "id": "cached_token",
+          "name": "cached_token"
+        },
+        {
+          "id": "grok.com",
+          "name": "Grok",
+          "description": "Sign in with Grok"
+        }
+      ],
+      "defaultAuthMethodId": "cached_token",
       "agentVersion": "1.0.106"
     },
     "authenticate": {},
     "sessionNew": {
-      "models": { "availableModels": [{ "modelId": "grok-4.6" }, { "modelId": "grok-4.5" }] }
+      "models": {
+        "availableModels": [
+          {
+            "modelId": "grok-4.7"
+          },
+          {
+            "modelId": "grok-4.7-build-fast"
+          },
+          {
+            "modelId": "grok-4.6"
+          },
+          {
+            "modelId": "grok-4.5"
+          }
+        ]
+      }
     }
   }
 }
