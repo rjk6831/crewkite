@@ -20,7 +20,7 @@ import { ExtensionThreadActions } from '../extension-slots.tsx';
 import { PlanGraph } from '../graphs/graph-chart.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
-import { isSecondAccount } from '../settings/connection-view.ts';
+import { effectiveAccount, handAssigned, isSecondAccount } from '../settings/connection-view.ts';
 import { useConnections } from '../settings/use-catalog.ts';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
 import { ChecksCard } from './checks-card.tsx';
@@ -416,7 +416,34 @@ function ThreadBody({
     const families = (accounts?.connections ?? [])
       .filter(isSecondAccount)
       .map((value) => value.family);
-    return families.length ? { thread: threadSet, families } : null;
+    if (!accounts || !families.length) return null;
+    // The thread's slot names a second account the way the composer's chip does, per provider.
+    const hand = Object.fromEntries(
+      families.map((family) => [
+        family,
+        handAssigned(
+          {
+            ...accounts,
+            assignments: accounts.assignments.filter(
+              (value) => value.role === 'thread' && value.family === family,
+            ),
+          },
+          threadSet,
+        ),
+      ]),
+    );
+    const api = families.filter(
+      (family) => effectiveAccount(accounts, threadSet, 'thread', family) === null,
+    );
+    const builder = accounts.assignments
+      .filter((value) => value.role === 'builder')
+      .map((value) => value.family);
+    return {
+      thread: threadSet,
+      families,
+      hand,
+      held: { reads: api, writes: [...api, ...builder] },
+    };
   }, [accounts, threadSet]);
   const planned = plan && thread && (
     <>

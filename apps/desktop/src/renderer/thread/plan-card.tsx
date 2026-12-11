@@ -115,16 +115,17 @@ function SliceRow({
               {assigned.builder && `${assigned.builder} · `}
               {familyName(assigned.family)} · {assigned.model}
               {set?.fixed ? ` · Set ${set.value}` : ''}
+              {set?.fixed && set.hand.length ? ` · ${set.hand.join(', ')} by hand` : ''}
             </p>
           )
         )}
         {set && !set.fixed && (
           <SetChip
             value={set.value}
-            hand={[]}
+            hand={set.hand}
             disabled={busy}
             label={`Account set for slice ${slice.id}`}
-            onChoose={(value) => value !== set.value && onSet(value)}
+            onChoose={onSet}
           />
         )}
       </div>
@@ -236,7 +237,7 @@ export function PlanCard({
               const lane = laneSet(plan, row.slice, onSliceSet ? family : undefined, sets);
               const key = `${plan.orchestratorTurnId}:${row.slice.id}`;
               const chosen = chosenSets[key];
-              return lane && chosen && !lane.fixed ? { ...lane, value: chosen } : lane;
+              return lane && chosen && !lane.fixed ? { ...lane, value: chosen, hand: [] } : lane;
             }}
             onSet={(set) =>
               void act(async () => {

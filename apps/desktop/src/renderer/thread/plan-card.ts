@@ -145,22 +145,39 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
   };
 }
 
-/** The thread's account set and the providers that have a second account on this home. */
-export type PlanSets = { thread: AccountSet; families: readonly ChatFamily[] };
+/**
+ * What the plan card knows of the thread's accounts: its set, the providers with a second account
+ * on this home, the second account the thread's slot holds by hand on a provider while it runs on
+ * set 1, and the providers whose route a set never moves. `held.reads` has an API connection in
+ * the thread's slot, and `held.writes` adds a builder's own assignment.
+ */
+export type PlanSets = {
+  thread: AccountSet;
+  families: readonly ChatFamily[];
+  hand: Partial<Record<ChatFamily, readonly string[]>>;
+  held: { reads: readonly ChatFamily[]; writes: readonly ChatFamily[] };
+};
 
 /**
- * The account set a lane runs on, and whether the person can still change it, or null when the
- * lane's provider has no second account and a set changes nothing there. A lane with no set of
- * its own runs on the thread's. Once the plan starts each lane keeps its set (ADR 0077).
+ * The account set a lane runs on, whether the person can still change it, and the account the
+ * thread's slot holds by hand when the lane follows the thread. Null when the lane's provider has
+ * no second account or a hand assignment carries it, since a set changes nothing there. A lane
+ * with no set of its own runs on the thread's. Once the plan starts each lane keeps its set
+ * (ADR 0077).
  */
 export function laneSet(
   plan: ChatPlanState,
   slice: Slice,
   family: ChatFamily | undefined,
   sets: PlanSets | null,
-): { value: AccountSet; fixed: boolean } | null {
+): { value: AccountSet; fixed: boolean; hand: readonly string[] } | null {
   if (!sets || !family || !sets.families.includes(family)) return null;
-  return { value: slice.accountSet ?? sets.thread, fixed: !beforeRun(plan) };
+  if ((slice.readOnly ? sets.held.reads : sets.held.writes).includes(family)) return null;
+  return {
+    value: slice.accountSet ?? sets.thread,
+    fixed: !beforeRun(plan),
+    hand: slice.accountSet === undefined ? (sets.hand[family] ?? []) : [],
+  };
 }
 
 /**
