@@ -38,6 +38,8 @@ export function guardConsoleSignIn(environment: NodeJS.ProcessEnv, profileId: st
     const source = { ...environment, CREWKITE_CLAUDE_PROFILE: profileId };
     const folder = ownedClaudeConfigDir(source);
     if (folder === null) throw new Error('The connection has no folder of its own.');
+    // Checked on every read of the line, so a folder whose mode or link changed is refused.
+    prepareClaudeConfigDir(source);
     const path = join(folder, SETTINGS_FILE);
     let settings: Record<string, unknown> = {};
     try {
@@ -51,7 +53,6 @@ export function guardConsoleSignIn(environment: NodeJS.ProcessEnv, profileId: st
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     if (settings.forceLoginMethod === 'console') return;
-    prepareClaudeConfigDir(source);
     replaceFile(path, `${JSON.stringify({ ...settings, forceLoginMethod: 'console' }, null, 2)}\n`);
   } catch (error) {
     if (!failed.has(profileId)) {
