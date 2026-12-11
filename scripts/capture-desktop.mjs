@@ -1188,11 +1188,13 @@ const touched = [
   [
     'connections-mismatch',
     'connections-mismatch',
-    connectionChecked(
-      'Anthropic',
-      'Client work',
-      'Sign-in changed. Reconnect this API connection.',
-    ),
+    connectionChecked('Anthropic', 'Client work', /^This folder is signed in to an Anthropic/),
+  ],
+  ['connections-console-line', 'connections', connectionAdded('Anthropic', 'Client work')],
+  [
+    'connections-console-signed-out',
+    'connections-console',
+    connectionChecked('Anthropic', 'Client work', /^Anthropic account 1 signed out/),
   ],
   [
     'connections-forget',
@@ -1341,6 +1343,9 @@ const touchedNarrow = [
   'rules-export-preview',
   'feedback-preview',
   'connections-sign-in',
+  'connections-mismatch',
+  'connections-console-line',
+  'connections-console-signed-out',
   'role-api-billing-assigned',
 ];
 

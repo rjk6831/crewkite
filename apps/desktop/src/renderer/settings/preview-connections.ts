@@ -9,6 +9,7 @@ import {
   type ConnectionsRead,
 } from '@crewkite/contracts';
 import { FIRST_SELECTION, SELECTION } from '../thread/preview-data.ts';
+import { SUBSCRIPTION_SIGNED_OUT } from './connection-view.ts';
 import { previewLoginLine } from './providers/preview-sign-in.ts';
 
 // Billing connections in the browser preview. A `state` query parameter picks where they start:
@@ -16,7 +17,7 @@ import { previewLoginLine } from './providers/preview-sign-in.ts';
 // crew to set them on, and every other state none. Add, Check sign-in, Keep connected,
 // Disconnect, Forget and the Crew tab's choices answer from memory the way the controller does.
 // In connections-mismatch, Check sign-in finds a subscription sign-in in the connection's own
-// profile. The accounts- states put a second account on each provider: accounts-added a signed-out
+// profile. In connections-console, it finds the Anthropic subscription signed out. The accounts- states put a second account on each provider: accounts-added a signed-out
 // OpenAI one, accounts-ready both with usage, an API connection and a crew, accounts-capped both at
 // their limits with credit lines, accounts-unknown none with a reading, accounts-mismatch an
 // Anthropic one whose client reports an API key, accounts-duplicate an OpenAI one that Check
@@ -342,6 +343,15 @@ export function connectionsPreview(
                   ? { identity: `second.${found.family}@example.com` }
                   : {}),
               });
+              // connections-console: the keyless Console choice signed the subscription out.
+              if (named === 'connections-console' && found.family === 'anthropic' && !second) {
+                resolve({
+                  ...applied({ kind: 'connections', ...read(null) }),
+                  reason: SUBSCRIPTION_SIGNED_OUT,
+                  next: "Anthropic account 1 signed out while this API connection signed in. The client's keyless Console sign-in can end subscription sign-ins on this computer. To sign in again, run claude auth login in Terminal, choose your subscription account, then press Connect on the Anthropic card.",
+                });
+                return;
+              }
               resolve(
                 mode === found.billingMode
                   ? applied({ kind: 'connections', ...read(null) })
