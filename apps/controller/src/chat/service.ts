@@ -8766,12 +8766,15 @@ export class ChatService {
       const listing = listChanges(root, directory, base);
       const files = scratchChanges(root, directory, base, true, listing);
       this.unreadable.delete(taskId);
-      // A file names its version by blob id and mode. Two rewrites with the same counts, or two
-      // that both end as a note in place of a patch, still read as different.
+      // A file names its version by blob id and mode on both sides, the way the listing digest
+      // does. Two rewrites with the same counts still differ, and so does a file whose base moved
+      // under it after a partial Accept.
       const digests = new Map(
         listing.entries.map((entry) => [
           entry.path,
           hashCanonical([
+            entry.old?.oid ?? null,
+            entry.old?.mode ?? null,
             entry.next?.oid ?? null,
             entry.next?.mode ?? null,
             entry.link?.change ?? null,
@@ -9394,7 +9397,10 @@ export class ChatService {
     const read = this.readCopy(taskId, root, base);
     const now = read.stamp;
     const changes = this.deltaChanges(taskId, family, seen, read.files, read.digests);
-    if (!unseen.length && (!now || last?.copy?.tree === now.tree || changes.same)) return null;
+    // An Accept that took only some hunks moves the base and leaves the copy as it was, so the
+    // copy's tree alone does not show it.
+    const unmoved = last?.copy?.tree === now?.tree && last?.copy?.base === now?.base;
+    if (!unseen.length && (!now || unmoved || changes.same)) return null;
     // Each message appears once. The new message goes last under its own heading.
     const shown = new Set([turn.userMessageId]);
     let first = BigInt(message.cursor);
@@ -10177,8 +10183,6 @@ function compactedFamilies(text: string): ChatFamily[] {
 
 const clip = (text: string, characters: number) =>
   text.length > characters ? `${text.slice(0, characters).toWellFormed()} [trimmed]` : text;
-
-/** Two records of a changed file match when their counts and patch match. */
 
 /**
  * Cap long entries first, then drop the oldest until the packet fits.
