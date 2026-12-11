@@ -38,13 +38,10 @@ async function thread(
   t: TestContext,
   files: Record<string, string | { content: string; mode: number }>,
   checkout?: (directory: string) => void,
-  turns = 2,
 ) {
   const adapter = createScriptedChatAdapter({
     family: 'openai',
-    turns: Array.from({ length: turns }, () => [
-      { kind: 'text' as const, itemId: 'reply', chunks: ['Done.'] },
-    ]),
+    turns: [1, 2].map(() => [{ kind: 'text' as const, itemId: 'reply', chunks: ['Done.'] }]),
   });
   const context = await setup(t, {
     chatAdapters: new Map([['openai', adapter]]),
@@ -290,31 +287,4 @@ test('a copy a crash left part way is removed and made again before the next tur
   assert.equal(readFileSync(join(at.scratch, 'b.txt'), 'utf8'), 'base\n');
   assert.equal(existsSync(join(at.scratch, 'partial.tmp')), false);
   assert.equal((await at.page()).total, 0);
-});
-
-test('a partial accept moves the base under a file the copy kept, and the resumed session hears it', {
-  timeout: 60000,
-}, async (t) => {
-  const numbered = Array.from({ length: 20 }, (_, line) => `line ${line + 1}\n`).join('');
-  const edited = numbered.replace('line 2\n', 'line two\n').replace('line 18\n', 'line eighteen\n');
-  const at = await thread(t, { 'a.txt': numbered }, undefined, 3);
-  writeFileSync(join(at.scratch, 'a.txt'), edited);
-  // The second turn's session records the copy with both hunks against the base.
-  await at.send('Look at a.txt.');
-  const [first] = (await at.page()).files[0].hunks;
-  const decided = await at.run('DecideChatHunk', {
-    path: 'a.txt',
-    hunk: first.key,
-    decision: 'accepted',
-  });
-  assert.equal(decided.outcome, 'applied', decided.next);
-  const accepted = await at.run('AcceptChatChanges', { branch: 'feat/one-hunk' });
-  assert.equal(accepted.outcome, 'applied', accepted.next);
-  // The copy is the same bytes, and the file now differs from the new base by one hunk.
-  assert.equal(readFileSync(join(at.scratch, 'a.txt'), 'utf8'), edited);
-  await at.send('Go on.');
-  const request = at.adapter.requests[2];
-  assert.ok(request.session, 'the session resumes with a delta');
-  assert.match(request.prompt, /^\[observation\] Files changed in the scratch copy since then/m);
-  assert.match(request.prompt, /^- a\.txt /m);
 });

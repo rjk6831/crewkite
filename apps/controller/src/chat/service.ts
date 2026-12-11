@@ -8767,8 +8767,7 @@ export class ChatService {
       const files = scratchChanges(root, directory, base, true, listing);
       this.unreadable.delete(taskId);
       // A file names its version by blob id and mode on both sides, the way the listing digest
-      // does. Two rewrites with the same counts still differ, and so does a file whose base moved
-      // under it after a partial Accept.
+      // does, so two rewrites with the same counts still differ.
       const digests = new Map(
         listing.entries.map((entry) => [
           entry.path,
@@ -9397,10 +9396,7 @@ export class ChatService {
     const read = this.readCopy(taskId, root, base);
     const now = read.stamp;
     const changes = this.deltaChanges(taskId, family, seen, read.files, read.digests);
-    // An Accept that took only some hunks moves the base and leaves the copy as it was, so the
-    // copy's tree alone does not show it.
-    const unmoved = last?.copy?.tree === now?.tree && last?.copy?.base === now?.base;
-    if (!unseen.length && (!now || unmoved || changes.same)) return null;
+    if (!unseen.length && (!now || last?.copy?.tree === now.tree || changes.same)) return null;
     // Each message appears once. The new message goes last under its own heading.
     const shown = new Set([turn.userMessageId]);
     let first = BigInt(message.cursor);
