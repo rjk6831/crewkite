@@ -34,6 +34,8 @@ const SKIPS_BY_NAME = new Set<Command['command']>([
   'SetKeepConnected',
   'DisconnectConnection',
   'ForgetConnection',
+  'SetApiBudget',
+  'SetApiBudgetCap',
   'SetFamilyModel',
   'RefreshChatModels',
   'PushChatBranch',

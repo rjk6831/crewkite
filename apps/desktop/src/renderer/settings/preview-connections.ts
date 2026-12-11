@@ -13,7 +13,8 @@ import { SUBSCRIPTION_SIGNED_OUT } from './connection-view.ts';
 import { previewLoginLine } from './providers/preview-sign-in.ts';
 
 // Billing connections in the browser preview. A `state` query parameter picks where they start:
-// api-spend puts two connections with spend on the rail, connections-ready two ready ones and a
+// api-spend puts two connections with spend on the rail, the budget- states two API connections
+// with this month's spend and budgets (see rail-preview.ts), connections-ready two ready ones and a
 // crew to set them on, and every other state none. Add, Check sign-in, Keep connected,
 // Disconnect, Forget and the Crew tab's choices answer from memory the way the controller does.
 // In connections-mismatch, Check sign-in finds a subscription sign-in in the connection's own
@@ -230,6 +231,7 @@ export function connectionsPreview(
   let usage = accounts?.usage ?? initial?.usage ?? [];
   let assignments: ConnectionAssignment[] = initial?.assignments ?? [];
   const spend = initial?.spend ?? [];
+  let budgets = initial?.budgets;
   let added = connections.length;
   const read = (taskId: unknown): ConnectionsRead => {
     // accounts-hand: the reviewer runs on the second OpenAI account while the thread is on set 1.
@@ -252,6 +254,7 @@ export function connectionsPreview(
           line: previewLoginLine(value.family, value.profileId, isSecond(value)),
         })),
       usage: structuredClone(usage),
+      ...(budgets ? { budgets: structuredClone(budgets) } : {}),
     };
   };
   const applied = (data?: unknown) =>
@@ -393,6 +396,20 @@ export function connectionsPreview(
         case 'AssignAccountSet':
         case 'ContinueOnAccount':
           return applied({ set: payload.set as AccountSet });
+        case 'SetApiBudget':
+          if (!budgets?.connections.some((row) => row.connectionId === id)) return gone;
+          budgets = {
+            ...budgets,
+            connections: budgets.connections.map((row) =>
+              row.connectionId === id
+                ? { ...row, usdMicros: payload.usdMicros as number | null }
+                : row,
+            ),
+          };
+          return applied();
+        case 'SetApiBudgetCap':
+          if (budgets) budgets = { ...budgets, capUsdMicros: payload.usdMicros as number | null };
+          return applied();
         case 'SetKeepConnected':
           return change(id, { keepConnected: payload.keepConnected === true });
         case 'DisconnectConnection':

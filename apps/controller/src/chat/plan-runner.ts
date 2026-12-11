@@ -495,6 +495,8 @@ export class PlanRunner {
   /** The checks' output for a slice's fix, by the turn whose gate sent it. */
   private readonly briefs = new Map<string, ChecksOutcome>();
   private readonly emptyBuilds = new Map<string, Set<number>>();
+  /** Why a budget holds a slice, by task and slice, for the line that stops the plan there. */
+  private readonly budgetHeld = new Map<string, string>();
   private readonly checkedLanes = new Map<string, Map<number, CheckedLane>>();
   /** The thread copy just before a resolve turn can write to it. */
   private readonly resolveStarts = new Map<string, { base: string; files: CandidateHash[] }>();
@@ -1306,7 +1308,11 @@ export class PlanRunner {
         .filter((slice) => slice.fileRanges?.length)
         .map((slice) => [slice.id, scopedFileSizes(scratch, slice, files)] as const),
     );
-    const { rows, unassigned } = assignPlan(plan, {
+    const {
+      rows,
+      unassigned,
+      held: budgetHeld,
+    } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
       now: Date.parse(this.host.now()),
@@ -1389,6 +1395,8 @@ export class PlanRunner {
     for (const slice of slices) {
       const why = unassigned[slice.id];
       if (!slice.assignment && why) this.host.line(task, why);
+      const held = budgetHeld[slice.id];
+      if (held) this.budgetHeld.set(`${task.id}:${slice.id}`, held);
     }
     if (missing) this.host.line(task, missing);
     if (held) {
@@ -1461,9 +1469,9 @@ export class PlanRunner {
       if (lane.step === 'resolve') this.rebase(task, thread, plan, slice);
       this.put(task, thread, plan, { [id]: { status, lane: undefined } });
       // A turn the client ended on its own is a failure. Any other stop was asked for.
-      const limited =
-        turn.stopReason === 'limit' ||
-        (turn.state === 'failed' && turn.failure?.kind === 'usage-limit');
+      const limited = turn.stopReason
+        ? turn.stopReason === 'limit'
+        : turn.state === 'failed' && turn.failure?.kind === 'usage-limit';
       // A step a schedule's limit kept back says so in the plan's own line.
       const kept = limited ? this.host.keptBack?.(turn.id) : undefined;
       const feature = limited && !kept ? this.host.feature?.(task.id) : undefined;
@@ -1881,7 +1889,10 @@ export class PlanRunner {
     const plan = thread.plan as ChatPlanState;
     if (!slice.assignment) {
       this.put(task, thread, plan, { [slice.id]: { status: 'failed' } });
-      this.halt(task, `slice ${slice.id} has no family to run on`, true, 'failed');
+      const key = `${task.id}:${slice.id}`;
+      const held = this.budgetHeld.get(key);
+      this.budgetHeld.delete(key);
+      this.halt(task, held ?? `slice ${slice.id} has no family to run on`, true, 'failed');
       return this.host.thread(task.id);
     }
     this.checkedLanes.get(task.id)?.delete(slice.id);
@@ -2704,9 +2715,9 @@ export class PlanRunner {
     if (turn.state === 'done') return this.reportDone(task, thread, plan, turn);
     if (thread.activeTurnId) return;
     const stopped = turn.state === 'stopped';
-    const limited =
-      turn.stopReason === 'limit' ||
-      (turn.state === 'failed' && turn.failure?.kind === 'usage-limit');
+    const limited = turn.stopReason
+      ? turn.stopReason === 'limit'
+      : turn.state === 'failed' && turn.failure?.kind === 'usage-limit';
     if (stopped && turn.stopCause !== 'client')
       return this.halt(task, 'you stopped the reply', true);
     this.halt(

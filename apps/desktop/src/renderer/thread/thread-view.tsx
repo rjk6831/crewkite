@@ -44,7 +44,7 @@ import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
 import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { tryWithChoices } from './file-fit.ts';
-import { LimitOfferCard, SetPauseCard } from './handoff-card.tsx';
+import { BudgetStopCard, LimitOfferCard, SetPauseCard, useBudgetStop } from './handoff-card.tsx';
 import { limitOffer } from './handoff-offer.ts';
 import type { HistoryFind } from './history-reveal.ts';
 import { Inspector, type InspectorTab } from './inspector.tsx';
@@ -247,6 +247,8 @@ function ThreadBody({
     [state.turnMeta],
   );
   const offer = useMemo(() => limitOffer(state), [state]);
+  // The thread's API connection is out of budget, so its next message would be refused unsent.
+  const budgetStop = useBudgetStop(source, task.id, thread?.selection?.family ?? null);
   // Every provider in the set is capped. The card stays after Continue to say which set I chose.
   const pause = thread?.setPause ?? null;
   const [continued, setContinued] = useState<{ turnId: string | null; set: AccountSet } | null>(
@@ -788,7 +790,13 @@ function ThreadBody({
             items={items}
             empty={empty}
             footer={
-              (starting || (planned && !planInline) || checked || offer || pause || chosenSet) && (
+              (starting ||
+                (planned && !planInline) ||
+                checked ||
+                offer ||
+                pause ||
+                chosenSet ||
+                budgetStop) && (
                 <>
                   {starting}
                   {!planInline && planned}
@@ -804,6 +812,16 @@ function ThreadBody({
                       startAt={thread?.startAt}
                       handoffMode={thread?.handoffMode}
                       onContinued={(set) => setContinued({ turnId: pause?.turnId ?? null, set })}
+                    />
+                  )}
+                  {budgetStop && (
+                    <BudgetStopCard
+                      key={budgetStop.connection.connectionId}
+                      source={source}
+                      taskId={task.id}
+                      stop={budgetStop}
+                      handoffMode={thread?.handoffMode}
+                      onRaised={() => composer.current?.focus()}
                     />
                   )}
                   {offer && !pause && (

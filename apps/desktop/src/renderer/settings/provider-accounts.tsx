@@ -17,12 +17,22 @@ import {
   disconnectConnection,
   forgetConnection,
   proveConnection,
+  setApiBudget,
+  setApiBudgetCap,
   setKeepConnected,
   setShowOnRail,
   signInConnection,
   type ThreadSource,
 } from '../thread/commands.ts';
-import { creditText } from '../usage-presentation.ts';
+import {
+  type ApiBudgetState,
+  apiBudgetState,
+  budgetDollars,
+  budgetLine,
+  capBudgetState,
+  creditText,
+  parseDollars,
+} from '../usage-presentation.ts';
 import {
   type AccountUsage,
   accountActions,
@@ -124,6 +134,7 @@ export function ProviderAccounts({
       connection={connection}
       line={loginLine(read, connection, added)}
       usage={read?.usage?.find((value) => value.connectionId === connection.connectionId)}
+      budget={isApiConnection(connection) ? apiBudgetState(read, connection.connectionId) : null}
       focusNew={added?.connectionId === connection.connectionId}
       onGone={() => heading.current?.focus()}
     />
@@ -292,6 +303,7 @@ export function AccountRow({
   connection,
   line,
   usage,
+  budget,
   focusNew,
   onGone,
 }: {
@@ -300,6 +312,8 @@ export function AccountRow({
   connection: Connection;
   line: string | null;
   usage?: NonNullable<ConnectionsRead['usage']>[number];
+  /** An API connection's month against its budget. Null for a second account. */
+  budget?: ApiBudgetState | null;
   /** The account was just added, so focus moves to its first action. */
   focusNew: boolean;
   /** Sign out removed the row, so focus has to go somewhere that stays. */
@@ -541,6 +555,15 @@ export function AccountRow({
           offHint="Off. At its limit, a thread on this account hands work to another provider in its set."
         />
       )}
+      {budget && (
+        <BudgetField
+          label="Monthly budget"
+          hint="US dollars per calendar month. At the budget the next turn here is refused, and a running turn finishes."
+          saved={budget.budget}
+          state={budget}
+          onSave={(usdMicros) => setApiBudget(source, connection.connectionId, usdMicros)}
+        />
+      )}
       <RowSwitch
         label={CONNECTION_COPY.showOnRail}
         hint="The rail draws up to two accounts for a provider."
@@ -575,6 +598,163 @@ export function AccountRow({
         </p>
       )}
     </li>
+  );
+}
+
+/** A budget as the field holds it: the amount with no dollar sign, which sits beside the field. */
+const fieldDollars = (micros: number) => budgetDollars(micros).slice(1).replaceAll(',', '');
+
+/**
+ * A monthly budget in dollars that the keyboard sets, changes and clears. The line under the name
+ * says what this month spent against it, amber from 80 percent and red at the limit. Empty is
+ * no budget.
+ */
+function BudgetField({
+  label,
+  hint,
+  saved,
+  state,
+  what = 'budget',
+  onSave,
+}: {
+  label: string;
+  hint: string;
+  saved: number | null;
+  state: ApiBudgetState;
+  what?: 'budget' | 'cap';
+  onSave: (usdMicros: number | null) => Promise<unknown>;
+}) {
+  const id = useId();
+  const [text, setText] = useState(saved === null ? '' : fieldDollars(saved));
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<Note | null>(null);
+  useEffect(() => setText(saved === null ? '' : fieldDollars(saved)), [saved]);
+  const typed = text.trim() === '' ? null : parseDollars(text);
+  const invalid = text.trim() !== '' && typed === null;
+  async function save(usdMicros: number | null) {
+    setBusy(true);
+    setNote(null);
+    try {
+      await onSave(usdMicros);
+      setNote({
+        text: usdMicros === null ? 'Cleared.' : `Saved ${budgetDollars(usdMicros)}.`,
+        failed: false,
+      });
+    } catch (failure) {
+      setNote(failed(failure, 'The budget was not saved.'));
+    } finally {
+      setBusy(false);
+      connectionsChanged();
+    }
+  }
+  return (
+    <div className="st-row st-budget">
+      <div className="st-field">
+        <label className="st-name" htmlFor={`${id}-amount`}>
+          {label}
+        </label>
+        <small className="st-hint" id={`${id}-hint`}>
+          {hint}
+        </small>
+        <small
+          className={
+            state.tone === 'limit'
+              ? 'st-hint st-over'
+              : state.tone === 'warning'
+                ? 'st-hint st-capped'
+                : 'st-hint'
+          }
+          id={`${id}-line`}
+        >
+          {budgetLine(state, what)}
+        </small>
+      </div>
+      <form
+        className="st-controls"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (typed !== null && typed !== saved) void save(typed);
+        }}
+      >
+        <span className="st-money">
+          <span aria-hidden="true">$</span>
+          <input
+            id={`${id}-amount`}
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder={what === 'cap' ? 'No cap' : 'No budget'}
+            aria-describedby={`${id}-hint ${id}-line${invalid ? ` ${id}-invalid` : ''}`}
+            aria-invalid={invalid}
+            value={text}
+            disabled={busy}
+            onChange={(event) => {
+              setText(event.target.value);
+              setNote(null);
+            }}
+          />
+        </span>
+        <button
+          type="submit"
+          className="button secondary"
+          disabled={busy || typed === null || typed === saved}
+        >
+          Save
+        </button>
+        {saved !== null && (
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy}
+            onClick={() => void save(null)}
+          >
+            Clear
+          </button>
+        )}
+      </form>
+      {invalid && (
+        <p className="st-error st-budget-note" id={`${id}-invalid`}>
+          Enter an amount above zero in dollars, such as 50 or 12.50.
+        </p>
+      )}
+      {note && (
+        <p
+          role="status"
+          className={note.failed ? 'st-error st-budget-note' : 'st-hint st-budget-note'}
+        >
+          {note.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The one monthly cap over every API connection together, beside the API connections it covers.
+ * It shows once an API connection exists. Spend on a connection forgotten this month still counts.
+ */
+export function ApiCapCard({ source, changed }: { source?: ThreadSource; changed: unknown }) {
+  const ids = useId();
+  const read = useConnections(source, changed);
+  if (!source || !read?.connections.some(isApiConnection)) return null;
+  const state = capBudgetState(read);
+  const cap = state.budget;
+  return (
+    <section className="st-card" id="st-card-api-cap" aria-labelledby={`${ids}-title`}>
+      <header className="st-card-head">
+        <h2 id={`${ids}-title`}>API spend</h2>
+        <span className="st-detail">{cap === null ? 'No cap' : `Cap ${budgetDollars(cap)}`}</span>
+      </header>
+      <div className="st-rows">
+        <BudgetField
+          label="Monthly cap on all API connections"
+          hint="US dollars per calendar month, across every API connection. Each connection's own budget still applies."
+          saved={cap}
+          state={state}
+          what="cap"
+          onSave={(usdMicros) => setApiBudgetCap(source, usdMicros)}
+        />
+      </div>
+    </section>
   );
 }
 

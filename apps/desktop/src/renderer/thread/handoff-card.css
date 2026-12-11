@@ -35,6 +35,22 @@
 .th-offer-option:disabled {
   opacity: 0.6;
 }
+.th-offer-raise {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-5);
+}
+.th-offer-money {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
+.th-offer-money input {
+  width: calc(var(--space-30) * 2);
+  padding: var(--space-3) var(--space-5);
+}
 .th-offer-capped {
   display: grid;
   gap: var(--space-3);

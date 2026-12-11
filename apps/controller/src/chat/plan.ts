@@ -10,6 +10,7 @@ import {
   ChatPlanSchema,
   type ChatPlanSlice,
   type ChatPlanState,
+  CONNECTION_COPY,
   type GraphBuilder,
   graphGaps,
   MAX_PLAN_FILE_RANGE_LINES,
@@ -241,9 +242,14 @@ export type PlanFile = { bytes: number; image: boolean };
 export type SliceRole = 'assistant' | 'ask' | 'fixer';
 /**
  * The connection the person assigned for a role on a family, and whether it can run now, or null
- * for the family's own route.
+ * for the family's own route. `refusal` says the connection cannot run because its monthly budget
+ * or the cap over every API connection is used up (ADR 0076).
  */
-export type AssignedRoute = { billingMode: BillingMode; ready: boolean } | null;
+export type AssignedRoute = {
+  billingMode: BillingMode;
+  ready: boolean;
+  refusal?: 'budget-reached' | 'budget-cap-reached';
+} | null;
 
 export type PlanInputs = {
   /** The catalog at proposal time. Only connected families with allowance left take a slice. */
@@ -323,6 +329,8 @@ export function rangeIssue({ path, span, lines }: LocalRangeIssue): string {
 export type PlanAssigned = {
   rows: PlanSliceRow[];
   unassigned: Record<number, string>;
+  /** Why a slice a budget holds cannot start, for the line that stops the plan at it. */
+  held: Record<number, string>;
 };
 
 const modeName: Record<ChatHandoffMode, string> = {
@@ -349,10 +357,12 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
     }),
   );
   const unassigned: Record<number, string> = {};
+  const held: Record<number, string> = {};
   const rows = plan.slices.map((slice): PlanSliceRow => {
     const row = assigned.get(slice.id);
     const { assignment = null, candidates = [], missing } = row ?? {};
     if (!assignment && missing) unassigned[slice.id] = missing;
+    if (row?.held) held[slice.id] = row.held;
     return {
       id: slice.id,
       title: slice.title,
@@ -365,7 +375,7 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
       turnId: null,
     };
   });
-  return { rows, unassigned };
+  return { rows, unassigned, held };
 }
 
 type Member = {
@@ -383,6 +393,7 @@ function assignSlice(
   assignment: ChatPlanAssignment | null;
   candidates: ChatPlanAssignment[];
   missing: string | null;
+  held?: string;
 } {
   const { fixer, mode, now } = inputs;
   const builders = inputs.builders ?? [{ name: null, selection: inputs.builder }];
@@ -490,6 +501,26 @@ function assignSlice(
         ];
   const rankedMembers = order.map((member) => ({ member, block: blockedBy(member) }));
   const open = rankedMembers.filter(({ block }) => !block).map(({ member }) => member);
+  // A member ranked ahead of the first one that can run, whose API connection is out of money,
+  // holds the slice where it is. Giving it to the next member or another provider would move
+  // work off that connection on its own (ADR 0076). The members that can run stay on the card
+  // for the person to pick.
+  const firstOpen = rankedMembers.findIndex(({ block }) => !block);
+  const ahead = firstOpen < 0 ? order : order.slice(0, firstOpen);
+  const spent = ahead.find((value) => assigned(value)?.refusal);
+  if (spent) {
+    const what =
+      assigned(spent)?.refusal === 'budget-reached'
+        ? `${familyName[spent.selection.family]}'s API connection reached its monthly budget`
+        : 'API connections reached their monthly cap';
+    const choices = `${CONNECTION_COPY.raiseBudget}, ${CONNECTION_COPY.waitForNextMonth.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}`;
+    return {
+      assignment: null,
+      candidates: open.map(pick),
+      missing: `Slice ${slice.id} (${slice.difficulty}) is held: ${what}. ${choices}.`,
+      held: `slice ${slice.id} is held, since ${what}. ${choices}`,
+    };
+  }
   const [first] = rankedMembers;
   const chosen = open[0];
   if (chosen) {

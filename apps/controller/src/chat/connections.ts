@@ -1,4 +1,5 @@
 import {
+  type ApiBudgets,
   type BillingMode,
   type ChatAdmission,
   type ChatFamily,
@@ -57,6 +58,153 @@ export function connectionRefusal(
   return null;
 }
 
+/**
+ * What one spend counts against an API budget, in millionths of a US dollar: what the client
+ * reported plus what it or a price table estimated. Stopping on a generous estimate is the safer
+ * error, so an estimate counts in full. A turn nobody priced counts nothing, since nobody knows
+ * its cost, and an amount in another currency counts nothing for the same reason.
+ */
+export function countedMicros(spend: Spend | null): number {
+  const usd = (part: { amountMicros: number; currency: string } | null | undefined) =>
+    part?.currency === 'USD' ? part.amountMicros : 0;
+  return spend ? addMicros(usd(spend.reported), usd(spend.estimated)) : 0;
+}
+
+/** A spend with any amount in another currency turned into one more unreported turn. */
+function inUsd(spend: Spend): Spend {
+  const other = (part: { currency: string } | null) => !!part && part.currency !== 'USD';
+  if (!other(spend.reported) && !other(spend.estimated)) return spend;
+  return {
+    reported: other(spend.reported) ? null : spend.reported,
+    estimated: other(spend.estimated) ? null : spend.estimated,
+    unreportedTurns:
+      spend.unreportedTurns + Number(other(spend.reported)) + Number(other(spend.estimated)),
+  };
+}
+
+/** Local midnight on the first of a month in `timeZone`, as a UTC ISO time. */
+function monthStart(year: number, month: number, timeZone: string): string {
+  const fields = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  });
+  // How far the zone's wall clock runs ahead of UTC at one instant.
+  const offset = (ms: number) => {
+    const part = Object.fromEntries(
+      fields.formatToParts(new Date(ms)).map((value) => [value.type, Number(value.value)]),
+    );
+    const wall = Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second);
+    return wall - Math.floor(ms / 1000) * 1000;
+  };
+  // The offset at UTC midnight can differ from the one at local midnight when a zone changes its
+  // clock that night, so the second pass reads it where the first one landed.
+  const midnight = Date.UTC(year, month - 1, 1);
+  const first = midnight - offset(midnight);
+  return new Date(midnight - offset(first)).toISOString();
+}
+
+/**
+ * The calendar month `at` falls in, read in `timeZone`, as YYYY-MM with its start and the next
+ * month's start in UTC. A budget month starts at local midnight on the first.
+ */
+export function budgetMonth(at: string, timeZone: string) {
+  const part = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric' })
+      .formatToParts(new Date(at))
+      .map((value) => [value.type, Number(value.value)]),
+  );
+  const { year, month } = part as { year: number; month: number };
+  return {
+    month: `${year}-${String(month).padStart(2, '0')}`,
+    from: monthStart(year, month, timeZone),
+    to: month === 12 ? monthStart(year + 1, 1, timeZone) : monthStart(year, month + 1, timeZone),
+  };
+}
+
+/**
+ * This month's budgets and spend. Spend comes from the api_spend ledger, which outlives threads
+ * and connections, so the total counts turns on connections since forgotten.
+ */
+export function readBudgets(
+  store: Store,
+  connections: readonly Connection[],
+  at: string,
+  timeZone: string,
+): ApiBudgets {
+  const { month, from, to } = budgetMonth(at, timeZone);
+  const rows = store
+    .apiSpendBetween(from, to)
+    .map((row) => ({ connectionId: row.connectionId, spend: inUsd(row.spend) }));
+  const budgets = new Map(store.apiBudgets().map((row) => [row.connectionId, row.usdMicros]));
+  return {
+    month,
+    timeZone,
+    connections: connections
+      .filter((connection) => connection.billingMode === 'api')
+      .map(({ connectionId }) => ({
+        connectionId,
+        usdMicros: budgets.get(connectionId) ?? null,
+        spend: sumSpend(
+          rows.filter((row) => row.connectionId === connectionId).map((row) => row.spend),
+        ),
+      })),
+    capUsdMicros: store.apiBudgetCap(),
+    total: sumSpend(rows.map((row) => row.spend)),
+  };
+}
+
+/** A budget in whole dollars when it is one, otherwise with cents. Spend always shows cents. */
+const dollars = (micros: number, cents = micros % 1_000_000 !== 0) =>
+  new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: cents ? 2 : 0,
+  }).format(micros / 1_000_000);
+
+const BUDGET_NEXT = `${CONNECTION_COPY.raiseBudget}, ${CONNECTION_COPY.waitForNextMonth.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`;
+
+/**
+ * Why the next turn on an API connection may not start for money: its own monthly budget or the
+ * cap over every API connection is used up. The connection's own budget is named first. A turn
+ * already running is never judged here, so it finishes and its cost counts.
+ */
+export function budgetRefusal(
+  store: Store,
+  connection: Connection,
+  at: string,
+  timeZone: string,
+): Refusal | null {
+  if (connection.billingMode !== 'api') return null;
+  const budget = store.apiBudgets().find((row) => row.connectionId === connection.connectionId);
+  const cap = store.apiBudgetCap();
+  if (!budget && cap === null) return null;
+  const read = readBudgets(store, [connection], at, timeZone);
+  const spent = countedMicros(read.connections[0]?.spend ?? null);
+  const name = connection.label ?? CONNECTION_COPY.apiLabel;
+  if (budget && spent >= budget.usdMicros)
+    return {
+      outcome: 'refused',
+      reason: 'budget-reached',
+      message: `${name} reached its monthly budget of ${dollars(budget.usdMicros)}, with ${dollars(spent, true)} spent this month.`,
+      next: BUDGET_NEXT,
+    };
+  const total = countedMicros(read.total);
+  if (cap !== null && total >= cap)
+    return {
+      outcome: 'refused',
+      reason: 'budget-cap-reached',
+      message: `API connections reached the monthly cap of ${dollars(cap)}, with ${dollars(total, true)} spent this month.`,
+      next: BUDGET_NEXT,
+    };
+  return null;
+}
+
 /** A turn on an API connection before anything reported its cost. */
 export const UNREPORTED: Spend = { reported: null, estimated: null, unreportedTurns: 1 };
 
@@ -108,7 +256,8 @@ export class ConnectionsRefused extends Error {
     | 'profile-unavailable'
     | 'connection-family'
     | 'second-account-unavailable'
-    | 'second-account-taken';
+    | 'second-account-taken'
+    | 'not-api-connection';
   next: string;
   constructor(reason: ConnectionsRefused['reason'], next: string) {
     super(next);
@@ -149,6 +298,8 @@ export type ConnectionClient = {
 export class Connections {
   private readonly store: Store;
   private readonly now: () => string;
+  /** The zone whose calendar month a budget covers. */
+  private readonly timeZone: string;
   private readonly id: () => string;
   private readonly client: ConnectionClient;
   /** Stops every open turn on a connection that just stopped being available. */
@@ -159,6 +310,7 @@ export class Connections {
   constructor(deps: {
     store: Store;
     now: () => string;
+    timeZone?: string;
     id: () => string;
     client: ConnectionClient;
     stopTurns?: (connectionId: string) => void;
@@ -166,6 +318,7 @@ export class Connections {
   }) {
     this.store = deps.store;
     this.now = deps.now;
+    this.timeZone = deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.id = deps.id;
     this.client = deps.client;
     this.stopTurns = deps.stopTurns ?? (() => {});
@@ -173,8 +326,8 @@ export class Connections {
   }
 
   /**
-   * The connections, the given thread's assignments and the spend on each API connection. Spend
-   * comes from the turns that ran there, in every thread.
+   * The connections, the given thread's assignments, the spend on each API connection and this
+   * month's budgets. Spend comes from the turns that ran there, in every thread.
    */
   read(taskId?: string): ConnectionsRead {
     if (taskId !== undefined && !this.store.get('task', taskId))
@@ -220,7 +373,26 @@ export class Connections {
       }
     });
     const usage = this.store.connectionUsage();
-    return { connections, assignments, spend, loginLines, usage };
+    const budgets = readBudgets(this.store, connections, this.now(), this.timeZone);
+    return { connections, assignments, spend, loginLines, usage, budgets };
+  }
+
+  /**
+   * Sets or clears one API connection's monthly budget. A subscription has its provider's own
+   * limits, so only an API connection takes one. A lower budget never stops a running turn.
+   */
+  setBudget(connectionId: string, usdMicros: number | null) {
+    if (this.find(connectionId).billingMode !== 'api')
+      throw new ConnectionsRefused(
+        'not-api-connection',
+        'Only an API connection takes a budget. Its provider caps a subscription.',
+      );
+    this.store.setApiBudget(connectionId, usdMicros, this.now());
+  }
+
+  /** Sets or clears the one monthly cap over every API connection together. */
+  setBudgetCap(usdMicros: number | null) {
+    this.store.setApiBudgetCap(usdMicros, this.now());
   }
 
   /**
@@ -533,7 +705,9 @@ export type ConnectionsCommand = Extract<
       | 'UnassignConnection'
       | 'SetKeepConnected'
       | 'DisconnectConnection'
-      | 'ForgetConnection';
+      | 'ForgetConnection'
+      | 'SetApiBudget'
+      | 'SetApiBudgetCap';
   }
 >;
 
@@ -548,6 +722,8 @@ export const connectionMutations = [
   'SetKeepConnected',
   'DisconnectConnection',
   'ForgetConnection',
+  'SetApiBudget',
+  'SetApiBudgetCap',
 ];
 
 /**
@@ -590,6 +766,10 @@ export function connectionsCommand(
       connections.setKeepConnected(command.payload.connectionId, command.payload.keepConnected);
     else if (command.command === 'DisconnectConnection')
       connections.disconnect(command.payload.connectionId, effects);
+    else if (command.command === 'SetApiBudget')
+      connections.setBudget(command.payload.connectionId, command.payload.usdMicros);
+    else if (command.command === 'SetApiBudgetCap')
+      connections.setBudgetCap(command.payload.usdMicros);
     else connections.forget(command.payload.connectionId, effects);
     return { outcome: 'applied' };
   } catch (failure) {

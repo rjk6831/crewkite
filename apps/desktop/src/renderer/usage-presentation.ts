@@ -5,6 +5,7 @@ import {
   type ChatCatalogRead,
   type ChatFamily,
   CONNECTION_COPY,
+  type Connection,
   type ConnectionsRead,
   canonicalJson,
   type LocalHardwareStatus,
@@ -936,23 +937,210 @@ export function spendText(spend: Spend | null): string {
     .join(', ');
 }
 
-/** One API cell's figure: a short form for a half cell and a long one for a full row. */
-export function apiFigure(spend: Spend | null): { short: string; long: string } {
-  if (!spend) return { short: '-', long: 'No turns yet' };
-  const amount = spend.reported
-    ? money(spend.reported)
-    : spend.estimated
-      ? `~${money(spend.estimated)}`
-      : null;
-  // A turn that reported no cost still cost something, so a known amount carries a plus.
-  if (amount)
-    return { short: spend.unreportedTurns > 0 ? `${amount}+` : amount, long: spendText(spend) };
-  // "Unreported" needs about 59px and a half cell has 32px to 50px left, so the short form is a
-  // dash and the sentence is in the hover.
+/**
+ * What a spend counts against an API budget, in millionths of a dollar: reported and estimated US
+ * dollars together. The controller refuses a turn by the same rule. A turn nobody priced counts
+ * nothing, and neither does another currency.
+ */
+export function countedMicros(spend: Spend | null): number {
+  const usd = (part: Money | null | undefined) =>
+    part?.currency === 'USD' ? part.amountMicros : 0;
+  return spend ? usd(spend.reported) + usd(spend.estimated) : 0;
+}
+
+/**
+ * A dollar amount typed into a budget field, in millionths of a dollar. It takes "50", "$50.5" or
+ * "1,250.00". Null for anything else, for zero and for more than two decimals: a budget of zero
+ * would refuse every turn, which is what Disconnect is for.
+ */
+export function parseDollars(text: string): number | null {
+  const match = /^\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const micros =
+    Number(match[1].replaceAll(',', '')) * 1_000_000 +
+    Number((match[2] ?? '').padEnd(2, '0')) * 10_000;
+  return micros > 0 && Number.isSafeInteger(micros) ? micros : null;
+}
+
+/** A budget in whole dollars when it is one, otherwise with cents. */
+export const budgetDollars = (micros: number) =>
+  new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: micros % 1_000_000 === 0 ? 0 : 2,
+  }).format(micros / 1_000_000);
+
+// Whole dollars, rounded down so a figure never reaches its budget before the spend does. Under a
+// dollar is still something.
+const wholeDollars = (micros: number) =>
+  micros > 0 && micros < 1_000_000
+    ? '<$1'
+    : `$${Math.floor(micros / 1_000_000).toLocaleString('en-US')}`;
+
+/** The day the month after `month` (YYYY-MM) starts, such as "1 January". */
+export function nextMonthStart(month: string): string {
+  const [year, number] = month.split('-').map(Number);
+  return new Date(Date.UTC(year, number, 1)).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  });
+}
+
+/** Where one API connection stands against its budget and the cap this month. */
+export type ApiBudgetState = {
+  /** This month's spend. Null when no turn ended there this month. */
+  spend: Spend | null;
+  counted: number;
+  budget: number | null;
+  cap: number | null;
+  capCounted: number;
+  /** Spend over budget, from 0 to 1. Null without a budget. */
+  fill: number | null;
+  tone: 'normal' | 'warning' | 'limit';
+  /** What stops the next turn there, the connection's own budget first. */
+  reached: 'budget' | 'cap' | null;
+  /** The month as YYYY-MM. Null from a controller that keeps no budgets. */
+  month: string | null;
+};
+
+const toneOf = (used: number): ApiBudgetState['tone'] =>
+  used >= 1 ? 'limit' : used >= 0.8 ? 'warning' : 'normal';
+
+/**
+ * One API connection against its budget and the cap. At 80 percent of either the state warns,
+ * and at 100 percent the next turn there is refused. A controller that keeps no budgets has only
+ * the all-time spend, and the state carries no month.
+ */
+export function apiBudgetState(read: ConnectionsRead | null, connectionId: string): ApiBudgetState {
+  const budgets = read?.budgets;
+  const row = budgets?.connections.find((value) => value.connectionId === connectionId);
+  const spend = budgets
+    ? (row?.spend ?? null)
+    : (read?.spend.find((value) => value.connectionId === connectionId)?.spend ?? null);
+  const counted = countedMicros(spend);
+  const budget = row?.usdMicros ?? null;
+  const cap = budgets?.capUsdMicros ?? null;
+  const capCounted = countedMicros(budgets?.total ?? null);
+  const own = budget === null ? 0 : counted / budget;
+  const all = cap === null ? 0 : capCounted / cap;
   return {
-    short: '-',
-    long: spend.unreportedTurns > 0 ? CONNECTION_COPY.spendNotReported : 'No turns yet',
+    spend,
+    counted,
+    budget,
+    cap,
+    capCounted,
+    fill: budget === null ? null : Math.min(1, own),
+    tone: toneOf(Math.max(own, all)),
+    reached: own >= 1 ? 'budget' : all >= 1 ? 'cap' : null,
+    month: budgets?.month ?? null,
   };
+}
+
+/** The cap over every API connection read as one budget over the month's whole API spend. */
+export function capBudgetState(read: ConnectionsRead | null): ApiBudgetState {
+  const spend = read?.budgets?.total ?? null;
+  const cap = read?.budgets?.capUsdMicros ?? null;
+  const counted = countedMicros(spend);
+  const used = cap === null ? 0 : counted / cap;
+  return {
+    spend,
+    counted,
+    budget: cap,
+    cap: null,
+    capCounted: counted,
+    fill: cap === null ? null : Math.min(1, used),
+    tone: toneOf(used),
+    reached: used >= 1 ? 'budget' : null,
+    month: read?.budgets?.month ?? null,
+  };
+}
+
+/**
+ * One API cell's figure. `forms` runs from the fullest to the shortest, and a cell draws the first
+ * that fits before it truncates. `long` is the hover sentence. A budget shows as spend over budget
+ * with a fill. An estimate reads in whole dollars with a tilde, and turns nobody priced read as a
+ * count, never as $0. Nothing here is a percent of an allowance or joins a subscription.
+ */
+export function apiFigure(state: ApiBudgetState): {
+  forms: string[];
+  long: string;
+  fill: number | null;
+  tone: ApiBudgetState['tone'];
+} {
+  const { spend, counted, budget, cap, capCounted, month } = state;
+  const turns = spend?.unreportedTurns ?? 0;
+  const priced = !!spend && (spend.reported !== null || spend.estimated !== null);
+  const estimated = !!spend?.estimated;
+  const amount = estimated
+    ? `~${wholeDollars(counted)}`
+    : priced
+      ? money({ amountMicros: counted, currency: 'USD' })
+      : '$0';
+  const short = estimated ? amount : wholeDollars(counted);
+  const of = (text: string) => (budget === null ? [text] : [`${text} / ${budgetDollars(budget)}`]);
+  const tight = (text: string) => (budget === null ? [] : [`${text}/${budgetDollars(budget)}`]);
+  const forms =
+    !priced && turns > 0
+      ? [`${turns} turn${turns === 1 ? '' : 's'}`]
+      : // With a budget the last form is the spend alone. Its tone and hover still carry the budget.
+        [...new Set([...of(amount), ...of(short), ...tight(short), short])];
+  const when = month ? 'this month' : 'so far';
+  const after = month ? nextMonthStart(month) : 'next month';
+  const basis =
+    spend?.estimated?.basis === 'price-table'
+      ? `estimated from ${day(spend.estimated.at)} prices`
+      : 'estimated by the client';
+  const parts = [
+    !spend
+      ? `No turns ${when}`
+      : !priced
+        ? `${turns} turn${turns === 1 ? '' : 's'} ${when}`
+        : spend.reported && spend.estimated
+          ? `${money({ amountMicros: countedMicros({ ...spend, estimated: null }), currency: 'USD' })} reported and about ${wholeDollars(countedMicros({ ...spend, reported: null }))} ${basis} ${when}`
+          : estimated
+            ? `About ${wholeDollars(counted)} ${when}, ${basis}`
+            : `${amount} ${when}`,
+    turns > 0 &&
+      `${CONNECTION_COPY.spendNotReported} by the client${priced ? ` for ${turns} turn${turns === 1 ? '' : 's'}` : ''}`,
+    budget === null
+      ? 'no budget'
+      : state.reached === 'budget'
+        ? `budget of ${budgetDollars(budget)} reached, new turns are refused until ${after}`
+        : `${Math.floor((counted / budget) * 100)}% of the ${budgetDollars(budget)} budget`,
+    cap !== null &&
+      state.reached !== 'budget' &&
+      capCounted >= cap * 0.8 &&
+      (capCounted >= cap
+        ? `cap of ${budgetDollars(cap)} on all API connections reached, new turns are refused until ${after}`
+        : `${Math.floor((capCounted / cap) * 100)}% of the ${budgetDollars(cap)} cap on all API connections`),
+  ];
+  return {
+    forms,
+    long: parts.filter(Boolean).join(SEP),
+    fill: state.fill,
+    tone: state.tone,
+  };
+}
+
+/**
+ * The budget line in Settings and the CLI: this month's spend, the budget or the cap, and what
+ * happens at it. `what` names the limit the state holds in `budget`.
+ */
+export function budgetLine(state: ApiBudgetState, what: 'budget' | 'cap' = 'budget'): string {
+  const after = state.month ? nextMonthStart(state.month) : 'next month';
+  const spent = state.spend === null ? '$0' : apiFigure({ ...state, budget: null }).forms[0];
+  const unpriced = state.spend !== null && state.counted === 0 && state.spend.unreportedTurns > 0;
+  const head = unpriced
+    ? `${spent} this month, spend not reported by the client.`
+    : `${spent} spent this month.`;
+  const where = what === 'cap' ? 'on API connections' : 'here';
+  if (state.reached === 'budget' && state.budget !== null)
+    return `${head} The ${budgetDollars(state.budget)} ${what} is reached. New turns ${where} are refused until ${after} or a higher ${what}.`;
+  if (state.reached === 'cap' && state.cap !== null)
+    return `${head} The ${budgetDollars(state.cap)} cap on all API connections is reached. New turns are refused until ${after} or a higher cap.`;
+  if (state.budget === null) return `${head} No ${what} set.`;
+  return `${head} ${Math.floor((state.counted / state.budget) * 100)}% of the ${budgetDollars(state.budget)} ${what}.`;
 }
 
 type Candidate = { cell: RailCell; showOnRail?: boolean };
@@ -974,9 +1162,34 @@ export type RailCell =
       family: ChatFamily;
       connectionId: string;
       label: string;
-      figure: { short: string; long: string };
+      figure: ReturnType<typeof apiFigure>;
       detail: string;
     };
+
+/** An API connection's cell: this month's spend against its budget, never an allowance. */
+export function apiCell(
+  family: ChatFamily,
+  connection: Connection,
+  read: ConnectionsRead | null,
+): Extract<RailCell, { kind: 'api' }> {
+  const figure = apiFigure(apiBudgetState(read, connection.connectionId));
+  const label = connection.label ?? CONNECTION_COPY.apiLabel;
+  return {
+    kind: 'api',
+    key: connection.connectionId,
+    family,
+    connectionId: connection.connectionId,
+    label,
+    figure,
+    // The hover and the accessible name say API billing even under the person's own label.
+    detail: [
+      familyName(family),
+      connection.label ? `${connection.label} (${CONNECTION_COPY.apiLabel})` : label,
+      figure.long,
+      'runs only where you assign it',
+    ].join(SEP),
+  };
+}
 
 /** One rail line: the G pair or one of O, A and L. It holds one cell or two. */
 export type RailGroup = { key: 'google' | 'openai' | 'anthropic' | 'local'; cells: RailCell[] };
@@ -1107,26 +1320,11 @@ export function railGroups(
         showOnRail: second.showOnRail,
       });
     }
-    for (const connection of connections.filter((value) => value.billingMode === 'api')) {
-      const spend =
-        read?.spend.find((item) => item.connectionId === connection.connectionId)?.spend ?? null;
-      const figure = apiFigure(spend);
-      const label = connection.label ?? CONNECTION_COPY.apiLabel;
+    for (const connection of connections.filter((value) => value.billingMode === 'api'))
       candidates.push({
-        cell: {
-          kind: 'api',
-          key: connection.connectionId,
-          family,
-          connectionId: connection.connectionId,
-          label,
-          figure,
-          detail: [familyName(family), label, figure.long, 'runs only where you assign it'].join(
-            SEP,
-          ),
-        },
+        cell: apiCell(family, connection, read),
         showOnRail: connection.showOnRail,
       });
-    }
     push(
       family,
       pickRailCells(candidates).map(({ cell }) => cell),
