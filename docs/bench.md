@@ -12,6 +12,8 @@ For each task, family, model and effort, one run file records:
 - the number of files the turn changed;
 - the findings a review turn stated on its `Findings: N` line, when I run with `--review`, with the review's own tokens in and out and totals that count the unknown ones;
 - how the checks failed on the base commit, which the table shows as the base failure column;
+- `spendUsd`, the dollars charged beyond the plan for the task, from the provider's own report. Zero means the task stayed inside the plan. Null means nothing was reported, and the comparison table counts those tasks as unreported and never as zero. I fill it in by hand;
+- `stalls`, the stretches the task waited at a provider limit, each with a start and an end. I fill it in by hand from the thread's own record. The turn's wall time leaves the wait out, so the two never overlap;
 - a `bugsFoundAfter` field. It stays null until I fill it in by hand after a later pass over the accepted changes. Null means I have not looked yet, and zero means I looked and found none.
 
 A task that failed, errored, timed out or was left out appears in the file with its reason. The summary line counts requested, ran, passed, failed, errored, timed out and excluded tasks.
@@ -39,10 +41,11 @@ Other options:
 - `--out <folder>` sets where the run files go. The default is `internal/bench`.
 - `--keep` keeps the work folder with each task's scratch copy and check copy. Without it, the folder is removed when the run ends, and also when I stop the run with Ctrl+C.
 - `--allow-all` sets the permission policy to allow all, as described above.
+- `--configuration <name>` records which setup the run belongs to, for the comparison below. The names are `subscription-alone`, `crew`, `crew-two-accounts` and `local`.
 - `--scripted` replaces the provider with a scripted adapter that writes each task's solution files. I use it in CI to test the mechanics. A scripted run says nothing about any model.
 - `--tasks-dir <folder>` adds a folder of task files. Give it more than once to add several.
 
-A run writes `<run id>.json` and `<run id>.md` in the output folder. `pnpm bench report <run.json>` renders the table again from the JSON, for example after I fill in `bugsFoundAfter`.
+A run writes `<run id>.json` and `<run id>.md` in the output folder. `pnpm bench report <run.json>` renders the table again from the JSON, for example after I fill in `bugsFoundAfter`. That table has no spend or stall columns. They show only in `pnpm bench compare`.
 
 ## Task files
 
@@ -75,6 +78,42 @@ PULL lives in a checkout on my Mac, so its tasks are not in this repository. To 
 5. Run with `--tasks-dir ~/bench-pull/tasks` and the ids.
 
 The harness reads that checkout with `git archive` and never writes to it. A task file with an absolute `repository` that is missing, or a commit that does not exist, becomes an exclusion in the run file, so the loss is visible.
+
+## Comparing configurations
+
+The question I want answered is what the crew buys over one subscription on its own. I run the same verified tasks under four configurations and compare them side by side:
+
+| Configuration | Setup |
+|---------------|-------|
+| One subscription alone | One provider, one account, one thread. No handoff. |
+| The crew | Several providers, with the crew's roles and automatic handoff on a limit. One account per provider. |
+| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. A plan lane's set is mine to choose on the plan card before Run. |
+| Local | One model on this machine through the Local route. |
+
+Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints one row per configuration:
+
+- tasks run out of tasks requested, and tasks solved, which means the checks passed;
+- cost per solved task: the spend beyond the plan, added up over the tasks that reported it, divided by the tasks solved. It reads "none solved" when nothing passed, and "not reported" when no task reported its spend. A configuration that stays inside its plan costs $0.00 here, and what it costs me shows in wall time and in time stalled. Subscription windows, API credits and local hardware stay separate cost domains ([ADR 0005](adr/0005-official-clients-on-user-subscriptions.md)), so no dollar figure stands in for the plan itself;
+- tokens in and out, with the number of tasks that did not report them;
+- wall time of the turns;
+- time stalled at limits, the sum of each task's `stalls` intervals.
+
+`compare` refuses a run file with no configuration and refuses to mix scripted and live runs in one row. A scripted row carries "(scripted)" in its label. The repository holds four small fixture files in `packages/bench/fixtures`, one per configuration, so the report has something to read in tests. Their numbers are made up and say nothing about any model.
+
+The runner drives one thread on one model today. The subscription alone and Local configurations run with the flags above. The two crew configurations need the runner to build a crew and an account set on the thread, and I have not built that, so `--configuration` refuses `crew` and `crew-two-accounts` for now and those rows stay empty. When they exist, lanes that wait at a limit at the same time each count their own stall. I fill `spendUsd` and `stalls` in by hand after a run, the same way I fill `bugsFoundAfter`.
+
+## Results
+
+Results are pending live runs. I have not run any configuration against a live provider for this comparison, and I publish nothing here until the run files exist.
+
+| Configuration | Tasks run | Solved | Cost per solved task | Tokens in | Tokens out | Wall time | Stalled at limits |
+|---------------|-----------|--------|----------------------|-----------|------------|-----------|-------------------|
+| One subscription alone | pending | pending | pending | pending | pending | pending | pending |
+| The crew | pending | pending | pending | pending | pending | pending | pending |
+| The crew with a second account | pending | pending | pending | pending | pending | pending | pending |
+| Local | pending | pending | pending | pending | pending | pending | pending |
+
+When the rows fill in, the run files and the exclusions go next to them, with the counts from each run's summary line.
 
 ## What I will claim from a run
 

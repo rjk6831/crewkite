@@ -4,7 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CHAT_KNOWN_EFFORTS, ChatEffortSchema, ChatFamilySchema } from '@crewkite/contracts';
 import { loadTasks, type Task } from './manifest.ts';
-import { type RunReport, RunReportSchema, renderMarkdown, summarize, writeRun } from './report.ts';
+import {
+  CONFIGURATIONS,
+  type RunReport,
+  RunReportSchema,
+  renderComparison,
+  renderMarkdown,
+  summarize,
+  writeRun,
+} from './report.ts';
 import { runBench, selectTasks } from './runner.ts';
 import { oraclePlan } from './scripted.ts';
 import { verificationRecord, verifyTask } from './verify.ts';
@@ -16,6 +24,7 @@ const DEFAULT_TASKS = resolve(import.meta.dirname, '../tasks');
 export const usage = `Usage: pnpm bench --family <family> --model <id> --effort <effort> --tasks <ids|all> [options]
        pnpm bench verify [--tasks <ids|all>] [--write]
        pnpm bench report <run.json>
+       pnpm bench compare <run.json>...
 
 Run options:
   --review                 run a review turn after each finished task and record its findings
@@ -23,6 +32,7 @@ Run options:
   --timeout-minutes <n>    limit for one work turn, default 30
   --out <folder>           where run files go, default internal/bench
   --keep                   keep the work folder, with each task's scratch copy and check copy
+  --configuration <name>   label the run for a comparison: ${CONFIGURATIONS.join(', ')}
   --allow-all              let the client run any command during a task (default: edits only)
 Every command takes --tasks-dir <folder> more than once to add task folders. The default folder is
 packages/bench/tasks. A live run uses the clients installed on this machine through the normal
@@ -81,6 +91,7 @@ export async function main(
         keep: { type: 'boolean' },
         'allow-all': { type: 'boolean' },
         out: { type: 'string' },
+        configuration: { type: 'string' },
         'tasks-dir': { type: 'string', multiple: true },
         'timeout-minutes': { type: 'string' },
         help: { type: 'boolean', short: 'h' },
@@ -100,6 +111,18 @@ export async function main(
       const report = RunReportSchema.parse(JSON.parse(readFileSync(resolve(file), 'utf8')));
       writeFileSync(resolve(file).replace(/\.json$/, '.md'), renderMarkdown(report));
       log(`Wrote ${resolve(file).replace(/\.json$/, '.md')}`);
+      return 0;
+    }
+
+    if (command === 'compare') {
+      if (positionals.length < 2) throw new UsageError('Give one or more run files to compare.');
+      log(
+        renderComparison(
+          positionals
+            .slice(1)
+            .map((file) => RunReportSchema.parse(JSON.parse(readFileSync(resolve(file), 'utf8')))),
+        ),
+      );
       return 0;
     }
 
@@ -152,6 +175,16 @@ export async function main(
       throw new UsageError(
         `Give --effort as a level the client names, such as ${CHAT_KNOWN_EFFORTS.join(', ')}.`,
       );
+    const configuration = values.configuration;
+    if (
+      configuration !== undefined &&
+      !(CONFIGURATIONS as readonly string[]).includes(configuration)
+    )
+      throw new UsageError(`Give --configuration as one of ${CONFIGURATIONS.join(', ')}.`);
+    if (configuration === 'crew' || configuration === 'crew-two-accounts')
+      throw new UsageError(
+        'The runner drives one thread on one model and does not build a crew yet, so it cannot record this configuration.',
+      );
     const minutes = Number(values['timeout-minutes'] ?? 30);
     if (!Number.isFinite(minutes) || minutes <= 0)
       throw new UsageError('Give --timeout-minutes as a positive number.');
@@ -189,6 +222,9 @@ export async function main(
         ...(values.scripted ? { scripted: oraclePlan(SELF) } : {}),
         timeoutMs: minutes * 60_000,
         runId,
+        ...(configuration
+          ? { configuration: configuration as (typeof CONFIGURATIONS)[number] }
+          : {}),
         now: Date.now,
         keepWork: keep,
         onProgress: write,

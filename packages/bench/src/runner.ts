@@ -17,7 +17,7 @@ import {
 import { chatScratchDirectory, startController } from '@crewkite/controller';
 import { checkEnvironment, runChecks } from './checks.ts';
 import { isVerified, type Task } from './manifest.ts';
-import type { Exclusion, RunReport, TaskResult } from './report.ts';
+import type { Configuration, Exclusion, RunReport, TaskResult } from './report.ts';
 import { type ScriptedPlan, scriptedAdapter } from './scripted.ts';
 import {
   assertWorkOutsideRepositories,
@@ -61,6 +61,8 @@ export type RunOptions = {
   /** Per task limit for the work turn, in milliseconds. */
   timeoutMs: number;
   runId: string;
+  /** The setup this run is recorded under, for a comparison across runs. */
+  configuration?: Configuration;
   now: () => number;
   keepWork?: boolean;
   /** Called after each task with the report so far, so a stopped run still leaves its record. */
@@ -153,6 +155,7 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     startedAt: started,
     finishedAt: null,
     mode: options.scripted ? 'scripted' : 'live',
+    ...(options.configuration ? { configuration: options.configuration } : {}),
     selection: options.selection,
     reviewStep: options.review === true,
     permissionPolicy,
