@@ -755,3 +755,55 @@ Four tests protect what a second account's forecast keeps across a sign-in, what
 - "a schema 37 home keeps its second account on epoch 0 until another identity signs in" in `apps/controller/src/store/upgrade.test.ts` upgrades a home whose second account already names an identity. Migration 038 starts it at epoch 0 with that identity. A read with no identity, as after a sign-out, keeps the epoch, each other identity moves it on, the first one back included, and Forget takes the epoch with the connection.
 - "a read after a set 2 turn reads account 2 and leaves the first sign-in fresh" in `apps/controller/src/commands/openai-second-account.test.ts` ends a turn on account 2 while the first sign-in's reading is fresh. The read after the turn asks only account 2's home for its limits, the first sign-in's reading floor does not move, and its reading stays fresh.
 - "a budget-held slice stops its plan naming the budget, before and after a restart" in `apps/controller/src/chat/service.test.ts` proposes a plan whose builder runs on an API connection past its monthly budget, then presses Run plan on the same service and on one started after a restart. Both stop the plan with the line that names the budget and offers Raise budget, wait for next month or choose a provider by hand.
+
+## Changes at scale and a copy that fails (2026-12-12)
+
+Six tests protect what Changes says about a file with no line diff, what a copy does when its disk or its Git objects fail, and what a large change keeps. They run on real Git repositories in temp folders and real SQLite, with scripted adapters and no network. The sizes are generated at test time.
+
+- "250 changed files with over 1 MiB of patch page across reads with every patch and the last hunk" in `apps/controller/src/chat/changes-scale.test.ts` changes 250 files whose patches add up to more than one 640 KiB page. It reads every page, checks that each file shows once with its patch, that more than one page was needed, and that the last file's last hunk is there.
+- "binary, mode, uncompared and oversized files each say which case they are, with honest counts" in the same file changes a binary file, the mode of one file, the mode and content of another, a one-line edit in a 30,000-line file past the line-diff limits and a wide file whose patch is too long for one read. It checks the note for each case and that the counts match what changed, so the long file reads as one line and no more. It reads the page path and the prompt path, and checks that a provider reads each note under its file's header.
+- "uncommitted and untracked work in the checkout stays out of the copy and the accepted branch" in the same file leaves a dirty tracked file and an untracked sentinel in the checkout. Neither reaches the copy or the branch Accept makes, and the checkout's status is the same afterwards.
+- "Unicode paths in either normal form reach Changes and Accept byte for byte" in the same file changes one file under its composed name, which holds a space, and adds another under its decomposed name. Both go through Changes and Accept, and the accepted tree is read by its raw entries to compare the path bytes and the new file's content.
+- "a copy a crash left part way is removed and made again before the next turn" in the same file leaves a copy as a crash would, with a file missing, a stray file and the thread not marked ready, then sends the next message. The copy is made again with the missing file back and the stray one gone, and Changes lists nothing.
+- "a copy that stops part way leaves no folder, and a full disk or a missing blob says what to do" in `apps/controller/src/chat/scratch-copy-failures.test.ts` is one table. It fails a write with ENOSPC and with EDQUOT, fails a streamed write on a full disk, and removes a loose blob so a run and a stream each meet a missing object. Every row leaves no folder. The full-disk sentence asks for room for the whole copy, a missing object says to fetch it, and a streamed write that fails with room to spare keeps Git's own error.
+
+Measured numbers for a 20,008-file repository are in [Daily-work slices](daily-work-slices.md#d2b3-large-project-capture). The tests do not time anything, and they cannot show how long a copy takes on a Mac that clones. That stays a check on my Mac.
+
+## Check output and a multi-file change (2026-12-12)
+
+Two tests protect what a thread's checks keep from a real process and what one multi-file change carries to a result. Both start real Node processes and share the thread helpers in `apps/controller/src/chat/thread-fixture.ts`.
+
+- "lint, test and build checks keep exit codes, whole output and a clean tail, each in its own folders" in `apps/controller/src/chat/checks-output.test.ts` runs `npm test`, `npm lint` and a custom `node build.mjs` in one Glide thread. The build prints about 200 KiB with a four-byte character across byte 65,536 and exits 2. Its run keeps exit 2, and its stdout artifact matches the process byte for byte and by SHA-256. The tails hold no control character except line break and tab. Carriage-return progress becomes lines, colour codes, the bell and link sequences are stripped, and a token shaped like `sk-` reads `[redacted]`. A tail starts at a whole character. Each check gets its own `HOME` and `TMPDIR` under its operation's folder in the home.
+- "a multi-file change fails its regression on the old source, is fixed, checked, accepted and reopened" in `apps/controller/src/chat/multi-file-change.test.ts` runs the crew chain on scripted adapters over a base with an implementation, a config file, a test and a pinned acceptance check. The builder changes seven paths: the test, the config, a new module, a rename and a delete, and leaves the implementation as the base had it. The gate's test check fails on the old implementation and the fixer repairs it. The pinned acceptance check then passes and Accept publishes exactly those paths. The checkout and its index stay as they were, and a service opened on the same store afterwards adds no operation and sends no request.
+
+The multi-file test proves the pin and nothing stronger. The acceptance check is the person's pinned command, so a frozen evaluator for the thread stays open, as do collected test identities and the dependency and lockfile case. No claim covers running output on the card or a full-output viewer.
+
+## Bench crew runner (2026-12-12)
+
+Nine tests in `packages/bench/src/crew.test.ts` protect the crew and two-account configurations. They run on scripted peers from `packages/testkit` with real SQLite. They start no provider and use no network. A scripted run proves the runner. It produces no number I would publish.
+
+- "hands a capped builder to the next provider and records the account of every turn" runs a crew whose builder hits a limit. The run records the handoff, the account each turn ran on, the stall that ended with a resume, and zero spend.
+- "leaves a task unsolved when every provider is at its limit, and its stall stays open" checks that the plain crew fails the task and that the stall ends as run ended.
+- "checks the work when the builder finished and a later step stopped at a limit" checks that the checks still run and the task counts as solved.
+- "a live run asks before Continue on set 2 and sends it only on a yes, recorded as the person" checks that a yes sends Continue once and the file says the person chose it, and that a no sends nothing and leaves the task failed.
+- "a scripted run answers set 2 for the person once and says so in the file, the table and the comparison" protects ADR 0075's rule that the move to set 2 is a person's click. A scripted run says it answered for me, in three places.
+- "a dry run lists each launch with its accounts and starts nothing" checks the list and that no thread starts.
+- "a crew file with an orchestrator or a crew no second account can serve is refused" is one table. An orchestrator's lanes would go unrecorded, and a two-account run needs a provider that takes a second account.
+- "a home without a ready second account, or with credit spending on, is refused before the run" is one table over a home with no ready second account, a second account signed in as API and credit spending on.
+- "a live run refuses a home the environment does not name, before it starts anything" checks that `--home` must match `CREWKITE_HOME`.
+
+The results table in `docs/bench.md` stays empty. The live pass is mine to run.
+
+## Live acceptance walk (2026-12-12)
+
+Seven tests in `apps/cli/src/chat/acceptance.test.ts` protect `crewkite acceptance`, which walks the live checks in [Live acceptance](live-acceptance.md). They run the command against scripted peers. They sign in to nothing, read no credential store and use no network.
+
+- "the console sign-out check comes first, warns before any step and starts only on yes" checks the order, that the warning prints before the first step, that only a typed yes starts the check, and that a check I skip reads nothing.
+- "a walk only reads status and records the verdict, the evidence and the note in a dated file" checks that the walk sends `ReadConnections`, `ReadChatCatalog` and `ReadChatThread` and nothing else. It checks the dated file under the home holds the verdict, the suggestion, the platform, the evidence and the note, and no identity value.
+- "a run that loses its input keeps what it recorded and the next run starts after it" ends the input part way. The run exits 2 and keeps what it recorded. The next run leaves recorded passes and fails alone and resumes at the first check with no record.
+- "the reads suggest a verdict only where they can settle one" is one table. A pass is suggested only where the reads settle it. A misrouted builder or reviewer, a lane on a set other than the one chosen, and an API turn suggest a fail, and the budget check suggests nothing.
+- "a thread check reads the typed thread and nothing else that changes state" walks a check that needs a thread ID I type. The walk reads that thread and sends no other command than the three reads, and the verdict recorded is the one I typed.
+- "a failed read asks to read again and the walk goes on" checks the retry offer.
+- "docs/live-acceptance.md holds every check, in the order the command walks them" keeps the page and the command from drifting.
+
+The tests cannot say what a real client reports on a real sign-in. That is what the walk is for, and I have not run it.
