@@ -13766,6 +13766,11 @@ test('a turn on an API connection starts only on a proven matching mode, and its
   const ended = await stopped;
   assert.equal(ended.stopCause, 'person');
   assert.deepEqual(ended.spend, { reported: null, estimated: null, unreportedTurns: 1 });
+  // A stopped turn still lands in the ledger budgets read, as unreported.
+  assert.deepEqual(
+    running.store.apiSpendBetween('2000-01-01T00:00:00.000Z', '2100-01-01T00:00:00.000Z'),
+    [{ turnId: ended.id, connectionId, endedAt: ended.endedAt, spend: ended.spend }],
+  );
   assert.equal(
     running.read().messages.at(-1)?.text,
     'Stopped: you disconnected or forgot the connection this turn ran on.',
@@ -13774,7 +13779,8 @@ test('a turn on an API connection starts only on a proven matching mode, and its
 
 // Claim: once an API connection has spent its monthly budget, the next turn there is refused before
 // the adapter hears of it, with the budget as the reason. A turn already running when the budget
-// is crossed or lowered finishes, and its reported cost counts.
+// is crossed or lowered finishes, and its reported cost counts. A queued message the budget
+// refused pauses the queue, so it never starts later without the person's Send now.
 test('a turn on an API connection at its budget is refused unsent, and a running one finishes', {
   timeout: 30000,
 }, async (t) => {
@@ -13822,12 +13828,17 @@ test('a turn on an API connection at its budget is refused unsent, and a running
   const parked = turnReaches(thread, 'waiting-permission');
   assert.equal(thread.send('Fix the rounding.', pick).outcome, 'applied');
   const running = await parked;
+  assert.equal(thread.send('Then the totals.', pick).outcome, 'applied');
 
   // While it waits, the budget drops under what the month already spent. Nothing stops it.
   thread.store.transaction(() =>
     thread.store.setApiBudget(connectionId, usd(10).amountMicros, now),
   );
   const done = turnReaches(thread, 'done');
+  const paused = next(
+    thread,
+    (event) => event.type === 'chat.thread' && (event.payload as ChatThread).queuePaused === true,
+  );
   act(thread.store, (effects) =>
     thread.service.resolvePermission(
       { taskId: thread.taskId, turnId: running.id, requestId: 'edit-1', choice: 'allow-once' },
@@ -13835,23 +13846,25 @@ test('a turn on an API connection at its budget is refused unsent, and a running
     ),
   );
   const ended = await done;
+  await paused;
   assert.deepEqual(ended.spend, { reported: usd(20), estimated: null, unreportedTurns: 0 });
+  assert.equal(thread.read().thread.queued.length, 1);
   assert.deepEqual(
     thread.store.apiSpendBetween('2000-01-01T00:00:00.000Z', '2100-01-01T00:00:00.000Z'),
     [{ turnId: running.id, connectionId, endedAt: ended.endedAt, spend: ended.spend }],
   );
 
-  // The next send is refused before anything reaches the client, and the thread says why.
-  const next = 'Raise budget, wait for next month or choose a provider by hand.';
-  assert.deepEqual(thread.send('Then the totals.', pick), {
+  // A new send is refused before anything reaches the client too, and the thread says why.
+  const choices = 'Raise budget, wait for next month or choose a provider by hand.';
+  assert.deepEqual(thread.send('And the rounding.', pick), {
     outcome: 'blocked',
     reason: 'budget-reached',
-    next,
+    next: choices,
   });
   assert.equal(scripted.requests.length, 1);
   assert.equal(thread.read().turns.length, 1);
   assert.equal(
     thread.read().messages.at(-1)?.text,
-    `API billing reached its monthly budget of $10, with $20.00 spent this month. ${next}`,
+    `API billing reached its monthly budget of $10, with $20.00 spent this month. ${choices}`,
   );
 });

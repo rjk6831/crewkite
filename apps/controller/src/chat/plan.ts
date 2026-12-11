@@ -10,6 +10,7 @@ import {
   ChatPlanSchema,
   type ChatPlanSlice,
   type ChatPlanState,
+  CONNECTION_COPY,
   type GraphBuilder,
   graphGaps,
   MAX_PLAN_FILE_RANGE_LINES,
@@ -241,9 +242,14 @@ export type PlanFile = { bytes: number; image: boolean };
 export type SliceRole = 'assistant' | 'ask' | 'fixer';
 /**
  * The connection the person assigned for a role on a family, and whether it can run now, or null
- * for the family's own route.
+ * for the family's own route. `refusal` says the connection cannot run because its monthly budget
+ * or the cap over every API connection is used up (ADR 0076).
  */
-export type AssignedRoute = { billingMode: BillingMode; ready: boolean } | null;
+export type AssignedRoute = {
+  billingMode: BillingMode;
+  ready: boolean;
+  refusal?: 'budget-reached' | 'budget-cap-reached';
+} | null;
 
 export type PlanInputs = {
   /** The catalog at proposal time. Only connected families with allowance left take a slice. */
@@ -488,6 +494,20 @@ function assignSlice(
               ]
             : []),
         ];
+  // A member whose API connection is out of money holds the slice where it is. Giving it to the
+  // next member or another provider would move work off that connection on its own (ADR 0076).
+  const spent = order.find((value) => assigned(value)?.refusal);
+  if (spent) {
+    const what =
+      assigned(spent)?.refusal === 'budget-reached'
+        ? `${familyName[spent.selection.family]}'s API connection reached its monthly budget`
+        : 'API connections reached their monthly cap';
+    return {
+      assignment: null,
+      candidates: [],
+      missing: `Slice ${slice.id} (${slice.difficulty}) is held: ${what}. ${CONNECTION_COPY.raiseBudget}, ${CONNECTION_COPY.waitForNextMonth.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`,
+    };
+  }
   const rankedMembers = order.map((member) => ({ member, block: blockedBy(member) }));
   const open = rankedMembers.filter(({ block }) => !block).map(({ member }) => member);
   const [first] = rankedMembers;

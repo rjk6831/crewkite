@@ -615,7 +615,7 @@ test('the budget month starts at local midnight in the controller zone', (t) => 
 // Claim: the cap counts every API turn of the month together, on every connection and on ones
 // since forgotten, with estimates in full and unpriced turns as nothing. A connection's own budget
 // is the reason when both are used up, and only an API connection takes a budget.
-test('the cap counts every API connection together', (t) => {
+test("the cap counts every API turn this month, and a connection's own budget is named first", (t) => {
   const { store, put, run } = home(t);
   put(OPENAI_API, 'openai');
   put(ANTHROPIC_API, 'anthropic');
