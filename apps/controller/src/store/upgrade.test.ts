@@ -196,15 +196,16 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-seven new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-eight new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
   // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
   // floors left by removed projects. Migration 035 adds the Grok setup record, 036 the usage
-  // reading of each second account, and 037 the API budgets, the cap over them and the ledger
-  // of API spend, which a home with no API turn leaves empty.
+  // reading of each second account, 037 the API budgets, the cap over them and the ledger of API
+  // spend, which a home with no API turn leaves empty, and 038 the sign-in epoch of each second
+  // account.
   const { database, before } = releasedHome(
     t,
     22,
@@ -234,6 +235,7 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'api_spend',
         'chat_plan_slices',
         'connection_assignments',
+        'connection_sign_ins',
         'connection_usage',
         'connections',
         'dependency_preparations',
@@ -578,6 +580,58 @@ test('a schema 36 home keeps its usage readings and API spend, and starts with n
     store.db.exec("DELETE FROM chat_turns WHERE task_id = 'tsk_rounding'");
     store.transaction(() => store.putApiSpend('turn_3', api, at, spend));
     assert.deepEqual(month(), ledger);
+  } finally {
+    store.close();
+  }
+});
+
+test('a schema 37 home keeps its second account on epoch 0 until another identity signs in', (t) => {
+  // Migration 038 adds the sign-in epoch of each second account. An account starts at epoch 0
+  // with the identity its connection already names, so its history keeps its key, and only a
+  // later sign-in to another identity moves it on. Forget takes the epoch with the connection.
+  const account = 'con_01KA0000000000000000000002';
+  const connection = {
+    backend: 'native-client',
+    billingMode: 'subscription',
+    connectionId: account,
+    family: 'openai',
+    identity: 'two@example.test',
+    keepConnected: true,
+    observedAt: at,
+    observedMode: 'subscription',
+    profileId: 'account-two',
+    proofGeneration: 1,
+    readiness: 'ready',
+  } as const;
+  const { database, before } = releasedHome(
+    t,
+    37,
+    `INSERT INTO connections(connection_id, family, billing_mode, body, created_at, updated_at)
+      VALUES ('${account}', 'openai', 'subscription', '${JSON.stringify(connection)}', '${at}', '${at}');`,
+  );
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrations);
+    assertIntact(before, dump(store.db), ['connection_sign_ins']);
+    assert.deepEqual(
+      store.db
+        .prepare('SELECT connection_id, epoch, identity FROM connection_sign_ins')
+        .all()
+        .map((row) => Object.values(row)),
+      [[account, 0, 'two@example.test']],
+    );
+    // A read with no identity, as after a sign-out, keeps the epoch. Each other identity after it
+    // moves the epoch on, the first one back included.
+    const { identity: _identity, ...signedOut } = connection;
+    const epochs = ([null, 'other@example.test', 'two@example.test'] as const).map((identity) => {
+      store.transaction(() =>
+        store.putConnection(identity ? { ...connection, identity } : signedOut, at),
+      );
+      return store.signInEpoch(account);
+    });
+    assert.deepEqual(epochs, [0, 1, 2]);
+    store.transaction(() => store.deleteConnection(account));
+    assert.equal(store.signInEpoch(account), 0);
   } finally {
     store.close();
   }

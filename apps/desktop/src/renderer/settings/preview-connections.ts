@@ -21,12 +21,12 @@ import { previewLoginLine } from './providers/preview-sign-in.ts';
 // profile. In connections-console, it finds the Anthropic subscription signed out. The accounts-
 // states put a second account on each provider: accounts-added a signed-out OpenAI one,
 // accounts-disconnected a disconnected Anthropic one, accounts-ready both with usage, an API
-// connection and a crew, accounts-capped both at their limits with credit lines, accounts-unknown none with a reading, accounts-mismatch an
-// Anthropic one whose client reports an API key, accounts-duplicate an OpenAI one that Check
-// sign-in refuses as the first account again, accounts-hand a reviewer set to account 2 on a thread
-// that runs on set 1, accounts-set-two a thread on set 2, and accounts-paused and
-// accounts-paused-wait the limit card with and without a set to continue on. Nothing leaves the
-// window.
+// connection and a crew, accounts-capped both at their limits with credit lines, accounts-unknown
+// none with a reading, accounts-mismatch an Anthropic one whose client reports an API key,
+// accounts-duplicate an OpenAI one that Check sign-in refuses as the first account again,
+// accounts-hand a reviewer set to account 2 on a thread that runs on set 1, accounts-set-two a
+// thread on set 2, and accounts-paused and accounts-paused-wait the limit card with and without a
+// set to continue on. Nothing leaves the window.
 
 const connectionId = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
 const profileOf = (id: string) => `api-${id.slice(4).toLowerCase()}`;

@@ -68,6 +68,7 @@ import { measureLocalFileRanges } from './local-tools.ts';
 import {
   type AssignedRoute,
   assignPlan,
+  budgetHeld,
   doneWhenProblem,
   graphMissing,
   hasPlanBlock,
@@ -495,8 +496,6 @@ export class PlanRunner {
   /** The checks' output for a slice's fix, by the turn whose gate sent it. */
   private readonly briefs = new Map<string, ChecksOutcome>();
   private readonly emptyBuilds = new Map<string, Set<number>>();
-  /** Why a budget holds a slice, by task and slice, for the line that stops the plan there. */
-  private readonly budgetHeld = new Map<string, string>();
   private readonly checkedLanes = new Map<string, Map<number, CheckedLane>>();
   /** The thread copy just before a resolve turn can write to it. */
   private readonly resolveStarts = new Map<string, { base: string; files: CandidateHash[] }>();
@@ -1308,11 +1307,7 @@ export class PlanRunner {
         .filter((slice) => slice.fileRanges?.length)
         .map((slice) => [slice.id, scopedFileSizes(scratch, slice, files)] as const),
     );
-    const {
-      rows,
-      unassigned,
-      held: budgetHeld,
-    } = assignPlan(plan, {
+    const { rows, unassigned } = assignPlan(plan, {
       families: this.host.catalog(task.id).families,
       mode: thread.handoffMode,
       now: Date.parse(this.host.now()),
@@ -1395,8 +1390,6 @@ export class PlanRunner {
     for (const slice of slices) {
       const why = unassigned[slice.id];
       if (!slice.assignment && why) this.host.line(task, why);
-      const held = budgetHeld[slice.id];
-      if (held) this.budgetHeld.set(`${task.id}:${slice.id}`, held);
     }
     if (missing) this.host.line(task, missing);
     if (held) {
@@ -1805,8 +1798,7 @@ export class PlanRunner {
     const homeless = thread.plan.slices.find(
       (s) => s.status === 'queued' && !s.assignment && s.depends.every((dep) => done.has(dep)),
     );
-    if (homeless)
-      return this.halt(task, `slice ${homeless.id} has no family to run on`, true, 'failed');
+    if (homeless) return this.halt(task, this.homeless(task, thread, homeless), true, 'failed');
     let checking = this.combining.has(task.id);
     if (!checking)
       for (const id of order(thread.plan)) {
@@ -1884,15 +1876,32 @@ export class PlanRunner {
     this.ended(task, 'paused', text);
   }
 
+  /**
+   * Why a slice with no assignment stops the plan. A crew member whose assigned API connection is
+   * out of budget holds it (ADR 0076). That is read from the budget as it stands, so the line
+   * names the budget after a restart too. It reads every builder and the fixer, which can be more
+   * members than the slice's ranked order, so a slice that a rule routed elsewhere can name a
+   * budget that was not the reason it was held.
+   */
+  private homeless(task: Task, thread: ChatThread, slice: Slice): string {
+    const { builders, fixer } = this.policy(thread);
+    const role: SliceRole = slice.readOnly ? 'ask' : 'assistant';
+    for (const { family } of [
+      ...builders.map((value) => value.selection),
+      ...(fixer ? [fixer] : []),
+    ]) {
+      const refusal = this.host.assigned?.(task.id, family, role)?.refusal;
+      if (refusal) return budgetHeld(slice.id, family, refusal);
+    }
+    return `slice ${slice.id} has no family to run on`;
+  }
+
   /** Open a slice's builder turn in its own scratch copy. */
   private startSlice(task: Task, thread: ChatThread, slice: Slice, effects: Effects): ChatThread {
     const plan = thread.plan as ChatPlanState;
     if (!slice.assignment) {
       this.put(task, thread, plan, { [slice.id]: { status: 'failed' } });
-      const key = `${task.id}:${slice.id}`;
-      const held = this.budgetHeld.get(key);
-      this.budgetHeld.delete(key);
-      this.halt(task, held ?? `slice ${slice.id} has no family to run on`, true, 'failed');
+      this.halt(task, this.homeless(task, thread, slice), true, 'failed');
       return this.host.thread(task.id);
     }
     this.checkedLanes.get(task.id)?.delete(slice.id);

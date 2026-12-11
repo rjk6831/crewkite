@@ -240,6 +240,7 @@ export type PlanFile = { bytes: number; image: boolean };
  * when the crew has no fixer of its own.
  */
 export type SliceRole = 'assistant' | 'ask' | 'fixer';
+type BudgetRefusal = 'budget-reached' | 'budget-cap-reached';
 /**
  * The connection the person assigned for a role on a family, and whether it can run now, or null
  * for the family's own route. `refusal` says the connection cannot run because its monthly budget
@@ -248,7 +249,7 @@ export type SliceRole = 'assistant' | 'ask' | 'fixer';
 export type AssignedRoute = {
   billingMode: BillingMode;
   ready: boolean;
-  refusal?: 'budget-reached' | 'budget-cap-reached';
+  refusal?: BudgetRefusal;
 } | null;
 
 export type PlanInputs = {
@@ -326,12 +327,20 @@ export function rangeIssue({ path, span, lines }: LocalRangeIssue): string {
     : `${JSON.stringify(name)}${location} goes past the file's ${lines} lines`;
 }
 
-export type PlanAssigned = {
-  rows: PlanSliceRow[];
-  unassigned: Record<number, string>;
-  /** Why a slice a budget holds cannot start, for the line that stops the plan at it. */
-  held: Record<number, string>;
-};
+export type PlanAssigned = { rows: PlanSliceRow[]; unassigned: Record<number, string> };
+
+/** What a budget refusal says has run out, on the slice's line and the plan's stop (ADR 0076). */
+function budgetOut(family: ChatFamily, refusal: BudgetRefusal) {
+  return refusal === 'budget-reached'
+    ? `${familyName[family]}'s API connection reached its monthly budget`
+    : 'API connections reached their monthly cap';
+}
+const BUDGET_CHOICES = `${CONNECTION_COPY.raiseBudget}, ${CONNECTION_COPY.waitForNextMonth.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}`;
+
+/** Why a plan stops at a slice a budget holds, for the plan's stop line. */
+export function budgetHeld(sliceId: number, family: ChatFamily, refusal: BudgetRefusal) {
+  return `slice ${sliceId} is held, since ${budgetOut(family, refusal)}. ${BUDGET_CHOICES}`;
+}
 
 const modeName: Record<ChatHandoffMode, string> = {
   'most-left': 'Most allowance left',
@@ -357,12 +366,10 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
     }),
   );
   const unassigned: Record<number, string> = {};
-  const held: Record<number, string> = {};
   const rows = plan.slices.map((slice): PlanSliceRow => {
     const row = assigned.get(slice.id);
     const { assignment = null, candidates = [], missing } = row ?? {};
     if (!assignment && missing) unassigned[slice.id] = missing;
-    if (row?.held) held[slice.id] = row.held;
     return {
       id: slice.id,
       title: slice.title,
@@ -375,7 +382,7 @@ export function assignPlan(plan: ChatPlan, inputs: PlanInputs): PlanAssigned {
       turnId: null,
     };
   });
-  return { rows, unassigned, held };
+  return { rows, unassigned };
 }
 
 type Member = {
@@ -393,7 +400,6 @@ function assignSlice(
   assignment: ChatPlanAssignment | null;
   candidates: ChatPlanAssignment[];
   missing: string | null;
-  held?: string;
 } {
   const { fixer, mode, now } = inputs;
   const builders = inputs.builders ?? [{ name: null, selection: inputs.builder }];
@@ -508,19 +514,13 @@ function assignSlice(
   const firstOpen = rankedMembers.findIndex(({ block }) => !block);
   const ahead = firstOpen < 0 ? order : order.slice(0, firstOpen);
   const spent = ahead.find((value) => assigned(value)?.refusal);
-  if (spent) {
-    const what =
-      assigned(spent)?.refusal === 'budget-reached'
-        ? `${familyName[spent.selection.family]}'s API connection reached its monthly budget`
-        : 'API connections reached their monthly cap';
-    const choices = `${CONNECTION_COPY.raiseBudget}, ${CONNECTION_COPY.waitForNextMonth.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}`;
+  const refusal = spent && assigned(spent)?.refusal;
+  if (spent && refusal)
     return {
       assignment: null,
       candidates: open.map(pick),
-      missing: `Slice ${slice.id} (${slice.difficulty}) is held: ${what}. ${choices}.`,
-      held: `slice ${slice.id} is held, since ${what}. ${choices}`,
+      missing: `Slice ${slice.id} (${slice.difficulty}) is held: ${budgetOut(spent.selection.family, refusal)}. ${BUDGET_CHOICES}.`,
     };
-  }
   const [first] = rankedMembers;
   const chosen = open[0];
   if (chosen) {
