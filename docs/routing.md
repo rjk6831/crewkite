@@ -49,7 +49,7 @@ Ordered selection chooses the first eligible route in the saved primary and fall
 
 ## Account sets
 
-Each of OpenAI and Anthropic can hold a second subscription account ([Preview](providers.md#two-accounts), [Proposed ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). An account set is one OpenAI account and one Anthropic account. Set 1 holds the two first sign-ins and set 2 holds the two second accounts. A provider with one account lends it to both sets. Google, Grok and Local belong to both.
+Each of OpenAI and Anthropic can hold a second subscription account ([Preview](providers.md#two-accounts), [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). An account set is one OpenAI account and one Anthropic account. Set 1 holds the two first sign-ins and set 2 holds the two second accounts. A provider with one account lends it to both sets. Google, Grok and Local belong to both.
 
 Rules I hold the router to:
 

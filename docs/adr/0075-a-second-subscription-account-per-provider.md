@@ -35,7 +35,7 @@ This record amends the scope of ADR 0056 the way that record amended [ADR 0005](
 
 Each provider's terms protect that provider's own limit. Moving from OpenAI to Anthropic leaves the OpenAI account capped and buys no more OpenAI. Moving from OpenAI 1 to OpenAI 2 because of the cap gets more of the same service than the capped account allows. When I make that move it is the account switch both providers ship in their own apps. When software makes it, both terms' limit clauses apply most directly, so I leave it to my click. A chain through another provider ends on the same hop, so it is blocked the same way.
 
-Account sets keep most of the value without that hop. I spread work over both accounts before any cap, each thread keeps its automatic chain across providers, and the one step that needs me is changing sets.
+Account sets keep most of the value without that hop. With balancing on, I spread work over both accounts before any cap, each thread keeps its automatic chain across providers, and the one step that needs me is changing sets.
 
 I ruled out a standing opt-in rule that continues on the sibling account by itself. It is the same act on the account, and a product whose default rotates accounts on caps invites action against the product. The pause sits behind one function, so such a rule is a small change if a provider clears it.
 

@@ -226,7 +226,6 @@ export function writeFamilyDefault(
 }
 
 // Whether new threads are balanced across sets. Off by default: a new thread starts on set 1.
-// The old pin key is not read, so an earlier choice has no effect.
 const balanceSetsKey = 'crewkite-balance-sets-v1';
 const balanceListeners = new Set<() => void>();
 

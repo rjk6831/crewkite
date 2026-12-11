@@ -23,8 +23,8 @@ export function useBalanceSets() {
 
 /**
  * The set a new thread starts on and the person's pick. The pick wins once made. Until then the
- * chip shows set 1, or follows the suggestion when balancing is on, so it moves when a reading lands, and the first send applies what
- * it shows.
+ * chip shows set 1, or the suggestion while balancing is on. It moves when a reading lands, and the
+ * first send applies what it shows.
  */
 export function useDraftAccountSet(
   source: ThreadSource,
