@@ -13,12 +13,12 @@ The plan itself comes from the orchestrator as JSON. A set carried in that JSON 
 
 This record amends the line of ADR 0075 that a plan's slices run on their thread's set, and leaves that record's text as it is.
 
-- The plan card shows each lane's set when the lane's provider has a second account. Before the plan starts I can put a lane on set 1 or set 2. Once it starts, by Run or by Glide, each lane keeps its set.
+- The plan card shows each lane's set when the lane's provider has a second account and no hand assignment carries the lane. Before the plan starts I can put a lane on set 1 or set 2. Once it starts, by Run or by Glide, each lane keeps its set.
 - The set lives in the plan card's state and never in the orchestrator's plan, so no model can name one.
 - A lane with no set of its own runs on the thread's set at the moment it runs. A lane with a set resolves that set on each provider the way the thread would: set 1 is the first sign-in, set 2 the second account, and a provider with one account lends it to both. A crew role or an API connection I assigned by hand stays as assigned.
 - The change names the orchestrator turn that made the plan, and only the thread's current card takes it. The model picks the plan ID and can repeat one.
-- Set 2 is refused for a lane whose provider has no second account, the rule that already guards the thread's set.
-- A recipe's set is the default for every lane of its plans. I can still move a lane before Run.
+- Set 2 is refused on a home with no second account, the rule that already guards the thread's set. On a provider with one account, set 2 runs on that account.
+- A recipe's thread starts on the recipe's set, and its lanes follow the thread. I can still move a lane before Run.
 - The sibling guard holds per lane exactly as it holds per thread. A lane never moves to the sibling account on its own. A credit pause, a usage stop and the plan's handoff rule never land a lane on the sibling of an account that lane or its thread has run on.
 - Only my click puts work on the other set. The click is on a lane before Run, on the thread's set chip, or on Continue on set 2. How a thread moves between accounts at a limit does not change, and the set pause stays as ADR 0075 describes it.
 
@@ -30,11 +30,13 @@ I ruled out letting the orchestrator propose a set per lane. It already decides 
 
 I ruled out changing a lane's set after start. A running lane that changes accounts is the move ADR 0075 leaves to my click on the limit card, and a set that cannot change mid-run keeps that line easy to check.
 
-The guard reads every turn the thread ran since I last chose its set, lanes included. With lanes on both sets, a provider whose two accounts have both run is closed to automatic moves for every lane of the plan. That is stricter than one lane needs. I accept it, since it never lands work on a sibling.
+The guard reads every turn the thread ran since I last chose its set, lanes included. With lanes on both sets, a provider whose two accounts have both run is closed to automatic moves for every lane of the plan. The thread's own automatic handoff is closed on that provider too, until I choose a set again. That is stricter than one lane needs. I accept it, since it never lands work on a sibling.
 
 ## Consequences
 
 - `SetChatPlanSliceSet` carries the thread, the plan, the orchestrator turn, the slice, the set or null, and `consent: 'explicit'`. Null puts the lane back on the thread's set. The card sends the set I click.
 - A plan card stored before this record reads as it did: no lane has a set, so every lane follows its thread.
-- The busy guard, the credit gate, the usage stop and the handoff ranking read the account a lane resolves, so two lanes of one plan on OpenAI 1 and OpenAI 2 run side by side.
-- The terminal has no command for a lane's set yet. A plan started from the CLI runs every lane on its thread's set, or on its recipe's.
+- The busy guard, the credit gate, the handoff ranking and a usage stop's reading use the account a lane resolves, so two lanes of one plan on OpenAI 1 and OpenAI 2 run side by side.
+- A usage stop that holds a provider for a member of the plan holds both of that provider's accounts. That is wider than the lane's own account, and it never moves work.
+- The plan's usage forecast still reads the thread's account. A later change can read each lane's.
+- The terminal has no command for a lane's set yet. A plan started from the CLI runs every lane on its thread's set.
