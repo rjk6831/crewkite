@@ -16,7 +16,7 @@ import {
   type ThreadDefaults,
   writeThreadDefaults,
 } from './preferences.ts';
-import { PinSetOne } from './provider-accounts.tsx';
+import { BalanceSets } from './provider-accounts.tsx';
 
 const auto = 'auto';
 const saved_ = 'saved';
@@ -251,7 +251,7 @@ export function GeneralCard({
             </Select>
           </div>
         </div>
-        {source && <PinSetOne source={source} changed={changed} />}
+        {source && <BalanceSets source={source} changed={changed} />}
         <div className="st-row">
           <span className="st-field" id="settings-theme">
             <span className="st-name">Theme</span>

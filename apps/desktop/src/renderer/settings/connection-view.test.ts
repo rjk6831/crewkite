@@ -168,27 +168,27 @@ const withSecond = (
   ],
 });
 
-// Claim: a new thread starts on the set whose tightest window has more room, the pin keeps it on
-// set 1, and a second account that cannot run a turn or has no reading never wins on a guess.
-test('a new thread starts on the set with more room unless set 1 is pinned', () => {
+// Claim: a new thread starts on set 1 unless balancing is on, and then on the set with more room.
+// A second account that cannot run a turn or has no reading never wins on a guess.
+test('a new thread starts on set 1 unless balancing is on', () => {
   const rows: [string, ChatCatalogRead | null, ConnectionsRead | null, boolean, number][] = [
-    ['set 2 has more room', catalogAt(20, 40), withSecond(70, 60), false, 2],
-    ['set 1 has more room', catalogAt(70, 90), withSecond(30, 90), false, 1],
-    ['a tie stays on set 1', catalogAt(50, 50), withSecond(50, 50), false, 1],
-    ['the pin keeps set 1', catalogAt(20, 40), withSecond(70, 60), true, 1],
-    ['no second account', catalogAt(20, 40), { ...read, connections: [ready] }, false, 1],
-    ['no reading on set 2', catalogAt(20, 40), withSecond(null, null), false, 1],
+    ['balancing off ignores more room on set 2', catalogAt(20, 40), withSecond(70, 60), false, 1],
+    ['set 2 has more room', catalogAt(20, 40), withSecond(70, 60), true, 2],
+    ['set 1 has more room', catalogAt(70, 90), withSecond(30, 90), true, 1],
+    ['a tie stays on set 1', catalogAt(50, 50), withSecond(50, 50), true, 1],
+    ['no second account', catalogAt(20, 40), { ...read, connections: [ready] }, true, 1],
+    ['no reading on set 2', catalogAt(20, 40), withSecond(null, null), true, 1],
     [
       'a second account that needs sign-in',
       catalogAt(20, 40),
       withSecond(70, 60, { readiness: 'needs-attention' }),
-      false,
+      true,
       1,
     ],
-    ['no catalog yet', null, withSecond(70, 60), false, 1],
+    ['no catalog yet', null, withSecond(70, 60), true, 1],
   ];
-  for (const [name, catalog, connections, pinned, expected] of rows)
-    assert.equal(newThreadSet(catalog, connections, pinned), expected, name);
+  for (const [name, catalog, connections, balance, expected] of rows)
+    assert.equal(newThreadSet(catalog, connections, balance), expected, name);
 });
 
 // Claim: each account's row offers only the actions its state allows: OpenAI signs the second

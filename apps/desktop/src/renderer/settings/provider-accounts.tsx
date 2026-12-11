@@ -11,7 +11,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { shortTime } from '../format-time.ts';
 import type { Workspace } from '../source.ts';
-import { usePinnedToOne } from '../thread/account-set.tsx';
+import { useBalanceSets } from '../thread/account-set.tsx';
 import {
   addConnection,
   disconnectConnection,
@@ -37,7 +37,7 @@ import {
   SUBSCRIPTION_SIGNED_OUT,
   secondAccount,
 } from './connection-view.ts';
-import { writePinSetOne } from './preferences.ts';
+import { writeBalanceSets } from './preferences.ts';
 import { CreditSwitch } from './provider-card.tsx';
 import { connectionsChanged, useConnections, useConnectionsFailed } from './use-catalog.ts';
 
@@ -628,22 +628,22 @@ function SignInLine({
 }
 
 /**
- * Start new threads on set 1 whatever the composer would suggest. Shown once a second account
- * exists, which is when the composer has a set chip. The choice stays in this window's own
- * storage with the other renderer preferences.
+ * Balance new threads across sets. Off, every new thread starts on set 1. Shown once a second
+ * account exists, which is when the composer has a set chip. The choice stays in this window's
+ * own storage with the other renderer preferences.
  */
-export function PinSetOne({ source, changed }: { source: ThreadSource; changed: unknown }) {
+export function BalanceSets({ source, changed }: { source: ThreadSource; changed: unknown }) {
   const read = useConnections(source, changed);
-  const pinned = usePinnedToOne();
+  const balance = useBalanceSets();
   if (!read?.connections.some(isSecondAccount)) return null;
   return (
     <div className="st-row">
       <RowSwitch
-        label={CONNECTION_COPY.pinSetOne}
-        hint="The composer suggests the set with more room. This keeps every new thread on set 1 until you choose set 2 yourself."
-        checked={pinned}
+        label="Balance new threads across sets"
+        hint="Off, every new thread starts on set 1. On, the composer suggests the set with more room, and you can still choose a set yourself."
+        checked={balance}
         disabled={false}
-        onChange={(next) => writePinSetOne(next)}
+        onChange={(next) => writeBalanceSets(next)}
       />
     </div>
   );
