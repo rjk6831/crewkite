@@ -1,5 +1,7 @@
 import {
+  type AccountSet,
   type ChatCrew,
+  type ChatFamily,
   type ChatFlightMode,
   type ChatPlanState,
   type GraphId,
@@ -8,8 +10,16 @@ import {
 } from '@crewkite/contracts';
 import { useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
+import { SetChip } from './account-set.tsx';
 import { FamilyMark } from './family-mark.tsx';
-import { graphChoices, type PlanSliceView, planCard, planOverrides } from './plan-card.ts';
+import {
+  graphChoices,
+  laneSet,
+  type PlanSets,
+  type PlanSliceView,
+  planCard,
+  planOverrides,
+} from './plan-card.ts';
 import './plan-card.css';
 import { Select } from '../select.tsx';
 import { allForecastLines } from './usage-stops.tsx';
@@ -24,6 +34,8 @@ export type PlanHandlers = {
   onStop: () => Promise<void>;
   /** Picks the plan's graph before Run. Null goes back to the graph the rules pick. */
   onGraph: (graphId: GraphId | null) => Promise<void>;
+  /** Puts one lane on an account set before Run. */
+  onSliceSet?: (sliceId: number, set: AccountSet) => Promise<void>;
 };
 
 const failure = (error: unknown) =>
@@ -34,12 +46,17 @@ function SliceRow({
   pick,
   onPick,
   onRun,
+  lane,
+  onSet,
   busy,
 }: {
   view: PlanSliceView;
   pick: number | undefined;
   onPick: (index: number) => void;
   onRun: () => void;
+  /** The lane's account set on this provider, or null when the provider has one account. */
+  lane: (family: ChatFamily | undefined) => ReturnType<typeof laneSet>;
+  onSet: (set: AccountSet) => void;
   busy: boolean;
 }) {
   const { slice } = view;
@@ -47,6 +64,7 @@ function SliceRow({
   const candidates = view.picker;
   const chosen = candidates ? candidates[pick ?? 0] : null;
   const reason = chosen?.reason ?? assigned?.reason ?? null;
+  const set = lane((chosen ?? assigned)?.family);
   return (
     <li className={`th-plan-slice is-${slice.status}`}>
       <div className="th-plan-line">
@@ -74,30 +92,42 @@ function SliceRow({
           </button>
         )}
       </div>
-      {candidates ? (
-        <label className="th-plan-pick">
-          <span className="th-sr">Provider for slice {slice.id}</span>
-          <Select
-            value={pick ?? 0}
+      <div className="th-plan-route">
+        {candidates ? (
+          <label className="th-plan-pick">
+            <span className="th-sr">Provider for slice {slice.id}</span>
+            <Select
+              value={pick ?? 0}
+              disabled={busy}
+              onChange={(event) => onPick(Number(event.target.value))}
+            >
+              {candidates.map((candidate, index) => (
+                <option key={`${candidate.family}:${candidate.model}`} value={index}>
+                  {familyName(candidate.family)} · {candidate.model}
+                </option>
+              ))}
+            </Select>
+          </label>
+        ) : (
+          assigned && (
+            <p className="th-plan-where">
+              <FamilyMark family={assigned.family} />
+              {assigned.builder && `${assigned.builder} · `}
+              {familyName(assigned.family)} · {assigned.model}
+              {set?.fixed ? ` · Set ${set.value}` : ''}
+            </p>
+          )
+        )}
+        {set && !set.fixed && (
+          <SetChip
+            value={set.value}
+            hand={[]}
             disabled={busy}
-            onChange={(event) => onPick(Number(event.target.value))}
-          >
-            {candidates.map((candidate, index) => (
-              <option key={`${candidate.family}:${candidate.model}`} value={index}>
-                {familyName(candidate.family)} · {candidate.model}
-              </option>
-            ))}
-          </Select>
-        </label>
-      ) : (
-        assigned && (
-          <p className="th-plan-where">
-            <FamilyMark family={assigned.family} />
-            {assigned.builder && `${assigned.builder} · `}
-            {familyName(assigned.family)} · {assigned.model}
-          </p>
-        )
-      )}
+            label={`Account set for slice ${slice.id}`}
+            onChoose={(value) => value !== set.value && onSet(value)}
+          />
+        )}
+      </div>
       {reason && <p className="th-plan-reason">{reason}</p>}
       {view.waitsOn && <p className="th-plan-reason">{view.waitsOn}.</p>}
       {view.conflicts && <p className="th-plan-conflicts">{view.conflicts}.</p>}
@@ -120,12 +150,16 @@ export function PlanCard({
   onCancel,
   onStop,
   onGraph,
+  onSliceSet,
   crew,
+  sets = null,
   forecast = [],
 }: {
   plan: ChatPlanState;
   flight: ChatFlightMode;
   crew: ChatCrew | null;
+  /** The thread's set and the providers with a second account. Null hides every lane's set. */
+  sets?: PlanSets | null;
   /** The usage forecast of the slices the plan has not run, per provider. */
   forecast?: readonly UsageForecastEntry[];
 } & PlanHandlers) {
@@ -134,6 +168,9 @@ export function PlanCard({
   const graphLineId = useId();
   const picking = useRef(false);
   const [picks, setPicks] = useState<Record<number, number>>({});
+  // A lane's set shows the person's pick at once. The key names the plan, so a new card starts
+  // from what the controller holds.
+  const [chosenSets, setChosenSets] = useState<Record<string, AccountSet>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function act(action: () => Promise<void>) {
@@ -195,6 +232,19 @@ export function PlanCard({
             busy={busy}
             onPick={(index) => setPicks((current) => ({ ...current, [row.slice.id]: index }))}
             onRun={() => void act(() => onRun({ sliceId: row.slice.id }))}
+            lane={(family) => {
+              const lane = laneSet(plan, row.slice, onSliceSet ? family : undefined, sets);
+              const key = `${plan.orchestratorTurnId}:${row.slice.id}`;
+              const chosen = chosenSets[key];
+              return lane && chosen && !lane.fixed ? { ...lane, value: chosen } : lane;
+            }}
+            onSet={(set) =>
+              void act(async () => {
+                await onSliceSet?.(row.slice.id, set);
+                const key = `${plan.orchestratorTurnId}:${row.slice.id}`;
+                setChosenSets((current) => ({ ...current, [key]: set }));
+              })
+            }
           />
         ))}
       </ol>

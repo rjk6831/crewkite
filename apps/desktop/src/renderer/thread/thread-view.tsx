@@ -20,6 +20,8 @@ import { ExtensionThreadActions } from '../extension-slots.tsx';
 import { PlanGraph } from '../graphs/graph-chart.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
+import { isSecondAccount } from '../settings/connection-view.ts';
+import { useConnections } from '../settings/use-catalog.ts';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
 import { ChecksCard } from './checks-card.tsx';
 import {
@@ -33,6 +35,7 @@ import {
   runPlan,
   sendMessage,
   setPlanGraph,
+  setPlanSliceSet,
   steerMessage,
   stopTurn,
   type ThreadSource,
@@ -406,12 +409,22 @@ function ThreadBody({
         ])
       : null,
   );
+  // Each lane shows its account set once its provider has a second account (ADR 0077).
+  const accounts = useConnections(source, null, task.id);
+  const threadSet = thread?.accountSet ?? 1;
+  const planSets = useMemo(() => {
+    const families = (accounts?.connections ?? [])
+      .filter(isSecondAccount)
+      .map((value) => value.family);
+    return families.length ? { thread: threadSet, families } : null;
+  }, [accounts, threadSet]);
   const planned = plan && thread && (
     <>
       <PlanCard
         plan={plan}
         flight={thread.flightMode}
         crew={thread.crew ?? null}
+        sets={planSets}
         forecast={planForecast}
         onRun={async (input) => {
           // Run names the graph the card shows, so the controller never starts another.
@@ -425,6 +438,16 @@ function ThreadBody({
         }}
         onGraph={async (graphId) => {
           await setPlanGraph(source, { taskId: task.id, planId: plan.planId, graphId });
+          setNotice(null);
+        }}
+        onSliceSet={async (sliceId, accountSet) => {
+          await setPlanSliceSet(source, {
+            taskId: task.id,
+            planId: plan.planId,
+            orchestratorTurnId: plan.orchestratorTurnId,
+            sliceId,
+            accountSet,
+          });
           setNotice(null);
         }}
         onStop={async () => {

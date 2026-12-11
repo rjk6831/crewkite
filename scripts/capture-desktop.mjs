@@ -1139,6 +1139,20 @@ const roleChoices = async (page) => {
   await page.getByRole('combobox', { name: 'Builder: Use API billing' }).click();
   await page.getByRole('option', { name: 'Client work (Anthropic)' }).waitFor();
 };
+// The plan card with lanes on both account sets, before Run and after (ADR 0077).
+const planCardShown = async (page) => {
+  const card = page.getByRole('region', { name: 'Plan', exact: true });
+  await card.waitFor();
+  await card.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(200);
+};
+const laneSetFocused = async (page) => {
+  await planCardShown(page);
+  const lane = page.getByRole('group', { name: 'Account set for slice 3' });
+  await lane.getByRole('button', { name: 'Set 1' }).focus();
+  await page.keyboard.press('Tab');
+};
+
 const touched = [
   ['welcome-last-step', 'onboarding', welcome],
   ['reply-edited', 'onboarding', replied],
@@ -1166,6 +1180,9 @@ const touched = [
   ['graph-dependency-blocked', 'work-blocked', workTab],
   ['graph-finished', 'work-finished', workTab],
   ['graph-prepared', 'work-blocked', prepared],
+  ['plan-sets-proposed', 'accounts-plan', planCardShown],
+  ['plan-sets-focus', 'accounts-plan', laneSetFocused],
+  ['plan-sets-running', 'accounts-plan-running', planCardShown],
   ['rules-settings', 'rules', rules],
   ['rules-export-preview', 'rules', rulesPreviewed],
   [
@@ -1333,6 +1350,9 @@ touched.push([
 // The smallest window the app allows.
 const touchedNarrow = [
   ...railStates,
+  'plan-sets-proposed',
+  'plan-sets-focus',
+  'plan-sets-running',
   'usage-stops-crew',
   'provider-sign-in',
   'check-failed',

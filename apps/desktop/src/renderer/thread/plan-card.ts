@@ -1,6 +1,8 @@
 import {
+  type AccountSet,
   beforeRun,
   type ChatCrew,
+  type ChatFamily,
   type ChatFlightMode,
   type ChatPlanAssignment,
   type ChatPlanSliceStatus,
@@ -141,6 +143,24 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
     stop: running || plan.phase === 'running' || (open && flight === 'glide'),
     rows,
   };
+}
+
+/** The thread's account set and the providers that have a second account on this home. */
+export type PlanSets = { thread: AccountSet; families: readonly ChatFamily[] };
+
+/**
+ * The account set a lane runs on, and whether the person can still change it, or null when the
+ * lane's provider has no second account and a set changes nothing there. A lane with no set of
+ * its own runs on the thread's. Once the plan starts each lane keeps its set (ADR 0077).
+ */
+export function laneSet(
+  plan: ChatPlanState,
+  slice: Slice,
+  family: ChatFamily | undefined,
+  sets: PlanSets | null,
+): { value: AccountSet; fixed: boolean } | null {
+  if (!sets || !family || !sets.families.includes(family)) return null;
+  return { value: slice.accountSet ?? sets.thread, fixed: !beforeRun(plan) };
 }
 
 /**

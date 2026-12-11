@@ -145,6 +145,7 @@ import {
   SearchChatHistoryPayloadSchema,
   SendChatMessagePayloadSchema,
   SetChatPlanGraphPayloadSchema,
+  SetChatPlanSliceSetPayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetDefaultCrewPayloadSchema,
   SetDesignEnforcementPayloadSchema,
@@ -640,6 +641,15 @@ export const setPlanGraph = (
   const payload = SetChatPlanGraphPayloadSchema.safeParse(input);
   if (!payload.success) throw new Error('Pick a graph the plan card lists.');
   return run(source, 'SetChatPlanGraph', payload.data);
+};
+/** Put one lane of a plan on an account set before the plan starts. */
+export const setPlanSliceSet = (
+  source: ThreadSource,
+  input: Omit<Input<typeof SetChatPlanSliceSetPayloadSchema>, 'consent'>,
+) => {
+  const payload = SetChatPlanSliceSetPayloadSchema.safeParse({ ...input, consent: 'explicit' });
+  if (!payload.success) throw new Error('Pick a set the plan card shows.');
+  return run(source, 'SetChatPlanSliceSet', payload.data);
 };
 export const cancelPlan = (source: ThreadSource, input: { taskId: string; planId: string }) =>
   run(source, 'CancelChatPlan', {
