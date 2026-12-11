@@ -57,6 +57,7 @@ Rules I hold the router to:
 - A new thread starts on the set whose tightest window has more room, and I can pin new threads to set 1 in Settings. The composer shows the choice and my send confirms it. A recipe names its set, and a loop follows its recipe.
 - Automatic handoff across providers stays as shipped, inside the thread's set.
 - A limit, a credit pause, a usage stop and the plan's handoff rule never land on the sibling of an account the thread has run on. That holds directly and through another provider, so OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked the same as OpenAI 1 to OpenAI 2.
+- A plan lane can run on its own set ([Proposed ADR 0077](adr/0077-a-plan-lane-can-run-on-its-own-account-set.md)). Before Run I can put a lane on set 1 or set 2 on the plan card, and it keeps that set once the plan starts. A lane with no set runs on the thread's set when it runs, and a recipe's set is the default for its lanes. The guard holds per lane: a lane never lands on the sibling of an account that lane or its thread ran on.
 - An API connection never joins a set and never receives an automatic move.
 - Each account reads its own windows. No figure sums or averages two accounts, and a second account with no reading shows unknown, never full.
 
