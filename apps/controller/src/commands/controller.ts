@@ -272,7 +272,11 @@ const FRESH_READING_MS = 30_000;
 // Commands whose contracts are fixed and whose handlers are not built yet. Each answers blocked
 // before any receipt is written, so the same key runs for real once its handler lands. A handler
 // that lands takes its name off this list.
-const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>([]);
+const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>([
+  'SetApiBudget',
+  'SetApiBudgetCap',
+  'SetChatPlanSliceSet',
+]);
 const notAvailable = (): CommandResult => ({
   outcome: 'blocked',
   reason: 'not-available',

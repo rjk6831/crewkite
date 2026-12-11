@@ -196,14 +196,14 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-four new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-six new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
   // the graph each plan runs, 030 adds the effect ledger, 031 the record of each slice, and 032
   // each turn's usage and the sign-in epoch of each provider. Migration 033 adds the reading
-  // floors left by removed projects. Migration 035 adds the Grok setup record, and 036 the usage
-  // reading of each second account.
+  // floors left by removed projects. Migration 035 adds the Grok setup record, 036 the usage
+  // reading of each second account, and 037 the API budgets and the cap over them.
   const { database, before } = releasedHome(
     t,
     22,
@@ -228,6 +228,8 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
       Object.keys(after.tables).filter((name) => !(name in before.tables)),
       [
         'acceptance_attempts',
+        'api_budget_cap',
+        'api_budgets',
         'chat_plan_slices',
         'connection_assignments',
         'connection_usage',
@@ -490,6 +492,73 @@ test('a 1.0.0 home keeps its API connections, and each assignment takes its conn
     assert.deepEqual(store.connectionUsage(), [
       { connectionId: openai, windows: [window], readAt: at },
     ]);
+  } finally {
+    store.close();
+  }
+});
+
+test('a schema 36 home keeps its usage readings with no credits and starts with no API budget', (t) => {
+  // Migration 037 adds a credit reading beside each usage reading and the tables for budgets. A
+  // reading stored before it has no credits, which reads as unknown, and no connection gets a
+  // budget or a cap it never had.
+  const connection = JSON.stringify({
+    backend: 'native-client',
+    billingMode: 'api',
+    connectionId: 'con_01KA0000000000000000000001',
+    family: 'openai',
+    keepConnected: false,
+    observedAt: at,
+    observedMode: 'api',
+    profileId: 'api-openai',
+    proofGeneration: 1,
+    readiness: 'ready',
+  });
+  const api = 'con_01KA0000000000000000000001';
+  const window = {
+    windowId: 'five-hour',
+    label: 'five-hour',
+    percent: 40,
+    resetsAt: at,
+    observedAt: at,
+  };
+  const { database, before } = releasedHome(
+    t,
+    36,
+    `INSERT INTO connections(connection_id, family, billing_mode, body, created_at, updated_at)
+      VALUES ('${api}', 'openai', 'api', '${connection}', '${at}', '${at}');
+    INSERT INTO connection_usage(connection_id, body, read_at)
+      VALUES ('${api}', '${JSON.stringify([window])}', '${at}');`,
+  );
+  const store = new Store(database);
+  try {
+    store.applyMigrations(migrations);
+    assertIntact(before, dump(store.db), ['connection_usage']);
+    assert.deepEqual(store.connectionUsage(), [
+      { connectionId: api, windows: [window], readAt: at },
+    ]);
+    assert.deepEqual(store.apiBudgets(), []);
+    assert.equal(store.apiBudgetCap(), null);
+
+    // A credit reading belongs to the usage reading it came with, so the next reading without
+    // one clears it. Forget takes the connection's budget with it and leaves the cap.
+    const credits = {
+      state: 'available',
+      balance: '12.50',
+      limitReached: false,
+      observedAt: at,
+    } as const;
+    store.transaction(() => {
+      store.putConnectionUsage(api, [window], at, credits);
+      store.setApiBudget(api, 50_000_000, at);
+      store.setApiBudgetCap(80_000_000, at);
+    });
+    assert.deepEqual(store.connectionUsage()[0]?.credits, credits);
+    assert.deepEqual(store.apiBudgets(), [{ connectionId: api, usdMicros: 50_000_000 }]);
+    store.transaction(() => store.putConnectionUsage(api, [window], at));
+    assert.equal(store.connectionUsage()[0]?.credits, undefined);
+    store.transaction(() => store.deleteConnection(api));
+    assert.deepEqual(store.apiBudgets(), []);
+    assert.equal(store.apiBudgetCap(), 80_000_000);
   } finally {
     store.close();
   }

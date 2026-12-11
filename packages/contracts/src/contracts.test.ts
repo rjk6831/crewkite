@@ -91,6 +91,7 @@ import {
   requiredReviewMethodIds,
   SendChatMessagePayloadSchema,
   SetChatPlanGraphPayloadSchema,
+  SetChatPlanSliceSetPayloadSchema,
   SnapshotSchema,
   SourceDetailsSchema,
   SourceSchema,
@@ -3835,6 +3836,24 @@ test('the chat schemas accept the shapes the renderer sends and reject the ones 
       'a graph change to a graph outside the catalog is refused',
       SetChatPlanGraphPayloadSchema,
       { taskId, planId: 'p.2', graphId: 'swarm' },
+      false,
+    ],
+    [
+      "a slice set change names set 2, or null for the thread's set",
+      SetChatPlanSliceSetPayloadSchema,
+      { taskId, planId: 'p.2', sliceId: 1, accountSet: 2, consent: 'explicit' },
+      true,
+    ],
+    [
+      'a slice set change to a third set is refused',
+      SetChatPlanSliceSetPayloadSchema,
+      { taskId, planId: 'p.2', sliceId: 1, accountSet: 3, consent: 'explicit' },
+      false,
+    ],
+    [
+      'a slice set change without explicit consent is refused',
+      SetChatPlanSliceSetPayloadSchema,
+      { taskId, planId: 'p.2', sliceId: 1, accountSet: null },
       false,
     ],
     [

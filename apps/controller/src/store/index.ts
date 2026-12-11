@@ -14,9 +14,12 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   type AcceptanceAttempt,
   AcceptanceAttemptSchema,
+  ApiBudgetMicrosSchema,
   type Artifact,
   ArtifactSchema,
   type Attempt,
+  type ChatCredits,
+  ChatCreditsSchema,
   type ChatPlanSliceRecord,
   ChatPlanSliceRecordSchema,
   type ChatThread,
@@ -1592,35 +1595,111 @@ export class Store {
     )[0];
   }
 
-  /** Removes the connection, every assignment to it and its usage reading. */
+  /** Removes the connection, every assignment to it, its usage reading and its budget. */
   deleteConnection(connectionId: string) {
     this.deleteAssignmentsTo(connectionId);
     this.db.prepare('DELETE FROM connection_usage WHERE connection_id=?').run(connectionId);
+    this.db.prepare('DELETE FROM api_budgets WHERE connection_id=?').run(connectionId);
     this.db.prepare('DELETE FROM connections WHERE connection_id=?').run(connectionId);
   }
 
-  /** A second account's newest usage reading. Each account keeps its own row. */
-  putConnectionUsage(connectionId: string, windows: ConnectionUsageWindow[], readAt: string) {
+  /**
+   * A second account's newest usage reading, with the credit reading that came with it. Each
+   * account keeps its own row, and a reading without credits clears the earlier ones, so credits
+   * never outlive the reading they belong to.
+   */
+  putConnectionUsage(
+    connectionId: string,
+    windows: ConnectionUsageWindow[],
+    readAt: string,
+    credits: ChatCredits | null = null,
+  ) {
     this.recordWrite();
     const value = ConnectionUsageWindowsSchema.parse(windows);
     this.db
       .prepare(
-        `INSERT INTO connection_usage(connection_id,body,read_at) VALUES (?,?,?)
-        ON CONFLICT(connection_id) DO UPDATE SET body=excluded.body,read_at=excluded.read_at`,
+        `INSERT INTO connection_usage(connection_id,body,read_at,credits) VALUES (?,?,?,?)
+        ON CONFLICT(connection_id) DO UPDATE
+        SET body=excluded.body,read_at=excluded.read_at,credits=excluded.credits`,
       )
-      .run(connectionId, canonicalJson(value), TimestampSchema.parse(readAt));
+      .run(
+        connectionId,
+        canonicalJson(value),
+        TimestampSchema.parse(readAt),
+        credits && canonicalJson(ChatCreditsSchema.parse(credits)),
+      );
   }
 
-  /** Every second account's reading. A connection with no reading has no entry. */
-  connectionUsage(): { connectionId: string; windows: ConnectionUsageWindow[]; readAt: string }[] {
+  /**
+   * Every second account's reading. A connection with no reading has no entry, and a reading with
+   * no credit reading has no `credits`.
+   */
+  connectionUsage(): {
+    connectionId: string;
+    windows: ConnectionUsageWindow[];
+    readAt: string;
+    credits?: ChatCredits;
+  }[] {
     return this.db
-      .prepare('SELECT connection_id,body,read_at FROM connection_usage ORDER BY connection_id')
+      .prepare(
+        'SELECT connection_id,body,read_at,credits FROM connection_usage ORDER BY connection_id',
+      )
       .all()
       .map((row) => ({
         connectionId: row.connection_id as string,
         windows: ConnectionUsageWindowsSchema.parse(JSON.parse(row.body as string)),
         readAt: TimestampSchema.parse(row.read_at),
+        ...(row.credits === null
+          ? {}
+          : { credits: ChatCreditsSchema.parse(JSON.parse(row.credits as string)) }),
       }));
+  }
+
+  /** Every API connection budget the person set. A connection with no entry has no budget. */
+  apiBudgets(): { connectionId: string; usdMicros: number }[] {
+    return this.db
+      .prepare('SELECT connection_id,usd_micros FROM api_budgets ORDER BY connection_id')
+      .all()
+      .map((row) => ({
+        connectionId: row.connection_id as string,
+        usdMicros: ApiBudgetMicrosSchema.parse(row.usd_micros),
+      }));
+  }
+
+  /** Sets one connection's monthly budget, or with null clears it. The caller checks the mode. */
+  setApiBudget(connectionId: string, usdMicros: number | null, at: string) {
+    this.recordWrite();
+    if (usdMicros === null) {
+      this.db.prepare('DELETE FROM api_budgets WHERE connection_id=?').run(connectionId);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO api_budgets(connection_id,usd_micros,updated_at) VALUES (?,?,?)
+        ON CONFLICT(connection_id) DO UPDATE SET usd_micros=excluded.usd_micros,updated_at=excluded.updated_at`,
+      )
+      .run(connectionId, ApiBudgetMicrosSchema.parse(usdMicros), TimestampSchema.parse(at));
+  }
+
+  /** The monthly cap over every API connection together, or null when none is set. */
+  apiBudgetCap(): number | null {
+    const row = this.db.prepare('SELECT usd_micros FROM api_budget_cap WHERE id=1').get();
+    return row ? ApiBudgetMicrosSchema.parse(row.usd_micros) : null;
+  }
+
+  /** Sets the cap over every API connection, or with null clears it. */
+  setApiBudgetCap(usdMicros: number | null, at: string) {
+    this.recordWrite();
+    if (usdMicros === null) {
+      this.db.prepare('DELETE FROM api_budget_cap WHERE id=1').run();
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO api_budget_cap(id,usd_micros,updated_at) VALUES (1,?,?)
+        ON CONFLICT(id) DO UPDATE SET usd_micros=excluded.usd_micros,updated_at=excluded.updated_at`,
+      )
+      .run(ApiBudgetMicrosSchema.parse(usdMicros), TimestampSchema.parse(at));
   }
 
   connections(): Connection[] {

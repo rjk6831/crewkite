@@ -210,6 +210,57 @@ export const ConnectionUsageWindowSchema = z.strictObject({
 export const ConnectionUsageWindowsSchema = z.array(ConnectionUsageWindowSchema).max(8);
 export type ConnectionUsageWindow = z.infer<typeof ConnectionUsageWindowSchema>;
 
+/**
+ * A monthly API budget in millionths of a US dollar, the unit turn spend uses. No budget is null,
+ * so zero is refused. Disconnect already stops a connection.
+ */
+export const ApiBudgetMicrosSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+/**
+ * Sets or clears one API connection's monthly budget. Null clears it. CrewKite never reads or sets
+ * a budget at the provider.
+ */
+export const SetApiBudgetPayloadSchema = z.strictObject({
+  connectionId: ConnectionIdSchema,
+  usdMicros: ApiBudgetMicrosSchema.nullable(),
+});
+/** Sets or clears the one monthly cap over every API connection together. Null clears it. */
+export const SetApiBudgetCapPayloadSchema = z.strictObject({
+  usdMicros: ApiBudgetMicrosSchema.nullable(),
+});
+
+/**
+ * This month's budgets and spend on API connections. A month is the calendar month in the time
+ * zone of the controller's own process. The controller runs as the person on their own computer,
+ * and the window and the CLI talk to it there, so that zone is their local one and all three read
+ * the same month.
+ */
+export const ApiBudgetsSchema = z.strictObject({
+  /** The month the spend covers, as YYYY-MM. */
+  month: z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/),
+  /** The IANA time zone the month follows, such as Asia/Bangkok. */
+  timeZone: z.string().min(1).max(64),
+  /** One entry per API connection, with or without a budget. */
+  connections: z
+    .array(
+      z.strictObject({
+        connectionId: ConnectionIdSchema,
+        /** The budget the person set. Null when they set none. */
+        usdMicros: ApiBudgetMicrosSchema.nullable(),
+        /**
+         * What the connection's turns cost this month, reported, estimated and unreported kept
+         * apart. Null when no turn ran on it this month.
+         */
+        spend: SpendSchema.nullable(),
+      }),
+    )
+    .max(MAX_CONNECTIONS),
+  /** The cap over every API connection together. Null when the person set none. */
+  capUsdMicros: ApiBudgetMicrosSchema.nullable(),
+  /** Every API connection's spend this month, summed. Null when no API turn ran this month. */
+  total: SpendSchema.nullable(),
+});
+export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
+
 export const ConnectionsReadSchema = z.strictObject({
   connections: z
     .array(ConnectionSchema)
@@ -241,12 +292,17 @@ export const ConnectionsReadSchema = z.strictObject({
         connectionId: ConnectionIdSchema,
         windows: ConnectionUsageWindowsSchema,
         readAt: timestamp.nullable(),
-        /** What the provider last said about paid use past this account's allowance. */
+        /**
+         * What the provider last said about paid use past this account's allowance, stored with
+         * the usage reading it came with. Missing when that reading carried none.
+         */
         credits: ChatCreditsSchema.nullable().optional(),
       }),
     )
     .max(MAX_CONNECTIONS)
     .optional(),
+  /** This month's API budgets and spend. Missing from a controller that keeps no budgets. */
+  budgets: ApiBudgetsSchema.optional(),
 });
 export type ConnectionsRead = z.infer<typeof ConnectionsReadSchema>;
 
@@ -352,6 +408,8 @@ export const CONNECTION_COPY = {
   pinSetOne: 'Start new threads on set 1',
   waitForReset: 'Wait for reset',
   chooseByHand: 'Choose a provider by hand',
+  raiseBudget: 'Raise budget',
+  waitForNextMonth: 'Wait for next month',
   localRuntime: 'Local runtime. No provider billing.',
   apiUnverified: 'Provider API billing is not verified for this client.',
 } as const;

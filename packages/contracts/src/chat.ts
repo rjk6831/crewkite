@@ -477,6 +477,11 @@ export const ChatPlanStateSchema = z
           status: ChatPlanSliceStatusSchema,
           assignment: ChatPlanAssignmentSchema.nullable(),
           candidates: z.array(ChatPlanAssignmentSchema).max(4),
+          /**
+           * The account set the person picked for this slice on the plan card. Missing means the
+           * thread's set. Only their choice before the plan starts sets it, and then it is fixed.
+           */
+          accountSet: AccountSetSchema.optional(),
           /** The builder turn that ran the slice. Null until it starts. */
           turnId: ChatTurnIdSchema.nullable(),
           /** The running slice's lane. While it runs, `turnId` is the lane's newest turn. */
@@ -805,6 +810,12 @@ export const ChatAdmissionSchema = z.discriminatedUnion('outcome', [
       // Every provider in the thread's account set reached a limit (ADR 0075). The thread holds a
       // set pause, and only the person's click moves it to the other set.
       'set-capped',
+      // The connection's own monthly API budget is used up. The card offers Raise budget, Wait
+      // for next month and Choose a provider by hand. Nothing moves on its own.
+      'budget-reached',
+      // The monthly cap over every API connection is used up, with the same card. When both are
+      // used up the connection's own budget is the reason given.
+      'budget-cap-reached',
       'no-eligible-provider',
       'provider-not-ready',
       'ownership-unknown',
@@ -1544,6 +1555,17 @@ export const SetChatPlanGraphPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   planId: ChatPlanSchema.shape.planId,
   graphId: GraphIdSchema.nullable(),
+});
+/**
+ * Puts one slice of a proposed plan on an account set, or with null back on the thread's set. Only
+ * the person's click on the plan card sends it, and a plan that has started refuses it.
+ */
+export const SetChatPlanSliceSetPayloadSchema = z.strictObject({
+  taskId: id('tsk'),
+  planId: ChatPlanSchema.shape.planId,
+  sliceId: ChatPlanSliceIdSchema,
+  accountSet: AccountSetSchema.nullable(),
+  consent: z.literal('explicit'),
 });
 /** Cancel a proposed plan or stop a running one. Slices that have not run show not run. */
 export const CancelChatPlanPayloadSchema = z.strictObject({
