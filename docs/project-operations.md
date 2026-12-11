@@ -1,14 +1,22 @@
 # Task Operations
 
-This unreleased candidate adds an Operations tab to a selected task. Required CI, a matching package and connected GitHub qualification remain pending. The public D2b UAT 02 download does not include these controls.
+Project commands run in two places. In the desktop, a thread runs them as project checks on its Checks card. From a terminal, the CLI runs explicit task operations against committed source. Both use the same command definition, process owner and operation journal ([ADR 0028](adr/0028-journal-project-commands-and-remote-effects.md)). The desktop Operations tab that once ran task operations went away when the thread became the center of the product ([ADR 0036](adr/0036-the-chat-thread-is-the-product-center.md)). The CLI task operations are an unreleased candidate. Required CI, a matching package and connected GitHub qualification remain pending.
 
-## Run a project command
+## Run project checks in a thread
 
-Register a Git repository, create a task and open Operations. Choose lint, test or build, supply the executable and one argument per line, then prepare the command. Preparation inspects source and pins the executable; it does not copy or execute project code.
+The thread finds the test, lint and type checks the project declares and takes any command I add as plain words. A check runs in the thread's scratch copy, never in my checkout: after the permission question, after a writing turn in Balanced and Glide, after a plan merges a slice, at Accept and on Run tests. [Trying the preview](preview.md) walks through the controls.
 
-Review the exact committed HEAD, executable hash, arguments, relative working directory, environment and finite deadline. Dirty tracked edits and untracked files are excluded. Acknowledge native-code trust and explicitly start the reviewed command. Start copies committed source into private scratch and consumes a fresh, one-use grant for that exact definition. It does not run in the original checkout. Native tools are not a sandbox and may access the account or network with their ordinary authority.
+The Checks card shows each run's status, its duration, the reason a failed run gave, such as its exit code, and a redacted tail of the last 1,000 characters, with Stop while a run is open. The tail drops escape sequences and control bytes and starts at a whole character. The full stdout and stderr go to the artifact store byte for byte, and the card shows their size. The card shows nothing of a run's output until it ends.
 
-Stop remains available while Start is pending. Completion requires retained output, closed pipes and proof that the process group is gone. After a normal exit and pipe closure, the controller gives helpers up to 100 milliseconds within the command's deadline to leave the group on their own. If it has to stop a leftover group, the outcome stays unknown. An uncertain owner stays unknown. Reopen never replays a command. Full stdout and stderr use the bounded artifact viewer. Operation history pages retain at most 20 summaries at a time.
+Each check gets its own HOME and TMPDIR in its operation folder under the CrewKite home. PATH stays the controller's. A check is plain words split on spaces, so an argument with a space or a quoted string cannot be written there. The CLI takes one argument per array entry.
+
+## Run a task operation from the CLI
+
+Register a Git repository and create a task. Write a definition that names lint, test or build, the executable and one argument per entry, then prepare it with `crewkite task command-prepare`. Preparation inspects source and pins the executable; it does not copy or execute project code.
+
+Review the exact committed HEAD, executable hash, arguments, relative working directory, environment and finite deadline. Dirty tracked edits and untracked files are excluded. Start the reviewed command with `crewkite task command-start`, whose flags acknowledge native-code trust and the copy of committed source. Start copies committed source into private scratch and consumes a fresh, one-use grant for that exact definition. It does not run in the original checkout. Native tools are not a sandbox and may access the account or network with their ordinary authority.
+
+`crewkite task operation-stop` names the operation to stop. Completion requires retained output, closed pipes and proof that the process group is gone. After a normal exit and pipe closure, the controller gives helpers up to 100 milliseconds within the command's deadline to leave the group on their own. If it has to stop a leftover group, the outcome stays unknown. An uncertain owner stays unknown. Reopen never replays a command. Full stdout and stderr read through `crewkite artifact read` in bounded pages. Operation history pages retain at most 20 summaries at a time.
 
 These are exploratory commands against committed source. They do not qualify a final candidate or replace its configured trusted checks and review. This path still uses the existing 10,000-file and 64 MiB committed-source limits; large-source migration is separate.
 
@@ -40,7 +48,7 @@ When Check in the Changes tab reads GitHub and still cannot tell, the row offers
 
 ## CLI
 
-The same operations are available without a workspace snapshot:
+The task operations run from these commands, without a workspace snapshot:
 
 ```text
 crewkite task operations TASK [--before-id OP --limit 20]
@@ -55,4 +63,4 @@ See the [CLI guide](../apps/cli/README.md) for strict JSON definitions and reque
 
 ## Evidence and limits
 
-Focused journal, shared process-owner, command, GitHub adapter, client timeout and CLI fixtures pass. The existing desktop journey passes a real local command, Stop before Start returns, unchanged original source/index, retained output, bounded history and controller reopen. These checks use disposable repositories and no model inference. They do not establish live GitHub credentials, Python candidate qualification or large-source support. Remote writes are checked against a fake gh with recorded GitHub responses and a local bare remote, never a live repository.
+Focused journal, shared process-owner, command, GitHub adapter, client timeout and CLI fixtures pass. The task operation fixture runs a real local command, stops it while it runs, keeps its output, leaves the original source and index unchanged, and answers a repeated Start from its receipt without a second launch. The thread fixtures run test, lint and build checks as real processes. A failing build keeps its exit code and its 200 KiB of output whole, matched by hash. A multi-file change fails its new regression test on the old implementation, goes to the fixer, passes with the project tests and an unchanged acceptance check, and is accepted and reopened with no command replayed. These checks use disposable repositories and scripted model turns, with no model inference. They do not establish live GitHub credentials, Python candidate qualification or large-source support. Remote writes are checked against a fake gh with recorded GitHub responses and a local bare remote, never a live repository.

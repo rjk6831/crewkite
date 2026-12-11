@@ -546,8 +546,9 @@ type Entry = {
 };
 type Finished = { run: ChatCheckRun; output: string; nonzeroExit: boolean };
 
+// A cut through a surrogate pair leaves half a character, which would show as U+FFFD. It goes.
 const clip = (text: string, characters: number) =>
-  text.length > characters ? text.slice(-characters).toWellFormed() : text;
+  text.length > characters ? text.slice(-characters).replace(/^[\udc00-\udfff]/, '') : text;
 
 /** Output as text a person reads: no colour codes or control bytes, no secrets, a whole last line. */
 function readable(text: string): string {
@@ -1085,7 +1086,10 @@ export class ThreadChecks {
     let kept = Buffer.alloc(0);
     const keep = (chunk: Uint8Array) => {
       kept = Buffer.concat([kept, chunk]);
-      if (kept.length > KEPT_BYTES) kept = kept.subarray(kept.length - KEPT_BYTES);
+      if (kept.length <= KEPT_BYTES) return;
+      kept = kept.subarray(kept.length - KEPT_BYTES);
+      // The cut can fall inside a character. Start at the next whole one.
+      while (kept.length && (kept[0] & 0xc0) === 0x80) kept = kept.subarray(1);
     };
     const artifacts: Artifact[] = [];
     const end = (patch: Partial<ChatCheckRun>, nonzeroExit = false): Finished => {
