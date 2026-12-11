@@ -85,8 +85,8 @@ export class TurnUsageLog {
    * The account a reading belongs to: the provider and its sign-in in CrewKite, or a second
    * account's connection and its sign-in epoch. Forget and add again makes a new connection and a
    * fresh key. A client sign-out keeps the connection, so its key moves on only once the client
-   * reports another identity. The key holds counters and the connection ID, never the identity,
-   * since it reaches the results export.
+   * reports another identity. The key holds the provider or connection ID and an epoch, never
+   * the identity, since it reaches the results export.
    */
   account(family: MeteredFamily, connection: Connection | null = null): string {
     return connection

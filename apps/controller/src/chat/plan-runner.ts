@@ -1879,7 +1879,9 @@ export class PlanRunner {
   /**
    * Why a slice with no assignment stops the plan. A crew member whose assigned API connection is
    * out of budget holds it (ADR 0076). That is read from the budget as it stands, so the line
-   * names the budget after a restart too.
+   * names the budget after a restart too. It reads every builder and the fixer, which can be more
+   * members than the slice's ranked order, so a slice that a rule routed elsewhere can name a
+   * budget that was not the reason it was held.
    */
   private homeless(task: Task, thread: ChatThread, slice: Slice): string {
     const { builders, fixer } = this.policy(thread);
