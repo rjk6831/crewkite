@@ -16,7 +16,7 @@ pnpm crewkite acceptance run --only identity-fields,api-budget-stop
 
 From the reads it prints the evidence and suggests a verdict when the reads can settle one. Enter takes the suggestion. Some facts no read shows, such as which sign-in choices a client offered, so for those the command suggests nothing and I answer p for pass, f for fail or s for skipped. A one-line note follows, for the words a provider used or the path of a file. The note is free text, so I keep identities and keys out of it.
 
-The record goes to `<home>/acceptance/<date>.json`, one file for each day, in the order of this page. It holds the verdict, the verdict the reads suggested, the platform, the evidence lines and the note. It never holds an identity: a check on identities records only whether one was reported and whether it looks like an email address. A check already recorded as pass or fail today is left alone on the next run. A skipped check does not count as done, so the next run offers it again. `--only` runs the checks it names again. Typing q or ending the input stops the walk, which exits 2, and what was recorded stays. A walk that finishes exits 0 whatever the verdicts are, and a recorded fail does not change that.
+The record goes to `<home>/acceptance/<date>.json`, one file for each day, in the order of this page. It holds the verdict, the verdict the reads suggested, the platform, the evidence lines and the note. It never holds an identity: a check on identities records only whether one was reported and whether it looks like an email address. A check already recorded as pass or fail today is left alone on the next run. A skipped check does not count as done, so the next run offers it again. `--only` runs the checks it names again. Typing q or ending the input stops the walk, which exits 2, and what was recorded stays. A walk that finishes exits 0 whatever the verdicts are, and a recorded fail does not change that. A usage error also exits 2, and a command that failed exits 1.
 
 ## Before I start
 
@@ -70,7 +70,7 @@ Id `openai-second-account`.
 
 1. Run `crewkite connections add --subscription openai --confirm`, or choose Add a second account on the OpenAI card.
 2. Sign in with the subscription method as a different identity from account 1, then run `crewkite connections check <id>`.
-3. If the provider refuses, paste its words into the note. A per-device limit on paid accounts is one such refusal.
+3. If the provider refuses, paste its words into the note and leave out any email address. A per-device limit on paid accounts is one such refusal.
 
 Look for the account's state after the check, and for the provider's own wording on a refusal.
 
@@ -127,9 +127,9 @@ Id `plan-lanes-both-accounts`.
 1. On the plan card, put one lane on set 1 and another on set 2 before Run. Both lanes need the same provider.
 2. Run the plan and wait for it to end.
 
-Look for the route of each slice turn.
+Look for the route of each slice turn against the set chosen for its lane, which the thread read carries.
 
-Pass: one provider has slice turns on account 1 and on account 2, and no slice turn ran on an API key.
+Pass: every slice turn ran on the account of its lane's set, one provider has slice turns on both accounts, every lane has a set, and no slice turn ran on an API key.
 
 Fail: a lane ran on the account I did not choose for it, or on an API key.
 
@@ -153,7 +153,7 @@ Id `sign-out-then-run`.
 This one signs both second accounts out, so it comes after the checks that need them.
 
 1. Run `crewkite connections forget <id> --confirm` for each second account. It signs each one out.
-2. On a thread on set 1, send one short message and wait for the reply.
+2. Use a thread with no API connection assigned, or run `crewkite thread use-api <task-id> --off`. On set 1, send one short message and wait for the reply.
 
 Look for the new turn: its state, its failure if any, and its route.
 

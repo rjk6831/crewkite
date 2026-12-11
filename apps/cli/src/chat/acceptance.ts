@@ -36,8 +36,8 @@ pass or fail today is left alone. --only runs the ones you name again. list show
 today's verdicts.
 
 Exit status: 0 when the walk finished, whatever verdicts you recorded. A check that records fail
-does not change it. 1 when the command itself failed, for example when it cannot reach the
-controller. 2 when the walk stopped early because you typed q or the input ended.
+does not change it. 1 when the command itself failed. 2 when the walk stopped
+early because you typed q or the input ended, and for a usage error.
 `;
 
 type Verdict = 'pass' | 'fail' | 'skipped';
@@ -91,13 +91,19 @@ const subscriptionReady = (connection: Connection | undefined) =>
   connection?.readiness === 'ready' && connection.observedMode === 'subscription';
 const word = (value: boolean) => (value ? 'yes' : 'no');
 
-/** Which route a turn ran on: the family's first sign-in, its second account or an API key. */
-function routeOf(turn: ChatTurn, read: ConnectionsRead): 'account 1' | 'account 2' | 'api' {
+type Route = 'account 1' | 'account 2' | 'api' | 'unknown';
+
+/**
+ * Which route a turn ran on: the family's first sign-in, its second account or an API key. A turn
+ * whose connection the read no longer lists is unknown, and no check settles on it.
+ */
+function routeOf(turn: ChatTurn, read: ConnectionsRead): Route {
   if (!turn.connectionId) return 'account 1';
   const found = read.connections.find(
     (connection) => connection.connectionId === turn.connectionId,
   );
-  return found?.billingMode === 'api' ? 'api' : 'account 2';
+  if (!found) return 'unknown';
+  return found.billingMode === 'api' ? 'api' : 'account 2';
 }
 
 const providerTurns = (snapshot: Snapshot) =>
@@ -234,7 +240,7 @@ export const CHECKS: readonly Check[] = [
       [
         'Run: crewkite connections add --subscription openai --confirm, or choose Add a second account on the OpenAI card.',
         'Sign in with the subscription method as a different identity from account 1, then run crewkite connections check <id>.',
-        'If the provider refuses, paste its words into the note. A per-device account limit is one such refusal.',
+        'If the provider refuses, paste its words into the note and leave out any email address. A per-device account limit is one such refusal.',
       ],
     ],
     judge(snapshots) {
@@ -242,11 +248,19 @@ export const CHECKS: readonly Check[] = [
       const connection = accountTwo(end, 'openai');
       if (!connection)
         return { suggest: null, lines: ['No OpenAI second account exists after the sign-in.'] };
-      const ready = subscriptionReady(connection);
+      // A ready account at the first read may be an old sign-in, so only a change counts.
+      const start = accountTwo(snapshots[0] as Snapshot, 'openai');
+      const moved =
+        !subscriptionReady(start) ||
+        start?.observedAt !== connection.observedAt ||
+        start?.proofGeneration !== connection.proofGeneration;
       return {
-        suggest: ready ? 'pass' : null,
+        suggest: subscriptionReady(connection) && moved ? 'pass' : null,
         lines: [
           `Account 2: ${connection.readiness}, the client reports ${connection.observedMode ?? 'nothing'}.`,
+          moved
+            ? 'It was not ready at the first read, or its sign-in proof moved.'
+            : 'Nothing moved since the first read.',
         ],
       };
     },
@@ -335,11 +349,18 @@ export const CHECKS: readonly Check[] = [
       const turns = providerTurns(last);
       const builders = turns.filter((turn) => turn.role === 'assistant');
       const reviewers = turns.filter((turn) => turn.role === 'reviewer');
+      const known = (turn: ChatTurn) =>
+        !['api', 'unknown'].includes(routeOf(turn, last.connections));
       const wrong = [
-        ...builders.filter((turn) => routeOf(turn, last.connections) !== 'account 1'),
-        ...reviewers.filter((turn) => routeOf(turn, last.connections) !== 'account 2'),
+        ...builders.filter(
+          (turn) => known(turn) && routeOf(turn, last.connections) !== 'account 1',
+        ),
+        ...reviewers.filter(
+          (turn) => known(turn) && routeOf(turn, last.connections) !== 'account 2',
+        ),
       ];
       const api = turns.filter((turn) => routeOf(turn, last.connections) === 'api');
+      const unknown = turns.filter((turn) => routeOf(turn, last.connections) === 'unknown');
       const kept = providerTurns(before).every((turn) => {
         const again = turns.find((other) => other.id === turn.id);
         return again && routeOf(again, last.connections) === routeOf(turn, before.connections);
@@ -348,12 +369,12 @@ export const CHECKS: readonly Check[] = [
         suggest:
           wrong.length || api.length || !kept
             ? 'fail'
-            : builders.length && reviewers.length
+            : builders.length && reviewers.length && !unknown.length
               ? 'pass'
               : null,
         lines: [
           ...routeLines(last, turns),
-          `Builder turns: ${builders.length}. Reviewer turns: ${reviewers.length}. On the wrong account: ${wrong.length}. On an API key: ${api.length}.`,
+          `Builder turns: ${builders.length}. Reviewer turns: ${reviewers.length}. On the wrong account: ${wrong.length}. On an API key: ${api.length}. On a connection no longer listed: ${unknown.length}.`,
           `Every route kept across the restart: ${word(kept)}.`,
         ],
       };
@@ -376,26 +397,38 @@ export const CHECKS: readonly Check[] = [
       const last = snapshots.at(-1) as Snapshot;
       if (!last.thread) return noThread;
       const turns = providerTurns(last).filter((turn) => turn.slice);
-      const api = turns.filter((turn) => routeOf(turn, last.connections) === 'api');
-      const both = FAMILIES.filter((family) => {
-        const routes = new Set(
-          turns
-            .filter((turn) => turn.selection.family === family)
-            .map((turn) => routeOf(turn, last.connections)),
+      const slices = last.thread.thread.plan?.slices ?? [];
+      const chosen = (turn: ChatTurn) =>
+        slices.find((slice) => slice.id === turn.slice)?.accountSet;
+      const route = (turn: ChatTurn) => routeOf(turn, last.connections);
+      const api = turns.filter((turn) => route(turn) === 'api');
+      const unknown = turns.filter((turn) => route(turn) === 'unknown');
+      const unset = turns.filter((turn) => chosen(turn) === undefined);
+      const wrong = turns.filter((turn) => {
+        const set = chosen(turn);
+        return (
+          set !== undefined &&
+          !['api', 'unknown'].includes(route(turn)) &&
+          route(turn) !== `account ${set}`
         );
+      });
+      const both = FAMILIES.filter((family) => {
+        const routes = new Set(turns.filter((turn) => turn.selection.family === family).map(route));
         return routes.has('account 1') && routes.has('account 2');
       });
       return {
-        suggest: !turns.length
-          ? null
-          : both.length && !api.length
-            ? 'pass'
-            : api.length
-              ? 'fail'
+        suggest:
+          wrong.length || api.length
+            ? 'fail'
+            : turns.length && both.length && !unset.length && !unknown.length
+              ? 'pass'
               : null,
         lines: [
-          ...routeLines(last, turns),
-          `Providers with slice turns on both accounts: ${both.length ? both.join(', ') : 'none'}.`,
+          ...turns.map((turn) => {
+            const set = chosen(turn);
+            return `${turn.selection.family} slice ${turn.slice}: ${set === undefined ? 'no set chosen' : `set ${set} chosen`}, ran on ${route(turn)}.`;
+          }),
+          `Slice turns on the wrong account: ${wrong.length}. On an API key: ${api.length}. Providers with slice turns on both accounts: ${both.length ? both.join(', ') : 'none'}.`,
         ],
       };
     },
@@ -449,7 +482,9 @@ export const CHECKS: readonly Check[] = [
       [
         'Run: crewkite connections forget <id> --confirm for each second account. It signs each out.',
       ],
-      ['On the thread, on set 1, send one short message and wait for the reply.'],
+      [
+        'Use a thread with no API connection assigned, or run: crewkite thread use-api <task-id> --off. On set 1, send one short message and wait for the reply.',
+      ],
     ],
     judge(snapshots) {
       const last = snapshots.at(-1) as Snapshot;
@@ -620,8 +655,8 @@ export async function runAcceptanceCommand(
             `The read failed: ${terminalText(error instanceof Error ? error.message : 'unknown error')}\n`,
           );
           const answer = await ask('Enter to read again, s to skip this check, q to stop: ');
-          if (answer === null || answer.toLowerCase() === 'q') return 'stop';
-          if (answer.toLowerCase() === 's') return 'skip';
+          if (answer === null || answer.charAt(0).toLowerCase() === 'q') return 'stop';
+          if (answer.charAt(0).toLowerCase() === 's') return 'skip';
         }
       }
     };

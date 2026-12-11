@@ -43,6 +43,8 @@ type Frame = {
   anthropicSignedIn?: boolean;
   windows?: string[];
   turns?: unknown[];
+  /** The account set chosen for each plan slice, by slice id. */
+  lanes?: Record<number, 1 | 2 | undefined>;
   budget?: { connectionId: string; usdMicros: number; reportedMicros: number };
 };
 
@@ -131,6 +133,28 @@ function frameReads(frame: Frame) {
         scratchReady: true,
         base: null,
         selection: { family: 'anthropic', model: 'model-a', effort: 'default' },
+        ...(frame.lanes
+          ? {
+              plan: {
+                planId: 'plan-1',
+                orchestratorTurnId: ulid('trn', 90),
+                goal: 'Two lanes',
+                phase: 'finished',
+                slices: Object.entries(frame.lanes).map(([id, accountSet]) => ({
+                  id: Number(id),
+                  title: `Lane ${id}`,
+                  difficulty: 'easy',
+                  depends: [],
+                  readOnly: false,
+                  status: 'done',
+                  assignment: null,
+                  candidates: [],
+                  turnId: null,
+                  ...(accountSet ? { accountSet } : {}),
+                })),
+              },
+            }
+          : {}),
       }),
       turns: frame.turns ?? [],
       messages: [],
@@ -297,6 +321,28 @@ const withTurns = (turns: unknown[]): Frame[] => [
   { connections: [secondAnthropic, apiConnection], turns: [builder, reviewer] },
   { connections: [secondAnthropic, apiConnection], turns },
 ];
+const openaiTwo: Connection = {
+  ...secondAnthropic,
+  family: 'openai',
+  connectionId: ulid('con', 4),
+};
+/**
+ * Slice turns of lanes 1, 2 and so on, one frame. `chosen` is the set picked for each lane and
+ * `ran` the account each turn ran on.
+ */
+function lanes(chosen: (1 | 2 | undefined)[], ran: (1 | 2)[]): Frame[] {
+  const frame: Frame = {
+    connections: [secondAnthropic],
+    lanes: Object.fromEntries(chosen.map((set, at) => [at + 1, set])),
+    turns: ran.map((account, at) =>
+      turn(10 + at, {
+        slice: at + 1,
+        ...(account === 2 ? { connectionId: secondAnthropic.connectionId } : {}),
+      }),
+    ),
+  };
+  return [frame];
+}
 const suggestions: [string, string, Frame[], 'pass' | 'fail' | null][] = [
   [
     'console sign-out: first sign-in signs out',
@@ -379,6 +425,38 @@ const suggestions: [string, string, Frame[], 'pass' | 'fail' | null][] = [
     ],
     null,
   ],
+  [
+    'lanes ran on the sets chosen for them',
+    'plan-lanes-both-accounts',
+    lanes([1, 2], [1, 2]),
+    'pass',
+  ],
+  ['swapped lanes', 'plan-lanes-both-accounts', lanes([1, 2], [2, 1]), 'fail'],
+  [
+    'one wrong turn beside right ones',
+    'plan-lanes-both-accounts',
+    lanes([1, 2, 1], [1, 2, 2]),
+    'fail',
+  ],
+  ['a lane with no set chosen', 'plan-lanes-both-accounts', lanes([1, undefined], [1, 2]), null],
+  [
+    'a turn on a connection the read no longer lists',
+    'roles-across-restart',
+    withTurns([builder, reviewer, turn(3, { connectionId: ulid('con', 77) })]),
+    null,
+  ],
+  [
+    'an OpenAI account 2 that was already ready and has not moved',
+    'openai-second-account',
+    [{ connections: [openaiTwo] }, { connections: [openaiTwo] }],
+    null,
+  ],
+  [
+    'an OpenAI account 2 that was not there and is ready now',
+    'openai-second-account',
+    [{}, { connections: [openaiTwo] }],
+    'pass',
+  ],
   // The reads show spend and never the refusal, so the verdict stays mine either way.
   ['spend reached the budget', 'api-budget-stop', [budget(520000)], null],
   ['spend short of the budget', 'api-budget-stop', [budget(100000)], null],
@@ -421,7 +499,7 @@ test('a thread check reads the typed thread and nothing else that changes state'
 });
 
 test('a failed read asks to read again and the walk goes on', async (t) => {
-  const run = session(['', 'r', '', 'f', 'noted']);
+  const run = session(['', 'retry', '', 'f', 'noted']);
   t.after(run.cleanup);
   const good = peer([{ connections: [secondAnthropic] }]);
   let tries = 0;
