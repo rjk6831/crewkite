@@ -7,6 +7,7 @@ import {
   type LocalSetup,
   ObservationSchema,
   type Route,
+  type Spend,
   type Window,
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestIds, DEMO_TIME } from '@crewkite/testkit';
@@ -14,11 +15,13 @@ import { formatSize } from './format-size.ts';
 import {
   anthropicReadReason,
   anthropicUsageCard,
+  apiBudgetState,
   apiFigure,
   gaugeAge,
   gaugeColor,
   gaugeHue,
   nativeUsageClients,
+  parseDollars,
   pickRailCells,
   projectUsagePresentation,
   type RailCell,
@@ -793,6 +796,134 @@ test('API spend never reads as zero when nothing reported it, and never joins th
   for (const [claim, spend, text] of cases) assert.equal(spendText(spend), text, claim);
 });
 
+// Claim: an API cell shows this month's dollars and never an allowance. A budget draws spend over
+// budget with a fill, no budget the spend alone, an estimate whole dollars with a tilde, and turns
+// nobody priced a count of turns. From 80 percent of the budget or the cap it warns, and at 100 it
+// is at its limit. Each form shortens to whole dollars before it truncates in a half cell.
+test('an API cell draws the month against its budget in dollars', () => {
+  const usd = (dollars: number) => ({ amountMicros: Math.round(dollars * 1e6), currency: 'USD' });
+  const paid = (dollars: number) => ({
+    reported: usd(dollars),
+    estimated: null,
+    unreportedTurns: 0,
+  });
+  const id = 'con_01KA0000000000000000000001';
+  const month = (
+    spend: Spend | null,
+    budget: number | null,
+    cap: number | null = null,
+    total: Spend | null = spend,
+  ): ConnectionsRead => ({
+    connections: [],
+    assignments: [],
+    loginLines: [],
+    spend: [],
+    budgets: {
+      month: '2026-12',
+      timeZone: 'Asia/Bangkok',
+      connections: [{ connectionId: id, usdMicros: budget && usd(budget).amountMicros, spend }],
+      capUsdMicros: cap && usd(cap).amountMicros,
+      total,
+    },
+  });
+  const rows: [string, ConnectionsRead, string[], string, number | null, RegExp][] = [
+    [
+      'a budget draws spend over budget and a fill',
+      month(paid(12.4), 50),
+      ['$12.40 / $50', '$12 / $50', '$12/$50', '$12'],
+      'normal',
+      0.248,
+      /^\$12\.40 this month · 24% of the \$50 budget$/,
+    ],
+    [
+      'no budget draws the spend alone',
+      month(paid(12.4), null),
+      ['$12.40', '$12'],
+      'normal',
+      null,
+      /no budget$/,
+    ],
+    [
+      'an estimate reads in whole dollars with a tilde',
+      month(
+        {
+          reported: null,
+          estimated: { ...usd(12.83), basis: 'price-table', at: '2026-12-01T00:00:00.000Z' },
+          unreportedTurns: 0,
+        },
+        null,
+      ),
+      ['~$12'],
+      'normal',
+      null,
+      /^About \$12 this month, estimated from 1 Dec prices/,
+    ],
+    [
+      'turns nobody priced read as a count, never as $0',
+      month({ reported: null, estimated: null, unreportedTurns: 3 }, null),
+      ['3 turns'],
+      'normal',
+      null,
+      /^3 turns this month · Spend not reported by the client/,
+    ],
+    [
+      'under a dollar never reads as $0',
+      month(paid(0.4), null),
+      ['$0.40', '<$1'],
+      'normal',
+      null,
+      /^\$0\.40/,
+    ],
+    [
+      'at 80 percent of the budget it warns',
+      month(paid(42.1), 50),
+      ['$42.10 / $50', '$42 / $50', '$42/$50', '$42'],
+      'warning',
+      0.842,
+      /84% of the \$50 budget/,
+    ],
+    [
+      'at the budget it is at its limit and names the month that frees it',
+      month(paid(50.3), 50),
+      ['$50.30 / $50', '$50 / $50', '$50/$50', '$50'],
+      'limit',
+      1,
+      /budget of \$50 reached, new turns wait for 1 January/,
+    ],
+    [
+      'the cap warns a connection with no budget of its own',
+      month(paid(10), null, 100, paid(85)),
+      ['$10.00', '$10'],
+      'warning',
+      null,
+      /85% of the \$100 cap on all API connections$/,
+    ],
+  ];
+  for (const [claim, read, forms, tone, fill, long] of rows) {
+    const figure = apiFigure(apiBudgetState(read, id));
+    assert.deepEqual(figure.forms, forms, claim);
+    assert.equal(figure.tone, tone, claim);
+    assert.equal(figure.fill === null ? null : Number(figure.fill.toFixed(3)), fill, claim);
+    assert.match(figure.long, long, claim);
+  }
+});
+
+// Claim: a budget typed in dollars reaches the controller as whole millionths, and an amount the
+// controller would refuse, zero included, never leaves the field.
+test('a typed budget becomes millionths of a dollar or nothing', () => {
+  const rows: [string, number | null][] = [
+    ['50', 50_000_000],
+    ['$12.5', 12_500_000],
+    ['1,250.00', 1_250_000_000],
+    ['0', null],
+    ['0.001', null],
+    ['-5', null],
+    ['12,50', null],
+    ['fifty', null],
+  ];
+  for (const [text, micros] of rows) assert.equal(parseDollars(text), micros, text);
+});
+
 test('a reading past its reset reads the same on the rail and the card, with its age and what blocks a new one', () => {
   // The 7 November Google reading, looked at 304 hours later behind a held quota read.
   const read = new Date(nowMs - 304 * 3_600_000).toISOString();
@@ -1075,7 +1206,7 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   ];
   const shape = (cells: readonly RailCell[]) =>
     cells.map((cell) =>
-      cell.kind === 'api' ? `api ${cell.figure.short}` : `${cell.family}${cell.account ?? ''}`,
+      cell.kind === 'api' ? `api ${cell.figure.forms[0]}` : `${cell.family}${cell.account ?? ''}`,
     );
   const groupsOf = (families: ChatCatalogRead, value: ConnectionsRead | null) =>
     railGroups(railFamilies(families, nowMs), families, value, nowMs);
@@ -1109,7 +1240,7 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
       ['openai2'],
     ],
     [
-      'an API connection with unreported spend shows a dash and says so on hover',
+      'an API connection with unreported spend shows its turns',
       groupsOf(catalog(signedOut as ReturnType<typeof entry>), {
         ...read([conn(3)]),
         spend: [
@@ -1119,7 +1250,7 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
           },
         ],
       })[0].cells,
-      ['api -'],
+      ['api 2 turns'],
     ],
   ];
   for (const [claim, cells, expected] of cases) assert.deepEqual(shape(cells), expected, claim);
@@ -1129,14 +1260,10 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   const groups = groupsOf(only, read([conn(1), conn(2)]));
   assert.deepEqual(
     groups.map((group) => [group.key, shape(group.cells)]),
-    [['openai', ['api $0.42', 'api -']]],
+    [['openai', ['api $0.42', 'api $0']]],
   );
   assert.deepEqual(railWaiting(railFamilies(only, nowMs), groups, ['openai']), []);
 
-  assert.equal(
-    apiFigure({ reported: null, estimated: null, unreportedTurns: 2 }).long,
-    'Spend not reported',
-  );
   // The G line pairs Google and Grok, a lone Grok fills it, and Local is one cell.
   const lines = (families: ReturnType<typeof entry>[]) =>
     groupsOf(catalog(...families), null).map((group) => [group.key, shape(group.cells)]);

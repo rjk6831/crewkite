@@ -144,6 +144,8 @@ import {
   ScanDesignProjectPayloadSchema,
   SearchChatHistoryPayloadSchema,
   SendChatMessagePayloadSchema,
+  SetApiBudgetCapPayloadSchema,
+  SetApiBudgetPayloadSchema,
   SetChatPlanGraphPayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetDefaultCrewPayloadSchema,
@@ -376,6 +378,15 @@ export const continueOnAccount = (source: ThreadSource, taskId: string, set: Acc
   );
 export const setShowOnRail = (source: ThreadSource, connectionId: string, showOnRail: boolean) =>
   run(source, 'SetShowOnRail', SetShowOnRailPayloadSchema.parse({ connectionId, showOnRail }));
+/** Sets one API connection's monthly budget in millionths of a dollar, or with null clears it. */
+export const setApiBudget = (
+  source: ThreadSource,
+  connectionId: string,
+  usdMicros: number | null,
+) => run(source, 'SetApiBudget', SetApiBudgetPayloadSchema.parse({ connectionId, usdMicros }));
+/** Sets the monthly cap over every API connection, or with null clears it. */
+export const setApiBudgetCap = (source: ThreadSource, usdMicros: number | null) =>
+  run(source, 'SetApiBudgetCap', SetApiBudgetCapPayloadSchema.parse({ usdMicros }));
 /** Starts a second account's sign-in in its own profile. The person finishes it in the browser. */
 export const signInConnection = (source: ThreadSource, connectionId: string) =>
   dispatch(

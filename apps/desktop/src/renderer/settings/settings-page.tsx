@@ -27,6 +27,7 @@ import {
 } from './preferences.ts';
 import { ProjectUsageCard } from './project-usage-card.tsx';
 import { PromptsCard } from './prompts-card.tsx';
+import { ApiCapCard } from './provider-accounts.tsx';
 import { useProviderActions } from './provider-actions.ts';
 import {
   firstSection,
@@ -289,6 +290,7 @@ export function SettingsPage({
             </div>
             <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
             <AnthropicCard {...card} entry={entry('anthropic')} />
+            <ApiCapCard source={workspace.source} changed={header} />
             <LocalCard {...card} entry={entry('local')} />
           </Panel>
           <Panel id="crews" open={section}>

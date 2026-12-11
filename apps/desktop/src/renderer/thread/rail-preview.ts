@@ -12,7 +12,12 @@ import { kiteCatalog } from '../settings/preview-states.ts';
 // and an API connection. rail-two-api: two API connections. rail-api-only: one API connection
 // and no sign-in. rail-signed-out: a second account signed out on O, and the first sign-in gone
 // on A. rail-credit: a cell with its allowance used up, one with credits and one without.
-// Nothing leaves the window.
+// The budget- states put an API connection beside the OpenAI sign-in, a half cell, and one alone
+// on Anthropic, a full line, both in the same state: budget-none spend with no budget,
+// budget-under a quarter of a budget, budget-warning past 80 percent, budget-limit at the budget
+// with the thread assigned to the Anthropic one, budget-cap the cap over both reached,
+// budget-estimate an estimate only and budget-unreported turns that reported nothing. Nothing
+// leaves the window.
 
 type Family = ChatCatalogRead['families'][number];
 type Spend = ConnectionsRead['spend'][number]['spend'];
@@ -58,14 +63,27 @@ const estimated: Spend = {
 };
 const unreported: Spend = { reported: null, estimated: null, unreportedTurns: 3 };
 
+export const BUDGET_STATES = [
+  'budget-none',
+  'budget-under',
+  'budget-warning',
+  'budget-limit',
+  'budget-cap',
+  'budget-estimate',
+  'budget-unreported',
+] as const;
+const budgetState = (state: string | null) =>
+  !!state && (BUDGET_STATES as readonly string[]).includes(state);
+
 /** The families a rail state connects: every provider, with the first sign-in gone where it says. */
 export function railCatalog(state: string | null, families: Family[]): Family[] {
-  if (!state || !(RAIL_STATES as readonly string[]).includes(state)) return families;
+  if (!state || (!(RAIL_STATES as readonly string[]).includes(state) && !budgetState(state)))
+    return families;
   const all = kiteCatalog('kite-five', families);
   const gone = (family: string) =>
     state === 'rail-two-api' ||
     state === 'rail-api-only' ||
-    (state === 'rail-signed-out' && family === 'anthropic');
+    ((state === 'rail-signed-out' || budgetState(state)) && family === 'anthropic');
   return all.map((entry) => {
     if ((entry.family === 'openai' || entry.family === 'anthropic') && gone(entry.family))
       return { ...entry, connected: false, reason: 'signed-out', needsConnect: true };
@@ -175,6 +193,70 @@ export function railConnections(state: string | null, nowMs: number): Connection
     default:
       return { ...base, connections: [], spend: [] };
   }
+}
+
+/**
+ * What ReadConnections starts with in a budget state, or null for every other state. The thread
+ * `taskId` runs on the Anthropic connection, so at its limit the thread shows the budget card.
+ */
+export function budgetConnections(state: string | null, taskId: string): ConnectionsRead | null {
+  if (!budgetState(state)) return null;
+  const dollars = (amount: number) => Math.round(amount * 1_000_000);
+  const paid = (amount: number): Spend => ({
+    reported: usd(dollars(amount)),
+    estimated: null,
+    unreportedTurns: 0,
+  });
+  const [spend, budget, cap]: [Spend, number | null, number | null] =
+    state === 'budget-none'
+      ? [paid(12.4), null, null]
+      : state === 'budget-under'
+        ? [paid(12.4), 50, null]
+        : state === 'budget-warning'
+          ? [paid(42.1), 50, null]
+          : state === 'budget-limit'
+            ? [paid(50.3), 50, null]
+            : state === 'budget-cap'
+              ? [paid(50.6), null, 100]
+              : state === 'budget-estimate'
+                ? [
+                    {
+                      ...estimated,
+                      estimated: { ...estimated.estimated, ...usd(12_830_000) },
+                    } as Spend,
+                    null,
+                    null,
+                  ]
+                : [unreported, null, null];
+  const connections = [
+    record(1, 'openai', { label: 'Team key' }),
+    record(2, 'anthropic', { label: 'Client work' }),
+  ];
+  const each = connections.map(({ connectionId }) => ({ connectionId, spend }));
+  const total = (count: number): Spend => ({
+    reported: spend.reported && usd(spend.reported.amountMicros * count),
+    estimated: spend.estimated && {
+      ...spend.estimated,
+      amountMicros: spend.estimated.amountMicros * count,
+    },
+    unreportedTurns: spend.unreportedTurns * count,
+  });
+  return {
+    loginLines: [],
+    connections,
+    assignments: [{ taskId, role: 'thread', family: 'anthropic', connectionId: id(2) }],
+    spend: each,
+    budgets: {
+      month: '2026-12',
+      timeZone: 'Asia/Bangkok',
+      connections: each.map((row) => ({
+        ...row,
+        usdMicros: budget === null ? null : dollars(budget),
+      })),
+      capUsdMicros: cap === null ? null : dollars(cap),
+      total: total(2),
+    },
+  };
 }
 
 export function railCommand(

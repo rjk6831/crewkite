@@ -1631,14 +1631,14 @@
   gap: var(--space-1);
   color: var(--text);
 }
-/* An API cell is the mark, the API tag and its spend, with no bar and no percent. The spend sits
-   at the right edge, where the figures of the rows around it sit, and truncates before the tag
-   does. The full sentence is on hover and focus. */
+/* An API cell is the mark, the API tag and this month's spend, never a percent. With a budget a
+   bar fills with spend over budget. The spend sits at the right edge, where the figures of the
+   rows around it sit, and truncates before the tag does. The full sentence is on hover and
+   focus. */
 .rail-api {
   grid-column: 2 / -1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-3);
   min-width: 0;
 }
@@ -1648,12 +1648,37 @@
   font-size: 10px;
   font-weight: 600;
 }
+.rail-api-bar {
+  flex: 1 1 0;
+  min-width: var(--space-8);
+}
+/* A half cell has no room for the tag beside a bar, and the dollar figure already says what the
+   cell is. The hover sentence names the connection. */
+.rail-split .rail-api:has(.rail-api-bar) .rail-api-tag {
+  display: none;
+}
 .rail-api-spend {
+  flex: 0 1 auto;
   min-width: 0;
+  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+/* At 80 percent of a budget or the cap the figure and the fill turn amber, and at the limit red,
+   where the next turn on the connection is refused. */
+.rail-line[data-tone="warning"] .rail-api-spend {
+  color: var(--amber);
+}
+.rail-line[data-tone="warning"] .rail-api-bar > span {
+  background: var(--amber);
+}
+.rail-line[data-tone="limit"] .rail-api-spend {
+  color: var(--red);
+}
+.rail-line[data-tone="limit"] .rail-api-bar > span {
+  background: var(--red);
 }
 .rail-local {
   grid-column: 2 / -1;
