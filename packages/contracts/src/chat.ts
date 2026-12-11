@@ -477,6 +477,12 @@ export const ChatPlanStateSchema = z
           status: ChatPlanSliceStatusSchema,
           assignment: ChatPlanAssignmentSchema.nullable(),
           candidates: z.array(ChatPlanAssignmentSchema).max(4),
+          /**
+           * The account set the person picked for this slice on the plan card. A slice with no set
+           * follows the thread's set at the moment it runs. A slice with a set keeps it, and the
+           * set is fixed once the plan starts.
+           */
+          accountSet: AccountSetSchema.optional(),
           /** The builder turn that ran the slice. Null until it starts. */
           turnId: ChatTurnIdSchema.nullable(),
           /** The running slice's lane. While it runs, `turnId` is the lane's newest turn. */
@@ -785,6 +791,27 @@ export const ChatTurnStateSchema = z.enum([
   'failed',
 ]);
 
+/** Why a send opened no turn. The CLI's JSON lines carry these words as they are. */
+export const ChatRefusalReasonSchema = z.enum([
+  'credits-paused',
+  // Every provider in the thread's account set reached a limit (ADR 0075). The thread holds a
+  // set pause, and only the person's click moves it to the other set.
+  'set-capped',
+  // The connection's own monthly API budget is used up. The card offers Raise budget, Wait
+  // for next month and Choose a provider by hand. Nothing moves on its own.
+  'budget-reached',
+  // The monthly cap over every API connection is used up, with the same card. When both are
+  // used up the connection's own budget is the reason given.
+  'budget-cap-reached',
+  'no-eligible-provider',
+  'provider-not-ready',
+  'ownership-unknown',
+  'thread-busy',
+  // Any other refusal. The message and next step say what it was.
+  'blocked',
+]);
+export type ChatRefusalReason = z.infer<typeof ChatRefusalReasonSchema>;
+
 /**
  * What a send was admitted to. A send that opens no turn says why, so a script never waits for a
  * turn that will not come.
@@ -800,18 +827,7 @@ export const ChatAdmissionSchema = z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('queued'), messageId: id('msg') }),
   z.strictObject({
     outcome: z.literal('refused'),
-    reason: z.enum([
-      'credits-paused',
-      // Every provider in the thread's account set reached a limit (ADR 0075). The thread holds a
-      // set pause, and only the person's click moves it to the other set.
-      'set-capped',
-      'no-eligible-provider',
-      'provider-not-ready',
-      'ownership-unknown',
-      'thread-busy',
-      // Any other refusal. The message and next step say what it was.
-      'blocked',
-    ]),
+    reason: ChatRefusalReasonSchema,
     message: z.string().min(1).max(1024),
     next: z.string().min(1).max(1024),
   }),
@@ -1544,6 +1560,20 @@ export const SetChatPlanGraphPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   planId: ChatPlanSchema.shape.planId,
   graphId: GraphIdSchema.nullable(),
+});
+/**
+ * Puts one slice of a proposed plan on an account set, or with null back on the thread's set. Only
+ * the person's click on the plan card sends it, and a plan that has started refuses it. The model
+ * chooses `planId` and can repeat one, so the change also names the orchestrator turn that made
+ * the plan, and it is refused unless that is the turn on the thread's current plan card.
+ */
+export const SetChatPlanSliceSetPayloadSchema = z.strictObject({
+  taskId: id('tsk'),
+  planId: ChatPlanSchema.shape.planId,
+  orchestratorTurnId: ChatTurnIdSchema,
+  sliceId: ChatPlanSliceIdSchema,
+  accountSet: AccountSetSchema.nullable(),
+  consent: z.literal('explicit'),
 });
 /** Cancel a proposed plan or stop a running one. Slices that have not run show not run. */
 export const CancelChatPlanPayloadSchema = z.strictObject({

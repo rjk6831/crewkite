@@ -15,12 +15,14 @@ import {
   anthropicReadReason,
   anthropicUsageCard,
   apiFigure,
+  FAMILY_DISPLAY_ORDER,
   gaugeAge,
   gaugeColor,
   gaugeHue,
   nativeUsageClients,
   pickRailCells,
   projectUsagePresentation,
+  RAIL_LINES,
   type RailCell,
   type RailFamily,
   railDetail,
@@ -28,6 +30,7 @@ import {
   railGroups,
   railWaiting,
   readAgo,
+  sharesRailLine,
   spendText,
   tightest,
   usageCardFamily,
@@ -1197,4 +1200,23 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
     pickRailCells([{ id: 'a', showOnRail: false }, { id: 'c' }]).map((value) => value.id),
     ['a', 'c'],
   );
+
+  // Settings, onboarding and the empty thread list providers from RAIL_LINES. With every provider
+  // connected the rail draws the same lines, so the pairing and the order cannot drift apart.
+  const everyone = groupsOf(
+    catalog(
+      entry('google', 70),
+      entry('xai', 55),
+      entry('openai', 80),
+      entry('anthropic', 60),
+      local,
+    ),
+    null,
+  );
+  assert.deepEqual(
+    everyone.map((group) => group.cells.map((cell) => cell.family)),
+    RAIL_LINES,
+  );
+  assert.deepEqual(FAMILY_DISPLAY_ORDER, ['google', 'xai', 'openai', 'anthropic', 'local']);
+  assert.deepEqual(FAMILY_DISPLAY_ORDER.filter(sharesRailLine), ['google', 'xai']);
 });
