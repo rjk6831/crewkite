@@ -278,7 +278,7 @@ const FRESH_READING_MS = 30_000;
 // Commands whose contracts are fixed and whose handlers are not built yet. Each answers blocked
 // before any receipt is written, so the same key runs for real once its handler lands. A handler
 // that lands takes its name off this list.
-const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>(['SetChatPlanSliceSet']);
+const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>([]);
 const notAvailable = (): CommandResult => ({
   outcome: 'blocked',
   reason: 'not-available',
@@ -3326,6 +3326,7 @@ export class Controller {
         'RunChatPlan',
         'CancelChatPlan',
         'SetChatPlanGraph',
+        'SetChatPlanSliceSet',
       ].includes(command.command)
     ) {
       // A thread streams events many times a second. Its commands serialize on the active turn,
@@ -3544,6 +3545,8 @@ export class Controller {
         return this.chat().cancelPlan(command.payload, effects);
       case 'SetChatPlanGraph':
         return this.chat().setPlanGraph(command.payload);
+      case 'SetChatPlanSliceSet':
+        return this.chat().setPlanSliceSet(command.payload);
       case 'ReadChatTurnEvents':
         return this.chat().readTurnEvents(command.payload);
       case 'ReadExtensions':

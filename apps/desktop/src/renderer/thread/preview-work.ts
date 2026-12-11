@@ -16,7 +16,9 @@ import { preparedCopy } from './preview-accept.ts';
 // beside the thread, in the shapes the controller writes. work-held starts it held by a check
 // whose process CrewKite lost track of, and Release the thread opens the panel that releases it.
 // graphs-running, graphs-stopped and graphs-manual start a plan on a crew with every role and the
-// Balanced graph, with the plan's own turns for its flow chart. Nothing leaves the window.
+// Balanced graph, with the plan's own turns for its flow chart. accounts-plan and
+// accounts-plan-running put a thread on set 1 with lanes on both sets, before and after Run, on a
+// home with a second account on OpenAI and on Anthropic. Nothing leaves the window.
 
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const mint = (prefix: string, n: number) => `${prefix}_0${String(n).padStart(25, '0')}`;
@@ -83,6 +85,35 @@ function plan(
           : mint('trn', 91 + index),
       ...(statuses[index] === 'running' && lane ? { lane } : {}),
     })),
+  };
+}
+
+/**
+ * The four-slice plan with lanes on both account sets: slice 1 on OpenAI set 2, slice 2 on
+ * Anthropic and slice 3 on OpenAI with the thread's set 1, and slice 4 on Google, which has one
+ * account.
+ */
+function lanePlan(phase: ChatPlanState['phase'], statuses: Slice['status'][]): ChatPlanState {
+  const base = plan(phase, statuses, {
+    step: 'build',
+    pending: false,
+    rounds: 0,
+    fixes: 0,
+    build: mint('trn', 92),
+  });
+  return {
+    ...base,
+    ...(phase === 'proposed' ? {} : { started: true }),
+    slices: base.slices.map((slice) =>
+      slice.id === 1
+        ? { ...slice, accountSet: 2 }
+        : slice.id === 2 && slice.assignment
+          ? {
+              ...slice,
+              assignment: { ...slice.assignment, family: 'anthropic', model: ANTHROPIC.model },
+            }
+          : slice,
+    ),
   };
 }
 
@@ -201,6 +232,18 @@ function scene(state: string): Partial<ChatThread> | null {
           run(4, 'combined', 'test', 'passed', 7),
           run(4, 'combined', 'lint', 'passed', 7, 2),
         ]),
+      };
+    case 'accounts-plan':
+      return {
+        ...base,
+        flightMode: 'balanced',
+        plan: lanePlan('proposed', Array(4).fill('queued')),
+      };
+    case 'accounts-plan-running':
+      return {
+        ...base,
+        flightMode: 'balanced',
+        plan: lanePlan('running', ['done', 'running', 'queued', 'queued']),
       };
     // The controller restarted while Run tests ran, before the check recorded its process.
     case 'work-held':
@@ -322,7 +365,13 @@ function planTurns(state: string, taskId: string): ChatTurn[] {
   }
 }
 
-const GRAPH_STATES = new Set(['graphs-running', 'graphs-stopped', 'graphs-manual']);
+const GRAPH_STATES = new Set([
+  'graphs-running',
+  'graphs-stopped',
+  'graphs-manual',
+  'accounts-plan',
+  'accounts-plan-running',
+]);
 
 export type WorkPreview = {
   /** The thread fields the state starts from. Null outside the Work states. */
@@ -448,6 +497,9 @@ export function workPreview(state: string | null, taskId: string): WorkPreview {
                 defaults: [],
               })
             : null;
+        // A lane's set answers as the controller does before Run, and the card shows the pick.
+        case 'SetChatPlanSliceSet':
+          return state === 'accounts-plan' ? ({ outcome: 'applied' } as CommandResult) : null;
         case 'ReleaseChatCheck':
           return state === 'work-held'
             ? read({ kind: 'chat-check-released', taskId, released: 1, held: false })

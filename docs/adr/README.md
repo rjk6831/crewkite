@@ -74,6 +74,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0074](0074-a-second-provider-in-the-g-row.md) | Add Grok as a second provider in the G row, as a preview | Proposed |
 | [0075](0075-a-second-subscription-account-per-provider.md) | Allow a second subscription account for OpenAI and Anthropic, moved between only by my click | Accepted |
 | [0076](0076-an-api-budget-stops-spend-where-i-set-it.md) | An API budget stops spend where I set it | Proposed |
+| [0077](0077-a-plan-lane-can-run-on-its-own-account-set.md) | Let a plan lane run on its own account set, chosen on the plan card before Run | Proposed |
 
 ## Writing a new record
 

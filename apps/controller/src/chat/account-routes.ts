@@ -5,9 +5,12 @@ import {
   type ChatCatalogRead,
   type ChatCredits,
   type ChatFamily,
+  type ChatRole,
   type ChatTurn,
   type Connection,
+  type ConnectionAssignment,
   type ConnectionUsageWindow,
+  routeFor,
   tightestAllowance,
 } from '@crewkite/contracts';
 
@@ -18,6 +21,37 @@ import {
 /** The key the busy guard compares: one turn runs per route, so two accounts can run together. */
 export const routeKey = (connection: Pick<Connection, 'connectionId'> | null, family: ChatFamily) =>
   connection?.connectionId ?? family;
+
+/** The refusal for set 2 on a home, or a provider, with no second account. */
+export const NO_SECOND_ACCOUNT = [
+  'no-second-account',
+  'Add a second account in Settings, then choose set 2.',
+] as const;
+
+/**
+ * The connection a turn of this role on this family runs on, or null for the family's own route.
+ * With no `set` it is the thread's route. A plan slice the person put on its own set (ADR 0077)
+ * resolves that set the way AssignAccountSet would for the thread: set 1 is the first sign-in,
+ * set 2 the family's second account, and a provider with one account lends it to both. A role's
+ * own assignment and an API connection in the thread's slot were made by hand, and a set never
+ * moves either.
+ */
+export function laneRoute(
+  assignments: readonly Pick<ConnectionAssignment, 'role' | 'connectionId' | 'family'>[],
+  connection: (connectionId: string) => Connection | undefined,
+  second: (family: ChatFamily) => Connection | undefined,
+  role: ChatRole,
+  family: ChatFamily,
+  set: AccountSet | undefined,
+): Connection | null {
+  const held = routeFor(assignments, connection, role, family);
+  if (set === undefined) return held;
+  const roles = assignments.filter((value) => value.role !== 'thread');
+  const own = routeFor(roles, connection, role, family);
+  if (own) return own;
+  if (held && held.billingMode !== 'subscription') return held;
+  return set === 2 ? (second(family) ?? null) : null;
+}
 
 /** The account a turn ran on, as the busy guard and the sibling record name it. */
 export const turnRoute = (turn: Pick<ChatTurn, 'connectionId' | 'selection'>) =>
