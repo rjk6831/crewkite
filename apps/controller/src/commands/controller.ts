@@ -1207,13 +1207,7 @@ export class Controller {
       reader: this.options.anthropicUsageReader,
       // A second account's turn closes its usage pair on the first reading of that account after
       // it ends, which arrives here and not with the person's own read.
-      onRead: () => {
-        try {
-          this.turnUsage().sweep();
-        } catch {
-          // The next settle or read tries again.
-        }
-      },
+      onRead: () => this.sweepTurnUsage(),
     });
     // The person's own read is skipped or refused while an account read runs.
     this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);
@@ -1266,21 +1260,24 @@ export class Controller {
     return this.turnUsageRuntime;
   }
 
+  /** Closes the turn usage pairs a reading that just landed can close. Never throws. */
+  sweepTurnUsage() {
+    try {
+      this.turnUsage().sweep();
+    } catch {
+      // The next settle or read tries again.
+    }
+  }
+
   /**
    * The read after a turn and at a permission card, then a look at the turn usage log once it
    * lands: a pair closes on the first reading after its turn ends. Reads of the log only read. A
-   * fresh reading is used as it is (ADR 0069).
+   * fresh reading is used as it is (ADR 0069). The freshness is the first sign-in's, so a second
+   * account the turn ran on is read anyway, under its own cooldown.
    */
   private readAndSweep(family: ChatFamily, taskId?: string): Promise<unknown> | undefined {
-    if (this.readingFresh(family)) return undefined;
-    const read = this.readAfterTurn(family, taskId);
-    const sweep = () => {
-      try {
-        this.turnUsage().sweep();
-      } catch {
-        // The next settle or read tries again.
-      }
-    };
+    const read = this.readAfterTurn(family, taskId, !this.readingFresh(family));
+    const sweep = () => this.sweepTurnUsage();
     void read?.then(sweep, sweep);
     return read;
   }

@@ -207,6 +207,8 @@ test('a turn records its readings and tokens, and its pair stands only when it r
   assert.equal(f.row(unsettled.id), undefined);
 });
 
+// Claim: a deleted thread's usage rows still hold the first sign-in's reading floor, and a turn on
+// a second account never moves it: that turn spends none of the first sign-in's window.
 test('a deleted thread keeps its newest provider turn end for usage stops', (t) => {
   const f = usageLog(t);
   const turn = f.turn(at(0));
@@ -214,12 +216,36 @@ test('a deleted thread keeps its newest provider turn end for usage stops', (t) 
   f.clock.now = at(2);
   f.end(turn, at(2), { input: 100, output: 0, cacheRead: null, cacheWrite: null });
   f.log.settled(turn.id);
+  const second = 'con_01KA0000000000000000000002';
+  f.store.transaction(() =>
+    f.store.putConnection(
+      {
+        connectionId: second,
+        family: 'anthropic',
+        backend: 'native-client',
+        billingMode: 'subscription',
+        profileId: 'account-two',
+        keepConnected: true,
+        readiness: 'ready',
+        proofGeneration: 1,
+        observedMode: 'subscription',
+        observedAt: at(0),
+      },
+      at(0),
+    ),
+  );
+  const elsewhere = f.turn(at(3), { connectionId: second });
+  f.log.opened(elsewhere, projectId, facts(elsewhere.id));
+  f.clock.now = at(5);
+  f.end(elsewhere, at(5), { input: 100, output: 0, cacheRead: null, cacheWrite: null });
+  f.log.settled(elsewhere.id);
   assert.equal(
     f.store.transaction(() => f.store.removeTask(taskId)),
     true,
   );
 
   assert.equal(f.store.lastTurnEnd('anthropic'), at(2));
+  assert.equal(f.store.readingFloor('anthropic'), at(2));
   assert.equal(f.store.lastTurnEnd('anthropic', turn.id), null);
   assert.equal(f.store.lastTurnEnd('openai'), null);
 });

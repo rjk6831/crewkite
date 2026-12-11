@@ -645,10 +645,12 @@ export class Store {
         break;
       }
     // A deleted thread takes its turns with it, and its usage rows stay. A turn there that ended
-    // after every reading must still hold the next turn back, so the later of the two counts.
+    // after every reading must still hold the next turn back, so the later of the two counts. Only
+    // the first sign-in's rows count, as above: a second account's turn spends none of its window.
     const kept = this.db
       .prepare(
-        'SELECT MAX(ended_at) AS ended FROM turn_usage WHERE family=? AND turn_id<>? AND ended_at IS NOT NULL',
+        `SELECT MAX(ended_at) AS ended FROM turn_usage WHERE family=?1 AND turn_id<>?2
+           AND ended_at IS NOT NULL AND substr(account,1,length(?1)+1)=?1||'#'`,
       )
       .get(family, except ?? '');
     const usage = typeof kept?.ended === 'string' ? kept.ended : null;
@@ -2694,6 +2696,7 @@ export class Store {
            SELECT u.family, u.ended_at
            FROM turn_usage u LEFT JOIN chat_turns c ON c.id=u.turn_id
            WHERE u.project_id=?1 AND json_extract(c.body,'$.failure.stage') IS NOT 'launch'
+             AND substr(u.account,1,length(u.family)+1)=u.family||'#'
            UNION ALL
            SELECT json_extract(c.body,'$.selection.family'), json_extract(c.body,'$.endedAt')
            FROM entities t JOIN chat_turns c ON c.task_id=t.id

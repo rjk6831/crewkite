@@ -358,6 +358,8 @@ export class OpenAiConnectionCommands {
           read.credits && { ...read.credits, observedAt: readAt },
         ),
       );
+      // A turn on this account closes its usage pair on this reading, whatever read asked for it.
+      this.sweepTurnUsage();
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
