@@ -8,6 +8,8 @@ import {
   ConnectionSchema,
   ConnectionsReadSchema,
   routeFor,
+  SetApiBudgetCapPayloadSchema,
+  SetApiBudgetPayloadSchema,
   suggestedSet,
 } from './connections.ts';
 
@@ -144,4 +146,24 @@ test('the suggested set is the one whose tightest window has more room', () => {
     ['pinned to set 1', [{ 1: 0, 2: 90 }, true, true], 1],
   ];
   for (const [name, input, expected] of rows) assert.equal(suggestedSet(...input), expected, name);
+});
+
+// Claim: a budget is a positive whole number of millionths of a dollar, and only null clears it.
+// Zero would read as a budget that refuses every turn, which is what Disconnect is for.
+test('a budget or a cap is a positive whole amount, and null clears it', () => {
+  const rows: [string, unknown, boolean][] = [
+    ['fifty dollars', 50_000_000, true],
+    ['no budget', null, true],
+    ['zero', 0, false],
+    ['a negative amount', -1, false],
+    ['a fraction of a micro dollar', 1.5, false],
+  ];
+  for (const [name, usdMicros, expected] of rows) {
+    assert.equal(
+      SetApiBudgetPayloadSchema.safeParse({ connectionId: id(1), usdMicros }).success,
+      expected,
+      name,
+    );
+    assert.equal(SetApiBudgetCapPayloadSchema.safeParse({ usdMicros }).success, expected, name);
+  }
 });

@@ -20,6 +20,8 @@ import {
   ChatFamilySchema,
   type ChatModelSelection,
   ChatPermissionPolicySchema,
+  type ChatRefusalReason,
+  ChatRefusalReasonSchema,
   type ChatThread,
   type ChatThreadRead,
   type ChatTurn,
@@ -127,13 +129,7 @@ export function waitingQueueLine(result: CommandResult): string | null {
   return pausedQueueLine(result.data?.kind === 'chat-queue' ? result.data.messages.length : 0);
 }
 
-const refusalReasons = new Set([
-  'credits-paused',
-  'no-eligible-provider',
-  'provider-not-ready',
-  'ownership-unknown',
-  'thread-busy',
-]);
+const refusalReasons: ReadonlySet<string> = new Set(ChatRefusalReasonSchema.options);
 
 /**
  * What a refused send says as an admission. The controller's reason is the code and its next step
@@ -144,7 +140,7 @@ export function refusedAdmission(
   family: ChatModelSelection['family'],
 ): Extract<ChatAdmission, { outcome: 'refused' }> {
   const reason = refusalReasons.has(result.reason ?? '')
-    ? (result.reason as Extract<ChatAdmission, { outcome: 'refused' }>['reason'])
+    ? (result.reason as ChatRefusalReason)
     : 'blocked';
   const message =
     reason === 'credits-paused'
