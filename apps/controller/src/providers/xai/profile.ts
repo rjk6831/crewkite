@@ -15,6 +15,33 @@ export const XAI_LAUNCH_ARGS = ['agent', 'stdio'] as const;
 
 export const XAI_MISSING = 'Grok was not found on PATH or in ~/.grok/bin.';
 export const XAI_SIGN_IN = 'Grok is not signed in.';
+
+/**
+ * grok 1.0.106 lists `grok.com` on initialize, signed in or not.
+ * `cached_token` is only for an older handshake that still offers it.
+ */
+export function xaiAuthMethod(ids: readonly string[]): string | null {
+  if (ids.includes('grok.com')) return 'grok.com';
+  if (ids.includes('cached_token')) return 'cached_token';
+  return null;
+}
+
+/** The sentence Connect shows. It names the step and the JSON-RPC error or the exit. */
+export function xaiConnectFailure(input: {
+  step: string;
+  rpcCode?: number | null;
+  rpcMessage?: string | null;
+  exitCode?: number | null;
+}): string {
+  const rpc = input.rpcMessage
+    ? `${input.rpcMessage}${input.rpcCode == null ? '' : ` (${input.rpcCode})`}`
+    : input.rpcCode == null
+      ? ''
+      : `JSON-RPC ${input.rpcCode}`;
+  const exit = input.exitCode == null ? '' : `Exit code ${input.exitCode}.`;
+  const detail = [rpc, exit].filter(Boolean).join(' ');
+  return `Grok sign-in check failed at ${input.step}: ${detail || 'the probe failed.'}`;
+}
 export const XAI_SIGN_IN_NEXT = 'Run `grok login` in a terminal, then Connect Grok.';
 export const XAI_EXPIRED = 'Grok is not signed in. Tokens last 7 days.';
 export const XAI_HOME = 'The native home is unavailable, so Grok cannot find its sign-in.';

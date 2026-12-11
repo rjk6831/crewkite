@@ -25,11 +25,10 @@ import {
   XAI_SIGN_IN,
   XAI_SIGN_IN_NEXT,
   XaiProofError,
+  xaiAuthMethod,
+  xaiConnectFailure,
   xaiTurnEnvironment,
 } from './profile.ts';
-
-// Documented example sends this. Whether it changes billing is unknown until a probe.
-const HEADLESS = { headless: true } as const;
 
 const handshake = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
@@ -116,7 +115,7 @@ const optionKind = (value: unknown) => {
 
 /**
  * Grok Build over ACP. Builder turns stay closed until a session proves a mode that asks
- * before edits. Read-only turns run. Authentication is cached_token only.
+ * before edits. Read-only turns run. Authentication uses the method initialize lists.
  */
 export function xaiChatAdapter(deps: {
   resolve: (request: ChatTurnRequest) => XaiClientIdentity | null;
@@ -409,11 +408,20 @@ export function xaiChatAdapter(deps: {
                   }),
                 );
                 const methods = opened.authMethods?.map((method) => method.id) ?? [];
-                if (!methods.includes('cached_token')) throw new TurnFailure(signedOut(false));
-                await live.request('authenticate', {
-                  methodId: 'cached_token',
-                  _meta: HEADLESS,
-                });
+                const methodId = xaiAuthMethod(methods);
+                if (!methodId)
+                  throw new TurnFailure(
+                    chatFailure({
+                      stage: 'session',
+                      kind: 'signed-out',
+                      message: xaiConnectFailure({
+                        step: 'initialize',
+                        rpcMessage: `listed auth methods ${methods.join(', ') || 'none'}`,
+                      }),
+                      nextAction: XAI_SIGN_IN_NEXT,
+                    }),
+                  );
+                await live.request('authenticate', { methodId });
                 const mcpServers =
                   request.threadTools === false ? [] : googleMcpEntries(request.mcp);
                 const prior = request.session?.family === 'xai' ? request.session : null;
