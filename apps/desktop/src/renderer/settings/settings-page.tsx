@@ -8,17 +8,13 @@ import { GraphsCard, useRecipeGraphs } from '../graphs/graphs-card.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
 import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
-import { projectUsagePresentation } from '../usage-presentation.ts';
-import { AnthropicCard } from './anthropic-card.tsx';
+import { projectUsagePresentation, RAIL_LINES } from '../usage-presentation.ts';
 import { CrewsCard } from './crews-card.tsx';
 import { ExtensionsCard } from './extensions-card.tsx';
 import { FeedbackCard } from './feedback-card.tsx';
 import { GeneralCard } from './general-card.tsx';
-import { GoogleCard } from './google-card.tsx';
-import { LocalCard } from './local-card.tsx';
 import { McpCard } from './mcp-card.tsx';
 import { NotesCard } from './notes-card.tsx';
-import { OpenAiCard } from './openai-card.tsx';
 import {
   readSettingsProject,
   readSettingsSection,
@@ -29,6 +25,7 @@ import { ProjectUsageCard } from './project-usage-card.tsx';
 import { PromptsCard } from './prompts-card.tsx';
 import { ApiCapCard } from './provider-accounts.tsx';
 import { useProviderActions } from './provider-actions.ts';
+import { ProviderCardFor } from './provider-cards.tsx';
 import {
   firstSection,
   onSettingsSection,
@@ -44,7 +41,6 @@ import { SetupCard } from './setup-card.tsx';
 import { useCatalog, useClock } from './use-catalog.ts';
 import { WebhookCard } from './webhook-card.tsx';
 import { WritingRulesCard } from './writing-rules-card.tsx';
-import { XaiCard } from './xai-card.tsx';
 import './settings.css';
 
 // The section whose panel holds the element with this id, read from the page.
@@ -149,7 +145,6 @@ export function SettingsPage({
   const [contextSaves, setContextSaves] = useState(0);
   const contextSaved = () => setContextSaves((count) => count + 1);
   const { saved: designSaves } = useDesignSystems();
-  const entry = (family: string) => catalog?.families.find((value) => value.family === family);
   // The section survives a reload, and its scope comes with it. A link from elsewhere names its
   // card, and the section holding that card wins. Every panel stays drawn, so the card is found on
   // the page before its section shows, and the link is read before the first paint.
@@ -284,14 +279,25 @@ export function SettingsPage({
           hidden={scope !== 'app'}
         >
           <Panel id="providers" open={section}>
-            <div className="st-card-pair">
-              <GoogleCard {...card} entry={entry('google')} />
-              <XaiCard {...card} entry={entry('xai')} />
-            </div>
-            <OpenAiCard {...card} entry={entry('openai')} modelRead={modelRead} />
-            <AnthropicCard {...card} entry={entry('anthropic')} />
+            {RAIL_LINES.map((line) => {
+              const cards = line.map((family) => (
+                <ProviderCardFor
+                  key={family}
+                  family={family}
+                  catalog={catalog}
+                  modelRead={modelRead}
+                  {...card}
+                />
+              ));
+              return line.length > 1 ? (
+                <div key={line[0]} className="st-card-pair">
+                  {cards}
+                </div>
+              ) : (
+                cards
+              );
+            })}
             <ApiCapCard source={workspace.source} changed={header} />
-            <LocalCard {...card} entry={entry('local')} />
           </Panel>
           <Panel id="crews" open={section}>
             <CrewsCard catalog={catalog} projects={projects} />

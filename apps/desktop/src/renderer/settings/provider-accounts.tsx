@@ -37,13 +37,15 @@ import {
   type AccountUsage,
   accountActions,
   accountUsage,
+  CONSOLE_CHOICE,
   connectionName,
   isApiConnection,
   isSecondAccount,
+  mismatchText,
   observedModeText,
   readinessText,
+  SUBSCRIPTION_SIGNED_OUT,
   secondAccount,
-  signInChangedText,
 } from './connection-view.ts';
 import { writeBalanceSets } from './preferences.ts';
 import { CreditSwitch } from './provider-card.tsx';
@@ -322,6 +324,8 @@ export function AccountRow({
   const [working, setWorking] = useState(false);
   const [forgetting, setForgetting] = useState(false);
   const [note, setNote] = useState<Note | null>(null);
+  // What Check sign-in found when a subscription signed out under an API connection's sign-in.
+  const [signedOut, setSignedOut] = useState<string | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const forget = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLButtonElement>(null);
@@ -366,15 +370,17 @@ export function AccountRow({
   async function check() {
     setChecking(true);
     setNote(null);
+    setSignedOut(null);
     try {
       const answer = await proveConnection(source, connection.connectionId);
+      if (answer.reason === SUBSCRIPTION_SIGNED_OUT && answer.next) setSignedOut(answer.next);
       if (answer.outcome === 'applied' || answer.outcome === 'already-applied')
         setNote({
           text: `Ready. The client reports ${second ? CONNECTION_COPY.subscriptionLabel : CONNECTION_COPY.apiLabel}.`,
           failed: false,
         });
       // A mode mismatch shows on the row from the record, so only another answer needs words.
-      else if (answer.next !== signInChangedText(connection))
+      else if (answer.reason !== 'mode-mismatch' && answer.reason !== SUBSCRIPTION_SIGNED_OUT)
         setNote({
           text: answer.next ?? answer.reason ?? 'The sign-in could not be checked.',
           failed: true,
@@ -525,7 +531,7 @@ export function AccountRow({
         )}
       </div>
       {second && <small className="st-hint">{CONNECTION_COPY.previewDetail}</small>}
-      {mismatch && <p className="st-error">{signInChangedText(connection)}</p>}
+      {mismatch && <p className="st-error">{mismatchText(connection)}</p>}
       {actions.copyLine && line && (
         <SignInLine
           line={line}
@@ -584,6 +590,11 @@ export function AccountRow({
       {note && (
         <p role="status" className={note.failed ? 'st-error' : 'st-hint'}>
           {note.text}
+        </p>
+      )}
+      {signedOut && (
+        <p role="alert" className="st-error">
+          {signedOut}
         </p>
       )}
     </li>
@@ -775,6 +786,7 @@ function SignInLine({
   }
   return (
     <div className="st-sign-in">
+      {family === 'anthropic' && !second && <p className="st-error">{CONSOLE_CHOICE}</p>}
       <p className="st-hint">
         {family === 'openai' && !second ? OPENAI_SIGN_IN_STEP : SIGN_IN_STEP}
       </p>

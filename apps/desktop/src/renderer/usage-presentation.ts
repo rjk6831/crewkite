@@ -118,11 +118,27 @@ function readingReserve(
 }
 
 /**
- * The order a person sees the providers in, everywhere: Google, Grok, OpenAI, Anthropic, Local.
- * Grok sits in the G slot, right after Google (ADR 0053 set the first four). Stored data keeps
- * its own order; only what is drawn follows this one.
+ * The rail's lines, top to bottom, and the providers each one holds. Google and Grok share the G
+ * line and every other provider has its own. Settings, onboarding and the empty thread list
+ * providers from this table, so the order and the pairing are decided here (ADR 0053 set the
+ * first four).
  */
-export const FAMILY_DISPLAY_ORDER = ['google', 'xai', 'openai', 'anthropic', 'local'] as const;
+export const RAIL_LINES: readonly (readonly ChatFamily[])[] = [
+  ['google', 'xai'],
+  ['openai'],
+  ['anthropic'],
+  ['local'],
+];
+
+/**
+ * The order a person sees the providers in, everywhere: Google, Grok, OpenAI, Anthropic, Local.
+ * Stored data keeps its own order; only what is drawn follows this one.
+ */
+export const FAMILY_DISPLAY_ORDER: readonly ChatFamily[] = RAIL_LINES.flat();
+
+/** Whether a provider draws beside another on one line, as Google and Grok do. */
+export const sharesRailLine = (family: ChatFamily) =>
+  RAIL_LINES.some((line) => line.length > 1 && line.includes(family));
 
 /** Sorts anything with a family into the display order. */
 export function inDisplayOrder<T extends { family: ChatFamily }>(values: readonly T[]): T[] {
