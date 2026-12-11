@@ -1,6 +1,6 @@
 import type { ChatFamily, WorkspaceState } from '@crewkite/contracts';
 import { Clock } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
@@ -43,6 +43,36 @@ function placeTip(button: HTMLElement) {
   }
   tip.style.top = `${top}px`;
   tip.style.left = `${left}px`;
+}
+
+/**
+ * An API cell's figure: the first of its forms that fits, from the fullest to the shortest, so a
+ * half cell drops cents before anything truncates. The last form truncates with the full sentence
+ * on hover and focus. The cell's width comes from the rail's grid, never from this text, so a
+ * change of form cannot resize it.
+ */
+function ApiSpend({ forms }: { forms: readonly string[] }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const key = forms.join('\n');
+  const [fit, setFit] = useState({ key, at: 0 });
+  const at = fit.key === key ? fit.at : 0;
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node && at < forms.length - 1 && node.scrollWidth > node.clientWidth)
+      setFit({ key, at: at + 1 });
+  });
+  useEffect(() => {
+    const line = ref.current?.closest('.rail-line');
+    if (!line) return;
+    const observer = new ResizeObserver(() => setFit({ key, at: 0 }));
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, [key]);
+  return (
+    <span ref={ref} className="rail-api-spend">
+      {forms[at]}
+    </span>
+  );
 }
 
 /**
@@ -122,7 +152,7 @@ export function RailUsage({
   });
   const waiting = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER);
 
-  const cell = (item: RailCell, half: boolean) => {
+  const cell = (item: RailCell) => {
     const open = (
       <span className="rail-tip" aria-hidden="true">
         {item.detail}
@@ -138,12 +168,20 @@ export function RailUsage({
     };
     if (item.kind === 'api')
       return (
-        <button {...props} data-kind="api">
+        <button {...props} data-kind="api" data-tone={item.figure.tone}>
           {open}
           <FamilyMark family={item.family} />
           <span className="rail-api">
             <span className="rail-api-tag">API</span>
-            <span className="rail-api-spend">{half ? item.figure.short : item.figure.long}</span>
+            {item.figure.fill !== null && (
+              <span className="rail-bar rail-api-bar" aria-hidden="true">
+                <span
+                  className={`family-${item.family}`}
+                  style={{ width: `${item.figure.fill * 100}%` }}
+                />
+              </span>
+            )}
+            <ApiSpend forms={item.figure.forms} />
           </span>
         </button>
       );
@@ -197,12 +235,12 @@ export function RailUsage({
       {groups.map((group) =>
         group.cells.length === 2 ? (
           <div key={group.key} className="rail-split">
-            {cell(group.cells[0], true)}
+            {cell(group.cells[0])}
             <span className="rail-split-gap" />
-            {cell(group.cells[1], true)}
+            {cell(group.cells[1])}
           </div>
         ) : (
-          <Fragment key={group.key}>{cell(group.cells[0], false)}</Fragment>
+          <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>
         ),
       )}
       {waiting.length > 0 && (

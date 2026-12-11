@@ -363,6 +363,39 @@ test('slices stay inside the crew: the builder, the fixer for a hard slice, Loca
       ],
     },
     {
+      // A budget stop holds the slice. Neither the fixer nor the handoff rule takes it, and the
+      // fixer stays on the card for the person to pick (ADR 0076).
+      name: 'a builder on an API connection out of budget holds the slice where it is',
+      slices: [slice(1, 'medium')],
+      fixer: anthropic,
+      autoHandoff: true,
+      assigned: (family) =>
+        family === 'openai'
+          ? { billingMode: 'api', ready: false, refusal: 'budget-reached' }
+          : null,
+      want: [
+        "Slice 1 (medium) is held: OpenAI's API connection reached its monthly budget. Raise budget, wait for next month or choose a provider by hand.",
+      ],
+      candidates: [['anthropic']],
+    },
+    {
+      name: 'a fixer out of budget never holds a slice the builder takes first',
+      slices: [slice(1, 'medium')],
+      fixer: anthropic,
+      autoHandoff: true,
+      assigned: (family) =>
+        family === 'anthropic'
+          ? { billingMode: 'api', ready: false, refusal: 'budget-reached' }
+          : null,
+      want: [
+        [
+          'openai',
+          'openai-pinned',
+          "Slice 1 (medium) assigned to OpenAI (openai pinned): Builder, the crew's model.",
+        ],
+      ],
+    },
+    {
       name: 'the plan hint breaks a tie only among families the handoff rule ranks',
       slices: [slice(1, 'medium', [], { family: 'anthropic' })],
       families: [

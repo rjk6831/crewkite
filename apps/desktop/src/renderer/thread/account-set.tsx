@@ -75,18 +75,20 @@ export function useSetChip(
 
 /**
  * The set chip: 1 or 2. It names the account when a hand assignment differs from the set. The
- * Crew tab changes one provider or role.
+ * Crew tab changes one provider or role. A plan lane names its own group with `label`.
  */
 export function SetChip({
   value,
   hand,
   disabled,
   onChoose,
+  label = CONNECTION_COPY.accountSet,
 }: {
   value: AccountSet;
   hand: readonly string[];
   disabled: boolean;
   onChoose: (set: AccountSet) => void;
+  label?: string;
 }) {
   const names = hand.join(', ');
   return (
@@ -94,7 +96,7 @@ export function SetChip({
     <div
       className="th-set"
       role="group"
-      aria-label={CONNECTION_COPY.accountSet}
+      aria-label={label}
       title={names ? `${CONNECTION_COPY.accountSet} ${value}. Set by hand: ${names}.` : undefined}
     >
       {([1, 2] as const).map((set) => (

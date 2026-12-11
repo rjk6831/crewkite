@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
-import type { ConnectionUsageWindow } from '@crewkite/contracts';
+import type { ChatCredits, ConnectionUsageWindow } from '@crewkite/contracts';
 import { windowLabel } from '../../chat/catalog.ts';
-import { OpenAiDiscovery, type OpenAiUsageWindow } from './discovery.ts';
+import { OpenAiDiscovery, type OpenAiUsageWindow, openAiCreditReading } from './discovery.ts';
 import { type NativeLaunch, startNativeSession } from './native-discovery.ts';
 
 /**
@@ -27,19 +27,24 @@ export function connectionUsageWindows(
 
 /**
  * One home's quota read through the client's app-server. It runs the client's metadata read in
- * the home the launch names, which also lists models, and keeps only the usage windows. A home
- * signed in with an API key fails the account check, so it reads nothing. Null when the read
- * ended before it finished. It sends no prompt. `onHandle` gets the running read so the caller
- * can stop it.
+ * the home the launch names, which also lists models, and keeps the usage windows and the newest
+ * credit reading, read the way the first sign-in's are. A home signed in with an API key fails
+ * the account check, so it reads nothing. Null when the read ended before it finished. It sends
+ * no prompt. `onHandle` gets the running read so the caller can stop it.
  */
 export async function readHomeUsage(
   launch: NativeLaunch,
   options: Omit<Parameters<typeof startNativeSession>[1], 'timeoutMs'> & {
     onHandle?: (handle: { stop: () => void; result: Promise<unknown> }) => void;
   },
-): Promise<OpenAiUsageWindow[] | null> {
+): Promise<{
+  windows: OpenAiUsageWindow[];
+  credits: Omit<ChatCredits, 'observedAt'> | null;
+} | null> {
   const { onHandle, ...rest } = options;
   const reports: OpenAiUsageWindow[][] = [];
+  // Assigned in the callback, so the declared type keeps it from narrowing to null.
+  let credits = null as ReturnType<typeof openAiCreditReading>;
   const now = rest.now ?? (() => performance.now());
   const handle = startNativeSession(
     { ...launch },
@@ -50,7 +55,10 @@ export async function readHomeUsage(
         timeoutMs: remaining,
         readConfiguration: true,
         configurationDirectory: launch.directory,
-        onUsage: (usage) => reports.push([...usage.windows]),
+        onUsage: (usage) => {
+          reports.push([...usage.windows]);
+          credits = openAiCreditReading(usage) ?? credits;
+        },
       }),
   );
   onHandle?.(handle);
@@ -58,5 +66,13 @@ export async function readHomeUsage(
   if (!outcome.metadata || reports.length === 0) return null;
   const windows = new Map<string, OpenAiUsageWindow>();
   for (const report of reports) for (const window of report) windows.set(window.windowId, window);
-  return [...windows.values()];
+  // A reached limit's reset is not kept: the catalog lifts it from the zero windows stored with it.
+  return {
+    windows: [...windows.values()],
+    credits: credits && {
+      state: credits.state,
+      balance: credits.balance,
+      limitReached: credits.limitReached,
+    },
+  };
 }

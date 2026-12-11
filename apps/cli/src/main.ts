@@ -83,7 +83,7 @@ const help = `Usage: crewkite                     interactive mode in a terminal
        crewkite <--help|-h|help>         print this text
        crewkite -p <message> [--thread task-id | --project project-id | --register] [--model family[/model[:effort]]] [--permission-policy ask|allow-edits|allow-all] [--file path ...] [--json]
        crewkite thread <new|send|watch|permit|deny|stop|accept|push|pr|list|show|changes> ... (crewkite thread --help)
-       crewkite connections [add|check|keep|disconnect|forget] ... (crewkite connections --help)
+       crewkite connections [add|check|keep|disconnect|forget|budget|cap] ... (crewkite connections --help)
        crewkite recipe <list|show|run> ... (crewkite recipe --help)
        crewkite loop <list|pause|resume|restart> ... (crewkite loop --help)
        crewkite results [--project id] [--recipe r] [--export file] [--json] (crewkite results --help)

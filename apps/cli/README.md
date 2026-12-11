@@ -168,9 +168,13 @@ pnpm crewkite connections check <connection-id>
 pnpm crewkite connections keep <connection-id> on|off
 pnpm crewkite connections disconnect <connection-id>
 pnpm crewkite connections forget <connection-id> --confirm
+pnpm crewkite connections budget <connection-id> [<dollars>|off]
+pnpm crewkite connections cap [<dollars>|off]
 ```
 
 Each provider runs on your subscription. An API connection bills the provider's API rates to your own key, and only for the thread or role you assign it to. `connections add` makes the connection with its own client profile and prints the line that signs that profile in. Run it in your terminal. The OpenAI client reads the key only from stdin, so its sign-in is a short block that asks for the key with echo off and pipes it to the client. The Anthropic line opens the Console login. Either way the key never passes through CrewKite. `connections check` then asks the client which mode the profile is signed in with. It takes up to 30 seconds, and the connection is ready only when the client reports API billing. `connections` lists each one with its state, Keep connected and spend, and the sign-in line again while it needs one. `keep on` restores the connection after a restart and starts no work. `disconnect` keeps the connection and its assignments, and turns on it are refused until the next check. `forget` without `--confirm` says what it removes and sends nothing.
+
+`connections budget` prints an API connection's monthly budget and what it spent this month, or sets the budget in US dollars, such as `50` or `12.50`. `off` clears it. `connections cap` does the same for one cap over every API connection together. The month is the calendar month in this computer's time zone. At the budget or the cap the next turn on that connection is refused before it is sent, with the reason `budget-reached` or `budget-cap-reached` in a send's `--json` admission. A running turn finishes, and nothing moves to another provider on its own. With `--json` a read prints the `ReadConnections` result line, whose `data.budgets` holds the month, each budget, the cap and the spend. [ADR 0076](../../docs/adr/0076-an-api-budget-stops-spend-where-i-set-it.md) records the rules.
 
 `thread use-api` assigns a ready connection to the thread, where it runs the turns on that connection's provider, or with `--role` to one crew role. Without `--confirm` it names the connection, says provider charges apply and sends nothing. It refuses a connection that is not ready, and one whose provider is not the role's. `--off` removes the choice. The desktop does the same from the Crew tab.
 

@@ -235,3 +235,30 @@ test('add and check name a second account as the app does and check says only Re
   );
   assert.equal(checked.io.out, 'Ready.\n');
 });
+
+// Claim: a budget typed in dollars reaches the controller as millionths of a dollar, off clears
+// it, and an amount the controller would refuse is refused before anything is sent.
+test('connections budget and cap send dollars as millionths, and off clears them', async () => {
+  const { sent, connect } = controller();
+  const run = async (args: string[]) => {
+    const { output } = capture();
+    return runConnectionsCommand(args, output, connect);
+  };
+  assert.equal(await run(['budget', connectionId, '$1,250.50']), 0);
+  assert.equal(await run(['budget', connectionId, 'off']), 0);
+  assert.equal(await run(['cap', '100']), 0);
+  assert.equal(await run(['cap', 'off']), 0);
+  assert.equal(await run(['budget', connectionId, '0']), 2);
+  assert.equal(await run(['cap', 'ten']), 2);
+  assert.deepEqual(
+    sent
+      .filter(({ command }) => command !== 'ReadConnections')
+      .map(({ command, payload }) => ({ command, payload })),
+    [
+      { command: 'SetApiBudget', payload: { connectionId, usdMicros: 1_250_500_000 } },
+      { command: 'SetApiBudget', payload: { connectionId, usdMicros: null } },
+      { command: 'SetApiBudgetCap', payload: { usdMicros: 100_000_000 } },
+      { command: 'SetApiBudgetCap', payload: { usdMicros: null } },
+    ],
+  );
+});

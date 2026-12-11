@@ -126,14 +126,73 @@ export function endReading(
 }
 
 /**
- * Whether another chat turn on the family overlaps the two readings, in any thread of any
- * project: the window is the account's. A turn overlaps when it started before the closing
- * reading and had not ended by the opening one. A turn whose time cannot be read counts as
- * overlapping. The two halves, turns that ended at or after the opening reading and turns not
- * ended, are each a search on the family and the end in the index migration 027 adds, so only
- * those turns are read. The index serves the query only while both repeat its expressions. A
- * task run and a design preview's own turn write no chat turn row, and use of the account
- * outside CrewKite leaves none, so the check cannot see them.
+ * A second account's readings, from the one reading its row keeps (ADR 0075). `at` is when each
+ * window was observed. A window with no percent or no observation time is no reading.
+ */
+function accountReadings(store: Store, connectionId: string): Reading[] {
+  const row = store.connectionUsage().find((value) => value.connectionId === connectionId);
+  return (row?.windows ?? []).flatMap((window) =>
+    window.percent === null || window.observedAt === null
+      ? []
+      : [
+          {
+            windowId: window.windowId,
+            ...(window.scope ? { scope: window.scope } : {}),
+            value: window.percent,
+            resetsAt: window.resetsAt,
+            at: Date.parse(window.observedAt),
+          },
+        ],
+  );
+}
+
+/**
+ * The tightest window that limits the model on a second account, from its stored reading when
+ * that was observed at most BRACKET_MS before the start.
+ */
+export function accountStartReading(
+  store: Store,
+  connectionId: string,
+  model: string,
+  at: number,
+): Reading | null {
+  const readings = accountReadings(store, connectionId).filter(
+    (reading) => reading.at <= at && at - reading.at <= BRACKET_MS,
+  );
+  const reported = readings.map((reading) => reading.windowId);
+  let tightest: Reading | null = null;
+  for (const reading of readings)
+    if (windowAppliesTo(reading, model, reported) && (!tightest || reading.value < tightest.value))
+      tightest = reading;
+  return tightest;
+}
+
+/**
+ * The second account's stored reading of the window, when it was observed at or after the turn's
+ * end. The row keeps only the newest reading, so a later one closes the pair when no sweep ran
+ * between the two. The pair still stands only when no other turn on the account shared it.
+ */
+export function accountEndReading(
+  store: Store,
+  connectionId: string,
+  windowId: string,
+  end: number,
+): Reading | undefined {
+  return accountReadings(store, connectionId).find(
+    (reading) => reading.windowId === windowId && reading.at >= end,
+  );
+}
+
+/**
+ * Whether another chat turn on the family overlaps the two readings, in any thread of any project:
+ * the window is the account's. With `connectionId`, only turns on that second account count, since
+ * a turn on another account spends none of its allowance. A turn overlaps when it started before
+ * the closing reading and had not ended by the opening one. A turn whose time cannot be read counts
+ * as overlapping. The two halves, turns that ended at or after the opening reading and turns not
+ * ended, are each a search on the family and the end in the index migration 027 adds, so only those
+ * turns are read. The index serves the query only while both repeat its expressions. A task run and
+ * a design preview's own turn write no chat turn row, and use of the account outside CrewKite
+ * leaves none, so the check cannot see them.
  */
 export function sharedBracket(
   store: Store,
@@ -141,20 +200,24 @@ export function sharedBracket(
   turnId: string,
   from: number,
   to: number,
+  connectionId?: string,
 ): boolean {
   return store.db
     .prepare(
-      `SELECT json_extract(body,'$.startedAt') AS started, json_extract(body,'$.endedAt') AS ended
+      `SELECT json_extract(body,'$.startedAt') AS started, json_extract(body,'$.endedAt') AS ended,
+         json_extract(body,'$.connectionId') AS connection
        FROM chat_turns
        WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt')>=?
          AND id<>?
        UNION ALL
-       SELECT json_extract(body,'$.startedAt') AS started, NULL AS ended
+       SELECT json_extract(body,'$.startedAt') AS started, NULL AS ended,
+         json_extract(body,'$.connectionId') AS connection
        FROM chat_turns
        WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt') IS NULL
          AND id<>?`,
     )
     .all(family, new Date(from).toISOString(), turnId, family, turnId)
+    .filter((turn) => connectionId === undefined || turn.connection === connectionId)
     .some(
       (turn) =>
         !(Date.parse(turn.started as string) >= to) &&

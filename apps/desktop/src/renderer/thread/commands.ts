@@ -144,7 +144,10 @@ import {
   ScanDesignProjectPayloadSchema,
   SearchChatHistoryPayloadSchema,
   SendChatMessagePayloadSchema,
+  SetApiBudgetCapPayloadSchema,
+  SetApiBudgetPayloadSchema,
   SetChatPlanGraphPayloadSchema,
+  SetChatPlanSliceSetPayloadSchema,
   SetCreditSpendingPayloadSchema,
   SetDefaultCrewPayloadSchema,
   SetDesignEnforcementPayloadSchema,
@@ -376,6 +379,15 @@ export const continueOnAccount = (source: ThreadSource, taskId: string, set: Acc
   );
 export const setShowOnRail = (source: ThreadSource, connectionId: string, showOnRail: boolean) =>
   run(source, 'SetShowOnRail', SetShowOnRailPayloadSchema.parse({ connectionId, showOnRail }));
+/** Sets one API connection's monthly budget in millionths of a dollar, or with null clears it. */
+export const setApiBudget = (
+  source: ThreadSource,
+  connectionId: string,
+  usdMicros: number | null,
+) => run(source, 'SetApiBudget', SetApiBudgetPayloadSchema.parse({ connectionId, usdMicros }));
+/** Sets the monthly cap over every API connection, or with null clears it. */
+export const setApiBudgetCap = (source: ThreadSource, usdMicros: number | null) =>
+  run(source, 'SetApiBudgetCap', SetApiBudgetCapPayloadSchema.parse({ usdMicros }));
 /** Starts a second account's sign-in in its own profile. The person finishes it in the browser. */
 export const signInConnection = (source: ThreadSource, connectionId: string) =>
   dispatch(
@@ -640,6 +652,15 @@ export const setPlanGraph = (
   const payload = SetChatPlanGraphPayloadSchema.safeParse(input);
   if (!payload.success) throw new Error('Pick a graph the plan card lists.');
   return run(source, 'SetChatPlanGraph', payload.data);
+};
+/** Put one lane of a plan on an account set before the plan starts. */
+export const setPlanSliceSet = (
+  source: ThreadSource,
+  input: Omit<Input<typeof SetChatPlanSliceSetPayloadSchema>, 'consent'>,
+) => {
+  const payload = SetChatPlanSliceSetPayloadSchema.safeParse({ ...input, consent: 'explicit' });
+  if (!payload.success) throw new Error('Pick a set the plan card shows.');
+  return run(source, 'SetChatPlanSliceSet', payload.data);
 };
 export const cancelPlan = (source: ThreadSource, input: { taskId: string; planId: string }) =>
   run(source, 'CancelChatPlan', {

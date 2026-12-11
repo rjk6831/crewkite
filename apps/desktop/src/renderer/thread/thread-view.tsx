@@ -20,6 +20,8 @@ import { ExtensionThreadActions } from '../extension-slots.tsx';
 import { PlanGraph } from '../graphs/graph-chart.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
+import { effectiveAccount, handAssigned, isSecondAccount } from '../settings/connection-view.ts';
+import { useConnections } from '../settings/use-catalog.ts';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
 import { ChecksCard } from './checks-card.tsx';
 import {
@@ -33,6 +35,7 @@ import {
   runPlan,
   sendMessage,
   setPlanGraph,
+  setPlanSliceSet,
   steerMessage,
   stopTurn,
   type ThreadSource,
@@ -41,7 +44,7 @@ import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
 import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { tryWithChoices } from './file-fit.ts';
-import { LimitOfferCard, SetPauseCard } from './handoff-card.tsx';
+import { BudgetStopCard, LimitOfferCard, SetPauseCard, useBudgetStop } from './handoff-card.tsx';
 import { limitOffer } from './handoff-offer.ts';
 import type { HistoryFind } from './history-reveal.ts';
 import { Inspector, type InspectorTab } from './inspector.tsx';
@@ -244,6 +247,8 @@ function ThreadBody({
     [state.turnMeta],
   );
   const offer = useMemo(() => limitOffer(state), [state]);
+  // The thread's API connection is out of budget, so its next message would be refused unsent.
+  const budgetStop = useBudgetStop(source, task.id, thread?.selection?.family ?? null);
   // Every provider in the set is capped. The card stays after Continue to say which set I chose.
   const pause = thread?.setPause ?? null;
   const [continued, setContinued] = useState<{ turnId: string | null; set: AccountSet } | null>(
@@ -406,12 +411,49 @@ function ThreadBody({
         ])
       : null,
   );
+  // Each lane shows its account set once its provider has a second account (ADR 0077).
+  const accounts = useConnections(source, null, task.id);
+  const threadSet = thread?.accountSet ?? 1;
+  const planSets = useMemo(() => {
+    const families = (accounts?.connections ?? [])
+      .filter(isSecondAccount)
+      .map((value) => value.family);
+    if (!accounts || !families.length) return null;
+    // The thread's slot names a second account the way the composer's chip does, per provider.
+    const hand = Object.fromEntries(
+      families.map((family) => [
+        family,
+        handAssigned(
+          {
+            ...accounts,
+            assignments: accounts.assignments.filter(
+              (value) => value.role === 'thread' && value.family === family,
+            ),
+          },
+          threadSet,
+        ),
+      ]),
+    );
+    const api = families.filter(
+      (family) => effectiveAccount(accounts, threadSet, 'thread', family) === null,
+    );
+    const builder = accounts.assignments
+      .filter((value) => value.role === 'builder')
+      .map((value) => value.family);
+    return {
+      thread: threadSet,
+      families,
+      hand,
+      held: { reads: api, writes: [...api, ...builder] },
+    };
+  }, [accounts, threadSet]);
   const planned = plan && thread && (
     <>
       <PlanCard
         plan={plan}
         flight={thread.flightMode}
         crew={thread.crew ?? null}
+        sets={planSets}
         forecast={planForecast}
         onRun={async (input) => {
           // Run names the graph the card shows, so the controller never starts another.
@@ -425,6 +467,16 @@ function ThreadBody({
         }}
         onGraph={async (graphId) => {
           await setPlanGraph(source, { taskId: task.id, planId: plan.planId, graphId });
+          setNotice(null);
+        }}
+        onSliceSet={async (sliceId, accountSet) => {
+          await setPlanSliceSet(source, {
+            taskId: task.id,
+            planId: plan.planId,
+            orchestratorTurnId: plan.orchestratorTurnId,
+            sliceId,
+            accountSet,
+          });
           setNotice(null);
         }}
         onStop={async () => {
@@ -738,7 +790,13 @@ function ThreadBody({
             items={items}
             empty={empty}
             footer={
-              (starting || (planned && !planInline) || checked || offer || pause || chosenSet) && (
+              (starting ||
+                (planned && !planInline) ||
+                checked ||
+                offer ||
+                pause ||
+                chosenSet ||
+                budgetStop) && (
                 <>
                   {starting}
                   {!planInline && planned}
@@ -754,6 +812,16 @@ function ThreadBody({
                       startAt={thread?.startAt}
                       handoffMode={thread?.handoffMode}
                       onContinued={(set) => setContinued({ turnId: pause?.turnId ?? null, set })}
+                    />
+                  )}
+                  {budgetStop && (
+                    <BudgetStopCard
+                      key={budgetStop.connection.connectionId}
+                      source={source}
+                      taskId={task.id}
+                      stop={budgetStop}
+                      handoffMode={thread?.handoffMode}
+                      onRaised={() => composer.current?.focus()}
                     />
                   )}
                   {offer && !pause && (

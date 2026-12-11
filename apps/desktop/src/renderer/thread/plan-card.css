@@ -123,3 +123,13 @@
   flex-wrap: wrap;
   gap: var(--space-4);
 }
+/* A lane's provider and, when the provider has a second account, its set. They share a line while
+   both fit, and the set wraps under the provider in a narrow window. */
+.th-plan-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-5);
+  min-width: 0;
+}
