@@ -3,26 +3,16 @@ import { isAbsolute, relative } from 'node:path';
 import { finished } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
+import { byWeight, shardFiles } from './test-shards.mjs';
 
-const priority = new Map([
-  ['apps/controller/src/store/combined.test.ts', 0],
-  ['apps/controller/src/store/controller.test.ts', 1],
-]);
-const files = [
-  ...globSync(
-    ['apps/**/*.test.{ts,mjs}', 'packages/**/*.test.{ts,mjs}', 'scripts/**/*.test.{ts,mjs}'],
-    {
-      exclude: ['**/node_modules/**', '**/out/**', '**/dist/**'],
-    },
-  ),
-].sort(
-  (left, right) =>
-    (priority.get(left) ?? priority.size) - (priority.get(right) ?? priority.size) ||
-    left.localeCompare(right),
+const found = globSync(
+  ['apps/**/*.test.{ts,mjs}', 'packages/**/*.test.{ts,mjs}', 'scripts/**/*.test.{ts,mjs}'],
+  { exclude: ['**/node_modules/**', '**/out/**', '**/dist/**'] },
 );
-if (files.length === 0) throw new Error('No repository tests were found.');
-// CI splits the files across jobs so each fits its window. Node takes every total-th file of the
-// sorted list, so the shards together run every file once and the two slowest land apart.
+if (found.length === 0) throw new Error('No repository tests were found.');
+let files = byWeight(found);
+// CI splits the files across jobs so each fits its window. test-shards.mjs deals the files out by
+// their measured weight, so the shards together run every file once and finish close together.
 const shardSetting = process.env.CREWKITE_TEST_SHARD;
 let shard;
 if (shardSetting !== undefined) {
@@ -30,9 +20,10 @@ if (shardSetting !== undefined) {
   if (!match || Number(match[1]) > Number(match[2]))
     throw new Error('CREWKITE_TEST_SHARD must read index/total, for example 1/2.');
   shard = { index: Number(match[1]), total: Number(match[2]) };
-  process.stderr.write(`Test shard ${shard.index} of ${shard.total}.\n`);
+  files = shardFiles(found, shard.index, shard.total);
+  process.stderr.write(`Test shard ${shard.index} of ${shard.total}: ${files.length} files.\n`);
 }
-const tests = run({ files, concurrency: 3, ...(shard ? { shard } : {}) });
+const tests = run({ files, concurrency: 3 });
 const label = (value, limit) =>
   typeof value === 'string'
     ? Array.from(value.replace(/\p{Cc}/gu, ' ').toWellFormed())
