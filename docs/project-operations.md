@@ -1,12 +1,12 @@
 # Task Operations
 
-Project commands run in two places. In the desktop, a thread runs them as project checks on its Checks card. From a terminal, the CLI runs explicit task operations against committed source. Both use the same command definition, process owner and operation journal ([ADR 0028](adr/0028-journal-project-commands-and-remote-effects.md)). The desktop Operations tab that once ran task operations is gone since the thread became the center of the product ([ADR 0036](adr/0036-the-chat-thread-is-the-product-center.md)). The CLI task operations are an unreleased candidate. Required CI, a matching package and connected GitHub qualification remain pending.
+Project commands run in two places. In the desktop, a thread runs them as project checks on its Checks card. From a terminal, the CLI runs explicit task operations against committed source. Both use the same command definition, process owner and operation journal ([ADR 0028](adr/0028-journal-project-commands-and-remote-effects.md)). The desktop Operations tab that once ran task operations went away when the thread became the center of the product ([ADR 0036](adr/0036-the-chat-thread-is-the-product-center.md)). The CLI task operations are an unreleased candidate. Required CI, a matching package and connected GitHub qualification remain pending.
 
 ## Run project checks in a thread
 
 The thread finds the test, lint and type checks the project declares and takes any command I add as plain words. A check runs in the thread's scratch copy, never in my checkout: after the permission question, after a writing turn in Balanced and Glide, after a plan merges a slice, at Accept and on Run tests. [Trying the preview](preview.md) walks through the controls.
 
-The Checks card shows each run's status, duration, exit code and a redacted tail of the last 1,000 characters, with Stop while a run is open. The tail drops escape sequences and control bytes and starts at a whole character. The full stdout and stderr go to the artifact store byte for byte, and the card shows their size. `crewkite artifact read` pages them. The card shows nothing of a run's output until it ends.
+The Checks card shows each run's status, its duration, the reason a failed run gave, such as its exit code, and a redacted tail of the last 1,000 characters, with Stop while a run is open. The tail drops escape sequences and control bytes and starts at a whole character. The full stdout and stderr go to the artifact store byte for byte, and the card shows their size. The card shows nothing of a run's output until it ends.
 
 Each check gets its own HOME and TMPDIR in its operation folder under the CrewKite home. PATH stays the controller's. A check is plain words split on spaces, so an argument with a space or a quoted string cannot be written there. The CLI takes one argument per array entry.
 
