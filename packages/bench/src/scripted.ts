@@ -12,7 +12,9 @@ export type ScriptedTurn = {
   /** Reported as the turn's own token count. Absent means the scripted client reports none. */
   tokens?: { in: number; out: number };
 };
-export type ScriptedPlan = (task: Task, role: ChatRole) => ScriptedTurn;
+/** The account a scripted turn runs on: a provider, and its first sign-in (1) or second account (2). */
+export type ScriptedRoute = { family: ChatFamily; account: 1 | 2 };
+export type ScriptedPlan = (task: Task, role: ChatRole, route: ScriptedRoute) => ScriptedTurn;
 
 const statsFor = (
   turnId: string,
@@ -41,13 +43,20 @@ export function scriptedAdapter(
 ) {
   return {
     family,
+    // A second account runs only when its adapter says it takes a subscription connection.
+    connectionModes: ['subscription'] as const,
     startTurn(
-      request: Parameters<ReturnType<typeof createScriptedChatAdapter>['startTurn']>[0],
+      request: Parameters<ReturnType<typeof createScriptedChatAdapter>['startTurn']>[0] & {
+        connection?: { connectionId: string; billingMode: string };
+      },
       emit: (event: AgentEvent) => void,
     ) {
       const task = current();
       const turn: ScriptedTurn = task
-        ? plan(task, request.role)
+        ? plan(task, request.role, {
+            family,
+            account: request.connection?.billingMode === 'subscription' ? 2 : 1,
+          })
         : { steps: [{ kind: 'text', itemId: 'reply', chunks: ['No task is running.'] }] };
       const inner = createScriptedChatAdapter({ family, turns: [turn.steps] });
       return inner.startTurn(request, (event) => {

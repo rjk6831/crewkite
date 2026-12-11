@@ -18,8 +18,82 @@ const LABELS: Record<Configuration, string> = {
   local: 'Local',
 };
 
-/** One stretch where the run waited at a provider limit. */
-const StallSchema = z.strictObject({ startedAt: z.iso.datetime(), endedAt: z.iso.datetime() });
+const AccountSchema = z.strictObject({
+  family: z.string(),
+  /** 1 is the provider's first sign-in, 2 its second account (ADR 0075). */
+  account: z.union([z.literal(1), z.literal(2)]),
+});
+export type Account = z.infer<typeof AccountSchema>;
+
+/**
+ * One stretch where the run waited at a provider limit. A hand-filled stall has only its two
+ * times. A stall the runner recorded also names the account that reached the limit and how the
+ * wait ended: `resumed` when another turn started, `run-ended` when nothing did.
+ */
+const StallSchema = z.strictObject({
+  startedAt: z.iso.datetime(),
+  endedAt: z.iso.datetime(),
+  at: AccountSchema.optional(),
+  resetsAt: z.iso.datetime().nullable().optional(),
+  end: z.enum(['resumed', 'run-ended']).optional(),
+});
+export type Stall = z.infer<typeof StallSchema>;
+
+/** One turn of a crew run, with the account it ran on. */
+const CrewTurnSchema = z.strictObject({
+  sequence: count,
+  role: z.string(),
+  ...AccountSchema.shape,
+  model: z.string(),
+  state: z.string(),
+  stopReason: z.enum(['done', 'stopped', 'limit', 'error']).nullable(),
+  wallMs: count,
+  tokensIn: count.nullable(),
+  tokensOut: count.nullable(),
+});
+
+/**
+ * What a crew run did on one task: every turn with its account, every move to another account
+ * and every choice the runner made for the person.
+ */
+export const CrewTaskSchema = z.strictObject({
+  turns: z.array(CrewTurnSchema),
+  handoffs: z.array(
+    z.strictObject({
+      /** The turn that ended on the limit. */
+      afterSequence: count,
+      from: AccountSchema,
+      to: AccountSchema,
+      how: z.enum(['automatic', 'scripted-click', 'person']),
+    }),
+  ),
+  /**
+   * Each Continue on set 2 the run sent. `person` is a live yes at the terminal prompt. A scripted
+   * run has nobody to ask, and its fixtures answer with `scripted-click`.
+   */
+  choices: z.array(
+    z.strictObject({
+      kind: z.literal('continue-on-set'),
+      set: z.literal(2),
+      afterSequence: count,
+      source: z.enum(['person', 'scripted-click']),
+    }),
+  ),
+});
+export type CrewTask = z.infer<typeof CrewTaskSchema>;
+
+/** The crew a run built, written once at the top of the run file. */
+export const RunCrewSchema = z.strictObject({
+  name: z.string(),
+  members: z.array(
+    z.strictObject({ role: z.string(), family: z.string(), model: z.string(), effort: z.string() }),
+  ),
+  /** True when set 2 holds a second OpenAI and a second Anthropic account. */
+  secondAccounts: z.boolean(),
+  /** How the runner chooses for the person, in words. Null when it chooses nothing. */
+  choiceRule: z.string().nullable(),
+});
+export type RunCrew = z.infer<typeof RunCrewSchema>;
 
 const ReviewSchema = z.strictObject({
   state: z.enum(['done', 'stopped', 'failed', 'timed-out']),
@@ -58,8 +132,13 @@ export const TaskResultSchema = z.strictObject({
    * which is never counted as zero.
    */
   spendUsd: z.number().nonnegative().nullable().optional(),
-  /** The stretches this task waited at a limit. Filled by hand from the thread's own record. */
+  /**
+   * The stretches this task waited at a limit. A crew run records them from the thread. Any other
+   * run leaves them for me to fill in by hand from the thread's own record.
+   */
   stalls: z.array(StallSchema).optional(),
+  /** Present in a crew run only. */
+  crew: CrewTaskSchema.optional(),
 });
 export type TaskResult = z.infer<typeof TaskResultSchema>;
 
@@ -87,6 +166,8 @@ export const RunReportSchema = z.strictObject({
   configuration: z.enum(CONFIGURATIONS).optional(),
   selection: z.strictObject({ family: z.string(), model: z.string(), effort: z.string() }),
   reviewStep: z.boolean(),
+  /** Present in a crew run only. */
+  crew: RunCrewSchema.optional(),
   /** The thread permission policy every turn of the run used. */
   permissionPolicy: z.enum(['allow-edits', 'allow-all']),
   host: z.strictObject({ node: z.string(), platform: z.string(), arch: z.string() }),
@@ -150,7 +231,7 @@ export function renderMarkdown(report: RunReport): string {
   const lines = [
     `# Bench run ${report.runId}`,
     '',
-    `Family ${family}, model ${model}, effort ${effort}. Mode ${report.mode}. Started ${report.startedAt}${report.finishedAt ? '' : ', still running'}. Review step ${report.reviewStep ? 'on' : 'off'}. Permission policy ${report.permissionPolicy}.`,
+    `${report.crew ? `Crew ${report.crew.name}` : `Family ${family}, model ${model}, effort ${effort}`}. Mode ${report.mode}. Started ${report.startedAt}${report.finishedAt ? '' : ', still running'}. Review step ${report.reviewStep ? 'on' : 'off'}. Permission policy ${report.permissionPolicy}.`,
     '',
     `| ${columns.join(' | ')} |`,
     `| ${columns.map(() => '---').join(' | ')} |`,
@@ -186,6 +267,12 @@ export function renderMarkdown(report: RunReport): string {
       : []),
     `Base failure of the tasks that ran: ${total.assertionBase} assertion, ${total.missingModuleBase} missing module, ${total.unrecordedBase} not recorded. A missing module means the hidden test needs a module or an export the change adds, so the base could not load it.`,
   ];
+  if (report.mode === 'scripted')
+    lines.push(
+      '',
+      'This is a scripted run. Its numbers come from fixtures and say nothing about any model.',
+    );
+  if (report.crew) lines.push(...crewLines(report, report.crew));
   const failures = report.results.filter((result) => result.turn.failure);
   if (failures.length > 0)
     lines.push(
@@ -211,6 +298,42 @@ export function renderMarkdown(report: RunReport): string {
       ),
     );
   return `${lines.join('\n')}\n`;
+}
+
+const accountName = (account: Account) => `${account.family} ${account.account}`;
+
+function crewLines(report: RunReport, crew: RunCrew): string[] {
+  const rows = report.results.flatMap((result) =>
+    (result.crew?.turns ?? []).map(
+      (turn) =>
+        `| ${result.taskId} | ${turn.sequence} | ${turn.role} | ${accountName(turn)} | ${cell(turn.model)} | ${turn.state} | ${cell(turn.stopReason)} | ${seconds(turn.wallMs)} |`,
+    ),
+  );
+  const notes = report.results.flatMap((result) => [
+    ...(result.crew?.handoffs ?? []).map(
+      (move) =>
+        `- ${result.taskId}: after turn ${move.afterSequence} the work moved from ${accountName(move.from)} to ${accountName(move.to)}, ${move.how}.`,
+    ),
+    ...(result.crew?.choices ?? []).map(
+      (choice) =>
+        `- ${result.taskId}: continue on set ${choice.set} after turn ${choice.afterSequence}, answered by ${choice.source === 'person' ? 'me at the prompt' : 'the scripted run'}.`,
+    ),
+    ...(result.stalls ?? []).map(
+      (stall) =>
+        `- ${result.taskId}: stalled ${seconds(Math.max(0, Date.parse(stall.endedAt) - Date.parse(stall.startedAt)))} s at ${stall.at ? accountName(stall.at) : 'a limit'}, ${stall.end ?? 'ended'}.`,
+    ),
+  ]);
+  return [
+    '',
+    '## Crew',
+    '',
+    `${crew.name}: ${crew.members.map((member) => `${member.role} on ${member.family} ${member.model} at ${member.effort}`).join(', ')}. Second accounts ${crew.secondAccounts ? 'in set 2' : 'none'}.${crew.choiceRule ? ` ${crew.choiceRule}` : ''}`,
+    '',
+    '| Task | Turn | Role | Account | Model | State | Stop reason | Wall s |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...rows,
+    ...(notes.length ? ['', ...notes] : []),
+  ];
 }
 
 /** Writes the run's JSON file and its table, named by run id, and returns both paths. */
@@ -245,6 +368,14 @@ export function compare(reports: readonly RunReport[]) {
       {
         configuration,
         scripted: runs[0]?.mode === 'scripted',
+        /** Set 2 moves a scripted run answered for the person. Zero in a live run. */
+        scriptedClicks: results.reduce(
+          (total, result) =>
+            total +
+            (result.crew?.choices.filter((choice) => choice.source === 'scripted-click').length ??
+              0),
+          0,
+        ),
         requested: runs.reduce((total, run) => total + summarize(run).requested, 0),
         ran: results.length,
         solved,
@@ -284,7 +415,7 @@ export function renderComparison(reports: readonly RunReport[]): string {
   ];
   const minutes = (ms: number) => `${(ms / 60_000).toFixed(1)} min`;
   const rows = compare(reports).map((row) => [
-    `${LABELS[row.configuration]}${row.scripted ? ' (scripted)' : ''}`,
+    `${LABELS[row.configuration]}${row.scripted ? ' (scripted)' : ''}${row.scriptedClicks > 0 ? ` (${row.scriptedClicks} scripted set 2 clicks)` : ''}`,
     `${row.ran} of ${row.requested}`,
     String(row.solved),
     row.solved === 0
