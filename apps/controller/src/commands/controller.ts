@@ -95,12 +95,18 @@ import { type GitState, gitProblem, gitState } from '../host/vcs-probe.ts';
 import { groupAbsent, type OwnedCommand, type OwnedWorker, type Schedule } from '../host/worker.ts';
 import { postThreadNotice, WebhookNotifier } from '../notices/webhook.ts';
 import { anthropicChatAdapter } from '../providers/anthropic/chat.ts';
+import {
+  API_PROFILE_HAS_SUBSCRIPTION,
+  guardConsoleSignIn,
+  guardedApiLoginLine,
+  SUBSCRIPTION_SIGNED_OUT,
+  subscriptionsAfterApiSignIn,
+} from '../providers/anthropic/console-guard.ts';
 import { authStatusMode } from '../providers/anthropic/discovery.ts';
 import { type AnthropicLiveModel, readAnthropicModels } from '../providers/anthropic/models.ts';
 import type { NativeConnectionChecks } from '../providers/anthropic/native-connection.ts';
 import {
   ANTHROPIC_SECOND_ACCOUNT,
-  anthropicApiLoginLine,
   anthropicSubscriptionLoginLine,
   ownedClaudeConfigDir,
   prepareClaudeConfigDir,
@@ -1055,15 +1061,20 @@ export class Controller {
       // to IdPrefix and to the testkit ID helper.
       id: () => `con_${this.id('msg').slice(4)}`,
       client: {
-        prepare: (connection) =>
-          connection.family === 'anthropic'
-            ? prepareClaudeConfigDir(environment(connection))
-            : prepareCodexHome(nativeDiscoveryEnvironment(environment(connection))),
+        prepare: (connection) => {
+          if (connection.family !== 'anthropic')
+            return prepareCodexHome(nativeDiscoveryEnvironment(environment(connection)));
+          // The API settings are in place before the line exists, so a refusal here stops the
+          // add. The guard makes the folder when it writes.
+          if (connection.billingMode === 'api')
+            return guardConsoleSignIn(environment(connection), connection.profileId);
+          prepareClaudeConfigDir(environment(connection));
+        },
         loginLine: (connection) =>
           connection.family === 'anthropic'
             ? connection.billingMode === 'subscription'
               ? anthropicSubscriptionLoginLine(environment(connection), connection.profileId)
-              : anthropicApiLoginLine(environment(connection), connection.profileId)
+              : guardedApiLoginLine(environment(connection), connection.profileId)
             : connection.billingMode === 'subscription'
               ? openAiSubscriptionLoginLine(environment(connection), connection.profileId)
               : openAiApiLoginLine(environment(connection), connection.profileId),
@@ -1123,6 +1134,74 @@ export class Controller {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  }
+
+  /**
+   * The first Anthropic sign-in read again with the check its own Connect runs, journal and all.
+   * Unknown unless that check landed a fresh record, so a saved signed-in never reads as new. A
+   * signed-out answer drops what threads allowed on it, as any sign-out does.
+   */
+  private async rereadAnthropicFirstSignIn(): Promise<'signed-in' | 'signed-out' | 'unknown'> {
+    if (this.closed || this.anthropicUsage().blocker()) return 'unknown';
+    const key = this.id('cmd');
+    const directory = join(this.home, 'native', `connection-${key}`);
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const result = await this.nativeConnections().check(
+        {
+          key,
+          requestHash: hashCanonical({ key, guard: true }),
+          profile: this.anthropicChatProfile(),
+          directory,
+          repositoryRoot: this.home,
+        },
+        { spawn: this.options.nativeSpawn, schedule: this.options.schedule },
+      );
+      const state = this.nativeConnections().status().state;
+      // A signed-out record answers blocked with no reason. Every refusal before a read has one.
+      if (state === 'signed-out' && result.outcome === 'blocked' && !result.reason) {
+        this.settleAnthropicConnect(result);
+        return 'signed-out';
+      }
+      return state === 'signed-in' && result.outcome === 'applied' ? 'signed-in' : 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  /**
+   * After Check sign-in on an Anthropic API connection, reads every subscription route again with
+   * the status read the person's own Check uses, and says which route that was ready now reads
+   * signed out. The second account's record drops to disconnected the way any sign-out does.
+   * The reads start with the API proof, so Check sign-in waits for the slower of the two.
+   */
+  private readAnthropicSubscriptions(): Promise<string | null> {
+    const second = this.store
+      .connections()
+      .find((value) => value.family === 'anthropic' && value.billingMode === 'subscription');
+    return subscriptionsAfterApiSignIn([
+      {
+        account: 1,
+        wasReady: this.nativeConnections().status().state === 'signed-in',
+        read: () => this.rereadAnthropicFirstSignIn(),
+      },
+      ...(second
+        ? [
+            {
+              account: 2 as const,
+              wasReady: second.readiness === 'ready',
+              read: async () => {
+                const proof = await this.connections().prove(second.connectionId, false);
+                return proof.reason === 'signed-out'
+                  ? ('signed-out' as const)
+                  : proof.reason === 'proof-unavailable'
+                    ? ('unknown' as const)
+                    : ('signed-in' as const);
+              },
+            },
+          ]
+        : []),
+    ]);
   }
 
   /**
@@ -1204,6 +1283,9 @@ export class Controller {
       primaryBusy: () => this.anthropicUsage().busy(),
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
+      // A second account's turn closes its usage pair on the first reading of that account after
+      // it ends, which arrives here and not with the person's own read.
+      onRead: () => this.sweepTurnUsage(),
     });
     // The person's own read is skipped or refused while an account read runs.
     this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);
@@ -1256,21 +1338,24 @@ export class Controller {
     return this.turnUsageRuntime;
   }
 
+  /** Closes the turn usage pairs a reading that just landed can close. Never throws. */
+  sweepTurnUsage() {
+    try {
+      this.turnUsage().sweep();
+    } catch {
+      // The next settle or read tries again.
+    }
+  }
+
   /**
    * The read after a turn and at a permission card, then a look at the turn usage log once it
    * lands: a pair closes on the first reading after its turn ends. Reads of the log only read. A
-   * fresh reading is used as it is (ADR 0069).
+   * fresh reading is used as it is (ADR 0069). The freshness is the first sign-in's, so a second
+   * account the turn ran on is read anyway, under its own cooldown.
    */
   private readAndSweep(family: ChatFamily, taskId?: string): Promise<unknown> | undefined {
-    if (this.readingFresh(family)) return undefined;
-    const read = this.readAfterTurn(family, taskId);
-    const sweep = () => {
-      try {
-        this.turnUsage().sweep();
-      } catch {
-        // The next settle or read tries again.
-      }
-    };
+    const read = this.readAfterTurn(family, taskId, !this.readingFresh(family));
+    const sweep = () => this.sweepTurnUsage();
     void read?.then(sweep, sweep);
     return read;
   }
@@ -2698,11 +2783,30 @@ export class Controller {
     if (command.command === 'SignInOpenAi') return this.signInOpenAi(command);
     // A proof waits on the client and records only what it says, so it keeps no receipt. Running
     // it again reads the mode again.
-    if (command.command === 'ProveConnection')
+    if (command.command === 'ProveConnection') {
+      const id = command.payload.connectionId;
+      const api = this.store.connection(id);
+      const anthropicApi = api?.family === 'anthropic' && api.billingMode === 'api';
+      const subscriptions = anthropicApi ? this.readAnthropicSubscriptions() : null;
       return this.connections()
-        .prove(command.payload.connectionId, true)
-        .then((result) => {
-          const id = command.payload.connectionId;
+        .prove(id, true)
+        .then(async (result) => {
+          if (subscriptions) {
+            // The proof's own refusal stands when it says why it is not ready.
+            const proof =
+              result.reason === 'mode-mismatch' &&
+              this.store.connection(id)?.observedMode === 'subscription'
+                ? { ...result, next: API_PROFILE_HAS_SUBSCRIPTION }
+                : result;
+            const lost = await subscriptions;
+            return lost
+              ? {
+                  ...proof,
+                  reason: SUBSCRIPTION_SIGNED_OUT,
+                  next: proof.next ? `${lost} ${proof.next}` : lost,
+                }
+              : proof;
+          }
           if (this.store.connection(id)?.family !== 'openai') return result;
           if (result.outcome === 'applied') void this.refreshOpenAiConnectionUsage('connect');
           // A sign-in the provider refused leaves the home signed out. The check says why in the
@@ -2710,6 +2814,7 @@ export class Controller {
           const refusal = result.reason === 'signed-out' ? this.openAiSignInRefusal(id) : null;
           return refusal ? { ...result, next: refusal } : result;
         });
+    }
     if (command.command === 'DisconnectConnection')
       this.stopOpenAiConnectionSignIn(command.payload.connectionId);
     if (command.command === 'SignInConnection') {

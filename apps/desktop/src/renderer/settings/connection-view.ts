@@ -64,6 +64,24 @@ export const signInChangedText = (connection: Pick<Connection, 'billingMode'>) =
     ? CONNECTION_COPY.accountSignInChanged
     : CONNECTION_COPY.signInChanged;
 
+/** Check sign-in answers with this reason when an Anthropic subscription signed out under it. */
+export const SUBSCRIPTION_SIGNED_OUT = 'subscription-signed-out';
+
+/** The card above an Anthropic API connection's sign-in line. */
+export const CONSOLE_CHOICE =
+  'Choose "Create an API key", because the other choice can sign your Anthropic subscription out on this computer.';
+
+/**
+ * The line for an Anthropic API connection whose folder reports a subscription sign-in and no
+ * key. Any other connection reads the plain sign-in changed line.
+ */
+export const mismatchText = (connection: Connection) =>
+  connection.family === 'anthropic' &&
+  isApiConnection(connection) &&
+  connection.observedMode === 'subscription'
+    ? 'This folder is signed in to an Anthropic subscription and holds no API key, so it cannot bill as an API connection. Run the sign-in line again and choose "Create an API key".'
+    : signInChangedText(connection);
+
 /** The mode the client last reported for the connection's own profile. */
 export const observedModeText = (mode: BillingMode | null) =>
   mode === 'api'
@@ -197,12 +215,14 @@ export function accountActions(connection: Connection, hasLoginLine: boolean) {
   const second = isSecondAccount(connection);
   return {
     // OpenAI signs the second account in from CrewKite. Every other row signs in from a terminal,
-    // and its line shows while the account needs attention.
+    // and its line shows while the account needs attention. A second account that a sign-out
+    // disconnected shows it too, since that is where the person signs it in again.
     signIn: second && connection.family === 'openai' && connection.readiness !== 'ready',
     copyLine:
       !(second && connection.family === 'openai') &&
       hasLoginLine &&
-      connection.readiness === 'needs-attention',
+      (connection.readiness === 'needs-attention' ||
+        (second && connection.readiness === 'disconnected')),
     // An API connection can be disconnected without signing its profile out.
     disconnect: !second && connection.readiness !== 'disconnected',
     forget: second ? 'Sign out' : 'Forget',

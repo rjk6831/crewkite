@@ -70,7 +70,8 @@ const usageFrames = readFileSync(new URL('./usage-fixture.jsonl', import.meta.ur
   .map((line) => JSON.parse(line));
 
 // Claim: reads for two accounts run one at a time, each in its own folder, send no prompt, and
-// each result lands on the connection whose folder was read.
+// each result lands on the connection whose folder was read, with the extra usage switch that
+// read reported as its credit reading.
 test('usage reads for two accounts never overlap and land on their own connection', async (t: TestContext) => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-account-usage-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -144,6 +145,11 @@ test('usage reads for two accounts never overlap and land on their own connectio
                   ...assistant.usage_report,
                   rate_limits: {
                     ...assistant.usage_report.rate_limits,
+                    // Only account two turned extra usage on.
+                    extra_usage: {
+                      ...assistant.usage_report.rate_limits.extra_usage,
+                      is_enabled: folder === join(directory, 'two'),
+                    },
                     limits: [
                       { kind: 'session', percent, resets_at: '2026-12-10T15:00:00.000+00:00' },
                     ],
@@ -200,10 +206,10 @@ test('usage reads for two accounts never overlap and land on their own connectio
   ]);
   const rows = store.connectionUsage();
   assert.deepEqual(
-    rows.map((row) => [row.connectionId, row.windows[0]?.percent]),
+    rows.map((row) => [row.connectionId, row.windows[0]?.percent, row.credits?.state]),
     [
-      [FIRST, 70],
-      [SECOND, 20],
+      [FIRST, 70, 'extra-usage-off'],
+      [SECOND, 20, 'extra-usage-on'],
     ],
   );
   assert.equal(

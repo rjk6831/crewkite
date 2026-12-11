@@ -179,7 +179,7 @@ test('a different identity is accepted and kept on the connection', async (t) =>
   assert.equal(controller.store.connection(id)?.identity, 'two@example.test');
 });
 
-test('a second account reads its own usage and a connection with no reading has no row', async (t) => {
+test('a second account reads its own usage and credits, and a connection with no reading has no row', async (t) => {
   const { controller, id, run } = await withHomes(t, (own) => ({
     [own]: { account: chatgpt('two@example.test'), limits: limits(25) },
   }));
@@ -192,6 +192,13 @@ test('a second account reads its own usage and a connection with no reading has 
     row?.windows.map(({ label, percent }) => ({ label, percent })),
     [{ label: 'five-hour', percent: 75 }],
   );
+  // The credit reading lands with the windows it came with, for the gate to read.
+  assert.deepEqual(row?.credits, {
+    state: 'available',
+    balance: '4',
+    limitReached: false,
+    observedAt: row?.readAt,
+  });
 });
 
 test('a client that never answers the sign-in is stopped and the command settles', async (t) => {

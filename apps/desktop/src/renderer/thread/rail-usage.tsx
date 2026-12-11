@@ -6,6 +6,7 @@ import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-f
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
 import { useCatalog, useClock, useConnections } from '../settings/use-catalog.ts';
 import {
+  FAMILY_DISPLAY_ORDER,
   formatSpan,
   type RailCell,
   railDetail,
@@ -16,8 +17,6 @@ import {
 } from '../usage-presentation.ts';
 import type { ThreadSource } from './commands.ts';
 import { FamilyMark } from './family-mark.tsx';
-
-const GOAL: readonly ChatFamily[] = ['google', 'xai', 'openai', 'anthropic', 'local'];
 
 function resetLabel(ms: number | null) {
   if (ms === null) return '0h';
@@ -121,7 +120,7 @@ export function RailUsage({
     localSetup: header.localSetup,
     localModel,
   });
-  const waiting = railWaiting(rows, groups, GOAL);
+  const waiting = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER);
 
   const cell = (item: RailCell, half: boolean) => {
     const open = (
