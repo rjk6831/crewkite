@@ -849,13 +849,15 @@ export class UsageCommands {
   /**
    * The read after a turn on the family settled, or the read already running, or undefined when
    * none starts: inside the cooldown, signed out, or Local. A usage stop waits on it (ADR 0069).
+   * With `primary` false the first sign-in is not read, and only an OpenAI second account the
+   * thread runs on is.
    */
   readAfterTurn(
     this: Controller,
     family: ChatFamily,
     taskId?: string,
+    primary = true,
   ): Promise<unknown> | undefined {
-    if (family === 'anthropic') return this.anthropicUsage().refreshWhenDue(this.id('cmd'));
     if (family === 'openai') {
       // A turn on a second account reads that account alone. A turn with none leaves them be.
       const accounts = taskId
@@ -864,11 +866,11 @@ export class UsageCommands {
             .filter((assignment) => assignment.family === 'openai')
             .map((assignment) => assignment.connectionId)
         : [];
-      return Promise.all([
-        this.refreshOpenAiUsage('turn'),
-        accounts.length ? this.refreshOpenAiConnectionUsage('turn', accounts) : undefined,
-      ]);
+      const own = accounts.length ? this.refreshOpenAiConnectionUsage('turn', accounts) : undefined;
+      return primary ? Promise.all([this.refreshOpenAiUsage('turn'), own]) : own;
     }
+    if (!primary) return undefined;
+    if (family === 'anthropic') return this.anthropicUsage().refreshWhenDue(this.id('cmd'));
     if (family === 'google') return this.refreshGoogleUsage('turn');
     if (family === 'xai') return this.refreshXaiUsage();
     return undefined;
