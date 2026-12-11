@@ -7,23 +7,23 @@ import {
 } from '@crewkite/contracts';
 import { useEffect, useState } from 'react';
 import { handAssigned, hasSecondAccount, newThreadSet } from '../settings/connection-view.ts';
-import { familyModel, onPinSetOne, readPinSetOne } from '../settings/preferences.ts';
+import { familyModel, onBalanceSets, readBalanceSets } from '../settings/preferences.ts';
 import { connectionsChanged, useConnections } from '../settings/use-catalog.ts';
 import { assignAccountSet, type ThreadSource } from './commands.ts';
 
 /** A new thread's set, held by the view until the first send applies it. */
 export type DraftAccountSet = { value: AccountSet; onChange: (set: AccountSet) => void };
 
-/** True while the person pinned new threads to set 1. */
-export function usePinnedToOne() {
-  const [pinned, setPinned] = useState(() => readPinSetOne());
-  useEffect(() => onPinSetOne(() => setPinned(readPinSetOne())), []);
-  return pinned;
+/** True while the person balances new threads across sets. Off, new threads start on set 1. */
+export function useBalanceSets() {
+  const [balance, setBalance] = useState(() => readBalanceSets());
+  useEffect(() => onBalanceSets(() => setBalance(readBalanceSets())), []);
+  return balance;
 }
 
 /**
  * The set a new thread starts on and the person's pick. The pick wins once made. Until then the
- * chip follows the suggestion, so it moves when a reading lands, and the first send applies what
+ * chip shows set 1, or follows the suggestion when balancing is on, so it moves when a reading lands, and the first send applies what
  * it shows.
  */
 export function useDraftAccountSet(
@@ -31,9 +31,9 @@ export function useDraftAccountSet(
   catalog: ChatCatalogRead | null,
 ): DraftAccountSet {
   const read = useConnections(source, null);
-  const pinned = usePinnedToOne();
+  const balance = useBalanceSets();
   const [picked, setPicked] = useState<AccountSet | null>(null);
-  const suggested = newThreadSet(catalog, read, pinned, (family) => {
+  const suggested = newThreadSet(catalog, read, balance, (family) => {
     const entry = catalog?.families.find((value) => value.family === family);
     return entry ? familyModel(entry) : null;
   });

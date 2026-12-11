@@ -1,11 +1,13 @@
 # 0075. A second subscription account per provider
 
-- Status: Proposed
-- Date: 2026-12-10
+- Status: Accepted
+- Date: 2026-12-11
 
 ## Context
 
-I hold two paid accounts with OpenAI and two with Anthropic. Both providers document keeping two sign-ins on one machine. Anthropic's client keeps each sign-in in its own configuration folder. OpenAI's own apps keep two accounts signed in and say each account keeps its own plan.
+People who tried CrewKite early told me on social media that this was a gap. Many of them do not subscribe to OpenAI, Anthropic and Google all at once. Some hold two Claude subscriptions or two ChatGPT subscriptions, and they want one tool that steers work across both inside each provider's terms. I support two accounts per provider at this stage because of that demand, and because staying inside the terms by hand is hard. For now I hold two paid accounts with OpenAI and two with Anthropic for development and testing only.
+
+Both providers document keeping two sign-ins on one machine. Anthropic's client keeps each sign-in in its own configuration folder. OpenAI's own apps keep two accounts signed in and say each account keeps its own plan.
 
 Both providers also bar getting around a rate limit. Neither has ruled on a program that moves a job from a capped account to the same person's second account. OpenAI's guidance for its plan-usage program is to pause on a plan limit and never switch the request to another billing path on its own.
 
@@ -22,6 +24,7 @@ This record amends the scope of ADR 0056 the way that record amended [ADR 0005](
 - A thread runs on one set. It resolves exactly one account per provider: the one in its set, or one I assigned by hand. Ranking sees one account per provider and never an API connection.
 - Automatic handoff across providers stays as shipped, inside the thread's set. A limit, a credit pause, a usage stop and the plan's handoff rule never land on the sibling of an account the thread has run on, directly or through another provider.
 - When every provider in the set is capped, the thread pauses with its checkpoint. A card offers Continue on set 2, Wait for reset and Choose a provider by hand. Only my click moves the thread to the other set, and it starts a fresh session from the tagged brief of [ADR 0068](0068-the-handoff-brief-says-where-each-item-came-from.md). Only a subscription cap offers it.
+- A new thread starts on set 1. Balancing new threads across sets is a preference in Settings, off by default. With it on, a new thread starts on the set whose tightest window has more room.
 - A turn never moves between accounts while it runs. One turn per route runs at a time, so two accounts of one provider can run side by side in different threads.
 - Each account reads its own usage and keeps its own credit switch, off by default as in [ADR 0052](0052-credit-spending-is-a-per-provider-switch-that-defaults-off.md). The usage stop of [ADR 0069](0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) reads the resolved account's windows. No figure sums or averages two accounts.
 - Grants, sign-out drops and launch checks of [ADR 0067](0067-allow-for-this-thread-stays-with-the-provider-and-sign-in-it-was-given-on.md) apply to the second account as a route.

@@ -243,16 +243,16 @@ export function setTightest(
   return { 1: lowest(first), 2: usable ? lowest(second) : null };
 }
 
-/** The set a new thread starts on. */
+/** The set a new thread starts on: set 1, or the suggestion while balancing is on. */
 export function newThreadSet(
   catalog: ChatCatalogRead | null,
   read: ConnectionsRead | null,
-  pinnedToOne: boolean,
+  balance: boolean,
   modelFor?: (family: ChatFamily) => string | null,
 ): AccountSet {
   // Until the catalog reads, set 1 shows, so the chip does not flicker to set 2 and back.
-  if (!catalog) return 1;
-  return suggestedSet(setTightest(catalog, read, modelFor), hasSecondAccount(read), pinnedToOne);
+  if (!catalog || !balance) return 1;
+  return suggestedSet(setTightest(catalog, read, modelFor), hasSecondAccount(read), false);
 }
 
 /**

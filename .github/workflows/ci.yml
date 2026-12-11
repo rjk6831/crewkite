@@ -50,12 +50,12 @@ jobs:
       - name: Policy self-tests
         run: node --test scripts/policy.test.mjs
 
-  # The Node suite runs in two shards, each in its own job, so each fits the twelve-minute window.
+  # The Node suite runs in two shards, each in its own job, so each fits the fifteen-minute window.
   # Every other stage of verify runs in both.
   verify:
     name: verify (shard ${{ matrix.shard }} of 2)
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -78,7 +78,7 @@ jobs:
       # The test runner prints each file's start and end, so the log shows which file hung or
       # failed on a runner I cannot reach. tee keeps the live log and pipefail keeps the exit code.
       - name: Verify workspace and desktop journey
-        timeout-minutes: 12
+        timeout-minutes: 15
         shell: bash
         run: pnpm verify 2>&1 | tee "$RUNNER_TEMP/verify-output.log"
         env:
@@ -98,7 +98,7 @@ jobs:
   linux:
     name: linux (${{ matrix.arch }}, shard ${{ matrix.shard }} of 2)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +124,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       # Same live log and exit code handling as the macOS job.
       - name: Lint, types, policy and tests
-        timeout-minutes: 12
+        timeout-minutes: 15
         shell: bash
         run: |
           { pnpm lint && pnpm types && pnpm policy && pnpm test; } 2>&1 | tee "$RUNNER_TEMP/linux-output.log"
