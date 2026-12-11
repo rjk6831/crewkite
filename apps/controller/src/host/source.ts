@@ -348,11 +348,13 @@ function scanSource(projectId: string, path: string) {
     }
     try {
       const state = fstatSync(fd);
-      if (!state.isFile()) {
+      // The scan runs on the event loop for every check, so a file past 64 MiB counts as changed
+      // unread. A contract that can say "not checked" would let it report those apart.
+      if (!state.isFile() || state.size > MAX_SOURCE_BYTES) {
         dirty.add(name);
         continue;
       }
-      // Hashed as it streams, so a file of any size is checked and none sits whole in memory.
+      // Hashed as it streams, so no file sits whole in memory.
       const hash = createHash(oid.length === 64 ? 'sha256' : 'sha1').update(`blob ${state.size}\0`);
       let read = 0;
       for (let count = 1; count > 0; read += count) {

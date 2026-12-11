@@ -45,16 +45,6 @@ export function textLines(text: string): string[] {
   return out;
 }
 
-/** Shortest edit script (Myers). Falls back to replace-all when the files barely match. */
-export function lineDiff(a: readonly string[], b: readonly string[]): Op[] {
-  return (
-    alignLines(a, b) ?? [
-      ...a.map((line) => ({ op: '-' as const, line })),
-      ...b.map((line) => ({ op: '+' as const, line })),
-    ]
-  );
-}
-
 /**
  * Shortest edit script (Myers), or null past `MAXIMUM_LINES` or `MAXIMUM_EDITS`. A replace-all
  * script there would count every line as changed, so a caller that shows counts says so instead.

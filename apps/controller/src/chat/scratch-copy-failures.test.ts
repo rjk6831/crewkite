@@ -58,7 +58,10 @@ test('a copy that stops part way leaves no folder, and a full disk or a missing 
         write: (() => {
           let writes = 0;
           return (target: string, bytes: Buffer) => {
-            if (++writes === 3) throw fail('ENOSPC');
+            if (++writes === 3) {
+              free = 0;
+              throw fail('ENOSPC');
+            }
             writeFileSync(target, bytes, { flag: 'wx' });
           };
         })(),
@@ -69,6 +72,7 @@ test('a copy that stops part way leaves no folder, and a full disk or a missing 
       {
         name: 'EDQUOT on the first written file',
         write: () => {
+          free = 0;
           throw fail('EDQUOT');
         },
         expected: /^The scratch copy of fixture needs about /,
@@ -83,6 +87,15 @@ test('a copy that stops part way leaves no folder, and a full disk or a missing 
         },
         expected: /and the disk has 0\.0 GB\./,
         room: true,
+      },
+      {
+        // With room to spare, git's own failure is the cause and stays as it is.
+        name: 'a streamed file that fails with room to spare',
+        stream: () => {
+          throw new Error('git: bad object');
+        },
+        expected: /^git: bad object$/,
+        room: false,
       },
       {
         name: 'a missing blob read in a run',
@@ -101,8 +114,8 @@ test('a copy that stops part way leaves no folder, and a full disk or a missing 
       free = 10 * GIGABYTE;
       const restore = row.before?.();
       const target = join(out, String(index));
-      assert.throws(
-        () =>
+      const caught = (() => {
+        try {
           copyScratch(target, plan.files, plan.links, {
             name: 'fixture',
             chunkBytes: 4096,
@@ -113,13 +126,22 @@ test('a copy that stops part way leaves no folder, and a full disk or a missing 
               blobToFile(root, (file as PlannedFile).oid, to);
             },
             ...(row.write ? { write: row.write } : {}),
-          }),
-        (error: unknown) =>
-          error instanceof Error &&
-          error instanceof ScratchNoRoom === row.room &&
-          row.expected.test(error.message),
-        row.name,
-      );
+          });
+        } catch (error) {
+          return error as Error;
+        }
+        assert.fail(`${row.name}: the copy finished`);
+      })();
+      assert.equal(caught instanceof ScratchNoRoom, row.room, row.name);
+      assert.match(caught.message, row.expected, row.name);
+      if (row.room) {
+        // The partial copy is gone, so the sentence asks for the whole copy, and a disk that is
+        // really full has less than that.
+        const [, needed, available] = /needs about ([\d.]+) GB .* disk has ([\d.]+) GB/.exec(
+          caught.message,
+        ) as RegExpExecArray;
+        assert.ok(Number(needed) >= Number(available), `${row.name}: ${caught.message}`);
+      }
       // Nothing a turn could mistake for a finished copy stays behind.
       assert.equal(existsSync(target), false, row.name);
       restore?.();

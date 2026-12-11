@@ -172,7 +172,10 @@ test('a volume that cannot clone and an edited checkout both fall back to writin
         ['big.bin', 'run.sh', 'src/deep/a.txt'],
       );
       // The two 66 MiB reads of big.bin do not fit one comparison, and the note names that cause.
-      assert.match(diffs[0].patch ?? '', /^Not compared\nThis change reads 132\.0 MiB/);
+      assert.match(
+        diffs[0].patch ?? '',
+        /^--- a\/big\.bin\n\+\+\+ b\/big\.bin\nNot compared\nThis change reads 132\.0 MiB/,
+      );
       assert.match(diffs[1].patch ?? '', /^--- a\/run\.sh\n\+\+\+ \/dev\/null/);
       assert.match(diffs[2].patch ?? '', /\+beta/);
       const plan = scratchPlan(root, base);

@@ -174,6 +174,8 @@ export type FileHunks = {
   deletions: number;
   controls: boolean;
   note: boolean;
+  /** The note that stands in for `patch` when it is longer than one read shows. */
+  tooLong: string;
 };
 
 type Side = { content: Buffer; mode: string };
@@ -185,22 +187,33 @@ type Side = { content: Buffer; mode: string };
  */
 export function fileHunks(path: string, old?: Side, next?: Side): FileHunks {
   const modes = old && next && old.mode !== next.mode ? { old: old.mode, next: next.mode } : null;
-  const moved = modes ? ` The mode changes from ${modes.old} to ${modes.next}.` : '';
+  const moved = modeSentence(old?.mode, next?.mode);
+  const sides = { old: Boolean(old), next: Boolean(next) };
   const before = old ? decodeText(old.content) : '';
   const after = next ? decodeText(next.content) : '';
   if (before === null || after === null)
     return noted(
-      `Binary file\nBase ${sideBytes(old)}, copy ${sideBytes(next)}.${moved} CrewKite compares text only. Accept takes the file whole. Open it in your editor to review it.\n`,
+      notePatch(
+        path,
+        sides,
+        'Binary file',
+        `Base ${sideBytes(old)}, copy ${sideBytes(next)}.${moved} CrewKite compares text only.`,
+      ),
     );
   const a = textLines(before);
   const b = textLines(after);
   const ops = alignLines(a, b);
   if (!ops)
     return noted(
-      `Not compared by line\nThe base has ${count(a.length)} lines and the copy ${count(b.length)}. One comparison reads at most ${count(MAXIMUM_LINES)} lines and ${count(MAXIMUM_EDITS)} changed lines, so this file has no line counts.${moved} Accept takes the file whole. Open it in your editor to review it.\n`,
+      notePatch(
+        path,
+        sides,
+        'Not compared by line',
+        `The base has ${count(a.length)} lines and the copy ${count(b.length)}. One comparison reads at most ${count(MAXIMUM_LINES)} lines and ${count(MAXIMUM_EDITS)} changed lines, so this file has no line counts.${moved}`,
+      ),
     );
   const hunks = hunkRanges(ops);
-  const patch = renderPatch(path, { old: Boolean(old), next: Boolean(next) }, ops, hunks, modes);
+  const patch = renderPatch(path, sides, ops, hunks, modes);
   const controls =
     old !== undefined &&
     next !== undefined &&
@@ -219,12 +232,20 @@ export function fileHunks(path: string, old?: Side, next?: Side): FileHunks {
     deletions: ops.filter((op) => op.op === '-').length,
     controls,
     note: false,
+    tooLong: notePatch(
+      path,
+      sides,
+      'Patch too long to show',
+      `This patch is ${(Buffer.byteLength(patch) / 1024).toFixed(0)} KiB, longer than the ${PATCH_CHARACTERS / 1024} KiB one read shows. The line counts are exact.${moved}`,
+    ),
   };
 }
 
 const count = (value: number) => value.toLocaleString('en-US');
 const sideBytes = (side?: Side) =>
   side ? `${count(side.content.length)} ${side.content.length === 1 ? 'byte' : 'bytes'}` : 'none';
+const modeSentence = (old?: string, next?: string) =>
+  old && next && old !== next ? ` The mode changes from ${old} to ${next}.` : '';
 const noted = (patch: string): FileHunks => ({
   ops: [],
   hunks: [],
@@ -233,11 +254,21 @@ const noted = (patch: string): FileHunks => ({
   deletions: 0,
   controls: false,
   note: true,
+  tooLong: patch,
 });
 
-/** Stands in for a patch longer than one read holds. Its counts are exact. */
-function tooLarge(patch: string): string {
-  return `Patch too large to show\nThis patch is ${(Buffer.byteLength(patch) / 1024).toFixed(0)} KiB, and one read shows at most ${PATCH_CHARACTERS / 1024} KiB. The line counts are exact. Accept takes the file whole. Open it in your editor to review it.\n`;
+/**
+ * A note in place of a patch, under the header a patch carries. Every reader of patches, a
+ * person or a provider, then sees which file the note is about, and the prompts keep the header
+ * on one line however the path is spelled.
+ */
+function notePatch(
+  path: string,
+  sides: { old: boolean; next: boolean },
+  title: string,
+  body: string,
+): string {
+  return `${renderPatch(path, sides, [], [])}${title}\n${body} Accept takes the file whole. Read the file itself to review it.\n`;
 }
 
 /** The base bytes and the copy bytes of one listed file. */
@@ -282,7 +313,7 @@ export function changesPage(
     const size = (entry.old?.bytes ?? 0) + (entry.next?.bytes ?? 0);
     if (read + size > DIFF_READ_BYTES) {
       if (files.length) break;
-      const patch = notCompared(size, read);
+      const patch = notCompared(entry, size, read);
       files.push({ path: entry.path, additions: 0, deletions: 0, patch, ...wholeFile });
       continue;
     }
@@ -294,7 +325,7 @@ export function changesPage(
     const fits = diff.patch.length <= PATCH_CHARACTERS && cost <= budget;
     if (!fits && files.length && cost <= TOTAL_PATCH_BYTES) break;
     // Past here a patch that does not fit can never fit one read, so a short note takes its place.
-    const patch = fits ? diff.patch : tooLarge(diff.patch);
+    const patch = fits ? diff.patch : diff.tooLong;
     budget -= fits ? cost : Buffer.byteLength(patch);
     const accepted = decisions.get(entry.path);
     const controls = fits && diff.controls;
@@ -350,7 +381,7 @@ export function scratchChanges(
     else {
       const size = (entry.old?.bytes ?? 0) + (entry.next?.bytes ?? 0);
       if (read + size > DIFF_READ_BYTES) {
-        diff = { path, additions: 0, deletions: 0, patch: notCompared(size, read) };
+        diff = { path, additions: 0, deletions: 0, patch: notCompared(entry, size, read) };
         notice = true;
       } else {
         read += size;
@@ -361,7 +392,7 @@ export function scratchChanges(
           : { path, additions: 0, deletions: 0, patch: null };
         notice = Boolean(hunks?.note);
         if (hunks && hunks.patch.length > PATCH_CHARACTERS) {
-          diff.patch = tooLarge(hunks.patch);
+          diff.patch = hunks.tooLong;
           notice = true;
         }
       }
@@ -377,8 +408,13 @@ export function scratchChanges(
 
 const mebibytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
 
-function notCompared(size: number, read: number): string {
-  return `Not compared\nThis change reads ${mebibytes(size)} MiB of files, and this comparison already read ${mebibytes(read)} MiB of the ${mebibytes(DIFF_READ_BYTES)} MiB it reads at most. Accept still takes the change. Open the file in your editor to review it.\n`;
+function notCompared(entry: ListedChange, size: number, read: number): string {
+  return notePatch(
+    entry.path,
+    { old: Boolean(entry.old), next: Boolean(entry.next) },
+    'Not compared',
+    `This change reads ${mebibytes(size)} MiB of files, and this comparison already read ${mebibytes(read)} MiB of the ${mebibytes(DIFF_READ_BYTES)} MiB it reads at most.${modeSentence(entry.old?.mode, entry.next?.mode)}`,
+  );
 }
 
 function readScratchFile(scratch: string, path: string): FileContent {

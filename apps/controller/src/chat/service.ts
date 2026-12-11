@@ -8761,16 +8761,28 @@ export class ChatService {
     root: string,
     base: string,
     directory = this.scratchDirectory(taskId),
-  ): { files: FileDiff[] | null; stamp: CopyStamp | null } {
+  ): { files: FileDiff[] | null; stamp: CopyStamp | null; digests: Map<string, string> } {
     try {
       const listing = listChanges(root, directory, base);
       const files = scratchChanges(root, directory, base, true, listing);
       this.unreadable.delete(taskId);
-      return { files, stamp: { base, tree: treeDigest(listing.candidates) } };
+      // A file names its version by blob id and mode. Two rewrites with the same counts, or two
+      // that both end as a note in place of a patch, still read as different.
+      const digests = new Map(
+        listing.entries.map((entry) => [
+          entry.path,
+          hashCanonical([
+            entry.next?.oid ?? null,
+            entry.next?.mode ?? null,
+            entry.link?.change ?? null,
+          ]),
+        ]),
+      );
+      return { files, stamp: { base, tree: treeDigest(listing.candidates) }, digests };
     } catch (error) {
       if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
       else this.unreadable.delete(taskId);
-      return { files: null, stamp: null };
+      return { files: null, stamp: null, digests: new Map() };
     }
   }
 
@@ -9114,7 +9126,7 @@ export class ChatService {
       let stamp: CopyStamp | null;
       if (seen) {
         const read = this.readCopy(turn.taskId, root, base);
-        this.markSeen(turn, read.files);
+        this.markSeen(turn, read.files, read.digests);
         stamp = read.stamp;
       } else {
         // The listing runs on the event loop and the controller answers nothing meanwhile. A
@@ -9381,7 +9393,7 @@ export class ChatService {
       return null;
     const read = this.readCopy(taskId, root, base);
     const now = read.stamp;
-    const changes = this.deltaChanges(taskId, family, seen, read.files);
+    const changes = this.deltaChanges(taskId, family, seen, read.files, read.digests);
     if (!unseen.length && (!now || last?.copy?.tree === now.tree || changes.same)) return null;
     // Each message appears once. The new message goes last under its own heading.
     const shown = new Set([turn.userMessageId]);
@@ -9491,6 +9503,7 @@ export class ChatService {
     family: ChatFamily,
     seen: number,
     now: FileDiff[] | null,
+    digests: ReadonlyMap<string, string>,
   ): { lines: string[]; changed: FileDiff[]; same: boolean } {
     if (now === null)
       return {
@@ -9505,7 +9518,7 @@ export class ChatService {
         changed: now,
         same: false,
       };
-    const changed = now.filter((file) => record.files[file.path] !== fileDigest(file));
+    const changed = now.filter((file) => record.files[file.path] !== digests.get(file.path));
     const back = Object.keys(record.files).filter(
       (path) => !now.some((file) => file.path === path),
     );
@@ -9551,7 +9564,7 @@ export class ChatService {
    * delta for that family can tell what changed since. A copy that could not be read, or a failed
    * write, leaves the next delta listing every change against the base.
    */
-  private markSeen(turn: ChatTurn, files: FileDiff[] | null) {
+  private markSeen(turn: ChatTurn, files: FileDiff[] | null, digests: ReadonlyMap<string, string>) {
     if (!files) return;
     try {
       const file = this.seenFile(turn.taskId, turn.selection.family);
@@ -9560,7 +9573,7 @@ export class ChatService {
         file,
         JSON.stringify({
           sequence: turn.sequence,
-          files: Object.fromEntries(files.map((entry) => [entry.path, fileDigest(entry)])),
+          files: Object.fromEntries(files.map((entry) => [entry.path, digests.get(entry.path)])),
         }),
       );
     } catch {
@@ -10166,7 +10179,6 @@ const clip = (text: string, characters: number) =>
   text.length > characters ? `${text.slice(0, characters).toWellFormed()} [trimmed]` : text;
 
 /** Two records of a changed file match when their counts and patch match. */
-const fileDigest = (file: FileDiff) => hashCanonical([file.additions, file.deletions, file.patch]);
 
 /**
  * Cap long entries first, then drop the oldest until the packet fits.

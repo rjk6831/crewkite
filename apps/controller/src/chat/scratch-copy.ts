@@ -141,15 +141,18 @@ export function copyScratch(
     if (available < needed + HEADROOM_BYTES) throw noRoom(needed, available);
   };
   room(cloning ? 0 : total);
+  // Set when a streamed write failed with too little room left for the rest of that file.
+  let full = false;
   try {
     return fill();
   } catch (error) {
     // A copy that stopped part way is never used, and on a full disk its bytes are what is short.
     rmSync(directory, { recursive: true, force: true });
     // The free-space checks run between writes, so another program can still fill the disk in
-    // between. The raw system error names no action, so it becomes the same sentence.
-    if (FULL.has((error as NodeJS.ErrnoException).code ?? ''))
-      throw noRoom(total - bytes, free(directory));
+    // between. The raw system error names no action, so it becomes the same sentence. The partial
+    // copy is gone now, so the next attempt needs the whole size again.
+    if (full || FULL.has((error as NodeJS.ErrnoException).code ?? ''))
+      throw noRoom(total, free(directory));
     throw error;
   }
 
@@ -172,8 +175,9 @@ export function copyScratch(
             options.stream(file, target);
           } catch (error) {
             // git writes the file itself and fails with its own message when the disk fills, so
-            // free space decides whether that was the cause.
-            room(file.bytes);
+            // the room left for the unwritten rest of the file decides whether that was the cause.
+            const written = lstatSync(target, { throwIfNoEntry: false })?.size ?? 0;
+            full = free(directory) < file.bytes - written + HEADROOM_BYTES;
             throw error;
           }
         } else write(target, bytesOf(file));

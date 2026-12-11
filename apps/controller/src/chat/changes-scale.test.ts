@@ -15,6 +15,7 @@ import type { Controller } from '../commands/controller.ts';
 import { git } from '../host/source.ts';
 import { setup } from '../store/controller-fixture.ts';
 import { scratchChanges } from './changes.ts';
+import { patchSections } from './prompt.ts';
 
 const selection = { family: 'openai', model: 'model-a', effort: 'default' } as const;
 
@@ -165,8 +166,16 @@ test('binary, mode, uncompared and oversized files each say which case they are,
   const { files } = await at.all();
   const base = (await at.page()).base as string;
   const rows = [
-    { path: 'data.bin', counts: [0, 0], note: 'Binary file\nBase 2 bytes, copy 3 bytes. ' },
-    { path: 'long.txt', counts: [0, 0], note: 'Not compared by line\nThe base has 30,000 lines' },
+    {
+      path: 'data.bin',
+      counts: [0, 0],
+      note: '--- a/data.bin\n+++ b/data.bin\nBinary file\nBase 2 bytes, copy 3 bytes. ',
+    },
+    {
+      path: 'long.txt',
+      counts: [0, 0],
+      note: '--- a/long.txt\n+++ b/long.txt\nNot compared by line\nThe base has 30,000 lines',
+    },
     {
       path: 'run.sh',
       counts: [0, 0],
@@ -177,7 +186,11 @@ test('binary, mode, uncompared and oversized files each say which case they are,
       counts: [1, 1],
       note: '--- a/tool.sh\n+++ b/tool.sh\nold mode 100644\nnew mode 100755\n@@ -1,1 +1,1 @@\n-echo one\n+echo two\n',
     },
-    { path: 'wide.txt', counts: [800, 800], note: 'Patch too large to show\nThis patch is ' },
+    {
+      path: 'wide.txt',
+      counts: [800, 800],
+      note: '--- a/wide.txt\n+++ b/wide.txt\nPatch too long to show\nThis patch is ',
+    },
   ];
   // The Changes pages and the whole-list read the prompts use give the same answer.
   const listed = scratchChanges(at.source.directory, at.scratch, base);
@@ -193,6 +206,10 @@ test('binary, mode, uncompared and oversized files each say which case they are,
         `${where} ${row.path}: ${file?.patch?.slice(0, 120)}`,
       );
     }
+  // A provider reads each note under its file's header, never as an unnamed block.
+  const sent = patchSections(listed, 1024 * 1024).join('\n');
+  for (const row of rows)
+    assert.ok(sent.includes(`--- a/${row.path}\n+++ b/${row.path}\n`), row.path);
 });
 
 test('uncommitted and untracked work in the checkout stays out of the copy and the accepted branch', {
@@ -221,8 +238,9 @@ test('uncommitted and untracked work in the checkout stays out of the copy and t
 test('Unicode paths in either normal form reach Changes and Accept byte for byte', {
   timeout: 60000,
 }, async (t) => {
-  const composed = 'docs/café menu.txt';
-  const decomposed = 'docs/naïve.txt';
+  // Spelled through normalize, so no editor or formatter can change which form the test holds.
+  const composed = 'docs/café menu.txt'.normalize('NFC');
+  const decomposed = 'docs/naïve.txt'.normalize('NFD');
   const at = await thread(t, { [composed]: 'one\n' });
   writeFileSync(join(at.scratch, composed), 'two\n');
   writeFileSync(join(at.scratch, decomposed), 'new\n');
