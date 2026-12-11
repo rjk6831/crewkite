@@ -95,12 +95,12 @@ test('the settings write keeps other keys and lands only in the connection folde
 test('a settings file that is not a plain JSON object is refused and left alone', (t) => {
   const { home, directory } = temporaryHome(t);
   t.after(startTimingLog(directory));
-  const folder = join(home, '.crewkite/providers/anthropic/claude-profiles/api-abc');
-  guardConsoleSignIn({ HOME: home }, 'api-abc');
+  const folder = join(home, '.crewkite/providers/anthropic/claude-profiles/api-refused');
+  guardConsoleSignIn({ HOME: home }, 'api-refused');
   for (const text of ['[]', 'not json', '"console"']) {
     writeFileSync(join(folder, 'settings.json'), text);
     assert.throws(
-      () => guardConsoleSignIn({ HOME: home }, 'api-abc'),
+      () => guardConsoleSignIn({ HOME: home }, 'api-refused'),
       /not a JSON object|JSON/,
       text,
     );
@@ -110,14 +110,14 @@ test('a settings file that is not a plain JSON object is refused and left alone'
   writeFileSync(target, '{}');
   rmSync(join(folder, 'settings.json'));
   symlinkSync(target, join(folder, 'settings.json'));
-  assert.throws(() => guardConsoleSignIn({ HOME: home }, 'api-abc'), /not a plain file/);
+  assert.throws(() => guardConsoleSignIn({ HOME: home }, 'api-refused'), /not a plain file/);
   assert.equal(readFileSync(target, 'utf8'), '{}');
   // One line says the guard refused, once for the connection, with no path in it.
   const lines = readFileSync(join(directory, 'controller.log'), 'utf8')
     .split('\n')
     .filter((line) => line.includes('console guard'));
   assert.equal(lines.length, 1);
-  assert.match(lines[0] ?? '', /anthropic console guard refused profile=api-abc$/);
+  assert.match(lines[0] ?? '', /anthropic console guard refused profile=api-refused$/);
 });
 
 function controllerHome(
