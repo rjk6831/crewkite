@@ -3806,11 +3806,7 @@ export class ChatService {
       familyBusy: (taskId, family, role, slice) =>
         this.routeBusy(this.routeKeyOf(taskId, role, family, slice)),
       routeOf: (taskId, family, role, slice) => this.routeKeyOf(taskId, role, family, slice),
-      secondAccount: (family) =>
-        this.deps.store
-          .connections()
-          .some((value) => value.family === family && value.billingMode === 'subscription'),
-      recipeSet: (taskId) => this.recipeOf(taskId)?.run.accountSet,
+      hasSecondAccount: () => this.hasSecondAccount(),
       sibling: (taskId, family, role) => this.siblingBlocked(taskId, [role], family),
       stopTurn: (taskId, turnId, why) => {
         const live = this.activeLive(taskId, turnId);

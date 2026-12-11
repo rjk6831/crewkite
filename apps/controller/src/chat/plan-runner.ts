@@ -11,7 +11,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import {
-  type AccountSet,
   beforeRun,
   type ChatCatalogRead,
   type ChatCheck,
@@ -282,10 +281,8 @@ export type PlanHost = {
   familyBusy: (taskId: string, family: ChatFamily, role: ChatRole, slice?: number) => boolean;
   /** The route a turn of this role on this family runs on, so two slices on one route take turns. */
   routeOf: (taskId: string, family: ChatFamily, role: ChatRole, slice?: number) => string;
-  /** Whether the home holds a second account on this provider. Absent means none. */
-  secondAccount?: (family: ChatFamily) => boolean;
-  /** The account set a recipe's run names, the default for its plans' slices. */
-  recipeSet?: (taskId: string) => AccountSet | undefined;
+  /** Whether the home holds a second account to put work on set 2. Absent means none. */
+  hasSecondAccount?: () => boolean;
   /**
    * Whether landing this role on this family would put the thread on the sibling of an account it
    * ran on. The plan's handoff rule skips such a family. Absent means never.
@@ -1186,8 +1183,8 @@ export class PlanRunner {
    * Put one slice of a proposed plan on an account set, or with null back on the thread's
    * (ADR 0077). Only the card of the thread's current plan takes it: the model picks `planId` and
    * can repeat one, so the orchestrator turn must match too. Set 2 needs a second account on the
-   * provider the slice runs on, the rule AssignAccountSet holds the thread to. A plan that has
-   * started keeps every slice's set.
+   * home, the rule AssignAccountSet holds the thread to: a provider with one account lends it to
+   * set 2. A plan that has started keeps every slice's set.
    */
   setSliceSet(payload: Payload<'SetChatPlanSliceSet'>): CommandResult {
     const task = this.host.task(payload.taskId);
@@ -1205,8 +1202,7 @@ export class PlanRunner {
     const slice = find(plan, payload.sliceId);
     if (!slice)
       return blocked('slice-not-found', 'Refresh the thread and use the plan card shown.');
-    const family = slice.assignment?.family;
-    if (payload.accountSet === 2 && !(family && this.host.secondAccount?.(family)))
+    if (payload.accountSet === 2 && !this.host.hasSecondAccount?.())
       return blocked(...NO_SECOND_ACCOUNT);
     const { accountSet: _set, ...rest } = slice;
     const next = payload.accountSet === null ? rest : { ...rest, accountSet: payload.accountSet };
@@ -1330,12 +1326,7 @@ export class PlanRunner {
       assigned: (family, role) => this.host.assigned?.(task.id, family, role) ?? null,
       sibling: (family, role) => this.host.sibling?.(task.id, family, role) ?? false,
     });
-    // A recipe's set is each slice's default, so its plans stay on it whatever the thread does.
-    const set = this.host.recipeSet?.(task.id);
-    const slices = rows.map((row) => ({
-      ...this.declaredRow(thread, plan, row),
-      ...(set === undefined ? {} : { accountSet: set }),
-    }));
+    const slices = rows.map((row) => this.declaredRow(thread, plan, row));
     // The person may switch to a smaller crew while the orchestrator plans, or before a rerun of
     // its turn. A crew that lacks a role or builder the graph uses leaves the card waiting, and Run
     // refuses with the same line until the crew has it again. A new plan starts with no pick of
