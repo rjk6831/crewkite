@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { byWeight, shardFiles, weights } from './test-shards.mjs';
+import { byWeight, defaultWeight, shardFiles, weights } from './test-shards.mjs';
 
 const files = [...weights.keys(), ...Array.from({ length: 40 }, (_, i) => `light-${i}.test.ts`)];
 
@@ -27,7 +27,10 @@ test('the heaviest files land in different shards and start first', () => {
 
 test('the shards carry weights within one heavy file of each other', () => {
   const load = (index) =>
-    shardFiles(files, index, 3).reduce((sum, file) => sum + (weights.get(file) ?? 2), 0);
+    shardFiles(files, index, 3).reduce(
+      (sum, file) => sum + (weights.get(file) ?? defaultWeight),
+      0,
+    );
   const loads = [1, 2, 3].map(load);
   assert.ok(Math.max(...loads) - Math.min(...loads) <= 10, loads.join(','));
 });

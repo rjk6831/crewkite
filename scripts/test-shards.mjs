@@ -1,7 +1,11 @@
-// Seconds each heavy test file took on a hosted runner, measured from the CI logs with three
-// files running at once. Any other file counts as `defaultWeight`. The figures only steer how
-// files are dealt out to shards and which start first, so they can drift without breaking a run.
-// A file that grows past its figure shows up as one shard finishing late.
+// Seconds each heavy test file took on a hosted runner with three files running at once. Files
+// that were not split are measured from the CI logs of one green run on main. The files cut
+// out of the old combined, controller and service test files are estimates from those files'
+// totals, until a CI run measures them. Any other file counts as `defaultWeight`. The figures only
+// steer how files are dealt out to shards and which start first, so they can drift without
+// breaking a run. A file that grows past its figure shows up as one shard finishing late.
+// shortcut: a hard-coded table of seconds. Upgrade: write the per-file times from a CI run to a
+// file and read them here.
 export const defaultWeight = 2;
 export const weights = new Map([
   ['apps/controller/src/store/controller-native.test.ts', 245],
@@ -43,7 +47,7 @@ const weightOf = (file) => weights.get(file) ?? defaultWeight;
 /** Heaviest first, so the longest files start while the runner still has idle slots. */
 export function byWeight(files) {
   return [...files].sort(
-    (left, right) => weightOf(right) - weightOf(left) || left.localeCompare(right),
+    (left, right) => weightOf(right) - weightOf(left) || (left < right ? -1 : 1),
   );
 }
 

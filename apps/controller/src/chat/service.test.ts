@@ -1,8 +1,3 @@
-// The scripted adapter emits the AgentEvent stream every real adapter must produce:
-//   turn.started, then per text item text.delta... and text.completed,
-//   permission.requested -> (respondPermission) -> permission.resolved,
-//   and turn.completed { stopReason, failure } before the result settles.
-// On stop it reports only completed items, like a native client that drops the open item.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
