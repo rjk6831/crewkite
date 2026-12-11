@@ -8098,8 +8098,7 @@ export class ChatService {
     for (const { selection: each, slices } of planned) {
       const family = MeteredFamilySchema.safeParse(each.family);
       if (!family.success) continue;
-      // A second account reads only its own samples and rate, so it never borrows the first
-      // sign-in's history (ADR 0075).
+      // The builder's account names the route, so a second account never borrows the first's.
       const route = this.route(task.id, 'assistant', each.family);
       const second = route?.billingMode === 'subscription' ? route : null;
       const fit = log?.rate(family.data, each.model, second) ?? { rate: null, window: null };

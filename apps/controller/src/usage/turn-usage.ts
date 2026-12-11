@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   type ChatTurn,
   ChatTurnSchema,
@@ -83,16 +82,16 @@ export class TurnUsageLog {
   }
 
   /**
-   * The account a reading belongs to: the provider and its sign-in in CrewKite, or with a second
-   * account its connection and the identity its client reported. A reconnect to another identity
-   * starts a fresh account. A client that names no identity keeps one account per connection.
+   * The account a reading belongs to: the provider and its sign-in in CrewKite, or a second
+   * account's connection. A second account signs out only by Forget, and adding it again makes a
+   * new connection, so its key moves on at sign-out the way the provider's epoch does.
+   * shortcut: a reconnect under another identity in the same connection keeps its history.
+   * Upgrade: a sign-in epoch per connection, which needs a column.
    */
   account(family: MeteredFamily, connection: Connection | null = null): string {
-    if (!connection) return `${family}#${this.deps.store.usageEpoch(family)}`;
-    const identity = connection.identity
-      ? createHash('sha256').update(connection.identity.toLowerCase()).digest('hex').slice(0, 16)
-      : 'unnamed';
-    return `${connection.connectionId}#${identity}`;
+    return connection
+      ? `${connection.connectionId}#0`
+      : `${family}#${this.deps.store.usageEpoch(family)}`;
   }
 
   /**
@@ -222,12 +221,13 @@ export class TurnUsageLog {
   /**
    * The samples of one key on one route, newest first, one per slice or send: what its turns on
    * this model and effort spent together, whatever role ran them. A route is the provider's first
-   * sign-in, or with `connection` that second account, and neither reads the other's rows. Tokens
-   * count only when every turn reported them. The percent counts only when every turn's pair stood
-   * on one window under the current account, and only for samples on the window of the newest
-   * measured one, which the forecast names. A slice or send is a sample only once every turn
-   * anchored on it ended done, on any model: one still running is not done, and one with a turn
-   * that failed or was stopped did not do the work a forecast plans for.
+   * sign-in, or with `connection` that second account, and neither reads the other's rows. A send
+   * whose roles run on both accounts of one provider splits, and each route's sample holds only its
+   * own turns. Tokens count only when every turn reported them. The percent counts only when every
+   * turn's pair stood on one window under the current account, and only for samples on the window
+   * of the newest measured one, which the forecast names. A slice or send is a sample only once
+   * every turn anchored on it ended done, on any model: one still running is not done, and one with
+   * a turn that failed or was stopped did not do the work a forecast plans for.
    */
   samples(
     key: UsageKey,

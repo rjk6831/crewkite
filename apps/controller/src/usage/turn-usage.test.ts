@@ -363,9 +363,9 @@ test('a forecast counts only finished samples of the same provider, model, effor
 // Claim: each route keeps its own samples (ADR 0075). A second account's turn is paired on that
 // account's own readings, its forecast reads only its own rows, and the first sign-in's reads none
 // of them. Another account's turn inside the bracket spends none of this account's allowance, so
-// the pair still stands. A second account with no history reads none and never the first
-// sign-in's, a reconnect to another identity keeps the tokens and drops the percent, and a turn on
-// an API connection records nothing.
+// the pair still stands. A second account with no history, such as one forgotten and added
+// again, reads none and never the first sign-in's, and a turn on an API connection records
+// nothing.
 test('a second account forecasts from its own samples and never from the first sign-in', (t) => {
   const f = usageLog(t);
   const connection = (connectionId: string, change: Partial<Connection> = {}): Connection => ({
@@ -440,11 +440,6 @@ test('a second account forecasts from its own samples and never from the first s
     ['first sign-in', null, [{ tokens: 100, percent: 10 }]],
     ['account 2', two, [{ tokens: 300, percent: 5 }]],
     ['account 3, no history', idle, []],
-    [
-      'account 2 signed in as another identity',
-      { ...two, identity: 'other@example.test' },
-      [{ tokens: 300, percent: null }],
-    ],
   ] as const;
   for (const [name, route, samples] of rows) {
     assert.deepEqual(f.log.samples(key, route).samples, samples, name);
