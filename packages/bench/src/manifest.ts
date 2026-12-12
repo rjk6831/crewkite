@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, normalize } from 'node:path';
+import { commandWords } from '@crewkite/contracts';
 import { z } from 'zod';
 
 // One task is one JSON file. The schema is the only description of the format, and the loader
@@ -55,6 +56,24 @@ export type Verification = z.infer<typeof VerificationSchema>;
 // A task text states the intent. A pasted patch would hand over the answer.
 const DIFF_LINE = /^(diff --git |@@ -\d|\+\+\+ [ab/]|--- [ab/])/m;
 
+// A runner that discovers tests can pick up a file the grading copy replaces.
+function singleTest(words: string[]) {
+  const path = words.at(-1);
+  if (
+    !path ||
+    !relativePath.safeParse(path).success ||
+    !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(path)
+  )
+    return false;
+  const runner = words.slice(0, -1).join(' ');
+  return (
+    ((runner === 'node' || runner === 'node --test') && /\.[cm]?[jt]sx?$/.test(path)) ||
+    (['pytest', 'python', 'python3', 'python -m pytest', 'python3 -m pytest'].includes(runner) &&
+      path.endsWith('.py')) ||
+    (runner === 'go test' && path.endsWith('_test.go'))
+  );
+}
+
 export const TaskSchema = z
   .strictObject({
     id: z
@@ -87,6 +106,8 @@ export const TaskSchema = z
       .refine((value) => !DIFF_LINE.test(value), 'The task text must not quote a diff.'),
     /** Files taken from the solution commit and placed in the copy before the checks run. */
     hidden: z.array(relativePath).max(20).default([]),
+    /** Commands for the controller to run before grading, on the base copy alone. */
+    visibleChecks: z.array(z.string().min(1).max(500)).max(8).optional(),
     checks: z.array(CheckSchema).min(1).max(8),
     difficulty: z.enum(['easy', 'medium', 'hard']),
     tags: z
@@ -96,6 +117,16 @@ export const TaskSchema = z
     verification: VerificationSchema.optional(),
   })
   .superRefine((task, context) => {
+    for (const command of task.visibleChecks ?? []) {
+      const words = commandWords(command);
+      if (!words || namesHidden(command, task.hidden) || (task.hidden.length && !singleTest(words)))
+        context.addIssue({
+          code: 'custom',
+          path: ['visibleChecks'],
+          message:
+            'Use a plain command without hidden paths. For a hidden suite, name one visible test file per command.',
+        });
+    }
     if (task.hidden.length > 0 && !task.solution)
       context.addIssue({
         code: 'custom',
@@ -112,6 +143,40 @@ export const TaskSchema = z
       context.addIssue({ code: 'custom', path: ['checks'], message: 'Check names must differ.' });
   });
 export type Task = z.infer<typeof TaskSchema>;
+
+export const namesHidden = (command: string, hidden: string[]) =>
+  command
+    .split(/\s+/)
+    .some((word) =>
+      hidden.some(
+        (path) => word.includes(path) || normalize(word.slice(word.indexOf('=') + 1)) === path,
+      ),
+    );
+
+/** Never copy a hidden test command or its assertion filter into the controller prompt. */
+export function visibleTests(task: Task, project: string): string[] {
+  if (task.visibleChecks)
+    return task.visibleChecks.map((command) => {
+      const words = command.trim().split(/\s+/);
+      if (
+        task.hidden.length &&
+        !lstatSync(join(project, words.at(-1) ?? ''), { throwIfNoEntry: false })?.isFile()
+      )
+        throw new Error('A visible command must name a regular file on the base.');
+      return words.join(' ');
+    });
+  return task.checks.flatMap(({ command, args }) => {
+    const line = [command, ...args].join(' ');
+    if (commandWords(line)?.length !== args.length + 1) return [];
+    const testRunner =
+      /^(?:(?:npm|pnpm|yarn|bun) (?:run )?test(?:[: ]|$)|(?:go|cargo|make) test(?: |$)|(?:python3? -m )?pytest(?: |$)|node --test(?: |$))/;
+    if (!task.hidden.length && testRunner.test(line)) return [line];
+    if (!singleTest([command, ...args]) || namesHidden(line, task.hidden)) return [];
+    return lstatSync(join(project, args.at(-1) ?? ''), { throwIfNoEntry: false })?.isFile()
+      ? [line]
+      : [];
+  });
+}
 
 /** Reads every `*.json` file in a directory, in name order. The first bad file stops the load. */
 export function loadTasks(directory: string): Task[] {

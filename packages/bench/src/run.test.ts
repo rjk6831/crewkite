@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { writingRuleDigest } from '@crewkite/contracts/hash';
 import { chatScratchDirectory } from '@crewkite/controller';
 import type { Task } from './manifest.ts';
 import { TaskSchema } from './manifest.ts';
@@ -302,4 +303,46 @@ test('the work folder sits outside the checkout and a repository lookup in a scr
     }),
   );
   assert.equal(repositoryAround(scratch), null);
+});
+
+test('rules off records the empty set and repeats start with the same clean snapshot', async (t) => {
+  const { directory, task } = sandbox(t);
+  const item = task('repeat', { checks: [nodeCheck('a', 'check-a.mjs')] });
+  let turn = 0;
+  let tick = 0;
+  const report = await runBench({
+    self: directory,
+    workDirectory: createWorkDirectory(),
+    selection: { family: 'openai', model: 'model-a', effort: 'default' },
+    tasks: [item],
+    rules: 'off',
+    repeat: 2,
+    scripted: () => ({
+      steps:
+        ++turn === 1
+          ? [
+              {
+                kind: 'tool',
+                callId: 'edit',
+                toolKind: 'edit',
+                title: 'Write',
+                write: { path: 'a.txt', content: 'right\n' },
+              },
+              { kind: 'text', itemId: 'done', chunks: ['Done.'] },
+            ]
+          : [{ kind: 'text', itemId: 'done', chunks: ['No change.'] }],
+    }),
+    timeoutMs: 120_000,
+    runId: 'fixture-repeat',
+    now: () => (tick += 1000),
+  });
+  assert.equal(report.rules?.digest, writingRuleDigest([]));
+  assert.equal(report.rules?.mode, 'off');
+  assert.deepEqual(
+    report.results.map((row) => [row.repetition, row.outcome]),
+    [
+      [1, 'passed'],
+      [2, 'failed'],
+    ],
+  );
 });

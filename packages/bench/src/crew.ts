@@ -4,12 +4,17 @@ import {
   ChatCrewSchema,
   type ChatFailure,
   type ChatFamily,
+  type ChatMessage,
   type ChatModelSelection,
   type ChatRole,
   type ChatTurn,
   type Connection,
   type ConnectionsRead,
+  MAX_PLAN_SLICES,
   NativeProfileSchema,
+  type PlanRecipeGraph,
+  PlanRecipeGraphSchema,
+  PlanRecipeSchema,
 } from '@crewkite/contracts';
 import type { startController } from '@crewkite/controller';
 import { createDemoFixtures } from '@crewkite/testkit';
@@ -24,6 +29,7 @@ import { type ScriptedPlan, type ScriptedRoute, scriptedAdapter } from './script
 
 export type CrewSetup = {
   crew: ChatCrew;
+  graph?: PlanRecipeGraph;
   /** True for `crew-two-accounts`: set 2 holds a second OpenAI and a second Anthropic account. */
   secondAccounts: boolean;
 };
@@ -40,20 +46,51 @@ export const choiceRule = (scripted: boolean) =>
 
 const SECOND_ACCOUNT_FAMILIES: readonly ChatFamily[] = ['openai', 'anthropic'];
 
-/** Reads a crew file. It holds the crew a thread holds, the same shape a saved crew has. */
-export function parseCrew(text: string): ChatCrew {
-  const crew = ChatCrewSchema.parse(JSON.parse(text));
-  // An orchestrator's plan runs as slices in lanes, and the record keeps the thread's own turns
-  // only, so lane turns would go unrecorded.
-  if (crew.members.some((member) => member.role === 'orchestrator'))
-    throw new Error(
-      'A bench crew has no orchestrator. Its plan runs in lanes, and a crew run records the thread turns only.',
-    );
-  return crew;
+type CrewFile = ChatCrew & { graph?: PlanRecipeGraph };
+
+export function benchRecipe(
+  crew: ChatCrew,
+  graph: PlanRecipeGraph,
+  permissionPolicy: 'allow-all' | 'allow-edits',
+  commands: string[],
+) {
+  return PlanRecipeSchema.parse({
+    schema: 2,
+    name: crew.name,
+    description: '',
+    shape: 'change',
+    crew,
+    graph,
+    run: {
+      flightMode: 'glide',
+      permissionPolicy,
+      handoff: { auto: true, mode: 'most-left' },
+      maxSlices: MAX_PLAN_SLICES,
+    },
+    checks: commands.map((command) => ({ command })),
+    trigger: { kind: 'manual' },
+    budget: null,
+    work: null,
+  });
+}
+
+/** Validate the graph with the same rules as a saved recipe, before starting a controller. */
+export function parseCrew(text: string): CrewFile {
+  const { graph, ...crew } = ChatCrewSchema.safeExtend({
+    graph: PlanRecipeGraphSchema.optional(),
+  }).parse(JSON.parse(text));
+  if (!graph) return crew;
+  // At launch every stage command must also be a visible check of the task.
+  const commands = [...new Set(Object.values(graph.checks ?? {}).flat())];
+  benchRecipe(crew, graph, 'allow-edits', commands);
+  return { ...crew, graph };
 }
 
 /** The setup a configuration names, from the crew the run was given. */
-export function crewSetup(crew: ChatCrew, configuration: 'crew' | 'crew-two-accounts'): CrewSetup {
+export function crewSetup(
+  { graph, ...crew }: CrewFile,
+  configuration: 'crew' | 'crew-two-accounts',
+): CrewSetup {
   const secondAccounts = configuration === 'crew-two-accounts';
   if (
     secondAccounts &&
@@ -62,7 +99,7 @@ export function crewSetup(crew: ChatCrew, configuration: 'crew' | 'crew-two-acco
     throw new Error(
       'This crew uses no provider that takes a second account. Name an OpenAI or Anthropic member.',
     );
-  return { crew, secondAccounts };
+  return { crew, secondAccounts, ...(graph ? { graph } : {}) };
 }
 
 export const builderOf = (crew: ChatCrew): ChatModelSelection => {
@@ -71,15 +108,22 @@ export const builderOf = (crew: ChatCrew): ChatModelSelection => {
   return builder.selection;
 };
 
+const membersOf = (crew: ChatCrew): ChatCrew['members'] => [
+  ...crew.members,
+  ...(crew.builders ?? []).map((builder) => ({ ...builder, role: 'builder' as const })),
+];
+
 export const crewFamilies = (crew: ChatCrew): ChatFamily[] => [
-  ...new Set(crew.members.map((member) => member.selection.family)),
+  ...new Set(membersOf(crew).map((member) => member.selection.family)),
 ];
 
 /** The crew as the run file records it. */
 export function runCrew(setup: CrewSetup, scripted: boolean): RunCrew {
   return {
     name: setup.crew.name,
-    members: setup.crew.members.map((member) => ({
+    ...(setup.graph ? { graph: setup.graph } : {}),
+    members: membersOf(setup.crew).map((member) => ({
+      ...(member.name ? { name: member.name } : {}),
       role: member.role,
       family: member.selection.family,
       model: member.selection.model,
@@ -105,18 +149,21 @@ export function describeLaunch(input: {
   home: string | null;
   permissionPolicy: string;
   scripted: boolean;
+  repeat?: number;
 }): string[] {
   const { setup } = input;
   const name = (family: string, account: 1 | 2) => `${nameOf(family)} account ${account}`;
+  const label = (member: ChatCrew['members'][number]) =>
+    member.name ? `${member.role} ${member.name}` : member.role;
   const place = (member: ChatCrew['members'][number]) =>
-    `${member.role} on ${name(member.selection.family, 1)}`;
+    `${label(member)} on ${name(member.selection.family, 1)}`;
   const role = (member: ChatCrew['members'][number]) => {
     const { family, model, effort } = member.selection;
     const set2 =
       setup.secondAccounts && SECOND_ACCOUNT_FAMILIES.includes(family)
         ? `, set 2: ${name(family, 2)}`
         : '';
-    return `  ${member.role.padEnd(10)} ${family} ${model} ${effort}. Set 1: ${name(family, 1)}, the first sign-in${set2}`;
+    return `  ${label(member).padEnd(10)} ${family} ${model} ${effort}. Set 1: ${name(family, 1)}, the first sign-in${set2}`;
   };
   return [
     input.scripted
@@ -124,7 +171,7 @@ export function describeLaunch(input: {
       : 'Dry run. Nothing was started: no controller, no sign-in, no credential read, no provider call.',
     `Configuration: ${input.configuration}`,
     `Crew ${setup.crew.name}, flight mode glide, automatic handoff on a limit:`,
-    ...setup.crew.members.map(role),
+    ...membersOf(setup.crew).map(role),
     setup.secondAccounts
       ? 'Account set 2 is OpenAI account 2 and Anthropic account 2. The run checks that each one the crew uses is ready in the home when it starts, and refuses to start when one is not.'
       : 'There is no account set 2. A limit on every provider ends the task at the limit.',
@@ -133,8 +180,8 @@ export function describeLaunch(input: {
       : 'Choice: none. The runner sends nothing for the person.',
     `Home: ${input.home ?? 'a new folder under the system temporary directory, removed when the run ends'}`,
     `Permission policy: ${input.permissionPolicy}`,
-    `Launches: ${input.tasks.length}, each a new thread on set 1, in this order.`,
-    ...input.tasks.map((task) => `  ${task}: ${setup.crew.members.map(place).join(', ')}`),
+    `Launches: ${input.tasks.length * (input.repeat ?? 1)}, each a new thread on set 1. Attempts per task: ${input.repeat ?? 1}. Finish each task before starting the next.`,
+    ...input.tasks.map((task) => `  ${task}: ${membersOf(setup.crew).map(place).join(', ')}`),
     ...(input.excluded.length > 0 ? [`Left out before the run: ${input.excluded.join(', ')}`] : []),
   ];
 }
@@ -203,10 +250,28 @@ function accountOf(
     );
   return { family: turn.selection.family, account: connectionId ? 2 : 1 };
 }
+
+export const findingsOf = (text: string): number | null => {
+  const match = /^Findings: (\d{1,6})\s*$/m.exec(text);
+  return match ? Number(match[1]) : null;
+};
+
 const known = (values: readonly (number | null)[]) =>
   values.length > 0 && values.every((value) => value !== null)
     ? (values as number[]).reduce((total, value) => total + value, 0)
     : null;
+
+const usage = (turn: ChatTurn) => ({
+  tokensIn: turn.stats?.tokensIn ?? turn.tokens?.input ?? null,
+  tokensOut: turn.stats?.tokensOut ?? turn.tokens?.output ?? null,
+});
+
+export function tokenTotals(turns: readonly ChatTurn[]) {
+  return {
+    tokensIn: known(turns.map((turn) => usage(turn).tokensIn)),
+    tokensOut: known(turns.map((turn) => usage(turn).tokensOut)),
+  };
+}
 
 /**
  * Reads a crew task's thread. Each turn keeps its account, each limit starts a stall that ends
@@ -220,23 +285,28 @@ export function crewRecord(
   choices: CrewTask['choices'],
   endedAt: string,
   connections: readonly Pick<Connection, 'connectionId' | 'billingMode'>[],
+  messages: readonly ChatMessage[] = [],
 ) {
+  const replies = new Map(messages.map((message) => [message.id, message.text]));
   const main = turns
-    .filter((turn) => turn.role !== 'ask' && turn.slice === undefined)
+    .filter((turn) => turn.role !== 'ask' || turn.slice !== undefined)
     .sort((left, right) => left.sequence - right.sequence);
   const ms = (turn: ChatTurn) =>
     Math.max(0, Date.parse(turn.endedAt ?? endedAt) - Date.parse(turn.startedAt));
   const crew: CrewTask = {
     turns: main.map((turn) => ({
       sequence: turn.sequence,
+      ...(turn.slice !== undefined ? { slice: turn.slice } : {}),
+      step: turn.step ?? turn.role,
+      effort: turn.selection.effort,
+      findings: findingsOf(replies.get(turn.assistantMessageId ?? '') ?? ''),
       role: turn.role,
       ...accountOf(turn, connections),
       model: turn.selection.model,
       state: turn.state,
       stopReason: turn.stopReason ?? null,
       wallMs: ms(turn),
-      tokensIn: turn.stats?.tokensIn ?? null,
-      tokensOut: turn.stats?.tokensOut ?? null,
+      ...usage(turn),
     })),
     handoffs: [],
     choices: [...choices],
@@ -244,7 +314,7 @@ export function crewRecord(
   const stalls: Stall[] = [];
   main.forEach((turn, at) => {
     if (turn.stopReason !== 'limit') return;
-    const next = main[at + 1];
+    const next = main.slice(at + 1).find((candidate) => candidate.slice === turn.slice);
     const from = accountOf(turn, connections);
     const to = next && accountOf(next, connections);
     if (next && to && (to.family !== from.family || to.account !== from.account))
@@ -263,12 +333,19 @@ export function crewRecord(
       end: next ? 'resumed' : 'run-ended',
     });
   });
+  // Parallel lanes overlap. Count each millisecond of work once and leave gaps to the stalls.
+  let wallMs = 0;
+  let through = -Infinity;
+  for (const turn of main) {
+    const end = Date.parse(turn.endedAt ?? endedAt);
+    wallMs += Math.max(0, end - Math.max(through, Date.parse(turn.startedAt)));
+    through = Math.max(through, end);
+  }
   return {
     crew,
     stalls,
-    wallMs: crew.turns.reduce((total, turn) => total + turn.wallMs, 0),
-    tokensIn: known(crew.turns.map((turn) => turn.tokensIn)),
-    tokensOut: known(crew.turns.map((turn) => turn.tokensOut)),
+    wallMs,
+    ...tokenTotals(main),
     // Subscription turns carry no spend. Credit spending is off for a run, so none went past the plan.
     spendUsd: main.every((turn) => turn.spend === null) ? 0 : null,
   };
@@ -316,7 +393,7 @@ export function withScriptedLimits(
   capped: (task: Task, route: ScriptedRoute, role: ChatRole) => boolean,
   onLimit: (route: ScriptedRoute) => void = () => {},
 ): ScriptedPlan {
-  return (task, role, route) => {
+  return (task, role, route, checks) => {
     if (capped(task, route, role)) {
       onLimit(route);
       const failure: ChatFailure = {
@@ -331,7 +408,7 @@ export function withScriptedLimits(
       };
       return { steps: [{ kind: 'fail', stopReason: 'limit', failure }], tokens: { in: 0, out: 0 } };
     }
-    const turn = inner(task, role, route);
+    const turn = inner(task, role, route, checks);
     return { ...turn, tokens: turn.tokens ?? { in: 1000, out: 200 } };
   };
 }

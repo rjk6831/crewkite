@@ -32,10 +32,12 @@ The run uses the clients installed and signed in on this machine, through the no
 
 The work folder is made with `mkdtemp` under the system temporary directory, so it sits outside this checkout and outside every repository. Only the run files go to `--out`. The run refuses a work folder that sits inside the checkout or inside any repository, because a client working in a scratch copy there could run git against my real repository. The scratch copy has no `.git` of its own. During a run `GIT_CEILING_DIRECTORIES` names the work folder's parent, and every check gets the same variable. The clients build their own environment, so the variable above does not reach them, but each chat client launch now sets the same variable to the copy's parent itself. The location of the work folder is the second thing that keeps a client away from my checkout.
 
-The default permission policy is allow edits. The client may edit files in the scratch copy and has to ask before it runs a command. Nobody answers during a run, so a task whose turn needs a command stops at the question. The harness records it as failed with the question as the reason and stops the turn. `--allow-all` lets the client run any command with my own permissions and prints a warning when I pass it. A command run that way can reach anything my account can reach, including files outside the scratch copy. The run file and the table name the policy the run used.
+The default permission policy is allow edits. The client may edit files in the scratch copy and has to ask before it runs a command. The harness allows the controller's pinned visible checks on the thread. A changed command still needs approval. Nobody answers during a run, so a task whose turn needs a command stops at the question. The harness records it as failed with the question as the reason and stops the turn. `--allow-all` lets the client run any command with my own permissions and prints a warning when I pass it. A command run that way can reach anything my account can reach, including files outside the scratch copy. The run file and the table name the policy the run used.
 
 Other options:
 
+- `--rules v2` uses the current defaults. `--rules v1` loads the first twelve rules with their original scope wording. `--rules off` switches off every optional rule. Mandatory instructions still apply. The run records the catalogue version and the digest the controller reports before work starts. Use a dedicated bench home. The runner restores the earlier switches on exit, but killing the process can leave them set for the run.
+- `--repeat 3` runs each selected task three times. Each attempt starts in a fresh copy on a new thread. The run keeps each result and its repetition number. Compare groups attempts on the same task and shows the spread. Old files without a rules digest remain separate.
 - `--review` runs a review turn on each finished task and records its findings.
 - `--timeout-minutes <n>` limits the work turn and whatever it starts. The default is 30.
 - `--out <folder>` sets where the run files go. The default is `internal/bench`.
@@ -58,6 +60,7 @@ A task is one JSON file named `<id>.json`. The schema in `packages/bench/src/man
 - `solution`: the commit that holds the finished change.
 - `text`: what I ask the model for. I write it from the intent of the commit and never quote its diff. The schema refuses text that contains diff headers or hunk lines.
 - `hidden`: files that exist at the solution commit and are copied over the base before the checks run, such as the tests that describe the change. The model never sees them.
+- `visibleChecks`: optional commands for the working thread, such as `["node --test test/cart.test.ts"]`. I keep hidden paths and grading filters out of these commands. With a hidden suite each command must name one visible Node, Python or Go test file on the base. The controller also uses the project's detected lint and type checks. Without an explicit list the harness looks for single-file test commands whose files are already in the base. Tasks without hidden files can also name a test script such as `pnpm test`, a Node suite, pytest, Cargo, Go or Make tests. The solution's hidden files go only into a separate grading copy after the work.
 - `checks`: commands run in the scratch copy, each with a command, arguments and a timeout. They run without a shell.
 - `difficulty` (easy, medium or hard) and `tags`.
 - `verification`: written by `pnpm bench verify --write`.
@@ -91,7 +94,7 @@ The question I want answered is what the crew buys over one subscription on its 
 | The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. A plan lane's set is mine to choose on the plan card before Run. The bench follows that rule: a live run asks me before it moves a thread to set 2 and sends Continue only on my yes. |
 | Local | One model on this machine through the Local route. |
 
-Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints one row per configuration:
+Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints a separate row for each combination of configuration and writing rules. I read these columns together.
 
 - tasks run out of tasks requested, and tasks solved, which means the checks passed;
 - cost per solved task: the spend beyond the plan, added up over the tasks that reported it, divided by the tasks solved. It reads "none solved" when nothing passed, and "not reported" when no task reported its spend. A configuration that stays inside its plan costs $0.00 here, and what it costs me shows in wall time and in time stalled. Subscription windows, API credits and local hardware stay separate cost domains ([ADR 0005](adr/0005-official-clients-on-user-subscriptions.md)), so no dollar figure stands in for the plan itself;
@@ -117,7 +120,7 @@ The subscription alone and Local configurations run one thread on one model with
 }
 ```
 
-The runner sets the crew with the flight mode glide, which runs the chain to its end and turns automatic handoff on, so a limit moves the message to the next provider the thread's handoff mode ranks first. A crew with an orchestrator is refused. Its plan runs as slices in lanes, and the record keeps the thread's own turns only, so the lane turns would go unrecorded. The runner changes nothing about how work moves between accounts or stops at a budget. It sends the same commands I would send and records what the controller does.
+The runner sets the crew with the flight mode glide, which runs the chain to its end and turns automatic handoff on, so a limit moves the message to the next provider the thread's handoff mode ranks first. A crew can include an orchestrator and named builders. Add a `graph` beside `members` to run the same assignment and review policy as a manual change recipe. The graph uses the recipe format. Its checks must name visible commands on the task. The runner changes nothing about how work moves between accounts or stops at a budget. It sends the same commands I would send and records what the controller does.
 
 A new home has no provider connected, so a live crew run takes `--home <folder>`, a CrewKite home where OpenAI and Anthropic are connected, and the CLI refuses a live crew run without it. For `crew-two-accounts` that home also holds both second accounts, signed in and checked. I prepare it once, apart from my own home. From a checkout I start the desktop on it. `pnpm desktop` builds first and needs `pnpm desktop:install` once to fetch the Electron binary:
 
@@ -170,9 +173,9 @@ A crew run records these for each task:
 - solved or not, from the checks, run when the builder finished even if a later step stopped at a limit;
 - `spendUsd`, zero for a task whose turns all ran on a subscription;
 - tokens, summed over the turns, unknown when any turn reported none;
-- wall time, the sum of the turns' own time, which leaves the waits out;
+- wall time, time inside turns, with overlapping lane time counted once;
 - `stalls`, one for each limit: the account that reached it, the reset time the provider gave, the start, and the end. A stall starts when a turn ends on a limit and ends when the next turn starts. When no turn starts, it ends when the run stops waiting and says `run-ended`;
-- `crew.turns`, every turn with its role, provider, model, account (1 is the first sign-in, 2 the second account), state, stop reason, time and tokens;
+- `crew.turns`, every turn, including the lanes, with its slice and step where present, role, provider, model, effort, account (1 is the first sign-in, 2 the second account), state, stop reason, time and tokens;
 - `crew.handoffs`, every change of account after a limit, with the turn it followed and whether the controller made it on its own, I did with a yes (`person`), or a scripted run did (`scripted-click`);
 - `crew.choices`, each Continue on set 2 the run sent, with who answered.
 

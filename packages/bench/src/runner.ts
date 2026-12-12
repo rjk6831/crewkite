@@ -5,23 +5,29 @@ import { connectController, createCommandKey, readControllerEndpoint } from '@cr
 import {
   ChatCatalogReadSchema,
   ChatChangesReadSchema,
+  type ChatCheck,
   type ChatModelSelection,
   type ChatRole,
   ChatThreadReadSchema,
   type ChatTurn,
+  ChatTurnSchema,
   type CommandResult,
   CommandSchema,
   ConnectionsReadSchema,
   ProjectSchema,
   TaskSchema,
+  WRITING_RULES,
+  WRITING_RULES_CATALOGUE_VERSION,
+  WritingRulesReadSchema,
 } from '@crewkite/contracts';
 import { chatScratchDirectory, startController } from '@crewkite/controller';
 import { checkEnvironment, runChecks } from './checks.ts';
 import {
-  builderOf,
+  benchRecipe,
   type CrewSetup,
   crewFamilies,
   crewRecord,
+  findingsOf,
   insidePlanProblem,
   runCrew,
   scriptedCrewOptions,
@@ -29,9 +35,10 @@ import {
   scriptedRoutes,
   scriptedSecondAccounts,
   secondAccountsProblem,
+  tokenTotals,
   withScriptedLimits,
 } from './crew.ts';
-import { isVerified, type Task } from './manifest.ts';
+import { isVerified, namesHidden, type Task, visibleTests } from './manifest.ts';
 import type { Configuration, CrewTask, Exclusion, RunReport, TaskResult } from './report.ts';
 import { type ScriptedPlan, scriptedAdapter } from './scripted.ts';
 import {
@@ -83,6 +90,8 @@ export type RunOptions = {
    */
   confirm?: (question: string) => Promise<boolean>;
   tasks: readonly Task[];
+  rules?: 'off' | 'v1' | 'v2';
+  repeat?: number;
   /** Exclusions found before the run, for example tasks that were not verified. */
   exclusions?: readonly Exclusion[];
   /** Run a review turn after each finished work turn and record its findings. */
@@ -103,7 +112,10 @@ export type RunOptions = {
 };
 
 /** Wraps the controller commands the harness needs. Reads carry no revision, as the CLI's do. */
-function connect(transport: Awaited<ReturnType<typeof connectController>>) {
+function connect(
+  transport: Awaited<ReturnType<typeof connectController>>,
+  store: Awaited<ReturnType<typeof startController>>['controller']['store'],
+) {
   const send = (command: string, payload: unknown): Promise<CommandResult> =>
     transport.command(
       CommandSchema.parse({
@@ -112,7 +124,9 @@ function connect(transport: Awaited<ReturnType<typeof connectController>>) {
         actor,
         command,
         payload,
-        ...(command.startsWith('Read') ? {} : { expectedRevision: 0 }),
+        ...(command.startsWith('Read') || command === 'ResolveRecipeChecks'
+          ? {}
+          : { expectedRevision: 0 }),
       }),
     );
   const run = async (command: string, payload: unknown) => {
@@ -133,18 +147,20 @@ function connect(transport: Awaited<ReturnType<typeof connectController>>) {
   return {
     send,
     run,
-    thread: (taskId: string) =>
-      read('ReadChatThread', { taskId, limit: 200 }, ChatThreadReadSchema),
+    // Thread reads page messages, but every page carries the same bounded tail of turns.
+    turns: (taskId: string) =>
+      store.db
+        .prepare('SELECT body FROM chat_turns WHERE task_id=? ORDER BY sequence')
+        .all(taskId)
+        .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string))),
+    rules: () => read('ReadWritingRules', {}, WritingRulesReadSchema),
+    thread: (taskId: string, beforeCursor?: string) =>
+      read('ReadChatThread', { taskId, limit: 200, beforeCursor }, ChatThreadReadSchema),
     changes: (taskId: string) => read('ReadChatChanges', { taskId }, ChatChangesReadSchema),
     catalog: () => read('ReadChatCatalog', {}, ChatCatalogReadSchema),
     connections: () => read('ReadConnections', {}, ConnectionsReadSchema),
   };
 }
-
-const findingsOf = (text: string): number | null => {
-  const match = /^Findings: (\d{1,6})\s*$/m.exec(text);
-  return match ? Number(match[1]) : null;
-};
 
 const failureOf = (turn: ChatTurn) =>
   turn.failure ? { kind: turn.failure.kind, message: turn.failure.message } : null;
@@ -181,10 +197,17 @@ export function selectTasks(
 /** Runs the selected tasks one after another through the controller's chat thread path. */
 export async function runBench(options: RunOptions): Promise<RunReport> {
   assertWorkOutsideRepositories(options.workDirectory, options.self);
+  const repeat = options.repeat ?? 1;
+  if (!Number.isSafeInteger(repeat) || repeat < 1)
+    throw new Error('Repeat must be a positive integer.');
+  const mode = options.rules ?? (`v${WRITING_RULES_CATALOGUE_VERSION}` as const);
+  if (mode !== 'off' && mode !== `v${WRITING_RULES_CATALOGUE_VERSION}`)
+    throw new Error('Start a fresh bench process with --rules to select the catalogue.');
   const permissionPolicy = options.permissionPolicy ?? 'allow-edits';
   const started = new Date(options.now()).toISOString();
   const report: RunReport = {
     version: 1,
+    repeat,
     runId: options.runId,
     startedAt: started,
     finishedAt: null,
@@ -243,8 +266,37 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
   });
   const transport = await connectController({ ...readControllerEndpoint(home), actor });
   process.env.GIT_CEILING_DIRECTORIES = ceiling;
+  const store = runtime.controller.store;
+  const saved = new Map(store.writingRules().map((row) => [row.ruleId, row]));
+  const restore: string[] = [];
+  // The CLI exits synchronously on interruption. Restore a supplied home's switches then too.
+  const restoreRules = () => {
+    if (options.home && restore.length)
+      store.transaction(() => {
+        for (const id of restore) {
+          const preference = saved.get(id);
+          if (preference) store.putWritingRule(preference);
+          else store.db.prepare('DELETE FROM writing_rules WHERE rule_id=?').run(id);
+        }
+      });
+  };
   try {
-    const api = connect(transport);
+    const api = connect(transport, store);
+    store.transaction(() => {
+      for (const { id: ruleId, defaultEnabled } of WRITING_RULES) {
+        const enabled = mode !== 'off' && defaultEnabled;
+        const prior = saved.get(ruleId) ?? { ruleId, enabled: defaultEnabled, updatedAt: started };
+        if (enabled === prior.enabled) continue;
+        restore.push(ruleId);
+        store.putWritingRule({ ruleId, enabled, updatedAt: started });
+      }
+    });
+    process.once('exit', restoreRules);
+    report.rules = {
+      mode,
+      catalogueVersion: WRITING_RULES_CATALOGUE_VERSION,
+      digest: (await api.rules()).digest,
+    };
     let blocked: Exclusion['detail'] | null = null;
     if (options.scripted && options.crew) {
       // Two ready clients and, when the configuration has them, two ready second accounts.
@@ -275,18 +327,39 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
         options.onProgress?.(report);
         continue;
       }
-      current = task;
-      reading('openai', 100);
-      reading('anthropic', 100);
-      report.results.push(
-        await runTask(task, options, api, transport, home, permissionPolicy, environment),
-      );
-      current = null;
-      options.onProgress?.(report);
+      for (let repetition = 1; repetition <= repeat; repetition++) {
+        current = task;
+        reading('openai', 100);
+        reading('anthropic', 100);
+        const attempt =
+          repeat === 1
+            ? options
+            : {
+                ...options,
+                workDirectory: join(options.workDirectory, `repeat-${repetition}`),
+              };
+        const result = await runTask(
+          task,
+          attempt,
+          api,
+          transport,
+          home,
+          permissionPolicy,
+          environment,
+        );
+        report.results.push(repeat === 1 ? result : { ...result, repetition });
+        current = null;
+        options.onProgress?.(report);
+      }
     }
   } finally {
-    transport.close();
-    await runtime.close();
+    try {
+      process.off('exit', restoreRules);
+      restoreRules();
+    } finally {
+      transport.close();
+      await runtime.close();
+    }
     if (priorCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
     else process.env.GIT_CEILING_DIRECTORIES = priorCeiling;
     if (!options.keepWork) rmSync(options.workDirectory, { recursive: true, force: true });
@@ -338,6 +411,43 @@ export function preflight(task: Task, self: string): Pick<Exclusion, 'reason' | 
 type Api = ReturnType<typeof connect>;
 type Transport = Awaited<ReturnType<typeof connectController>>;
 
+async function visibleCommands(
+  api: Api,
+  projectId: string,
+  project: string,
+  task: Task,
+  detected: ChatCheck[],
+) {
+  const commands = new Set(
+    detected
+      .filter(
+        (item) =>
+          (item.kind === 'lint' || item.kind === 'typecheck') &&
+          !namesHidden(item.resolved, task.hidden),
+      )
+      .map((item) => item.command),
+  );
+  const tests = visibleTests(task, project);
+  // Some base commits call the type check "types". Ask the controller what that script runs.
+  const manager = detected.find((item) => item.source === 'package.json')?.command.split(' ')[0];
+  const types =
+    manager && !detected.some((item) => item.kind === 'typecheck') ? [`${manager} run types`] : [];
+  if (tests.length || types.length) {
+    const { data } = await api.run('ResolveRecipeChecks', {
+      projectId,
+      commands: [...types, ...tests],
+    });
+    if (data?.kind !== 'recipe-checks') throw new Error('Missing project checks.');
+    for (const { command, resolved } of data.resolved) {
+      if (!resolved && !tests.includes(command)) continue;
+      if (!resolved || namesHidden(resolved, task.hidden))
+        throw new Error(`No visible check resolves to ${command} on the base.`);
+      commands.add(command);
+    }
+  }
+  return [...commands];
+}
+
 async function runTask(
   task: Task,
   options: RunOptions,
@@ -379,33 +489,68 @@ async function runTask(
         })
       ).entity,
     );
-    // Nobody is there to answer a question, so a command the policy does not allow waits for the
-    // limit and the turn is recorded as timed out.
-    await api.run('ConfigureChatThread', { taskId: created.id, permissionPolicy });
-    // Glide runs the chain to its end and turns automatic handoff on, so a limit moves the work.
-    if (options.crew)
-      await api.run('ConfigureChatThread', {
-        taskId: created.id,
-        crew: options.crew.crew,
-        flightMode: 'glide',
-        selection: builderOf(options.crew.crew),
-      });
-
+    await api.run('ConfigureChatThread', {
+      taskId: created.id,
+      permissionPolicy,
+      checks: { refresh: true },
+    });
+    const detected = (await api.thread(created.id)).thread.checks?.items ?? [];
+    const commands = await visibleCommands(api, registered.id, project, task, detected);
     const choices: CrewTask['choices'] = [];
-    const turn = await sendAndWait(api, transport, created.id, 'assistant', options, () =>
-      api.send('SendChatMessage', {
-        taskId: created.id,
-        text: task.text,
-        role: 'assistant',
-        selection: options.selection,
-        files: [],
-      }),
-    );
+    let taskId = created.id;
+    let turn: Awaited<ReturnType<typeof sendAndWait>>;
+    if (options.crew?.graph) {
+      // A graph belongs to a recipe version. RunRecipe creates its own thread and starts it.
+      await api.run('DeleteChatThread', { taskId: created.id });
+      const body = benchRecipe(options.crew.crew, options.crew.graph, permissionPolicy, commands);
+      const saved = await api.run('SaveRecipe', {
+        projectId: registered.id,
+        path: '.crewkite/recipes/bench.json',
+        body,
+        expectedVersion: 0,
+        confirm: 'explicit',
+      });
+      if (saved.data?.kind !== 'recipe-saved') throw new Error('Missing saved recipe.');
+      const { id: recipeId, versionHash } = saved.data.record;
+      const started = await api.run('RunRecipe', { recipeId, versionHash, request: task.text });
+      if (started.data?.kind !== 'recipe-run') throw new Error('Missing recipe run.');
+      taskId = started.data.run.taskId;
+      turn = await sendAndWait(api, transport, taskId, 'orchestrator', options);
+    } else {
+      if (options.crew || commands.length) {
+        const crew = options.crew?.crew ?? {
+          name: 'Solo',
+          members: [{ role: 'builder', selection: options.selection }],
+        };
+        await api.run('ConfigureChatThread', {
+          taskId,
+          crew,
+          flightMode: 'glide',
+          selection: options.selection,
+        });
+        // Glide starts the gate but also enables handoff. Solo stays on one provider.
+        if (!options.crew) await api.run('ConfigureChatThread', { taskId, autoHandoff: false });
+      }
+      for (const command of commands) {
+        const item = detected.find((value) => value.command === command);
+        const checks = item ? { switch: { id: item.id, enabled: true } } : { add: command };
+        await api.run('ConfigureChatThread', { taskId, checks });
+      }
+      turn = await sendAndWait(api, transport, taskId, 'assistant', options, () =>
+        api.send('SendChatMessage', {
+          taskId,
+          text: task.text,
+          role: 'assistant',
+          selection: options.selection,
+          files: [],
+        }),
+      );
+    }
     let final = turn;
     // ADR 0075 leaves the move to the other set to the person's click, so the run asks. It asks
     // once, and only about set 2.
     if (options.crew?.secondAccounts && turn.state === 'failed') {
-      const read = await api.thread(created.id);
+      const read = await api.thread(taskId);
       if (read.thread.setPause?.other === 2) {
         const asked = options.confirm
           ? await options.confirm(
@@ -424,8 +569,8 @@ async function runTask(
             ),
             source: options.confirm ? 'person' : 'scripted-click',
           });
-          final = await sendAndWait(api, transport, created.id, 'assistant', options, () =>
-            api.send('ContinueOnAccount', { taskId: created.id, set: 2, consent: 'explicit' }),
+          final = await sendAndWait(api, transport, taskId, 'assistant', options, () =>
+            api.send('ContinueOnAccount', { taskId, set: 2, consent: 'explicit' }),
           );
         }
       }
@@ -434,14 +579,40 @@ async function runTask(
     result.turn = { state: final.state, failure: final.failure };
     result.tokensIn = final.tokensIn;
     result.tokensOut = final.tokensOut;
-    let worked = final.state === 'done';
+    const read = await api.thread(taskId);
+    const turns = api.turns(taskId);
+    const wrote = turns.some(
+      (value) => ['assistant', 'fixer'].includes(value.role) && value.state === 'done',
+    );
+    // A reviewer hitting a limit leaves completed work to grade. A failed gate stays failed.
+    const last = turns.at(-1);
+    const checks = read.thread.checks;
+    const cappedReview =
+      final.state === 'failed' &&
+      !read.thread.plan &&
+      wrote &&
+      last?.stopReason === 'limit' &&
+      (last.role === 'reviewer' || last.role === 'challenger') &&
+      checks?.items
+        .filter((item) => item.enabled)
+        .every(
+          (item) => checks.runs.findLast((run) => run.checkId === item.id)?.status === 'passed',
+        ) !== false;
+    const gradable = final.state === 'done' || cappedReview;
     if (options.crew) {
-      const read = await api.thread(created.id);
+      // Long replies can push the first lane's findings out of the latest page.
+      const messages = [...read.messages];
+      let page = read;
+      while (page.more && page.messages[0]) {
+        page = await api.thread(taskId, page.messages[0].cursor);
+        messages.push(...page.messages);
+      }
       const record = crewRecord(
-        read.turns,
+        turns,
         choices,
         new Date(options.now()).toISOString(),
         (await api.connections()).connections,
+        messages,
       );
       result.crew = record.crew;
       result.stalls = record.stalls;
@@ -449,26 +620,22 @@ async function runTask(
       result.tokensIn = record.tokensIn;
       result.tokensOut = record.tokensOut;
       result.spendUsd = record.spendUsd;
-      // A crew task whose builder finished is checked even when a later step stopped at a limit.
-      worked ||= read.turns.some(
-        (value) => ['assistant', 'fixer'].includes(value.role) && value.state === 'done',
-      );
     }
     if (final.state === 'timed-out') {
       result.outcome = 'timed-out';
       return result;
     }
-    if (!worked) {
+    if (!wrote && !gradable) {
       // A crew task left at a limit is unsolved. It did not fail in the harness.
       if (options.crew) result.outcome = 'failed';
       return result;
     }
 
-    result.changedFiles = (await api.changes(created.id)).files.length;
-    if (options.review) {
-      const review = await sendAndWait(api, transport, created.id, 'reviewer', options, () =>
+    result.changedFiles = (await api.changes(taskId)).files.length;
+    if (options.review && gradable) {
+      const review = await sendAndWait(api, transport, taskId, 'reviewer', options, () =>
         api.send('SendChatMessage', {
-          taskId: created.id,
+          taskId,
           text: REVIEW_TEXT,
           role: 'reviewer',
           selection: options.selection,
@@ -485,14 +652,14 @@ async function runTask(
       };
     }
 
-    const scratch = chatScratchDirectory(home, created.id);
+    const scratch = chatScratchDirectory(home, taskId);
     if (!existsSync(scratch)) throw new Error('The scratch copy is missing after the turn.');
     const checkDirectory = join(options.workDirectory, 'checks', task.id);
     copyTree(scratch, checkDirectory);
     if (task.solution) placeHidden(repository, task.solution, task.hidden, checkDirectory);
     linkDependencies(repository, checkDirectory);
     result.checks = await runChecks(checkDirectory, task.checks, options.now, environment);
-    result.outcome = result.checks.every((check) => check.passed) ? 'passed' : 'failed';
+    result.outcome = gradable && result.checks.every((check) => check.passed) ? 'passed' : 'failed';
   } catch (error) {
     result.outcome = 'errored';
     result.turn.failure ??= {
@@ -514,7 +681,7 @@ async function sendAndWait(
   taskId: string,
   role: ChatRole,
   options: RunOptions,
-  start: () => Promise<CommandResult>,
+  start?: () => Promise<CommandResult>,
 ) {
   const source: WorkflowSource = {
     readThread: api.thread,
@@ -528,11 +695,11 @@ async function sendAndWait(
     },
   };
   const first = await api.thread(taskId);
-  const since = sinceNextTurn(first);
+  const since = start ? sinceNextTurn(first) : 0;
   const follow = followWorkflow(source, first, { since, deadlineMs: options.timeoutMs, clock });
   const began = options.now();
-  const sent = await start();
-  if (sent.outcome !== 'applied') {
+  const sent = await start?.();
+  if (sent && sent.outcome !== 'applied') {
     follow.stop();
     return {
       state: 'failed' as const,
@@ -543,14 +710,44 @@ async function sendAndWait(
       text: '',
     };
   }
-  const end = await follow.done.finally(follow.stop);
+  let end = await follow.done.finally(follow.stop);
+  // Allow only the controller's pinned checks. A changed command or a client ask stops work.
+  const approved = new Set<string>();
+  while (
+    end.state === 'waiting' &&
+    end.on === 'checks' &&
+    options.now() - began < options.timeoutMs
+  ) {
+    const pending = await api.thread(taskId);
+    const ask = pending.thread.checks?.ask;
+    // A check ask belongs to the thread. The controller matches its request ID across lanes.
+    const turnId = pending.turns.at(-1)?.id;
+    if (!ask || ask.changed.length || !turnId || approved.has(ask.requestId)) break;
+    approved.add(ask.requestId);
+    await api.run('ResolveChatPermission', {
+      taskId,
+      turnId,
+      requestId: ask.requestId,
+      choice: 'allow-thread',
+    });
+    const resumed = followWorkflow(source, await api.thread(taskId), {
+      since,
+      deadlineMs: Math.max(1, options.timeoutMs - (options.now() - began)),
+      clock,
+    });
+    end = await resumed.done.finally(resumed.stop);
+  }
   const timedOut = end.state === 'blocked' && end.reason === 'deadline';
   // The wall time of a workflow that hit the limit is the limit, not the wait for it to stop.
   const limitWallMs = Math.max(0, Math.round(options.now() - began));
   if (end.state === 'waiting' || end.state === 'blocked') {
-    const open = (await api.thread(taskId)).thread.activeTurnId;
-    if (open) {
-      await api.send('StopChatTurn', { taskId, turnId: open });
+    const { thread, turns } = await api.thread(taskId);
+    const open = thread.activeTurnId ?? turns.at(-1)?.id;
+    const plan = thread.plan;
+    const activePlan = plan?.phase === 'running' || plan?.phase === 'proposed';
+    if (activePlan || open) {
+      if (activePlan) await api.send('CancelChatPlan', { taskId, planId: plan.planId });
+      else await api.send('StopChatTurn', { taskId, turnId: open });
       // A stopped turn settles quickly. If it does not, the record keeps the outcome without it.
       const settling = followWorkflow(source, await api.thread(taskId), {
         since,
@@ -588,8 +785,9 @@ async function sendAndWait(
     state,
     failure,
     wallMs,
-    tokensIn: settled?.stats?.tokensIn ?? null,
-    tokensOut: settled?.stats?.tokensOut ?? null,
+    ...tokenTotals(
+      api.turns(taskId).filter((turn) => turn.sequence >= since && turn.role !== 'ask'),
+    ),
     text: message?.text ?? '',
   };
 }

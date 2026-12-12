@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PlanRecipeGraphSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { CheckResultSchema } from './checks.ts';
 
@@ -7,6 +8,7 @@ import { CheckResultSchema } from './checks.ts';
 // as an exclusion with its reason, so a reader can count what was left out.
 
 const count = z.number().int().nonnegative();
+const ordinal = z.number().int().positive();
 
 // The four setups a comparison runs. A run file names the one it was recorded under.
 export const CONFIGURATIONS = ['subscription-alone', 'crew', 'crew-two-accounts', 'local'] as const;
@@ -44,12 +46,16 @@ const CrewTurnSchema = z.strictObject({
   sequence: count,
   role: z.string(),
   ...AccountSchema.shape,
+  slice: ordinal.optional(),
+  step: z.string().optional(),
   model: z.string(),
+  effort: z.string().optional(),
   state: z.string(),
   stopReason: z.enum(['done', 'stopped', 'limit', 'error']).nullable(),
   wallMs: count,
   tokensIn: count.nullable(),
   tokensOut: count.nullable(),
+  findings: count.nullable().optional(),
 });
 
 /**
@@ -86,8 +92,15 @@ export type CrewTask = z.infer<typeof CrewTaskSchema>;
 export const RunCrewSchema = z.strictObject({
   name: z.string(),
   members: z.array(
-    z.strictObject({ role: z.string(), family: z.string(), model: z.string(), effort: z.string() }),
+    z.strictObject({
+      role: z.string(),
+      name: z.string().optional(),
+      family: z.string(),
+      model: z.string(),
+      effort: z.string(),
+    }),
   ),
+  graph: PlanRecipeGraphSchema.optional(),
   /** True when set 2 holds a second OpenAI and a second Anthropic account. */
   secondAccounts: z.boolean(),
   /** How the runner chooses for the person, in words. Null when it chooses nothing. */
@@ -107,6 +120,7 @@ const ReviewSchema = z.strictObject({
 
 export const TaskResultSchema = z.strictObject({
   taskId: z.string(),
+  repetition: ordinal.optional(),
   difficulty: z.enum(['easy', 'medium', 'hard']),
   /** False when the task carries no verification record and was named by id. */
   verified: z.boolean(),
@@ -155,6 +169,13 @@ export const ExclusionSchema = z.strictObject({
 });
 export type Exclusion = z.infer<typeof ExclusionSchema>;
 
+const RulesSchema = z.strictObject({
+  mode: z.enum(['off', 'v1', 'v2']),
+  catalogueVersion: count,
+  digest: z.string().min(1),
+});
+type Rules = z.infer<typeof RulesSchema>;
+
 export const RunReportSchema = z.strictObject({
   version: z.literal(1),
   runId: z.string(),
@@ -164,6 +185,8 @@ export const RunReportSchema = z.strictObject({
   mode: z.enum(['scripted', 'live']),
   /** The setup this run was recorded under. Missing in a run that is not part of a comparison. */
   configuration: z.enum(CONFIGURATIONS).optional(),
+  rules: RulesSchema.optional(),
+  repeat: ordinal.optional(),
   selection: z.strictObject({ family: z.string(), model: z.string(), effort: z.string() }),
   reviewStep: z.boolean(),
   /** Present in a crew run only. */
@@ -211,6 +234,18 @@ export function summarize(report: RunReport) {
 const cell = (value: string | number | null, unknown = 'unknown') =>
   value === null ? unknown : String(value).replace(/\|/g, '/').replace(/\s+/g, ' ');
 const seconds = (ms: number) => (ms / 1000).toFixed(1);
+const rulesLabel = (rules: Rules) =>
+  `rules ${rules.mode}, catalogue ${rules.catalogueVersion}, ${cell(rules.digest)}`;
+const taskLabel = ({ taskId, repetition }: TaskResult) =>
+  repetition === undefined ? cell(taskId) : `${cell(taskId)} (repetition ${repetition})`;
+const tableLines = (
+  columns: readonly string[],
+  rows: readonly (readonly (string | number)[])[],
+) => [
+  `| ${columns.join(' | ')} |`,
+  `| ${columns.map(() => '---').join(' | ')} |`,
+  ...rows.map((row) => `| ${row.join(' | ')} |`),
+];
 
 export function renderMarkdown(report: RunReport): string {
   const { family, model, effort } = report.selection;
@@ -232,13 +267,15 @@ export function renderMarkdown(report: RunReport): string {
     `# Bench run ${report.runId}`,
     '',
     `${report.crew ? `Crew ${report.crew.name}` : `Family ${family}, model ${model}, effort ${effort}`}. Mode ${report.mode}. Started ${report.startedAt}${report.finishedAt ? '' : ', still running'}. Review step ${report.reviewStep ? 'on' : 'off'}. Permission policy ${report.permissionPolicy}.`,
+    ...(report.rules ? [`Recorded ${rulesLabel(report.rules)}.`] : []),
+    ...(report.repeat === undefined ? [] : [`Repetitions per task ${report.repeat}.`]),
     '',
     `| ${columns.join(' | ')} |`,
     `| ${columns.map(() => '---').join(' | ')} |`,
     ...report.results
       .map((result) =>
         [
-          result.verified ? result.taskId : `${result.taskId} (unverified)`,
+          result.verified ? taskLabel(result) : `${taskLabel(result)} (unverified)`,
           result.difficulty,
           cell(result.baseFailure, 'not recorded'),
           result.outcome,
@@ -283,7 +320,7 @@ export function renderMarkdown(report: RunReport): string {
       '| --- | --- | --- |',
       ...failures.map(
         (result) =>
-          `| ${result.taskId} | ${cell(result.turn.failure?.kind ?? null)} | ${cell(result.turn.failure?.message ?? null)} |`,
+          `| ${taskLabel(result)} | ${cell(result.turn.failure?.kind ?? null)} | ${cell(result.turn.failure?.message ?? null)} |`,
       ),
     );
   if (report.exclusions.length > 0)
@@ -303,35 +340,61 @@ export function renderMarkdown(report: RunReport): string {
 const accountName = (account: Account) => `${account.family} ${account.account}`;
 
 function crewLines(report: RunReport, crew: RunCrew): string[] {
+  const columns = [
+    'Task',
+    'Turn',
+    'Slice',
+    'Step',
+    'Role',
+    'Account',
+    'Model',
+    'Effort',
+    'State',
+    'Stop reason',
+    'Wall s',
+    'Tokens in',
+    'Tokens out',
+    'Findings',
+  ];
   const rows = report.results.flatMap((result) =>
-    (result.crew?.turns ?? []).map(
-      (turn) =>
-        `| ${result.taskId} | ${turn.sequence} | ${turn.role} | ${accountName(turn)} | ${cell(turn.model)} | ${turn.state} | ${cell(turn.stopReason)} | ${seconds(turn.wallMs)} |`,
-    ),
+    (result.crew?.turns ?? []).map((turn) => [
+      taskLabel(result),
+      turn.sequence,
+      cell(turn.slice ?? null, ''),
+      cell(turn.step ?? null, ''),
+      cell(turn.role),
+      cell(accountName(turn)),
+      cell(turn.model),
+      cell(turn.effort ?? null, ''),
+      cell(turn.state),
+      cell(turn.stopReason),
+      seconds(turn.wallMs),
+      cell(turn.tokensIn),
+      cell(turn.tokensOut),
+      cell(turn.findings ?? null, ''),
+    ]),
   );
   const notes = report.results.flatMap((result) => [
     ...(result.crew?.handoffs ?? []).map(
       (move) =>
-        `- ${result.taskId}: after turn ${move.afterSequence} the work moved from ${accountName(move.from)} to ${accountName(move.to)}, ${move.how}.`,
+        `- ${taskLabel(result)}: after turn ${move.afterSequence} the work moved from ${accountName(move.from)} to ${accountName(move.to)}, ${move.how}.`,
     ),
     ...(result.crew?.choices ?? []).map(
       (choice) =>
-        `- ${result.taskId}: continue on set ${choice.set} after turn ${choice.afterSequence}, answered by ${choice.source === 'person' ? 'me at the prompt' : 'the scripted run'}.`,
+        `- ${taskLabel(result)}: continue on set ${choice.set} after turn ${choice.afterSequence}, answered by ${choice.source === 'person' ? 'me at the prompt' : 'the scripted run'}.`,
     ),
     ...(result.stalls ?? []).map(
       (stall) =>
-        `- ${result.taskId}: stalled ${seconds(Math.max(0, Date.parse(stall.endedAt) - Date.parse(stall.startedAt)))} s at ${stall.at ? accountName(stall.at) : 'a limit'}, ${stall.end ?? 'ended'}.`,
+        `- ${taskLabel(result)}: stalled ${seconds(Math.max(0, Date.parse(stall.endedAt) - Date.parse(stall.startedAt)))} s at ${stall.at ? accountName(stall.at) : 'a limit'}, ${stall.end ?? 'ended'}.`,
     ),
   ]);
   return [
     '',
     '## Crew',
     '',
-    `${crew.name}: ${crew.members.map((member) => `${member.role} on ${member.family} ${member.model} at ${member.effort}`).join(', ')}. Second accounts ${crew.secondAccounts ? 'in set 2' : 'none'}.${crew.choiceRule ? ` ${crew.choiceRule}` : ''}`,
+    `${crew.name}: ${crew.members.map((member) => `${member.name ?? member.role} on ${member.family} ${member.model} at ${member.effort}`).join(', ')}. Second accounts ${crew.secondAccounts ? 'in set 2' : 'none'}.${crew.choiceRule ? ` ${crew.choiceRule}` : ''}`,
     '',
-    '| Task | Turn | Role | Account | Model | State | Stop reason | Wall s |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
-    ...rows,
+    ...tableLines(columns, rows),
     ...(notes.length ? ['', ...notes] : []),
   ];
 }
@@ -353,21 +416,65 @@ export const stalledMs = (result: Pick<TaskResult, 'stalls'>) =>
     0,
   );
 
-/** One line of the comparison: every run recorded under one configuration, added together. */
+function spread(values: readonly (number | null)[]) {
+  const sorted = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return {
+    min: sorted[0],
+    median: (sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2,
+    max: sorted[sorted.length - 1],
+    unknown: values.length - sorted.length,
+  };
+}
+
+function taskSpreads(results: readonly TaskResult[], repeatedRun: boolean) {
+  const byTask = new Map<string, TaskResult[]>();
+  for (const result of results) {
+    const attempts = byTask.get(result.taskId);
+    if (attempts) attempts.push(result);
+    else byTask.set(result.taskId, [result]);
+  }
+  return [...byTask]
+    .filter(([, attempts]) => repeatedRun || attempts.length > 1)
+    .map(([taskId, attempts]) => {
+      const outcomes = { passed: 0, failed: 0, errored: 0, 'timed-out': 0 };
+      for (const attempt of attempts) outcomes[attempt.outcome] += 1;
+      return {
+        taskId,
+        attempts: attempts.length,
+        outcomes,
+        wallMs: spread(attempts.map((attempt) => attempt.wallMs)),
+        tokensIn: spread(attempts.map((attempt) => attempt.tokensIn)),
+        tokensOut: spread(attempts.map((attempt) => attempt.tokensOut)),
+      };
+    });
+}
+
+/** Add together runs recorded with the same configuration and rules. */
 export function compare(reports: readonly RunReport[]) {
   return CONFIGURATIONS.flatMap((configuration) => {
-    const runs = reports.filter((report) => report.configuration === configuration);
-    if (runs.length === 0) return [];
-    // A scripted run says nothing about a model, so it never shares a row with a live one.
-    if (new Set(runs.map((run) => run.mode)).size > 1)
-      throw new Error(`Configuration ${configuration} mixes scripted and live runs.`);
-    const results = runs.flatMap((report) => report.results);
-    const solved = results.filter((result) => result.outcome === 'passed').length;
-    const spend = sum(results.map((result) => result.spendUsd ?? null));
-    return [
-      {
+    const byRules = new Map<string, RunReport[]>();
+    for (const report of reports) {
+      if (report.configuration !== configuration) continue;
+      const rules = report.rules;
+      const key = JSON.stringify(rules ? [rules.mode, rules.catalogueVersion, rules.digest] : []);
+      const runs = byRules.get(key);
+      if (runs) runs.push(report);
+      else byRules.set(key, [report]);
+    }
+    return [...byRules.values()].map((runs) => {
+      const { mode, rules } = runs[0];
+      // A scripted run says nothing about a model, so it never shares a row with a live one.
+      if (runs.some((run) => run.mode !== mode))
+        throw new Error(`Configuration ${configuration} mixes scripted and live runs.`);
+      const results = runs.flatMap((report) => report.results);
+      const solved = results.filter((result) => result.outcome === 'passed').length;
+      const spend = sum(results.map((result) => result.spendUsd ?? null));
+      return {
         configuration,
-        scripted: runs[0]?.mode === 'scripted',
+        rules,
+        scripted: mode === 'scripted',
         /** Set 2 moves a scripted run answered for the person. Zero in a live run. */
         scriptedClicks: results.reduce(
           (total, result) =>
@@ -389,8 +496,12 @@ export function compare(reports: readonly RunReport[]) {
         },
         wallMs: results.reduce((total, result) => total + result.wallMs, 0),
         stalledMs: results.reduce((total, result) => total + stalledMs(result), 0),
-      },
-    ];
+        taskSpreads: taskSpreads(
+          results,
+          runs.some((run) => (run.repeat ?? 1) > 1),
+        ),
+      };
+    });
   });
 }
 
@@ -398,6 +509,14 @@ const known = (value: { total: number; unknown: number }, tasks: number) =>
   value.unknown === tasks
     ? 'not reported'
     : `${value.total}${value.unknown > 0 ? ` (${value.unknown} unreported)` : ''}`;
+
+const spreadText = (
+  value: ReturnType<typeof spread>,
+  format: (value: number) => string = String,
+) =>
+  value === null
+    ? 'not reported'
+    : `${[value.min, value.median, value.max].map(format).join(' / ')}${value.unknown > 0 ? ` (${value.unknown} unreported)` : ''}`;
 
 export function renderComparison(reports: readonly RunReport[]): string {
   const unlabeled = reports.filter((report) => report.configuration === undefined);
@@ -414,8 +533,11 @@ export function renderComparison(reports: readonly RunReport[]): string {
     'Stalled at limits',
   ];
   const minutes = (ms: number) => `${(ms / 60_000).toFixed(1)} min`;
-  const rows = compare(reports).map((row) => [
-    `${LABELS[row.configuration]}${row.scripted ? ' (scripted)' : ''}${row.scriptedClicks > 0 ? ` (${row.scriptedClicks} scripted set 2 clicks)` : ''}`,
+  const comparison = compare(reports);
+  const label = (row: (typeof comparison)[number]) =>
+    `${LABELS[row.configuration]}${row.rules ? ` (${rulesLabel(row.rules)})` : ''}${row.scripted ? ' (scripted)' : ''}`;
+  const rows = comparison.map((row) => [
+    `${label(row)}${row.scriptedClicks > 0 ? ` (${row.scriptedClicks} scripted set 2 clicks)` : ''}`,
     `${row.ran} of ${row.requested}`,
     String(row.solved),
     row.solved === 0
@@ -428,9 +550,44 @@ export function renderComparison(reports: readonly RunReport[]): string {
     minutes(row.wallMs),
     minutes(row.stalledMs),
   ]);
-  return `${[
-    `| ${columns.join(' | ')} |`,
-    `| ${columns.map(() => '---').join(' | ')} |`,
-    ...rows.map((row) => `| ${row.join(' | ')} |`),
-  ].join('\n')}\n`;
+  const lines = tableLines(columns, rows);
+  const repeated = comparison.flatMap((row) =>
+    row.taskSpreads.map((task) => [
+      label(row),
+      cell(task.taskId),
+      task.attempts,
+      task.outcomes.passed,
+      task.outcomes.failed,
+      task.outcomes.errored,
+      task.outcomes['timed-out'],
+      spreadText(task.wallMs, seconds),
+      spreadText(task.tokensIn),
+      spreadText(task.tokensOut),
+    ]),
+  );
+  if (repeated.length > 0) {
+    lines.push(
+      '',
+      '## Repeated tasks',
+      '',
+      'Wall time and tokens show the minimum, median and maximum across reported attempts.',
+      '',
+      ...tableLines(
+        [
+          'Configuration',
+          'Task',
+          'Attempts',
+          'Solved',
+          'Failed',
+          'Errored',
+          'Timed out',
+          'Wall s',
+          'Tokens in',
+          'Tokens out',
+        ],
+        repeated,
+      ),
+    );
+  }
+  return `${lines.join('\n')}\n`;
 }
