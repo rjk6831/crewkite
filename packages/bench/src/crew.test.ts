@@ -14,6 +14,7 @@ import {
   scriptedLimits,
   scriptedSecondAccounts,
   secondAccountsProblem,
+  withScriptedLimits,
 } from './crew.ts';
 import { TaskSchema } from './manifest.ts';
 import { RunReportSchema, renderComparison, renderMarkdown } from './report.ts';
@@ -440,13 +441,20 @@ test('Solo counts gate fixes and a failed visible check cannot pass on grading a
     self: project,
     workDirectory: createWorkDirectory(),
     selection: { family: 'openai', model: 'scripted-openai', effort: 'default' },
-    tasks: [TaskSchema.parse({ ...visible, id: 'fixed' }), TaskSchema.parse(visible)],
-    scripted: (task, role, route) => ({
-      ...(role === 'fixer' && task.id === 'fixed'
-        ? oraclePlan(project)(task, 'assistant', route)
-        : { steps: [{ kind: 'text', itemId: 'reply', chunks: ['No change.'] }] }),
-      tokens: { in: 20, out: 10 },
-    }),
+    tasks: [
+      TaskSchema.parse({ ...visible, id: 'fixed' }),
+      TaskSchema.parse(visible),
+      TaskSchema.parse({ ...visible, id: 'capped-fix' }),
+    ],
+    scripted: withScriptedLimits(
+      (task, role, route) => ({
+        ...(role === 'fixer' && task.id === 'fixed'
+          ? oraclePlan(project)(task, 'assistant', route)
+          : { steps: [{ kind: 'text', itemId: 'reply', chunks: ['No change.'] }] }),
+        tokens: { in: 20, out: 10 },
+      }),
+      (task, _route, role) => task.id === 'capped-fix' && role === 'fixer',
+    ),
     timeoutMs: 30000,
     runId: 'checks',
     now: Date.now,
@@ -455,6 +463,7 @@ test('Solo counts gate fixes and a failed visible check cannot pass on grading a
     report.results.map((row) => [row.outcome, row.checks[0]?.passed]),
     [
       ['passed', true],
+      ['failed', true],
       ['failed', true],
     ],
     JSON.stringify(report.results),

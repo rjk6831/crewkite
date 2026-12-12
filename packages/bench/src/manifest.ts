@@ -139,6 +139,14 @@ export function visibleTests(task: Task, project: string): string[] {
   if (task.visibleChecks)
     return task.visibleChecks.map((command) => command.trim().split(/\s+/).join(' '));
   return task.checks.flatMap(({ command, args }) => {
+    const line = [command, ...args].join(' ');
+    if (commandWords(line)?.length !== args.length + 1) return [];
+    if (
+      !task.hidden.length &&
+      (/^(npm|pnpm|yarn|bun) (run )?test([: ]|$)/.test(line) ||
+        (command === 'node' && args[0] === '--test'))
+    )
+      return [line];
     const file = args.at(-1);
     if (
       command !== 'node' ||
@@ -148,10 +156,7 @@ export function visibleTests(task: Task, project: string): string[] {
       !args.slice(0, -1).every((arg) => arg === '--test')
     )
       return [];
-    const line = [command, ...args].join(' ');
-    return !namesHidden(line, task.hidden) && commandWords(line)?.length === args.length + 1
-      ? [line]
-      : [];
+    return namesHidden(line, task.hidden) ? [] : [line];
   });
 }
 

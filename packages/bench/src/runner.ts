@@ -10,6 +10,7 @@ import {
   type ChatRole,
   ChatThreadReadSchema,
   type ChatTurn,
+  ChatTurnSchema,
   type CommandResult,
   CommandSchema,
   ConnectionsReadSchema,
@@ -111,7 +112,10 @@ export type RunOptions = {
 };
 
 /** Wraps the controller commands the harness needs. Reads carry no revision, as the CLI's do. */
-function connect(transport: Awaited<ReturnType<typeof connectController>>) {
+function connect(
+  transport: Awaited<ReturnType<typeof connectController>>,
+  store: Awaited<ReturnType<typeof startController>>['controller']['store'],
+) {
   const send = (command: string, payload: unknown): Promise<CommandResult> =>
     transport.command(
       CommandSchema.parse({
@@ -143,6 +147,12 @@ function connect(transport: Awaited<ReturnType<typeof connectController>>) {
   return {
     send,
     run,
+    // Thread reads page messages, but every page carries the same bounded tail of turns.
+    turns: (taskId: string) =>
+      store.db
+        .prepare('SELECT body FROM chat_turns WHERE task_id=? ORDER BY sequence')
+        .all(taskId)
+        .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string))),
     rules: () => read('ReadWritingRules', {}, WritingRulesReadSchema),
     thread: (taskId: string, beforeCursor?: string) =>
       read('ReadChatThread', { taskId, limit: 200, beforeCursor }, ChatThreadReadSchema),
@@ -257,23 +267,27 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
   const transport = await connectController({ ...readControllerEndpoint(home), actor });
   process.env.GIT_CEILING_DIRECTORIES = ceiling;
   const store = runtime.controller.store;
-  const restore: ReturnType<typeof store.writingRules> = [];
+  const saved = new Map(store.writingRules().map((row) => [row.ruleId, row]));
+  const restore: string[] = [];
   // The CLI exits synchronously on interruption. Restore a supplied home's switches then too.
   const restoreRules = () => {
     if (options.home && restore.length)
       store.transaction(() => {
-        for (const preference of restore) store.putWritingRule(preference);
+        for (const id of restore) {
+          const preference = saved.get(id);
+          if (preference) store.putWritingRule(preference);
+          else store.db.prepare('DELETE FROM writing_rules WHERE rule_id=?').run(id);
+        }
       });
   };
   try {
-    const api = connect(transport);
-    const saved = new Map(store.writingRules().map((row) => [row.ruleId, row]));
+    const api = connect(transport, store);
     store.transaction(() => {
       for (const { id: ruleId, defaultEnabled } of WRITING_RULES) {
         const enabled = mode !== 'off' && defaultEnabled;
         const prior = saved.get(ruleId) ?? { ruleId, enabled: defaultEnabled, updatedAt: started };
         if (enabled === prior.enabled) continue;
-        restore.push(prior);
+        restore.push(ruleId);
         store.putWritingRule({ ruleId, enabled, updatedAt: started });
       }
     });
@@ -566,11 +580,25 @@ async function runTask(
     result.tokensIn = final.tokensIn;
     result.tokensOut = final.tokensOut;
     const read = await api.thread(taskId);
-    const wrote = read.turns.some(
+    const turns = api.turns(taskId);
+    const wrote = turns.some(
       (value) => ['assistant', 'fixer'].includes(value.role) && value.state === 'done',
     );
     // A reviewer hitting a limit leaves completed work to grade. A failed gate stays failed.
-    const gradable = final.state === 'done' || (wrote && read.turns.at(-1)?.stopReason === 'limit');
+    const last = turns.at(-1);
+    const checks = read.thread.checks;
+    const cappedReview =
+      final.state === 'failed' &&
+      !read.thread.plan &&
+      wrote &&
+      last?.stopReason === 'limit' &&
+      (last.role === 'reviewer' || last.role === 'challenger') &&
+      checks?.items
+        .filter((item) => item.enabled)
+        .every(
+          (item) => checks.runs.findLast((run) => run.checkId === item.id)?.status === 'passed',
+        ) !== false;
+    const gradable = final.state === 'done' || cappedReview;
     if (options.crew) {
       // Long replies can push the first lane's findings out of the latest page.
       const messages = [...read.messages];
@@ -580,7 +608,7 @@ async function runTask(
         messages.push(...page.messages);
       }
       const record = crewRecord(
-        read.turns,
+        turns,
         choices,
         new Date(options.now()).toISOString(),
         (await api.connections()).connections,
@@ -687,6 +715,7 @@ async function sendAndWait(
   if (end.state === 'waiting' && end.on === 'checks') {
     const pending = await api.thread(taskId);
     const ask = pending.thread.checks?.ask;
+    // A check ask belongs to the thread. The controller matches its request ID across lanes.
     const turnId = pending.turns.at(-1)?.id;
     if (ask && !ask.changed.length && turnId) {
       await api.run('ResolveChatPermission', {
@@ -751,7 +780,9 @@ async function sendAndWait(
     state,
     failure,
     wallMs,
-    ...tokenTotals(read.turns.filter((turn) => turn.sequence >= since && turn.role !== 'ask')),
+    ...tokenTotals(
+      api.turns(taskId).filter((turn) => turn.sequence >= since && turn.role !== 'ask'),
+    ),
     text: message?.text ?? '',
   };
 }

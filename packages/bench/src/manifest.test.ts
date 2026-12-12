@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isVerified, loadTasks, TaskSchema } from './manifest.ts';
+import { isVerified, loadTasks, TaskSchema, visibleTests } from './manifest.ts';
 
 const hash = 'a'.repeat(40);
 const valid = {
@@ -123,4 +123,13 @@ test('every task shipped with the harness carries a verification record and a so
     assert.ok(task.verification?.failedOnBase.length, `${task.id} records no failing check`);
     assert.ok(task.verification?.baseFailure, `${task.id} records no base failure kind`);
   }
+});
+
+test('a task can name a test script without exposing a hidden suite', () => {
+  const task = TaskSchema.parse({
+    ...valid,
+    checks: [{ name: 'tests', command: 'pnpm', args: ['test'] }],
+  });
+  assert.deepEqual(visibleTests(task, import.meta.dirname), ['pnpm test']);
+  assert.deepEqual(visibleTests({ ...task, hidden: ['hidden.test.ts'] }, import.meta.dirname), []);
 });

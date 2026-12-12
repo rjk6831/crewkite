@@ -60,7 +60,7 @@ A task is one JSON file named `<id>.json`. The schema in `packages/bench/src/man
 - `solution`: the commit that holds the finished change.
 - `text`: what I ask the model for. I write it from the intent of the commit and never quote its diff. The schema refuses text that contains diff headers or hunk lines.
 - `hidden`: files that exist at the solution commit and are copied over the base before the checks run, such as the tests that describe the change. The model never sees them.
-- `visibleChecks`: optional commands for the working thread, such as `["node --test test/cart.test.ts"]`. I keep hidden paths and grading filters out of these commands. The controller also uses the project's detected lint and type checks. Without an explicit list the harness looks for simple Node test commands whose files are already in the base. The solution's hidden files go only into a separate grading copy after the work.
+- `visibleChecks`: optional commands for the working thread, such as `["node --test test/cart.test.ts"]`. I keep hidden paths and grading filters out of these commands. The controller also uses the project's detected lint and type checks. Without an explicit list the harness looks for simple Node test commands whose files are already in the base. Tasks without hidden files can also name a test script such as `pnpm test` or a Node test suite. The solution's hidden files go only into a separate grading copy after the work.
 - `checks`: commands run in the scratch copy, each with a command, arguments and a timeout. They run without a shell.
 - `difficulty` (easy, medium or hard) and `tags`.
 - `verification`: written by `pnpm bench verify --write`.
