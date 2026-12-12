@@ -478,6 +478,7 @@ export class Controller {
     buckets: Parameters<typeof googleUsageObservations>[0];
   };
   xaiUsageRead?: Promise<void>;
+  private xaiSeen?: { at: number; found: ReturnType<typeof resolveXaiClient> };
   usageRead?: {
     key: string;
     hash: string;
@@ -1655,6 +1656,7 @@ export class Controller {
         anthropic: this.store.creditSpending('anthropic'),
       },
       xai: this.store.xaiSetup(),
+      xaiDetected: this.xaiDetected(mode),
       windows: [
         ...this.store.list<Observation>('window').map((observation) => ({
           family: this.store.get<Route>('route', observation.routeId)?.family,
@@ -2539,6 +2541,7 @@ export class Controller {
         });
       },
       spawn: this.options.xaiSpawn,
+      models: () => this.store.xaiSetup().models,
     });
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
@@ -2594,8 +2597,30 @@ export class Controller {
     });
   }
 
+  /**
+   * The card needs a live look only while Grok is on, its terms are accepted and no client
+   * is saved yet. The look runs grok and hashes it, so it is skipped otherwise.
+   */
+  private xaiDetected(mode?: 'recorded') {
+    const setup = this.store.xaiSetup();
+    if (mode === 'recorded' || !setup.enabled || !setup.acknowledged || setup.client) return null;
+    return this.xaiResolution();
+  }
+
+  /** A look for grok, reused for 30 seconds so the catalog does not probe on every read. */
+  private xaiResolution() {
+    const now = Date.parse(this.now());
+    // A clock that stepped back makes the age negative. Look again then.
+    const age = now - (this.xaiSeen?.at ?? Number.NaN);
+    if (this.xaiSeen && age >= 0 && age < 30_000) return this.xaiSeen.found;
+    const found = resolveXaiClient();
+    this.xaiSeen = { at: now, found };
+    return found;
+  }
+
   private async connectXai(): Promise<CommandResult> {
     const found = resolveXaiClient();
+    this.xaiSeen = { at: Date.parse(this.now()), found };
     const client = found.client;
     if (!client) return { outcome: 'blocked', reason: 'client-missing', next: found.line };
     try {
