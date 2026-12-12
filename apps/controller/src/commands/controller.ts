@@ -2542,6 +2542,7 @@ export class Controller {
         });
       },
       spawn: this.options.xaiSpawn,
+      models: () => this.store.xaiSetup().models,
     });
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
