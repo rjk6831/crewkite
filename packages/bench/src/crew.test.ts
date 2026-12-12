@@ -500,4 +500,15 @@ test('read-only lanes contribute tokens and overlapping turns count once toward 
   assert.equal(result.crew.turns.length, 3);
   assert.equal(result.tokensIn, 30);
   assert.equal(result.wallMs, 175);
+  const skew = crewRecord(
+    [lane(0, 'assistant', 100, 200), lane(1, 'ask', 0, 150)],
+    [],
+    new Date(200).toISOString(),
+    [],
+  );
+  assert.equal(skew.wallMs, 200);
+  assert.deepEqual(
+    skew.crew.turns.map((turn) => turn.sequence),
+    [0, 1],
+  );
 });

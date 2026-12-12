@@ -18,6 +18,34 @@ For each task, family, model and effort, one run file records:
 
 A task that failed, errored, timed out or was left out appears in the file with its reason. The summary line counts requested, ran, passed, failed, errored, timed out and excluded tasks.
 
+## Direct client
+
+The direct arm sends the task on standard input to the installed Anthropic client in a clean copy. It uses the current sign-in and allows file edits. The model and effort in the run file are the requested values. The dry run lists each snapshot without starting a client.
+
+```sh
+pnpm bench --configuration claude-code --model "$MODEL" --effort high --dry-run
+```
+
+A failed client can still leave a diff. I grade those edits and keep the failure. Input totals include Anthropic cache reads and writes. Older reports get a separate row when their counts predate that change.
+
+## Measuring the final diff
+
+I measure the answer on a separate copy before the grading files go in. The same code runs for a thread and for the direct Anthropic client. Git counts changed files and lines added and removed, with renames counted as a removal and an addition. New ignored files stay out. A binary file counts once and adds no lines. New dependencies are distinct package names added to the root pnpm or npm lockfile, including transitive dependencies. An upgrade alone adds none.
+
+I run the project's Biome lint or check and TypeScript no-emit commands on the base and the answer with the same installed tools. The harness reads simple `lint` and `typecheck` or `types` scripts. It does not execute arbitrary wrappers. Matching a diagnostic by path, rule or code and message keeps a line shift from counting as a new error. A second occurrence still counts. When an edit changes a package manifest, workspace definition or lockfile, I leave both diagnostic totals unknown. The installed packages can only represent one side.
+
+I pin Semgrep 1.189.0 and the [local rules](../packages/bench/semgrep.yml) so every configuration gets the same checks even when the registry changes. The scanner belongs to the bench. Install it in a separate environment and keep its executable on PATH for the run.
+
+```sh
+python3 -m venv internal/bench-tools
+internal/bench-tools/bin/python -m pip install -r packages/bench/requirements.txt
+export PATH="$PWD/internal/bench-tools/bin:$PATH"
+```
+
+For a live run I scan only changed JavaScript and TypeScript files on each side. The rules flag direct eval, assignment to innerHTML and debugger statements. I compare matched bytes by path and rule and count new matches by severity. These rules cover a small set of mistakes. They cannot establish that a change is safe.
+
+A missing tool, an unsupported command or lockfile, or an incomplete scan leaves the corresponding measure unknown. A scripted run leaves the scanner field unknown. Older run files have no quality field.
+
 ## Running it
 
 From the repository root:
@@ -41,7 +69,7 @@ Other options:
 - `--review` runs a review turn on each finished task and records its findings.
 - `--timeout-minutes <n>` limits the work turn and whatever it starts. The default is 30.
 - `--out <folder>` sets where the run files go. The default is `internal/bench`.
-- `--keep` keeps the work folder with each task's scratch copy and check copy. Without it, the folder is removed when the run ends, and also when I stop the run with Ctrl+C.
+- `--keep` keeps each task's scratch copy. A check copy with hidden files is removed before the next attempt. Without it, the folder is removed when the run ends, and also when I stop the run with Ctrl+C.
 - `--allow-all` sets the permission policy to allow all, as described above.
 - `--crew <file>`, `--home <folder>` and `--dry-run` belong to the two crew configurations and are described under Running a crew.
 - `--configuration <name>` records which setup the run belongs to, for the comparison below. The names are `subscription-alone`, `crew`, `crew-two-accounts` and `local`.

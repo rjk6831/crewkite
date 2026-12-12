@@ -173,3 +173,21 @@ test('project test runners use their task arguments and hidden suites need a nam
     explicit,
   );
 });
+
+test('a hidden filename excludes that path and leaves files with a common suffix visible', () => {
+  const task = TaskSchema.parse({
+    ...valid,
+    hidden: ['test.ts'],
+    visibleChecks: ['node --test ./manifest.test.ts'],
+  });
+  assert.deepEqual(visibleTests(task, import.meta.dirname), ['node --test ./manifest.test.ts']);
+  assert.throws(
+    () =>
+      TaskSchema.parse({
+        ...valid,
+        hidden: ['manifest.test.ts'],
+        visibleChecks: ['node --test ./manifest.test.ts'],
+      }),
+    /hidden paths/,
+  );
+});
