@@ -167,6 +167,21 @@ const request: ChatTurnRequest = {
   connection: record,
 };
 
+test('a missing packaged helper leaves no Google connection to clean up', async (t) => {
+  const { controller, command } = await setup(t, {
+    googleProjectKeys: { ...fixtureKeys(), available: () => false },
+  });
+  const result = await controller.execute(
+    command('AddConnection', { family: 'google' }, 0),
+    'local-owner',
+  );
+  assert.equal(result.reason, 'profile-unavailable');
+  assert.equal(
+    controller.store.connections().some((item) => item.backend === 'google-api'),
+    false,
+  );
+});
+
 test('restart proves the saved key again and a missing helper stops setup before a request', async () => {
   const vault = fixtureKeys();
   const initial = new GoogleApi(async () => metadata(), vault);

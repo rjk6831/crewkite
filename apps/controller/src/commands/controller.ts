@@ -1057,6 +1057,7 @@ export class Controller {
       // to IdPrefix and to the testkit ID helper.
       id: () => `con_${this.id('msg').slice(4)}`,
       client: {
+        projectKeysAvailable: () => this.googleApi.available(),
         forgetProjectKey: (id) => this.googleApi.forget(id),
         prepare: (connection) => {
           if (connection.backend === 'google-api') return;

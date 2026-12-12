@@ -56,7 +56,7 @@ export const connectionsHelp = `Usage: crewkite connections [--json] [--home pat
 An API connection bills the provider's API rates to your own key. Each provider runs on your
 subscription unless you assign a connection to a thread or a role with crewkite thread use-api.
 For Google, run the printed block only with your own paid project key. Professional use, age
-18 or older, supported regions only. The key lasts for this controller session. The block calls
+18 or older, supported regions only. The packaged Mac app saves the key in Keychain. The block calls
 connections authorize <connection-id> --confirm with the key on stdin. It checks model access
 without a prompt. Google bills the project and sets its quota. Text only, default effort.
 For OpenAI and Anthropic, add prints the sign-in line for the connection's own client profile. Run it in your terminal,
@@ -111,8 +111,8 @@ export function connectionsText(read: ConnectionsRead, home?: string): string {
     .map((connection) => {
       const line =
         connection.backend === 'google-api' && home
-          ? connection.readiness === 'disconnected'
-            ? `crewkite connections check ${connection.connectionId}`
+          ? connection.proofGeneration > 0
+            ? `crewkite connections check ${connection.connectionId} --home '${home.replaceAll("'", "'\\''")}'`
             : googleBlock(connection.connectionId, home)
           : read.loginLines.find((row) => row.connectionId === connection.connectionId)?.line;
       const second = isSecondAccount(connection);

@@ -273,6 +273,7 @@ export class ConnectionsRefused extends Error {
  * connection's own profile folder and never touches a sign-in CrewKite does not own.
  */
 export type ConnectionClient = {
+  projectKeysAvailable?: () => boolean;
   forgetProjectKey?: (id: string) => void;
   /** Makes the profile folder, private to the person, before anyone signs in there. */
   prepare: (connection: Connection) => void;
@@ -428,6 +429,11 @@ export class Connections {
       all.some((value) => value.family === family && value.billingMode === 'subscription')
     )
       throw new ConnectionsRefused('second-account-taken', CONNECTION_COPY.secondAccountTaken);
+    if (family === 'google' && !this.client.projectKeysAvailable?.())
+      throw new ConnectionsRefused(
+        'profile-unavailable',
+        'Add a Google project key in the packaged Mac app with Keychain available.',
+      );
     const connectionId = this.id();
     const prefix = billingMode === 'api' ? 'api' : 'account';
     const connection: Connection = {

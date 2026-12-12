@@ -124,6 +124,10 @@ export class GoogleApi {
     this.keys.clear();
   }
 
+  available() {
+    return this.vault.available();
+  }
+
   forget(id: string) {
     this.vault.forget(id);
     this.clear(id);
