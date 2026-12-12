@@ -1,14 +1,17 @@
 import { useId, useState } from 'react';
-import { connectXaiPreview, setXaiPreview } from '../thread/commands.ts';
+import { connectXaiPreview, setXaiPreview, signOutXaiPreview } from '../thread/commands.ts';
 import { XAI_USAGE_UNREPORTED, xaiUnknownCard, xaiUsageCards } from '../usage-presentation.ts';
 import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 
 const INCLUDED = 'With credit spending off, turns run on the models the Grok client lists.';
 
+const SIGN_OUT =
+  'Sign out disconnects CrewKite from Grok. It does not run `grok logout`, so the Grok client stays signed in.';
+
 const PREVIEW =
   'Grok Build is a preview. It is not qualified, and an xAI terms review is still pending.';
 
-// The card shows a path under the home the way the other client cards do, with ~.
+// No shared helper shortens a path in the renderer, so this card writes the home as ~.
 const shortHome = (text: string) => text.replace(/(^|\s)\/(?:Users|home)\/[^/\s]+(?=\/)/g, '$1~');
 
 export function XaiCard({ workspace, entry, now }: CardProps) {
@@ -58,6 +61,19 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
         );
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'Connect Grok did not finish.');
+    } finally {
+      setConnecting(false);
+    }
+  }
+  async function signOut() {
+    if (!source) return;
+    setConnecting(true);
+    setFailure(null);
+    setChecked(null);
+    try {
+      await signOutXaiPreview(source);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'Sign out did not finish.');
     } finally {
       setConnecting(false);
     }
@@ -115,7 +131,21 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
                   ? 'Connecting…'
                   : 'Connect Grok'}
             </button>
+            {connected && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={!source || !live || connecting}
+                  onClick={() => void signOut()}
+                >
+                  Sign out
+                </button>
+              </>
+            )}
           </p>
+          {connected && <small className="st-hint">{SIGN_OUT}</small>}
           {checked && (
             <p className="st-note" role="status">
               {checked}

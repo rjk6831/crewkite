@@ -329,6 +329,9 @@ export const setXaiPreview = (source: ThreadSource, enabled: boolean, acknowledg
 
 export const connectXaiPreview = (source: ThreadSource) =>
   run(source, 'ConnectXai', ConnectXaiPayloadSchema.parse({}));
+/** Ends CrewKite's connection to Grok. The Grok client stays signed in. */
+export const signOutXaiPreview = (source: ThreadSource) =>
+  run(source, 'SignOutProvider', { family: 'xai' });
 
 /** The billing connections, with one thread's assignments when `taskId` is given. */
 export const readConnections = (source: ThreadSource, taskId?: string): Promise<ConnectionsRead> =>
