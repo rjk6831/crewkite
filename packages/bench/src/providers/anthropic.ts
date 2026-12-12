@@ -1,10 +1,11 @@
-import { type ChildProcessByStdio, spawn } from 'node:child_process';
+import { type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, sep } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { type ChatModelSelection, ChatModelSelectionSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 
+export const DIRECT_SUBSCRIPTION = 'claude.ai';
 export const DIRECT_CONFIGURATION = 'claude-code' as const;
 export const DirectSelectionSchema = ChatModelSelectionSchema.extend({
   family: z.literal('anthropic'),
@@ -108,22 +109,48 @@ export async function runDirectClient(options: {
       return fail('configuration', 'The project instructions could not be read.');
   }
   const missing = () => fail('client-missing', 'The Anthropic client could not start.');
+  const env = {
+    HOME,
+    PATH: PATH?.split(delimiter).filter(isAbsolute).join(delimiter) || '/usr/bin:/bin',
+    LANG: 'C',
+    GIT_CEILING_DIRECTORIES: options.ceiling,
+    DISABLE_UPDATES: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  };
+  const client = options.executable ?? 'claude';
+  // The installed client can resolve an API key even when the environment supplies none.
+  const status = spawnSync(client, ['auth', 'status'], {
+    cwd: options.directory,
+    env,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'utf8',
+    timeout: 5000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 65536,
+  });
+  if (status.error) return missing();
+  const unsigned = () =>
+    fail('subscription-required', 'The direct run needs a subscription sign-in.');
+  try {
+    const account = JSON.parse(status.stdout);
+    if (
+      status.status !== 0 ||
+      account?.authMethod !== DIRECT_SUBSCRIPTION ||
+      (account.loggedIn !== undefined && account.loggedIn !== true)
+    )
+      return unsigned();
+  } catch {
+    return unsigned();
+  }
   let child: ChildProcessByStdio<Writable, Readable, null>;
   try {
-    child = spawn(options.executable ?? 'claude', args, {
+    child = spawn(client, args, {
       cwd: options.directory,
       detached: true,
       stdio: ['pipe', 'pipe', 'ignore'],
-      env: {
-        HOME,
-        PATH: PATH?.split(delimiter).filter(isAbsolute).join(delimiter) || '/usr/bin:/bin',
-        LANG: 'C',
-        GIT_CEILING_DIRECTORIES: options.ceiling,
-        DISABLE_UPDATES: '1',
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
-        CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-      },
+      env,
     });
   } catch {
     return missing();

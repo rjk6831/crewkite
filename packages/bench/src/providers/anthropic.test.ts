@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
@@ -12,6 +12,10 @@ function fixture(t: TestContext) {
   writeFileSync(
     executable,
     `#!/usr/bin/env node
+if (process.argv[2]==='auth') {
+  console.log(JSON.stringify({authMethod:'claude.ai',loggedIn:true}));
+  process.exit(0);
+}
 const { output, code } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 process.stdout.write(output === 'oversize' ? Buffer.alloc(17 * 1024 * 1024) : output);
 process.exitCode = code;
@@ -69,4 +73,25 @@ test('a missing client, timeout and cancellation each report why the task stoppe
   controller.abort();
   assert.equal((await cancelled).failure?.kind, 'stopped');
   assert.equal(process.listenerCount('exit'), before);
+});
+
+test('a direct prompt never reaches an API key or a signed-out client', async (t) => {
+  const options = fixture(t);
+  for (const status of [
+    { authMethod: 'api_key' },
+    { authMethod: 'claude.ai', loggedIn: false },
+    { authMethod: 'none' },
+    {},
+  ]) {
+    writeFileSync(
+      options.executable,
+      `#!/usr/bin/env node
+if (process.argv[2] !== 'auth' || process.argv[3] !== 'status') require('node:fs').writeFileSync('sent','yes');
+console.log(JSON.stringify(${JSON.stringify(status)}));
+`,
+    );
+    const result = await runDirectClient({ ...options, text: 'Fix the total.' });
+    assert.equal(result.failure?.kind, 'subscription-required');
+    assert.equal(existsSync(join(options.directory, 'sent')), false);
+  }
 });

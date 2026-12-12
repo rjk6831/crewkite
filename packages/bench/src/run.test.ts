@@ -18,7 +18,7 @@ import { chatScratchDirectory } from '@crewkite/controller';
 import { main } from './cli.ts';
 import type { Task } from './manifest.ts';
 import { TaskSchema } from './manifest.ts';
-import { DIRECT_CONFIGURATION } from './providers/anthropic.ts';
+import { DIRECT_CONFIGURATION, DIRECT_SUBSCRIPTION } from './providers/anthropic.ts';
 import { compare, RunReportSchema, writeRun } from './report.ts';
 import { runBench, selectTasks } from './runner.ts';
 import type { ScriptedPlan } from './scripted.ts';
@@ -359,6 +359,7 @@ test('the direct client edits the base alone and the same hidden check grades it
   writeFileSync(
     peer,
     `#!/usr/bin/env node
+if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const args=process.argv.slice(2);
@@ -431,6 +432,7 @@ test('a failed client leaves a graded edit but cannot solve the task', async (t)
   writeFileSync(
     peer,
     `#!/usr/bin/env node
+if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
 import {writeFileSync} from 'node:fs';
 writeFileSync('b.txt','right\\n');
 console.log(JSON.stringify({type:'result',subtype:'error',is_error:true,duration_ms:12,usage:{input_tokens:5,output_tokens:3}}));
