@@ -180,7 +180,7 @@ export function describeLaunch(input: {
       : 'Choice: none. The runner sends nothing for the person.',
     `Home: ${input.home ?? 'a new folder under the system temporary directory, removed when the run ends'}`,
     `Permission policy: ${input.permissionPolicy}`,
-    `Launches: ${input.tasks.length * (input.repeat ?? 1)}, each a new thread on set 1, in this order.`,
+    `Launches: ${input.tasks.length * (input.repeat ?? 1)}, each a new thread on set 1. Attempts per task: ${input.repeat ?? 1}. Finish each task before starting the next.`,
     ...input.tasks.map((task) => `  ${task}: ${membersOf(setup.crew).map(place).join(', ')}`),
     ...(input.excluded.length > 0 ? [`Left out before the run: ${input.excluded.join(', ')}`] : []),
   ];

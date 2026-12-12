@@ -147,3 +147,29 @@ test('a hidden overlay on an existing file rules out test discovery in a visible
     );
   }
 });
+
+test('project test runners use their task arguments and hidden suites need a named base file', (t) => {
+  const project = mkdtempSync(join(tmpdir(), 'visible-tests-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  writeFileSync(join(project, 'test_queue.py'), '');
+  const commands = [
+    'python3 -m pytest',
+    'cargo test',
+    'go test ./...',
+    'make test',
+    'pytest test_queue.py',
+  ];
+  const checks = commands.map((line) => {
+    const [command, ...args] = line.split(' ');
+    return { name: line, command, args };
+  });
+  const task = TaskSchema.parse({ ...valid, checks });
+  assert.deepEqual(visibleTests(task, project), commands);
+  const mixed = { ...task, hidden: ['test_grading.py'] };
+  assert.deepEqual(visibleTests(mixed, project), ['pytest test_queue.py']);
+  const explicit = ['python3 -m pytest test_queue.py'];
+  assert.deepEqual(
+    visibleTests(TaskSchema.parse({ ...mixed, visibleChecks: explicit }), project),
+    explicit,
+  );
+});

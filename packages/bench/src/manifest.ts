@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { commandWords } from '@crewkite/contracts';
 import { z } from 'zod';
@@ -56,6 +56,24 @@ export type Verification = z.infer<typeof VerificationSchema>;
 // A task text states the intent. A pasted patch would hand over the answer.
 const DIFF_LINE = /^(diff --git |@@ -\d|\+\+\+ [ab/]|--- [ab/])/m;
 
+// A runner that discovers tests can pick up a file the grading copy replaces.
+function singleTest(words: string[]) {
+  const path = words.at(-1);
+  if (
+    !path ||
+    !relativePath.safeParse(path).success ||
+    !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(path)
+  )
+    return false;
+  const runner = words.slice(0, -1).join(' ');
+  return (
+    ((runner === 'node' || runner === 'node --test') && /\.[cm]?[jt]sx?$/.test(path)) ||
+    (['pytest', 'python', 'python3', 'python -m pytest', 'python3 -m pytest'].includes(runner) &&
+      path.endsWith('.py')) ||
+    (runner === 'go test' && path.endsWith('_test.go'))
+  );
+}
+
 export const TaskSchema = z
   .strictObject({
     id: z
@@ -101,18 +119,12 @@ export const TaskSchema = z
   .superRefine((task, context) => {
     for (const command of task.visibleChecks ?? []) {
       const words = commandWords(command);
-      const explicitFile =
-        words &&
-        words[0] === 'node' &&
-        (words.length === 2 || (words.length === 3 && words[1] === '--test')) &&
-        /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.[cm]?[jt]sx?$/.test(words.at(-1) ?? '') &&
-        relativePath.safeParse(words.at(-1)).success;
-      if (!words || namesHidden(command, task.hidden) || (task.hidden.length && !explicitFile))
+      if (!words || namesHidden(command, task.hidden) || (task.hidden.length && !singleTest(words)))
         context.addIssue({
           code: 'custom',
           path: ['visibleChecks'],
           message:
-            'Use a plain command without hidden paths. For a hidden suite, name one visible Node file per command.',
+            'Use a plain command without hidden paths. For a hidden suite, name one visible test file per command.',
         });
     }
     if (task.hidden.length > 0 && !task.solution)
@@ -156,22 +168,13 @@ export function visibleTests(task: Task, project: string): string[] {
   return task.checks.flatMap(({ command, args }) => {
     const line = [command, ...args].join(' ');
     if (commandWords(line)?.length !== args.length + 1) return [];
-    if (
-      !task.hidden.length &&
-      (/^(npm|pnpm|yarn|bun) (run )?test([: ]|$)/.test(line) ||
-        (command === 'node' && args[0] === '--test'))
-    )
-      return [line];
-    const file = args.at(-1);
-    if (
-      command !== 'node' ||
-      !file ||
-      !relativePath.safeParse(file).success ||
-      !existsSync(join(project, file)) ||
-      !args.slice(0, -1).every((arg) => arg === '--test')
-    )
-      return [];
-    return namesHidden(line, task.hidden) ? [] : [line];
+    const testRunner =
+      /^(?:(?:npm|pnpm|yarn|bun) (?:run )?test(?:[: ]|$)|(?:go|cargo|make) test(?: |$)|(?:python3? -m )?pytest(?: |$)|node --test(?: |$))/;
+    if (!task.hidden.length && testRunner.test(line)) return [line];
+    if (!singleTest([command, ...args]) || namesHidden(line, task.hidden)) return [];
+    return lstatSync(join(project, args.at(-1) ?? ''), { throwIfNoEntry: false })?.isFile()
+      ? [line]
+      : [];
   });
 }
 
