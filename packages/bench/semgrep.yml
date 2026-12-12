@@ -1,0 +1,16 @@
+rules:
+  - id: direct-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval runs a string as code.
+    pattern: eval(...)
+  - id: html-assignment
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Check the source of the HTML before inserting it.
+    pattern: $ELEMENT.innerHTML = $VALUE
+  - id: debugger-statement
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Remove the debugger statement before shipping.
+    pattern: debugger;

@@ -58,7 +58,7 @@ const DIFF_LINE = /^(diff --git |@@ -\d|\+\+\+ [ab/]|--- [ab/])/m;
 
 // A runner that discovers tests can pick up a file the grading copy replaces.
 function singleTest(words: string[]) {
-  const path = words.at(-1);
+  const path = words.at(-1)?.replace(/^\.\//, '');
   if (
     !path ||
     !relativePath.safeParse(path).success ||
@@ -145,13 +145,10 @@ export const TaskSchema = z
 export type Task = z.infer<typeof TaskSchema>;
 
 export const namesHidden = (command: string, hidden: string[]) =>
-  command
-    .split(/\s+/)
-    .some((word) =>
-      hidden.some(
-        (path) => word.includes(path) || normalize(word.slice(word.indexOf('=') + 1)) === path,
-      ),
-    );
+  command.split(/[\s"'=,;]+/).some((word) => {
+    const file = normalize(word);
+    return hidden.some((path) => file === path || file.endsWith(`/${path}`));
+  });
 
 /** Never copy a hidden test command or its assertion filter into the controller prompt. */
 export function visibleTests(task: Task, project: string): string[] {

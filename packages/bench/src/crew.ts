@@ -340,7 +340,7 @@ export function crewRecord(
   // Parallel lanes overlap. Count each millisecond of work once and leave gaps to the stalls.
   let wallMs = 0;
   let through = -Infinity;
-  for (const turn of main) {
+  for (const turn of main.toSorted((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))) {
     const end = Date.parse(turn.endedAt ?? endedAt);
     wallMs += Math.max(0, end - Math.max(through, Date.parse(turn.startedAt)));
     through = Math.max(through, end);

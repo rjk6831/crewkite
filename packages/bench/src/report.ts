@@ -144,6 +144,17 @@ export const TaskResultSchema = z.strictObject({
   tokensIn: count.nullable(),
   tokensOut: count.nullable(),
   changedFiles: count.nullable(),
+  quality: z
+    .strictObject({
+      added: count,
+      removed: count,
+      files: count,
+      dependenciesAdded: count.nullable(),
+      lint: count.nullable(),
+      types: count.nullable(),
+      findings: z.strictObject({ error: count, warning: count, info: count }).nullable(),
+    })
+    .optional(),
   checks: z.array(CheckResultSchema),
   review: ReviewSchema.nullable(),
   /** Filled by hand after a later pass over the accepted changes. Null means not looked at yet. */
@@ -318,6 +329,40 @@ export function renderMarkdown(report: RunReport): string {
       '',
       'This is a scripted run. Its numbers come from fixtures and say nothing about any model.',
     );
+  if (report.results.some((row) => row.quality)) {
+    lines.push(
+      '',
+      '## Final diff',
+      '',
+      ...tableLines(
+        [
+          'Task',
+          'Files',
+          'Added',
+          'Removed',
+          'New dependencies',
+          'New lint errors',
+          'New type errors',
+          'New errors / warnings / info from Semgrep',
+        ],
+        report.results.map((row) => {
+          const q = row.quality;
+          return [
+            taskLabel(row),
+            cell(q?.files ?? null),
+            cell(q?.added ?? null),
+            cell(q?.removed ?? null),
+            cell(q?.dependenciesAdded ?? null),
+            cell(q?.lint ?? null),
+            cell(q?.types ?? null),
+            q?.findings
+              ? [q.findings.error, q.findings.warning, q.findings.info].join(' / ')
+              : 'unknown',
+          ];
+        }),
+      ),
+    );
+  }
   if (report.crew) lines.push(...crewLines(report, report.crew));
   const failures = report.results.filter((result) => result.turn.failure);
   if (failures.length > 0)

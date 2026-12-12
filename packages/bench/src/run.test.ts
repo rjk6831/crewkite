@@ -220,6 +220,16 @@ test('a scripted run of two tasks writes one JSON file and a table that disclose
   assert.equal(fixedResult?.tokensIn, 120);
   assert.equal(fixedResult?.tokensOut, 30);
   assert.equal(fixedResult?.changedFiles, 1);
+  assert.deepEqual(fixedResult?.quality, {
+    files: 1,
+    added: 1,
+    removed: 1,
+    dependenciesAdded: null,
+    lint: null,
+    types: null,
+    findings: null,
+  });
+  assert.equal(byId.get('missed')?.quality?.files, 0);
   assert.equal(fixedResult?.review?.findings, 1);
   assert.equal(fixedResult?.bugsFoundAfter, null);
 
@@ -419,6 +429,10 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,durat
     JSON.stringify(report.results),
   );
   assert.equal(compare([report])[0]?.solved, 2);
+  assert.deepEqual(
+    report.results.map((row) => row.quality?.added),
+    [1, 1],
+  );
   const old = RunReportSchema.parse({ ...report, inputAccounting: undefined });
   assert.deepEqual(
     compare([old, report]).map((row) => row.solved),

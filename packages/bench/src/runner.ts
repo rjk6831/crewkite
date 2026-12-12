@@ -4,7 +4,6 @@ import { followWorkflow, sinceNextTurn, type WorkflowSource } from '@crewkite/cl
 import { connectController, createCommandKey, readControllerEndpoint } from '@crewkite/client/node';
 import {
   ChatCatalogReadSchema,
-  ChatChangesReadSchema,
   type ChatCheck,
   type ChatModelSelection,
   type ChatRole,
@@ -41,6 +40,7 @@ import {
 import { directTurn } from './direct.ts';
 import { isVerified, namesHidden, type Task, visibleTests } from './manifest.ts';
 import { DIRECT_CONFIGURATION, DirectSelectionSchema } from './providers/anthropic.ts';
+import { measure } from './quality.ts';
 import type { Configuration, CrewTask, Exclusion, RunReport, TaskResult } from './report.ts';
 import { type ScriptedPlan, scriptedAdapter } from './scripted.ts';
 import {
@@ -160,7 +160,6 @@ function connect(
     rules: () => read('ReadWritingRules', {}, WritingRulesReadSchema),
     thread: (taskId: string, beforeCursor?: string) =>
       read('ReadChatThread', { taskId, limit: 200, beforeCursor }, ChatThreadReadSchema),
-    changes: (taskId: string) => read('ReadChatChanges', { taskId }, ChatChangesReadSchema),
     catalog: () => read('ReadChatCatalog', {}, ChatCatalogReadSchema),
     connections: () => read('ReadConnections', {}, ConnectionsReadSchema),
   };
@@ -516,6 +515,8 @@ async function runTask(
   const repository = repositoryOf(task, options.self);
   const checkDirectory = join(options.workDirectory, 'checks', task.id);
   async function grade(scratch: string, gradable: boolean) {
+    result.quality = await measure(task, options, scratch);
+    result.changedFiles = result.quality.files;
     copyTree(scratch, checkDirectory);
     if (task.solution) placeHidden(repository, task.solution, task.hidden, checkDirectory);
     linkDependencies(repository, checkDirectory);
@@ -687,7 +688,6 @@ async function runTask(
       return result;
     }
 
-    result.changedFiles = (await api.changes(taskId)).files.length;
     if (options.review && gradable) {
       const review = await sendAndWait(api, transport, taskId, 'reviewer', options, () =>
         api.send('SendChatMessage', {
