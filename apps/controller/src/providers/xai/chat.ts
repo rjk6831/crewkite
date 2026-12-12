@@ -29,7 +29,7 @@ import {
   xaiConnectFailure,
   xaiTurnEnvironment,
 } from './profile.ts';
-import { listeningSpawn, withClientWords, type XaiHeard } from './words.ts';
+import { withClientWords, type XaiHeard } from './words.ts';
 
 const handshake = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
@@ -275,7 +275,9 @@ export function xaiChatAdapter(deps: {
               },
               timeoutMs: Math.min(chatAcpLimits.maxTimeoutMs, Math.max(2000, request.deadlineMs)),
               limits: chatAcpLimits,
-              spawn: listeningSpawn(deps.spawn, heard),
+              spawn: deps.spawn,
+              unknownNotifications: 'record',
+              rpcMessages: 'keep',
             },
             async (live, onStop) => {
               try {
@@ -524,6 +526,7 @@ export function xaiChatAdapter(deps: {
           );
           stopRun = running.stop;
           const outcome = await running.result;
+          heard.rpc = outcome.diagnostic?.rpcMessage ?? null;
           const signal = fromSignals(outcome.stderrSummary);
           if (signal) finish(signal.kind === 'usage-limit' ? 'limit' : 'error', signal);
           else if (state.failure)

@@ -16,7 +16,6 @@ import {
   xaiConnectFailure,
   xaiTurnEnvironment,
 } from './profile.ts';
-import { listeningSpawn, type XaiHeard } from './words.ts';
 
 const opened = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
@@ -49,7 +48,6 @@ export async function connectXai(options: {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
   const groups: number[] = [];
   let reported: string | null = null;
-  const heard: XaiHeard = { rpc: null };
   try {
     const running = startAcpProcess(
       {
@@ -66,12 +64,13 @@ export async function connectXai(options: {
         },
         timeoutMs: 30_000,
         limits: chatAcpLimits,
-        spawn: listeningSpawn(options.spawn, heard),
+        spawn: options.spawn,
+        // grok streams `_x.ai/*` and session/update notifications around every reply. Connect
+        // needs only the replies, so the client records them and goes on.
+        unknownNotifications: 'record',
+        rpcMessages: 'keep',
       },
       async (live) => {
-        // grok streams `_x.ai/*` and session/update notifications around every reply. Connect
-        // needs only the replies, so the notifications are read and dropped.
-        live.onNotification = () => {};
         let step = 'initialize';
         try {
           const handshake = opened.parse(
@@ -105,7 +104,7 @@ export async function connectXai(options: {
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
           return listed.length ? listed : fromInit;
         } catch (error) {
-          reported = connectReported(step, error, heard.rpc);
+          reported = connectReported(step, error);
           throw error;
         }
       },
@@ -117,7 +116,7 @@ export async function connectXai(options: {
         xaiConnectFailure({
           step: outcome.diagnostic?.method ?? outcome.reason,
           rpcCode: outcome.diagnostic?.rpcCode,
-          rpcMessage: heard.rpc,
+          rpcMessage: outcome.diagnostic?.rpcMessage,
           exitCode: outcome.exitCode,
         }),
       );
@@ -127,14 +126,14 @@ export async function connectXai(options: {
   }
 }
 
-function connectReported(step: string, error: unknown, words: string | null): string {
+function connectReported(step: string, error: unknown): string {
   if (error instanceof Error && error.message.startsWith('Grok sign-in check failed'))
     return error.message;
   if (error instanceof AcpError)
     return xaiConnectFailure({
       step: error.diagnostic?.method ?? step,
       rpcCode: error.diagnostic?.rpcCode,
-      rpcMessage: words,
+      rpcMessage: error.diagnostic?.rpcMessage,
     });
   return xaiConnectFailure({
     step,
