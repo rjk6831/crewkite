@@ -136,3 +136,40 @@ test('a native turn refuses a downgrade and ignores calls after a tool refusal',
   );
   assert.equal(requests, 2);
 });
+
+test('a required native retry requests only a search and respects a refusal', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const connection = await connectOpenAiModel({
+    endpoint,
+    model: 'reader',
+    fetch: async (url, init) => {
+      if (!String(url).endsWith('/chat')) return runtime()(url, init);
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        done: true,
+        message: { content: bodies.length === 1 ? '{"pattern":"ready"}' : 'done' },
+      });
+    },
+  });
+  const tool = {
+    type: 'rawFunction',
+    name: 'search',
+    implementation: () => assert.fail('Search denied.'),
+  } as unknown as import('@lmstudio/sdk').Tool;
+  let guarded = false;
+  await connection.model.act([{ role: 'user', content: 'plan' }], [tool], {
+    maxPredictionRounds: 2,
+    toolChoice: { type: 'generic', mode: 'required' },
+    guardToolCall: async (_round, _id, guard) => {
+      assert.equal(guard.toolCallRequest.name, 'search');
+      assert.deepEqual(guard.toolCallRequest.arguments, { pattern: 'ready' });
+      guarded = true;
+      guard.deny('declined');
+    },
+  });
+  assert.ok(guarded);
+  assert.equal(bodies.length, 2);
+  assert.partialDeepStrictEqual(bodies[0], { format: { required: ['pattern'] } });
+  assert.ok(bodies.every((body) => !body.tools));
+  assert.equal(bodies[1].format, undefined);
+});

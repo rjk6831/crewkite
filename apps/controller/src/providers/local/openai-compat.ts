@@ -5,7 +5,7 @@ import { hashCanonical } from '@crewkite/contracts/hash';
 import type { ChatInput, LLMActionOpts, Tool } from '@lmstudio/sdk';
 import type { z } from 'zod';
 import type { LoadedModelLike, LocalConnect } from './chat.ts';
-import { discoverNative, estimateTokens, frame } from './ollama.ts';
+import { discoverNative, estimateTokens, frame, searchRetry } from './ollama.ts';
 
 // Local over any OpenAI-compatible server: Ollama, llama.cpp, vLLM and LM Studio's own /v1 routes.
 // The server lists models at /v1/models and answers /v1/chat/completions. It reports no tokenizer
@@ -343,7 +343,13 @@ export function openAiModel(
       let callNumber = 0;
       for (let round = 0; round < maxRounds; round++) {
         // The last round has no tools, so the model must answer in text.
-        const offer = withTools && round < maxRounds - 1;
+        const searchOnly =
+          native &&
+          round === 0 &&
+          options.toolChoice?.mode === 'required' &&
+          maxRounds > 1 &&
+          definitions.some((tool) => tool.function.name === 'search');
+        const offer = !searchOnly && withTools && round < maxRounds - 1;
         const began = Date.now();
         const request = (tooled: boolean) =>
           fetcher(endpoint + (native ? '/api/chat' : '/v1/chat/completions'), {
@@ -351,7 +357,16 @@ export function openAiModel(
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               model,
-              messages,
+              messages: searchOnly
+                ? [
+                    ...messages,
+                    {
+                      role: 'user',
+                      content:
+                        'Choose one project search. Return only a JSON object with a pattern string.',
+                    },
+                  ]
+                : messages,
               stream: true,
               ...(native
                 ? {
@@ -360,12 +375,14 @@ export function openAiModel(
                     ...(native.thinking
                       ? { think: model.includes('gpt-oss') ? 'low' : false }
                       : {}),
-                    ...(!tooled &&
-                    options.structured &&
-                    'type' in options.structured &&
-                    options.structured.type === 'json'
-                      ? { format: options.structured.jsonSchema }
-                      : {}),
+                    ...(searchOnly
+                      ? { format: searchRetry.toJSONSchema() }
+                      : !tooled &&
+                          options.structured &&
+                          'type' in options.structured &&
+                          options.structured.type === 'json'
+                        ? { format: options.structured.jsonSchema }
+                        : {}),
                   }
                 : {
                     stream_options: { include_usage: true },
@@ -395,6 +412,7 @@ export function openAiModel(
           response,
           (kind, text) => {
             streamed++;
+            if (searchOnly && kind === 'none') return;
             options.onPredictionFragment?.({
               content: text,
               // The server counts the round's tokens at its end. A piece stands for about one.
@@ -415,6 +433,12 @@ export function openAiModel(
           );
         if (native && result.calls.length && (!offer || !withTools || result.finish !== 'stop'))
           throw Error('Local returned an incomplete or unsolicited tool call.');
+        if (searchOnly) {
+          if (result.finish !== 'stop') throw Error('The Local search proposal did not finish.');
+          const args = searchRetry.parse(JSON.parse(result.content));
+          result.calls.push({ id: '', name: 'search', arguments: JSON.stringify(args) });
+          result.content = '';
+        }
         const calls = result.calls.filter((call) => call.name);
         const assistantCalls = calls.map((call, index) => ({
           id: call.id || `call_${round}_${index}`,
