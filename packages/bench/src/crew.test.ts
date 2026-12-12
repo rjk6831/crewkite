@@ -269,7 +269,7 @@ test('a dry run lists each launch with its accounts and starts nothing', async (
   assert.deepEqual(readdirSync(scratch), []);
 });
 
-test('a crew file with an orchestrator or a crew no second account can serve is refused', () => {
+test('a recipe needs its roles and a second account needs a provider that takes one', () => {
   const withOrchestrator = JSON.stringify({
     ...SCRIPTED_CREW,
     members: [
@@ -277,7 +277,20 @@ test('a crew file with an orchestrator or a crew no second account can serve is 
       { role: 'orchestrator', selection: { family: 'openai', model: 'm', effort: 'default' } },
     ],
   });
-  assert.throws(() => parseCrew(withOrchestrator), /records the thread turns only/);
+  assert.throws(
+    () => parseCrew(JSON.stringify({ ...SCRIPTED_CREW, graph: {} })),
+    /needs an orchestrator/,
+  );
+  assert.throws(
+    () =>
+      parseCrew(
+        JSON.stringify({
+          ...JSON.parse(withOrchestrator),
+          graph: { steps: { challenge: { when: 'end' } } },
+        }),
+      ),
+    /needs its role/,
+  );
   const google = ChatCrewSchema.parse({
     name: 'google only',
     members: [{ role: 'builder', selection: { family: 'google', model: 'm' } }],
@@ -358,4 +371,94 @@ test('a live run refuses a home the environment does not name, before it starts 
   assert.equal(written.length, 2);
   for (const line of written)
     assert.match(String(line), /Set CREWKITE_HOME to .*home for this run/);
+});
+
+test('a recipe assigns the writing lane and records its review and closing challenge', async (t) => {
+  const { project, tasks } = repository(t);
+  const work = createWorkDirectory();
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const [builder, reviewer] = SCRIPTED_CREW.members;
+  assert.ok(builder && reviewer);
+  const crew = parseCrew(
+    JSON.stringify({
+      name: 'Tiered',
+      members: [
+        { role: 'orchestrator', selection: builder.selection },
+        { ...builder, name: 'Regular' },
+        reviewer,
+        { role: 'challenger', selection: builder.selection },
+      ],
+      builders: [{ name: 'Heavy', selection: reviewer.selection }],
+      graph: { assign: [{ when: { difficulty: 'easy' }, to: 'Heavy' }] },
+    }),
+  );
+  const report = RunReportSchema.parse(
+    await runBench({
+      self: project,
+      workDirectory: work,
+      selection: builder.selection,
+      crew: crewSetup(crew, 'crew'),
+      tasks: tasks.slice(0, 1),
+      scripted: oraclePlan(project),
+      timeoutMs: 15000,
+      runId: 'recipe',
+      now: Date.now,
+    }),
+  );
+  const result = report.results[0];
+  assert.equal(result?.outcome, 'passed', JSON.stringify(result));
+  assert.deepEqual(
+    result.crew?.turns.map(({ role, slice, family, step, findings }) => [
+      role,
+      slice,
+      family,
+      step,
+      findings,
+    ]),
+    [
+      ['orchestrator', undefined, 'openai', 'orchestrator', null],
+      ['assistant', 1, 'anthropic', 'assistant', null],
+      ['reviewer', 1, 'anthropic', 'reviewer', 0],
+      ['challenger', undefined, 'openai', 'end-challenge', 0],
+    ],
+  );
+  assert.equal(result.tokensIn, 4000);
+  assert.equal(result.tokensOut, 800);
+});
+
+test('Solo counts gate fixes and a failed visible check cannot pass on grading alone', async (t) => {
+  const { project, tasks } = repository(t);
+  const item = tasks[0];
+  assert.ok(item);
+  const visible = {
+    ...item,
+    visibleChecks: ['node check.mjs'],
+    checks: [{ name: 'grade', command: 'node', args: ['-e', 'process.exit(0)'] }],
+  };
+  assert.throws(() => TaskSchema.parse({ ...visible, hidden: ['check.mjs'] }), /hidden paths/);
+  const report = await runBench({
+    self: project,
+    workDirectory: createWorkDirectory(),
+    selection: { family: 'openai', model: 'scripted-openai', effort: 'default' },
+    tasks: [TaskSchema.parse({ ...visible, id: 'fixed' }), TaskSchema.parse(visible)],
+    scripted: (task, role, route) => ({
+      ...(role === 'fixer' && task.id === 'fixed'
+        ? oraclePlan(project)(task, 'assistant', route)
+        : { steps: [{ kind: 'text', itemId: 'reply', chunks: ['No change.'] }] }),
+      tokens: { in: 20, out: 10 },
+    }),
+    timeoutMs: 30000,
+    runId: 'checks',
+    now: Date.now,
+  });
+  assert.deepEqual(
+    report.results.map((row) => [row.outcome, row.checks[0]?.passed]),
+    [
+      ['passed', true],
+      ['failed', true],
+    ],
+    JSON.stringify(report.results),
+  );
+  assert.equal(report.results[0]?.tokensIn, 40);
+  assert.equal(report.results[0]?.tokensOut, 20);
 });

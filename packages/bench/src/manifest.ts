@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, normalize } from 'node:path';
+import { commandWords } from '@crewkite/contracts';
 import { z } from 'zod';
 
 // One task is one JSON file. The schema is the only description of the format, and the loader
@@ -87,6 +88,8 @@ export const TaskSchema = z
       .refine((value) => !DIFF_LINE.test(value), 'The task text must not quote a diff.'),
     /** Files taken from the solution commit and placed in the copy before the checks run. */
     hidden: z.array(relativePath).max(20).default([]),
+    /** Commands for the controller to run before grading, on the base copy alone. */
+    visibleChecks: z.array(z.string().min(1).max(500)).max(8).optional(),
     checks: z.array(CheckSchema).min(1).max(8),
     difficulty: z.enum(['easy', 'medium', 'hard']),
     tags: z
@@ -96,6 +99,15 @@ export const TaskSchema = z
     verification: VerificationSchema.optional(),
   })
   .superRefine((task, context) => {
+    for (const command of task.visibleChecks ?? []) {
+      const words = commandWords(command);
+      if (!words || namesHidden(command, task.hidden))
+        context.addIssue({
+          code: 'custom',
+          path: ['visibleChecks'],
+          message: 'Use a plain command without hidden paths.',
+        });
+    }
     if (task.hidden.length > 0 && !task.solution)
       context.addIssue({
         code: 'custom',
@@ -112,6 +124,36 @@ export const TaskSchema = z
       context.addIssue({ code: 'custom', path: ['checks'], message: 'Check names must differ.' });
   });
 export type Task = z.infer<typeof TaskSchema>;
+
+export const namesHidden = (command: string, hidden: string[]) =>
+  command
+    .split(/\s+/)
+    .some((word) =>
+      hidden.some(
+        (path) => word.includes(path) || normalize(word.slice(word.indexOf('=') + 1)) === path,
+      ),
+    );
+
+/** Never copy a hidden test command or its assertion filter into the controller prompt. */
+export function visibleTests(task: Task, project: string): string[] {
+  if (task.visibleChecks)
+    return task.visibleChecks.map((command) => command.trim().split(/\s+/).join(' '));
+  return task.checks.flatMap(({ command, args }) => {
+    const file = args.at(-1);
+    if (
+      command !== 'node' ||
+      !file ||
+      !relativePath.safeParse(file).success ||
+      !existsSync(join(project, file)) ||
+      !args.slice(0, -1).every((arg) => arg === '--test')
+    )
+      return [];
+    const line = [command, ...args].join(' ');
+    return !namesHidden(line, task.hidden) && commandWords(line)?.length === args.length + 1
+      ? [line]
+      : [];
+  });
+}
 
 /** Reads every `*.json` file in a directory, in name order. The first bad file stops the load. */
 export function loadTasks(directory: string): Task[] {
