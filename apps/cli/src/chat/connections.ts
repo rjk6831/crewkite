@@ -111,7 +111,9 @@ export function connectionsText(read: ConnectionsRead, home?: string): string {
     .map((connection) => {
       const line =
         connection.backend === 'google-api' && home
-          ? googleBlock(connection.connectionId, home)
+          ? connection.readiness === 'disconnected'
+            ? `crewkite connections check ${connection.connectionId}`
+            : googleBlock(connection.connectionId, home)
           : read.loginLines.find((row) => row.connectionId === connection.connectionId)?.line;
       const second = isSecondAccount(connection);
       const spend = read.spend.find((row) => row.connectionId === connection.connectionId);
@@ -280,7 +282,7 @@ export async function runConnectionsCommand(
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
         if (connection.backend === 'google-api') {
           io.err(
-            'Run this block only if you are 18 or older and using a paid project for professional work in a supported region. Google API charges and project quota apply. The controller holds your key in memory until disconnect or shutdown.\n',
+            'Run this block only if you are 18 or older and using a paid project for professional work in a supported region. Google API charges and project quota apply. The packaged Mac app saves the key in Keychain. Forget removes it.\n',
           );
           await io.out(`${googleBlock(connection.connectionId, home)}\n`);
           return 0;
@@ -315,8 +317,7 @@ export async function runConnectionsCommand(
         return await report(
           'SupplyGoogleApiKey',
           result,
-          result.next ??
-            'Google API model access confirmed for this session. Project billing and quota apply.',
+          result.next ?? 'Google API model access confirmed. Project billing and quota apply.',
         );
       }
       case 'check': {

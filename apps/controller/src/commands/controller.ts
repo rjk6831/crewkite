@@ -165,6 +165,7 @@ import {
   type GoogleUsageClientResolution,
   resolveGoogleUsageClient,
 } from '../providers/google/profile.ts';
+import { type ProjectKeys, projectKeys } from '../providers/google/project-key.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { connectLocalModel } from '../providers/local/chat-connect.ts';
 import { connectOpenAiModel } from '../providers/local/openai-compat.ts';
@@ -327,6 +328,7 @@ export type ControllerOptions = {
   openAiUsageClient?: (options?: { cachedOnly?: boolean }) => NativeProfileResolution;
   openAiUsageSpawn?: Parameters<typeof startNativeSession>[1]['spawn'];
   googleApiFetch?: GoogleFetch;
+  googleProjectKeys?: ProjectKeys;
   googleUsageClient?: () => GoogleUsageClientResolution;
   googleUsageSpawn?: Parameters<typeof startGoogleUsage>[0]['spawn'];
   googleAcp?: AcpDependencies & {
@@ -534,7 +536,10 @@ export class Controller {
     assertSchemaCompatibility(join(options.home, 'state.sqlite'), migrations);
     this.options = options;
     this.anthropicModelRows = options.anthropicModels ?? null;
-    this.googleApi = new GoogleApi(options.googleApiFetch);
+    this.googleApi = new GoogleApi(
+      options.googleApiFetch,
+      options.googleProjectKeys ?? projectKeys(options.localInputHelper),
+    );
     this.usageResolution = options.googleUsageClient?.() ?? resolveGoogleUsageClient();
     this.profiles = [];
     this.home = options.home;
@@ -1052,6 +1057,7 @@ export class Controller {
       // to IdPrefix and to the testkit ID helper.
       id: () => `con_${this.id('msg').slice(4)}`,
       client: {
+        forgetProjectKey: (id) => this.googleApi.forget(id),
         prepare: (connection) => {
           if (connection.backend === 'google-api') return;
           if (connection.family !== 'anthropic')
@@ -1104,6 +1110,7 @@ export class Controller {
   private async readConnectionMode(
     connection: Connection,
   ): Promise<BillingMode | null | undefined> {
+    if (connection.backend === 'google-api') return this.googleApi.restore(connection.connectionId);
     if (connection.family === 'anthropic' && connection.billingMode === 'subscription')
       return this.readAnthropicAccountMode(connection);
     if (connection.family === 'openai' && connection.billingMode === 'subscription')
@@ -2793,12 +2800,6 @@ export class Controller {
     if (command.command === 'ProveConnection') {
       const id = command.payload.connectionId;
       const api = this.store.connection(id);
-      if (api?.backend === 'google-api')
-        return {
-          outcome: 'blocked',
-          reason: 'terminal-only',
-          next: 'Run the Google API sign-in block from crewkite connections.',
-        };
       const anthropicApi = api?.family === 'anthropic' && api.billingMode === 'api';
       const subscriptions = anthropicApi ? this.readAnthropicSubscriptions() : null;
       return this.connections()

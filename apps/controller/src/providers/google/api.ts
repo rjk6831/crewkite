@@ -6,6 +6,7 @@ import {
   type ChatTurnResult,
   chatFailure,
 } from '../../chat/adapter.ts';
+import { type ProjectKeys, projectKeys } from './project-key.ts';
 
 const model = 'gemini-3.5-flash-lite';
 const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}`;
@@ -102,12 +103,14 @@ const reconnect = 'Disconnect and authorize the Google API connection again from
 const unavailable = () =>
   failure('signed-out', 'This Google API connection has no current key.', reconnect);
 
-// A key belongs to one connection and dies with this controller (ADR 0080).
+// Disconnect clears the working copy. Forget also removes the Keychain item (ADR 0080).
 export class GoogleApi {
   private readonly keys = new Map<string, string>();
   private readonly pending = new Map<string, AbortController>();
   private readonly fetch: GoogleFetch;
-  constructor(fetcher: GoogleFetch = fetch) {
+  private readonly vault: ProjectKeys;
+  constructor(fetcher: GoogleFetch = fetch, vault: ProjectKeys = projectKeys()) {
+    this.vault = vault;
     this.fetch = fetcher;
   }
 
@@ -121,8 +124,30 @@ export class GoogleApi {
     this.keys.clear();
   }
 
+  forget(id: string) {
+    this.vault.forget(id);
+    this.clear(id);
+  }
+
+  async restore(id: string): Promise<'api' | undefined> {
+    if (this.pending.has(id)) return;
+    const key = this.vault.read(id);
+    const result = await this.check(id, key);
+    return result.outcome === 'applied' ? 'api' : undefined;
+  }
+
   async authorize(id: string, key: string, record: () => boolean): Promise<CommandResult> {
-    if (this.keys.has(id) || this.pending.has(id))
+    if (!this.vault.available())
+      return {
+        outcome: 'blocked',
+        reason: 'profile-unavailable',
+        next: 'Use the packaged Mac app to save a Google project key in Keychain.',
+      };
+    return this.check(id, key, record);
+  }
+
+  private async check(id: string, key: string, record?: () => boolean): Promise<CommandResult> {
+    if ((record && this.keys.has(id)) || this.pending.has(id))
       return {
         outcome: 'blocked',
         reason: 'connection-busy',
@@ -148,16 +173,24 @@ export class GoogleApi {
         return refused;
       }
       const info = details.parse(await readJson(response));
-      if (
-        signal.aborted ||
-        !info.supportedGenerationMethods.includes('generateContent') ||
-        !record()
-      )
+      if (signal.aborted || !info.supportedGenerationMethods.includes('generateContent'))
         return refused;
+      if (record) {
+        try {
+          this.vault.save(id, key);
+        } catch {
+          return {
+            outcome: 'blocked',
+            reason: 'profile-unavailable',
+            next: 'Use the packaged Mac app with Keychain unlocked. The connection is unavailable.',
+          };
+        }
+        if (!record()) return refused;
+      }
       this.keys.set(id, key);
       return {
         outcome: 'applied',
-        next: `Google API access confirmed for this session. Assign this connection, then send with --model google/${model}. Project billing and quota apply.`,
+        next: `Google API access confirmed. Assign this connection, then send with --model google/${model}. Project billing and quota apply.`,
       };
     } catch (error) {
       if (error instanceof Error && signal.aborted)

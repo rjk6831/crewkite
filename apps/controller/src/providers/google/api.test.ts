@@ -6,6 +6,24 @@ import { agentEvents, apiConnection, turnReaches } from '../../chat/service-test
 import { setup } from '../../store/controller-fixture.ts';
 import { GoogleApi } from './api.ts';
 
+function fixtureKeys() {
+  const items = new Map<string, string>();
+  return {
+    available: () => true,
+    save(id: string, value: string) {
+      items.set(id, value);
+    },
+    read(id: string) {
+      const value = items.get(id);
+      assert(value);
+      return value;
+    },
+    forget(id: string) {
+      items.delete(id);
+    },
+  };
+}
+
 const model = 'gemini-3.5-flash-lite';
 const selection = { family: 'google', model, effort: 'default' };
 const key = 'fixture-only-google-credential';
@@ -14,7 +32,9 @@ const metadata = () =>
 
 test('only an explicitly assigned Google API turn spends on its own connection', async (t) => {
   const calls: string[] = [];
+  const vault = fixtureKeys();
   const { controller, command, draft } = await setup(t, {
+    googleProjectKeys: vault,
     googleApiFetch: async (url, init) => {
       assert.equal(new Headers(init.headers).get('x-goog-api-key'), key);
       assert.equal(init.redirect, 'error');
@@ -54,7 +74,7 @@ test('only an explicitly assigned Google API turn spends on its own connection',
   assert.equal(add.data.connection.backend, 'google-api');
   assert.equal(
     (await run('SetKeepConnected', { connectionId, keepConnected: true })).outcome,
-    'blocked',
+    'applied',
   );
   const supply = command('SupplyGoogleApiKey', {
     connectionId,
@@ -116,21 +136,15 @@ test('only an explicitly assigned Google API turn spends on its own connection',
   assert.equal((await run('SetApiBudget', { connectionId, usdMicros: 70 })).outcome, 'applied');
   assert.equal((await send()).reason, 'budget-reached');
   assert.equal((await run('DisconnectConnection', { connectionId })).outcome, 'applied');
-  assert.equal((await run('ProveConnection', { connectionId })).outcome, 'blocked');
+  assert.equal(vault.read(connectionId), key);
   assert.equal(controller.store.connection(connectionId)?.readiness, 'disconnected');
   assert.equal(calls.length, 2);
   assert(!JSON.stringify(controller.connections().read()).includes(key));
-  assert.equal(
-    (
-      await controller.execute(
-        { ...supply, key: command('ReadConnections', {}).key },
-        'local-owner',
-      )
-    ).outcome,
-    'applied',
-  );
+  assert.equal((await run('ProveConnection', { connectionId })).outcome, 'applied');
+  assert.equal(calls.length, 3);
   assert.equal((await run('ForgetConnection', { connectionId })).outcome, 'applied');
   assert.equal(controller.store.connection(connectionId), undefined);
+  assert.throws(() => vault.read(connectionId));
   assert.equal(controller.connections().route(task.id, 'assistant', 'google'), null);
 });
 
@@ -153,9 +167,31 @@ const request: ChatTurnRequest = {
   connection: record,
 };
 
+test('restart proves the saved key again and a missing helper stops setup before a request', async () => {
+  const vault = fixtureKeys();
+  const initial = new GoogleApi(async () => metadata(), vault);
+  assert.equal((await initial.authorize(id, key, () => true)).outcome, 'applied');
+  initial.close();
+  let checks = 0;
+  const next = new GoogleApi(async (_, init) => {
+    checks++;
+    assert.equal(init.method, 'GET');
+    assert.equal(new Headers(init.headers).get('x-goog-api-key'), key);
+    return metadata();
+  }, vault);
+  assert.equal(await next.restore(id), 'api');
+  assert.equal(checks, 1);
+  const unavailable = new GoogleApi(async () => {
+    checks++;
+    return metadata();
+  });
+  assert.equal((await unavailable.authorize(id, key, () => true)).reason, 'profile-unavailable');
+  assert.equal(checks, 1);
+});
+
 test('a rejected or cancelled model check grants no access', async () => {
   const pending = Promise.withResolvers<Response>();
-  const api = new GoogleApi(async () => pending.promise);
+  const api = new GoogleApi(async () => pending.promise, fixtureKeys());
   let proofs = 0;
   const recordProof = () => {
     proofs++;
@@ -165,8 +201,10 @@ test('a rejected or cancelled model check grants no access', async () => {
   api.clear(id);
   pending.resolve(metadata());
   assert.equal((await check).outcome, 'blocked');
-  const denied = new GoogleApi(async () =>
-    Response.json({ name: 'models/other', supportedGenerationMethods: ['generateContent'] }),
+  const denied = new GoogleApi(
+    async () =>
+      Response.json({ name: 'models/other', supportedGenerationMethods: ['generateContent'] }),
+    fixtureKeys(),
   );
   assert.equal((await denied.authorize(id, key, recordProof)).outcome, 'blocked');
   assert.equal(proofs, 0);
@@ -197,8 +235,10 @@ test('API turns keep the subscription separate and count only the usage Google r
   ];
   let calls = 0;
   let revoked = 0;
-  const api = new GoogleApi(async (_, init) =>
-    init.method === 'GET' ? metadata() : (cases[calls++]?.reply ?? assert.fail()),
+  const api = new GoogleApi(
+    async (_, init) =>
+      init.method === 'GET' ? metadata() : (cases[calls++]?.reply ?? assert.fail()),
+    fixtureKeys(),
   );
   const adapter = api.adapter(
     { family: 'google', startTurn: () => assert.fail('unexpected subscription') },
@@ -238,7 +278,7 @@ test('Stop aborts the one request and an unassigned turn still goes to ACP', asy
       pending.reject(init.signal?.reason);
     });
     return pending.promise;
-  });
+  }, fixtureKeys());
   const acp = {
     family: 'google' as const,
     startTurn: () => {

@@ -120,7 +120,7 @@ Raymond J. Kraft
 
 ## Principles
 
-- Qualify official clients on their supported subscription path. Subscription sign-ins stay with those clients. A separate Google API connection takes a project key in memory for one controller session. Only Local can save a token on this device, with my permission. CrewKite never falls back to paid API billing on its own.
+- Qualify official clients on their supported subscription path. Subscription sign-ins stay with those clients. The packaged Mac app saves a separate Google project key in Keychain. Local can save a token with my permission. CrewKite never falls back to paid API billing on its own.
 - Report usage as observed. A gauge needs a real denominator, a source and a timestamp. Unknown is a valid state.
 - Keep authority in code. Prompts and model output cannot grant permissions, raise limits or accept results.
 - Preserve your source. Writers work in scratch copies. Results land as new local branches only.

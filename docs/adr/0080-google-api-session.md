@@ -1,26 +1,24 @@
-# 0080. Keep a Google API key for one controller session
+# 0080. Keep each Google project key in the Mac Keychain
 
 - Status: Proposed
 - Date: 2026-12-12
 
 ## Context
 
-The Google subscription agent owns its sign-in and its tools. I want a project to pay for a text answer without giving the subscription agent a project key. A subscription limit grants no permission to charge that project.
+I can restart the controller several times while working on one thread. Asking for a paid project key each time puts it back on the clipboard. The decision that can cost me money is assigning the project to a thread or a role.
 
 ## Decision
 
-I propose one exception to [ADR 0005](0005-official-clients-on-user-subscriptions.md). The terminal can pass a dedicated Google project key to the controller over its private socket. The controller keeps it in memory for one connection. It sends the key in a header to one Google host, checks the model without a prompt and makes one request per admitted turn. It refuses redirects.
+I propose one exception to [ADR 0005](0005-official-clients-on-user-subscriptions.md). I enter a dedicated key once in a private terminal and confirm the paid project. The controller checks model access without a prompt. That check says nothing about the billing tier.
 
-I require a paid project. I confirm that choice myself. A successful model lookup proves access to metadata. It says nothing about the project's billing tier or remaining quota.
-
-I keep explicit assignment from [ADR 0056](0056-an-api-connection-spends-only-where-i-assign-it.md) and the budget check from [ADR 0076](0076-an-api-budget-stops-spend-where-i-set-it.md). The subscription catalog stays separate. The API route has no tools and no native session.
+I use the packaged helper on Apple Silicon macOS under [ADR 0013](0013-macos-first-local-optional.md). It stores one Keychain item per connection. No file or database row holds the key. I leave this route unavailable when the helper is missing.
 
 ## Why
 
-A saved key would let the next controller spend on the project without a fresh choice. I accept entering it again. One text model gives me a price I can check. An answer the API cuts short can still cost money.
+The subscription agent has no use for a project key. I send it in a header to one Google host and refuse redirects. Explicit assignment under [ADR 0056](0056-an-api-connection-spends-only-where-i-assign-it.md) and the budget in [ADR 0076](0076-an-api-budget-stops-spend-where-i-set-it.md) still govern each text turn. A subscription limit grants no permission to charge a project.
 
 ## Consequences
 
-Disconnect and Forget drop the key. Restart keeps the assignments and requires a fresh key. The terminal and controller handle the value in memory. I cannot protect it from another process running as me or promise to erase every copy from memory.
+Keep connected starts on. Restart checks the saved key again before the connection can run. Disconnect drops the working copy and leaves the assignment in place. Forget removes the Keychain item and the assignment. If Keychain refuses removal, I keep the connection record so I can retry.
 
-I have tested the [Google API connection](../providers.md#google-api-connection) with offline replies. Live qualification is open.
+The terminal and controller handle the key in memory. I cannot protect it from another process running as me. I have checked the [Google API connection](../providers.md#google-api-connection) with synthetic keys. The signed package still needs a live check.

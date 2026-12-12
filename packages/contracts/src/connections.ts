@@ -93,9 +93,9 @@ export const ConnectionSchema = z
   .refine(
     (c) =>
       c.backend === 'google-api'
-        ? c.family === 'google' && c.billingMode === 'api' && !c.keepConnected
+        ? c.family === 'google' && c.billingMode === 'api'
         : c.family !== 'google',
-    'A Google API key lasts for one controller session.',
+    'A Google project key requires a Google API connection.',
   );
 export type Connection = z.infer<typeof ConnectionSchema>;
 

@@ -273,6 +273,7 @@ export class ConnectionsRefused extends Error {
  * connection's own profile folder and never touches a sign-in CrewKite does not own.
  */
 export type ConnectionClient = {
+  forgetProjectKey?: (id: string) => void;
   /** Makes the profile folder, private to the person, before anyone signs in there. */
   prepare: (connection: Connection) => void;
   /** The line the person runs in their own terminal to sign the profile in. No key passes here. */
@@ -436,7 +437,7 @@ export class Connections {
       billingMode,
       profileId: `${prefix}-${connectionId.slice(4).toLowerCase()}`,
       ...(label ? { label } : {}),
-      keepConnected: billingMode === 'subscription',
+      keepConnected: billingMode === 'subscription' || family === 'google',
       readiness: 'needs-attention',
       proofGeneration: 0,
       observedMode: null,
@@ -583,11 +584,6 @@ export class Connections {
 
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
     const connection = this.find(connectionId);
-    if (connection.backend === 'google-api' && keepConnected)
-      throw new ConnectionsRefused(
-        'profile-unavailable',
-        'Google API keys last until disconnect or controller shutdown.',
-      );
     return this.put({ ...connection, keepConnected });
   }
 
@@ -629,6 +625,17 @@ export class Connections {
    */
   forget(connectionId: string, effects: (() => void)[]) {
     const connection = this.find(connectionId);
+    if (connection.backend === 'google-api') {
+      try {
+        if (!this.client.forgetProjectKey) throw Error();
+        this.client.forgetProjectKey(connectionId);
+      } catch {
+        throw new ConnectionsRefused(
+          'profile-unavailable',
+          'Could not remove the Google key. Unlock Keychain and retry Forget in the packaged Mac app.',
+        );
+      }
+    }
     this.store.deleteConnection(connectionId);
     this.dropGrants(connectionId);
     effects.push(() => {

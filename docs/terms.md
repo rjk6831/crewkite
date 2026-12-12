@@ -6,7 +6,7 @@ This page says how CrewKite stands with each provider: how you sign in, what Cre
 
 [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) covers subscription routes. [Proposed ADR 0080](adr/0080-google-api-session.md) covers the Google API connection.
 
-- It never reads a provider client's credential files. Subscription sign-ins stay with the clients. The Google API connection takes a dedicated project key in memory. Only Local can save a token on this device, with permission.
+- It never reads a provider client's credential files. Subscription sign-ins stay with the clients. The Google API connection uses a dedicated project key saved in the Mac Keychain. Local can save a token with permission.
 - It runs no proxy. The Google API connection sends a model lookup and assigned text requests directly to Google. Subscription clients make their own requests.
 - It modifies no client. It starts the client you installed, or a copy it fetched itself whose macOS signature names the vendor. Before each launch it checks that the file is the one whose version it read and that no other user can write to it ([ADR 0009](adr/0009-native-client-trust-profile.md)).
 - It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only you move a running thread to the other set, with Continue on set 2 or by choosing the set yourself. A recipe you wrote can name set 2 for its runs. A plan lane runs on the thread's set unless you pick another on the plan card before Run.
