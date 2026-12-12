@@ -813,3 +813,7 @@ Three tests in `scripts/test-shards.test.mjs` protect the shard split. They are 
 `apps/controller/src/commands/explicit-connect.test.ts` now owns every client it starts. A sign-out starts a background account step after its command answers, and the test's schedule never fires, so nothing stopped that client and its pipes held the test process open under load. When a test ends, any client it started that is still alive is stopped, and a later start is refused. Before, 3 to 6 of 24 parallel runs of the file hung; after, none.
 
 Over three runs each, the slowest test step fell from 10.8 to 7.2 minutes on macOS, from 9.7 to 4.4 on Linux x64 and from 7.2 to 3.5 on Linux arm64.
+
+## Rule delivery across providers
+
+The writing rules test sends the same button task through scripted OpenAI, Anthropic, Google and xAI peers. Each request must carry the full enabled rules and the same saved design brief, even after the file changes on disk. I check the recorded rule digest and design version on each completed turn. I read each saved reply back, check the label against the sentence case example and scan its CSS for token violations. It cannot measure how a live model follows the instructions.

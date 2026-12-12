@@ -9,8 +9,10 @@ import {
   type ChatFamily,
   type ChatThread,
   ChatTurnSchema,
+  DesignFindingRuleSchema,
   type DesignSystem,
   type Project,
+  resolveTokens,
   WRITING_RULES,
 } from '@crewkite/contracts';
 import { writingRuleDigest } from '@crewkite/contracts/hash';
@@ -19,6 +21,7 @@ import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { designBrief, designBriefHash } from '../design/brief.ts';
+import { scan } from '../design/scan.ts';
 import { DesignSystems } from '../design/service.ts';
 import { RemoteEffects } from '../github/effects.ts';
 import { Store } from '../store/index.ts';
@@ -88,7 +91,11 @@ function briefIn(context: string): string {
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** A thread in a real controller store with one scripted adapter per family. */
-function harness(t: TestContext, switches: () => { ruleId: string; enabled: boolean }[]) {
+function harness(
+  t: TestContext,
+  switches: () => { ruleId: string; enabled: boolean }[],
+  answer = 'Done.',
+) {
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-rules-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const clock = createTestClock();
@@ -107,8 +114,8 @@ function harness(t: TestContext, switches: () => { ruleId: string; enabled: bool
     store.put('project', project.id, 0, project);
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
-  const reply = [{ kind: 'text' as const, itemId: 'reply', chunks: ['Done.'] }];
-  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local'];
+  const reply = [{ kind: 'text' as const, itemId: 'reply', chunks: [answer] }];
+  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local', 'xai'];
   const adapters = new Map(
     families.map((family) => [
       family,
@@ -232,7 +239,20 @@ function harness(t: TestContext, switches: () => { ruleId: string; enabled: bool
   };
   const deliver = (enabled: boolean) =>
     store.transaction(() => design.setDelivery(project.id, enabled));
-  return { send, ask, adapters, turns, saveDesign, deliver, folder: repository.directory };
+  const response = (id: string) =>
+    store.db
+      .prepare("SELECT json_extract(body,'$.text') AS text FROM conversation_entries WHERE id=?")
+      .get(id)?.text;
+  return {
+    send,
+    ask,
+    adapters,
+    turns,
+    saveDesign,
+    deliver,
+    folder: repository.directory,
+    response,
+  };
 }
 
 test('a resumed Anthropic or Google writing turn carries the enabled rules and an ask turn carries none', {
@@ -313,16 +333,59 @@ test('rules that leave no room under the context limit refuse the turn with a pl
   assert.throws(() => fitWritingRules(section, [], bytes - 1), /do not fit the 64 KiB/);
 });
 
-test('a writing turn on each family receives the same design brief from the saved version and records it', {
+test('the same task carries the saved design and enabled writing rules across families', {
   timeout: 60_000,
 }, async (t) => {
-  const { send, ask, adapters, turns, saveDesign, folder } = harness(t, () => []);
+  const switches = [
+    { ruleId: 'survey-delegation', enabled: true },
+    { ruleId: 'bounded-output', enabled: false },
+  ];
+  const { send, ask, adapters, turns, saveDesign, folder, response } = harness(
+    t,
+    () => switches,
+    'Save changes\n.primary { background: var(--accent); }',
+  );
   const saved = designSystem('#2f6feb');
   const record = saveDesign(saved);
   // An edit on disk is not a version, so turns keep receiving the saved one.
   writeFileSync(join(folder, 'design-system.json'), JSON.stringify(designSystem('#ff0000')));
-  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local'];
-  for (const family of families) await send(family, `Write it on ${family}.`);
+  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local', 'xai'];
+  const task =
+    'Give the save button label in sentence case, then its primary CSS using the accent token.';
+  const accepts = (answer: string) => {
+    const [label, css, ...extra] = answer.split('\n');
+    return (
+      label === 'Save changes' &&
+      !!css &&
+      !extra.length &&
+      css.includes('var(--accent)') &&
+      scan(
+        [{ path: 'button.css', text: css }],
+        resolveTokens(saved),
+        DesignFindingRuleSchema.options,
+      ).length === 0
+    );
+  };
+  assert.equal(accepts('Save Changes!\n.primary { background: var(--accent); }'), false);
+  assert.equal(
+    accepts('Save changes\n.primary { background: var(--accent); color: #ff0000; }'),
+    false,
+  );
+  const expected = resolveWritingRules(switches);
+  for (const family of families) {
+    await send(family, task);
+    const request = adapters.get(family)?.requests[0];
+    assert.ok(request, family);
+    assert.ok(request.prompt.includes(task), family);
+    const turn = turns().at(-1);
+    assert.equal(turn?.state, 'done', family);
+    assert.deepEqual(turn?.rules, expected.set, family);
+    assert.ok(turn?.assistantMessageId);
+    const answer = response(turn.assistantMessageId);
+    assert.ok(typeof answer === 'string' && accepts(answer), family);
+    // Local uses shorter instructions for the same rule IDs.
+    if (family !== 'local') assert.ok(request.systemContext.includes(expected.section), family);
+  }
   await ask('google', 'What does the accent color do?');
   assert.deepEqual(
     families.map((family) =>
