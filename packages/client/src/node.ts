@@ -498,9 +498,11 @@ export class ControllerClient {
                         ? 15000
                         : ['RefreshAnthropicUsage', 'StopAnthropicUsage'].includes(command.command)
                           ? 40000
-                          : // A connection's proof runs its client's 30 s read.
+                          : // A connection's proof runs its client's 30 s read. Grok's
+                            // Connect runs its client for up to 30 s too.
                             command.command === 'CheckNativeConnection' ||
-                              command.command === 'ProveConnection'
+                              command.command === 'ProveConnection' ||
+                              command.command === 'ConnectXai'
                             ? 35000
                             : // A setup step can first wait up to 20 s for a quota read, then
                               // runs to its own deadline: 300 s for the browser sign-in, 30 s

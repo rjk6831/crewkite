@@ -69,10 +69,11 @@ test('an unknown outcome or a lost answer keeps the receipt and announces the re
 
 // A command that is safe to send again keeps no receipt, so a late answer never holds every other
 // change. Stop and a permission answer are refused harmlessly on a repeat, like Local setup.
-test('a Local connect, a Stop or a permission answer with a lost answer leaves no receipt', async () => {
+test('a Local or Grok connect, a Stop or a permission answer with a lost answer leaves no receipt', async () => {
   const turn = { taskId: `tsk_${'0'.repeat(25)}1`, turnId: `trn_${'0'.repeat(25)}1` };
   const rows = [
     { command: 'BeginLocalConnectionInput', payload: { consent: 'explicit' } },
+    { command: 'ConnectXai', payload: {} },
     { command: 'StopChatTurn', payload: turn },
     {
       command: 'ResolveChatPermission',
