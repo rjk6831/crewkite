@@ -353,6 +353,8 @@ test('rules off records the empty set and repeats start with the same clean snap
 test('the direct client edits the base alone and the same hidden check grades its result', async (t) => {
   const { directory, task } = sandbox(t);
   const item = task('direct', { hidden: ['check-b.mjs'], checks: [nodeCheck('b', 'check-b.mjs')] });
+  const work = createWorkDirectory();
+  t.after(() => rmSync(work, { recursive: true, force: true }));
   const peer = join(directory, 'peer.mjs');
   writeFileSync(
     peer,
@@ -372,6 +374,7 @@ assert.deepEqual(value('--tools').split(',').sort(),['Edit','Glob','Grep','Read'
 assert.ok(args.includes('--strict-mcp-config'));
 assert.equal(process.env.BENCH_CANARY,undefined);
 assert.equal(existsSync('check-b.mjs'),false);
+assert.equal(existsSync(${JSON.stringify(join(work, 'repeat-1', 'checks', item.id, 'check-b.mjs'))}),false);
 assert.equal(existsSync('.git'),false);
 assert.equal(readFileSync('b.txt','utf8'),'wrong\\n');
 writeFileSync('b.txt','right\\n');
@@ -389,7 +392,8 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,durat
   const report = RunReportSchema.parse(
     await runBench({
       self: directory,
-      workDirectory: createWorkDirectory(),
+      workDirectory: work,
+      keepWork: true,
       configuration: DIRECT_CONFIGURATION,
       directExecutable: peer,
       selection: { family: 'anthropic', model: 'model-a', effort: 'high' },

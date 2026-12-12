@@ -513,8 +513,8 @@ async function runTask(
     bugsFoundAfter: null,
   };
   const repository = repositoryOf(task, options.self);
+  const checkDirectory = join(options.workDirectory, 'checks', task.id);
   async function grade(scratch: string, gradable: boolean) {
-    const checkDirectory = join(options.workDirectory, 'checks', task.id);
     copyTree(scratch, checkDirectory);
     if (task.solution) placeHidden(repository, task.solution, task.hidden, checkDirectory);
     linkDependencies(repository, checkDirectory);
@@ -715,6 +715,9 @@ async function runTask(
       kind: 'harness',
       message: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    // A later attempt can read earlier grading copies, even when we keep the work folder.
+    if (task.hidden.length) rmSync(checkDirectory, { recursive: true, force: true });
   }
   return result;
 }

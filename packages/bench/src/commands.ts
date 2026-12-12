@@ -49,7 +49,7 @@ Run options:
   --scripted               use the scripted adapter that writes each task's solution (no provider)
   --timeout-minutes <n>    limit for one work turn, default 30
   --out <folder>           where run files go, default internal/bench
-  --keep                   keep the work folder, with each task's scratch copy and check copy
+  --keep                   keep the work folder except for copies with hidden checks
   --configuration <name>   label the run for a comparison: ${CONFIGURATIONS.join(', ')}
   --allow-all              let the client run any command during a task (default: edits only)
   --crew <file>            the crew a crew configuration builds: a JSON crew, as a saved crew holds it
