@@ -57,8 +57,8 @@ Run options:
   --dry-run                list crew or direct client launches and start nothing
   --configuration ${DIRECT_CONFIGURATION}  run the Anthropic client directly with --model and --effort
 Every command takes --tasks-dir <folder> more than once to add task folders. The default folder is
-packages/bench/tasks. A live run uses the clients installed on this machine through the normal
-adapters. Task files, run files and the table are described in docs/bench.md.
+packages/bench/tasks. A live run uses the clients installed on this machine.
+Task files, run files and the table are described in docs/bench.md.
 `;
 
 class UsageError extends Error {}
@@ -240,7 +240,7 @@ export async function main(
       );
     if (!crewConfiguration && !direct && (values.crew || values['dry-run']))
       throw new UsageError(
-        '--crew and --dry-run belong to --configuration crew or crew-two-accounts.',
+        `--crew needs a crew configuration. --dry-run needs a crew or ${DIRECT_CONFIGURATION}.`,
       );
     if (values.scripted && values.home)
       throw new UsageError('A scripted run makes its own home, so it takes no --home.');

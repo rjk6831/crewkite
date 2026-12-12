@@ -226,6 +226,7 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
   const started = new Date(options.now()).toISOString();
   const report: RunReport = {
     version: 1,
+    inputAccounting: 'includes-cache',
     repeat,
     runId: options.runId,
     startedAt: started,
@@ -524,7 +525,8 @@ async function runTask(
   try {
     if (!controller) {
       const directory = await directTurn(task, options, result);
-      if (directory) await grade(directory, true);
+      await grade(directory, result.turn.state === 'done');
+      if (result.turn.state === 'timed-out') result.outcome = 'timed-out';
       return result;
     }
     const { api, transport, home } = controller;

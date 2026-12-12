@@ -418,6 +418,41 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,durat
     JSON.stringify(report.results),
   );
   assert.equal(compare([report])[0]?.solved, 2);
+  const old = RunReportSchema.parse({ ...report, inputAccounting: undefined });
+  assert.deepEqual(
+    compare([old, report]).map((row) => row.solved),
+    [2, 2],
+  );
+});
+
+test('a failed client leaves a graded edit but cannot solve the task', async (t) => {
+  const { directory, task } = sandbox(t);
+  const peer = join(directory, 'failed.mjs');
+  writeFileSync(
+    peer,
+    `#!/usr/bin/env node
+import {writeFileSync} from 'node:fs';
+writeFileSync('b.txt','right\\n');
+console.log(JSON.stringify({type:'result',subtype:'error',is_error:true,duration_ms:12,usage:{input_tokens:5,output_tokens:3}}));
+`,
+    { mode: 0o700 },
+  );
+  const report = await runBench({
+    self: directory,
+    workDirectory: createWorkDirectory(),
+    configuration: DIRECT_CONFIGURATION,
+    directExecutable: peer,
+    selection: { family: 'anthropic', model: 'model-a', effort: 'high' },
+    tasks: [task('partial', { hidden: ['check-b.mjs'], checks: [nodeCheck('b', 'check-b.mjs')] })],
+    timeoutMs: 30000,
+    runId: 'partial',
+    now: Date.now,
+  });
+  const [row] = report.results;
+  assert.deepEqual(
+    [row.outcome, row.turn.state, row.changedFiles, row.checks[0]?.exitCode],
+    ['failed', 'failed', 1, 0],
+  );
 });
 
 test('a direct dry run lists the selected snapshot without a home or client', async (t) => {

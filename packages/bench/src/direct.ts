@@ -25,10 +25,6 @@ export async function directTurn(task: Task, options: RunOptions, result: TaskRe
   result.tokensIn = tokensIn;
   result.tokensOut = tokensOut;
   result.wallMs = wallMs;
-  if (state !== 'done') {
-    result.outcome = state;
-    return null;
-  }
   const diff = spawnSync(
     'git',
     ['diff', '--no-index', '--no-renames', '--name-only', '-z', '--', 'base', 'work'],
