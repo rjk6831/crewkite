@@ -78,14 +78,14 @@ test('Solo reviews a real edit at xhigh, fixes it on the builder and checks the 
   await thread.manual('Read the project.');
   writeFileSync(
     join(thread.requests[0].scratch.directory, 'gate.mjs'),
-    "import { total } from './total.mjs';\nconsole.log('total', total);\nprocess.exitCode = total === 3 ? 0 : 1;\n",
+    "import { total } from './total.mjs';\nconsole.log('total', total);\nprocess.exitCode = total >= 2 ? 0 : 1;\n",
   );
   const configured = thread.configure({ flightMode: 'glide', checks: { add: 'node gate.mjs' } });
   assert.equal(configured.outcome, 'applied');
   const finish = await thread.run();
   assert.equal(
     finish,
-    'Solo finished: 1 review round, 1 fix. Checks: node gate.mjs (exit 0). Log in the thread.',
+    'Solo finished: 1 review round, 1 fix. Checks: node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
   );
   const read = thread.read();
   assert.deepEqual(
@@ -98,12 +98,55 @@ test('Solo reviews a real edit at xhigh, fixes it on the builder and checks the 
   );
   const [, , review, repair] = thread.requests;
   assert.equal(review.readOnly, true);
+  assert.match(review.systemContext, /total 2/);
   assert.deepEqual(review.selection, { ...builder, effort: 'xhigh' });
   assert.deepEqual(repair.selection, builder);
   assert.match(repair.prompt, /Tax is missing/);
   assert.deepEqual(
     read.thread.checks?.runs.map((run) => [run.command, run.exitCode, run.tail]),
-    [['node gate.mjs', 0, 'total 3']],
+    [
+      ['node gate.mjs', 0, 'total 2'],
+      ['node gate.mjs', 0, 'total 3'],
+    ],
+  );
+});
+
+test('a failing Solo check sends its output to the builder before the closing review', async (t) => {
+  const thread = closingThread(t, [textReply('Ready.'), build, fix, textReply('Findings: 0')]);
+  await thread.manual('Read the project.');
+  writeFileSync(
+    join(thread.requests[0].scratch.directory, 'gate.mjs'),
+    "import {total} from './total.mjs';console.log('observed',total);process.exitCode=total===3?0:1;",
+  );
+  thread.configure({ flightMode: 'glide', checks: { add: 'node gate.mjs' } });
+  const end = await thread.run();
+  assert.match(end, /Solo finished.*exit 1.*exit 0/);
+  assert.deepEqual(
+    thread.requests.slice(1).map((turn) => turn.role),
+    ['assistant', 'fixer', 'reviewer'],
+  );
+  assert.match(thread.requests[2].prompt, /observed 2/);
+  assert.match(thread.requests[3].systemContext, /observed 3/);
+});
+
+test('Solo stops with the review when both gate fixes are spent', async (t) => {
+  const thread = closingThread(t, [
+    textReply('Ready.'),
+    build,
+    build,
+    fix,
+    textReply('Tax is missing.\nFindings: 1'),
+  ]);
+  await thread.manual('Read the project.');
+  writeFileSync(
+    join(thread.requests[0].scratch.directory, 'gate.mjs'),
+    "import {total} from './total.mjs';process.exitCode=total===3?0:1;",
+  );
+  thread.configure({ flightMode: 'glide', checks: { add: 'node gate.mjs' } });
+  assert.match(await thread.run(), /stopped: the review found issues after the last allowed fix/);
+  assert.deepEqual(
+    thread.requests.slice(1).map((turn) => turn.role),
+    ['assistant', 'fixer', 'fixer', 'reviewer'],
   );
 });
 

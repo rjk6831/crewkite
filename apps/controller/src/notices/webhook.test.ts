@@ -24,7 +24,6 @@ import {
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { type ChatAdapter, chatFailure } from '../chat/adapter.ts';
-import { SavedCrews } from '../chat/saved-crews.ts';
 import { ChatService } from '../chat/service.ts';
 import { EffectLedger } from '../effects/ledger.ts';
 import { RemoteEffects } from '../github/effects.ts';
@@ -93,7 +92,6 @@ function service(
   options: {
     /** The clock moves a second with every reading. */
     ticking?: true;
-    soloReview?: false;
     /** OpenAI turns, by the order they start, that the client ends on its own, with its reason. */
     clientEnds?: Record<number, string | null>;
     /** The thread tools socket is down, so each cloud turn says so as it starts. */
@@ -117,7 +115,6 @@ function service(
   store.applyMigrations(fileURLToPath(new URL('../../migrations/', import.meta.url)));
   const project: Project = { id: fixtures.task.projectId, name: 'demo-shop', revision: 0 };
   store.transaction(() => {
-    if (options.soloReview === false) new SavedCrews(store.db, clock.now).setSoloReview(false);
     store.put('project', project.id, 0, project);
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
@@ -520,9 +517,10 @@ test('a turn the person sent, its gate and its questions post what the person ne
         openai: [
           [writeStep('gate.mjs', GATE), ...reply('Built.')],
           [writeStep('fixed.txt', 'yes\n'), ...reply('Fixed.')],
+          reply('Findings: 0'),
         ],
       },
-      options: { ticking: true, soloReview: false },
+      options: { ticking: true },
       before: (thread) => {
         writeFileSync(join(thread.root, 'gate.mjs'), GATE);
         thread.configure({
@@ -542,9 +540,9 @@ test('a turn the person sent, its gate and its questions post what the person ne
         openai: [
           [writeStep('gate.mjs', GATE), ...reply('Built.')],
           [writeStep('fixed.txt', 'yes\n'), ...reply('Fixed.')],
+          reply('Findings: 0'),
         ],
       },
-      options: { soloReview: false },
       before: (thread) => {
         writeFileSync(join(thread.root, 'gate.mjs'), GATE);
         thread.configure({

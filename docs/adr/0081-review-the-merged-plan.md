@@ -17,7 +17,7 @@ The readers get the plan, the diff and the latest check output. Resuming the wri
 
 Each reader ends with a findings count. I ask once for a missing count and stop if the second answer still lacks it. Findings from either reader go to the last writing slice's builder for one fix on the thread copy. The merge checks run on those bytes. A failure stops the plan with the output.
 
-In Balanced and Glide, Solo reviews a change on the builder's model before the gate. I can switch that review off. Manual starts no extra turns.
+In Balanced and Glide, Solo runs the gate and its repairs before reviewing a change on the builder's model. A closing repair runs the gate again. When the gate has used both fixes, a review with findings stops the chain. I can switch that review off. Manual starts no extra turns.
 
 ## Consequences
 

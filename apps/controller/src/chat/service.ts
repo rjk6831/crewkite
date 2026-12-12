@@ -5815,25 +5815,22 @@ export class ChatService {
               ? this.stopCrew(task, thread, fresh, 'you sent a new message')
               : this.notice('finished', task.id, '');
           const before = this.soloBefore.get(turn.id);
-          if (
-            before &&
-            turn.copy &&
-            before !== turn.copy.tree &&
-            !hasReviewer(thread) &&
-            soloReview(this.deps.store.db)
-          )
-            return this.crewStep(task, thread, { ...fresh, closing: 'solo' }, effects);
-          // A crew with a reviewer holds its fresh chain while the gate runs, so a restart in
-          // between stops it with a line, the way it stops a chain waiting on any step. A Solo
-          // builder gets a chain only once its gate sends work to the fixer or stops.
+          const changed = before && turn.copy && before !== turn.copy.tree;
+          const next: ChatCrewChain =
+            changed && !hasReviewer(thread) && soloReview(this.deps.store.db)
+              ? { ...fresh, closing: 'solo' }
+              : fresh;
+          // A gate can repair the initial edit before the reader sees it. Hold the chain
+          // through that gate so a restart can say where the work stopped.
           if (this.hasGate(task, thread)) {
-            const held = hasReviewer(thread)
-              ? this.putThread(task, { ...thread, crewChain: fresh }).crewChain
-              : chain;
-            effects.push(() => this.openGate(task.id, { held, next: fresh }));
+            const held =
+              hasReviewer(thread) || next.closing
+                ? this.putThread(task, { ...thread, crewChain: next }).crewChain
+                : chain;
+            effects.push(() => this.openGate(task.id, { held, next }));
             return;
           }
-          return this.goOn(task, thread, fresh, effects);
+          return this.goOn(task, thread, next, effects);
         }
         stepped = true;
         // A limit already opened the rerun on another family. Its own settle moves the chain on.
@@ -5926,6 +5923,15 @@ export class ChatService {
           counted.challengeFindings = findings;
           counted.closing ??= 'challenge';
         }
+        if (counted.closing === 'solo' && findings && chain.fixes >= MAX_FIXES)
+          return this.stopCrew(
+            task,
+            thread,
+            counted,
+            'the review found issues after the last allowed fix',
+            'See the review in the thread.',
+            'failed',
+          );
         if (counted.closing && chain.fixes < MAX_FIXES) {
           const briefs: string[] = [];
           if (counted.closing !== 'challenge' && counted.reviewFindings) {
@@ -5946,8 +5952,6 @@ export class ChatService {
               briefs.join('\n\n'),
             );
         }
-        if (counted.closing === 'solo')
-          return this.afterWriting(task, thread, chain, counted, effects);
         return this.finishCrew(task, thread, counted, effects);
       });
     } catch (error) {
@@ -6140,7 +6144,7 @@ export class ChatService {
         : step === 'fix'
           ? [brief ?? fixerBrief(review ?? ''), design].filter(Boolean).join('\n\n')
           : (brief ?? CREW_CHALLENGE);
-    if (chain.closing)
+    if (chain.closing && !(step === 'fix' && chain.closing === 'solo' && !chain.reviewRounds))
       mark =
         step === 'review' ? 'final-review' : step === 'challenge' ? 'end-challenge' : 'closing-fix';
     const started = this.begin(
@@ -7017,7 +7021,11 @@ export class ChatService {
       line(
         `${design.label}: ${design.reason} Enforcement is Report, so the chain goes on and the findings wait in the thread's Design tab.`,
       );
-    if (next.closing && failed.length)
+    if (
+      next.closing &&
+      failed.length &&
+      (next.closing !== 'solo' || next.reviewRounds || next.fixes >= MAX_FIXES)
+    )
       return this.stopCrew(
         task,
         this.thread(task.id),
@@ -7216,6 +7224,8 @@ export class ChatService {
    * ends here, and says so once its gate sent work to the fixer.
    */
   private goOn(task: Task, thread: ChatThread, next: ChatCrewChain, effects: Effects) {
+    if (next.closing === 'solo' && !next.reviewRounds)
+      return this.crewStep(task, thread, next, effects);
     if (next.closing) return this.finishCrew(task, thread, next, effects);
     if (hasReviewer(thread)) return this.crewStep(task, thread, next, effects);
     if (next.fixes) return this.finishCrew(task, thread, next, effects);
