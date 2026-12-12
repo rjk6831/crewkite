@@ -43,7 +43,12 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 - You are responsible for the licenses of the models you run and for what the server does with your data.
 - I read LM Studio's own post of 8 July 2025 on 31 October 2026. It says the app is free to use at home and at work. See [Provider routes](providers.md#plans-per-family).
 
-Grok is a preview, and its terms and sign-in notes are in [Provider routes](providers.md#grok-build-preview).
+## Grok
+
+- Grok is a preview, off until you enable it in Settings and acknowledge the preview. You sign in to the Grok client yourself with `grok login` in a terminal. CrewKite starts the client you installed and never runs that sign-in.
+- CrewKite authenticates with a method the client lists, `grok.com` or `cached_token`, and never with an API key. It does not read `~/.grok/auth.json`, and `XAI_API_KEY` and `GROK_*` stay out of the client's environment.
+- With Allow credit spending off, which is the default, a model the client does not list is refused before a prompt is sent. CrewKite cannot read a Grok credit balance.
+- My review of xAI's terms for a third-party client is still pending, and xAI has not named CrewKite. Using the Grok route is your own choice and your own risk. Sign-in and model notes are in [Provider routes](providers.md#grok-build-preview).
 
 ## Setup words
 
