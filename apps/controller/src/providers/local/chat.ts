@@ -2057,19 +2057,29 @@ function startLocalTurn(
       const parsed = proposals.safeParse(data);
       if (!parsed.success || parsed.data.edits.length > MAX_TOOL_CALLS - toolCalls)
         return planFailure('Local returned edits outside the slice or tool limit.');
-      for (const edit of parsed.data.edits) {
-        if (ending) return ended();
-        const callId = `${turnId}:proposal-${++textCalls}`;
-        const verdict = edit.old
-          ? await admit(callId, 'edit', edit)
-          : await admit(callId, 'write', { path: edit.path, content: edit.new });
-        if (ending) return ended();
-        if ('refused' in verdict) return planFailure(verdict.refused);
-        const before = toolCalls;
-        await execute(callId, verdict.tool);
-        if (toolCalls === before) return planFailure('A proposed Local edit could not be applied.');
+      try {
+        for (const edit of parsed.data.edits) {
+          if (ending) return ended();
+          const callId = `${turnId}:proposal-${++textCalls}`;
+          const verdict = edit.old
+            ? await admit(callId, 'edit', edit)
+            : await admit(callId, 'write', { path: edit.path, content: edit.new });
+          if (ending) return ended();
+          if ('refused' in verdict) return planFailure(verdict.refused);
+          const before = toolCalls;
+          await bounded(execute(callId, verdict.tool));
+          if (ending) return ended();
+          if (toolCalls === before)
+            return planFailure('A proposed Local edit could not be applied.');
+        }
+      } catch (error) {
+        return ending ? ended() : finish('error', streamFailure(error));
       }
-      publish(`Applied ${parsed.data.edits.length} proposed file changes.`);
+      publish(
+        parsed.data.edits.length === 1
+          ? 'Applied one proposed file change.'
+          : `Applied ${parsed.data.edits.length} proposed file changes.`,
+      );
     }
     if (planIntake) {
       const reply = draftText.join('').trim();

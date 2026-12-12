@@ -62,6 +62,7 @@ function start(
     reasoningBudget?: boolean;
     structuredOutput?: true;
   } = {},
+  stopAtPermission = false,
 ) {
   const events: AgentEvent[] = [];
   let handle: ChatTurnHandle | undefined;
@@ -89,8 +90,10 @@ function start(
   });
   handle = adapter.startTurn(request, (event) => {
     events.push(AgentEventSchema.parse(event));
-    if (event.type === 'permission.requested')
-      handle?.respondPermission(event.requestId, 'allow-once');
+    if (event.type === 'permission.requested') {
+      if (stopAtPermission) handle?.stop();
+      else handle?.respondPermission(event.requestId, 'allow-once');
+    }
   });
   return { events, handle, disposals: () => disposals, prepared };
 }
@@ -1700,6 +1703,41 @@ test('an invalid path or truncated proposal cannot apply an earlier valid edit',
         false,
       );
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Stop at a proposed edit leaves the file untouched and settles as stopped', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    const path = 'src/a.ts';
+    const original = readFileSync(join(scratch, path), 'utf8');
+    const { model } = fakeModel(
+      [
+        {
+          steps: [
+            { text: JSON.stringify({ edits: [{ path, old: 'const n = 1', new: 'const n = 2' }] }) },
+          ],
+          stats: {},
+        },
+      ],
+      clock,
+      undefined,
+      true,
+    );
+    const turn = start(
+      model,
+      8192,
+      request(0, {
+        slice: 1,
+        localSliceScope: { paths: [path], outline: path, text: original, retryEmpty: true },
+      }),
+      { structuredOutput: true },
+      true,
+    );
+    assert.equal((await turn.handle.result).stopReason, 'stopped');
+    assert.equal(readFileSync(join(scratch, path), 'utf8'), original);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
