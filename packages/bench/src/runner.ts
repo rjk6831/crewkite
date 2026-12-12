@@ -266,6 +266,8 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
         options.onProgress?.(report);
       }
     }
+  }
+  function finish() {
     report.finishedAt = new Date(options.now()).toISOString();
     options.onProgress?.(report);
     return report;
@@ -273,12 +275,13 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
   if (direct) {
     try {
       const environment = checkEnvironment(options.workDirectory, ceilingOf(options.workDirectory));
-      return await runSelected(null, (task, attempt) =>
+      await runSelected(null, (task, attempt) =>
         runTask(task, attempt, null, permissionPolicy, environment),
       );
     } finally {
       if (!options.keepWork) rmSync(options.workDirectory, { recursive: true, force: true });
     }
+    return finish();
   }
   const home = options.home ?? join(options.workDirectory, 'home');
   if (options.home) assertWorkOutsideRepositories(home, options.self);
@@ -405,7 +408,7 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     else process.env.GIT_CEILING_DIRECTORIES = priorCeiling;
     if (!options.keepWork) rmSync(options.workDirectory, { recursive: true, force: true });
   }
-  return report;
+  return finish();
 }
 
 /**

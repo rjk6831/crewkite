@@ -1,5 +1,6 @@
 import { type ChildProcessByStdio, spawn } from 'node:child_process';
-import { delimiter, isAbsolute } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join, sep } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { type ChatModelSelection, ChatModelSelectionSchema } from '@crewkite/contracts';
 import { z } from 'zod';
@@ -17,7 +18,12 @@ const ResultSchema = z.object({
   subtype: z.string(),
   is_error: z.boolean(),
   duration_ms: count,
-  usage: z.object({ input_tokens: count, output_tokens: count }),
+  usage: z.object({
+    input_tokens: count,
+    output_tokens: count,
+    cache_read_input_tokens: count.nullish(),
+    cache_creation_input_tokens: count.nullish(),
+  }),
   api_error: z.string().nullish(),
   errors: z.array(z.unknown()).optional(),
 });
@@ -82,6 +88,25 @@ export async function runDirectClient(options: {
     '--strict-mcp-config',
     '--no-session-persistence',
   ];
+  // A snapshot may carry only the shared instruction file. The client has its own file name.
+  try {
+    const root = realpathSync(options.directory);
+    const path = realpathSync(join(root, 'AGENTS.md'));
+    const stat = statSync(path);
+    if (path.startsWith(root + sep) && stat.isFile()) {
+      if (stat.size > 65536)
+        return fail('configuration', 'The project instructions exceed 64 KiB.');
+      const instructions = readFileSync(path, 'utf8').trimEnd();
+      if (instructions)
+        args.push(
+          '--append-system-prompt',
+          `Project instructions from AGENTS.md:\n\n${instructions}`,
+        );
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      return fail('configuration', 'The project instructions could not be read.');
+  }
   const missing = () => fail('client-missing', 'The Anthropic client could not start.');
   let child: ChildProcessByStdio<Writable, Readable, null>;
   try {
@@ -155,7 +180,10 @@ export async function runDirectClient(options: {
           failure: ok
             ? null
             : { kind: 'client-exit', message: 'The client failed to finish the task.' },
-          tokensIn: result.usage.input_tokens,
+          tokensIn:
+            result.usage.input_tokens +
+            (result.usage.cache_read_input_tokens ?? 0) +
+            (result.usage.cache_creation_input_tokens ?? 0),
           tokensOut: result.usage.output_tokens,
           wallMs: result.duration_ms,
         });

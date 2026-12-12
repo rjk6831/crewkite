@@ -59,6 +59,7 @@ function sandbox(t: TestContext) {
   };
   mkdirSync(repository, { recursive: true });
   run('init', '-q');
+  write('AGENTS.md', 'Run the queue tests.');
   write('a.txt', 'wrong\n');
   write('b.txt', 'wrong\n');
   const script = (file: string) =>
@@ -362,6 +363,7 @@ const args=process.argv.slice(2);
 const value=(flag)=>{assert.ok(args.includes(flag));return args[args.indexOf(flag)+1];};
 assert.ok(args.includes('-p'));
 assert.equal(readFileSync(0,'utf8'),${JSON.stringify(item.text)});
+assert.ok(value('--append-system-prompt').includes('Run the queue tests.'));
 assert.equal(value('--model'),'model-a');
 assert.equal(value('--effort'),'high');
 assert.equal(value('--output-format'),'json');
@@ -373,7 +375,7 @@ assert.equal(existsSync('check-b.mjs'),false);
 assert.equal(existsSync('.git'),false);
 assert.equal(readFileSync('b.txt','utf8'),'wrong\\n');
 writeFileSync('b.txt','right\\n');
-console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,duration_ms:87,usage:{input_tokens:15, output_tokens:4},result:'Done.'}));
+console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,duration_ms:87,usage:{input_tokens:15, output_tokens:4, cache_read_input_tokens:30, cache_creation_input_tokens:5},result:'Done.'}));
 `,
     { mode: 0o700 },
   );
@@ -408,7 +410,7 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,durat
       row.tokensOut,
       row.checks[0]?.exitCode,
     ]),
-    Array.from({ length: 2 }, () => ['passed', 1, 87, 15, 4, 0]),
+    Array.from({ length: 2 }, () => ['passed', 1, 87, 50, 4, 0]),
     JSON.stringify(report.results),
   );
   assert.equal(compare([report])[0]?.solved, 2);
