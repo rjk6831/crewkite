@@ -249,13 +249,9 @@ Three test functions cover the parallel rules of the ADR 0045 amendment. Each ru
 
 The renderer's plan card table adds a blocked row that can run again and a row that lists what it waits on and its conflicts. None of this covers a live provider, a real merge of two models' edits, or the time a real copy takes on a large repository.
 
-## Google terms gate
+## Google connection
 
-One claim covers the Google gate in `apps/controller/src/commands/google-terms.test.ts`.
-
-- The controller refuses a Google connection step until the person acknowledged the current terms text. A first connection with no acknowledgement is refused, an acknowledgement of an old text version is refused and stores nothing, an acknowledgement of the current version is stored with the controller time and the version, the same step then reaches setup, and a stored acknowledgement of an older version is refused again. The renderer flow test keeps the setup sequence with a current acknowledgement in place. A chat turn, ask, plan slice, handoff or crew turn that lands on Google is refused with a pointer to Settings > App > Providers > Google until the current text is acknowledged; the chat service test covers that row. The interactive CLI asks the same question and sends the acknowledgement only on an explicit yes, and its app test covers both answers.
-
-This runs against a real controller and real SQLite with no network.
+The controller test in `apps/controller/src/commands/google-terms.test.ts` reads a home with no acknowledgement and homes with both versions of the old record. It checks that the record survives and grants no permission to start setup or read quota. The ACP test starts setup with explicit consent and no acknowledgement. The renderer tests cover the five steps, retries and readiness. The chat service runs a scripted turn without an acknowledgement.
 
 ## Local thread read room
 
@@ -274,7 +270,7 @@ One row in the Anthropic chat table in `apps/controller/src/providers/anthropic/
 
 One table in `apps/desktop/src/renderer/onboarding/flow.test.ts` covers which welcome step shows.
 
-- The welcome stays hidden until the desktop has read its flag and the workspace and model catalog have loaded, and it stays hidden once it ended. A first launch starts on the provider step, and Continue turns on only when a family is ready. Google counts as ready only after the current terms acknowledgement is stored, so a connected Google family without it leaves Continue off. A person with at least one project never sees the welcome, whatever their provider state, because Local is held in memory only and a sign-in or Google acknowledgement can lapse. They see it only when they ask for it again from Settings. Once the welcome is on screen, adding a project or connecting a family does not hide it. The crew step follows the provider step and always allows Continue. A family that disconnects sends the person back to the provider step, from the crew step too, and a missing project back to the project step. Skip reads "Skip for now" only on the provider step with no ready family.
+- The welcome stays hidden until the desktop has read its flag and the workspace and model catalog have loaded, and it stays hidden once it ended. A first launch starts on the provider step, and Continue turns on only when a family is ready. Google counts as ready once connected. A person with at least one project never sees the welcome, whatever their provider state, because Local is held in memory only and a sign-in can lapse. They see it only when they ask for it again from Settings. Once the welcome is on screen, adding a project or connecting a family does not hide it. The crew step follows the provider step and always allows Continue. A family that disconnects sends the person back to the provider step, from the crew step too, and a missing project back to the project step. Skip reads "Skip for now" only on the provider step with no ready family.
 
 A second file, `apps/desktop/src/main/onboarding-store.test.ts`, covers the flag file on a temp directory. A missing, corrupt, oversized, linked or false file reads as not finished, a true file reads as finished, and a write round trips even when a stale temporary file is left behind.
 
@@ -366,8 +362,6 @@ Redaction matches known patterns and ADR 0044 says it misses other shapes, so bo
 
 These are changes to existing claims. No new claim is added.
 
-- The Google gate claim in `apps/controller/src/commands/google-terms.test.ts` also covers order. A refused Google usage read stores no receipt, a changed command under the same key meets the gate before any idempotency check, and after the acknowledgement the same key reaches the read.
-- The Google writer rows in the native controller tables and the Google quota rows acknowledge the current terms in their setup, because they protect the writer and quota authority. The gate keeps its own claim.
 - The control socket claim in `packages/client/src/output.test.ts` keeps its folders under `/tmp`. A macOS temporary directory is long enough that the per-user socket path would pass the 100 byte bound, and the controller would then bind under `/tmp` by design. The test checks that the preferred path fits before it relies on it.
 - The Google writer claim checks a descendant that holds the group open with a scripted child, clock and group probe. A real descendant outlives its leader, and how soon the system's init reaps it decides whether cleanup sees the group gone. That made the row depend on the machine.
 
@@ -415,7 +409,7 @@ Four claims came out of hands-on QA of the desktop and the terminal.
 - The interactive terminal claim in `apps/cli/src/interactive/app.test.ts` checks that `/provider`, the `/model` list and `/model id:effort` before the first message set the family, model and effort of the first turn without creating a thread, and that the thread the first message creates uses them. In the list, an unknown ID shows no rows, typing filters, Right moves the highlighted model's effort and Enter picks it. The view test draws the list grouped by family with the current model and its effort marked.
 - The search hint test in `apps/desktop/src/renderer/thread/search-hint.test.ts` checks that the search shortcut reads as Command K on a Mac and Ctrl K elsewhere.
 
-The Google card checkbox layout and the Ctrl K hint on Linux are visual, and only a Mac run of the desktop confirms them.
+The Google card notice and the Ctrl K hint on Linux are visual, and only a Mac run of the desktop confirms them.
 
 ## CLI rough edges in sprint 2
 

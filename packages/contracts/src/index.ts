@@ -157,7 +157,7 @@ import {
   SetRepositoryPolicyPayloadSchema,
   SettleRemoteEffectPayloadSchema,
 } from './github-effects.ts';
-import { AcknowledgeGoogleTermsPayloadSchema, GoogleTermsSchema } from './google-terms.ts';
+import { GoogleTermsSchema } from './google-terms.ts';
 import { ChatSearchResultSchema, SearchChatHistoryPayloadSchema } from './history-search.ts';
 import { McpSupplySchema } from './mcp.ts';
 import {
@@ -2893,7 +2893,6 @@ export const CommandSchema = z.discriminatedUnion('command', [
   read('ReadExtensions', ReadExtensionsPayloadSchema),
   mutate('ConfigureExtension', ConfigureExtensionPayloadSchema),
   mutate('RunExtensionCommand', RunExtensionCommandPayloadSchema),
-  mutate('AcknowledgeGoogleTerms', AcknowledgeGoogleTermsPayloadSchema),
   mutate(
     'ConfigureLocal',
     z.strictObject({ endpoint: LocalAnyEndpointSchema, authMode: LocalAuthModeSchema.optional() }),

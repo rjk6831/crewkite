@@ -51,7 +51,6 @@ import {
 import { readCheckedXaiUsage, xaiUsageUnchanged } from '../providers/xai/usage.ts';
 import { deriveWindow } from '../usage/index.ts';
 import type { Controller } from './controller.ts';
-import { googleTermsAcknowledged } from './google-terms.ts';
 import { removeUsageDirectory } from './google-usage-sweep.ts';
 import {
   OpenAiUsageReadSchema,
@@ -941,7 +940,7 @@ export class UsageCommands {
   ): Promise<CommandResult> | undefined {
     try {
       if (this.closed || this.acpStart || !this.store.hasConnectedOnce('google')) return;
-      if (!googleTermsAcknowledged(this.store) || !this.googleConnected()) return;
+      if (!this.googleConnected()) return;
       if (this.usageRead) return this.usageRead.promise;
       const reader = this.store.googleUsageReader();
       const nowMs = Date.parse(this.now());
@@ -1001,12 +1000,6 @@ export class UsageCommands {
     command: Extract<Command, { command: 'ObserveUsage' }>,
     principal: string,
   ): Promise<CommandResult> {
-    if (command.payload.family === 'google' && !googleTermsAcknowledged(this.store))
-      return Promise.resolve({
-        outcome: 'blocked',
-        reason: 'google-terms-not-acknowledged',
-        next: 'Acknowledge the Google terms in Settings > App > Providers > Google before reading Google usage.',
-      });
     // The Google quota read starts the Google client. It waits for Connect, so nothing Google runs
     // before the person connected it, and no gauge shows for a provider that is not connected.
     if (command.payload.family === 'google' && !this.googleConnected())

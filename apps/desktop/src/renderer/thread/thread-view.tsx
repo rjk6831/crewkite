@@ -40,7 +40,7 @@ import {
   stopTurn,
   type ThreadSource,
 } from './commands.ts';
-import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
+import { Composer, type ComposerHandle, composerDefault, type SendInput } from './composer.tsx';
 import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
 import { tryWithChoices } from './file-fit.ts';
@@ -753,7 +753,10 @@ function ThreadBody({
       <OpeningThread />
     )
   ) : (
-    <EmptyThread onPick={(text) => composer.current?.fill(text)} />
+    <EmptyThread
+      family={(current ?? composerDefault(thread, catalog, firstSend?.selection))?.family}
+      onPick={(text) => composer.current?.fill(text)}
+    />
   );
 
   return (

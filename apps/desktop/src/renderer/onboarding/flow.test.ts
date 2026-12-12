@@ -17,7 +17,6 @@ const setup = (
     family,
     connected: connected.includes(family),
   })),
-  googleTermsAcknowledged: false,
   projectCount: 0,
   ...over,
 });
@@ -51,13 +50,8 @@ test('the welcome shows the step the setup allows and ends for anyone who alread
       { step: 'provider', canContinue: true, skip: 'Skip' },
     ],
     [
-      'Google is connected and its terms are not acknowledged',
+      'Google is ready as soon as it connects',
       { setup: setup(['google']) },
-      { step: 'provider', canContinue: false, skip: 'Skip for now' },
-    ],
-    [
-      'Google is connected and its terms are acknowledged',
-      { setup: setup(['google'], { googleTermsAcknowledged: true }) },
       { step: 'provider', canContinue: true, skip: 'Skip' },
     ],
     [
@@ -76,7 +70,7 @@ test('the welcome shows the step the setup allows and ends for anyone who alread
       { visible: false, reason: 'existing-user' },
     ],
     [
-      'a project and a Google family whose acknowledgement no longer matches',
+      'a project and a connected Google account',
       { setup: setup(['google'], { projectCount: 1 }) },
       { visible: false, reason: 'existing-user' },
     ],

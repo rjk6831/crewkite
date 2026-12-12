@@ -163,5 +163,5 @@ const WRITER_REASONS: Partial<Record<WorkspaceState['nativeProfiles'][number]['r
       "A setting points the client's configuration where CrewKite cannot use it.",
     'client-unavailable': 'The client was not found.',
     'client-build-mismatch': 'The writers do not run this build.',
-    'provider-policy-restricted': "The provider's terms restrict this route.",
+    'provider-policy-restricted': 'CrewKite has not qualified this profile for use.',
   };

@@ -96,7 +96,7 @@ test('each connect writes one line when it connects or fails, and a kept retry f
   log.ok('openai');
   log.ok('openai');
   log.begin('google', 'manual');
-  log.failed('google', 'google-terms-not-acknowledged');
+  log.failed('google', 'google-ownership-unknown');
   log.failed('google', 'blocked');
   // Local's launch reconnect tries every few seconds while the runtime is down.
   log.begin('local', 'auto');
@@ -108,7 +108,7 @@ test('each connect writes one line when it connects or fails, and a kept retry f
   log.ok('local');
   assert.deepEqual(lines, [
     'connect openai auto ok ms=40',
-    'connect google manual failed reason=google-terms-not-acknowledged',
+    'connect google manual failed reason=google-ownership-unknown',
     'connect local auto failed reason=connection-failed',
     'connect local auto ok ms=50',
   ]);

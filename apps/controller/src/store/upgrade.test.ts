@@ -13,9 +13,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { type DesignSystem, GOOGLE_TERMS_VERSION } from '@crewkite/contracts';
+import type { DesignSystem } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
-import { acknowledgeGoogleTerms } from '../commands/google-terms.ts';
 import { designBrief } from '../design/brief.ts';
 import { DesignSystems } from '../design/service.ts';
 import { Store } from './index.ts';
@@ -83,7 +82,10 @@ function releasedHome(t: TestContext, version: number, rows: string) {
       old.setFamilyModel('anthropic', { model: 'model-b', effort: 'high' });
       old.markConnectedOnce('google');
       old.recordGoogleUsageObservation(at);
-      acknowledgeGoogleTerms(old, GOOGLE_TERMS_VERSION, at);
+      old.putGoogleAcpSetup({
+        ...old.googleAcpSetup(),
+        googleTerms: { version: '2026-10-31', at },
+      });
     });
     old.db.exec(`
       INSERT INTO chat_threads(task_id, body) VALUES

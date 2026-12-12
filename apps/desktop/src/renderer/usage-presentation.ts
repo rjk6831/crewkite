@@ -356,15 +356,15 @@ export function projectUsagePresentation(
     const unavailable = family === 'google' && !!reader && !reader.available;
     if (before.length > 0 && !scope.fixture)
       notices.push(
-        `${readAgo(newest(before), nowMs)}, before the reset. ${
-          family !== 'google'
-            ? 'Refresh reads it again.'
-            : stuck
-              ? 'An interrupted Google operation blocks new quota reads. Recovery on the Google card in Settings has the details.'
-              : unavailable
-                ? 'The quota reader is not available.'
-                : 'The next quota read replaces it.'
-        }`,
+        family === 'google' && !stuck && !unavailable
+          ? `${readAgo(newest(before), nowMs)}, before the quota window reset, so the old percent is hidden until the next quota read replaces it.`
+          : `${readAgo(newest(before), nowMs)}, before the reset. ${
+              family !== 'google'
+                ? 'Refresh reads it again.'
+                : stuck
+                  ? 'An interrupted Google operation blocks new quota reads. Recovery on the Google card in Settings has the details.'
+                  : 'The quota reader is not available.'
+            }`,
       );
     if (family === 'google' && !scope.fixture) {
       // A reading from before its reset shows no value, so only a current one stays in view.

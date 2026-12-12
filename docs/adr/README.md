@@ -76,6 +76,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0076](0076-an-api-budget-stops-spend-where-i-set-it.md) | An API budget stops spend where I set it | Proposed |
 | [0077](0077-a-plan-lane-can-run-on-its-own-account-set.md) | Let a plan lane run on its own account set, chosen on the plan card before Run | Proposed |
 | [0078](0078-a-selection-names-the-bytes-it-pointed-at.md) | A selection in a message names the bytes it pointed at, by hash and range | Proposed |
+| [0079](0079-google-connection-notice.md) | Show the Google account notice at Connect | Proposed |
 
 ## Writing a new record
 

@@ -3,6 +3,7 @@ import {
   type ChatCatalogRead,
   type ChatThread,
   type ConnectionRole,
+  GOOGLE_NOTICE,
   type LocalSetup,
   type Task,
   TaskSchema,
@@ -29,7 +30,7 @@ import type { DesktopCommand } from '../source.ts';
 import { FAMILY_DISPLAY_ORDER, railFamilies, railWaiting } from '../usage-presentation.ts';
 import { useDraftAccountSet } from './account-set.tsx';
 import { configureThread, importAttachment, type ThreadSource } from './commands.ts';
-import { Composer, type ComposerHandle, type SendInput } from './composer.tsx';
+import { Composer, type ComposerHandle, composerDefault, type SendInput } from './composer.tsx';
 import { type DraftBilling, draftSendGate, sendDraftMessage } from './draft-billing.ts';
 import { EmptyThread } from './empty-thread.tsx';
 import { FamilyMark } from './family-mark.tsx';
@@ -84,6 +85,7 @@ function FirstRun({
           </li>
         ))}
       </ul>
+      {families.includes('google') && <p className="th-muted">{GOOGLE_NOTICE}</p>}
     </div>
   );
 }
@@ -338,7 +340,10 @@ export function NewThread({
             {project && catalog && firstRun ? (
               <FirstRun catalog={catalog} onOpenSettings={onOpenSettings} />
             ) : project ? (
-              <EmptyThread onPick={(text) => composer.current?.fill(text)} />
+              <EmptyThread
+                family={(draft.selection ?? composerDefault(pending, catalog))?.family}
+                onPick={(text) => composer.current?.fill(text)}
+              />
             ) : (
               <div className="th-empty">
                 <p>No project yet</p>

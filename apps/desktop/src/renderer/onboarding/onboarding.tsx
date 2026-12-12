@@ -41,7 +41,7 @@ const stepNames: Record<OnboardingStep, string> = {
 const familyNotes: Record<ChatFamily, string> = {
   openai: 'The OpenAI client, signed in once inside CrewKite.',
   anthropic: 'The Anthropic client, signed in with your own account.',
-  google: 'Google’s own agent on your Google account.',
+  google: 'Google’s unmodified agent handles your sign-in.',
   local: 'A model server on this computer, reached over loopback.',
   xai: 'Grok Build on your Grok sign-in. A preview: chat turns read your project and do not edit it yet.',
 };
@@ -50,13 +50,11 @@ function FamilyRow({
   family,
   entry,
   ready,
-  needsAcknowledgement,
   children,
 }: {
   family: ChatFamily;
   entry: CatalogEntry | undefined;
   ready: boolean;
-  needsAcknowledgement: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -70,11 +68,9 @@ function FamilyRow({
     ? 'Not on Linux'
     : ready
       ? 'Ready'
-      : needsAcknowledgement
-        ? 'Not acknowledged'
-        : entry
-          ? 'Not connected'
-          : 'Unknown';
+      : entry
+        ? 'Not connected'
+        : 'Unknown';
   // Providers that share a rail line share a row here, the way the rail splits its G line.
   const half = sharesRailLine(family);
   return (
@@ -169,9 +165,6 @@ function ProviderStep({
             family={family}
             entry={entry(family)}
             ready={ready.includes(family)}
-            needsAcknowledgement={
-              family === 'google' && !!entry(family)?.connected && !ready.includes(family)
-            }
           >
             <ProviderCardFor family={family} catalog={catalog} modelRead={modelRead} {...shared} />
           </FamilyRow>

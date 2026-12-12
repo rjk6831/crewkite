@@ -712,10 +712,6 @@ test('a message sent during a turn waits and starts when the turn ends', {
   assert.equal(shared.requests.length, 1);
   const google = { family: 'google', model: 'google-model', effort: 'default' } as const;
   const elsewhere = turnReaches(one, 'failed');
-  // Google stays off until the current terms are acknowledged, whatever the pick.
-  one.terms.acknowledged = false;
-  assert.equal(sendTo(third.id, 'Too early.', google).reason, 'google-terms-not-acknowledged');
-  one.terms.acknowledged = true;
   assert.equal(sendTo(third.id, 'On Google.', google).next, undefined);
   await elsewhere;
   assert.equal(other.requests.length, 1);

@@ -257,7 +257,6 @@ function stopThread(
     store,
     artifacts: new ArtifactFiles(join(directory, 'artifacts')),
     home: directory,
-    googleTermsAcknowledged: () => true,
     now: clock.now,
     id: (prefix) => (prefix === 'trn' ? `trn_${ids('msg').slice(4)}` : ids(prefix)),
     emit: (type, id, revision, payload) =>

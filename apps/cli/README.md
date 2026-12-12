@@ -315,7 +315,7 @@ Admission rechecks every bucket applicable to the frozen selected model and ever
 
 ### Google ACP setup
 
-Google’s published ACP agent, signed in with your own Google account. Google documents this agent for editors; CrewKite is not named.
+Google permits CrewKite's type of ACP connection to its unmodified agent. Google handles sign-in. CrewKite never reads your Google credentials. Keep your account private and the agent's sign-in inside the official agent. See [Google and your account](../../docs/terms.md#google).
 
 Stage the official client and recorded identity as described in [provider routes](../../docs/providers.md). Import is a separate local action. It validates the managed copy and creates an immutable pin. It accepts no executable path, credential or replacement pin.
 

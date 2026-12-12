@@ -341,8 +341,6 @@ export type ChatServiceDeps = {
   adapters: ReadonlyMap<ChatFamily, ChatAdapter>;
   /** HOME, PATH and whatever the provider profile resolved for its client. */
   resolveEnvironment: (family: ChatFamily) => NodeJS.ProcessEnv;
-  /** True when the person acknowledged the current Google terms text (ADR 0002). */
-  googleTermsAcknowledged: () => boolean;
   /**
    * True for a family signed out from CrewKite and not connected since. A turn on its own sign-in
    * would start a client CrewKite no longer reads, so the send is refused until Connect runs.
@@ -1684,11 +1682,6 @@ export class ChatService {
       return blocked('handoff-needs-another-provider', 'Pick a different provider to continue on.');
     const selection = this.deps.resolveSelection(task.id, payload.selection);
     if (!selection) return blocked('selection-unavailable', 'Pick a model the provider lists.');
-    if (selection.family === 'google' && !this.deps.googleTermsAcknowledged())
-      return blocked(
-        'google-terms-not-acknowledged',
-        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
-      );
     // The thread's own turns run there next. One assigned to a connection answers to the
     // connection's own state, and the launch checks it again.
     const connection = this.route(task.id, 'assistant', selection.family);
@@ -4297,10 +4290,6 @@ export class ChatService {
     const adapter = this.deps.adapters.get(selection.family);
     if (!project) return failed('The project is no longer registered.');
     if (!adapter) return failed('No adapter is registered for this provider.');
-    if (selection.family === 'google' && !this.deps.googleTermsAcknowledged())
-      return failed(
-        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
-      );
     // A one-off turn runs on the family's own sign-in, never on a connection.
     if (this.deps.signedOut?.(selection.family)) return failed(signedOutLine(selection.family));
     if (this.closed) return stoppedResult;
@@ -4472,10 +4461,6 @@ export class ChatService {
     await new Promise((resolve) => setImmediate(resolve));
     const adapter = this.deps.adapters.get(turn.selection.family);
     if (!adapter) throw Error('No adapter is registered for this provider.');
-    if (turn.selection.family === 'google' && !this.deps.googleTermsAcknowledged())
-      throw Error(
-        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
-      );
     const ready = this.ready(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
     if (ready) return ready;
@@ -7202,11 +7187,6 @@ export class ChatService {
       return wanted
         ? blocked('selection-unavailable', 'Pick a provider and model in the composer.')
         : blocked('no-eligible-provider', 'Connect a provider in Settings, then send again.');
-    if (selection.family === 'google' && !this.deps.googleTermsAcknowledged())
-      return blocked(
-        'google-terms-not-acknowledged',
-        'Acknowledge the Google terms in Settings > App > Providers > Google before using Google.',
-      );
     // A role assigned to a connection answers to the connection's own state, which the launch reads.
     if (
       !this.route(task.id, role, selection.family, slice) &&
@@ -7729,7 +7709,6 @@ export class ChatService {
     );
     for (const entry of ranked) {
       if (!this.deps.adapters.has(entry.family)) continue;
-      if (entry.family === 'google' && !this.deps.googleTermsAcknowledged()) continue;
       const routes = roles.map((role) => this.route(taskId, role, entry.family, facts.slice));
       if (routes.some((connection) => connection?.billingMode === 'api')) continue;
       // A second account that cannot run now is no taker, and neither is the sibling of an

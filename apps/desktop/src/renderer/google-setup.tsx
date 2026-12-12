@@ -1,15 +1,13 @@
 import {
   type CommandResult,
-  GOOGLE_TERMS_CHECKBOX,
-  GOOGLE_TERMS_SUMMARY,
-  GOOGLE_TERMS_VERSION,
-  googleTermsCurrent,
+  GOOGLE_NOTICE,
+  GOOGLE_TRUST_URL,
   type Snapshot,
 } from '@crewkite/contracts';
 import { Check } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Fact } from './components.tsx';
-import { formatLocalTime } from './format-time.ts';
+import { ExternalLink } from './external-link.tsx';
 import {
   GOOGLE_CONNECT_LIMIT_MS,
   GOOGLE_PROGRESS_STEPS,
@@ -78,9 +76,6 @@ function GoogleProgress({
     </div>
   );
 }
-
-const googleAcpLabel =
-  'Google’s published ACP agent, signed in with your own Google account. Google documents this agent for editors; CrewKite is not named.';
 
 const setupLabels: Record<string, string> = {
   uninitialized: 'Not initialized',
@@ -180,7 +175,6 @@ export function GoogleSetup({
   // A follow that could not read the status three times in a row stays off until the card opens again.
   const [pollUnreadable, setPollUnreadable] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
-  const [termsChecked, setTermsChecked] = useState(false);
   const [retry, setRetry] = useState<string | null>(null);
   // When the install reached its current step, and a tick each second so the elapsed time runs.
   const stepSince = useRef<{ key: string; at: number } | null>(null);
@@ -199,8 +193,6 @@ export function GoogleSetup({
   // Sign out on the card ends the connection and keeps a Ready setup, so Connect shows again.
   const signedOut = ready && !connectedOnce;
   const working = !!requested || active || installing || cancelBusy;
-  const termsAcknowledged = googleTermsCurrent(setup?.googleTerms);
-  const termsAccepted = termsAcknowledged || termsChecked;
 
   const installStep = installing
     ? `${installation?.operationId}:${installation?.progress?.step}`
@@ -273,7 +265,7 @@ export function GoogleSetup({
   }
 
   async function connectGoogle() {
-    if (!connected || working || installUnknown || !termsAccepted) return;
+    if (!connected || working || installUnknown) return;
     stopPolling();
     const currentGeneration = generation.current;
     if (signedOut) {
@@ -452,45 +444,9 @@ export function GoogleSetup({
         <h2 id="google-setup-title">Google ACP setup</h2>
         <span>{setupLabels[setup?.state ?? 'uninitialized'] ?? setup?.state}</span>
       </div>
-      <p className="muted small">{googleAcpLabel}</p>
-      {/* The terms and the acknowledgement lead the card, at body size. */}
-      <div className="gs-terms">
-        {GOOGLE_TERMS_SUMMARY.map((line) => (
-          <p key={line}>{line}</p>
-        ))}
-        {termsAcknowledged ? (
-          <p className="muted small">
-            You acknowledged this on {formatLocalTime(setup?.googleTerms?.at) ?? 'an unknown date'}.
-          </p>
-        ) : (
-          <label className="check-row gs-terms-check">
-            <input
-              type="checkbox"
-              checked={termsChecked}
-              onChange={(event) => setTermsChecked(event.target.checked)}
-            />
-            <span>{GOOGLE_TERMS_CHECKBOX}</span>
-          </label>
-        )}
-      </div>
-      {!termsAcknowledged && (ready || needsRepair) && (
-        <button
-          className="button secondary"
-          type="button"
-          disabled={!connected || !termsChecked}
-          onClick={() =>
-            void workspace
-              .metadataCommand({
-                command: 'AcknowledgeGoogleTerms',
-                expectedRevision: 0,
-                payload: { textVersion: GOOGLE_TERMS_VERSION },
-              })
-              .catch(() => setMessage('The acknowledgement could not be confirmed.'))
-          }
-        >
-          Acknowledge
-        </button>
-      )}
+      <p className="gs-terms">
+        {GOOGLE_NOTICE} <ExternalLink href={GOOGLE_TRUST_URL}>Google and your account</ExternalLink>
+      </p>
       <details className="gs-how">
         <summary>How Connect works</summary>
         <p className="muted small">
@@ -510,7 +466,7 @@ export function GoogleSetup({
           <button
             className="button primary"
             type="button"
-            disabled={!connected || !termsAccepted || primary.disabled}
+            disabled={!connected || primary.disabled}
             onClick={() => void connectGoogle()}
           >
             {primary.label}

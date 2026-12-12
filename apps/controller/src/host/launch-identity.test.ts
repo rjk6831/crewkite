@@ -6,11 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { GoogleAcpSetupSchema } from '@crewkite/contracts';
 import { OperationStore } from '../commands/operation-store.ts';
-import {
-  acknowledgeGoogleTerms,
-  fixtureClientHash,
-  nativeSetup,
-} from '../store/controller-fixture.ts';
+import { fixtureClientHash, nativeSetup } from '../store/controller-fixture.ts';
 import { type LaunchIdentity, Store } from '../store/index.ts';
 import { spawnCheckChild } from './check-ownership.ts';
 import { type PlatformReads, readLaunchIdentity } from './launch-identity.ts';
@@ -159,7 +155,6 @@ test('a Google metadata intent and a native phase intent commit their identity b
     },
   });
   const { controller } = context;
-  await acknowledgeGoogleTerms(context);
   const setup = controller.store.googleAcpSetup();
   controller.store.transaction(() => controller.store.markConnectedOnce('google'));
   controller.store.transaction(() =>

@@ -36,7 +36,6 @@ const PROVIDER_SETUP: ReadonlySet<string> = new Set([
   'DisconnectLocal',
   'RefreshLocalModels',
   'SelectLocalModel',
-  'AcknowledgeGoogleTerms',
   'SignInOpenAi',
   'SignOutOpenAi',
   'SignOutProvider',
