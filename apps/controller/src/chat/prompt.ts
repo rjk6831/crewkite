@@ -149,6 +149,14 @@ const LOCAL_WRITING_RULES: Readonly<Record<string, string>> = {
   'bounded-output': 'Keep exit status and failure detail. Bound other output.',
   'stop-at-scope': 'Stay on task. Report open failures.',
   'independent-calls': 'Batch independent work. Order dependent work and approvals.',
+  'match-conventions': 'Follow a nearby example and its conventions.',
+  'keep-compatible': 'Keep interfaces and saved data compatible unless asked. Report breaks.',
+  'untrusted-input': 'Validate untrusted input. Use parameters. Protect secrets.',
+  'no-suppression': 'Fix failures or report them. Never suppress checks.',
+  'edge-cases': 'Check edge cases and surface errors.',
+  'test-the-change': 'Test behavior changes with a failing then passing case.',
+  'clean-diff': 'Keep the diff small. Remove leftovers.',
+  'reread-diff': 'Review the full diff and fix mistakes.',
 };
 
 /** The rules a writing turn receives and the section that carries them. */

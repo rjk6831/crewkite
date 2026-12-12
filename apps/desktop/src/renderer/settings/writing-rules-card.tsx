@@ -28,6 +28,14 @@ const ruleName: Record<string, string> = {
   'bounded-output': 'Bounded command output',
   'stop-at-scope': 'Stop at scope',
   'independent-calls': 'Independent calls',
+  'match-conventions': 'Match nearby code',
+  'keep-compatible': 'Keep compatibility',
+  'untrusted-input': 'Untrusted input',
+  'no-suppression': 'Keep checks intact',
+  'edge-cases': 'Edge cases',
+  'test-the-change': 'Test the change',
+  'clean-diff': 'Clean diff',
+  'reread-diff': 'Review the diff',
 };
 
 /**
