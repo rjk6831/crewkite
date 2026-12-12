@@ -108,7 +108,7 @@ function harness(t: TestContext, switches: () => { ruleId: string; enabled: bool
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
   const reply = [{ kind: 'text' as const, itemId: 'reply', chunks: ['Done.'] }];
-  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local'];
+  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local', 'xai'];
   const adapters = new Map(
     families.map((family) => [
       family,
@@ -313,16 +313,32 @@ test('rules that leave no room under the context limit refuse the turn with a pl
   assert.throws(() => fitWritingRules(section, [], bytes - 1), /do not fit the 64 KiB/);
 });
 
-test('a writing turn on each family receives the same design brief from the saved version and records it', {
+test('the same task carries the saved design and enabled writing rules across families', {
   timeout: 60_000,
 }, async (t) => {
-  const { send, ask, adapters, turns, saveDesign, folder } = harness(t, () => []);
+  const switches = [
+    { ruleId: 'survey-delegation', enabled: true },
+    { ruleId: 'bounded-output', enabled: false },
+  ];
+  const { send, ask, adapters, turns, saveDesign, folder } = harness(t, () => switches);
   const saved = designSystem('#2f6feb');
   const record = saveDesign(saved);
   // An edit on disk is not a version, so turns keep receiving the saved one.
   writeFileSync(join(folder, 'design-system.json'), JSON.stringify(designSystem('#ff0000')));
-  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local'];
-  for (const family of families) await send(family, `Write it on ${family}.`);
+  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local', 'xai'];
+  const task = 'Describe the primary button color and give its label in sentence case.';
+  const expected = resolveWritingRules(switches);
+  for (const family of families) {
+    await send(family, task);
+    const request = adapters.get(family)?.requests[0];
+    assert.ok(request, family);
+    assert.ok(request.prompt.includes(task), family);
+    const turn = turns().at(-1);
+    assert.equal(turn?.state, 'done', family);
+    assert.deepEqual(turn?.rules, expected.set, family);
+    // Local uses shorter instructions for the same rule IDs.
+    if (family !== 'local') assert.ok(request.systemContext.includes(expected.section), family);
+  }
   await ask('google', 'What does the accent color do?');
   assert.deepEqual(
     families.map((family) =>
