@@ -1,6 +1,6 @@
 # 0076. An API budget stops spend where I set it
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-11
 
 ## Context
