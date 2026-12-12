@@ -899,11 +899,15 @@ export class UsageCommands {
     if (!setup.connected || !setup.client) return Promise.resolve();
     if (this.xaiUsageRead) return this.xaiUsageRead;
     const read = (async () => {
+      let revision = setup.revision;
       const usage = await readCheckedXaiUsage({
         setup,
         proved: this.xaiProofMatches(setup),
         now: this.now(),
-        save: (client) => this.saveXaiClient(client),
+        save: (client) => {
+          this.saveXaiClient(client);
+          revision = this.store.xaiSetup().revision;
+        },
         run: this.options.xaiUsage ? async () => this.options.xaiUsage?.() ?? null : undefined,
       });
       if (this.closed) return;
@@ -911,7 +915,12 @@ export class UsageCommands {
         if (xaiUsageUnchanged(this.store.xaiSetup().usage, usage)) return;
         this.store.transaction(() => {
           const current = this.store.xaiSetup();
-          if (xaiUsageUnchanged(current.usage, usage)) return;
+          if (
+            !current.connected ||
+            current.revision !== revision ||
+            xaiUsageUnchanged(current.usage, usage)
+          )
+            return;
           this.store.putXaiSetup({ ...current, usage, revision: current.revision + 1 });
           this.event('chat.catalog', null, 0, {
             family: 'xai',

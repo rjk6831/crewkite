@@ -2643,7 +2643,14 @@ export class Controller {
         next: error instanceof Error ? error.message : found.line,
       });
     }
-    if (!this.store.xaiSetup().acknowledged)
+    const setup = this.store.xaiSetup();
+    const stale = () => this.closed || this.store.xaiSetup().revision !== setup.revision;
+    const changed = {
+      outcome: 'blocked',
+      reason: 'setup-changed',
+      next: 'Check the current connection and try again.',
+    } as const;
+    if (!setup.acknowledged)
       return {
         outcome: 'blocked',
         reason: 'terms-pending',
@@ -2655,6 +2662,7 @@ export class Controller {
         environment: process.env,
         spawn: this.options.xaiSpawn,
       });
+      if (stale()) return changed;
       this.store.transaction(() => {
         const current = this.store.xaiSetup();
         this.store.putXaiSetup({
@@ -2675,6 +2683,7 @@ export class Controller {
       void this.refreshXaiUsage();
       return { outcome: 'applied' };
     } catch (error) {
+      if (stale()) return changed;
       return this.xaiCheckFailed({
         outcome: 'blocked',
         reason: 'xai-connect-failed',

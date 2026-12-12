@@ -439,14 +439,20 @@ export function xaiChatAdapter(deps: {
                 const mcpServers =
                   request.threadTools === false ? [] : googleMcpEntries(request.mcp);
                 const prior = request.session?.family === 'xai' ? request.session : null;
+                let offered: string[] | undefined;
                 if (prior && opened.agentCapabilities?.loadSession) {
                   replay = true;
                   try {
-                    await live.request('session/load', {
+                    const loaded = await live.request('session/load', {
                       sessionId: prior.sessionId,
                       cwd: scratch,
                       mcpServers,
                     });
+                    offered = sessionReply
+                      .pick({ models: true })
+                      .nullish()
+                      .parse(loaded)
+                      ?.models?.availableModels?.map((model) => model.modelId);
                     sessionId = prior.sessionId;
                   } catch (error) {
                     if (live.failed) throw error;
@@ -456,7 +462,9 @@ export function xaiChatAdapter(deps: {
                   }
                 }
                 let listed =
-                  opened._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
+                  offered ??
+                  opened._meta?.modelState?.availableModels?.map((model) => model.modelId) ??
+                  (sessionId ? saved : []);
                 if (!sessionId) {
                   const session = sessionReply.parse(
                     await live.request('session/new', { cwd: scratch, mcpServers }),
@@ -464,7 +472,7 @@ export function xaiChatAdapter(deps: {
                   sessionId = session.sessionId;
                   listed = session.models?.availableModels?.map((model) => model.modelId) ?? listed;
                 }
-                if (!saved.length) {
+                {
                   const late = decideModel(
                     request.selection.model,
                     request.creditSpending === true,
@@ -478,7 +486,7 @@ export function xaiChatAdapter(deps: {
                         message: late.message,
                       }),
                     );
-                  if (late.line)
+                  if (late.line && !decision.line)
                     send({
                       type: 'provider.notice',
                       turnId: request.turnId,
@@ -486,18 +494,10 @@ export function xaiChatAdapter(deps: {
                       message: late.line,
                     });
                 }
-                if (!request.session || request.session.sessionId !== sessionId) {
-                  if (listed.includes(request.selection.model))
-                    await live.request('session/set_model', {
-                      sessionId,
-                      modelId: request.selection.model,
-                    });
-                } else if (request.selection.model) {
-                  await live.request('session/set_model', {
-                    sessionId,
-                    modelId: request.selection.model,
-                  });
-                }
+                await live.request('session/set_model', {
+                  sessionId,
+                  modelId: request.selection.model,
+                });
                 // No probe has named a mode that asks before edits, so a builder turn stops here.
                 if (!request.readOnly) throw new TurnFailure(readOnlyBuilder());
                 const prompted = promptReply.parse(
