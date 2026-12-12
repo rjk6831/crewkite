@@ -632,6 +632,39 @@ export function LocalSetup({
                   ))}
                 </Select>
               </label>
+              {selectedChoice?.contextLimit && setup.observation && (
+                <label>
+                  Context window
+                  <Select
+                    disabled={blocked || stale}
+                    value={setup.selection?.contextWindow ?? ''}
+                    onChange={(event) => {
+                      if (setup.observation)
+                        void action('Model selection', {
+                          command: 'SelectLocalModel',
+                          expectedRevision: setup.revision,
+                          payload: {
+                            selectionId: selectedChoice.selectionId,
+                            observationHash: setup.observation.observationHash,
+                            ...(event.target.value
+                              ? { contextWindow: Number(event.target.value) }
+                              : {}),
+                          },
+                        });
+                    }}
+                  >
+                    <option value="">Use loaded window</option>
+                    {[4096, 8192, 16384, 32768, 65536, 131072]
+                      .filter((size) => size <= (selectedChoice.contextLimit ?? 0))
+                      .map((size) => (
+                        <option key={size} value={size}>
+                          {size.toLocaleString()} tokens
+                        </option>
+                      ))}
+                  </Select>
+                  Changing the window reloads the model on the next turn.
+                </label>
+              )}
               {selectedChoice && (
                 <div className="facts-grid">
                   <Fact

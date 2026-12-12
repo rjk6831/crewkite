@@ -444,6 +444,7 @@ export const LocalModelChoiceSchema = z
     vision: z.boolean().optional(),
     /** The largest context the model file supports, from a downloaded entry. Missing when unreported. */
     maxContextLength: RevisionSchema.min(1).optional(),
+    contextLimit: RevisionSchema.min(1).optional(),
     /** The runtime reports the model is trained for tool use. Missing when unreported. */
     trainedForToolUse: z.boolean().optional(),
   })
@@ -503,6 +504,7 @@ export const LocalModelObservationSchema = z
     );
   }, 'Local discovery needs distinct choices within its handle and byte bounds.');
 export const LocalModelSelectionSchema = z.strictObject({
+  contextWindow: RevisionSchema.min(4096).optional(),
   selectionId: HashSchema,
   observationHash: HashSchema,
 });

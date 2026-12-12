@@ -2493,8 +2493,12 @@ export class Controller {
             endpoint: control.endpoint,
             model: request.selection.model,
             fetch: this.options.localFetch,
+            contextWindow:
+              control.selectedModelKey === request.selection.model
+                ? control.selection?.contextWindow
+                : undefined,
           });
-          this.localVision = { modelKey: connection.modelKey, vision: false };
+          this.localVision = { modelKey: connection.modelKey, vision: connection.vision };
           return { ...connection, connectedWithoutToken: true };
         }
         const secret = this.localSecretMatches(control)
