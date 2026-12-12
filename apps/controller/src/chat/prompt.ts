@@ -150,11 +150,13 @@ const LOCAL_WRITING_RULES: Readonly<Record<string, string>> = {
   'stop-at-scope': 'Stay on task. Report open failures.',
   'independent-calls': 'Batch independent work. Order dependent work and approvals.',
   'match-conventions': 'Follow a nearby example and its conventions.',
-  'keep-compatible': 'Keep interfaces and saved data compatible unless asked. Report breaks.',
+  'keep-compatible':
+    'Keep APIs, saved data, config and flags compatible unless asked. Report breaks.',
   'untrusted-input': 'Validate untrusted input. Use parameters. Protect secrets.',
   'no-suppression': 'Fix failures or report them. Never suppress checks.',
   'edge-cases': 'Check edge cases and surface errors.',
-  'test-the-change': 'Test behavior changes with a failing then passing case.',
+  'test-the-change':
+    'Unless asked to skip, test behavior changes with a failing then passing case.',
   'clean-diff': 'Keep the diff small. Remove leftovers.',
   'reread-diff': 'Review the full diff and fix mistakes.',
 };

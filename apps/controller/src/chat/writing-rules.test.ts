@@ -529,7 +529,10 @@ test('the eight new settings start on and Local gets short instructions for the 
   ]) {
     assert.ok(full.set.enabled.includes(id), id);
     assert.ok(full.section.includes(text(id)));
-    assert.ok(!local.section.includes(text(id)));
+    const without = resolveWritingRules([{ ruleId: id, enabled: false }], 'local');
+    const added = local.section.split('\n').filter((line) => !without.section.includes(line));
+    assert.equal(added.length, 1, id);
+    assert.ok(added[0].startsWith('- ') && added[0].length < text(id).length, id);
   }
   assert.equal(WRITING_RULES.find((rule) => rule.id === 'stop-at-scope')?.version, 2);
 });
