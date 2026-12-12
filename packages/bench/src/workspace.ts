@@ -81,6 +81,19 @@ export function createProject(repository: string, base: string, directory: strin
   ]);
 }
 
+// A client can leave a link at a grading destination or anywhere above it.
+function checkDestination(directory: string, target: string) {
+  const path = relative(directory, target);
+  if (!path || path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path))
+    throw new Error(`${target} leaves the working copy.`);
+  let part = directory;
+  for (const name of path.split(sep)) {
+    part = join(part, name);
+    if (lstatSync(part, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Error(`Grading would write through a symbolic link at ${part}.`);
+  }
+}
+
 /** Copies files from the solution commit over the working copy. Binary files copy as they are. */
 export function placeHidden(
   repository: string,
@@ -90,8 +103,7 @@ export function placeHidden(
 ) {
   for (const path of paths) {
     const target = resolve(directory, path);
-    if (!target.startsWith(`${resolve(directory)}${sep}`))
-      throw new Error(`${path} leaves the working copy.`);
+    checkDestination(directory, target);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, git(repository, ['show', `${solution}:${path}`]));
   }
@@ -141,6 +153,7 @@ const lstatOrNull = (path: string) => {
 };
 
 function mirror(folder: string, place: string, root: string, directory: string) {
+  checkDestination(directory, place);
   mkdirSync(place, { recursive: true });
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     const from = join(folder, entry.name);

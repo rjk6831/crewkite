@@ -19,6 +19,7 @@ import {
   scriptedLimits,
 } from './crew.ts';
 import { loadTasks, type Task } from './manifest.ts';
+import { DIRECT_CONFIGURATION, DirectSelectionSchema } from './providers/anthropic.ts';
 import {
   CONFIGURATIONS,
   type RunReport,
@@ -53,7 +54,8 @@ Run options:
   --allow-all              let the client run any command during a task (default: edits only)
   --crew <file>            the crew a crew configuration builds: a JSON crew, as a saved crew holds it
   --home <folder>          a CrewKite home where the providers are connected, and any second accounts. Needed for a live crew run
-  --dry-run                list what a crew run would launch and on which accounts, and start nothing
+  --dry-run                list crew or direct client launches and start nothing
+  --configuration ${DIRECT_CONFIGURATION}  run the Anthropic client directly with --model and --effort
 Every command takes --tasks-dir <folder> more than once to add task folders. The default folder is
 packages/bench/tasks. A live run uses the clients installed on this machine through the normal
 adapters. Task files, run files and the table are described in docs/bench.md.
@@ -223,7 +225,20 @@ export async function main(
       throw new UsageError(`Give --configuration as one of ${CONFIGURATIONS.join(', ')}.`);
     const crewConfiguration =
       configuration === 'crew' || configuration === 'crew-two-accounts' ? configuration : null;
-    if (!crewConfiguration && (values.crew || values['dry-run']))
+    const direct = configuration === DIRECT_CONFIGURATION;
+    if (
+      direct &&
+      (values.home ||
+        values['allow-all'] ||
+        values.rules ||
+        values.review ||
+        values.scripted ||
+        values.crew)
+    )
+      throw new UsageError(
+        'The direct client takes no controller home, crew, rules, review, scripted mode or command grants.',
+      );
+    if (!crewConfiguration && !direct && (values.crew || values['dry-run']))
       throw new UsageError(
         '--crew and --dry-run belong to --configuration crew or crew-two-accounts.',
       );
@@ -239,7 +254,18 @@ export async function main(
       );
     let setup: CrewSetup | undefined;
     let selection: ChatModelSelection;
-    if (crewConfiguration) {
+    if (direct) {
+      const chosen = DirectSelectionSchema.safeParse({
+        family: values.family ?? 'anthropic',
+        model: values.model,
+        effort: values.effort,
+      });
+      if (!chosen.success)
+        throw new UsageError(
+          'Give an Anthropic model and its supported --effort for the direct client.',
+        );
+      selection = chosen.data;
+    } else if (crewConfiguration) {
       if (values.family || values.model || values.effort || values.review)
         throw new UsageError(
           'A crew run takes its models from the crew and runs its own review step.',
@@ -286,6 +312,20 @@ export async function main(
 
     const picked = selectTasks(all, spec(values.tasks));
     const allowAll = values['allow-all'] === true;
+    if (direct) {
+      log(
+        'The direct client allows file edits. Turn off extra usage at the provider before running.',
+      );
+      if (values['dry-run']) {
+        log(
+          `Dry run. No client started. Model ${selection.model}, effort ${selection.effort}, ${repeat} per task.`,
+        );
+        for (const task of picked.tasks)
+          log(`${task.id}: ${preflight(task, SELF)?.detail ?? task.base}`);
+        for (const item of picked.exclusions) log(`${item.taskId}: ${item.detail}`);
+        return 0;
+      }
+    }
     if (values['dry-run'] && setup) {
       const left = picked.tasks.flatMap((task) => {
         const why = preflight(task, SELF);
@@ -312,7 +352,7 @@ export async function main(
       crewConfiguration
         ? `${crewConfiguration}-${slug(selection.model)}`
         : `${selection.family}-${slug(selection.model)}-${selection.effort}`
-    }-${rules}`;
+    }-${direct ? DIRECT_CONFIGURATION : rules}`;
     const write = (report: RunReport) => void writeRun(out, report);
     // The work folder holds each task's scratch copy, so it goes under the system temporary
     // directory, outside this checkout and every other repository. Only run files go in `out`.
@@ -341,7 +381,7 @@ export async function main(
           ? { confirm: (question: string) => askAtTerminal(question, interrupt) }
           : {}),
         tasks: picked.tasks,
-        rules,
+        ...(!direct ? { rules } : {}),
         repeat,
         exclusions: picked.exclusions,
         review: values.review === true,

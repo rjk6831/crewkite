@@ -38,7 +38,9 @@ import {
   tokenTotals,
   withScriptedLimits,
 } from './crew.ts';
+import { directTurn } from './direct.ts';
 import { isVerified, namesHidden, type Task, visibleTests } from './manifest.ts';
+import { DIRECT_CONFIGURATION, DirectSelectionSchema } from './providers/anthropic.ts';
 import type { Configuration, CrewTask, Exclusion, RunReport, TaskResult } from './report.ts';
 import { type ScriptedPlan, scriptedAdapter } from './scripted.ts';
 import {
@@ -98,6 +100,8 @@ export type RunOptions = {
   review?: boolean;
   /** Present for a scripted run. Absent means the person's own installed client does the work. */
   scripted?: ScriptedPlan;
+  /** Test peer for the direct configuration. The CLI never accepts an executable path. */
+  directExecutable?: string;
   /** In a scripted crew run, the accounts that end a task's turn on a usage limit. */
   scriptedCapped?: Parameters<typeof withScriptedLimits>[1];
   /** Per task limit for the work turn, in milliseconds. */
@@ -204,6 +208,21 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
   if (mode !== 'off' && mode !== `v${WRITING_RULES_CATALOGUE_VERSION}`)
     throw new Error('Start a fresh bench process with --rules to select the catalogue.');
   const permissionPolicy = options.permissionPolicy ?? 'allow-edits';
+  const direct = options.configuration === DIRECT_CONFIGURATION;
+  if (direct) {
+    DirectSelectionSchema.parse(options.selection);
+    if (
+      options.crew ||
+      options.home ||
+      options.review ||
+      options.rules ||
+      options.scripted ||
+      permissionPolicy !== 'allow-edits'
+    )
+      throw new Error('The direct client takes only its own model, effort and edit permissions.');
+  } else if (options.directExecutable !== undefined) {
+    throw new Error('The direct peer needs the direct configuration.');
+  }
   const started = new Date(options.now()).toISOString();
   const report: RunReport = {
     version: 1,
@@ -211,7 +230,7 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     runId: options.runId,
     startedAt: started,
     finishedAt: null,
-    mode: options.scripted ? 'scripted' : 'live',
+    mode: options.scripted || options.directExecutable !== undefined ? 'scripted' : 'live',
     ...(options.configuration ? { configuration: options.configuration } : {}),
     selection: options.selection,
     reviewStep: options.review === true,
@@ -221,6 +240,46 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     results: [],
     exclusions: [...(options.exclusions ?? [])],
   };
+  async function runSelected(
+    blocked: string | null,
+    run: (task: Task, attempt: RunOptions) => Promise<TaskResult>,
+  ) {
+    for (const task of options.tasks) {
+      const excluded = blocked
+        ? { reason: 'family-not-connected' as const, detail: blocked }
+        : preflight(task, options.self);
+      if (excluded) {
+        report.exclusions.push({ taskId: task.id, ...excluded });
+        options.onProgress?.(report);
+        continue;
+      }
+      for (let repetition = 1; repetition <= repeat; repetition++) {
+        const attempt =
+          repeat === 1
+            ? options
+            : {
+                ...options,
+                workDirectory: join(options.workDirectory, `repeat-${repetition}`),
+              };
+        const result = await run(task, attempt);
+        report.results.push(repeat === 1 ? result : { ...result, repetition });
+        options.onProgress?.(report);
+      }
+    }
+    report.finishedAt = new Date(options.now()).toISOString();
+    options.onProgress?.(report);
+    return report;
+  }
+  if (direct) {
+    try {
+      const environment = checkEnvironment(options.workDirectory, ceilingOf(options.workDirectory));
+      return await runSelected(null, (task, attempt) =>
+        runTask(task, attempt, null, permissionPolicy, environment),
+      );
+    } finally {
+      if (!options.keepWork) rmSync(options.workDirectory, { recursive: true, force: true });
+    }
+  }
   const home = options.home ?? join(options.workDirectory, 'home');
   if (options.home) assertWorkOutsideRepositories(home, options.self);
   else {
@@ -318,40 +377,22 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
       }
       if (options.crew) await assertCrewReady(api, options.crew, catalog);
     }
-    for (const task of options.tasks) {
-      const excluded = blocked
-        ? { reason: 'family-not-connected' as const, detail: blocked }
-        : preflight(task, options.self);
-      if (excluded) {
-        report.exclusions.push({ taskId: task.id, ...excluded });
-        options.onProgress?.(report);
-        continue;
-      }
-      for (let repetition = 1; repetition <= repeat; repetition++) {
-        current = task;
-        reading('openai', 100);
-        reading('anthropic', 100);
-        const attempt =
-          repeat === 1
-            ? options
-            : {
-                ...options,
-                workDirectory: join(options.workDirectory, `repeat-${repetition}`),
-              };
-        const result = await runTask(
+    await runSelected(blocked, async (task, attempt) => {
+      current = task;
+      reading('openai', 100);
+      reading('anthropic', 100);
+      try {
+        return await runTask(
           task,
           attempt,
-          api,
-          transport,
-          home,
+          { api, transport, home },
           permissionPolicy,
           environment,
         );
-        report.results.push(repeat === 1 ? result : { ...result, repetition });
+      } finally {
         current = null;
-        options.onProgress?.(report);
       }
-    }
+    });
   } finally {
     try {
       process.off('exit', restoreRules);
@@ -364,8 +405,6 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     else process.env.GIT_CEILING_DIRECTORIES = priorCeiling;
     if (!options.keepWork) rmSync(options.workDirectory, { recursive: true, force: true });
   }
-  report.finishedAt = new Date(options.now()).toISOString();
-  options.onProgress?.(report);
   return report;
 }
 
@@ -451,9 +490,7 @@ async function visibleCommands(
 async function runTask(
   task: Task,
   options: RunOptions,
-  api: Api,
-  transport: Transport,
-  home: string,
+  controller: { api: Api; transport: Transport; home: string } | null,
   permissionPolicy: 'allow-edits' | 'allow-all',
   environment: NodeJS.ProcessEnv,
 ): Promise<TaskResult> {
@@ -472,8 +509,22 @@ async function runTask(
     review: null,
     bugsFoundAfter: null,
   };
+  const repository = repositoryOf(task, options.self);
+  async function grade(scratch: string, gradable: boolean) {
+    const checkDirectory = join(options.workDirectory, 'checks', task.id);
+    copyTree(scratch, checkDirectory);
+    if (task.solution) placeHidden(repository, task.solution, task.hidden, checkDirectory);
+    linkDependencies(repository, checkDirectory);
+    result.checks = await runChecks(checkDirectory, task.checks, options.now, environment);
+    result.outcome = gradable && result.checks.every((check) => check.passed) ? 'passed' : 'failed';
+  }
   try {
-    const repository = repositoryOf(task, options.self);
+    if (!controller) {
+      const directory = await directTurn(task, options, result);
+      if (directory) await grade(directory, true);
+      return result;
+    }
+    const { api, transport, home } = controller;
     const project = join(options.workDirectory, 'projects', task.id);
     createProject(repository, task.base, project);
     const registered = ProjectSchema.parse(
@@ -654,12 +705,7 @@ async function runTask(
 
     const scratch = chatScratchDirectory(home, taskId);
     if (!existsSync(scratch)) throw new Error('The scratch copy is missing after the turn.');
-    const checkDirectory = join(options.workDirectory, 'checks', task.id);
-    copyTree(scratch, checkDirectory);
-    if (task.solution) placeHidden(repository, task.solution, task.hidden, checkDirectory);
-    linkDependencies(repository, checkDirectory);
-    result.checks = await runChecks(checkDirectory, task.checks, options.now, environment);
-    result.outcome = gradable && result.checks.every((check) => check.passed) ? 'passed' : 'failed';
+    await grade(scratch, gradable);
   } catch (error) {
     result.outcome = 'errored';
     result.turn.failure ??= {

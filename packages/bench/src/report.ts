@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { PlanRecipeGraphSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { CheckResultSchema } from './checks.ts';
+import { DIRECT_CONFIGURATION } from './providers/anthropic.ts';
 
 // One run is one JSON file. Every task the person asked for appears in it, either as a result or
 // as an exclusion with its reason, so a reader can count what was left out.
@@ -10,14 +11,21 @@ import { CheckResultSchema } from './checks.ts';
 const count = z.number().int().nonnegative();
 const ordinal = z.number().int().positive();
 
-// The four setups a comparison runs. A run file names the one it was recorded under.
-export const CONFIGURATIONS = ['subscription-alone', 'crew', 'crew-two-accounts', 'local'] as const;
+// A run file names the setup it was recorded under.
+export const CONFIGURATIONS = [
+  'subscription-alone',
+  'crew',
+  'crew-two-accounts',
+  'local',
+  DIRECT_CONFIGURATION,
+] as const;
 export type Configuration = (typeof CONFIGURATIONS)[number];
 const LABELS: Record<Configuration, string> = {
   'subscription-alone': 'One subscription alone',
   crew: 'The crew',
   'crew-two-accounts': 'The crew with a second account',
   local: 'Local',
+  [DIRECT_CONFIGURATION]: 'Anthropic direct client',
 };
 
 const AccountSchema = z.strictObject({
