@@ -536,3 +536,52 @@ test('a saved Grok usage reading is the weekly remainder', () => {
     [],
   );
 });
+
+// Claim: before the first Connect, a grok found on disk asks for Connect, and a missing one says so on the card.
+test('a grok found before the first Connect reads connect required', () => {
+  const read = (xaiDetected: Parameters<typeof buildChatCatalog>[0]['xaiDetected']) =>
+    buildChatCatalog({
+      profiles: [],
+      openAiModels: null,
+      windows: [],
+      local: localSetup(false),
+      connectedOnce: [...everyFamily],
+      nowMs: Date.parse('2026-12-07T00:00:00.000Z'),
+      xai: {
+        profileId: 'xai-grok-v1',
+        revision: 1,
+        enabled: true,
+        acknowledged: true,
+        creditSpending: false,
+        connected: false,
+        client: null,
+        proofId: null,
+        usage: null,
+        models: [],
+      },
+      xaiDetected,
+    }).families.find((entry) => entry.family === 'xai');
+  const executable = '/Users/me/.grok/bin/grok';
+  const cases = [
+    {
+      detected: {
+        client: { version: '1.0.106', sha256: 'ab'.repeat(32), executable },
+        line: 'found',
+      },
+      reason: 'connect-required',
+      state: 'supported',
+    },
+    {
+      detected: { client: null, line: 'Grok Build is not installed.' },
+      reason: 'client-missing',
+      state: 'missing',
+    },
+    { detected: null, reason: 'client-missing', state: undefined },
+  ] as const;
+  for (const { detected, reason, state } of cases) {
+    const shown = read(detected);
+    assert.equal(shown?.reason, reason);
+    assert.equal(shown?.client?.state, state);
+    assert.equal(shown?.connected, false);
+  }
+});
