@@ -87,7 +87,6 @@ async function accepted(
       projectPath: () => root,
     }),
     home: directory,
-    googleTermsAcknowledged: () => true,
     now: clock.now,
     id: (prefix) => (prefix === 'trn' ? `trn_${ids('msg').slice(4)}` : ids(prefix)),
     emit: (type, task, revision, payload) =>

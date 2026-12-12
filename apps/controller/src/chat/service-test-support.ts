@@ -142,13 +142,11 @@ export function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) 
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
   const taskId = fixtures.task.id;
-  const terms = { acknowledged: true };
   const start = () =>
     new ChatService({
       store,
       artifacts: new ArtifactFiles(join(directory, 'artifacts')),
       home: directory,
-      googleTermsAcknowledged: () => terms.acknowledged,
       now: clock.now,
       id: (prefix) => (prefix === 'trn' ? `trn_${ids('msg').slice(4)}` : ids(prefix)),
       emit: (type, taskId, revision, payload) =>
@@ -201,7 +199,7 @@ export function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) 
     return result;
   };
   const read = (on = service) => on.readThread({ taskId, limit: 100 });
-  return { clock, store, taskId, service, start, send, read, terms, root: repository.directory };
+  return { clock, store, taskId, service, start, send, read, root: repository.directory };
 }
 
 /**

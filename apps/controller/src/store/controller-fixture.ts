@@ -17,8 +17,6 @@ import type { TestContext } from 'node:test';
 import {
   AnthropicNativeProfileSchema,
   type Approval,
-  CommandSchema,
-  GOOGLE_TERMS_VERSION,
   GoogleNativeProfileSchema,
   NativeRepositoryProfileSchema,
   ProjectSchema,
@@ -619,11 +617,7 @@ async function nativeSetup(
     Promise.resolve().then(() => setup(t, nativeOptions, close)),
   );
   t.after(() => rmSync(person, { recursive: true, force: true }));
-  // A Google writer row prepares a Google run, which the terms gate holds until the person
-  // acknowledges the current text and has connected Google once on this device. These rows
-  // protect the writer, so the person has done both.
   if (google) {
-    await acknowledgeGoogleTerms(context);
     context.controller.store.transaction(() =>
       context.controller.store.markConnectedOnce('google'),
     );
@@ -764,28 +758,5 @@ async function nativeSetup(
   };
 }
 
-/** The person has read and acknowledged the current Google terms, so connection steps may run. */
-async function acknowledgeGoogleTerms(context: {
-  controller: Controller;
-  command: (name: string, payload: unknown, revision?: number) => unknown;
-}) {
-  const result = await context.controller.execute(
-    CommandSchema.parse(
-      context.command('AcknowledgeGoogleTerms', { textVersion: GOOGLE_TERMS_VERSION }, 0),
-    ),
-    'local-owner',
-  );
-  assert.equal(result.outcome, 'applied');
-}
-
 export type { FakeGhAnswer };
-export {
-  acknowledgeGoogleTerms,
-  binding,
-  fakeGh,
-  fixtureClientHash,
-  installedTools,
-  nativeSetup,
-  nativeWait,
-  setup,
-};
+export { binding, fakeGh, fixtureClientHash, installedTools, nativeSetup, nativeWait, setup };

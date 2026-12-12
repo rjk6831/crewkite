@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GoogleAcpSetupSchema } from '@crewkite/contracts';
-import { acknowledgeGoogleTerms, setup } from '../store/controller-fixture.ts';
+import { setup } from '../store/controller-fixture.ts';
 
 type Context = Awaited<ReturnType<typeof setup>>;
 
@@ -33,7 +33,6 @@ test('the Google quota read waits until Google is connected', async (t) => {
     },
   });
   const { controller, command } = context;
-  await acknowledgeGoogleTerms(context);
   const before = resolved;
   const read = await controller.execute(
     command('ObserveUsage', { family: 'google' }, 0) as never,
@@ -63,7 +62,6 @@ test('a timed Google quota read waits 90 seconds after the last attempt', async 
     },
   });
   const { controller, clock } = context;
-  await acknowledgeGoogleTerms(context);
   connectGoogle(context);
   controller.store.transaction(() => controller.store.recordGoogleUsageAttempt(clock.now()));
   const rows = [

@@ -17,12 +17,7 @@ import { userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  type ApprovalBinding,
-  type CommandResult,
-  CommandSchema,
-  GOOGLE_TERMS_VERSION,
-} from '@crewkite/contracts';
+import { type ApprovalBinding, type CommandResult, CommandSchema } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { createTestClock, createTestIds } from '../../../../../../packages/testkit/src/fixtures.ts';
 import type { AcpPeerCase } from '../../../../../../packages/testkit/src/providers/acp-peer.ts';
@@ -2472,30 +2467,14 @@ test('a registered Google client starts only after the person connects it, then 
     controller.store.googleMetadataOperations().map((row) => `${row.kind} ${row.state}`);
   let controller = open();
   try {
-    // Before the acknowledgement the client does not start at all.
+    // Before Connect the client does not start at all.
     await controller.googleAcpPreparation;
     let setup = controller.store.googleAcpSetup();
     assert.equal(setup.state, 'uninitialized');
     assert.deepEqual(started, []);
     assert.deepEqual(steps(controller), []);
 
-    // Acknowledging Google's terms connects nothing. Connect is the person's initialize, which
-    // stops before the browser sign-in. From then on the launch steps run on their own.
-    const acknowledged = await controller.execute(
-      CommandSchema.parse({
-        protocol: 1,
-        key: id('cmd'),
-        actor: { id: 'terminal', kind: 'cli' },
-        command: 'AcknowledgeGoogleTerms',
-        expectedRevision: setup.revision,
-        payload: { textVersion: GOOGLE_TERMS_VERSION },
-      }),
-      'local-owner',
-    );
-    assert.equal(acknowledged.outcome, 'applied');
-    await controller.googleAcpPreparation;
-    assert.deepEqual(started, []);
-    assert.equal(controller.store.googleAcpSetup().state, 'uninitialized');
+    assert.equal(setup.googleTerms, null);
     const connect = await controller.execute(
       CommandSchema.parse({
         protocol: 1,
@@ -2532,6 +2511,10 @@ test('a registered Google client starts only after the person connects it, then 
     );
     assert.equal(signIn.outcome, 'applied');
     assert.equal(controller.store.googleAcpSetup().state, 'discovery-required');
+    const googleTerms = { version: 'older', at: clock.now() };
+    controller.store.transaction(() =>
+      controller.store.putGoogleAcpSetup({ ...controller.store.googleAcpSetup(), googleTerms }),
+    );
     await controller.close();
 
     // A proof that records the sign-in goes on to discover at the next launch.
@@ -2539,6 +2522,7 @@ test('a registered Google client starts only after the person connects it, then 
     await controller.googleAcpPreparation;
     setup = controller.store.googleAcpSetup();
     assert.equal(setup.state, 'ready');
+    assert.deepEqual(setup.googleTerms, googleTerms);
     assert.deepEqual(steps(controller), [
       'acp-initialize quiescent',
       'acp-authenticate quiescent',
@@ -2596,7 +2580,6 @@ test('an initialize with no sign-in method retries initialize and a cancelled si
       await controller.close();
       f.dispose();
     });
-    await command('AcknowledgeGoogleTerms', { textVersion: GOOGLE_TERMS_VERSION });
     await command('InitializeGoogleAcp', { profileId: 'google-acp-v1', consent: 'explicit' });
     await controller.googleAcpPreparation;
     return { command, setup: () => controller.store.googleAcpSetup() };
@@ -2753,10 +2736,7 @@ test('a Google setup step left unknown clears at restart or on an explicit stop 
         ...(command === 'ReadDiagnostics'
           ? {}
           : {
-              expectedRevision:
-                command === 'AcknowledgeGoogleTerms'
-                  ? 0
-                  : controller.store.googleAcpSetup().revision,
+              expectedRevision: controller.store.googleAcpSetup().revision,
             }),
         payload,
       }),
@@ -2787,11 +2767,7 @@ test('a Google setup step left unknown clears at restart or on an explicit stop 
   };
   let controller = open();
   try {
-    assert.equal(
-      (await send(controller, 'AcknowledgeGoogleTerms', { textVersion: GOOGLE_TERMS_VERSION }))
-        .outcome,
-      'applied',
-    );
+    assert.equal(controller.store.googleAcpSetup().googleTerms, null);
     const key = stuck(controller, absent);
     assert.equal((await initialize(controller)).reason, 'google-ownership-unknown');
     // The diagnostics bundle shows the stuck step and that its group is gone.

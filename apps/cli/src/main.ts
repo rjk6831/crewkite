@@ -32,7 +32,9 @@ import {
   type ConversationEntry,
   canonicalJson,
   GitHubReadRequestSchema,
+  GOOGLE_NOTICE,
   GOOGLE_RECOVERY_HOLD_COPY,
+  GOOGLE_TRUST_URL,
   LocalAnyEndpointSchema,
   LocalAuthModeSchema,
   LocalModelSelectionSchema,
@@ -76,8 +78,7 @@ import { runDiagnosticsCommand } from './diagnostics.ts';
 import { clientLine } from './interactive/theme.ts';
 import { crewkiteHome } from './settings.ts';
 
-const googleAcpLabel =
-  'Google’s published ACP agent, signed in with your own Google account. Google documents this agent for editors; CrewKite is not named.';
+const googleAcpLabel = `${GOOGLE_NOTICE} ${GOOGLE_TRUST_URL}`;
 
 const help = `Usage: crewkite                     interactive mode in a terminal [--no-animation]
        crewkite <--version|-v|version>   print the version

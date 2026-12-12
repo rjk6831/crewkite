@@ -65,22 +65,13 @@
 .gs-progress-steps li.is-done .gs-progress-mark::before {
   content: none;
 }
-/* The terms summary and its acknowledgement stand out from the rest of the card. */
 .gs-terms {
-  display: grid;
-  gap: var(--space-4);
+  margin: 0;
   padding: var(--space-6) var(--space-7);
   border: 1px solid var(--border);
   border-radius: var(--radius-4);
   background: var(--surface-hover);
   color: var(--text);
-}
-.gs-terms p {
-  margin: 0;
-}
-.gs-terms-check {
-  color: var(--text);
-  font-weight: 600;
 }
 /* How Connect works folds away under one small line. */
 .gs-how summary {

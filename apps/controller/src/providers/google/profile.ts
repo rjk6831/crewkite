@@ -43,7 +43,7 @@ const writerModel = () => {
   );
 };
 
-/** Consumer headless mode excludes third-party application wrappers. */
+/** Only the ACP writer has a qualified file workflow. */
 export function resolveGoogleNativeProfile(_environment = process.env): NativeProfileResolution {
   return {
     facts: GoogleNativeProfileSchema.parse({

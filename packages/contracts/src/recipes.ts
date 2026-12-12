@@ -595,6 +595,9 @@ export function planScheduleLine(note: PlanScheduleNote): string {
     case 'model-unknown':
       return `Did not start. ${FAMILY_NAME[note.family]} no longer lists a model this recipe names.`;
     case 'terms-pending':
+      // Older schedule notes can outlive the Google acknowledgement.
+      if (note.family === 'google')
+        return 'Did not start. Check the Google connection in Settings.';
       return `Did not start. Accept the ${FAMILY_NAME[note.family]} terms in Settings first.`;
     case 'missed':
       return planScheduleMissedLine(note.runs);

@@ -12,12 +12,7 @@ import {
 import { userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { type TestContext, test } from 'node:test';
-import {
-  type ChatCatalogRead,
-  type CommandResult,
-  CommandSchema,
-  GOOGLE_TERMS_VERSION,
-} from '@crewkite/contracts';
+import { type ChatCatalogRead, type CommandResult, CommandSchema } from '@crewkite/contracts';
 import {
   createDemoFixtures,
   createTestClock,
@@ -117,8 +112,7 @@ function readyHome(t: TestContext) {
         key: id('cmd'),
         actor: { id: 'terminal', kind: 'cli' },
         command,
-        expectedRevision:
-          command === 'AcknowledgeGoogleTerms' ? 0 : controller.store.googleAcpSetup().revision,
+        expectedRevision: controller.store.googleAcpSetup().revision,
         payload,
       }),
       'local-owner',
@@ -137,10 +131,9 @@ function readyHome(t: TestContext) {
     setScenario,
     send,
     refresh,
-    /** The person's Connect: terms, initialize, sign-in and discovery, ending Ready. */
+    /** The person's Connect: initialize, sign-in and discovery, ending Ready. */
     async ready() {
       const steps: [string, object][] = [
-        ['AcknowledgeGoogleTerms', { textVersion: GOOGLE_TERMS_VERSION }],
         ['InitializeGoogleAcp', { profileId: 'google-acp-v1', consent: 'explicit' }],
         ['AuthenticateGoogleAcp', { method: 'oauth-personal' }],
         ['DiscoverGoogleAcp', {}],
@@ -464,10 +457,7 @@ async function agentHome(t: TestContext) {
         ...(['CheckProviderClient', 'ReadChatCatalog'].includes(command)
           ? {}
           : {
-              expectedRevision:
-                command === 'AcknowledgeGoogleTerms'
-                  ? 0
-                  : (revision ?? controller.store.googleAcpSetup().revision),
+              expectedRevision: revision ?? controller.store.googleAcpSetup().revision,
             }),
         payload,
       }),
@@ -592,7 +582,6 @@ async function agentHome(t: TestContext) {
     },
     async ready() {
       const steps: [string, object][] = [
-        ['AcknowledgeGoogleTerms', { textVersion: GOOGLE_TERMS_VERSION }],
         ['InitializeGoogleAcp', { profileId: 'google-acp-v1', consent: 'explicit' }],
         ['AuthenticateGoogleAcp', { method: 'oauth-personal' }],
         ['DiscoverGoogleAcp', {}],

@@ -112,6 +112,21 @@ const drafts = new Map<string, string>();
 /** Whether the box of a thread not started yet holds text the person has not sent. */
 export const unsentNewThread = () => Boolean(drafts.get('new')?.trim());
 
+// The empty thread must describe the same provider the composer will send to. A crew keeps
+// its builder even when a different family moves ahead on allowance.
+export function composerDefault(
+  thread: ChatThread | null,
+  catalog: ChatCatalogRead | null,
+  startSelection?: ChatModelSelection | null,
+) {
+  return (
+    thread?.crew?.members.find((member) => member.role === 'builder')?.selection ??
+    startSelection ??
+    preferredSelection(catalog) ??
+    defaultSelection(catalog)
+  );
+}
+
 export function Composer({
   ref,
   source,
@@ -241,15 +256,7 @@ export function Composer({
   useEffect(() => {
     if (thread?.selection) setSelection(thread.selection);
   }, [thread?.selection]);
-  // A thread with a crew offers its builder before any catalog default, so the pick never floats
-  // with the allowance readings while an orchestrator or a plan answers.
-  const builder = thread?.crew?.members.find((member) => member.role === 'builder')?.selection;
-  const chosen =
-    selection ??
-    builder ??
-    startSelection ??
-    preferredSelection(catalog) ??
-    defaultSelection(catalog);
+  const chosen = selection ?? composerDefault(thread, catalog, startSelection);
   // An unfinished @ mention at the caret, or a slash command name at the start of the box.
   const trigger = taskId ? findMentionTrigger(text, caret) : null;
   const triggerQuery = trigger?.query;

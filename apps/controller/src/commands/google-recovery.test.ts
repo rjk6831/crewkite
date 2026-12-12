@@ -8,7 +8,6 @@ import { type TestContext, test } from 'node:test';
 import {
   type CommandResult,
   CommandSchema,
-  GOOGLE_TERMS_VERSION,
   type GoogleMetadataRecovery,
 } from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
@@ -135,17 +134,15 @@ function googleHome(t: TestContext) {
           key: id('cmd'),
           actor: { id: 'terminal', kind: 'cli' },
           command,
-          expectedRevision: ['AcknowledgeGoogleTerms', 'ObserveUsage'].includes(command)
-            ? 0
-            : controller.store.googleAcpSetup().revision,
+          expectedRevision:
+            command === 'ObserveUsage' ? 0 : controller.store.googleAcpSetup().revision,
           payload,
         }),
         'local-owner',
       ),
-    /** The person's Connect: terms, initialize, sign-in and discovery, ending Ready. */
+    /** The person's Connect: initialize, sign-in and discovery, ending Ready. */
     async ready(controller: Controller) {
       const steps: [string, object][] = [
-        ['AcknowledgeGoogleTerms', { textVersion: GOOGLE_TERMS_VERSION }],
         ['InitializeGoogleAcp', { profileId: 'google-acp-v1', consent: 'explicit' }],
         ['AuthenticateGoogleAcp', { method: 'oauth-personal', consent: 'explicit' }],
         ['DiscoverGoogleAcp', { consent: 'explicit' }],

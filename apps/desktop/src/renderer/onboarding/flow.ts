@@ -15,22 +15,11 @@ export const SUGGESTED_FIRST_MESSAGE =
 
 export type SetupState = {
   families: readonly { family: ChatFamily; connected: boolean }[];
-  /** Whether the stored Google acknowledgement covers the terms text this build shows. */
-  googleTermsAcknowledged: boolean;
   projectCount: number;
 };
 
-/**
- * Families a thread can use now. Google also needs the terms acknowledgement, because the
- * controller refuses a Google turn until the current text is acknowledged.
- */
 export function readyFamilies(setup: SetupState): ChatFamily[] {
-  return setup.families
-    .filter(
-      ({ family, connected }) =>
-        connected && (family !== 'google' || setup.googleTermsAcknowledged),
-    )
-    .map(({ family }) => family);
+  return setup.families.filter(({ connected }) => connected).map(({ family }) => family);
 }
 
 export type OnboardingInput = {
@@ -62,8 +51,7 @@ export function onboardingView(input: OnboardingInput): OnboardingView {
   if (flag === 'finished') return { visible: false, reason: 'finished' };
   const ready = readyFamilies(setup);
   // A person who already works here does not need a welcome.
-  // A project is enough. Local is held in memory only, a sign-in can lapse and the Google
-  // acknowledgement can go stale, so a ready family says nothing about who is new.
+  // A sign-in can lapse, so a ready family says nothing about who is new.
   if (setup.projectCount > 0 && !engaged) return { visible: false, reason: 'existing-user' };
   // A step is only shown while what it needs still holds. A family that disconnects sends the
   // person back to the first step, and a missing project back to the project step. The crew step

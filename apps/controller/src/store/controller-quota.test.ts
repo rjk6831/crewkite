@@ -40,13 +40,7 @@ import {
 } from '../providers/openai/profile.ts';
 import { fixture, fixtureModel } from '../providers/openai/replacement-fixture.ts';
 import { serve as serveController } from '../server/index.ts';
-import {
-  acknowledgeGoogleTerms,
-  fixtureClientHash,
-  nativeSetup,
-  nativeWait,
-  setup,
-} from './controller-fixture.ts';
+import { fixtureClientHash, nativeSetup, nativeWait, setup } from './controller-fixture.ts';
 
 import {
   crashBeforeSettlement,
@@ -1318,17 +1312,15 @@ test('google quota authority survives retries and restart while sharing one oper
   const context = await setup(t, options, () => controller.close());
   controller = context.controller;
   t.after(() => rmSync(socketRoot, { recursive: true, force: true }));
-  // These rows protect quota authority. The gates have their own claims in google-terms.test.ts
-  // and google-quota-gate.test.ts: the person acknowledged the terms and Google is connected.
   const connectGoogle = (target: Controller) => {
-    const acknowledged = target.store.googleAcpSetup();
+    const setupRecord = target.store.googleAcpSetup();
     // The person connected Google on this device, so the timed reads run on their own.
     target.store.transaction(() => target.store.markConnectedOnce('google'));
     target.store.transaction(() =>
       target.store.putGoogleAcpSetup(
         GoogleAcpSetupSchema.parse({
-          ...acknowledged,
-          revision: acknowledged.revision + 1,
+          ...setupRecord,
+          revision: setupRecord.revision + 1,
           state: 'ready',
           proofId: 'art_01K7M1N2P3Q4R5S6T7V8W9X0YZ',
           client: { version: '1.4.0', sha256: fixtureClientHash, signerTeamId: 'EQHXZ8M8AV' },
@@ -1337,7 +1329,6 @@ test('google quota authority survives retries and restart while sharing one oper
       ),
     );
   };
-  await acknowledgeGoogleTerms(context);
   connectGoogle(controller);
   const refresh = () => context.command('ObserveUsage', { family: 'google' }, 0);
   assert.equal(controller.snapshot().usageReaders[0]?.available, true);
@@ -1801,7 +1792,6 @@ test('google quota authority survives retries and restart while sharing one oper
     now: context.clock.now,
     id: context.id,
   });
-  await acknowledgeGoogleTerms({ controller, command: context.command });
   connectGoogle(controller);
   const interrupted = refresh();
   controller.store.transaction(() => {
