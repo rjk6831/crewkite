@@ -15,6 +15,7 @@ import {
   type ChatFailure,
   type ChatOutputLimit,
   type ChatPermissionOption,
+  ChatPlanSchema,
   type ChatPlanSlice,
   type ChatTurnStats,
   LOCAL_REPLY_MARGIN,
@@ -865,6 +866,7 @@ function startLocalTurn(
   const grants = new Set<'edit' | 'command'>();
   // The thread's policy can narrow during the turn, and later calls follow it.
   let limit = { policy: request.permissionPolicy, grants: request.permissionGrants ?? [] };
+  let attemptedChange = false;
   const changed = new Set<string>();
   const rounds: LLMPredictionStats[] = [];
   // Reasoning and reply tokens of each finished round, from the streamed fragments.
@@ -948,6 +950,9 @@ function startLocalTurn(
   let lastRoundHasText = false;
   let incompleteToolReply = false;
   let finishingPlan = false;
+  let requireRead = false;
+  let retriedRead = false;
+  let constrainPlan = false;
   let exhaustedReads = false;
   let written: TextToolCall[] = [];
   const speakText = (chunk: string) => {
@@ -1169,6 +1174,7 @@ function startLocalTurn(
         streamed = truncated ? OUTPUT_BYTES + 1 : streamed + bytes;
       },
     };
+    if (CHANGING_TOOLS.has(name)) attemptedChange = true;
     const tool = prepareTool(name, input, context);
     emit({ type: 'tool.started', turnId, callId, kind: tool.kind, title: tool.title, input });
     const refuse = (status: 'error' | 'denied', summary: string, refused: string) => {
@@ -1672,6 +1678,13 @@ function startLocalTurn(
         );
         if (more.kind === 'fits') next = more;
       }
+      constrainPlan =
+        !!planIntake &&
+        !!connection.structuredOutput &&
+        (planIntake.required ||
+          incompleteToolReply ||
+          localPlanMarked(draftText.join('')) ||
+          DECLINED_PLAN.test(draftText.join('').trim()));
       finishingPlan = true;
       draftText.length = 0;
       prompt = next;
@@ -1768,11 +1781,65 @@ function startLocalTurn(
       };
     };
 
+    // A fresh builder can propose exact edits. Only the controller names the files and decides
+    // whether each call can run. A raw frame never supplies arguments to a tool.
+    const scope = request.localSliceScope;
+    const proposals =
+      connection.structuredOutput &&
+      request.slice !== undefined &&
+      request.role === 'assistant' &&
+      !request.readOnly &&
+      scope?.paths?.length
+        ? z.strictObject({
+            edits: z
+              .array(
+                z.strictObject({
+                  path: z.enum(scope.paths),
+                  old: z.string(),
+                  new: z.string(),
+                }),
+              )
+              .min(1)
+              .max(MAX_TOOL_CALLS),
+          })
+        : null;
+    const proposalPrompt = async () => {
+      if (!scope || !proposals) return null;
+      const instruction =
+        'Return JSON with an edits array. Each edit has path, old and new. Copy old exactly once from the file, including whitespace. Use empty old only to create a new file. Include every change the task needs.';
+      const proposed = await build(
+        null,
+        true,
+        [message, scope.text, instruction].join('\n\n'),
+        true,
+      );
+      return proposed.kind === 'fits' ? proposed : null;
+    };
+    let proposing = false;
+    let proposedText = '';
+    const startProposal = async () => {
+      if (
+        attemptedChange ||
+        proposing ||
+        rounds.length >= MAX_ROUNDS ||
+        toolCalls >= MAX_TOOL_CALLS
+      )
+        return false;
+      const next = await proposalPrompt();
+      if (!next) return false;
+      proposing = true;
+      prompt = next;
+      chat = withImages(next.chat);
+      tail = [];
+      incompleteToolReply = false;
+      return true;
+    };
     let current = budget;
     let from = 0;
     // True when the chat left no reply budget to call the model with.
     let starved = false;
     try {
+      if (scope?.retryEmpty) await startProposal();
       for (;;) {
         let tokens = prompt.tokens;
         for (const entry of tail)
@@ -1786,17 +1853,30 @@ function startLocalTurn(
         current = next;
         spent = tokens;
         from = rounds.length;
+        const retryRead = requireRead;
+        requireRead = false;
         const appended: ChatInput = [];
         written = [];
         await bounded(
-          model.act(chat, finishingPlan ? [] : tools, {
+          model.act(chat, finishingPlan || proposing ? [] : tools, {
             maxTokens: current.outputTokens,
             // A budget the runtime takes is capped at half of R. A thinking toggle stays as set.
             ...(current.reasoningTokens === null
               ? {}
               : { reasoningBudget: current.reasoningTokens }),
             contextOverflowPolicy: 'stopAtLimit',
-            maxPredictionRounds: finishingPlan ? 1 : MAX_ROUNDS - rounds.length,
+            // The SDK reserves its last prediction for text. Two rounds allow one tool round.
+            maxPredictionRounds:
+              finishingPlan || proposing ? 1 : retryRead ? 2 : MAX_ROUNDS - rounds.length,
+            ...(retryRead
+              ? { toolChoice: { type: 'generic' as const, mode: 'required' as const } }
+              : {}),
+            ...(proposing && proposals
+              ? { structured: { type: 'json' as const, jsonSchema: proposals.toJSONSchema() } }
+              : {}),
+            ...(constrainPlan
+              ? { structured: { type: 'json' as const, jsonSchema: ChatPlanSchema.toJSONSchema() } }
+              : {}),
             signal: abort.signal,
             onPredictionFragment: (fragment) => {
               spent += fragment.tokensCount;
@@ -1804,7 +1884,10 @@ function startLocalTurn(
               else counting.reasoning += fragment.tokensCount;
               if (ending || fragment.isStructural) return;
               if (fragment.reasoningType === 'reasoning') think(fragment.content);
-              else if (fragment.reasoningType === 'none') speak(fragment.content);
+              else if (fragment.reasoningType === 'none') {
+                if (proposing) proposedText += fragment.content;
+                else speak(fragment.content);
+              }
             },
             onMessage: (message) => {
               appended.push(plainMessage(message));
@@ -1819,7 +1902,7 @@ function startLocalTurn(
               counted.push(counting);
               counting = { reasoning: 0, reply: 0 };
             },
-            ...(finishingPlan ? {} : { guardToolCall }),
+            ...(finishingPlan || proposing ? {} : { guardToolCall }),
             handleInvalidToolRequest: (error, call) => {
               notice('warning', 'Local: the model sent a tool call CrewKite could not read.');
               if (!call) return undefined;
@@ -1835,7 +1918,32 @@ function startLocalTurn(
         // A turn that read and then ran out of room folds what it read and goes on.
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
-        if (finishingPlan || (!planner && incompleteToolReply)) break;
+        if (proposing || finishingPlan) break;
+        if (!planner && incompleteToolReply) {
+          if (await startProposal()) continue;
+          break;
+        }
+        // Discard the raw frame. Only a new call through the normal read guard can run.
+        if (
+          incompleteToolReply &&
+          planIntake &&
+          planner &&
+          request.readOnly &&
+          connection.structuredOutput &&
+          !retriedRead &&
+          tools.length &&
+          toolCalls < MAX_TOOL_CALLS &&
+          rounds.length + 2 < MAX_ROUNDS &&
+          !full
+        ) {
+          retriedRead = true;
+          requireRead = true;
+          incompleteToolReply = false;
+          if (appended.at(-1)?.role === 'assistant') appended.pop();
+          chat = [...chat, ...appended];
+          tail = [...tail, ...appended];
+          continue;
+        }
         const recoverRead = planner && deniedForRoom && !triedRoomFold && hasReadEvidence;
         if (recoverRead) {
           triedRoomFold = true;
@@ -1937,6 +2045,42 @@ function startLocalTurn(
             : 'The local server ended the turn without a reason CrewKite could read.',
         }),
       );
+    if (proposing && proposals) {
+      if (last.stopReason === 'maxPredictedTokensReached')
+        return planFailure('The Local edit proposal reached the output limit.');
+      let data: unknown;
+      try {
+        data = JSON.parse(proposedText);
+      } catch {
+        return planFailure('Local returned an incomplete edit proposal.');
+      }
+      const parsed = proposals.safeParse(data);
+      if (!parsed.success || parsed.data.edits.length > MAX_TOOL_CALLS - toolCalls)
+        return planFailure('Local returned edits outside the slice or tool limit.');
+      try {
+        for (const edit of parsed.data.edits) {
+          if (ending) return ended();
+          const callId = `${turnId}:proposal-${++textCalls}`;
+          const verdict = edit.old
+            ? await admit(callId, 'edit', edit)
+            : await admit(callId, 'write', { path: edit.path, content: edit.new });
+          if (ending) return ended();
+          if ('refused' in verdict) return planFailure(verdict.refused);
+          const before = toolCalls;
+          await bounded(execute(callId, verdict.tool));
+          if (ending) return ended();
+          if (toolCalls === before)
+            return planFailure('A proposed Local edit could not be applied.');
+        }
+      } catch (error) {
+        return ending ? ended() : finish('error', streamFailure(error));
+      }
+      publish(
+        parsed.data.edits.length === 1
+          ? 'Applied one proposed file change.'
+          : `Applied ${parsed.data.edits.length} proposed file changes.`,
+      );
+    }
     if (planIntake) {
       const reply = draftText.join('').trim();
       const original = readLocalPlan(reply);
