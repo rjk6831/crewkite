@@ -326,6 +326,8 @@ export type ControllerOptions = {
   xaiSpawn?: AcpSpawn;
   /** Test seam for `grok usage --json`. Production runs that command. */
   xaiUsage?: () => Promise<string | null>;
+  /** Test seam for finding grok. Production searches PATH and ~/.grok/bin. */
+  xaiResolve?: () => ReturnType<typeof resolveXaiClient>;
   anthropicUsageReader?: Parameters<
     typeof import('../providers/anthropic/native-usage-reader.ts').startAnthropicUsageReader
   >[1];
@@ -2598,28 +2600,65 @@ export class Controller {
     });
   }
 
-  /** A look for grok, reused for 30 seconds so the catalog does not probe on every read. */
+  /**
+   * The last look for grok, for the card before the first Connect. Only an enabled preview looks.
+   * The catalog read never probes: a look older than 10 minutes, or none, is queued after the read,
+   * and the card shows it on the next read. Connect looks again and replaces it.
+   */
   private xaiResolution() {
-    const now = Date.parse(this.now());
-    if (this.xaiSeen && now - this.xaiSeen.at < 30_000) return this.xaiSeen.found;
-    const found = resolveXaiClient();
-    this.xaiSeen = { at: now, found };
-    return found;
+    if (!this.store.xaiSetup().enabled) return null;
+    const seen = this.xaiSeen;
+    if (!seen || Date.parse(this.now()) - seen.at >= 600_000) this.lookForXai();
+    return seen?.found ?? null;
+  }
+
+  private xaiLooking = false;
+  private lookForXai() {
+    if (this.xaiLooking || this.closed) return;
+    this.xaiLooking = true;
+    setImmediate(() => {
+      this.xaiLooking = false;
+      if (this.closed) return;
+      try {
+        this.xaiSeen = { at: Date.parse(this.now()), found: this.findXai() };
+      } catch {
+        // The next catalog read after the interval looks again.
+      }
+    });
+  }
+
+  private findXai() {
+    return this.options.xaiResolve ? this.options.xaiResolve() : resolveXaiClient();
+  }
+
+  /** A Connect or Check again that fails leaves Grok not connected, so the card says so. */
+  private xaiCheckFailed(result: CommandResult): CommandResult {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      if (!current.connected) return;
+      this.store.putXaiSetup({ ...current, connected: false, revision: current.revision + 1 });
+    });
+    return result;
   }
 
   private async connectXai(): Promise<CommandResult> {
-    const found = resolveXaiClient();
+    const found = this.findXai();
     this.xaiSeen = { at: Date.parse(this.now()), found };
     const client = found.client;
-    if (!client) return { outcome: 'blocked', reason: 'client-missing', next: found.line };
+    if (!client)
+      return this.xaiCheckFailed({
+        outcome: 'blocked',
+        reason: 'client-missing',
+        next: found.line,
+      });
     try {
       assertXaiIdentity(client);
     } catch (error) {
-      return {
+      return this.xaiCheckFailed({
         outcome: 'blocked',
         reason: 'xai-connect-failed',
         next: error instanceof Error ? error.message : found.line,
-      };
+      });
     }
     if (!this.store.xaiSetup().acknowledged)
       return {
@@ -2641,17 +2680,23 @@ export class Controller {
           client,
           proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
+          capabilities: connected.capabilities,
+          probe:
+            `Self-test of ${client.version}: initialize, sign-in with ${connected.method} and a new session answered, with no prompt.`.slice(
+              0,
+              400,
+            ),
           revision: current.revision + 1,
         });
       });
       void this.refreshXaiUsage();
       return { outcome: 'applied' };
     } catch (error) {
-      return {
+      return this.xaiCheckFailed({
         outcome: 'blocked',
         reason: 'xai-connect-failed',
         next: error instanceof Error ? error.message : 'Grok is not signed in.',
-      };
+      });
     }
   }
 

@@ -19,6 +19,7 @@ import {
 
 const opened = z.object({
   authMethods: z.array(z.object({ id: z.string() })).optional(),
+  agentCapabilities: z.record(z.string(), z.unknown()).optional(),
   _meta: z
     .object({
       modelState: z
@@ -43,7 +44,7 @@ export async function connectXai(options: {
   client: XaiClientIdentity;
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
-}): Promise<{ models: string[] }> {
+}): Promise<{ models: string[]; capabilities: string[]; method: string }> {
   const environment = xaiTurnEnvironment(options.environment);
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
   const groups: number[] = [];
@@ -102,7 +103,11 @@ export async function connectXai(options: {
           const listed = created.models?.availableModels?.map((model) => model.modelId) ?? [];
           const fromInit =
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
-          return listed.length ? listed : fromInit;
+          return {
+            models: listed.length ? listed : fromInit,
+            capabilities: listedCapabilities(handshake.agentCapabilities),
+            method: methodId,
+          };
         } catch (error) {
           reported = connectReported(step, error);
           throw error;
@@ -120,10 +125,25 @@ export async function connectXai(options: {
           exitCode: outcome.exitCode,
         }),
       );
-    return { models: outcome.metadata ?? [] };
+    return outcome.metadata ?? { models: [], capabilities: [], method: 'none' };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}
+
+/**
+ * The capabilities the client turned on, as names: `loadSession`, or `promptCapabilities.image`
+ * for one level down. Anything off or not a switch is left out.
+ */
+function listedCapabilities(listed: Record<string, unknown> | undefined): string[] {
+  const names: string[] = [];
+  for (const [key, value] of Object.entries(listed ?? {})) {
+    if (value === true) names.push(key);
+    else if (value && typeof value === 'object' && !Array.isArray(value))
+      for (const [inner, on] of Object.entries(value))
+        if (on === true) names.push(`${key}.${inner}`);
+  }
+  return names.filter((name) => name.length <= 80).slice(0, 64);
 }
 
 function connectReported(step: string, error: unknown): string {

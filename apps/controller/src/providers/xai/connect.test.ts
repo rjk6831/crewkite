@@ -74,14 +74,16 @@ function grok106(scenario: Grok106Case = 'turn') {
   };
 }
 
-test('connect reads the models through the notifications grok 1.0.106 streams', async () => {
+test('connect reads the models, capabilities and sign-in method through the notifications grok 1.0.106 streams', async () => {
   const peer = grok106();
   try {
-    const { models } = await connectXai({
+    const { models, capabilities, method } = await connectXai({
       client: peer.client,
       environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
     });
     assert.deepEqual(models, ['grok-4.7', 'grok-4.6']);
+    assert.deepEqual(capabilities, ['loadSession']);
+    assert.equal(method, 'grok.com');
   } finally {
     peer.dispose();
   }

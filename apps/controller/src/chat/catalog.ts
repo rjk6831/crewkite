@@ -302,6 +302,8 @@ function xai(input: ChatCatalogInput): Entry {
             tested: found.version,
             minimum: found.version,
             message: `Grok Build ${found.version} at ${found.executable}. Preview.`,
+            ...(setup?.probe ? { probe: setup.probe } : {}),
+            ...(setup?.capabilities?.length ? { capabilities: setup.capabilities } : {}),
             copy: {
               place: 'search-path' as const,
               path: found.executable,
@@ -316,8 +318,9 @@ function xai(input: ChatCatalogInput): Entry {
               state: input.xaiDetected.client ? ('supported' as const) : ('missing' as const),
               accepted: false,
               version: input.xaiDetected.client?.version ?? null,
-              tested: input.xaiDetected.client?.version ?? 'unknown',
-              minimum: input.xaiDetected.client?.version ?? 'unknown',
+              // Found on this device, not yet checked by Connect, so no version is claimed as tested.
+              tested: 'unknown',
+              minimum: 'unknown',
               message: input.xaiDetected.line,
               ...(input.xaiDetected.client
                 ? {
@@ -340,7 +343,7 @@ function xai(input: ChatCatalogInput): Entry {
           ? null
           : hasClient || input.xaiDetected?.client
             ? 'connect-required'
-            : (input.xaiDetected?.line ?? 'client-missing'),
+            : 'client-missing',
     remaining: xaiRemaining(setup?.usage ?? null, input.nowMs),
   };
 }

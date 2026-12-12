@@ -2952,7 +2952,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('SignOutOpenAi', empty),
   // The Anthropic and Google sign-ins live in the person's own home, not in a home CrewKite owns.
   // Sign out ends CrewKite's connection and leaves the client and its sign-in as they are.
-  mutate('SignOutProvider', z.strictObject({ family: z.enum(['anthropic', 'google']) })),
+  mutate('SignOutProvider', z.strictObject({ family: z.enum(['anthropic', 'google', 'xai']) })),
   // Initialize and discover run on their own at launch as well as on a click. Authenticate opens
   // a browser, so only a person starts it.
   mutate(
