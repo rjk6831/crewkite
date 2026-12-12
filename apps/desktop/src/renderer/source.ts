@@ -47,7 +47,6 @@ const localRefusals: Record<string, string> = {
   'local-connection-required': 'Press Connect. CrewKite checks whether the runtime wants a token.',
   'local-operation-active': 'A Local connect or model read is running. Wait for it to end.',
   'local-operation-unknown': 'A Local connect did not report how it ended. Reconnect first.',
-  'local-input-unavailable': 'The native Local connection input is unavailable.',
   'local-selection-stale': 'The selected model changed. Refresh and choose again.',
   'generation-active': 'A Local generation is active. Stop its task before changing this.',
   'generation-unknown': 'Local generation ownership is unknown. Connection changes stay blocked.',
