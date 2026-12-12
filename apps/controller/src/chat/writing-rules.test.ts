@@ -319,6 +319,13 @@ test('a writing turn records the digest of the enabled settings rules and never 
       (rule.id === 'survey-delegation' || (rule.defaultEnabled && rule.id !== 'bounded-output')),
   ).map((rule) => rule.id);
   const [turn] = turns();
+  assert.equal(turn.rules?.catalogueVersion, 2);
+  const saved = {
+    catalogueVersion: 1,
+    enabled: ['ladder'],
+    digest: writingRuleDigest(['ladder'], WRITING_RULES, 1),
+  };
+  assert.deepEqual(ChatTurnSchema.parse({ ...turn, rules: saved }).rules, saved);
   assert.deepEqual(turn.rules?.enabled, enabled);
   assert.equal(turn.rules?.digest, writingRuleDigest(enabled));
   const sent = adapters.get('anthropic')?.requests[0].systemContext ?? '';
@@ -504,4 +511,28 @@ test('a resumed Anthropic or Google writing turn carries the design brief and re
       `${family} records the size`,
     );
   }
+});
+
+test('the eight new settings start on and Local gets short instructions for the same set', () => {
+  const full = resolveWritingRules();
+  const local = resolveWritingRules([], 'local');
+  assert.deepEqual(local.set, full.set);
+  for (const id of [
+    'match-conventions',
+    'keep-compatible',
+    'untrusted-input',
+    'no-suppression',
+    'edge-cases',
+    'test-the-change',
+    'clean-diff',
+    'reread-diff',
+  ]) {
+    assert.ok(full.set.enabled.includes(id), id);
+    assert.ok(full.section.includes(text(id)));
+    const without = resolveWritingRules([{ ruleId: id, enabled: false }], 'local');
+    const added = local.section.split('\n').filter((line) => !without.section.includes(line));
+    assert.equal(added.length, 1, id);
+    assert.ok(added[0].startsWith('- ') && added[0].length < text(id).length, id);
+  }
+  assert.equal(WRITING_RULES.find((rule) => rule.id === 'stop-at-scope')?.version, 2);
 });

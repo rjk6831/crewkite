@@ -10,7 +10,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const timestamp = z.iso.datetime();
 
 /** Bumped when a rule is added, removed or reordered. A rule's own text change bumps its version. */
-export const WRITING_RULES_CATALOGUE_VERSION = 1;
+export const WRITING_RULES_CATALOGUE_VERSION = 2;
 
 export type WritingRule = Readonly<{
   id: string;
@@ -26,7 +26,8 @@ const rule = (
   surface: WritingRule['surface'],
   defaultEnabled: boolean,
   text: string,
-): WritingRule => Object.freeze({ id, version: 1, surface, defaultEnabled, text });
+  version = 1,
+): WritingRule => Object.freeze({ id, version, surface, defaultEnabled, text });
 
 /** In the order a turn and an export list them. The ladder comes first. */
 export const WRITING_RULES: readonly WritingRule[] = Object.freeze([
@@ -94,13 +95,62 @@ export const WRITING_RULES: readonly WritingRule[] = Object.freeze([
     'stop-at-scope',
     'settings',
     true,
-    'Stop when the request and required validation are complete. Do not add unrequested refactors, files or tests. Disclose unresolved failures.',
+    'Stop when the request and required validation are complete. Do not add unrequested refactors or files. Disclose unresolved failures.',
+    2,
   ),
   rule(
     'independent-calls',
     'settings',
     true,
     'Batch independent reads or tool calls when their ordering does not matter. Keep dependent actions, approvals and conflicting writes sequential.',
+  ),
+  rule(
+    'match-conventions',
+    'settings',
+    true,
+    'Before writing a new kind of code, read one nearby example and follow its patterns, naming, error handling and file layout.',
+  ),
+  rule(
+    'keep-compatible',
+    'settings',
+    true,
+    'Keep public interfaces, saved data, configuration and command flags backward compatible unless the request asks to change them, and say so when you do.',
+  ),
+  rule(
+    'untrusted-input',
+    'settings',
+    true,
+    'Treat input from people, files, the network, the environment and other programs as untrusted. Validate it, pass it as parameters, never build shell commands, queries, paths or markup by joining strings, and keep secrets out of code and logs.',
+  ),
+  rule(
+    'no-suppression',
+    'settings',
+    true,
+    "Never silence a failing test, type check or lint rule to make it pass. Don't skip, loosen or disable it, and don't add a cast or ignore comment. Fix the cause or report it.",
+  ),
+  rule(
+    'edge-cases',
+    'settings',
+    true,
+    'Before finishing, check the empty, missing, largest, repeated and failing cases the change touches. Handle each one, and never swallow an error or fall back silently.',
+  ),
+  rule(
+    'test-the-change',
+    'settings',
+    true,
+    'When the change alters behavior, add or update one focused test that fails without it and passes with it, unless the request says not to.',
+  ),
+  rule(
+    'clean-diff',
+    'settings',
+    true,
+    'Leave the smallest diff that does the job. Change code in place, remove code your change made unused, and leave no commented-out code, debug output or placeholder TODOs.',
+  ),
+  rule(
+    'reread-diff',
+    'settings',
+    true,
+    'Before reporting done, read your full diff once as a reviewer would, and fix anything unused, misnamed, inconsistent or unhandled.',
   ),
 ]);
 

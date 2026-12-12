@@ -27,7 +27,7 @@ test('the writing rule digest ignores key and list order and moves with any enab
     writingRuleDigest(['ladder', 'testing', 'stop-at-scope']),
     writingRuleDigest(enabled, changed('testing', { version: 2 })),
     writingRuleDigest(enabled, changed('testing', { text: 'Run every check after each edit.' })),
-    writingRuleDigest(enabled, WRITING_RULES, 2),
+    writingRuleDigest(enabled, WRITING_RULES, 1),
   ];
   assert.equal(new Set(moved).size, moved.length);
   assert.throws(() => writingRuleDigest(['ladder', 'lader']), /catalogue does not hold/);
