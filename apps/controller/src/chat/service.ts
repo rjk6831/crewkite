@@ -214,6 +214,7 @@ import {
   writeDiscardMark,
   writeThreadBaseRef,
 } from './changes.ts';
+import { checkEvidence, checksSince, retryFindings } from './check-evidence.ts';
 import {
   type CheckStage,
   type ChecksOutcome,
@@ -287,6 +288,7 @@ import {
   reportContext,
   resolveWritingRules,
   reviewContext,
+  reviewScope,
   sliceRequestBrief,
   spokenText,
   systemContext,
@@ -298,6 +300,7 @@ import {
 } from './prompt.ts';
 import { inScratch, readOnlyCommand } from './read-only-command.ts';
 import { failedByRestart, restartFailure, unconfirmedOwner } from './restart-failure.ts';
+import { soloReview } from './saved-crews.ts';
 import { copyScratch } from './scratch-copy.ts';
 import { chatScratchDirectory, claimScratchDirectory } from './scratch-folder.ts';
 import { sideBrief } from './side-brief.ts';
@@ -694,7 +697,7 @@ const ROUTE_SQL =
 // The crew chain: each step is an ordinary turn on the text the matching action in the thread
 // sends. A review names its findings, a fixer runs on them, and two fix rounds is the most.
 const CREW_REVIEW = 'Review the current changes.';
-const CREW_CHALLENGE = 'Challenge the assumptions behind the last answer.';
+const CREW_CHALLENGE = 'Challenge the assumptions behind the changes.';
 /** A stage outside any recipe's plan runs every enabled check. */
 const EVERY_CHECK: CheckStage = { commands: null, own: [] };
 const MAX_FIXES = 2;
@@ -824,6 +827,7 @@ export class ChatService {
   private readonly deps: ChatServiceDeps;
   /** The zone whose calendar month an API budget covers, read once at start. */
   private readonly timeZone: string;
+  private readonly soloBefore = new Map<string, string>();
   private readonly live = new Map<string, LiveTurn>();
   /** Thread folders still being removed after their delete answered. */
   private readonly removing = new Set<Promise<void>>();
@@ -3381,7 +3385,7 @@ export class ChatService {
       turn?.taskId === taskId && turn.slice !== undefined
         ? laneFolder(this.scratchDirectory(taskId), turn.slice)
         : undefined;
-    return createThreadReader(
+    const reader = createThreadReader(
       {
         store: this.deps.store,
         home: this.deps.home,
@@ -3393,6 +3397,18 @@ export class ChatService {
       taskId,
       asking,
     );
+    if (!turn || !this.isReview(turn)) return reader;
+    // The diff can span several pages. Other reads expose the writer's replies or trace.
+    const denied = (): never => {
+      throw Error('Only the current diff is available during review.');
+    };
+    return {
+      diff: ({ path, cursor }, bytes) => reader.diff({ path, cursor }, bytes),
+      turn: denied,
+      turns: denied,
+      live: denied,
+      checks: denied,
+    };
   }
 
   /**
@@ -3788,9 +3804,18 @@ export class ChatService {
         );
         return started.outcome === 'applied' ? (this.newestTurn(task.id)?.id ?? started) : started;
       },
-      // The runner opens a chain only for the challenge that closes its slices.
+      // Report challenges and closing reviews both run in the thread copy.
       crewStep: (task, thread, chain, effects, brief) =>
-        this.crewStep(task, thread, chain, effects, undefined, brief, undefined, 'end-challenge'),
+        this.crewStep(
+          task,
+          thread,
+          chain,
+          effects,
+          undefined,
+          brief,
+          undefined,
+          chain.step === 'review' ? 'final-review' : 'end-challenge',
+        ),
       findings: (review) => statedFindings(review),
       reviewBrief: CREW_REVIEW,
       challengeBrief: CREW_CHALLENGE,
@@ -4616,12 +4641,24 @@ export class ChatService {
     const message = this.findEntry(task.id, turn.userMessageId);
     if (message?.kind !== 'user-message' || !thread.base)
       throw Error('The message for this turn is missing.');
+    if (
+      turn.role === 'assistant' &&
+      turn.slice === undefined &&
+      thread.flightMode !== 'manual' &&
+      !hasReviewer(thread) &&
+      soloReview(this.deps.store.db)
+    ) {
+      const before = this.readCopy(task.id, root, thread.base).stamp;
+      if (before) this.soloBefore.set(turn.id, before.tree);
+    }
     // A plan slice works in its own copy and starts cold: no session, no packet.
     const lane = turn.slice !== undefined;
+    const isolated = this.isReview(turn, message);
+    const retryCount = isolated && message.text.startsWith('Return only the missing');
     const copy = this.plans.laneScratch(task, turn);
     const directory = copy ?? this.scratchDirectory(task.id);
     const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
-    const original = lane && turn.role !== 'challenger' ? this.planRequest(task.id, thread) : null;
+    const original = lane && !retryCount ? this.planRequest(task.id, thread) : null;
     // Check output can print the lane's physical directory even when the copy has an alias.
     const text =
       copy && turn.selection.family === 'local'
@@ -4636,7 +4673,7 @@ export class ChatService {
         )
       : text;
     const prompt = withAttachments(brief, message.attachments ?? [], directory, root);
-    const history = this.history(task.id, message.cursor);
+    const history = isolated ? [] : this.history(task.id, message.cursor);
     const writer = writesScratch(turn.role);
     // A review or an opinion starts a fresh native session, so its brief always reaches the model.
     // So does a rerun of a message that already has a reply: the old session holds that reply.
@@ -4685,10 +4722,12 @@ export class ChatService {
       carries = true;
       reason = compact ? 'compact' : 'session';
     }
+    // Even after a provider switch a review must not see the writer's handoff packet.
+    if (isolated) carries = false;
     // A new session reads the notes in its system context. A resumed session skips that context,
     // so its message carries them, only when they differ from what the session last received. The
     // block counts against the packet cap below, for the delta and for the full packet alike.
-    const notes = this.deps.projectNotes?.(task.projectId) ?? [];
+    const notes = isolated ? [] : (this.deps.projectNotes?.(task.projectId) ?? []);
     this.notesSent.set(turn.id, notesDigest(notes));
     // A writing turn takes the rule set and the project's saved design system as they stand now.
     // The design brief joins the rules in a new session's system context and shares their budget.
@@ -4791,16 +4830,11 @@ export class ChatService {
       turn.role,
       grantRoute(turn),
     );
-    const systemContext = this.context(
-      turn,
-      project.name,
-      directory,
-      root,
-      thread,
-      history,
-      notes,
-      section ?? '',
-    );
+    const systemContext = isolated
+      ? retryCount
+        ? 'Read only. Return only the Findings: N line requested in the message.'
+        : this.reviewBrief(turn, project.name, directory, root, thread)
+      : this.context(turn, project.name, directory, root, thread, history, notes, section ?? '');
     const localPlan =
       planning && family === 'local' && !this.plans.isReportTurn(turn)
         ? {
@@ -4866,7 +4900,7 @@ export class ChatService {
       ...(localSliceScope ? { localSliceScope } : {}),
       ...(localPlan ? { localPlan } : {}),
       files,
-      threadTools,
+      threadTools: threadTools || (isolated && family === 'local'),
       systemContext,
       // The packet carries the transcript, so a turn with a packet sends no separate history. With a
       // delta, the history stops where the delta starts, for an adapter that has to start over.
@@ -5248,6 +5282,7 @@ export class ChatService {
         ? this.continueOnLimit(turnId)
         : false;
     const stepped = turn && !this.closed ? this.advanceCrew(turnId) : false;
+    this.soloBefore.delete(turnId);
     if (turn && !this.closed) this.plans.settled(turnId);
     if (turn && !this.closed) this.endNotice(turnId, moved, stepped, before);
     if (turn && !this.closed) this.orchestratorEnded(turnId, moved, before);
@@ -5734,7 +5769,7 @@ export class ChatService {
       effects,
     );
     if (admission.outcome === 'refused') throw Error(admission.message);
-    if (turn.role === 'challenger') this.challengeStarted(task.id);
+    if (turn.step) this.closingStarted(task.id);
     if (this.plans.isReportTurn(turn)) this.reportStarted(task.id);
   }
 
@@ -5779,6 +5814,15 @@ export class ChatService {
             return hasReviewer(thread)
               ? this.stopCrew(task, thread, fresh, 'you sent a new message')
               : this.notice('finished', task.id, '');
+          const before = this.soloBefore.get(turn.id);
+          if (
+            before &&
+            turn.copy &&
+            before !== turn.copy.tree &&
+            !hasReviewer(thread) &&
+            soloReview(this.deps.store.db)
+          )
+            return this.crewStep(task, thread, { ...fresh, closing: 'solo' }, effects);
           // A crew with a reviewer holds its fresh chain while the gate runs, so a restart in
           // between stops it with a line, the way it stops a chain waiting on any step. A Solo
           // builder gets a chain only once its gate sends work to the fixer or stops.
@@ -5794,7 +5838,9 @@ export class ChatService {
         stepped = true;
         // A limit already opened the rerun on another family. Its own settle moves the chain on.
         if (thread.activeTurnId) return;
-        const planChallenge = turn.step === 'end-challenge' && thread.plan?.phase === 'running';
+        const planChallenge =
+          (chain.closing === 'plan' || turn.step === 'end-challenge') &&
+          thread.plan?.phase === 'running';
         if (!planChallenge && sentMessage(thread))
           return this.stopCrew(task, thread, chain, 'you sent a new message');
         // A step the client ended on its own is a failure and says so. Any other stop was the
@@ -5827,30 +5873,82 @@ export class ChatService {
           return this.stopCrew(task, thread, chain, 'the thread is in manual mode');
         if (chain.step === 'fix') {
           const next = { ...chain, step: 'review', fixes: chain.fixes + 1 } as const;
-          if (this.hasGate(task, thread)) {
-            effects.push(() => this.openGate(task.id, { held: chain, next }));
+          if (chain.closing === 'plan') {
+            effects.push(() => void this.closingChecks(task, chain, next));
             return;
           }
-          return this.goOn(task, thread, next, effects);
+          return this.afterWriting(task, thread, chain, next, effects);
         }
-        if (chain.step === 'challenge') return this.finishCrew(task, thread, chain, effects);
-        const review = turn.assistantMessageId
-          ? this.findEntry(task.id, turn.assistantMessageId)?.text
-          : undefined;
-        const findings = review === undefined ? null : statedFindings(review);
-        const reviewed = { ...chain, reviewRounds: chain.reviewRounds + 1 };
-        if (findings === null)
+        if (chain.step === 'challenge' && this.reportThread(task.id))
+          return this.finishCrew(task, thread, chain, effects);
+        const text = turn.assistantMessageId
+          ? (this.findEntry(task.id, turn.assistantMessageId)?.text ?? '')
+          : '';
+        const findings = statedFindings(text);
+        if (findings === null) {
+          if (!chain.retry)
+            return this.crewStep(
+              task,
+              thread,
+              { ...chain, retry: true },
+              effects,
+              undefined,
+              retryFindings(text),
+            );
           return this.stopCrew(
             task,
             thread,
-            reviewed,
-            'the review did not state its findings',
+            chain,
+            `the ${chain.step} did not state its findings`,
             'Ask for a fix or review again.',
             'failed',
           );
-        if (findings > 0 && chain.fixes < MAX_FIXES && review)
-          return this.crewStep(task, thread, { ...reviewed, step: 'fix' }, effects, review);
-        return this.crewStep(task, thread, { ...reviewed, step: 'challenge' }, effects);
+        }
+        const counted = { ...chain, retry: false };
+        if (chain.step === 'review') {
+          counted.reviewRounds++;
+          counted.reviewFindings = findings;
+          if (!chain.closing && findings && chain.fixes < MAX_FIXES)
+            return this.crewStep(
+              task,
+              thread,
+              { ...counted, step: 'fix' },
+              effects,
+              this.findingText(turn, chain.retry),
+            );
+          if (
+            chain.closing !== 'solo' &&
+            !chain.skipChallenge &&
+            thread.crew?.members.some((m) => m.role === 'challenger')
+          )
+            return this.crewStep(task, thread, { ...counted, step: 'challenge' }, effects);
+        } else {
+          counted.challengeFindings = findings;
+          counted.closing ??= 'challenge';
+        }
+        if (counted.closing && chain.fixes < MAX_FIXES) {
+          const briefs: string[] = [];
+          if (counted.closing !== 'challenge' && counted.reviewFindings) {
+            const review = this.turns(task.id).findLast(
+              (t) => t.step === 'final-review' && t.state === 'done',
+            );
+            if (review) briefs.push(fixerBrief(this.findingText(review), 'review'));
+          }
+          if (counted.challengeFindings)
+            briefs.push(fixerBrief(this.findingText(turn), 'challenge'));
+          if (briefs.length)
+            return this.crewStep(
+              task,
+              thread,
+              { ...counted, step: 'fix' },
+              effects,
+              undefined,
+              briefs.join('\n\n'),
+            );
+        }
+        if (counted.closing === 'solo')
+          return this.afterWriting(task, thread, chain, counted, effects);
+        return this.finishCrew(task, thread, counted, effects);
       });
     } catch (error) {
       // A chain left as it was reads as one that never opened, and anything that follows the
@@ -5899,6 +5997,83 @@ export class ChatService {
   }
 
   /** Save the chain at this step and open its turn. A challenge with no challenger finishes. */
+  private findingText(turn: ChatTurn, retry?: boolean) {
+    const request = this.findEntry(turn.taskId, turn.userMessageId)?.text;
+    const prior =
+      retry || request?.startsWith('Return only the missing')
+        ? this.turns(turn.taskId).findLast(
+            (t) =>
+              t.sequence < turn.sequence &&
+              t.role === turn.role &&
+              t.slice === turn.slice &&
+              t.state === 'done',
+          )
+        : undefined;
+    const id = prior?.assistantMessageId ?? turn.assistantMessageId;
+    return id ? (this.findEntry(turn.taskId, id)?.text ?? '') : '';
+  }
+
+  private afterWriting(
+    task: Task,
+    thread: ChatThread,
+    held: ChatCrewChain,
+    next: ChatCrewChain,
+    effects: Effects,
+  ) {
+    if (this.hasGate(task, thread)) {
+      effects.push(() => this.openGate(task.id, { held, next }));
+      return;
+    }
+    this.goOn(task, thread, next, effects);
+  }
+
+  private async closingChecks(task: Task, held: ChatCrewChain, next: ChatCrewChain) {
+    const before = this.thread(task.id);
+    const result = await this.runCombinedChecks(
+      task.id,
+      this.scratchDirectory(task.id),
+      undefined,
+      this.plans.checkStage(before, 'merge'),
+    ).catch(() => null);
+    if (this.closed) return;
+    const effects: Effects = [];
+    this.deps.store.transaction(() => {
+      const thread = this.thread(task.id);
+      if (
+        thread.plan?.phase !== 'running' ||
+        canonicalJson(thread.crewChain) !== canonicalJson(held)
+      )
+        return;
+      if (result?.outcome !== 'none')
+        this.observe(task.id, {
+          kind: 'gate',
+          slice: null,
+          anchorTurnId: thread.plan.orchestratorTurnId,
+          trigger: 'combined',
+          result:
+            result?.outcome === 'passed'
+              ? 'passed'
+              : result?.outcome === 'failed'
+                ? 'failed'
+                : 'unknown',
+        });
+      if (!result || (result.outcome !== 'passed' && result.outcome !== 'none')) {
+        const reason = result?.outcome === 'held' ? result.cause : result?.brief;
+        return this.stopCrew(
+          task,
+          thread,
+          next,
+          'closing checks did not pass',
+          reason ?? 'See the check output in the thread.',
+          'failed',
+        );
+      }
+      this.finishCrew(task, thread, next, effects);
+    });
+    for (const effect of effects) this.call(effect);
+    this.wakeQueues();
+  }
+
   private crewStep(
     task: Task,
     thread: ChatThread,
@@ -5912,8 +6087,25 @@ export class ChatService {
     const step = chain.step as CrewStep;
     const members = thread.crew?.members ?? [];
     const member = (role: string) => members.find((entry) => entry.role === role)?.selection;
-    const selection =
-      step === 'fix' ? (member('fixer') ?? member('builder')) : member(CREW_ROLES[step]);
+    const builder = this.turn(chain.builderTurnId)?.selection;
+    let selection =
+      step === 'fix'
+        ? chain.closing
+          ? builder
+          : (member('fixer') ?? member('builder'))
+        : member(CREW_ROLES[step]);
+    if (step === 'review' && chain.closing) {
+      selection ??= builder;
+      if (chain.closing === 'solo' && builder) {
+        const listed = this.catalog(task.id, 'reviewer')
+          .families.find((f) => f.family === builder.family)
+          ?.models.find((m) => m.model === builder.model)?.efforts;
+        const effort = (['xhigh', 'high', 'medium', 'low', 'minimal'] as const).find((level) =>
+          listed?.includes(level),
+        );
+        selection = { ...builder, effort: effort ?? 'default' };
+      }
+    }
     if (!selection && step === 'challenge') return this.finishCrew(task, thread, chain, effects);
     if (!selection)
       return this.stopCrew(
@@ -5924,18 +6116,33 @@ export class ChatService {
         undefined,
         'failed',
       );
-    if (step === 'review' && !shots && this.startShots(task, thread, chain, effects)) return;
+    if (
+      step === 'review' &&
+      !chain.retry &&
+      !chain.closing &&
+      !shots &&
+      this.startShots(task, thread, chain, effects)
+    )
+      return;
+    if (step !== 'fix' && builder?.family === selection.family && !chain.retry) {
+      this.appendEntry(task, {
+        kind: 'chat-system',
+        author: { kind: 'system', turnId: null },
+        text: `${CREW_ROLES[step]}: same family, process independence only.`,
+      });
+    }
     const saved = this.putThread(task, { ...thread, crewChain: chain });
     // Design findings the person sent ride on the fixer's next turn, whatever brought it on.
     const design = step === 'fix' ? designFixerBrief(this.deps.store.designFindings(task.id)) : '';
     const text =
       step === 'review'
-        ? [CREW_REVIEW, shots?.text].filter(Boolean).join('\n\n')
+        ? [brief ?? CREW_REVIEW, shots?.text].filter(Boolean).join('\n\n')
         : step === 'fix'
           ? [brief ?? fixerBrief(review ?? ''), design].filter(Boolean).join('\n\n')
           : (brief ?? CREW_CHALLENGE);
-    // Only the plan runner passes a mark, for the challenge that closes its slices. A thread
-    // chain and a challenger turn the person sends open unmarked.
+    if (chain.closing)
+      mark =
+        step === 'review' ? 'final-review' : step === 'challenge' ? 'end-challenge' : 'closing-fix';
     const started = this.begin(
       task,
       saved,
@@ -5963,7 +6170,7 @@ export class ChatService {
         started.next,
         'failed',
       );
-    else if (step === 'challenge') this.challengeStarted(task.id);
+    else if (mark) this.closingStarted(task.id);
   }
 
   /**
@@ -6810,6 +7017,15 @@ export class ChatService {
       line(
         `${design.label}: ${design.reason} Enforcement is Report, so the chain goes on and the findings wait in the thread's Design tab.`,
       );
+    if (next.closing && failed.length)
+      return this.stopCrew(
+        task,
+        this.thread(task.id),
+        next,
+        `checks failed: ${failed.join(', ')}`,
+        result.brief ?? 'See the check output in the thread.',
+        'failed',
+      );
     if (failed.length) {
       const room = next.fixes < MAX_FIXES;
       const findings = this.deps.store.designFindings(task.id);
@@ -6850,6 +7066,7 @@ export class ChatService {
       // Nothing fails in report, so a finding the person sent to the fixer starts the fix step
       // itself, within the same bound on fixes.
       if (
+        !next.closing &&
         design?.status === 'reported' &&
         this.deps.store.designFindings(task.id).some((value) => value.state === 'sent')
       ) {
@@ -6999,12 +7216,16 @@ export class ChatService {
    * ends here, and says so once its gate sent work to the fixer.
    */
   private goOn(task: Task, thread: ChatThread, next: ChatCrewChain, effects: Effects) {
+    if (next.closing) return this.finishCrew(task, thread, next, effects);
     if (hasReviewer(thread)) return this.crewStep(task, thread, next, effects);
     if (next.fixes) return this.finishCrew(task, thread, next, effects);
     // With no fix the builder's own reply was the work. Its gate decides how it ended.
     const failing = this.gateFails.get(next.builderTurnId);
     this.gateFails.delete(next.builderTurnId);
-    this.notice(failing === undefined ? 'finished' : 'failed', task.id, failing ?? '');
+    const evidence = checkEvidence(thread, this.turn(next.builderTurnId));
+    const text = `Solo finished${evidence}`;
+    this.appendEntry(task, { kind: 'chat-system', author: { kind: 'system', turnId: null }, text });
+    this.notice(failing === undefined ? 'finished' : 'failed', task.id, failing ?? text);
   }
 
   private finishCrew(task: Task, thread: ChatThread, chain: ChatCrewChain, effects: Effects) {
@@ -7014,7 +7235,12 @@ export class ChatService {
     if (this.plans.finished(task, effects)) return;
     const rounds = `${chain.reviewRounds} review ${chain.reviewRounds === 1 ? 'round' : 'rounds'}`;
     const fixes = `${chain.fixes} ${chain.fixes === 1 ? 'fix' : 'fixes'}`;
-    const text = `Crew finished: ${rounds}, ${fixes}.`;
+    const who = hasReviewer(thread) ? 'Crew' : 'Solo';
+    const count = chain.challengeFindings;
+    const challenge =
+      count === undefined ? '' : `. Challenge: ${count} ${count === 1 ? 'finding' : 'findings'}`;
+    const evidence = checkEvidence(thread, this.turn(chain.builderTurnId));
+    const text = `${who} finished: ${rounds}, ${fixes}${challenge}${evidence}`;
     this.appendEntry(task, { kind: 'chat-system', author: { kind: 'system', turnId: null }, text });
     // The chain went on past checks its last gate still found failing, so the work did not pass.
     const failing = this.gateFails.delete(chain.builderTurnId);
@@ -7574,6 +7800,7 @@ export class ChatService {
       assistantMessageId: null,
       state: 'running',
       startedAt: this.deps.now(),
+      ...(thread.checks?.runs.length ? { previousCheckId: thread.checks.runs.at(-1)?.id } : {}),
       endedAt: null,
       failure: null,
       handoffFrom,
@@ -8437,9 +8664,9 @@ export class ChatService {
     if (!started || !turn || OPEN_STATES.has(turn.state)) return;
     this.steps.delete(turnId);
     const { kind: _kind, taskId: _taskId, at: _at, ...step } = started;
-    // A review states its findings, and so does the challenge of a slice.
+    // Reports use their own count of findings that survived the challenge.
     const reply =
-      (step.step === 'review' || (step.step === 'challenge' && step.slice !== null)) &&
+      (step.step === 'review' || (step.step === 'challenge' && !this.reportThread(turn.taskId))) &&
       turn.state === 'done' &&
       turn.assistantMessageId
         ? this.findEntry(turn.taskId, turn.assistantMessageId)?.text
@@ -8523,17 +8750,18 @@ export class ChatService {
     });
   }
 
-  /** The challenger's turn of a running plan opened, as the newest turn of the thread. */
-  private challengeStarted(taskId: string) {
+  private closingStarted(taskId: string) {
     const plan = this.thread(taskId).plan;
     const turn = this.newestTurn(taskId);
-    if (plan?.phase !== 'running' || turn?.role !== 'challenger') return;
+    if (plan?.phase !== 'running' || !turn || turn.slice !== undefined) return;
+    const role = turn.role;
+    if (role !== 'challenger' && role !== 'reviewer' && role !== 'fixer') return;
     this.observe(taskId, {
       kind: 'step-started',
       slice: null,
-      step: 'challenge',
+      step: role === 'challenger' ? 'challenge' : role === 'reviewer' ? 'review' : 'fix',
       anchorTurnId: plan.orchestratorTurnId,
-      role: 'challenger',
+      role,
       ...stepTurn(turn),
     });
   }
@@ -8601,11 +8829,70 @@ export class ChatService {
     }
   }
 
-  /**
-   * Each read-only role gets its own brief. An assistant or fixer turn gets the project framing.
-   * Inside a crew chain the review states its count and the challenger reads the last answer
-   * that wrote, past the reviews in between.
-   */
+  /** A report challenge needs the report findings. A manual challenge reads the last answer. */
+  private isReview(turn: ChatTurn, message?: ConversationEntry): boolean {
+    return (
+      (turn.role === 'reviewer' || turn.role === 'challenger') &&
+      (turn.slice !== undefined ||
+        turn.step === 'final-review' ||
+        turn.step === 'end-challenge' ||
+        briefRole(message ?? this.findEntry(turn.taskId, turn.userMessageId), turn) ===
+          turn.role) &&
+      !this.reportThread(turn.taskId)
+    );
+  }
+
+  private reviewBrief(
+    turn: ChatTurn,
+    name: string,
+    directory: string,
+    root: string,
+    thread: ChatThread,
+  ): string {
+    const { taskId, slice, selection } = turn;
+    const plan =
+      slice !== undefined || thread.crewChain?.closing === 'plan' || turn.step === 'end-challenge'
+        ? (thread.plan ?? null)
+        : null;
+    const startId = plan
+      ? (plan.slices.find((item) => item.id === slice)?.lane?.build ?? plan.orchestratorTurnId)
+      : thread.crewChain?.builderTurnId;
+    const start = startId ? this.turn(startId) : undefined;
+    const request = !plan && start ? this.findEntry(taskId, start.userMessageId)?.text : '';
+    const trigger = plan && slice === undefined ? 'combined' : 'after-write';
+    const runs = checksSince(thread, start).filter(
+      (run) =>
+        run.status !== 'running' &&
+        run.trigger === trigger &&
+        (trigger === 'combined' || run.slice === slice),
+    );
+    const budget =
+      selection.family === 'local'
+        ? localEvidenceBytes(this.reportedWindow(selection) ?? 4096)
+        : undefined;
+    const base = thread.base ?? '';
+    const files = this.reviewChanges(turn, root, base, directory);
+    const context = reviewContext(
+      name,
+      directory,
+      base,
+      files,
+      selection.family,
+      true,
+      this.unreadable.get(taskId),
+      budget,
+      slice !== undefined,
+      turn.role === 'challenger',
+    );
+    const scope = reviewScope(
+      plan,
+      request ?? '',
+      runs,
+      budget === undefined ? 16_384 : Math.floor(budget / 2),
+    );
+    return `${context}\n\n${scope}`;
+  }
+
   private context(
     turn: ChatTurn,
     name: string,
@@ -8617,11 +8904,7 @@ export class ChatService {
     rules: string,
   ): string {
     const { role } = turn;
-    const crew = crewRole(thread) === role || turn.slice !== undefined;
-    const answer =
-      (crew && role === 'challenger'
-        ? this.lastWrite(turn.taskId, turn.slice, thread)
-        : history.findLast((entry) => entry.role === 'assistant')?.text) ?? null;
+    const answer = history.findLast((entry) => entry.role === 'assistant')?.text ?? null;
     const { family } = turn.selection;
     if (role === 'advisor') return withNotes(adviceContext(name, directory, family, answer), notes);
     if (role === 'ask') return withNotes(askContext(name, directory, family), notes);
@@ -8629,7 +8912,7 @@ export class ChatService {
       return withNotes(
         crewRole(thread) === 'challenger' && this.reportThread(turn.taskId)
           ? reportChallengeContext(name, directory, family)
-          : challengeContext(name, directory, family, answer, turn.slice !== undefined),
+          : challengeContext(name, directory, family, answer),
         notes,
       );
     if (role === 'orchestrator') {
@@ -8662,44 +8945,9 @@ export class ChatService {
     // The brief says why the changes could not be read, and the model works from the files.
     const files = this.reviewChanges(turn, root, base, directory);
     return withNotes(
-      reviewContext(
-        name,
-        directory,
-        base,
-        files,
-        family,
-        crew,
-        this.unreadable.get(turn.taskId),
-        family === 'local' && turn.slice !== undefined
-          ? localEvidenceBytes(this.reportedWindow(turn.selection) ?? 4096)
-          : undefined,
-        turn.slice !== undefined,
-      ),
+      reviewContext(name, directory, base, files, family, false, this.unreadable.get(turn.taskId)),
       notes,
     );
-  }
-
-  /**
-   * The newest reply from a turn that wrote to the scratch copy. With `slice`, from a turn of that
-   * plan slice since its current build turn: slices that run side by side each write their own
-   * copy, and a slice run again starts from a fresh one.
-   */
-  private lastWrite(taskId: string, slice?: number, thread?: ChatThread): string | undefined {
-    const build =
-      slice === undefined
-        ? undefined
-        : thread?.plan?.slices.find((value) => value.id === slice)?.lane?.build;
-    if (slice !== undefined && !build) return undefined;
-    const own =
-      slice === undefined
-        ? ''
-        : " AND EXISTS (SELECT 1 FROM chat_turns t WHERE t.id=json_extract(conversation_entries.body,'$.author.turnId') AND json_extract(t.body,'$.slice')=? AND t.sequence>=(SELECT sequence FROM chat_turns WHERE id=?))";
-    const row = this.deps.store.db
-      .prepare(
-        `SELECT body FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='chat-assistant' AND json_extract(body,'$.author.role') IN ('assistant','fixer')${own} ORDER BY sequence DESC LIMIT 1`,
-      )
-      .get(...(slice === undefined ? [taskId] : [taskId, slice, build as string]));
-    return row ? ConversationEntrySchema.parse(JSON.parse(row.body as string)).text : undefined;
   }
 
   private reviewChanges(turn: ChatTurn, root: string, base: string, directory: string) {
@@ -9097,7 +9345,7 @@ export class ChatService {
       if (!turn) return;
       const stamps =
         !this.closed &&
-        !!turn.assistantMessageId &&
+        (!!turn.assistantMessageId || this.soloBefore.has(turnId)) &&
         (turn.slice === undefined || this.resolving(turn));
       if (!seen && !stamps) return;
       const task = this.task(turn.taskId);
@@ -10061,14 +10309,17 @@ function hasReviewer(thread: ChatThread): boolean {
   return !!thread.crew?.members.some((member) => member.role === 'reviewer');
 }
 
-/** The count on the last `Findings: N` line of a review, or null when it states none. */
+// A quoted count earlier in a review says nothing about the final decision.
 function statedFindings(text: string): number | null {
-  let found: number | null = null;
-  for (const line of text.split('\n')) {
-    const match = /^Findings:\s*(\d{1,4})$/i.exec(line.trim().replace(/^[`*_]+|[`*_.]+$/g, ''));
-    if (match) found = Number(match[1]);
-  }
-  return found;
+  const line =
+    text
+      .trimEnd()
+      .split('\n')
+      .at(-1)
+      ?.trim()
+      .replace(/^[`*_]+|[`*_.]+$/g, '') ?? '';
+  const match = /^Findings:\s*(\d{1,4})$/i.exec(line);
+  return match ? Number(match[1]) : null;
 }
 
 /**

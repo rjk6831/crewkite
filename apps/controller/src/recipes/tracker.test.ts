@@ -492,6 +492,7 @@ test('a run follows its thread from running to ready, and Accept settles it', {
       reply('One left.\nFindings: 1'),
       write('export const net = 3;\n', 'Fixed again.'),
       reply('Looks right.\nFindings: 0'),
+      reply('Findings: 0'),
     ],
   });
   const finished = h.until(lineIs(/^Crew finished/));
@@ -544,7 +545,7 @@ test('a run that asks waits, and counts again as running once answered', {
   const balanced = harness(t, {
     crew: crewOf('orchestrator', 'builder'),
     mode: 'balanced',
-    openai: [planOf(1), write('export const net = 1;\n', 'Built.')],
+    openai: [planOf(1), write('export const net = 1;\n', 'Built.'), reply('Findings: 0')],
   });
   await balanced.until(turnIn('done', 'orchestrator'));
   await balanced.quiet();
@@ -566,6 +567,7 @@ test('a run that asks waits, and counts again as running once answered', {
         { kind: 'permission', requestId: 'edit', question: 'Edit net.mjs?' },
         ...write('export const net = 1;\n', 'Built.'),
       ],
+      reply('Findings: 0'),
     ],
   });
   const asked = await asking.until(
@@ -621,6 +623,7 @@ test('a run that asks waits, and counts again as running once answered', {
         { kind: 'permission', requestId: 'notes', question: 'Write NOTES.txt?' },
         ...write('# Notes\n', 'Noted.', 'NOTES.txt'),
       ],
+      reply('Findings: 0'),
     ],
   });
   const second = parallel.until(
@@ -994,7 +997,7 @@ test('a restart recomputes a run that was running or asked', { timeout: 60000 },
     },
     {
       name: 'a plan that finished with changes',
-      openai: [planOf(1), write('export const net = 1;\n', 'Built.')],
+      openai: [planOf(1), write('export const net = 1;\n', 'Built.'), reply('Findings: 0')],
       before: async (h) => {
         await h.until(lineIs(/^Crew finished/));
       },
@@ -1059,7 +1062,7 @@ test('a restart recomputes a run that was running or asked', { timeout: 60000 },
     },
     {
       name: 'a row that cannot be read, beside one that can',
-      openai: [planOf(1), write('export const net = 1;\n', 'Built.')],
+      openai: [planOf(1), write('export const net = 1;\n', 'Built.'), reply('Findings: 0')],
       before: async (h) => {
         await h.until(lineIs(/^Crew finished/));
         const { projectId, recipeId } = h.run();
@@ -1123,7 +1126,8 @@ test("the events carry each step's role, model, first review findings and gate r
       reply('Rounding drops a cent.\nFindings: 1'),
       write('export const net = 2;\n', 'Fixed.'),
       reply('Looks right.\nFindings: 0'),
-      reply('The rounding holds.'),
+      reply('Findings: 0'),
+      reply('The rounding holds.\nFindings: 0'),
     ],
   });
   await h.until(lineIs(/^Crew finished/));
@@ -1131,9 +1135,9 @@ test("the events carry each step's role, model, first review findings and gate r
   const turns = h.turns();
   assert.deepEqual(
     turns.map((turn) => turn.role),
-    ['orchestrator', 'assistant', 'reviewer', 'fixer', 'reviewer', 'challenger'],
+    ['orchestrator', 'assistant', 'reviewer', 'fixer', 'reviewer', 'reviewer', 'challenger'],
   );
-  const [plan, build, review, fix, second, challenge] = turns.map((turn) => turn.id);
+  const [plan, build, review, fix, second, final, challenge] = turns.map((turn) => turn.id);
   const rules = turns[1].rules?.digest;
   assert.ok(rules);
   assert.equal(turns[3].rules?.digest, rules);
@@ -1171,6 +1175,7 @@ test("the events carry each step's role, model, first review findings and gate r
     trigger,
     result: 'passed',
   });
+  const finalReview = { ...turn('review', final, 'reviewer'), slice: null, anchorTurnId: plan };
   const challenger = {
     ...turn('challenge', challenge, 'challenger'),
     slice: null,
@@ -1194,12 +1199,16 @@ test("the events carry each step's role, model, first review findings and gate r
       { kind: 'step-started', ...merge },
       { ...end(null), ...merge, durationMs: null },
       gate('combined'),
+      { kind: 'step-started', ...finalReview },
+      { ...end(null, 0), ...finalReview },
       { kind: 'step-started', ...challenger },
-      { ...end(null), ...challenger },
+      { ...end(null, 0), ...challenger },
       {
         kind: 'plan-ended',
         outcome: 'finished',
-        line: 'Crew finished: 1 slice, 2 reviews, 1 fix.',
+        line:
+          'Crew finished: 1 slice, 3 reviews, 1 fix. Final review: 0 findings. Challenge: 0 findings. ' +
+          'Closing fixes: 0. Checks: node gate.mjs (exit 0), node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
         findings: 1,
       },
     ],
@@ -1446,6 +1455,7 @@ test('a report run reads in parallel, has the challenger argue against the findi
   );
   await challenged;
   assert.match(h.requests()[5].systemContext, /You are challenging the last answer/);
+  assert.ok(h.requests()[5].systemContext.includes(thread[thread.length - 2].text));
   const afterwards = 'This thread reports and only reads. Start a new thread to change files.';
   const later = h.until(lineIs(/^Plan stopped/));
   h.act((effects) =>
@@ -1703,18 +1713,19 @@ test('a report run refuses a plan with a writing slice', { timeout: 60000 }, asy
   // begins with the report's first sentence plans and runs like any other, and a report recipe
   // with that request gets the planning brief and reports.
   const lead = `${REPORT_LEAD} Then fix the totals.`;
-  const crewLine = 'Crew finished: 1 slice, 0 reviews, 0 fixes.';
+  const crewLine =
+    'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.';
   const change = harness(t, {
     crew: crewOf('orchestrator', 'builder'),
     request: lead,
-    openai: [planOf(1, false), write('export const net = 1;\n', 'Built.')],
+    openai: [planOf(1, false), write('export const net = 1;\n', 'Built.'), reply('Findings: 0')],
   });
   await change.until(reportEnds);
   await change.quiet();
   assert.match(change.requests()[0].systemContext, /Answer a question, or a request/);
   assert.deepEqual(
     change.turns().map((turn) => turn.role),
-    ['orchestrator', 'assistant'],
+    ['orchestrator', 'assistant', 'reviewer'],
   );
   assert.equal(entries(change).at(-1)?.text, crewLine);
   assert.deepEqual(ended(change), [`finished: ${crewLine}`]);

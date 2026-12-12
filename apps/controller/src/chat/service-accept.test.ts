@@ -503,6 +503,7 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
             write: { path: 'a.txt', content: 'taxed\n' },
           },
         ],
+        textReply('Findings: 0'),
       ],
     });
     // The scripted LM Studio model: the compact brief alone leaves less than the reply floor.
@@ -570,7 +571,11 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
     await ended;
     const read = thread.read();
     const lines = read.messages.map((message) => message.text);
-    assert.equal(lines.at(-1), 'Crew finished: 1 slice, 0 reviews, 0 fixes.', flightMode);
+    assert.equal(
+      lines.at(-1),
+      'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
+      flightMode,
+    );
     assert.ok(
       lines.some((line) =>
         /^Slice 1 did not fit on Local, so the builder on OpenAI takes it\. This request takes [\d,]+ tokens of the Local model's 8,192 token context and leaves [\d,]+ for the reply, short of the 2,458 it needs\.$/.test(
@@ -592,6 +597,7 @@ test('a Local slice that cannot fit goes to the crew builder in balanced and gli
         ['openai', null, 'done'],
         ['local', 1, 'failed'],
         ['openai', 1, 'done'],
+        ['openai', null, 'done'],
       ],
       flightMode,
     );
@@ -726,6 +732,7 @@ test('Local review and repair see completed slices and the work that still depen
       pass,
       write(files[2], 'uses shared data\n'),
       pass,
+      pass,
     ],
   });
   const openai = createScriptedChatAdapter({
@@ -792,6 +799,18 @@ test('Local review and repair see completed slices and the work that still depen
   assert.match(review.systemContext, /Review the current slice. Later slices may use its exports/);
   assert.match(review.systemContext, /^> \+reader added$/m);
   assert.doesNotMatch(review.systemContext, /earlier\.txt|^> \+shared data$/m);
+  const final = local.requests.at(-1);
+  assert.equal(final?.role, 'reviewer');
+  for (const request of [review, final]) {
+    assert.equal(request?.session, null);
+    assert.deepEqual(request?.history, []);
+    assert.doesNotMatch(JSON.stringify(request), /Updated the reader|discards an input/);
+    assert.match(request?.systemContext ?? '', /Plan p1: Add shared data and two readers/);
+    assert.match(request?.systemContext ?? '', /Slice 3: Add a second reader/);
+  }
+  assert.match(final?.systemContext ?? '', /earlier\.txt/);
+  assert.match(final?.systemContext ?? '', /second-reader\.txt/);
+  assert.match(final?.systemContext ?? '', /^> \+preserves input$/m);
   const diff = service.threadReads(taskId, review.scratch.directory, review.turnId).diff({}).diff;
   assert.match(diff, /^\+reader added$/m);
   assert.doesNotMatch(diff, /earlier\.txt|^\+shared data$/m);
@@ -869,6 +888,7 @@ test('Local slices keep planning, repair and review in the reported window', {
             steps: [{ call: 'thread_diff', args: { path: 'state.txt' } }],
             stats: {},
           },
+          { steps: [{ text: 'Findings: 0' }], stats: {} },
           { steps: [{ text: 'Findings: 0' }], stats: {} },
         ],
         { now: Date.parse(now) },
@@ -996,7 +1016,10 @@ test('Local slices keep planning, repair and review in the reported window', {
         assert.fail(`${turn.role}: ${turn.failure?.message ?? 'failed'}`);
       });
       const finished = (await Promise.race([ended, failed])).payload as { text: string };
-      assert.equal(finished.text, 'Crew finished: 1 slice, 1 review, 1 fix.');
+      assert.equal(
+        finished.text,
+        'Crew finished: 1 slice, 2 reviews, 1 fix. Final review: 0 findings. Closing fixes: 0. Checks: node gate.mjs (exit 1), node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
+      );
       assert.deepEqual(
         fixture.read().thread.checks?.runs.map(({ trigger, status }) => [trigger, status]),
         [
@@ -1009,8 +1032,16 @@ test('Local slices keep planning, repair and review in the reported window', {
         readFileSync(join(chatScratchDirectory(dirname(root), taskId), 'state.txt'), 'utf8'),
         scoped ? original.replace('waiting', 'ready') : 'ready\n',
       );
-      assert.equal(calls.length, planner === 'local' ? 4 : 3);
-      const [building, repairing, reviewing] = calls.slice(-3);
+      assert.equal(calls.length, planner === 'local' ? 5 : 4);
+      const [building, repairing, reviewing, final] = calls.slice(-4);
+      for (const call of [reviewing, final]) {
+        const input = call.chat.map((entry) => entry.content).join('\n');
+        assert.match(input, /node gate\.mjs \(passed, exit 0\)/);
+        assert.doesNotMatch(
+          input,
+          /The status must read ready|Wrote the status|Fixed the status|Evidence about another step/,
+        );
+      }
       for (const call of calls) {
         const input = call.chat.reduce(
           (sum, message) => sum + tokenCount(message.content ?? '') + 8,
@@ -1200,16 +1231,19 @@ test('a Local builder receives the declaration at its new line after a prerequis
   };
   const local = createScriptedChatAdapter({
     family: 'local',
-    turns: [lifted, changed].map((content): ChatScriptStep[] => [
-      {
-        kind: 'tool',
-        callId: 'edit',
-        toolKind: 'edit',
-        title: 'Update runner',
-        write: { path, content },
-      },
-      ...textReply('Updated runner.ts.'),
-    ]),
+    turns: [
+      ...[lifted, changed].map((content): ChatScriptStep[] => [
+        {
+          kind: 'tool',
+          callId: 'edit',
+          toolKind: 'edit',
+          title: 'Update runner',
+          write: { path, content },
+        },
+        ...textReply('Updated runner.ts.'),
+      ]),
+      textReply('Findings: 0'),
+    ],
   });
   const openai = createScriptedChatAdapter({
     family: 'openai',
@@ -1258,7 +1292,8 @@ test('a Local builder receives the declaration at its new line after a prerequis
   );
   assert.equal(fixture.send(goal, pick('local')).outcome, 'applied');
   assert.match(((await ended).payload as { text: string }).text, /^Crew finished/);
-  assert.equal(local.requests.length, 2);
+  assert.equal(local.requests.length, 3);
+  assert.equal(local.requests[2].role, 'reviewer');
   const [before, after] = (local.requests as unknown as readonly ChatTurnRequest[]).map(
     ({ localSliceScope }) => localSliceScope,
   );
@@ -1611,18 +1646,19 @@ test('a plan records its graph pick, and the person can change it only before Ru
     title: `Write ${path}`,
     write: { path, content: 'taxed\n' },
   });
-  // Four plans, two builds, a build that fails and a turn another thread holds. A review would
-  // find no script left.
+  // Each completed build gets one whole-change review.
   const broke = chatFailure({ stage: 'stream', kind: 'internal', message: 'Broke.' });
   const openai = createScriptedChatAdapter({
     family: 'openai',
     turns: [
       [reply(block('p1'))],
       [build('a.txt')],
+      [reply('Findings: 0')],
       [reply(block('p0'))],
       [reply(block('p2'))],
       [{ kind: 'fail', stopReason: 'error', failure: broke }],
       [build('b.txt')],
+      [reply('Findings: 0')],
       [reply(block('p3'))],
       [{ kind: 'wait' }],
     ],
@@ -1670,7 +1706,8 @@ test('a plan records its graph pick, and the person can change it only before Ru
       (event) =>
         event.type === 'conversation.entry' && (event.payload as { text: string }).text === text,
     );
-  const finished = 'Crew finished: 1 slice, 0 reviews, 0 fixes.';
+  const finished =
+    'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.';
   const setGraph = (planId: string, graphId: GraphId | null) =>
     store.transaction(() => service.setPlanGraph({ taskId, planId, graphId }));
   const run = (planId: string, graphId: GraphId | null) =>
@@ -1800,7 +1837,7 @@ test('a plan records its graph pick, and the person can change it only before Ru
   assert.deepEqual(setGraph('p2', null), started);
   await failed;
   assert.deepEqual(setGraph('p2', null), started);
-  // Solo runs no review, though the crew has a reviewer.
+  // Solo skips the slice review and keeps the closing review.
   const second = line(finished);
   assert.equal(run('p2', 'solo').outcome, 'applied');
   await second;
@@ -2165,7 +2202,7 @@ test('a rule sends a slice to a named builder on Local whose turn carries its na
         ['openai', 'Main', 'done'],
       ],
       card: ['Main', 'done', 'finished'],
-      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      line: 'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
     {
       fallback: false,
@@ -2205,6 +2242,7 @@ test('a rule sends a slice to a named builder on Local whose turn carries its na
             write: { path: 'a.txt', content: 'taxed\n' },
           },
         ],
+        textReply('Findings: 0'),
       ],
     });
     const local = createScriptedChatAdapter({ family: 'local', turns: [[outgrew]] });
@@ -2309,6 +2347,7 @@ test('an empty writing slice gets one fresh turn before it can finish', {
         textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
         textReply('I made the change.'),
         changes ? writes('a.txt', 'written\n') : textReply('I made the change again.'),
+        textReply('Findings: 0'),
       ],
     });
     const thread = standalone(t, {
@@ -2339,7 +2378,7 @@ test('an empty writing slice gets one fresh turn before it can finish', {
     await ended;
     assert.deepEqual(
       adapter.requests.map(({ role }) => role),
-      ['orchestrator', 'assistant', 'assistant'],
+      ['orchestrator', 'assistant', 'assistant', ...(changes ? ['reviewer'] : [])],
     );
     assert.deepEqual(adapter.requests[2]?.history, []);
     assert.equal(adapter.requests[2]?.session, null);
@@ -2430,6 +2469,7 @@ test('a failed fix leaves the checked builder version and its finding', {
           ...writes('manifest.ts', row.content),
           ...writes('fix-only.txt', 'Discard this change.\n'),
         ],
+        textReply('Findings: 0'),
       ],
     });
     const thread = standalone(t, {
@@ -2512,7 +2552,8 @@ test('a failed fix leaves the checked builder version and its finding', {
     assert.equal(started.outcome, 'applied', JSON.stringify(started));
     await ended;
     if (scheduled) {
-      const briefs = adapter.requests.slice(1);
+      assert.equal(adapter.requests.at(-1)?.role, 'reviewer');
+      const briefs = adapter.requests.slice(1, -1);
       assert.deepEqual(
         briefs.map(({ role }) => role),
         ['assistant', 'reviewer', 'fixer'],
@@ -2614,7 +2655,7 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
         ['reviewer', undefined, 'openai'],
         ['fixer', undefined, 'openai'],
       ],
-      line: 'Crew finished: 1 slice, 1 review, 1 fix.',
+      line: 'Crew finished: 1 slice, 2 reviews, 1 fix. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
     {
       name: 'the builder fixes its own slice, and one fix is the most',
@@ -2626,7 +2667,7 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
         ['fixer', 'Main', 'openai'],
         ['reviewer', undefined, 'openai'],
       ],
-      line: 'Crew finished: 1 slice, 2 reviews, 1 fix.',
+      line: 'Crew finished: 1 slice, 3 reviews, 1 fix. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
     {
       name: 'no fixes: findings go to the merge',
@@ -2636,7 +2677,7 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
         ['assistant', 'Main', 'openai'],
         ['reviewer', undefined, 'openai'],
       ],
-      line: 'Crew finished: 1 slice, 1 review, 0 fixes.',
+      line: 'Crew finished: 1 slice, 2 reviews, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
     {
       name: 'a reviewer switched mid-plan runs the next review on its new model',
@@ -2649,12 +2690,15 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
         ['fixer', undefined, 'openai'],
         ['reviewer', undefined, 'anthropic'],
       ],
-      line: 'Crew finished: 1 slice, 2 reviews, 1 fix.',
+      line: 'Crew finished: 1 slice, 3 reviews, 1 fix. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
   ];
   for (const row of rows) {
     const now = createTestClock().now();
-    const openai = createScriptedChatAdapter({ family: 'openai', turns: [plan, ...row.turns] });
+    const openai = createScriptedChatAdapter({
+      family: 'openai',
+      turns: [plan, ...row.turns, said('Findings: 0')],
+    });
     const anthropic = createScriptedChatAdapter({ family: 'anthropic', turns: row.switched ?? [] });
     const thread = standalone(t, {
       adapters: new Map([
@@ -2704,6 +2748,13 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
     await ended;
     if (switched) assert.equal((await switched).outcome, 'applied', row.name);
     const read = thread.read();
+    if (row.want.some(([role, , family]) => role === 'reviewer' && family === 'openai'))
+      assert.ok(
+        read.messages.some(
+          (entry) => entry.text === 'Slice 1 reviewer: same family, process independence only.',
+        ),
+        row.name,
+      );
     assert.deepEqual(
       read.turns
         .filter((turn) => turn.slice === 1)
@@ -2770,26 +2821,29 @@ test("a slice's own challenge sends its findings to the fixer inside the fix lim
       steps: { challenge: { when: 'each-slice' }, fix: { by: 'fixer', fixes: 1 } },
       turns: [build, said('Findings: 1'), wrote('two\n', 'Fixed.')],
       want: ['assistant', 'challenger', 'fixer'],
-      line: 'Crew finished: 1 slice, 0 reviews, 1 fix.',
+      line: 'Crew finished: 1 slice, 1 review, 1 fix. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
     {
       name: 'each slice with no fix left: the findings go to the merge',
       steps: { challenge: { when: 'each-slice' }, fix: { by: 'fixer', fixes: 0 } },
       turns: [build, said('Findings: 1')],
       want: ['assistant', 'challenger'],
-      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      line: 'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
     {
       name: 'never: the crew has a challenger and nothing challenges',
       steps: { challenge: { when: 'never' } },
       turns: [build],
       want: ['assistant'],
-      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      line: 'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
     },
   ];
   for (const row of rows) {
     const now = createTestClock().now();
-    const openai = createScriptedChatAdapter({ family: 'openai', turns: [plan, ...row.turns] });
+    const openai = createScriptedChatAdapter({
+      family: 'openai',
+      turns: [plan, ...row.turns, said('Findings: 0')],
+    });
     const thread = standalone(t, {
       adapters: new Map([['openai', openai]]),
       catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
@@ -2814,13 +2868,15 @@ test("a slice's own challenge sends its findings to the fixer inside the fix lim
     // No challenge of the whole plan runs after the last slice.
     assert.deepEqual(
       read.turns.filter((turn) => turn.slice === undefined).map((turn) => turn.role),
-      ['orchestrator'],
+      ['orchestrator', 'reviewer'],
       row.name,
     );
     assert.equal(read.messages.at(-1)?.text, row.line, row.name);
     for (const request of openai.requests.filter((value) => value.role === 'challenger')) {
       assert.equal(request.readOnly, true);
-      assert.match(request.systemContext, /Wrote part 1\./);
+      assert.doesNotMatch(JSON.stringify(request), /Wrote part 1\./);
+      assert.match(request.systemContext, /Slice 1: Part 1/);
+      assert.match(request.systemContext, /^\+one$/m);
       assert.match(request.systemContext, /`Findings: N`/);
     }
     const fixer = openai.requests.find((value) => value.role === 'fixer');
@@ -2855,6 +2911,7 @@ test("each plan stage narrows only the recipe's own checks, a check added by han
     turns: [
       textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
       writes('a.txt', 'one\n'),
+      textReply('Findings: 0'),
     ],
   });
   const thread = standalone(t, {
@@ -2914,6 +2971,10 @@ test("each plan stage narrows only the recipe's own checks, a check added by han
   );
   assert.equal(added.outcome, 'applied', JSON.stringify(added));
   await ended;
+  const closing = openai.requests.at(-1);
+  assert.equal(closing?.role, 'reviewer');
+  assert.match(closing?.systemContext ?? '', /node hand\.mjs \(passed, exit 0\)\n> ok/);
+  assert.doesNotMatch(closing?.systemContext ?? '', /node slice\.mjs/);
   const runs = () =>
     (thread.read().thread.checks?.runs ?? []).map((run) => [run.trigger, run.label, run.status]);
   assert.deepEqual(runs(), [
@@ -2966,7 +3027,7 @@ test('a crew step on a family whose credits are paused runs on the next family',
       'google',
       createScriptedChatAdapter({
         family: 'google',
-        turns: [reply('Clean.\nFindings: 0'), reply('It holds.')],
+        turns: [reply('Clean.\nFindings: 0'), reply('It holds.\nFindings: 0')],
       }),
     ],
   ] as const);
@@ -3294,7 +3355,10 @@ test('a plan slice on a family whose credits are paused runs on the next family'
       }),
     ],
     ['anthropic', createScriptedChatAdapter({ family: 'anthropic', turns: [] })],
-    ['google', createScriptedChatAdapter({ family: 'google', turns: [[write]] })],
+    [
+      'google',
+      createScriptedChatAdapter({ family: 'google', turns: [[write], textReply('Findings: 0')] }),
+    ],
   ]);
   // Anthropic has allowance when the plan is made and runs out before the slice starts.
   const families = [

@@ -16,7 +16,7 @@ import type {
 
 /** One step of a plan as it opens or ends. */
 export type PlanStep = {
-  /** Null for a step of the whole plan: the challenge or the report. */
+  /** Null for a step that closes the whole plan. */
   slice: number | null;
   step: ResultStep;
   /** Null for a merge, which runs no turn. */
@@ -63,8 +63,8 @@ export type PlanEventBody =
       outcome: StepOutcome;
       durationMs: number | null;
       /**
-       * The findings a review or a slice's challenge stated. Null for any other step and for one
-       * that stated none. Results fold only a review's count into the build it reviewed.
+       * The count a review or challenge stated. Null when absent or for any other step.
+       * Results fold a slice review's count into the build or fix it reviewed.
        */
       findings: number | null;
     } & PlanStep)

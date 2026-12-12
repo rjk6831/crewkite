@@ -264,6 +264,28 @@ test('a local turn streams, reads freely, edits after permission and reports its
   }
 });
 
+test('a fresh Local review cannot inherit a writer summary that covers zero messages', async (t) => {
+  const { root, home, clock, request } = fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sidecar = join(home, 'chat', taskId, 'local-summary.json');
+  mkdirSync(dirname(sidecar), { recursive: true });
+  writeFileSync(
+    sidecar,
+    JSON.stringify({
+      version: 1,
+      covered: 0,
+      coveredHash: createHash('sha256').update('[]').digest('hex'),
+      summary: 'Private tool output.',
+    }),
+  );
+  for (const role of ['reviewer', 'challenger'] as const) {
+    const { model, calls } = fakeModel([{ steps: [{ text: 'Findings: 0' }], stats: {} }], clock);
+    const turn = start(model, 8192, request(0, { role, readOnly: true }));
+    assert.equal((await turn.handle.result).stopReason, 'done');
+    assert.doesNotMatch(JSON.stringify(calls[0].chat), /Private tool output/);
+  }
+});
+
 test('a turn that compacts emits context.compacted and ends with turn.stats carrying the summary count', async () => {
   const { root, home, clock, request } = fixture();
   try {

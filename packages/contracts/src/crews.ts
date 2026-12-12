@@ -92,6 +92,8 @@ export const SavedCrewsReadSchema = z.strictObject({
   crews: z.array(SavedCrewSchema).max(SAVED_CREWS_MAX),
   /** Always a preset or one of `crews`. */
   defaultCrew: CrewChoiceIdSchema,
+  /** A missing switch uses the default, on. */
+  soloReview: z.boolean().optional(),
   /**
    * Whether the desktop has moved the crews it kept in its own storage before the controller held
    * them. The desktop sends them once, and the controller answers later imports with this list.
@@ -104,7 +106,11 @@ export const ReadSavedCrewsPayloadSchema = z.strictObject({});
 /** Saving an ID that exists replaces that crew in its place. */
 export const SaveCrewPayloadSchema = z.strictObject({ crew: SavedCrewSchema });
 export const DeleteCrewPayloadSchema = z.strictObject({ id: SavedCrewIdSchema });
-export const SetDefaultCrewPayloadSchema = z.strictObject({ id: CrewChoiceIdSchema });
+// Each default changes independently. Saving a switch must not restore a stale crew choice.
+export const SetDefaultCrewPayloadSchema = z.union([
+  z.strictObject({ id: CrewChoiceIdSchema }),
+  z.strictObject({ soloReview: z.boolean() }),
+]);
 /**
  * The crews and the default the desktop kept before the controller held them. Entries that do not
  * fit, such as a name another crew took, are left out, so one bad entry never blocks the rest.

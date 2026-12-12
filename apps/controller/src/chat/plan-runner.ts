@@ -56,6 +56,7 @@ import {
 import { featureCommands, verifiedFeature } from '../recipes/feature-checks.ts';
 import { NO_SECOND_ACCOUNT } from './account-routes.ts';
 import { listChanges, readScratchCandidates } from './changes.ts';
+import { checkEvidence, retryFindings } from './check-evidence.ts';
 import {
   type CheckStage,
   type ChecksOutcome,
@@ -474,7 +475,8 @@ function planPolicy(recipe: PlanRecipePart | null, crew: ChatCrew): PlanPolicy {
  * own scratch copy with its own review chain, and at most one turn runs per family. Each writing
  * turn of a slice passes its gate in the slice's copy before anything else runs there. A finished
  * slice replays onto the thread copy in plan order, and the project checks run on the merged copy
- * before the next slice merges. After the last slice the challenger runs, or before each writing
+ * before the next slice merges. A final review covers the whole change. The challenger runs
+ * after that review on an end challenge, or before each writing
  * slice merges when the recipe challenges each slice. A report run has no writing slice: after the
  * last one the challenger argues against the findings and the orchestrator writes the report, both
  * read only.
@@ -1587,6 +1589,10 @@ export class PlanRunner {
     // A review or a challenge states its findings, and they go to the fixer while fixes remain.
     const findings = this.host.findings(this.host.reply(turn) ?? '');
     if (findings === null) {
+      if (!this.countRetry(turn)) {
+        this.put(task, thread, plan, next({ pending: true }));
+        return true;
+      }
       this.put(task, thread, plan, { [id]: { status: 'failed', lane: undefined } });
       this.halt(task, `the ${lane.step} of slice ${id} did not state its findings`, true, 'failed');
       return false;
@@ -1608,6 +1614,21 @@ export class PlanRunner {
       ),
     );
     return true;
+  }
+
+  /** The retry answers only with a number. Keep the first reply for the fixer. */
+  private countRetry(turn: ChatTurn): ChatTurn | undefined {
+    const previous = this.host
+      .turns(turn.taskId)
+      .findLast(
+        (other) =>
+          other.slice === turn.slice && other.sequence < turn.sequence && other.state === 'done',
+      );
+    return previous?.role === turn.role ? previous : undefined;
+  }
+
+  private findingText(turn: ChatTurn): string {
+    return this.host.reply(this.countRetry(turn) ?? turn) ?? '';
   }
 
   private emptyBuild(task: Task, thread: ChatThread, slice: Slice): boolean {
@@ -1706,7 +1727,7 @@ export class PlanRunner {
           previous.sequence > build.sequence &&
           previous.sequence < turn.sequence,
       );
-    const quoted = oneLine((review && this.host.reply(review)) ?? '').trim();
+    const quoted = oneLine(review ? this.findingText(review) : '').trim();
     const openFinding =
       `The fix was discarded. ${why}${quoted ? ` Finding still open: ${quoted}` : ''}`
         .slice(0, 400)
@@ -2004,9 +2025,15 @@ export class PlanRunner {
           : sliceBrief(source, brief, slice.assignment.reason, report);
       if (this.emptyBuilds.get(task.id)?.has(id))
         text = `The last attempt left no file changes. Make the required edits in this fresh copy.\n\n${text}`;
-    } else if (lane.step === 'review') text = this.host.reviewBrief;
-    else if (lane.step === 'challenge') text = this.host.challengeBrief;
-    else if (lane.step === 'fix') {
+    } else if (lane.step === 'review' || lane.step === 'challenge') {
+      const last = slice.turnId ? this.host.turn(slice.turnId) : undefined;
+      text =
+        last?.role === role && last.state === 'done'
+          ? retryFindings(this.host.reply(last) ?? '')
+          : lane.step === 'review'
+            ? this.host.reviewBrief
+            : this.host.challengeBrief;
+    } else if (lane.step === 'fix') {
       // A fix the slice's gate sent works from the checks' output. One a review or a challenge
       // sent works from that reply.
       const checked = slice.turnId ? this.briefs.get(slice.turnId) : undefined;
@@ -2017,7 +2044,7 @@ export class PlanRunner {
           ? checkFixBrief(checked.failures, evidence)
           : checked?.brief) ??
         fixerBrief(
-          (last && this.host.reply(last)) ?? '',
+          last ? this.findingText(last) : '',
           last?.role === 'challenger' ? 'challenge' : 'review',
           evidence,
         );
@@ -2040,6 +2067,11 @@ export class PlanRunner {
     ) {
       text = `${text}\n\n${localSliceReviewContext(source, brief, plan, Math.floor(evidence / 3))}`;
     }
+    const sameFamily =
+      (lane.step === 'review' || lane.step === 'challenge') &&
+      !text.startsWith('Return only the missing') &&
+      lane.build &&
+      this.host.turn(lane.build)?.selection.family === selection.family;
     const started = this.host.beginLane(
       task,
       thread,
@@ -2056,7 +2088,9 @@ export class PlanRunner {
       effects,
       lane.step === 'build'
         ? `Slice ${id} started on ${familyName[selection.family]} (${selection.model}).`
-        : undefined,
+        : sameFamily
+          ? `Slice ${id} ${role}: same family, process independence only.`
+          : undefined,
     );
     const after = this.host.thread(task.id);
     if (typeof started !== 'string') {
@@ -2599,8 +2633,8 @@ export class PlanRunner {
   }
 
   /**
-   * Every slice is done and each merge passed the checks of the thread copy. The challenger argues
-   * against the last slice that wrote. A plan whose slices only read closes without one.
+   * Each merged slice keeps its original build turn, even after a fix or conflict resolution.
+   * The last writing slice supplies the model and effort for the closing fix.
    */
   private close(task: Task, thread: ChatThread, plan: ChatPlanState, effects: Effects) {
     if (this.host.reportThread?.(task.id)) return this.challengeReport(task, thread, plan, effects);
@@ -2614,25 +2648,30 @@ export class PlanRunner {
         true,
       );
     }
-    const last = plan.slices.findLast((slice) => {
-      const turn = slice.turnId ? this.host.turn(slice.turnId) : undefined;
-      return turn && writesScratch(turn.role);
-    })?.turnId;
-    // Manual runs nothing after a builder turn, so the plan closes without a challenge.
+    const last = order(plan)
+      .map((id) => find(plan, id))
+      .findLast((slice) => slice && !slice.readOnly);
     if (thread.flightMode === 'manual' || !last) return this.finish(task, thread, plan);
-    // A recipe that challenges each slice has challenged them all by now, and one that never
-    // challenges runs nothing here. A crew with no challenger finishes in the chain below.
+    const builder = last.turnId ? this.host.turn(last.turnId) : undefined;
+    if (!builder || !writesScratch(builder.role))
+      return this.halt(task, `the builder turn for slice ${last.id} is gone`, true, 'failed');
     const policy = this.policy(thread);
-    if (policy.challenger && policy.challenge !== 'end') return this.finish(task, thread, plan);
-    // The chain moves the plan on from here. Marked once the transaction commits, so a rollback
-    // leaves the plan free to move on. A crew with no challenger has finished the plan by then.
+    // Mark the chain only after commit so a rollback leaves the plan free to close.
     effects.push(() => {
       if (this.host.thread(task.id).plan?.phase === 'running') this.closing.add(task.id);
     });
     this.host.crewStep(
       task,
       thread,
-      { builderTurnId: last, step: 'challenge', reviewRounds: 0, fixes: 0, reason: null },
+      {
+        builderTurnId: builder.id,
+        step: 'review',
+        reviewRounds: 0,
+        fixes: 0,
+        reason: null,
+        closing: 'plan',
+        skipChallenge: !policy.challenger || policy.challenge !== 'end',
+      },
       effects,
     );
   }
@@ -3083,15 +3122,40 @@ export class PlanRunner {
     this.closing.delete(task.id);
     this.recipes.delete(task.id);
     this.host.putThread(task, { ...thread, plan: { ...plan, phase: 'finished' } });
-    const start = this.host.turn(plan.orchestratorTurnId)?.sequence ?? 0;
+    const start = this.host.turn(plan.orchestratorTurnId);
     const after = this.host
       .turns(task.id)
-      .filter((turn) => turn.sequence > start && turn.state === 'done');
-    const reviews = after.filter((turn) => turn.role === 'reviewer').length;
+      .filter((turn) => turn.sequence > (start?.sequence ?? 0) && turn.state === 'done');
+    // A missing count and its correction make one review. The plan result records each
+    // slice's first count, before its fixes, separately from the closing review.
+    let reviews = 0;
+    const first = new Map<number, number>();
+    for (const turn of after) {
+      if (turn.role !== 'reviewer') continue;
+      const count = this.host.findings(this.host.reply(turn) ?? '');
+      if (count === null) continue;
+      reviews++;
+      if (turn.slice !== undefined && !first.has(turn.slice)) first.set(turn.slice, count);
+    }
     const fixes = after.filter((turn) => turn.role === 'fixer').length;
-    const text = `Crew finished: ${plural(plan.slices.length, 'slice', 'slices')}, ${plural(reviews, 'review', 'reviews')}, ${plural(fixes, 'fix', 'fixes')}.`;
+    const parts = [
+      `Crew finished: ${plural(plan.slices.length, 'slice', 'slices')}, ${plural(reviews, 'review', 'reviews')}, ${plural(fixes, 'fix', 'fixes')}`,
+    ];
+    const chain = thread.crewChain;
+    if (
+      chain?.closing === 'plan' &&
+      chain.reviewFindings !== undefined &&
+      after.some((turn) => turn.step === 'final-review')
+    ) {
+      parts.push(`Final review: ${plural(chain.reviewFindings, 'finding', 'findings')}`);
+      if (chain.challengeFindings !== undefined)
+        parts.push(`Challenge: ${plural(chain.challengeFindings, 'finding', 'findings')}`);
+      parts.push(`Closing fixes: ${chain.fixes}`);
+    }
+    const text = parts.join('. ') + checkEvidence(thread, start);
     this.host.line(task, text);
-    this.ended(task, 'finished', text, firstReviews(after, this.host));
+    const findings = first.size ? [...first.values()].reduce((a, b) => a + b, 0) : null;
+    this.ended(task, 'finished', text, findings);
     this.host.notice('finished', task, text);
   }
 
@@ -3480,24 +3544,6 @@ const gateResult = (outcome: ChecksOutcome | string) =>
   typeof outcome === 'string' || (outcome.outcome !== 'passed' && outcome.outcome !== 'failed')
     ? 'unknown'
     : outcome.outcome;
-
-/**
- * The findings each slice's first done review stated, summed over the slices. A review that
- * stated none counts nothing. Null when no review ran.
- */
-function firstReviews(
-  turns: readonly ChatTurn[],
-  host: Pick<PlanHost, 'reply' | 'findings'>,
-): number | null {
-  const first = new Map<number, ChatTurn>();
-  for (const turn of turns)
-    if (turn.role === 'reviewer' && turn.slice !== undefined && !first.has(turn.slice))
-      first.set(turn.slice, turn);
-  if (!first.size) return null;
-  let sum = 0;
-  for (const turn of first.values()) sum += host.findings(host.reply(turn) ?? '') ?? 0;
-  return sum;
-}
 
 /** A build on Local that failed because its work outgrew the model's window. */
 const outgrewLocal = (turn: ChatTurn) =>

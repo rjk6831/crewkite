@@ -300,7 +300,7 @@ export function SettingsPage({
             <ApiCapCard source={workspace.source} changed={header} />
           </Panel>
           <Panel id="crews" open={section}>
-            <CrewsCard catalog={catalog} projects={projects} />
+            <CrewsCard catalog={catalog} projects={projects} source={workspace.source} />
           </Panel>
           <Panel id="rules" open={section}>
             {workspace.source && (

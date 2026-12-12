@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  ChatCheckRunSchema,
   ChatCheckSchema,
   ChatChecksEditSchema,
   ChatChecksStateSchema,
@@ -238,6 +239,11 @@ export const ChatCrewChainSchema = z.strictObject({
   /** The builder turn the chain follows. */
   builderTurnId: ChatTurnIdSchema,
   step: z.enum(['review', 'fix', 'challenge', 'finished', 'stopped']),
+  closing: z.enum(['plan', 'solo', 'challenge']).optional(),
+  skipChallenge: z.boolean().optional(),
+  reviewFindings: z.number().int().nonnegative().optional(),
+  challengeFindings: z.number().int().nonnegative().optional(),
+  retry: z.boolean().optional(),
   reviewRounds: z.number().int().min(0).max(3),
   fixes: z.number().int().min(0).max(2),
   /** Why the chain stopped early, in words for the person. Null while it runs or once it finishes. */
@@ -876,6 +882,7 @@ export const ChatTurnSchema = z.strictObject({
   assistantMessageId: id('msg').nullable(),
   state: ChatTurnStateSchema,
   startedAt: timestamp,
+  previousCheckId: ChatCheckRunSchema.shape.id.optional(),
   endedAt: timestamp.nullable(),
   failure: ChatFailureSchema.nullable(),
   handoffFrom: ChatFamilySchema.nullable().default(null),
@@ -902,7 +909,7 @@ export const ChatTurnSchema = z.strictObject({
    * slices. A report run closes with the orchestrator's report turn after it. A person can send a
    * challenger turn of their own with no slice, and it reads the same.
    */
-  step: z.enum(['resolve', 'end-challenge']).optional(),
+  step: z.enum(['resolve', 'final-review', 'end-challenge', 'closing-fix']).optional(),
   /** The writing rules the turn received. Null for a turn that received none or ran before them. */
   rules: WritingRuleSetSchema.nullable().default(null),
   /** The design system version the turn received. */

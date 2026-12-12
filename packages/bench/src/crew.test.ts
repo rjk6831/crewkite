@@ -421,11 +421,12 @@ test('a recipe assigns the writing lane and records its review and closing chall
       ['orchestrator', undefined, 'openai', 'orchestrator', null],
       ['assistant', 1, 'anthropic', 'assistant', null],
       ['reviewer', 1, 'anthropic', 'reviewer', 0],
+      ['reviewer', undefined, 'anthropic', 'final-review', 0],
       ['challenger', undefined, 'openai', 'end-challenge', 0],
     ],
   );
-  assert.equal(result.tokensIn, 4000);
-  assert.equal(result.tokensOut, 800);
+  assert.equal(result.tokensIn, 5000);
+  assert.equal(result.tokensOut, 1000);
 });
 
 test('Solo counts gate fixes and a failed visible check cannot pass on grading alone', async (t) => {

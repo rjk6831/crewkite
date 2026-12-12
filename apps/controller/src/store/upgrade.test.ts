@@ -123,7 +123,13 @@ function assertIntact(before: Dump, after: Dump, reshaped: readonly string[] = [
     [],
   );
   for (const [name, rows] of Object.entries(after.tables))
-    if (!reshaped.includes(name)) assert.deepEqual(rows, before.tables[name] ?? [], name);
+    if (name === 'crew_settings' && Number(before.version) < 39 && Number(after.version) >= 39)
+      assert.deepEqual(
+        rows,
+        before.tables[name].map((row) => `${row},1`),
+        name,
+      );
+    else if (!reshaped.includes(name)) assert.deepEqual(rows, before.tables[name] ?? [], name);
 }
 
 test('a 0.1.0 home upgrades with every row intact, old metadata rows settled by what they recorded and a copy left at its version', (t) => {

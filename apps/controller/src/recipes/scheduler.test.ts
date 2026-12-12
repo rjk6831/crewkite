@@ -476,10 +476,13 @@ test('a schedule pauses at the waiting limit and resumes when a run is accepted'
   const h = await open(t, [
     plan,
     builds('export const net = 1;\n'),
+    reply('Findings: 0'),
     plan,
     builds('export const net = 2;\n'),
+    reply('Findings: 0'),
     plan,
     builds('export const net = 3;\n'),
+    reply('Findings: 0'),
   ]);
   const armed = h.clock.now();
   const limit = (maxWaiting: number) =>

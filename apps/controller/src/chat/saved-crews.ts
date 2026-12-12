@@ -28,6 +28,10 @@ export class CrewsRefused extends Error {
   }
 }
 
+export function soloReview(db: DatabaseSync) {
+  return db.prepare('SELECT solo_review FROM crew_settings WHERE id=1').get()?.solo_review !== 0;
+}
+
 export class SavedCrews {
   private readonly db: DatabaseSync;
   private readonly now: () => string;
@@ -35,6 +39,11 @@ export class SavedCrews {
   constructor(db: DatabaseSync, now: () => string) {
     this.db = db;
     this.now = now;
+  }
+
+  setSoloReview(enabled: boolean) {
+    this.db.prepare('UPDATE crew_settings SET solo_review=? WHERE id=1').run(enabled ? 1 : 0);
+    return this.read();
   }
 
   /** Saved crews in the order they were first saved, with the default and the import mark. */
@@ -48,6 +57,7 @@ export class SavedCrews {
       crews,
       defaultCrew: this.known(saved, crews) ? saved : BUILT_IN_DEFAULT_CREW,
       imported: settings.imported_at !== null,
+      ...(!soloReview(this.db) ? { soloReview: false } : {}),
     };
   }
 
@@ -163,7 +173,9 @@ export function crewsCommand(crews: SavedCrews, command: CrewsCommand): CommandR
           : command.command === 'DeleteCrew'
             ? crews.delete(command.payload.id)
             : command.command === 'SetDefaultCrew'
-              ? crews.setDefault(command.payload.id)
+              ? 'id' in command.payload
+                ? crews.setDefault(command.payload.id)
+                : crews.setSoloReview(command.payload.soloReview)
               : crews.importOnce(command.payload.crews, command.payload.defaultCrew);
     return { outcome: 'applied', data: { kind: 'saved-crews', ...read } };
   } catch (failure) {

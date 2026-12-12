@@ -310,6 +310,15 @@ function systemPrompt(request: ChatTurnRequest, threads: boolean) {
   ].join('\n');
 }
 
+// A writer can fold tool output before the first reply. Its summary matches an empty history.
+function scopedContext(request: ChatTurnRequest): boolean {
+  return (
+    request.slice !== undefined ||
+    request.role === 'orchestrator' ||
+    (request.history.length === 0 && (request.role === 'reviewer' || request.role === 'challenger'))
+  );
+}
+
 // The rolling summary is model input only and never reaches the thread, so the person keeps the
 // raw turns. It sits beside the task's turn directories, in <home>/chat/<taskId>/local-summary.json,
 // and records how many history entries it covers with their hash. When the history under it
@@ -434,10 +443,9 @@ async function buildPrompt(
   let history = request.history;
   let carried = false;
   if (summary) {
-    const heading =
-      request.slice !== undefined || request.role === 'orchestrator'
-        ? 'Summary of tool results from this turn'
-        : 'Summary of earlier turns in this thread';
+    const heading = scopedContext(request)
+      ? 'Summary of tool results from this turn'
+      : 'Summary of earlier turns in this thread';
     const section = `\n\n${heading}:\n${summary.summary}`;
     const tokens = await model.countTokens(section);
     if (tokens <= left) {
@@ -853,7 +861,7 @@ function startLocalTurn(
   const { turnId } = request;
   const planIntake = request.localPlan;
   const planner = request.role === 'orchestrator';
-  const scoped = request.slice !== undefined || planner;
+  const scoped = scopedContext(request);
   const abort = new AbortController();
   const groups: number[] = [];
   const pending = new Map<

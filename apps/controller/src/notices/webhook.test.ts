@@ -24,6 +24,7 @@ import {
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { type ChatAdapter, chatFailure } from '../chat/adapter.ts';
+import { SavedCrews } from '../chat/saved-crews.ts';
 import { ChatService } from '../chat/service.ts';
 import { EffectLedger } from '../effects/ledger.ts';
 import { RemoteEffects } from '../github/effects.ts';
@@ -92,6 +93,7 @@ function service(
   options: {
     /** The clock moves a second with every reading. */
     ticking?: true;
+    soloReview?: false;
     /** OpenAI turns, by the order they start, that the client ends on its own, with its reason. */
     clientEnds?: Record<number, string | null>;
     /** The thread tools socket is down, so each cloud turn says so as it starts. */
@@ -115,6 +117,7 @@ function service(
   store.applyMigrations(fileURLToPath(new URL('../../migrations/', import.meta.url)));
   const project: Project = { id: fixtures.task.projectId, name: 'demo-shop', revision: 0 };
   store.transaction(() => {
+    if (options.soloReview === false) new SavedCrews(store.db, clock.now).setSoloReview(false);
     store.put('project', project.id, 0, project);
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
@@ -381,10 +384,11 @@ test('a turn the person sent, its gate and its questions post what the person ne
             },
             ...reply('Edited.'),
           ],
+          reply('Findings: 0'),
         ],
       },
       configure: { crew: solo, flightMode: 'balanced' },
-      ends: turnIn('done'),
+      ends: lineIs(/^Solo finished/),
       expect: ['finished'],
     },
     {
@@ -433,7 +437,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
         permissionPolicy: 'allow-all',
         checks: { add: 'node --no-such-flag' },
       },
-      ends: lineIs(/^Crew finished/),
+      ends: lineIs(/^Solo finished/),
       expect: ['failed'],
     },
     {
@@ -518,7 +522,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
           [writeStep('fixed.txt', 'yes\n'), ...reply('Fixed.')],
         ],
       },
-      options: { ticking: true },
+      options: { ticking: true, soloReview: false },
       before: (thread) => {
         writeFileSync(join(thread.root, 'gate.mjs'), GATE);
         thread.configure({
@@ -528,7 +532,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
           checks: { add: 'node gate.mjs' },
         });
       },
-      ends: lineIs(/^Crew finished/),
+      ends: lineIs(/^Solo finished/),
       expect: ['finished'],
     },
     {
@@ -540,6 +544,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
           [writeStep('fixed.txt', 'yes\n'), ...reply('Fixed.')],
         ],
       },
+      options: { soloReview: false },
       before: (thread) => {
         writeFileSync(join(thread.root, 'gate.mjs'), GATE);
         thread.configure({
@@ -549,7 +554,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
           checks: { add: 'node gate.mjs' },
         });
       },
-      ends: lineIs(/^Crew finished/),
+      ends: lineIs(/^Solo finished/),
       expect: ['finished'],
     },
   ];
@@ -619,7 +624,9 @@ test('a crew chain posts once at its end and nothing when the person stops it', 
       name: 'a clean review',
       openai: [reply('Built.'), reply('Looks right.\nFindings: 0')],
       ends: /^Crew finished/,
-      expect: [{ kind: 'finished', line: 'Crew finished: 1 review round, 0 fixes.' }],
+      expect: [
+        { kind: 'finished', line: 'Crew finished: 1 review round, 0 fixes, no checks ran.' },
+      ],
     },
     {
       name: 'a fix round',
@@ -630,7 +637,7 @@ test('a crew chain posts once at its end and nothing when the person stops it', 
         reply('Looks right.\nFindings: 0'),
       ],
       ends: /^Crew finished/,
-      expect: [{ kind: 'finished', line: 'Crew finished: 2 review rounds, 1 fix.' }],
+      expect: [{ kind: 'finished', line: 'Crew finished: 2 review rounds, 1 fix, no checks ran.' }],
     },
     {
       name: 'a review that fails',
@@ -802,7 +809,7 @@ test('a plan posts once for how it ends and nothing the person caused', {
   }[] = [
     {
       name: 'a plan that runs to its end',
-      openai: [planOf(1), built],
+      openai: [planOf(1), built, reply('Findings: 0')],
       run: async (thread) => {
         const ended = thread.until(lineIs(/^Crew finished/));
         thread.send('Plan it.');
