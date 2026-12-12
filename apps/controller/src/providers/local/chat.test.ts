@@ -1613,3 +1613,94 @@ test('a Local slice or side question that cannot fit fails with the counts, and 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a fresh Local builder or a raw call gets one bounded proposal through the edit gate', async () => {
+  for (const retryEmpty of [true, false]) {
+    const { root, scratch, clock, request } = fixture();
+    try {
+      const path = 'src/a.ts';
+      const raw =
+        'to=functions.edit<|channel|>commentary json<|message|>{"path":"src/a.ts","old":"1","new":"9"}';
+      const proposal = { edits: [{ path, old: 'const n = 1', new: 'const n = 2' }] };
+      const { model, calls } = fakeModel(
+        [
+          ...(retryEmpty ? [] : [{ steps: [{ text: raw }], stats: {} }]),
+          { steps: [{ text: JSON.stringify(proposal) }], stats: {} },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, {
+          slice: 1,
+          localSliceScope: {
+            paths: [path],
+            outline: path,
+            text: readFileSync(join(scratch, path), 'utf8'),
+            retryEmpty,
+          },
+        }),
+        { structuredOutput: true },
+      );
+      const result = await turn.handle.result;
+      assert.equal(result.stopReason, 'done', result.failure?.message);
+      assert.deepEqual(result.changedPaths, [path]);
+      assert.match(readFileSync(join(scratch, path), 'utf8'), /const n = 2/);
+      assert.equal(turn.events.filter((event) => event.type === 'permission.requested').length, 1);
+      assert.equal(calls.length, retryEmpty ? 1 : 2);
+      assert.ok(calls.at(-1)?.structured);
+      assert.deepEqual(calls.at(-1)?.tools, []);
+      assert.doesNotMatch(result.assistantText, /functions.edit|"edits"/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('an invalid path or truncated proposal cannot apply an earlier valid edit', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    const path = 'src/a.ts';
+    const original = readFileSync(join(scratch, path), 'utf8');
+    const edit = { path, old: 'const n = 1', new: 'const n = 2' };
+    for (const truncated of [true, false]) {
+      const { model } = fakeModel(
+        [
+          {
+            steps: [
+              {
+                text: JSON.stringify({
+                  edits: truncated ? [edit] : [edit, { ...edit, path: 'src/other.ts' }],
+                }),
+              },
+            ],
+            stats: truncated ? { stopReason: 'maxPredictedTokensReached' } : {},
+          },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, {
+          slice: 1,
+          localSliceScope: { paths: [path], outline: path, text: original, retryEmpty: true },
+        }),
+        { structuredOutput: true },
+      );
+      assert.equal((await turn.handle.result).stopReason, 'error');
+      assert.equal(readFileSync(join(scratch, path), 'utf8'), original);
+      assert.equal(
+        turn.events.some((event) => event.type === 'tool.started'),
+        false,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

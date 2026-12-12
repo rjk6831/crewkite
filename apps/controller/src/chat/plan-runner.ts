@@ -781,7 +781,11 @@ export class PlanRunner {
       throw Error(
         'The files no longer fit the Local slice. Ask for a narrower plan or retry this slice on another provider.',
       );
-    return localSliceScopePrompt(scope);
+    return {
+      ...localSliceScopePrompt(scope),
+      paths: scope.files.map((file) => file.path),
+      retryEmpty: this.freshBuild(turn),
+    };
   }
 
   /** The replacement for an empty build starts without the earlier attempt in its history. */
