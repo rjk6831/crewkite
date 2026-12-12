@@ -1,6 +1,6 @@
 # 0077. A plan lane can run on its own account set
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-11
 
 ## Context
