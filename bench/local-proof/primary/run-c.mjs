@@ -35,8 +35,10 @@ const endpoint = 'ws://127.0.0.1:1234';
 const { models } = await (await fetch('http://127.0.0.1:1234/api/v1/models')).json();
 const installed = models.find(({ key }) => key === model);
 const loaded = installed?.loaded_instances.find(({ id }) => id === model);
-if (installed?.quantization.name !== 'MXFP4' || loaded?.config.context_length !== 8192) {
-  throw new Error('Load the recorded MXFP4 model at an 8,192-token context before starting.');
+const context = Number(process.env.LOCAL_PROOF_CONTEXT);
+if (![8192, 16384].includes(context)) throw new Error('Choose 8192 or 16384 tokens.');
+if (installed?.quantization.name !== 'MXFP4' || loaded?.config.context_length !== context) {
+  throw new Error(`Load the recorded MXFP4 model at ${context} tokens before starting.`);
 }
 
 const owner = { id: 'terminal', kind: 'cli' };
@@ -242,6 +244,7 @@ try {
     );
     save('thread.json', finished);
     if (finished?.thread.plan?.phase !== 'finished') {
+      if (finished?.thread.plan?.phase === 'stopped') throw new Error('The plan stopped.');
       throw new Error('The plan did not finish before the deadline.');
     }
   }

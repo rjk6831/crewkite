@@ -1,5 +1,6 @@
 import type { LocalTokenStatus } from '@crewkite/client';
 import {
+  LOCAL_CONTEXT_WINDOWS,
   LocalEndpointSchema,
   type LocalSetup as LocalSetupState,
   localOpenAiOrigin,
@@ -632,6 +633,43 @@ export function LocalSetup({
                   ))}
                 </Select>
               </label>
+              {selectedChoice?.contextLimit && setup.observation && (
+                <label>
+                  Context window
+                  <Select
+                    disabled={blocked || stale}
+                    value={setup.selection?.contextWindow ?? ''}
+                    onChange={(event) => {
+                      if (setup.observation)
+                        void action('Model selection', {
+                          command: 'SelectLocalModel',
+                          expectedRevision: setup.revision,
+                          payload: {
+                            selectionId: selectedChoice.selectionId,
+                            observationHash: setup.observation.observationHash,
+                            ...(event.target.value
+                              ? {
+                                  contextWindow: LOCAL_CONTEXT_WINDOWS.find(
+                                    (size) => size === Number(event.target.value),
+                                  ),
+                                }
+                              : {}),
+                          },
+                        });
+                    }}
+                  >
+                    <option value="">Use loaded window</option>
+                    {LOCAL_CONTEXT_WINDOWS.filter(
+                      (size) => size <= (selectedChoice.contextLimit ?? 0),
+                    ).map((size) => (
+                      <option key={size} value={size}>
+                        {size.toLocaleString()} tokens
+                      </option>
+                    ))}
+                  </Select>
+                  Changing the window reloads the model on the next turn.
+                </label>
+              )}
               {selectedChoice && (
                 <div className="facts-grid">
                   <Fact
