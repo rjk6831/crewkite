@@ -12,8 +12,8 @@ import {
 
 // Billing connections. A subscription stays the default. An API connection spends only for the
 // exact thread or role the person assigned it to, and a subscription limit never moves work onto
-// one. The native client keeps the credential, so no record here holds a secret. Keeping a
-// connection, assigning it and permission to run are three separate facts.
+// one. No record here holds a secret. Keeping a connection, assigning it and permission to run
+// are three separate facts.
 //
 // A subscription connection is a provider's second account (ADR 0075). The first sign-in stays the
 // family's own route with no record. Only OpenAI and Anthropic take one, one each, and no automatic
@@ -24,14 +24,14 @@ const id = (prefix: string) =>
 const timestamp = z.iso.datetime();
 
 export const ConnectionIdSchema = id('con');
-export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime']);
+export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime', 'google-api']);
 export const BillingModeSchema = z.enum(['subscription', 'api', 'local']);
 export type BillingMode = z.infer<typeof BillingModeSchema>;
 export const ConnectionReadinessSchema = z.enum(['ready', 'needs-attention', 'disconnected']);
-/** The families that take an API connection or a second subscription account. */
+/** The families that take a second subscription account. */
 export const ConnectionFamilySchema = z.enum(['openai', 'anthropic']);
 export type ConnectionFamily = z.infer<typeof ConnectionFamilySchema>;
-/** A sign-in command for the person's own terminal. The key goes to the client, never here. */
+/** A sign-in command for the person's own terminal. The line itself carries no key. */
 const LoginLineSchema = z.string().min(1).max(1000);
 const ConnectionLabelSchema = z
   .string()
@@ -89,6 +89,13 @@ export const ConnectionSchema = z
       connection.billingMode !== 'subscription' ||
       ConnectionFamilySchema.safeParse(connection.family).success,
     'Only OpenAI and Anthropic take a second subscription account.',
+  )
+  .refine(
+    (c) =>
+      c.backend === 'google-api'
+        ? c.family === 'google' && c.billingMode === 'api'
+        : c.family !== 'google',
+    'A Google project key requires a Google API connection.',
   );
 export type Connection = z.infer<typeof ConnectionSchema>;
 
@@ -318,10 +325,19 @@ export type ConnectionsRead = z.infer<typeof ConnectionsReadSchema>;
  * own profile and the client proves the mode. Keep connected starts off for an API connection and
  * on for a second account.
  */
-export const AddConnectionPayloadSchema = z.strictObject({
-  family: ConnectionFamilySchema,
-  label: ConnectionLabelSchema.optional(),
-  billingMode: z.enum(['subscription', 'api']).default('api'),
+export const AddConnectionPayloadSchema = z
+  .strictObject({
+    family: ConnectionFamilySchema.or(z.literal('google')),
+    label: ConnectionLabelSchema.optional(),
+    billingMode: z.enum(['subscription', 'api']).default('api'),
+  })
+  .refine((c) => c.family !== 'google' || c.billingMode === 'api');
+
+export const GoogleApiKeySchema = z.string().regex(/^[A-Za-z0-9._-]{16,256}$/);
+export const SupplyGoogleApiKeyPayloadSchema = z.strictObject({
+  connectionId: ConnectionIdSchema,
+  apiKey: GoogleApiKeySchema,
+  consent: z.literal('paid-project'),
 });
 export const ConnectionAddedSchema = z.strictObject({
   connection: ConnectionSchema,

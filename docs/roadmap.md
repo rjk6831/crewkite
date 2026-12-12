@@ -80,7 +80,7 @@ The README lists these in rough order. Each gets its own ADR or amendment before
 
 Pipeline and Fan-out review remain catalog previews. Pipeline needs fixed stages with their own gates. Fan-out review needs parallel reviewers and a way to combine their reports. Long run is available through a saved feature loop. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
 
-- A Google API route inside Google's terms, and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
+- Live qualification of the [Google API connection](providers.md#google-api-connection) and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
 - Grok Build is a preview in the G row, beside Google. Both can be enabled. It stays off until I enable it. It runs through `grok agent stdio` on my own sign-in, with `cached_token` only, and provider keys stay out of the child environment. A dated xAI terms review and qualification on macOS and Linux are still open. [Proposed ADR 0074](adr/0074-a-second-provider-in-the-g-row.md)
 - The Windows port
 - Google, task writers, formatting and verification on Linux, with packaged installers

@@ -98,7 +98,7 @@ Google permits third-party interfaces to its unmodified agent over ACP. Connect 
 
 The [roadmap](docs/roadmap.md) tracks work after 1.0.0. Checklist work for loops and report runs are in the build and switched off.
 
-- A Google API route inside Google's terms, and the full model list for Anthropic.
+- Live qualification of the [Google API connection](docs/providers.md#google-api-connection) and the full model list for Anthropic.
 - Grok (xAI) as the other choice for the G row. Grok's own coding client speaks the same protocol as the Google route and signs in with your xAI subscription, so it would bring a fourth subscription family to Linux and to people who skip the Google route. It ships after I review xAI's terms and qualify Grok on macOS and Linux.
 - Windows, once the port above is done.
 - Google on Linux, plus Linux task writers, formatting and verification.
@@ -120,7 +120,7 @@ Raymond J. Kraft
 
 ## Principles
 
-- Qualify official clients on their supported subscription path. Cloud-provider authentication stays with those clients, and CrewKite never reads or stores a provider credential. The one secret it can keep is the token of a model runtime on this device, only when I turn on Remember the Local token, and Forget removes it. CrewKite never falls back to paid API billing on its own.
+- Qualify official clients on their supported subscription path. Subscription sign-ins stay with those clients. The packaged Mac app saves a separate Google project key in Keychain. Local can save a token with my permission. CrewKite never falls back to paid API billing on its own.
 - Report usage as observed. A gauge needs a real denominator, a source and a timestamp. Unknown is a valid state.
 - Keep authority in code. Prompts and model output cannot grant permissions, raise limits or accept results.
 - Preserve your source. Writers work in scratch copies. Results land as new local branches only.
