@@ -59,6 +59,7 @@ function sandbox(t: TestContext) {
   };
   mkdirSync(repository, { recursive: true });
   run('init', '-q');
+  write('.gitignore', 'coverage/\n');
   write('AGENTS.md', 'Run the queue tests.');
   write('a.txt', 'wrong\n');
   write('b.txt', 'wrong\n');
@@ -370,7 +371,7 @@ test('the direct client edits the base alone and the same hidden check grades it
     peer,
     `#!/usr/bin/env node
 if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
-import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const args=process.argv.slice(2);
 const value=(flag)=>{assert.ok(args.includes(flag));return args[args.indexOf(flag)+1];};
@@ -387,6 +388,8 @@ assert.equal(process.env.BENCH_CANARY,undefined);
 assert.equal(existsSync('check-b.mjs'),false);
 assert.equal(existsSync(${JSON.stringify(join(work, 'repeat-1', 'checks', item.id, 'check-b.mjs'))}),false);
 assert.equal(existsSync('.git'),false);
+mkdirSync('coverage');
+writeFileSync('coverage/output.js','debugger;');
 assert.equal(readFileSync('b.txt','utf8'),'wrong\\n');
 writeFileSync('b.txt','right\\n');
 console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,duration_ms:87,usage:{input_tokens:15, output_tokens:4, cache_read_input_tokens:30, cache_creation_input_tokens:5},result:'Done.'}));

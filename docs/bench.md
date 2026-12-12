@@ -30,9 +30,9 @@ A failed client can still leave a diff. I grade those edits and keep the failure
 
 ## Measuring the final diff
 
-I measure the answer on a separate copy before the grading files go in. The same code runs for a thread and for the direct Anthropic client. Git counts changed files and lines added and removed, with renames counted as a removal and an addition. A binary file counts once and adds no lines. New dependencies are distinct package names added to the root pnpm or npm lockfile, including transitive dependencies. An upgrade alone adds none.
+I measure the answer on a separate copy before the grading files go in. The same code runs for a thread and for the direct Anthropic client. Git counts changed files and lines added and removed, with renames counted as a removal and an addition. New ignored files stay out. A binary file counts once and adds no lines. New dependencies are distinct package names added to the root pnpm or npm lockfile, including transitive dependencies. An upgrade alone adds none.
 
-I run the project's Biome lint or check and TypeScript no-emit commands on the base and the answer with the same installed tools. The harness reads simple `lint` and `typecheck` or `types` scripts. It does not execute arbitrary wrappers. Matching a diagnostic by path, rule or code and message keeps a line shift from counting as a new error. A second occurrence still counts.
+I run the project's Biome lint or check and TypeScript no-emit commands on the base and the answer with the same installed tools. The harness reads simple `lint` and `typecheck` or `types` scripts. It does not execute arbitrary wrappers. Matching a diagnostic by path, rule or code and message keeps a line shift from counting as a new error. A second occurrence still counts. When an edit changes a package manifest, workspace definition or lockfile, I leave both diagnostic totals unknown. The installed packages can only represent one side.
 
 I pin Semgrep 1.189.0 and the [local rules](../packages/bench/semgrep.yml) so every configuration gets the same checks even when the registry changes. The scanner belongs to the bench. Install it in a separate environment and keep its executable on PATH for the run.
 

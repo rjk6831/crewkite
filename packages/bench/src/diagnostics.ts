@@ -60,10 +60,10 @@ function lintErrors(output: string) {
       severity !== 'error' ||
       typeof category !== 'string' ||
       typeof message !== 'string' ||
-      typeof location?.path !== 'string'
+      (location?.path != null && typeof location.path !== 'string')
     )
       return null;
-    errors.push(JSON.stringify([location.path, category, message]));
+    errors.push(JSON.stringify([location?.path ?? null, category, message]));
   }
   return errors.length === summary.errors ? errors : null;
 }
@@ -76,9 +76,9 @@ function typeErrors(output: string) {
       errors[errors.length - 1] += `\n${line}`;
       continue;
     }
-    const match = /^(.+)\(\d+,\d+\): (error TS\d+: .+)$/.exec(line);
+    const match = /^(?:(.+)\(\d+,\d+\): )?(error TS\d+: .+)$/.exec(line);
     if (!match) return null;
-    errors.push(`${match[1]}: ${match[2]}`);
+    errors.push(JSON.stringify([match[1] ?? null, match[2]]));
   }
   return errors;
 }

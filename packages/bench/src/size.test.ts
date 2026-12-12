@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
-import { diffSize } from './size.ts';
+import { dependencyInput, diffSize } from './size.ts';
 
 function snapshots(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'bench-size-'));
@@ -82,4 +82,15 @@ test('unsupported and unreadable lock formats leave the dependency count unknown
     writeFileSync(join(work, file), content);
     assert.equal(diffSize(base, work).dependenciesAdded, null, file);
   }
+});
+
+test('a workspace dependency edit invalidates checks against the shared install', () => {
+  for (const file of [
+    'apps/client/package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    'lib/yarn.lock',
+  ])
+    assert.equal(dependencyInput(file), true, file);
+  assert.equal(dependencyInput('src/package.json.ts'), false);
 });

@@ -11,6 +11,11 @@ const locks = [
   'bun.lockb',
 ];
 
+export function dependencyInput(path: string) {
+  const name = basename(path);
+  return name === 'package.json' || name === 'pnpm-workspace.yaml' || locks.includes(name);
+}
+
 function npmNames(text: string) {
   try {
     const packages = JSON.parse(text)?.packages;

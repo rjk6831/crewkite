@@ -42,14 +42,21 @@ test('line shifts preserve existing errors and each duplicate consumes one match
       message: 'Unexpected value',
       location: { path: `${cwd}/a.ts`, start: { line } },
     }));
+    const all =
+      cwd === base
+        ? diagnostics
+        : [
+            ...diagnostics,
+            { severity: 'error', category: 'lint/style/example', message: 'Project issue' },
+          ];
     writeFileSync(
       join(cwd, 'biome'),
       JSON.stringify({
         args: ['check', '.', '--reporter=json', '--max-diagnostics=none'],
         code: 1,
         output: JSON.stringify({
-          summary: { errors: diagnostics.length, diagnosticsNotPrinted: 0 },
-          diagnostics,
+          summary: { errors: all.length, diagnosticsNotPrinted: 0 },
+          diagnostics: all,
         }),
       }),
     );
@@ -61,11 +68,11 @@ test('line shifts preserve existing errors and each duplicate consumes one match
         output:
           cwd === base
             ? 'a.ts(1,1): error TS123: old\nb.ts(2,1): error TS456: removed'
-            : 'a.ts(9,3): error TS123: old\nb.ts(2,1): error TS456: new',
+            : 'a.ts(9,3): error TS123: old\nb.ts(2,1): error TS456: new\nerror TS18003: No inputs were found.',
       }),
     );
   }
-  assert.deepEqual(await check(), { lint: 1, types: 1 });
+  assert.deepEqual(await check(), { lint: 2, types: 2 });
 });
 
 test('a missing, changed or unreadable check cannot count as a clean run', async (t) => {
