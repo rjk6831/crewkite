@@ -38,6 +38,7 @@ import {
   tightest,
   usageCardFamily,
   windowLabel,
+  xaiUnknownCard,
   xaiUsageCards,
 } from './usage-presentation.ts';
 
@@ -1089,6 +1090,10 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
   assert.equal(card[0]?.primary[0]?.label, 'Weekly');
   assert.equal(card[0]?.primary[0]?.remaining?.value, 60);
   assert.deepEqual(xaiUsageCards({ remaining: [] }), []);
+  // A connected Grok with no reading draws the unknown dial, never a number.
+  const unknown = xaiUnknownCard().primary[0];
+  assert.equal(unknown?.remaining, null);
+  assert.equal(unknown?.state, 'unknown');
 });
 
 // Claim: the sentence a rail line speaks names the provider and says only what is known.
@@ -1133,6 +1138,12 @@ test('the rail detail sentence says what is known for each state', () => {
       'OpenAI \u00b7 nothing left \u00b7 No credits \u00b7 resets in 1 min',
     ],
     ['unreported', row('openai', { unreported: true }), null, 'OpenAI \u00b7 usage not reported'],
+    [
+      'grok unreported',
+      { ...row('openai', { unreported: true }), family: 'xai' },
+      null,
+      'Grok \u00b7 usage not reported by the client \u00b7 see /usage in grok',
+    ],
     ['local', row('local'), 'qwen', 'Local \u00b7 no limits \u00b7 qwen'],
   ];
   for (const [name, input, model, expected] of cases) {

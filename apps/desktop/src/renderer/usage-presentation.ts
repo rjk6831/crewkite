@@ -662,7 +662,12 @@ export function railDetail(
 ) {
   if (!railConnected(row)) return `${name}${SEP}not connected`;
   if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
-  if (row.unreported) return [name, 'usage not reported'].join(SEP);
+  if (row.unreported)
+    return (
+      row.family === 'xai'
+        ? [name, 'usage not reported by the client', 'see /usage in grok']
+        : [name, 'usage not reported']
+    ).join(SEP);
   const left = tightest(row);
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
@@ -697,6 +702,34 @@ export type RailFamily = {
   /** What the account's credits say once its included allowance is used up, else null. */
   credit: string | null;
 };
+
+/**
+ * Why Grok has no reading. On 1.0.106 `grok usage` reads the plan limit only through Grok's
+ * background service, and on the route CrewKite starts it refuses and points to /usage.
+ */
+export const XAI_USAGE_UNREPORTED =
+  'The Grok client does not hand its plan usage to CrewKite. Run /usage inside grok to see it.';
+
+/** The empty weekly dial a connected Grok shows while its usage is unknown. */
+export function xaiUnknownCard() {
+  return {
+    id: 'xai:usage',
+    title: 'Grok',
+    tags: ['Preview'],
+    notice: XAI_USAGE_UNREPORTED,
+    primary: [
+      {
+        id: 'weekly',
+        label: 'Weekly',
+        windowId: 'weekly',
+        remaining: null,
+        state: 'unknown' as const,
+        observedAt: null,
+        resetsAt: null,
+      },
+    ],
+  };
+}
 
 /** One weekly dial from the catalog, or nothing when the client did not report a pool. */
 export function xaiUsageCards(

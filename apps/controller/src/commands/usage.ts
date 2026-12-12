@@ -529,7 +529,8 @@ export class UsageCommands {
    * own home, so no client file and no sign-in is touched. The family drops out of the catalog,
    * its launch, periodic and post-turn reads stop, and a send on it is refused until Connect
    * runs. A turn already running is not stopped. A Google step that still runs holds the setup,
-   * so Sign out waits for it.
+   * so Sign out waits for it. Grok's Sign out marks the preview not connected, so sends on it are
+   * refused until Connect. It does not run `grok logout`, and the client stays signed in.
    */
   signOutProvider(
     this: Controller,
@@ -537,6 +538,19 @@ export class UsageCommands {
   ): CommandResult {
     if (command.expectedRevision !== 0) return { outcome: 'stale-revision', revision: 0 };
     const { family } = command.payload;
+    if (family === 'xai') {
+      this.store.transaction(() => {
+        const current = this.store.xaiSetup();
+        if (!current.connected) return;
+        this.store.putXaiSetup({
+          ...current,
+          connected: false,
+          usage: null,
+          revision: current.revision + 1,
+        });
+      });
+      return { outcome: 'applied' };
+    }
     if (family === 'google' && this.store.googleAcpSetup().operationId)
       return {
         outcome: 'blocked',
@@ -885,11 +899,15 @@ export class UsageCommands {
     if (!setup.connected || !setup.client) return Promise.resolve();
     if (this.xaiUsageRead) return this.xaiUsageRead;
     const read = (async () => {
+      let revision = setup.revision;
       const usage = await readCheckedXaiUsage({
         setup,
         proved: this.xaiProofMatches(setup),
         now: this.now(),
-        save: (client) => this.saveXaiClient(client),
+        save: (client) => {
+          this.saveXaiClient(client);
+          revision = this.store.xaiSetup().revision;
+        },
         run: this.options.xaiUsage ? async () => this.options.xaiUsage?.() ?? null : undefined,
       });
       if (this.closed) return;
@@ -897,7 +915,12 @@ export class UsageCommands {
         if (xaiUsageUnchanged(this.store.xaiSetup().usage, usage)) return;
         this.store.transaction(() => {
           const current = this.store.xaiSetup();
-          if (xaiUsageUnchanged(current.usage, usage)) return;
+          if (
+            !current.connected ||
+            current.revision !== revision ||
+            xaiUsageUnchanged(current.usage, usage)
+          )
+            return;
           this.store.putXaiSetup({ ...current, usage, revision: current.revision + 1 });
           this.event('chat.catalog', null, 0, {
             family: 'xai',

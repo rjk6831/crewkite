@@ -43,7 +43,7 @@ const familyNotes: Record<ChatFamily, string> = {
   anthropic: 'The Anthropic client, signed in with your own account.',
   google: 'Google’s unmodified agent handles your sign-in.',
   local: 'A model server on this computer, reached over loopback.',
-  xai: 'Grok Build on your Grok sign-in. Read-only for now.',
+  xai: 'Grok Build on your Grok sign-in. A preview: chat turns read your project and do not edit it yet.',
 };
 
 function FamilyRow({

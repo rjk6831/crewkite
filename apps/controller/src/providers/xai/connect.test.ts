@@ -4,6 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Grok106Case } from '../../../../../packages/testkit/src/providers/grok-106-peer.ts';
+import { spawnCheckChild } from '../../host/check-ownership.ts';
+import { groupAbsent } from '../../host/worker.ts';
 import { xaiChatAdapter } from './chat.ts';
 import { connectXai } from './connect.ts';
 import { xaiAuthMethod, xaiConnectFailure } from './profile.ts';
@@ -40,61 +44,18 @@ test('grok 1.0.106 lists grok.com, and a session error keeps its message', () =>
   assert.equal(xaiAuthMethod(signedIn), 'grok.com');
 });
 
-// A scripted grok 1.0.106 peer. It replays the frame order a signed-in Mac sent on 12 Dec 2026:
-// `_x.ai/*` notifications before and after each reply, and a large session/update right after
-// the session/new reply, in the same write.
-const PEER = String.raw`
-const out = (value) => process.stdout.write(JSON.stringify(value) + '\n');
-const note = (method, params = {}) => ({ jsonrpc: '2.0', method, params });
-const models = { availableModels: [{ modelId: 'grok-4.7' }, { modelId: 'grok-4.6' }] };
-let buffer = '';
-process.stdin.on('data', (chunk) => {
-  buffer += chunk;
-  let end;
-  while ((end = buffer.indexOf('\n')) >= 0) {
-    const message = JSON.parse(buffer.slice(0, end));
-    buffer = buffer.slice(end + 1);
-    if (message.method === 'initialize') {
-      out(note('_x.ai/session/setup', { method: 'initialize', phase: 'start' }));
-      out(note('_x.ai/mcp_initialized'));
-      out({ jsonrpc: '2.0', id: message.id, result: {
-        protocolVersion: 1,
-        agentCapabilities: { loadSession: true },
-        authMethods: [{ id: 'cached_token', name: 'cached_token' }, { id: 'grok.com', name: 'Grok' }],
-        _meta: { agentVersion: '1.0.106', defaultAuthMethodId: 'cached_token', modelState: { currentModelId: 'grok-4.7', ...models } },
-      } });
-    } else if (message.method === 'authenticate') {
-      process.stderr.write('method ' + message.params.methodId + '\n');
-      out(note('_x.ai/settings/update', { gen: 1 }));
-      out({ jsonrpc: '2.0', id: message.id, result: {} });
-    } else if (message.method === 'session/new') {
-      const sessionId = '01a25738-56fc-75d1-ac88-6fbbb30571f2';
-      const commands = Array.from({ length: 200 }, (_, i) => ({ name: 'command-' + i, description: 'x'.repeat(100) }));
-      process.stdout.write([
-        JSON.stringify(note('_x.ai/models/update', models)),
-        JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { sessionId, models } }),
-        JSON.stringify(note('_x.ai/session/setup', { method: 'session/new', phase: 'response_ready', sessionId })),
-        JSON.stringify(note('_x.ai/announcements/update', { gen: 2, announcements: [] })),
-        JSON.stringify(note('session/update', { sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: commands } })),
-        JSON.stringify(note('_x.ai/session_notification', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'not turn output' } } })),
-      ].join('\n') + '\n');
-    } else if (message.method === 'session/set_model') {
-      out({ jsonrpc: '2.0', id: message.id, result: {} });
-    } else if (message.method === 'session/prompt') {
-      const sessionId = message.params.sessionId;
-      out(note('session/update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } } }));
-      out({ jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } });
-    }
-  }
-});
-process.stdin.on('end', () => process.exit(0));
-`;
-
-function grok106() {
+function grok106(scenario: Grok106Case = 'turn') {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = realpathSync(mkdtempSync(resolve('internal/xai-connect-')));
   const executable = join(home, 'grok');
-  writeFileSync(executable, `#!${process.execPath}\n${PEER}`, { mode: 0o755 });
+  const peer = fileURLToPath(
+    new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
+  );
+  writeFileSync(
+    executable,
+    `#!${process.execPath}\nimport {runGrok106Peer} from ${JSON.stringify(pathToFileURL(peer).href)};runGrok106Peer(${JSON.stringify(scenario)});\n`,
+    { mode: 0o755 },
+  );
   const scratch = join(home, 'scratch');
   const work = join(home, 'work');
   mkdirSync(scratch, { mode: 0o700 });
@@ -113,29 +74,39 @@ function grok106() {
   };
 }
 
-test('connect reads the models through the notifications grok 1.0.106 streams', async () => {
+test('connect reads the models, capabilities and sign-in method through the notifications grok 1.0.106 streams', async () => {
   const peer = grok106();
   try {
-    const { models } = await connectXai({
+    const { models, capabilities, method } = await connectXai({
       client: peer.client,
       environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
     });
     assert.deepEqual(models, ['grok-4.7', 'grok-4.6']);
+    assert.deepEqual(capabilities, ['loadSession']);
+    assert.equal(method, 'grok.com');
   } finally {
     peer.dispose();
   }
 });
 
-test('a turn runs on the grok 1.0.106 frame order and drops output outside session/update', async () => {
-  const peer = grok106();
+async function turn(scenario: Grok106Case, model = 'grok-4.7') {
+  const peer = grok106(scenario);
+  let spawned = 0;
   try {
-    const adapter = xaiChatAdapter({ resolve: () => peer.client });
+    const adapter = xaiChatAdapter({
+      resolve: () => peer.client,
+      models: () => ['grok-4.7', 'grok-4.6'],
+      spawn: (executable, args, options) => {
+        spawned += 1;
+        return spawnCheckChild(executable, args, options);
+      },
+    });
     const handle = adapter.startTurn(
       {
         turnId: 'trn_01ARZ3NDEKTSV4RRFFQ69G5FAV',
         taskId: 'tsk_01ARZ3NDEKTSV4RRFFQ69G5FAV',
         role: 'assistant',
-        selection: { family: 'xai', model: 'grok-4.7', effort: 'default' },
+        selection: { family: 'xai', model, effort: 'default' },
         prompt: 'Read the project.',
         systemContext: 'Scratch copy.',
         history: [],
@@ -151,8 +122,46 @@ test('a turn runs on the grok 1.0.106 frame order and drops output outside sessi
       () => {},
     );
     const result = await handle.result;
-    assert.equal(result.stopReason, 'done', result.failure?.message);
-    assert.equal(result.assistantText, 'Done.');
+    if (handle.groups.length) assert(handle.groups.every(groupAbsent));
+    return { result, spawned };
+  } finally {
+    peer.dispose();
+  }
+}
+
+test('on the grok 1.0.106 peer a turn runs, and a refused model, a failed sign-in and a limit each end it with a next step', async () => {
+  const ran = await turn('turn');
+  assert.equal(ran.result.stopReason, 'done', ran.result.failure?.message);
+  assert.equal(ran.result.assistantText, 'Done.');
+
+  const refused = await turn('turn', 'grok-9-unlisted');
+  assert.equal(refused.spawned, 0);
+  assert.equal(refused.result.failure?.kind, 'model-unavailable');
+  assert.match(refused.result.failure?.message ?? '', /Allow credit spending/);
+
+  const signedOut = await turn('signed-out');
+  assert.equal(signedOut.result.stopReason, 'error');
+  assert.equal(signedOut.result.failure?.kind, 'signed-out');
+  assert.equal(signedOut.result.failure?.providerMessage, 'Authentication required');
+  assert.match(signedOut.result.failure?.nextAction ?? '', /grok login/);
+
+  const limit = await turn('limit');
+  assert.equal(limit.result.stopReason, 'limit');
+  assert.equal(limit.result.failure?.kind, 'usage-limit');
+  assert.equal(limit.result.failure?.providerMessage, 'rate limit exceeded');
+  assert.ok(limit.result.failure?.nextAction);
+});
+
+test('a signed-out connect names the step and the client words', async () => {
+  const peer = grok106('signed-out');
+  try {
+    await assert.rejects(
+      connectXai({
+        client: peer.client,
+        environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+      }),
+      /failed at authenticate: Authentication required \(-32000\)/,
+    );
   } finally {
     peer.dispose();
   }
