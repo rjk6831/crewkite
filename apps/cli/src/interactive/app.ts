@@ -10,6 +10,7 @@ import {
   type ChatThread,
   type CliSettings,
   type Event,
+  GOOGLE_NOTICE,
   rankFamilies,
   type SavedCrewsRead,
   type TaskSummary,
@@ -65,7 +66,6 @@ import {
   sent,
   vertical,
 } from './composer-state.ts';
-import { beforeGoogleConnection } from './google-gate.ts';
 import { matches } from './keys.ts';
 import {
   clampIndex,
@@ -403,8 +403,6 @@ export function App(props: AppProps) {
       }
       const created = await client.createThread(projectId, text || paths.join(', '));
       id = created.id;
-      // The thread keeps a pick made before it existed, so a refusal at the Google gate and a
-      // second send still use it.
       if (firstChoice) await client.configure({ taskId: id, selection: firstChoice });
       if (settings.handoffMode !== 'most-left')
         await client.configure({ taskId: id, handoffMode: settings.handoffMode });
@@ -420,9 +418,6 @@ export function App(props: AppProps) {
             await client.configure({ taskId: newThread, permissionPolicy: offered });
           },
         });
-    }
-    if (selection?.family === 'google' && !(await googleGate())) {
-      throw new Error(googleTermsRefusal);
     }
     dispatch({
       type: 'sending',
@@ -592,7 +587,8 @@ export function App(props: AppProps) {
     if (taskId) await client.configure({ taskId, selection });
     else setFirstChoice(selection);
     setNotice(
-      `${taskId ? 'Next message' : 'First message'}: ${familyNames[selection.family]} ${selection.model}${effortSuffix(selection.effort)}.`,
+      `${taskId ? 'Next message' : 'First message'}: ${familyNames[selection.family]} ${selection.model}${effortSuffix(selection.effort)}.` +
+        (selection.family === 'google' ? ` ${GOOGLE_NOTICE}` : ''),
     );
   }
 
@@ -736,18 +732,6 @@ export function App(props: AppProps) {
 
   const failedTurn = [...items].reverse().find((item) => item.kind === 'failure');
   const request = openRequest(items);
-
-  const googleTermsRefusal =
-    'Google stays off until you acknowledge its terms. Answer y when asked, or use Settings > App > Providers > Google in the desktop app.';
-  const googleGate = () =>
-    beforeGoogleConnection({
-      read: () => client.transport.workspaceState(),
-      send: (command, payload) => client.send(command, payload),
-      ask: (question) =>
-        new Promise<boolean>((resolve) =>
-          setConfirm({ question, yes: () => resolve(true), no: () => resolve(false) }),
-        ),
-    });
 
   const run = (work: () => unknown) => {
     try {
@@ -999,17 +983,14 @@ export function App(props: AppProps) {
       if (!family)
         return setNotice('Pick the model new threads start on first. C checks that provider.');
       return run(async () => {
-        // The Google terms gate runs before any Google connection the CLI starts.
-        if (family === 'google' && !(await googleGate())) throw new Error(googleTermsRefusal);
         const result = await client.send(
           family === 'anthropic' ? 'CheckNativeConnection' : 'ObserveUsage',
           family === 'anthropic' ? { family, consent: 'explicit' } : { family },
         );
-        setNotice(
-          applied(result)
-            ? `${familyNames[family]} check finished.`
-            : (result.next ?? result.reason ?? 'The check did not run.'),
-        );
+        const line = applied(result)
+          ? `${familyNames[family]} check finished.`
+          : (result.next ?? result.reason ?? 'The check did not run.');
+        setNotice(family === 'google' ? `${line} ${GOOGLE_NOTICE}` : line);
         setCatalog(await client.readCatalog());
       });
     }

@@ -32,7 +32,6 @@ import {
   canonicalJson,
   clientFixLine,
   type Event,
-  googleTermsCurrent,
   isOpenAiLocalEndpoint,
   MAX_FRAME_BYTES,
   type ModelCatalogObservation,
@@ -230,11 +229,6 @@ import { CombinedAssemblyCommands } from './combined-assembly.ts';
 import { CombinedEvaluationCommands } from './combined-evaluation.ts';
 import { EvaluationCommands } from './evaluation.ts';
 import { recoverGoogleMetadata, recoverGoogleMetadataCommand } from './google-recovery.ts';
-import {
-  acknowledgeGoogleTerms,
-  googleTermsAcknowledged,
-  googleTermsGate,
-} from './google-terms.ts';
 import { NativeEvidenceCommands } from './native-evidence.ts';
 import { NativeLaunchCommands } from './native-launch.ts';
 import { NativePlanCommands } from './native-plans.ts';
@@ -868,18 +862,13 @@ export class Controller {
       id: () => `rcp_${this.id('msg').slice(4)}`,
       home: this.home,
       projectPath: (projectId) => this.projectPath(projectId),
-      // The same facts a turn start reads: a connected family, a model it accepts, and for
-      // Google the current terms. One catalog serves the whole crew, built with the profiles
-      // resolved once, as a workspace read does.
       readiness: (selections) =>
         this.withProfiles(() => {
           const families = this.chatCatalog().families;
-          const terms = googleTermsCurrent(this.store.googleAcpSetup().googleTerms);
           return selections.map((selection) => {
             const family = families.find((entry) => entry.family === selection.family);
             if (!family?.connected) return 'not-connected';
             if (!this.chatSelection(selection, families)) return 'model-unknown';
-            if (selection.family === 'google' && !terms) return 'terms-pending';
             if (selection.family === 'xai' && xaiPreviewReady(this.store.xaiSetup().acknowledged))
               return 'terms-pending';
             return null;
@@ -1406,7 +1395,6 @@ export class Controller {
       adapters: this.options.chatAdapters ?? this.defaultChatAdapters(),
       resolveEnvironment: (family) => this.chatEnvironment(family),
       launchIdentity: this.launchIdentity,
-      googleTermsAcknowledged: () => googleTermsCurrent(this.store.googleAcpSetup().googleTerms),
       signedOut: (family) => family !== 'xai' && this.store.signedOut(family),
       familyModel: (family) => this.store.familyModel(family),
       projectPath: (projectId) => this.projectPath(projectId),
@@ -1716,12 +1704,7 @@ export class Controller {
   private googleChecking(): boolean {
     if (this.googleAgentRuns === 0) return false;
     const setup = this.store.googleAcpSetup();
-    return (
-      setup.state === 'ready' &&
-      !!setup.proofId &&
-      this.store.hasConnectedOnce('google') &&
-      googleTermsAcknowledged(this.store)
-    );
+    return setup.state === 'ready' && !!setup.proofId && this.store.hasConnectedOnce('google');
   }
 
   private openAiCredits(): OpenAiCreditReading | null {
@@ -2713,16 +2696,6 @@ export class Controller {
       });
     }
     if (command.command === 'ConnectXai') return this.connectXai();
-    if (command.command === 'AcknowledgeGoogleTerms') {
-      const acknowledged = this.store.transaction(() =>
-        acknowledgeGoogleTerms(this.store, command.payload.textVersion, this.now()),
-      );
-      // The launch-time steps waited for this, so they run now and need no restart.
-      if (acknowledged.outcome === 'applied')
-        this.googleAcpPreparation = this.prepareGoogleAcp().catch(() => {});
-      return acknowledged;
-    }
-    // Reading a client's version changes nothing, so it comes before the Google terms gate.
     if (command.command === 'CheckProviderClient') {
       // A fetch downloads some hundred megabytes, so only the person's press on the card starts
       // one with no copy on the device.
@@ -2730,8 +2703,6 @@ export class Controller {
         return { outcome: 'denied', reason: 'desktop-actor-only' };
       return this.checkProviderClient(command.payload.family, command.payload.fetch === true);
     }
-    const termsRefusal = googleTermsGate(this.store, command, (runId) => this.isPreparedAcp(runId));
-    if (termsRefusal) return termsRefusal;
     if (command.command === 'RefreshGoogleAcpModels') {
       // A refresh from Ready keeps the setup as it is and stays out of the connect log. After Sign
       // out, the Connect press sends it, and it connects Google on this device again.

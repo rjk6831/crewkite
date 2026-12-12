@@ -1,3 +1,5 @@
+import { type ChatFamily, GOOGLE_NOTICE } from '@crewkite/contracts';
+
 // Three questions that fit most repositories. Choosing one fills the composer and sends nothing.
 const prompts = [
   'What does this project do, and what would you change first?',
@@ -6,7 +8,13 @@ const prompts = [
 ];
 
 /** What a thread shows before its first message. */
-export function EmptyThread({ onPick }: { onPick: (text: string) => void }) {
+export function EmptyThread({
+  family,
+  onPick,
+}: {
+  family?: ChatFamily;
+  onPick: (text: string) => void;
+}) {
   return (
     <div className="th-empty">
       <p>Ask about this project or describe a change</p>
@@ -19,6 +27,7 @@ export function EmptyThread({ onPick }: { onPick: (text: string) => void }) {
           </li>
         ))}
       </ul>
+      {family === 'google' && <p className="th-muted">{GOOGLE_NOTICE}</p>}
     </div>
   );
 }

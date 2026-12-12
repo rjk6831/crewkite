@@ -71,7 +71,6 @@ import {
 } from '../providers/platform.ts';
 import type { Controller } from './controller.ts';
 import { recoverGoogleMetadata, SIGN_IN_RELEASED } from './google-recovery.ts';
-import { googleTermsAcknowledged } from './google-terms.ts';
 import {
   type AcpSetupCommand,
   type LocalControl,
@@ -406,8 +405,7 @@ export class ProviderCommands {
    * prompt and open no browser. Authenticate opens a browser, so it waits for a click. The
    * initialize reply names sign-in methods and no sign-in status, so discover runs only on a
    * proof that already records a finished sign-in. Only a controller that registers the real
-   * client prepares it; a harness that drives each step leaves registration off. Nothing starts
-   * until the current Google terms text is acknowledged, and the acknowledgement runs this again.
+   * client prepares it; a harness that drives each step leaves registration off.
    */
   googleAcpPreparationStep(
     this: Controller,
@@ -417,7 +415,6 @@ export class ProviderCommands {
       !this.options.registerGoogleAcp ||
       !this.store.hasConnectedOnce('google') ||
       this.closed ||
-      !googleTermsAcknowledged(this.store) ||
       this.acpSetupRuntime ||
       this.acpStart ||
       this.googleInstallationBlocker() ||
@@ -1262,13 +1259,7 @@ export class ProviderCommands {
     if (this.closed || !this.connectLog.mode('google')) return;
     const setup = this.store.googleAcpSetup();
     if (setup.state === 'ready') return this.connectLog.ok('google');
-    if (!result)
-      return this.connectLog.failed(
-        'google',
-        googleTermsAcknowledged(this.store)
-          ? (setup.reason ?? setup.state)
-          : 'google-terms-not-acknowledged',
-      );
+    if (!result) return this.connectLog.failed('google', setup.reason ?? setup.state);
     if (result.outcome !== 'applied' && result.outcome !== 'already-applied')
       this.connectLog.failed('google', result.reason ?? setup.reason ?? setup.state);
   }

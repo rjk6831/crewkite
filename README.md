@@ -92,7 +92,7 @@ CrewKite puts no plan gate of its own. Each family works on whatever plan its pr
 
 ## Google and your account
 
-Google's third-party access FAQ says that third-party access through its coding client login violates its terms. Its headless FAQ also excludes consumer CLI wrappers. The dated links are in [Google and your account](docs/providers.md#google-and-your-account). Google does not name CrewKite, and CrewKite has no exception from Google. Using the Google route is your own choice and your own risk. Settings shows this summary and keeps Connect Google off until you tick a box that says you have read Google's terms, accept the risk, and that Roots No Limits LLC is not liable for Google's actions against your account. The controller refuses Google use without that acknowledgement, and it asks again when this text changes.
+Google permits third-party interfaces to its unmodified agent over ACP. Connect Google starts setup. Google keeps the sign-in. Use your own account and keep the agent's credentials inside it. See [Google and your account](docs/providers.md#google-and-your-account).
 
 ## Roadmap
 

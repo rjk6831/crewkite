@@ -31,10 +31,9 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 
 ## Google
 
-- CrewKite signs in through Google's published agent. One press of Connect Google downloads the reviewed official agent from Google's download host, verifies its signature, and opens the browser for your Google sign-in. The controller never starts that sign-in on its own.
-- Connect Google stays off until you tick a box saying you have read Google's terms, accept the risk and that the company behind CrewKite is not liable for Google's actions against your account. The controller refuses a Google connection without it, and asks again when the text changes.
-- Google's own FAQ says third-party access through its login violates its terms, and Google has made no exception for CrewKite. Using the Google route is your own choice and your own risk.
-- I read Google's FAQ pages on 21 October 2026. See [Google and your account](providers.md#google-and-your-account).
+- I read Google's [Additional Terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) on 12 December 2026. The permission for the unmodified agent includes “wrapping it with a third-party user interface (e.g., via agent client protocol)”. I read that as covering CrewKite's ACP connection. Google has not approved CrewKite.
+- Press Connect Google to download and check the official agent. Google handles sign-in in your browser. CrewKite keeps no Google credentials.
+- Use your own account. Do not share or resell access, use the agent's credentials outside it, bypass the runtime or turn it into a model proxy. Your plan limits apply. Check the permissions you give unattended work. See [Google and your account](providers.md#google-and-your-account).
 
 ## Local
 

@@ -267,7 +267,6 @@ function world(t: TestContext, chat = false) {
       artifacts: new ArtifactFiles(join(directory, 'artifacts')),
       remoteEffects: journal(),
       home: directory,
-      googleTermsAcknowledged: () => true,
       now: clock.now,
       id: (prefix) => (prefix === 'trn' ? `trn_${ids('msg').slice(4)}` : ids(prefix)),
       emit: (type, task, revision, payload) =>

@@ -834,11 +834,18 @@ const BEFORE: [string, Partial<PreconditionInput>, string, string, string][] = [
     'Did not start. OpenAI no longer lists a model this recipe names.',
   ],
   [
-    'terms pending',
+    'an old Google terms note points to the connection',
     { unready: { reason: 'terms-pending', family: 'google' } },
     'skip',
     'terms-pending',
-    'Did not start. Accept the Google terms in Settings first.',
+    'Did not start. Check the Google connection in Settings.',
+  ],
+  [
+    'terms pending',
+    { unready: { reason: 'terms-pending', family: 'xai' } },
+    'skip',
+    'terms-pending',
+    'Did not start. Accept the Grok terms in Settings first.',
   ],
   [
     'two dry runs beat a crew that is not ready',
@@ -1116,7 +1123,7 @@ test('the start rule answers every combination', () => {
     }
   }
 
-  assert.equal(BEFORE.length, 20);
+  assert.equal(BEFORE.length, 21);
   for (const [name, change, ...expected] of BEFORE) {
     const answer = precondition({ ...base, ...change });
     const got =
@@ -1327,7 +1334,6 @@ function turnRun(
     store,
     artifacts: new ArtifactFiles(join(directory, 'artifacts')),
     home: directory,
-    googleTermsAcknowledged: () => true,
     now: clock.now,
     id: (prefix) => (prefix === 'trn' ? `trn_${ids('msg').slice(4)}` : ids(prefix)),
     emit: (type, id, revision, payload) =>

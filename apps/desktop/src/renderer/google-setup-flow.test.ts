@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type CommandResult, GOOGLE_TERMS_VERSION, type WorkspaceState } from '@crewkite/contracts';
+import type { CommandResult, WorkspaceState } from '@crewkite/contracts';
 import {
   classifyGoogleFailure,
   GOOGLE_CONNECT_LIMIT_MS,
@@ -32,7 +32,7 @@ const setup = (
   client: null,
   auth: { method: null, status: 'unknown' },
   reason: null,
-  googleTerms: { version: GOOGLE_TERMS_VERSION, at: '2026-10-28T00:00:00.000Z' },
+  googleTerms: null,
   modelRefresh: null,
   ...change,
 });
@@ -93,22 +93,18 @@ test('Google setup uses each saved revision and proof once', async () => {
   });
   assert.deepEqual(result, { kind: 'ready' });
   assert.deepEqual(stages, ['install', 'initialize', 'authenticate', 'discover']);
-  // A setup that was ready before the gate still asks for the acknowledgement first.
-  const readyStates: GoogleState[] = [
-    { googleAcpInstall: null, googleAcpSetup: setup(6, 'ready', { client, googleTerms: null }) },
-    { googleAcpInstall: null, googleAcpSetup: setup(6, 'ready', { client }) },
-  ];
-  const sent: string[] = [];
-  const again = await runGoogleSetupFlow({
-    read: async () => readyStates.shift() as GoogleState,
-    active: () => true,
-    onStage: () => {},
-    command: async (input) => {
-      sent.push(input.command);
-      return { outcome: 'applied' };
-    },
-  });
-  assert.deepEqual([again, sent], [{ kind: 'ready' }, ['AcknowledgeGoogleTerms']]);
+  for (const googleTerms of [null, { version: '2026-10-31', at: '2026-10-31T00:00:00.000Z' }]) {
+    const again = await runGoogleSetupFlow({
+      read: async () => ({
+        googleAcpInstall: null,
+        googleAcpSetup: setup(6, 'ready', { client, googleTerms }),
+      }),
+      active: () => true,
+      onStage: () => assert.fail('Ready needs no setup step'),
+      command: async () => assert.fail('Ready sends no command'),
+    });
+    assert.deepEqual(again, { kind: 'ready' });
+  }
   assert.deepEqual(commands, [
     { command: 'InstallGoogleAcp', revision: 0 },
     { command: 'InitializeGoogleAcp', revision: 0 },
@@ -550,8 +546,6 @@ test('a stop, a refused sign-in or a cancelled install waits for the person', as
 });
 
 test('a step the controller started on its own is followed to its end', async () => {
-  // The acknowledgement starts the initialize in the controller. The flow reads it running, waits,
-  // then signs in.
   const running = setup(1, 'initializing', {
     client,
     operationId: 'cmd_01M69BW1J2CTWNBH0QKA4P08Y5',

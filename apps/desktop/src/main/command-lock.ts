@@ -69,7 +69,6 @@ const SKIPS_BY_NAME = new Set<Command['command']>([
   'StopGoogleAcpSetup',
   'RecoverGoogleMetadata',
   'RefreshGoogleAcpModels',
-  'AcknowledgeGoogleTerms',
   'SignInOpenAi',
   'SignOutOpenAi',
   'SignOutProvider',

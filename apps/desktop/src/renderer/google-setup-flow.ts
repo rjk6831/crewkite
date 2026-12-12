@@ -1,10 +1,5 @@
 import type { DesktopCommand } from '@crewkite/client';
-import {
-  type CommandResult,
-  GOOGLE_TERMS_VERSION,
-  googleTermsCurrent,
-  type WorkspaceState,
-} from '@crewkite/contracts';
+import type { CommandResult, WorkspaceState } from '@crewkite/contracts';
 import { formatSize } from './format-size.ts';
 
 type GoogleState = Pick<WorkspaceState, 'googleAcpInstall' | 'googleAcpSetup'>;
@@ -12,7 +7,6 @@ type GoogleCommand = Extract<
   DesktopCommand,
   {
     command:
-      | 'AcknowledgeGoogleTerms'
       | 'InstallGoogleAcp'
       | 'InitializeGoogleAcp'
       | 'AuthenticateGoogleAcp'
@@ -80,17 +74,15 @@ const TRANSIENT_REASONS = new Set([
   'connection-lost',
 ]);
 /**
- * Reasons that wait for the person and are never retried: their own Stop, a terms
- * acknowledgement the controller refused, a sign-in cancelled or refused in the browser, a
- * different client in this home, a Mac the client does not run on, and a step whose process may
- * still run. Every reason not listed as transient waits for the person too.
+ * Reasons that wait for the person and are never retried: their own Stop, a sign-in
+ * cancelled or refused in the browser, a different client in this home, a Mac the client does
+ * not run on, and a step whose process may still run. Every reason not listed as transient waits for the person too.
  */
 const PERSON_REASONS = new Set([
   'acp-setup-stopped',
   'cancelled',
   'authentication-required',
   'consent-required',
-  'google-terms-not-acknowledged',
   'pin-conflict',
   'unsupported-platform',
   'google-ownership-unknown',
@@ -203,7 +195,7 @@ export function googleConnectButton({
 }
 
 /**
- * One Connect: the terms, then install, initialize, sign-in and discovery in order until the
+ * One Connect: install, initialize, sign-in and discovery in order until the
  * setup is ready. The step to take always comes from the saved state, so a Connect pressed again
  * resumes at the step that failed. Sign-in is an ordinary step; the client opens the browser.
  * A step that ends by a transient failure runs again from that step, up to three tries, with no
@@ -236,7 +228,6 @@ export async function runGoogleSetupFlow({
   // The last step sent and what its command answered. When the next read asks for the same step
   // again, that step ended without moving the setup on.
   let last = null as { stage: GoogleSetupStage; result: CommandResult } | null;
-  let acknowledged = false;
   const limit = (): GoogleSetupFlowResult => ({
     kind: 'blocked',
     result: { outcome: 'blocked', reason: 'google-connect-limit' },
@@ -288,19 +279,6 @@ export async function runGoogleSetupFlow({
     // on every pass, not only between steps.
     const over = installLimit(state);
     if (over) return over;
-    // The person ticked the box in this click. The controller stores it and refuses every
-    // connection step until it holds the current text version.
-    if (!acknowledged && !googleTermsCurrent(state.googleAcpSetup?.googleTerms)) {
-      acknowledged = true;
-      const result = await command({
-        command: 'AcknowledgeGoogleTerms',
-        expectedRevision: 0,
-        payload: { textVersion: GOOGLE_TERMS_VERSION },
-      });
-      if (!active()) return { kind: 'stopped' };
-      if (!applied(result)) return { kind: 'blocked', result };
-      continue;
-    }
     const stage = nextGoogleStage(state);
     if (stage === 'ready') return { kind: 'ready' };
     // A step runs in the controller: one this flow sent and is still waiting on, or one the

@@ -32,12 +32,7 @@ import {
   unavailableNativeProfile,
   unavailableRepositoryProfile,
 } from '../providers/openai/profile.ts';
-import {
-  acknowledgeGoogleTerms,
-  fixtureClientHash,
-  installedTools,
-  setup,
-} from '../store/controller-fixture.ts';
+import { fixtureClientHash, installedTools, setup } from '../store/controller-fixture.ts';
 import { serve } from './index.ts';
 
 test('workspace reads hash each client once per file identity and never leave a Local command outcome unknown during a Google install', async (t) => {
@@ -80,7 +75,6 @@ test('workspace reads hash each client once per file identity and never leave a 
       },
     };
     const context = await setup(t, options);
-    await acknowledgeGoogleTerms(context);
     const { controller } = context;
     const server = await serve(controller);
     t.after(() => server.close());
@@ -335,7 +329,6 @@ test('a stop for a run is answered while its Google start still waits', {
     },
   };
   const context = await setup(t, options);
-  await acknowledgeGoogleTerms(context);
   const { controller, command, source, fixtures, clock } = context;
   t.after(() => usageReader?.kill());
   writeFileSync(join(source.directory, 'net.mjs'), 'export const total = 0;\n');

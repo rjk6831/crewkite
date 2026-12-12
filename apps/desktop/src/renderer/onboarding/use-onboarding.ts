@@ -1,4 +1,3 @@
-import { googleTermsCurrent } from '@crewkite/contracts';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useCatalog } from '../settings/use-catalog.ts';
 import type { Workspace } from '../source.ts';
@@ -49,7 +48,6 @@ export function useOnboarding(workspace: Workspace) {
       header && catalog && projectPage
         ? {
             families: catalog.families.map(({ family, connected }) => ({ family, connected })),
-            googleTermsAcknowledged: googleTermsCurrent(header.googleAcpSetup?.googleTerms),
             projectCount: projects.length,
           }
         : null,
