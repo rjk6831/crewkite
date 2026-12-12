@@ -1389,6 +1389,68 @@ test('a Local planner resolves one path while preserving its draft', async () =>
   }
 });
 
+test('a raw planning frame gets one guarded read round and a schema for the final plan', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    writeFileSync(join(scratch, 'src/f1.ts'), 'export const ready = true;');
+    const raw =
+      '<|start|>assistant to=functions.write<|channel|>commentary json<|message|>{"path":"unexpected.txt","content":"bad"}';
+    const plan = {
+      planId: 'p1',
+      goal: 'Update ready.',
+      slices: [
+        {
+          id: 1,
+          title: 'Change ready',
+          brief: 'Set ready to false.',
+          files: ['src/f1.ts'],
+          depends: [],
+          difficulty: 'easy',
+          readOnly: false,
+        },
+      ],
+    };
+    const { model, calls } = fakeModel(
+      [
+        { steps: [{ text: raw }], stats: {} },
+        { steps: [readOf(1)], stats: {} },
+        { steps: [{ text: raw }], stats: {} },
+        { steps: [{ text: JSON.stringify(plan) }], stats: {} },
+      ],
+      clock,
+      undefined,
+      true,
+    );
+    const turn = start(
+      model,
+      8192,
+      request(0, {
+        role: 'orchestrator',
+        readOnly: true,
+        localPlan: { request: plan.goal, checks: [], required: true },
+      }),
+      { structuredOutput: true },
+    );
+    const result = await turn.handle.result;
+    assert.equal(result.stopReason, 'done');
+    assert.equal(calls.length, 3);
+    assert.equal(calls[1].toolChoice?.mode, 'required');
+    assert.equal(
+      calls[1].tools.some((tool) => tool.name === 'write'),
+      false,
+    );
+    assert.deepEqual(calls[1].chat[0], calls[0].chat[0]);
+    assert.deepEqual(calls[2].tools, []);
+    assert.partialDeepStrictEqual(calls[2].structured, {
+      type: 'json',
+      jsonSchema: { required: ['planId', 'goal', 'slices'] },
+    });
+    assert.match(result.assistantText, /json plan/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a scripted planning decline retries once while a discussion reply finishes', async () => {
   const { root, scratch, clock, request } = fixture();
   try {

@@ -15,6 +15,7 @@ import {
   type ChatFailure,
   type ChatOutputLimit,
   type ChatPermissionOption,
+  ChatPlanSchema,
   type ChatPlanSlice,
   type ChatTurnStats,
   LOCAL_REPLY_MARGIN,
@@ -948,6 +949,9 @@ function startLocalTurn(
   let lastRoundHasText = false;
   let incompleteToolReply = false;
   let finishingPlan = false;
+  let requireRead = false;
+  let retriedRead = false;
+  let constrainPlan = false;
   let exhaustedReads = false;
   let written: TextToolCall[] = [];
   const speakText = (chunk: string) => {
@@ -1672,6 +1676,13 @@ function startLocalTurn(
         );
         if (more.kind === 'fits') next = more;
       }
+      constrainPlan =
+        !!planIntake &&
+        !!connection.structuredOutput &&
+        (planIntake.required ||
+          incompleteToolReply ||
+          localPlanMarked(draftText.join('')) ||
+          DECLINED_PLAN.test(draftText.join('').trim()));
       finishingPlan = true;
       draftText.length = 0;
       prompt = next;
@@ -1786,6 +1797,8 @@ function startLocalTurn(
         current = next;
         spent = tokens;
         from = rounds.length;
+        const retryRead = requireRead;
+        requireRead = false;
         const appended: ChatInput = [];
         written = [];
         await bounded(
@@ -1796,7 +1809,14 @@ function startLocalTurn(
               ? {}
               : { reasoningBudget: current.reasoningTokens }),
             contextOverflowPolicy: 'stopAtLimit',
-            maxPredictionRounds: finishingPlan ? 1 : MAX_ROUNDS - rounds.length,
+            // The SDK reserves its last prediction for text. Two rounds allow one tool round.
+            maxPredictionRounds: finishingPlan ? 1 : retryRead ? 2 : MAX_ROUNDS - rounds.length,
+            ...(retryRead
+              ? { toolChoice: { type: 'generic' as const, mode: 'required' as const } }
+              : {}),
+            ...(constrainPlan
+              ? { structured: { type: 'json' as const, jsonSchema: ChatPlanSchema.toJSONSchema() } }
+              : {}),
             signal: abort.signal,
             onPredictionFragment: (fragment) => {
               spent += fragment.tokensCount;
@@ -1836,6 +1856,27 @@ function startLocalTurn(
         const full = these.some((stats) => stats.stopReason === 'contextLengthReached');
         const limited = these.at(-1)?.stopReason === 'maxPredictedTokensReached';
         if (finishingPlan || (!planner && incompleteToolReply)) break;
+        // Discard the raw frame. Only a new call through the normal read guard can run.
+        if (
+          incompleteToolReply &&
+          planIntake &&
+          planner &&
+          request.readOnly &&
+          connection.structuredOutput &&
+          !retriedRead &&
+          tools.length &&
+          toolCalls < MAX_TOOL_CALLS &&
+          rounds.length + 2 < MAX_ROUNDS &&
+          !full
+        ) {
+          retriedRead = true;
+          requireRead = true;
+          incompleteToolReply = false;
+          if (appended.at(-1)?.role === 'assistant') appended.pop();
+          chat = [...chat, ...appended];
+          tail = [...tail, ...appended];
+          continue;
+        }
         const recoverRead = planner && deniedForRoom && !triedRoomFold && hasReadEvidence;
         if (recoverRead) {
           triedRoomFold = true;
