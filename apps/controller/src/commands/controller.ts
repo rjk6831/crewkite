@@ -478,6 +478,7 @@ export class Controller {
     buckets: Parameters<typeof googleUsageObservations>[0];
   };
   xaiUsageRead?: Promise<void>;
+  private xaiSeen?: { at: number; found: ReturnType<typeof resolveXaiClient> };
   usageRead?: {
     key: string;
     hash: string;
@@ -1655,6 +1656,8 @@ export class Controller {
         anthropic: this.store.creditSpending('anthropic'),
       },
       xai: this.store.xaiSetup(),
+      xaiDetected:
+        mode === 'recorded' || this.store.xaiSetup().client ? null : this.xaiResolution(),
       windows: [
         ...this.store.list<Observation>('window').map((observation) => ({
           family: this.store.get<Route>('route', observation.routeId)?.family,
@@ -2594,8 +2597,18 @@ export class Controller {
     });
   }
 
+  /** A look for grok, reused for 30 seconds so the catalog does not probe on every read. */
+  private xaiResolution() {
+    const now = Date.parse(this.now());
+    if (this.xaiSeen && now - this.xaiSeen.at < 30_000) return this.xaiSeen.found;
+    const found = resolveXaiClient();
+    this.xaiSeen = { at: now, found };
+    return found;
+  }
+
   private async connectXai(): Promise<CommandResult> {
     const found = resolveXaiClient();
+    this.xaiSeen = { at: Date.parse(this.now()), found };
     const client = found.client;
     if (!client) return { outcome: 'blocked', reason: 'client-missing', next: found.line };
     try {

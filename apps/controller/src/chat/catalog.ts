@@ -19,6 +19,7 @@ import type { AnthropicLiveModel } from '../providers/anthropic/models.ts';
 import type { GooglePromptCapabilities } from '../providers/google/chat.ts';
 import { LOCAL_TEXT_TYPES } from '../providers/local/chat.ts';
 import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
+import type { XaiResolution } from '../providers/xai/profile.ts';
 import { windowState } from '../usage/index.ts';
 import { chatClientReason } from './clients.ts';
 
@@ -87,6 +88,11 @@ export type ChatCatalogInput = {
   creditSpending?: Partial<Record<'openai' | 'anthropic', boolean>>;
   /** The Grok preview record. Absent reads as off. */
   xai?: XaiSetup;
+  /**
+   * A live look for the grok binary when none is saved yet. The card shows its line.
+   * Null once a client is stored, and absent when the catalog is recorded.
+   */
+  xaiDetected?: XaiResolution | null;
   /** The database that holds the chat turns, for each family's last turn stats. Null stats without it. */
   turns?: Pick<DatabaseSync, 'prepare'>;
   nowMs: number;
@@ -304,16 +310,37 @@ function xai(input: ChatCatalogInput): Entry {
             },
           },
         }
-      : {}),
+      : input.xaiDetected
+        ? {
+            client: {
+              state: input.xaiDetected.client ? ('supported' as const) : ('missing' as const),
+              accepted: false,
+              version: input.xaiDetected.client?.version ?? null,
+              tested: input.xaiDetected.client?.version ?? 'unknown',
+              minimum: input.xaiDetected.client?.version ?? 'unknown',
+              message: input.xaiDetected.line,
+              ...(input.xaiDetected.client
+                ? {
+                    copy: {
+                      place: 'search-path' as const,
+                      path: input.xaiDetected.client.executable,
+                      fetched: null,
+                      notUsed: null,
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
     reason: !enabled
       ? null
       : !acknowledged
         ? 'terms-pending'
         : connected
           ? null
-          : hasClient
+          : hasClient || input.xaiDetected?.client
             ? 'connect-required'
-            : 'client-missing',
+            : (input.xaiDetected?.line ?? 'client-missing'),
     remaining: xaiRemaining(setup?.usage ?? null, input.nowMs),
   };
 }
