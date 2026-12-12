@@ -1800,8 +1800,9 @@ export class ProviderCommands {
             observationHash: next.observationHash,
             ...(kept.contextLimit &&
             control.selection?.contextWindow &&
+            control.selection.contextWindow <= kept.contextLimit &&
             kept.selectionId === control.selection.selectionId
-              ? { contextWindow: Math.min(kept.contextLimit, control.selection.contextWindow) }
+              ? { contextWindow: control.selection.contextWindow }
               : {}),
           }
         : null;

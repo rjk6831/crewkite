@@ -503,8 +503,9 @@ export const LocalModelObservationSchema = z
       localProjectionFits(value)
     );
   }, 'Local discovery needs distinct choices within its handle and byte bounds.');
+export const LOCAL_CONTEXT_WINDOWS = [4096, 8192, 16384, 32768, 65536, 131072] as const;
 export const LocalModelSelectionSchema = z.strictObject({
-  contextWindow: RevisionSchema.min(4096).optional(),
+  contextWindow: z.literal(LOCAL_CONTEXT_WINDOWS).optional(),
   selectionId: HashSchema,
   observationHash: HashSchema,
 });

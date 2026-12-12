@@ -1485,6 +1485,12 @@ export class Controller {
         ? (loaded.find((choice) => choice.selectionId === setup.selection?.selectionId) ??
           loaded[0])
         : loaded.find((choice) => choice.identity.modelKey === model);
+    if (
+      chosen &&
+      chosen.selectionId === setup.selection?.selectionId &&
+      setup.selection.contextWindow
+    )
+      return setup.selection.contextWindow;
     return chosen?.contextLength ?? null;
   }
 
@@ -2493,6 +2499,7 @@ export class Controller {
             endpoint: control.endpoint,
             model: request.selection.model,
             fetch: this.options.localFetch,
+            requireNative: control.observation?.models.some((m) => m.contextLimit !== undefined),
             contextWindow:
               control.selectedModelKey === request.selection.model
                 ? control.selection?.contextWindow

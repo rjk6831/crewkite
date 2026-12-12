@@ -413,8 +413,8 @@ export function openAiModel(
             messages.reduce((n, m) => n + Buffer.byteLength(m.content ?? ''), 0),
             result.promptTokens,
           );
-        if (native && !offer && result.calls.length)
-          throw Error('Local returned a tool call without an offered tool.');
+        if (native && result.calls.length && (!offer || !withTools || result.finish !== 'stop'))
+          throw Error('Local returned an incomplete or unsolicited tool call.');
         const calls = result.calls.filter((call) => call.name);
         const assistantCalls = calls.map((call, index) => ({
           id: call.id || `call_${round}_${index}`,
@@ -558,6 +558,7 @@ export async function connectOpenAiModel(input: {
   model: string;
   fetch?: Fetch;
   contextWindow?: number;
+  requireNative?: boolean;
   signal?: AbortSignal;
 }): ReturnType<LocalConnect> {
   const fetcher = input.fetch ?? fetch;
@@ -588,6 +589,7 @@ export async function connectOpenAiModel(input: {
       dispose: async () => {},
     };
   }
+  if (input.requireNative) throw Error('The Local runtime changed. Refresh the model list.');
   const listed = await listOpenAiModels(input.endpoint, fetcher, input.signal);
   const requested = listed.find((entry) => entry.id === input.model);
   const chosen = requested ?? listed[0];

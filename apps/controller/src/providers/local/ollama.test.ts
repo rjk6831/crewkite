@@ -99,3 +99,38 @@ test('a failed native inventory never switches to an unverified model list', asy
     /could not read/,
   );
 });
+
+test('a native turn refuses a downgrade and ignores calls after a tool refusal', async () => {
+  await assert.rejects(
+    connectOpenAiModel({
+      endpoint,
+      model: 'reader',
+      requireNative: true,
+      fetch: async () => new Response(null, { status: 404 }),
+    }),
+    /runtime changed/,
+  );
+  let requests = 0;
+  const connection = await connectOpenAiModel({
+    endpoint,
+    model: 'reader',
+    fetch: async (url, init) => {
+      if (!String(url).endsWith('/chat')) return runtime()(url, init);
+      if (++requests === 1) return new Response('tools unsupported', { status: 400 });
+      return Response.json({
+        done: true,
+        message: { tool_calls: [{ function: { name: 'read', arguments: {} } }] },
+      });
+    },
+  });
+  const tool = {
+    type: 'rawFunction',
+    name: 'read',
+    implementation: () => assert.fail('No tools offered.'),
+  } as unknown as import('@lmstudio/sdk').Tool;
+  await assert.rejects(
+    connection.model.act([{ role: 'user', content: 'read' }], [tool], { maxPredictionRounds: 3 }),
+    /unsolicited/,
+  );
+  assert.equal(requests, 2);
+});

@@ -1,7 +1,7 @@
 import { LocalModelObservationSchema } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { availableMemory } from './hardware.ts';
+import { refreshAvailableMemory } from './hardware.ts';
 
 const text = z.string().trim().min(1).max(200);
 const count = z.number().int().positive();
@@ -15,7 +15,14 @@ const model = z.object({
   remote_host: text.optional(),
   remote_model: text.optional(),
 });
-const list = z.object({ models: z.array(model) });
+const localModels = (value: unknown) =>
+  z
+    .object({ models: z.array(z.unknown()) })
+    .parse(value)
+    .models.flatMap((row) => {
+      const item = model.safeParse(row);
+      return item.success ? [item.data] : [];
+    });
 const show = z.object({
   capabilities: z.array(text).default([]),
   details: details.optional(),
@@ -61,11 +68,12 @@ export async function discoverNative(
     build: 0,
   };
   const [tags, ps] = await Promise.all([read('tags'), read('ps')]);
-  const loaded = new Map(list.parse(ps).models.map((m) => [m.name, m]));
-  const entries = list
-    .parse(tags)
-    .models.sort((a, b) => Number(loaded.has(b.name)) - Number(loaded.has(a.name)))
+  const loaded = new Map(localModels(ps).map((m) => [m.name, m]));
+  const entries = localModels(tags)
+    .sort((a, b) => Number(loaded.has(b.name)) - Number(loaded.has(a.name)))
     .slice(0, 64);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(endpoint).hostname);
+  const free = local ? await refreshAvailableMemory() : null;
   const models = [];
   const thinking = new Set<string>();
   for (const entry of entries) {
@@ -102,8 +110,7 @@ export async function discoverNative(
     };
     const context = current ? Math.min(current, max ?? current) : null;
     // Only budget an expansion on this machine. A remote runtime has its own memory pressure.
-    const free = availableMemory();
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(endpoint).hostname);
+
     const heads = field('attention.head_count');
     const width = field('embedding_length');
     const layers = field('block_count');

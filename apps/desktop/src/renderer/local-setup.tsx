@@ -1,5 +1,6 @@
 import type { LocalTokenStatus } from '@crewkite/client';
 import {
+  LOCAL_CONTEXT_WINDOWS,
   LocalEndpointSchema,
   type LocalSetup as LocalSetupState,
   localOpenAiOrigin,
@@ -647,20 +648,24 @@ export function LocalSetup({
                             selectionId: selectedChoice.selectionId,
                             observationHash: setup.observation.observationHash,
                             ...(event.target.value
-                              ? { contextWindow: Number(event.target.value) }
+                              ? {
+                                  contextWindow: LOCAL_CONTEXT_WINDOWS.find(
+                                    (size) => size === Number(event.target.value),
+                                  ),
+                                }
                               : {}),
                           },
                         });
                     }}
                   >
                     <option value="">Use loaded window</option>
-                    {[4096, 8192, 16384, 32768, 65536, 131072]
-                      .filter((size) => size <= (selectedChoice.contextLimit ?? 0))
-                      .map((size) => (
-                        <option key={size} value={size}>
-                          {size.toLocaleString()} tokens
-                        </option>
-                      ))}
+                    {LOCAL_CONTEXT_WINDOWS.filter(
+                      (size) => size <= (selectedChoice.contextLimit ?? 0),
+                    ).map((size) => (
+                      <option key={size} value={size}>
+                        {size.toLocaleString()} tokens
+                      </option>
+                    ))}
                   </Select>
                   Changing the window reloads the model on the next turn.
                 </label>
