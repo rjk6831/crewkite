@@ -47,6 +47,7 @@ export function fakeModel(
     maxTokens?: number | false;
     reasoningBudget?: number | false;
     structured?: LLMActionOpts['structured'];
+    toolChoice?: LLMActionOpts['toolChoice'];
   }[] = [];
   let next = 0;
   let callId = 0;
@@ -60,6 +61,7 @@ export function fakeModel(
         maxTokens: options.maxTokens,
         reasoningBudget: options.reasoningBudget,
         structured: options.structured,
+        toolChoice: options.toolChoice,
       });
       if (!tools.length && !generateWithoutTools) {
         const stats = { stopReason: 'eosFound' };
