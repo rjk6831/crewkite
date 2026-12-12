@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   LOCAL_SERVER_WANTS_TOKEN,
+  LOCAL_TOKEN_NEEDS_INPUT,
   LOCAL_TOKEN_NEEDS_MACOS,
   LOCAL_TOKEN_SETUP_NOTICE,
 } from '../providers/platform.ts';
@@ -105,4 +106,45 @@ test('a configured input helper does not let token mode connect on Linux', async
   }
   assert.equal(state()?.operation, null, 'no window opened');
   assert.equal(state()?.reason, 'capability-unavailable');
+});
+
+// Claim: a build with no token input helper, such as a run from source, still probes on Connect.
+// A runtime with auth off connects with no token whatever mode was saved. Only a runtime that asks
+// for a token is refused, and the setup names the next step. No token window opens.
+test('with no input helper, a saved token mode connects to a runtime with auth off and names the next step when it asks for a token', async (t) => {
+  let answer: 'token-required' | 'open' = 'open';
+  const { controller, command } = await setup(t, {
+    localInput: { platform: 'darwin', arch: 'arm64' },
+    localProbe: async () => answer,
+  });
+  const state = () => controller.snapshot().localSetup;
+  const local = (name: string, payload: object = {}) =>
+    controller.execute(command(name, payload, state()?.revision ?? 0), 'local-owner');
+  const settle = () =>
+    (controller as unknown as { localOperation?: { done: Promise<void> } }).localOperation?.done;
+  await local('ConfigureLocal', { endpoint: 'ws://127.0.0.1:12345' });
+  assert.equal(state()?.authMode, 'token');
+  assert.equal(state()?.reason, 'connection-required', 'nothing is refused before the probe');
+
+  answer = 'token-required';
+  assert.equal(
+    (await local('BeginLocalConnectionInput', { consent: 'explicit' })).outcome,
+    'applied',
+  );
+  await settle();
+  assert.equal(state()?.operation, null, 'no token window opens');
+  assert.equal(state()?.connected, false);
+  assert.equal(state()?.reason, 'capability-unavailable');
+  assert.equal(state()?.notice, LOCAL_TOKEN_NEEDS_INPUT);
+
+  answer = 'open';
+  assert.equal(
+    (await local('BeginLocalConnectionInput', { consent: 'explicit' })).outcome,
+    'applied',
+  );
+  await settle();
+  assert.equal(state()?.connected, true);
+  assert.equal(state()?.connectedWithoutToken, true);
+  assert.equal(state()?.secretConfigured, false);
+  assert.equal(state()?.notice, undefined);
 });

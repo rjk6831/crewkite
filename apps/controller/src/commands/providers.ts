@@ -66,6 +66,7 @@ import {
 } from '../providers/openai/profile.ts';
 import {
   LOCAL_SERVER_WANTS_TOKEN,
+  LOCAL_TOKEN_NEEDS_INPUT,
   LOCAL_TOKEN_SETUP_NOTICE,
   localTokenRefusal,
 } from '../providers/platform.ts';
@@ -1409,8 +1410,10 @@ export class ProviderCommands {
             : 'discovery-active'
         : !control.endpoint
           ? 'unconfigured'
-          : control.authMode === 'token' &&
-              (!this.options.localInputHelper || this.localTokenRefusal())
+          : (control.authMode === 'token' && this.localTokenRefusal()) ||
+              (tokenAsked.get(this) === control.connectionRevision &&
+                !connected &&
+                !this.options.localInputHelper)
             ? 'capability-unavailable'
             : control.connectionFailed
               ? 'connection-unavailable'
@@ -1429,16 +1432,20 @@ export class ProviderCommands {
                           : choice.state !== 'loaded-eligible'
                             ? 'model-incompatible'
                             : 'qualification-pending');
-    // The runtime asked a no-authentication connection for a token, or token mode was saved on a
-    // computer that cannot take one. The view shows these lines in place of the generic reason.
-    const notice =
-      this.localTokenRefusal() && control.endpoint
+    // The runtime asked for a token this build cannot take, or token mode was saved on a computer
+    // that cannot take one. The view shows these lines in place of the generic reason.
+    const asked = tokenAsked.get(this) === control.connectionRevision && !connected;
+    const notice = !control.endpoint
+      ? undefined
+      : this.localTokenRefusal()
         ? control.authMode === 'token'
           ? LOCAL_TOKEN_SETUP_NOTICE
-          : tokenAsked.get(this) === control.connectionRevision && !connected
+          : asked
             ? LOCAL_SERVER_WANTS_TOKEN
             : undefined
-        : undefined;
+        : asked && !this.options.localInputHelper
+          ? LOCAL_TOKEN_NEEDS_INPUT
+          : undefined;
     return LocalSetupSchema.parse({
       ...(notice ? { notice } : {}),
       revision: control.revision,
@@ -1690,16 +1697,12 @@ export class ProviderCommands {
       });
       return applied();
     }
-    // A configured helper does not lift the refusal: token entry needs the macOS keychain.
+    // A configured helper does not lift the refusal: token entry needs the macOS keychain. A
+    // missing helper does not refuse here. The probe decides, and a runtime with auth off connects
+    // with no token on a build that has no helper, such as a run from source.
     const tokenRefusal = control.authMode === 'token' ? this.localTokenRefusal() : null;
-    if (control.authMode === 'token' && (!this.options.localInputHelper || tokenRefusal)) {
-      const refusal = tokenRefusal;
-      return {
-        outcome: 'blocked',
-        reason: refusal ? 'local-token-needs-macos' : 'local-input-unavailable',
-        ...(refusal ? { next: refusal } : {}),
-      };
-    }
+    if (tokenRefusal)
+      return { outcome: 'blocked', reason: 'local-token-needs-macos', next: tokenRefusal };
     if (command.command === 'RefreshLocalModels' && !this.localConnected(control))
       return { outcome: 'blocked', reason: 'local-connection-required' };
     // Connect on a setup that is connected, with a current read and nothing running, has nothing
@@ -2143,14 +2146,14 @@ export class ProviderCommands {
             !opensTokenWindow(found, {
               supplied: !!supplied,
               unattended: quiet,
-              refused: !!this.localTokenRefusal(),
+              refused: !!this.localTokenRefusal() || !this.options.localInputHelper,
             }) &&
             !supplied &&
             !runtime.stopped &&
             !this.closed
           ) {
-            // The runtime asked for a token and this computer cannot take one. No window opens;
-            // the setup says so until the next connect finds the runtime open.
+            // The runtime asked for a token and this computer or build cannot take one. No window
+            // opens. The setup says so until the next connect finds the runtime open.
             tokenAsked.set(this, control.connectionRevision);
             return finish(null);
           }
