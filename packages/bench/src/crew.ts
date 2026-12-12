@@ -262,7 +262,11 @@ const known = (values: readonly (number | null)[]) =>
     : null;
 
 const usage = (turn: ChatTurn) => ({
-  tokensIn: turn.stats?.tokensIn ?? turn.tokens?.input ?? null,
+  // The Anthropic result reports cache reads and writes outside the input count.
+  tokensIn:
+    turn.selection.family === 'anthropic' && turn.tokens
+      ? turn.tokens.input + (turn.tokens.cacheRead ?? 0) + (turn.tokens.cacheWrite ?? 0)
+      : (turn.stats?.tokensIn ?? turn.tokens?.input ?? null),
   tokensOut: turn.stats?.tokensOut ?? turn.tokens?.output ?? null,
 });
 

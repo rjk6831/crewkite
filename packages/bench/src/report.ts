@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { PlanRecipeGraphSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { CheckResultSchema } from './checks.ts';
+import { DIRECT_CONFIGURATION } from './providers/anthropic.ts';
 
 // One run is one JSON file. Every task the person asked for appears in it, either as a result or
 // as an exclusion with its reason, so a reader can count what was left out.
@@ -10,14 +11,21 @@ import { CheckResultSchema } from './checks.ts';
 const count = z.number().int().nonnegative();
 const ordinal = z.number().int().positive();
 
-// The four setups a comparison runs. A run file names the one it was recorded under.
-export const CONFIGURATIONS = ['subscription-alone', 'crew', 'crew-two-accounts', 'local'] as const;
+// A run file names the setup it was recorded under.
+export const CONFIGURATIONS = [
+  'subscription-alone',
+  'crew',
+  'crew-two-accounts',
+  'local',
+  DIRECT_CONFIGURATION,
+] as const;
 export type Configuration = (typeof CONFIGURATIONS)[number];
 const LABELS: Record<Configuration, string> = {
   'subscription-alone': 'One subscription alone',
   crew: 'The crew',
   'crew-two-accounts': 'The crew with a second account',
   local: 'Local',
+  [DIRECT_CONFIGURATION]: 'Anthropic direct client',
 };
 
 const AccountSchema = z.strictObject({
@@ -185,6 +193,7 @@ export const RunReportSchema = z.strictObject({
   mode: z.enum(['scripted', 'live']),
   /** The setup this run was recorded under. Missing in a run that is not part of a comparison. */
   configuration: z.enum(CONFIGURATIONS).optional(),
+  inputAccounting: z.literal('includes-cache').optional(),
   rules: RulesSchema.optional(),
   repeat: ordinal.optional(),
   selection: z.strictObject({ family: z.string(), model: z.string(), effort: z.string() }),
@@ -458,13 +467,18 @@ export function compare(reports: readonly RunReport[]) {
     for (const report of reports) {
       if (report.configuration !== configuration) continue;
       const rules = report.rules;
-      const key = JSON.stringify(rules ? [rules.mode, rules.catalogueVersion, rules.digest] : []);
+      const key = JSON.stringify([
+        report.inputAccounting,
+        rules?.mode,
+        rules?.catalogueVersion,
+        rules?.digest,
+      ]);
       const runs = byRules.get(key);
       if (runs) runs.push(report);
       else byRules.set(key, [report]);
     }
     return [...byRules.values()].map((runs) => {
-      const { mode, rules } = runs[0];
+      const { mode, rules, inputAccounting } = runs[0];
       // A scripted run says nothing about a model, so it never shares a row with a live one.
       if (runs.some((run) => run.mode !== mode))
         throw new Error(`Configuration ${configuration} mixes scripted and live runs.`);
@@ -473,6 +487,7 @@ export function compare(reports: readonly RunReport[]) {
       const spend = sum(results.map((result) => result.spendUsd ?? null));
       return {
         configuration,
+        inputAccounting,
         rules,
         scripted: mode === 'scripted',
         /** Set 2 moves a scripted run answered for the person. Zero in a live run. */
@@ -535,7 +550,7 @@ export function renderComparison(reports: readonly RunReport[]): string {
   const minutes = (ms: number) => `${(ms / 60_000).toFixed(1)} min`;
   const comparison = compare(reports);
   const label = (row: (typeof comparison)[number]) =>
-    `${LABELS[row.configuration]}${row.rules ? ` (${rulesLabel(row.rules)})` : ''}${row.scripted ? ' (scripted)' : ''}`;
+    `${LABELS[row.configuration]}${row.rules ? ` (${rulesLabel(row.rules)})` : ''}${row.scripted ? ' (scripted)' : ''}${!row.inputAccounting && comparison.some((other) => other.inputAccounting) ? ' (legacy input counts)' : ''}`;
   const rows = comparison.map((row) => [
     `${label(row)}${row.scriptedClicks > 0 ? ` (${row.scriptedClicks} scripted set 2 clicks)` : ''}`,
     `${row.ran} of ${row.requested}`,

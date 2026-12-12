@@ -15,9 +15,11 @@ import { dirname, join, relative } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { writingRuleDigest } from '@crewkite/contracts/hash';
 import { chatScratchDirectory } from '@crewkite/controller';
+import { main } from './cli.ts';
 import type { Task } from './manifest.ts';
 import { TaskSchema } from './manifest.ts';
-import { RunReportSchema, writeRun } from './report.ts';
+import { DIRECT_CONFIGURATION, DIRECT_SUBSCRIPTION } from './providers/anthropic.ts';
+import { compare, RunReportSchema, writeRun } from './report.ts';
 import { runBench, selectTasks } from './runner.ts';
 import type { ScriptedPlan } from './scripted.ts';
 import { verificationRecord, verifyTask } from './verify.ts';
@@ -57,6 +59,7 @@ function sandbox(t: TestContext) {
   };
   mkdirSync(repository, { recursive: true });
   run('init', '-q');
+  write('AGENTS.md', 'Run the queue tests.');
   write('a.txt', 'wrong\n');
   write('b.txt', 'wrong\n');
   const script = (file: string) =>
@@ -345,4 +348,139 @@ test('rules off records the empty set and repeats start with the same clean snap
       [2, 'failed'],
     ],
   );
+});
+
+test('the direct client edits the base alone and the same hidden check grades its result', async (t) => {
+  const { directory, task } = sandbox(t);
+  const item = task('direct', { hidden: ['check-b.mjs'], checks: [nodeCheck('b', 'check-b.mjs')] });
+  const work = createWorkDirectory();
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const peer = join(directory, 'peer.mjs');
+  writeFileSync(
+    peer,
+    `#!/usr/bin/env node
+if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
+import {existsSync, readFileSync, writeFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const args=process.argv.slice(2);
+const value=(flag)=>{assert.ok(args.includes(flag));return args[args.indexOf(flag)+1];};
+assert.ok(args.includes('-p'));
+assert.equal(readFileSync(0,'utf8'),${JSON.stringify(item.text)});
+assert.ok(value('--append-system-prompt').includes('Run the queue tests.'));
+assert.equal(value('--model'),'model-a');
+assert.equal(value('--effort'),'high');
+assert.equal(value('--output-format'),'json');
+assert.equal(value('--permission-mode'),'acceptEdits');
+assert.deepEqual(value('--tools').split(',').sort(),['Edit','Glob','Grep','Read','Write']);
+assert.ok(args.includes('--strict-mcp-config'));
+assert.equal(process.env.BENCH_CANARY,undefined);
+assert.equal(existsSync('check-b.mjs'),false);
+assert.equal(existsSync(${JSON.stringify(join(work, 'repeat-1', 'checks', item.id, 'check-b.mjs'))}),false);
+assert.equal(existsSync('.git'),false);
+assert.equal(readFileSync('b.txt','utf8'),'wrong\\n');
+writeFileSync('b.txt','right\\n');
+console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,duration_ms:87,usage:{input_tokens:15, output_tokens:4, cache_read_input_tokens:30, cache_creation_input_tokens:5},result:'Done.'}));
+`,
+    { mode: 0o700 },
+  );
+  const previous = process.env.BENCH_CANARY;
+  process.env.BENCH_CANARY = 'fixture';
+  t.after(() => {
+    if (previous === undefined) delete process.env.BENCH_CANARY;
+    else process.env.BENCH_CANARY = previous;
+  });
+  let tick = 0;
+  const report = RunReportSchema.parse(
+    await runBench({
+      self: directory,
+      workDirectory: work,
+      keepWork: true,
+      configuration: DIRECT_CONFIGURATION,
+      directExecutable: peer,
+      selection: { family: 'anthropic', model: 'model-a', effort: 'high' },
+      tasks: [item],
+      repeat: 2,
+      timeoutMs: 30_000,
+      runId: 'direct-test',
+      now: () => (tick += 1000),
+    }),
+  );
+  assert.equal(report.mode, 'scripted');
+  assert.deepEqual(
+    report.results.map((row) => [
+      row.outcome,
+      row.changedFiles,
+      row.wallMs,
+      row.tokensIn,
+      row.tokensOut,
+      row.checks[0]?.exitCode,
+    ]),
+    Array.from({ length: 2 }, () => ['passed', 1, 87, 50, 4, 0]),
+    JSON.stringify(report.results),
+  );
+  assert.equal(compare([report])[0]?.solved, 2);
+  const old = RunReportSchema.parse({ ...report, inputAccounting: undefined });
+  assert.deepEqual(
+    compare([old, report]).map((row) => row.solved),
+    [2, 2],
+  );
+});
+
+test('a failed client leaves a graded edit but cannot solve the task', async (t) => {
+  const { directory, task } = sandbox(t);
+  const peer = join(directory, 'failed.mjs');
+  writeFileSync(
+    peer,
+    `#!/usr/bin/env node
+if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
+import {writeFileSync} from 'node:fs';
+writeFileSync('b.txt','right\\n');
+console.log(JSON.stringify({type:'result',subtype:'error',is_error:true,duration_ms:12,usage:{input_tokens:5,output_tokens:3}}));
+`,
+    { mode: 0o700 },
+  );
+  const report = await runBench({
+    self: directory,
+    workDirectory: createWorkDirectory(),
+    configuration: DIRECT_CONFIGURATION,
+    directExecutable: peer,
+    selection: { family: 'anthropic', model: 'model-a', effort: 'high' },
+    tasks: [task('partial', { hidden: ['check-b.mjs'], checks: [nodeCheck('b', 'check-b.mjs')] })],
+    timeoutMs: 30000,
+    runId: 'partial',
+    now: Date.now,
+  });
+  const [row] = report.results;
+  assert.deepEqual(
+    [row.outcome, row.turn.state, row.changedFiles, row.checks[0]?.exitCode],
+    ['failed', 'failed', 1, 0],
+  );
+});
+
+test('a direct dry run lists the selected snapshot without a home or client', async (t) => {
+  const { directory, task } = sandbox(t);
+  const item = task('dry-direct', { checks: [nodeCheck('a', 'check-a.mjs')] });
+  const tasks = join(directory, 'tasks');
+  mkdirSync(tasks);
+  writeFileSync(join(tasks, 'dry-direct.json'), JSON.stringify(item));
+  const lines: string[] = [];
+  const code = await main(
+    [
+      '--dry-run',
+      '--configuration',
+      DIRECT_CONFIGURATION,
+      '--model',
+      'model-a',
+      '--effort',
+      'high',
+      '--tasks-dir',
+      tasks,
+      '--tasks',
+      item.id,
+    ],
+    (line) => lines.push(line),
+  );
+  assert.equal(code, 0);
+  assert.ok(lines.some((line) => line.includes(item.base)));
+  assert.ok(lines.some((line) => line.includes('model-a') && line.includes('high')));
 });
