@@ -816,4 +816,4 @@ Over three runs each, the slowest test step fell from 10.8 to 7.2 minutes on mac
 
 ## Rule delivery across providers
 
-The writing rules test sends the same button task through scripted OpenAI, Anthropic, Google and xAI peers. Each request must carry the full enabled rules and the same saved design brief, even after the file changes on disk. I check the recorded rule digest and design version on each completed turn. This tests what the controller sends. It cannot measure how a live model follows the instructions.
+The writing rules test sends the same button task through scripted OpenAI, Anthropic, Google and xAI peers. Each request must carry the full enabled rules and the same saved design brief, even after the file changes on disk. I check the recorded rule digest and design version on each completed turn. I read each saved reply back, check the label against the sentence case example and scan its CSS for token violations. It cannot measure how a live model follows the instructions.
