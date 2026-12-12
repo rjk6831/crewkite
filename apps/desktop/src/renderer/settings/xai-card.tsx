@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { connectXaiPreview, setXaiPreview, signOutXaiPreview } from '../thread/commands.ts';
-import { XAI_USAGE_UNREPORTED, xaiUnknownCard, xaiUsageCards } from '../usage-presentation.ts';
+import { XAI_USAGE_UNREPORTED } from '../usage-presentation.ts';
 import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 
 const INCLUDED = 'With credit spending off, turns run on the models the Grok client lists.';
@@ -34,7 +34,6 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
       }
     : undefined;
   const acknowledged = entry?.reason !== 'terms-pending' && (enabled || entry?.connected === true);
-  const usage = xaiUsageCards(entry);
   async function enable(next: boolean) {
     if (!source) return;
     setSaving(true);
@@ -87,12 +86,7 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
       evidence={{
         signIn: entry?.connected ? 'Signed in on this device' : 'Not signed in',
         models: INCLUDED,
-        usage:
-          usage.length > 0
-            ? 'One weekly pool, read from the Grok client.'
-            : connected
-              ? 'Not reported by the Grok client. Run /usage inside grok to see it.'
-              : 'Read after Connect, when the Grok client reports it.',
+        usage: 'Not reported by the Grok client. Run /usage inside grok to see it.',
         blocker: null,
       }}
       main={
@@ -155,14 +149,7 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
           {failure && <p role="status">{failure}</p>}
         </>
       }
-      side={
-        <Allowance
-          label="Grok"
-          cards={usage.length > 0 ? usage : connected ? [xaiUnknownCard()] : []}
-          now={now}
-          none={connected ? XAI_USAGE_UNREPORTED : 'Connect Grok to read its usage.'}
-        />
-      }
+      side={<Allowance label="Grok" cards={[]} now={now} none={XAI_USAGE_UNREPORTED} />}
     />
   );
 }

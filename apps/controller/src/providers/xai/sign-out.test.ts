@@ -8,6 +8,15 @@ const client = {
   executable: '/opt/grok/bin/grok',
 };
 
+// The card, the rail and the picker read the catalog again only on this event.
+function grokCatalogEvents(controller: Awaited<ReturnType<typeof setup>>['controller']) {
+  const heard: unknown[] = [];
+  controller.subscribe((event) => {
+    if (event.type === 'chat.catalog' && event.payload.family === 'xai') heard.push(event.payload);
+  });
+  return heard;
+}
+
 async function connectedGrok(t: Parameters<typeof setup>[0]) {
   const context = await setup(t, {
     schedule: () => () => {},
@@ -28,8 +37,9 @@ async function connectedGrok(t: Parameters<typeof setup>[0]) {
   return context;
 }
 
-test('Sign out on Grok marks the preview not connected and keeps its client and models', async (t) => {
+test('Sign out on Grok marks the preview not connected, keeps its client and models, and tells the card', async (t) => {
   const { controller, command } = await connectedGrok(t);
+  const heard = grokCatalogEvents(controller);
   const result = await controller.execute(
     command('SignOutProvider', { family: 'xai' }, 0) as never,
     'local-owner',
@@ -40,15 +50,18 @@ test('Sign out on Grok marks the preview not connected and keeps its client and 
   assert.deepEqual(after.client, client);
   assert.deepEqual(after.models, ['grok-4.7']);
   assert.equal(after.usage, null);
+  assert.equal(heard.length, 1);
 });
 
-test('a Check again that fails reports why and leaves Grok not connected', async (t) => {
+test('a Check again that fails reports why, leaves Grok not connected and tells the card', async (t) => {
   const { controller, command } = await connectedGrok(t);
+  const heard = grokCatalogEvents(controller);
   const result = await controller.execute(command('ConnectXai', {}, 0) as never, 'local-owner');
   assert.equal(result.outcome, 'blocked');
   assert.equal(result.reason, 'client-missing');
   assert.equal(result.next, 'Grok Build is not installed on this Mac.');
   assert.equal(controller.store.xaiSetup().connected, false);
+  assert.equal(heard.length, 1);
 });
 
 test('a saved Grok row from before capabilities and probe still reads', async (t) => {

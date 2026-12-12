@@ -25,8 +25,8 @@ export const XaiSetupSchema = z.strictObject({
     .nullable(),
   proofId: proofId.nullable().default(null),
   /**
-   * The last plan limit from `grok usage --json`. Null when that command did not report one.
-   * remainingPercent is what is left of the one shared pool.
+   * Not written. The Grok client hands CrewKite no plan usage. The field stays so a row saved by
+   * an earlier build still parses.
    */
   usage: z
     .strictObject({

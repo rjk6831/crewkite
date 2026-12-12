@@ -344,24 +344,9 @@ function xai(input: ChatCatalogInput): Entry {
           : hasClient || input.xaiDetected?.client
             ? 'connect-required'
             : 'client-missing',
-    remaining: xaiRemaining(setup?.usage ?? null, input.nowMs),
+    // The Grok client hands CrewKite no plan usage, so Grok has no window to show.
+    remaining: [],
   };
-}
-
-/** One weekly pool from the plan limit. A reset that has passed is not a reading. */
-function xaiRemaining(usage: XaiSetup['usage'], nowMs: number): Entry['remaining'] {
-  if (!usage) return [];
-  const resets = Date.parse(usage.resetsAt);
-  if (!Number.isFinite(resets) || resets <= nowMs) return [];
-  return [
-    {
-      windowId: 'weekly',
-      label: 'weekly',
-      percent: usage.remainingPercent,
-      resetsAt: usage.resetsAt,
-      observedAt: usage.observedAt,
-    },
-  ];
 }
 
 function local(input: ChatCatalogInput): Entry {
