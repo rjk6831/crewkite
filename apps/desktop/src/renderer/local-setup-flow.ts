@@ -23,7 +23,8 @@ export const setupReasons: Record<NonNullable<LocalSetup['reason']>, string> = {
   'generation-active':
     'A Local generation is active. Stop its task before changing this connection.',
   'generation-unknown': 'Local generation ownership is unknown. Connection changes remain blocked.',
-  'capability-unavailable': 'The native Local connection input is unavailable.',
+  'capability-unavailable':
+    'The runtime asks for a token, and this build of CrewKite cannot take one. Turn off Require Authentication in the Local app, or use the installed CrewKite app.',
   'setup-unavailable': 'The Local setup is unavailable. Reconnect to recover current status.',
   'qualification-pending': 'Connected. The loaded model is eligible for chat.',
 };

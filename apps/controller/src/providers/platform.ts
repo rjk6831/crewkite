@@ -50,6 +50,10 @@ export const LOCAL_TOKEN_SETUP_NOTICE =
 export const LOCAL_SERVER_WANTS_TOKEN =
   'The server asks for a token, and this preview supports token entry only on macOS, so turn off authentication in the server or use a Mac.';
 
+/** The setup line when a runtime asks for a token and this build has no token input helper. */
+export const LOCAL_TOKEN_NEEDS_INPUT =
+  'The runtime asks for a token, and this build of CrewKite cannot take one. Turn off Require Authentication in the Local app, or use the installed CrewKite app.';
+
 /** The refusal for Local token mode, or null where the macOS input helper can run. */
 export function localTokenRefusal(platform: string = process.platform): string | null {
   return platform === 'darwin' ? null : LOCAL_TOKEN_NEEDS_MACOS;
