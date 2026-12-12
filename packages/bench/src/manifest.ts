@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { commandWords } from '@crewkite/contracts';
 import { z } from 'zod';
@@ -101,11 +101,18 @@ export const TaskSchema = z
   .superRefine((task, context) => {
     for (const command of task.visibleChecks ?? []) {
       const words = commandWords(command);
-      if (!words || namesHidden(command, task.hidden))
+      const explicitFile =
+        words &&
+        words[0] === 'node' &&
+        (words.length === 2 || (words.length === 3 && words[1] === '--test')) &&
+        /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.[cm]?[jt]sx?$/.test(words.at(-1) ?? '') &&
+        relativePath.safeParse(words.at(-1)).success;
+      if (!words || namesHidden(command, task.hidden) || (task.hidden.length && !explicitFile))
         context.addIssue({
           code: 'custom',
           path: ['visibleChecks'],
-          message: 'Use a plain command without hidden paths.',
+          message:
+            'Use a plain command without hidden paths. For a hidden suite, name one visible Node file per command.',
         });
     }
     if (task.hidden.length > 0 && !task.solution)
@@ -137,7 +144,15 @@ export const namesHidden = (command: string, hidden: string[]) =>
 /** Never copy a hidden test command or its assertion filter into the controller prompt. */
 export function visibleTests(task: Task, project: string): string[] {
   if (task.visibleChecks)
-    return task.visibleChecks.map((command) => command.trim().split(/\s+/).join(' '));
+    return task.visibleChecks.map((command) => {
+      const words = command.trim().split(/\s+/);
+      if (
+        task.hidden.length &&
+        !lstatSync(join(project, words.at(-1) ?? ''), { throwIfNoEntry: false })?.isFile()
+      )
+        throw new Error('A visible command must name a regular file on the base.');
+      return words.join(' ');
+    });
   return task.checks.flatMap(({ command, args }) => {
     const line = [command, ...args].join(' ');
     if (commandWords(line)?.length !== args.length + 1) return [];

@@ -712,25 +712,30 @@ async function sendAndWait(
   }
   let end = await follow.done.finally(follow.stop);
   // Allow only the controller's pinned checks. A changed command or a client ask stops work.
-  if (end.state === 'waiting' && end.on === 'checks') {
+  const approved = new Set<string>();
+  while (
+    end.state === 'waiting' &&
+    end.on === 'checks' &&
+    options.now() - began < options.timeoutMs
+  ) {
     const pending = await api.thread(taskId);
     const ask = pending.thread.checks?.ask;
     // A check ask belongs to the thread. The controller matches its request ID across lanes.
     const turnId = pending.turns.at(-1)?.id;
-    if (ask && !ask.changed.length && turnId) {
-      await api.run('ResolveChatPermission', {
-        taskId,
-        turnId,
-        requestId: ask.requestId,
-        choice: 'allow-thread',
-      });
-      const resumed = followWorkflow(source, await api.thread(taskId), {
-        since,
-        deadlineMs: Math.max(1, options.timeoutMs - (options.now() - began)),
-        clock,
-      });
-      end = await resumed.done.finally(resumed.stop);
-    }
+    if (!ask || ask.changed.length || !turnId || approved.has(ask.requestId)) break;
+    approved.add(ask.requestId);
+    await api.run('ResolveChatPermission', {
+      taskId,
+      turnId,
+      requestId: ask.requestId,
+      choice: 'allow-thread',
+    });
+    const resumed = followWorkflow(source, await api.thread(taskId), {
+      since,
+      deadlineMs: Math.max(1, options.timeoutMs - (options.now() - began)),
+      clock,
+    });
+    end = await resumed.done.finally(resumed.stop);
   }
   const timedOut = end.state === 'blocked' && end.reason === 'deadline';
   // The wall time of a workflow that hit the limit is the limit, not the wait for it to stop.

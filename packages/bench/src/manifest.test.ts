@@ -133,3 +133,17 @@ test('a task can name a test script without exposing a hidden suite', () => {
   assert.deepEqual(visibleTests(task, import.meta.dirname), ['pnpm test']);
   assert.deepEqual(visibleTests({ ...task, hidden: ['hidden.test.ts'] }, import.meta.dirname), []);
 });
+
+test('a hidden overlay on an existing file rules out test discovery in a visible command', () => {
+  for (const command of [
+    'node --test',
+    'pnpm test',
+    'node --test *.test.ts',
+    'node --test ./manifest.test.ts',
+  ]) {
+    assert.throws(
+      () => TaskSchema.parse({ ...valid, hidden: ['manifest.test.ts'], visibleChecks: [command] }),
+      /hidden paths/,
+    );
+  }
+});

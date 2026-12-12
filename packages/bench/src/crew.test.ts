@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, type TestContext, test } from 'node:test';
-import { ChatCrewSchema } from '@crewkite/contracts';
+import { ChatCrewSchema, ChatTurnSchema } from '@crewkite/contracts';
 import { main } from './cli.ts';
 import {
+  crewRecord,
   crewSetup,
   insidePlanProblem,
   parseCrew,
@@ -470,4 +471,33 @@ test('Solo counts gate fixes and a failed visible check cannot pass on grading a
   );
   assert.equal(report.results[0]?.tokensIn, 40);
   assert.equal(report.results[0]?.tokensOut, 20);
+});
+
+test('read-only lanes contribute tokens and overlapping turns count once toward elapsed time', () => {
+  const lane = (sequence: number, role: 'ask' | 'assistant', start: number, end: number) =>
+    ChatTurnSchema.parse({
+      id: `trn_${String(sequence).padStart(26, '0')}`,
+      taskId: `tsk_${'0'.repeat(26)}`,
+      userMessageId: `msg_${'0'.repeat(26)}`,
+      assistantMessageId: null,
+      failure: null,
+      sequence,
+      role,
+      slice: sequence + 1,
+      selection: { family: 'openai', model: 'model-a', effort: 'medium' },
+      startedAt: new Date(start).toISOString(),
+      endedAt: new Date(end).toISOString(),
+      state: 'done',
+      tokens: { input: 10, output: 4, cacheRead: null, cacheWrite: null },
+      spend: null,
+    });
+  const result = crewRecord(
+    [lane(0, 'assistant', 0, 100), lane(1, 'ask', 50, 125), lane(2, 'assistant', 250, 300)],
+    [],
+    new Date(300).toISOString(),
+    [],
+  );
+  assert.equal(result.crew.turns.length, 3);
+  assert.equal(result.tokensIn, 30);
+  assert.equal(result.wallMs, 175);
 });

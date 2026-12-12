@@ -289,7 +289,7 @@ export function crewRecord(
 ) {
   const replies = new Map(messages.map((message) => [message.id, message.text]));
   const main = turns
-    .filter((turn) => turn.role !== 'ask')
+    .filter((turn) => turn.role !== 'ask' || turn.slice !== undefined)
     .sort((left, right) => left.sequence - right.sequence);
   const ms = (turn: ChatTurn) =>
     Math.max(0, Date.parse(turn.endedAt ?? endedAt) - Date.parse(turn.startedAt));
@@ -333,10 +333,18 @@ export function crewRecord(
       end: next ? 'resumed' : 'run-ended',
     });
   });
+  // Parallel lanes overlap. Count each millisecond of work once and leave gaps to the stalls.
+  let wallMs = 0;
+  let through = -Infinity;
+  for (const turn of main) {
+    const end = Date.parse(turn.endedAt ?? endedAt);
+    wallMs += Math.max(0, end - Math.max(through, Date.parse(turn.startedAt)));
+    through = Math.max(through, end);
+  }
   return {
     crew,
     stalls,
-    wallMs: crew.turns.reduce((total, turn) => total + turn.wallMs, 0),
+    wallMs,
     ...tokenTotals(main),
     // Subscription turns carry no spend. Credit spending is off for a run, so none went past the plan.
     spendUsd: main.every((turn) => turn.spend === null) ? 0 : null,
