@@ -142,8 +142,8 @@ export async function discoverNative(
       instanceReference: live ? id : null,
       vision: info.capabilities.includes('vision'),
       trainedForToolUse: info.capabilities.includes('tools'),
-      maxContextLength: max,
-      contextLimit: limit ?? undefined,
+      ...(max ? { maxContextLength: max } : {}),
+      ...(limit ? { contextLimit: limit } : {}),
     });
   }
   const base = {
@@ -156,7 +156,7 @@ export async function discoverNative(
   return {
     observation: LocalModelObservationSchema.parse({
       ...base,
-      observationHash: hashCanonical(JSON.parse(JSON.stringify(base))),
+      observationHash: hashCanonical(base),
     }),
     thinking,
   };

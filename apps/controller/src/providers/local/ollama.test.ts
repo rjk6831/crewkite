@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { canonicalJson } from '@crewkite/contracts';
 import { estimateTokens } from './ollama.ts';
 import { connectOpenAiModel, readOpenAiObservation } from './openai-compat.ts';
 
@@ -39,6 +40,7 @@ function runtime(chat: (body: unknown) => void = () => {}): typeof fetch {
 }
 test('only resident local models qualify even when listed after eight cold models', async () => {
   const observed = await readOpenAiObservation(endpoint, runtime());
+  assert.doesNotThrow(() => canonicalJson(observed));
   assert.equal(observed.residentLlms, 1);
   assert.deepEqual(
     observed.models
