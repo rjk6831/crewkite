@@ -146,6 +146,17 @@ export function ClientRecord({
   // The local runtime is not a coding client; its card shows the record only when it reported one.
   if (family === 'local' && !status.probe && !status.capabilities?.length) return null;
   const probe = status.probe?.replace(/^Self-test of [^:]+:\s*/, '');
+  // Grok's Connect is its self-test: initialize, sign-in and a new session, with no prompt. Its
+  // setup record keeps the model list and no capability list, so one line says that.
+  if (family === 'xai' && !probe && !status.capabilities?.length)
+    return (
+      <div className="facts-grid compact">
+        <Fact
+          label="Self-test"
+          value="Connect checks the sign-in and opens a session without a prompt. Capabilities are not stored yet."
+        />
+      </div>
+    );
   return (
     <div className="facts-grid compact">
       <Fact
