@@ -5,6 +5,7 @@ import { hashCanonical } from '@crewkite/contracts/hash';
 import type { ChatInput, LLMActionOpts, Tool } from '@lmstudio/sdk';
 import type { z } from 'zod';
 import type { LoadedModelLike, LocalConnect } from './chat.ts';
+import { discoverNative, estimateTokens, frame } from './ollama.ts';
 
 // Local over any OpenAI-compatible server: Ollama, llama.cpp, vLLM and LM Studio's own /v1 routes.
 // The server lists models at /v1/models and answers /v1/chat/completions. It reports no tokenizer
@@ -168,7 +169,12 @@ export async function readOpenAiObservation(
   signal?: AbortSignal,
   resolve?: Resolve,
 ): Promise<Observation> {
-  return openAiObservation(await listOpenAiModels(endpoint, fetcher, signal, resolve));
+  await assertLocalHost(endpoint, resolve ?? systemResolve);
+  const native = await discoverNative(endpoint, fetcher, signal);
+  return (
+    native?.observation ??
+    openAiObservation(await listOpenAiModels(endpoint, fetcher, signal, resolve))
+  );
 }
 
 type Round = {
@@ -179,6 +185,7 @@ type Round = {
   promptTokens?: number;
   completionTokens?: number;
   firstTokenSec?: number;
+  seconds?: number;
 };
 
 const STOP_REASONS: Record<string, string> = {
@@ -193,12 +200,42 @@ async function streamRound(
   response: Response,
   onText: (kind: 'reasoning' | 'none', text: string) => void,
   began: number,
+  native: boolean,
 ): Promise<Round> {
   const round: Round = { content: '', reasoning: '', calls: [], finish: null };
   if (!response.body) throw Error('The server sent no stream.');
   const decoder = new TextDecoder();
   let buffer = '';
   const take = (line: string) => {
+    if (native) {
+      if (!line) return;
+      const event = frame.parse(JSON.parse(line));
+      if (event.error) throw Error(event.error);
+      const message = event.message;
+      for (const [kind, part] of [
+        ['reasoning', message?.thinking],
+        ['none', message?.content],
+      ] as const) {
+        if (!part) continue;
+        round.firstTokenSec ??= (Date.now() - began) / 1000;
+        if (kind === 'reasoning') round.reasoning += part;
+        else round.content += part;
+        onText(kind, part);
+      }
+      for (const call of message?.tool_calls ?? [])
+        round.calls.push({
+          id: '',
+          name: call.function.name,
+          arguments: JSON.stringify(call.function.arguments),
+        });
+      if (event.done) {
+        round.finish = event.done_reason ?? 'stop';
+        round.promptTokens = event.prompt_eval_count;
+        round.completionTokens = event.eval_count;
+        if (event.eval_duration) round.seconds = event.eval_duration / 1e9;
+      }
+      return;
+    }
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
     if (!data || data === '[DONE]') return;
@@ -247,6 +284,7 @@ async function streamRound(
     }
   }
   take(buffer.trim());
+  if (native && !round.finish) throw Error('Local closed the stream before completion.');
   round.calls = round.calls.filter(Boolean);
   return round;
 }
@@ -254,6 +292,8 @@ async function streamRound(
 type WireMessage = {
   role: string;
   content: string | null;
+  images?: string[];
+  tool_name?: string;
   tool_calls?: unknown[];
   tool_call_id?: string;
 };
@@ -267,14 +307,19 @@ export function openAiModel(
   endpoint: string,
   model: string,
   fetcher: Fetch = fetch,
+  native?: { context: number; thinking: boolean; tools: boolean },
 ): LoadedModelLike {
+  const estimate = estimateTokens();
   return {
-    // shortcut: no tokenizer route exists. Three bytes a token never undercounts text and code.
+    // shortcut: no tokenizer route exists. Start at three bytes per token and adjust for measured prompts.
     // Upgrade: ask the server for a count where it offers one (llama.cpp POST /tokenize).
-    countTokens: async (text) => Math.ceil(Buffer.byteLength(text) / 3),
+    countTokens: async (text) => estimate.count(text),
     act: async (chat: ChatInput, tools: Tool[], options: LLMActionOpts) => {
       const messages: WireMessage[] = (Array.isArray(chat) ? chat : []).map((entry) => ({
         role: String(entry.role),
+        ...(native && 'images' in entry && Array.isArray(entry.images)
+          ? { images: entry.images.map((image) => String(image)) }
+          : {}),
         content: typeof entry.content === 'string' ? entry.content : '',
       }));
       const definitions = tools.flatMap((tool) =>
@@ -293,7 +338,7 @@ export function openAiModel(
       );
       const signal = options.signal ?? new AbortController().signal;
       const maxRounds = options.maxPredictionRounds ?? 1;
-      let withTools = definitions.length > 0;
+      let withTools = definitions.length > 0 && (!native || native.tools);
       // The chat adapter keys its tool cards by this number, so it counts across rounds.
       let callNumber = 0;
       for (let round = 0; round < maxRounds; round++) {
@@ -301,15 +346,31 @@ export function openAiModel(
         const offer = withTools && round < maxRounds - 1;
         const began = Date.now();
         const request = (tooled: boolean) =>
-          fetcher(`${endpoint}/v1/chat/completions`, {
+          fetcher(endpoint + (native ? '/api/chat' : '/v1/chat/completions'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
               model,
               messages,
               stream: true,
-              stream_options: { include_usage: true },
-              ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+              ...(native
+                ? {
+                    keep_alive: '30m',
+                    options: { num_ctx: native.context, num_predict: options.maxTokens },
+                    ...(native.thinking
+                      ? { think: model.includes('gpt-oss') ? 'low' : false }
+                      : {}),
+                    ...(!tooled &&
+                    options.structured &&
+                    'type' in options.structured &&
+                    options.structured.type === 'json'
+                      ? { format: options.structured.jsonSchema }
+                      : {}),
+                  }
+                : {
+                    stream_options: { include_usage: true },
+                    ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+                  }),
               ...(tooled ? { tools: definitions } : {}),
             }),
             signal,
@@ -345,7 +406,15 @@ export function openAiModel(
             });
           },
           began,
+          !!native,
         );
+        if (native && result.promptTokens)
+          estimate.observe(
+            messages.reduce((n, m) => n + Buffer.byteLength(m.content ?? ''), 0),
+            result.promptTokens,
+          );
+        if (native && result.calls.length && (!offer || !withTools || result.finish !== 'stop'))
+          throw Error('Local returned an incomplete or unsolicited tool call.');
         const calls = result.calls.filter((call) => call.name);
         const assistantCalls = calls.map((call, index) => ({
           id: call.id || `call_${round}_${index}`,
@@ -368,13 +437,18 @@ export function openAiModel(
           : (STOP_REASONS[result.finish ?? ''] ?? 'failed');
         messages.push({
           role: 'assistant',
-          content: result.content || null,
+          content: result.content || (native ? '' : null),
           ...(calls.length
             ? {
                 tool_calls: assistantCalls.map((call) => ({
-                  id: call.id,
+                  ...(native ? {} : { id: call.id }),
                   type: 'function',
-                  function: { name: call.name, arguments: call.arguments || '{}' },
+                  function: {
+                    name: call.name,
+                    arguments: native
+                      ? asked[assistantCalls.indexOf(call)].parsed
+                      : call.arguments || '{}',
+                  },
                 })),
               }
             : {}),
@@ -424,7 +498,11 @@ export function openAiModel(
             }
           }
           answers.push({ id: call.id, content: answer });
-          messages.push({ role: 'tool', tool_call_id: call.id, content: answer });
+          messages.push({
+            role: 'tool',
+            ...(native ? { tool_name: call.name } : { tool_call_id: call.id }),
+            content: answer,
+          });
         }
         options.onMessage?.({
           getRole: () => 'assistant',
@@ -445,7 +523,7 @@ export function openAiModel(
           } as never);
         options.onRoundEnd?.(round);
         const predicted = result.completionTokens ?? streamed;
-        const seconds = (Date.now() - began) / 1000;
+        const seconds = result.seconds ?? (Date.now() - began) / 1000;
         options.onPredictionCompleted?.({
           nonReasoningContent: result.content,
           reasoningContent: result.reasoning,
@@ -479,9 +557,39 @@ export async function connectOpenAiModel(input: {
   endpoint: string;
   model: string;
   fetch?: Fetch;
+  contextWindow?: number;
+  requireNative?: boolean;
   signal?: AbortSignal;
 }): ReturnType<LocalConnect> {
   const fetcher = input.fetch ?? fetch;
+  await assertLocalHost(input.endpoint, systemResolve);
+  const native = await discoverNative(input.endpoint, fetcher, input.signal);
+  if (native) {
+    const ready = native.observation.models.filter((m) => m.state === 'loaded-eligible');
+    const chosen = ready.find((m) => m.identity.modelKey === input.model) ?? ready[0];
+    if (!chosen?.contextLength) throw Error('Load a Local model and refresh the model list.');
+    const modelKey = chosen.identity.modelKey;
+    const contextLength =
+      input.contextWindow && modelKey === input.model
+        ? Math.min(input.contextWindow, chosen.contextLimit ?? chosen.contextLength)
+        : chosen.contextLength;
+    return {
+      model: openAiModel(input.endpoint, modelKey, fetcher, {
+        context: contextLength,
+        thinking: native.thinking.has(modelKey),
+        tools: !!chosen.trainedForToolUse,
+      }),
+      contextLength,
+      structuredOutput: true,
+      reasoningBudget: false,
+      modelKey,
+      fellBack: modelKey !== input.model,
+      vision: !!chosen.vision,
+      files: { prepareImageBase64: async (_name, data) => data as never },
+      dispose: async () => {},
+    };
+  }
+  if (input.requireNative) throw Error('The Local runtime changed. Refresh the model list.');
   const listed = await listOpenAiModels(input.endpoint, fetcher, input.signal);
   const requested = listed.find((entry) => entry.id === input.model);
   const chosen = requested ?? listed[0];

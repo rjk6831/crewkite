@@ -62,6 +62,7 @@ const environment = {
   HOME: trial,
   TMPDIR: temp,
   LOCAL_PROOF_CANDIDATE_COMMIT: commit,
+  LOCAL_PROOF_CONTEXT: process.env.LOCAL_PROOF_CONTEXT ?? '8192',
 };
 const accessProbe = `
   import assert from 'node:assert/strict';

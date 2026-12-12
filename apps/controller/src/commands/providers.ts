@@ -1471,7 +1471,7 @@ export class ProviderCommands {
       observation: control.observation,
       observedAt: control.observedAt,
       ...(control.observationStale ? { observationStale: true as const } : {}),
-      contextTokens: choice?.contextLength ?? null,
+      contextTokens: choice ? (control.selection?.contextWindow ?? choice.contextLength) : null,
       availableMemoryBytes: control.availableMemoryBytes,
       selection: control.selection,
       reason,
@@ -1658,6 +1658,8 @@ export class ProviderCommands {
         !control.observation ||
         control.observationStale ||
         command.payload.observationHash !== control.observation.observationHash ||
+        (command.payload.contextWindow !== undefined &&
+          (!picked?.contextLimit || command.payload.contextWindow > picked.contextLimit)) ||
         !picked
       )
         return { outcome: 'blocked', reason: 'local-selection-stale' };
@@ -1793,7 +1795,16 @@ export class ProviderCommands {
         retainedSelection(control.selectedModelKey, next, false) ??
         (control.selectedModelKey === null && eligible.length === 1 ? eligible[0] : null);
       const selection = kept
-        ? { selectionId: kept.selectionId, observationHash: next.observationHash }
+        ? {
+            selectionId: kept.selectionId,
+            observationHash: next.observationHash,
+            ...(kept.contextLimit &&
+            control.selection?.contextWindow &&
+            control.selection.contextWindow <= kept.contextLimit &&
+            kept.selectionId === control.selection.selectionId
+              ? { contextWindow: control.selection.contextWindow }
+              : {}),
+          }
         : null;
       this.saveLocal({
         ...control,
