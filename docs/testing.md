@@ -251,6 +251,8 @@ The renderer's plan card table adds a blocked row that can run again and a row t
 
 ## Google connection
 
+The [Google API tests](../apps/controller/src/providers/google/api.test.ts) use a synthetic key and an injected HTTP transport. A controller with real SQLite admits an assigned turn, counts its estimate and refuses the next turn at budget. Other cases cover late proofs, incomplete usage, a rejected key and Stop. The CLI sends an explicitly named model on an assigned thread with the subscription signed out. An unassigned turn still reaches ACP.
+
 The controller test in `apps/controller/src/commands/google-terms.test.ts` reads a home with no acknowledgement and homes with both versions of the old record. It checks that the record survives and grants no permission to start setup or read quota. The ACP test starts setup with explicit consent and no acknowledgement. The renderer tests cover the five steps, retries and readiness. The chat service runs a scripted turn without an acknowledgement.
 
 ## Local thread read room

@@ -81,6 +81,7 @@ const readCommands = new Set([
   'ExportResults',
   'InspectSource',
   'SearchChatHistory',
+  'SupplyGoogleApiKey',
 ]);
 // Chat mutations carry revision zero, as the desktop's do. The controller does not race chat
 // commands on the task revision.
@@ -181,8 +182,8 @@ export function chatClient(
     /** The crews saved in the desktop's Settings and the default. The desktop edits them. */
     readCrews: (): Promise<SavedCrewsRead> => read('ReadSavedCrews', {}, SavedCrewsReadSchema),
     /** The billing connections, their spend and the sign-in line of each API connection. */
-    readConnections: (): Promise<ConnectionsRead> =>
-      read('ReadConnections', {}, ConnectionsReadSchema),
+    readConnections: (taskId?: string): Promise<ConnectionsRead> =>
+      read('ReadConnections', taskId ? { taskId } : {}, ConnectionsReadSchema),
     readNotes: (projectId: string): Promise<ProjectNotesRead> =>
       read('ReadProjectNotes', { projectId }, ProjectNotesReadSchema),
     /** A note change answers with a small record, so these read the list again. */

@@ -19,7 +19,7 @@ const command = (name: string, payload: object): Command =>
     command: name,
     payload,
   });
-// The two token commands carry no expected revision.
+// Commands supplying secrets carry no expected revision.
 const token = (name: string, payload: object): Command =>
   CommandSchema.parse({
     protocol: 1,
@@ -49,6 +49,15 @@ test('main sends an import by path only for a path it gave the window', () => {
     ['other commands pass', command('RenameChatThread', { taskId, title: 'Plan' }), true],
     ['the window cannot read the Local token', token('ReadLocalToken', {}), false],
     ['the window cannot supply a Local token', token('SupplyLocalToken', { token: 'abc' }), false],
+    [
+      'the window cannot supply a Google API key',
+      token('SupplyGoogleApiKey', {
+        connectionId: 'con_01KA0000000000000000000002',
+        apiKey: 'fixture-only-google-key',
+        consent: 'paid-project',
+      }),
+      false,
+    ],
     [
       'the window cannot supply MCP servers',
       token('SupplyMcpServers', { servers: [], threads: {} }),

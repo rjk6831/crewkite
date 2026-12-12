@@ -664,6 +664,7 @@ const PACKET_TRANSCRIPT_BYTES = 24 * 1024;
 const EARLIER_FILES = 32;
 const EARLIER_FILE_LINE_BYTES = 8 * 1024;
 const PACKET_ENTRY_CHARACTERS = 8000;
+const isGoogleApi = (turn: ChatTurn) => turn.selection.family === 'google' && !!turn.connectionId;
 // Families whose client keeps a native session between turns. Local rebuilds each turn from the
 // thread's history, so it never falls behind the thread.
 const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google']);
@@ -4504,7 +4505,7 @@ export class ChatService {
       effort: turn.selection.effort,
       role: turn.role,
     });
-    if (request.threadTools === false && turn.selection.family !== 'local')
+    if (request.threadTools === false && turn.selection.family !== 'local' && !isGoogleApi(turn))
       this.toolsDown(turn, live);
     for (const message of request.mcp?.notes ?? [])
       this.record(turn, live, {
@@ -4651,19 +4652,23 @@ export class ChatService {
     const side = asked && !lane;
     const planning = turn.role === 'orchestrator' && !lane;
     const family = turn.selection.family;
+    const googleApi = isGoogleApi(turn);
     const localLane = lane && family === 'local';
     const coldLocal = family === 'local' && history.length === 0 && !turn.handoffFrom && !rerun;
     let carries =
       !!turn.handoffFrom || rerun || (!coldLocal && ((asked && !localLane) || planning));
     // One answer per turn. The packet, the client's MCP config and the notice all follow it.
     // Local reads the thread through functions, and its adapter drops the line when it has no reader.
-    const threadTools = family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.();
+    const threadTools =
+      !googleApi && (family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.());
     const pending = turn.handoffFrom ? this.pendingHandoff(task.id) : null;
     let reason: HandoffReason =
       pending?.reason ?? (asked ? 'ask' : planning ? 'plan' : rerun ? 'rerun' : 'manual');
     // A native session holds one model, so another model of the family starts a new session.
     const kept =
-      writer && !fresh && !lane ? thread.sessions.find((value) => value.family === family) : null;
+      !googleApi && writer && !fresh && !lane
+        ? thread.sessions.find((value) => value.family === family)
+        : null;
     let session =
       kept && this.sessionModel(task.id, kept, turn.sequence) === turn.selection.model
         ? kept
@@ -4888,15 +4893,17 @@ export class ChatService {
       allowanceLeft: connection?.billingMode === 'api' ? null : this.allowanceLeft(turn),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
-      mcp: this.deps.mcp?.compose({
-        family,
-        taskId: task.id,
-        permissionPolicy,
-        permissionGrants,
-        readOnly: !writer,
-      }),
+      mcp: googleApi
+        ? undefined
+        : this.deps.mcp?.compose({
+            family,
+            taskId: task.id,
+            permissionPolicy,
+            permissionGrants,
+            readOnly: !writer,
+          }),
       deadlineMs: TURN_DEADLINE_MS,
-      environment: this.deps.resolveEnvironment(turn.selection.family),
+      environment: googleApi ? {} : this.deps.resolveEnvironment(turn.selection.family),
       now: () => Date.parse(this.deps.now()),
     };
   }
@@ -5237,7 +5244,7 @@ export class ChatService {
     }
     if (turn) this.settleCopy(turnId, seen);
     if (turn) this.deps.turnUsage?.settled(turnId);
-    if (turn && !this.closed)
+    if (turn && !this.closed && !isGoogleApi(turn))
       try {
         this.deps.onTurnSettled?.(turn.selection.family, turn.taskId);
       } catch {
@@ -5395,9 +5402,9 @@ export class ChatService {
     this.plans.stoppedResolve(turn.id);
     // The provider's limit line is for a turn it received. A turn the schedule's limit kept back
     // was never sent, and its own line says why.
-    if (end.stopReason === 'limit' && end.spend !== null)
+    if (end.stopReason === 'limit' && end.spend !== null && !isGoogleApi(turn))
       this.appendLimitLine(task, turn, end.failure);
-    if (end.state === 'done' && this.allowanceSpent(turn))
+    if (end.state === 'done' && !isGoogleApi(turn) && this.allowanceSpent(turn))
       this.appendEntry(task, {
         kind: 'chat-system',
         author: { kind: 'system', turnId: turn.id },
@@ -7179,10 +7186,16 @@ export class ChatService {
     mode?: 'recorded',
     slice?: number,
   ): ChatModelSelection | CommandResult {
-    const selection = wanted
-      ? this.deps.resolveSelection(task.id, wanted, mode)
-      : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
-        this.deps.resolveSelection(task.id, undefined, mode));
+    // An ACP model with the same name can have a different default effort.
+    const chosen = wanted ?? thread.selection;
+    const selection =
+      chosen?.family === 'google' &&
+      this.route(task.id, role, 'google', slice)?.backend === 'google-api'
+        ? chosen
+        : wanted
+          ? this.deps.resolveSelection(task.id, wanted, mode)
+          : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
+            this.deps.resolveSelection(task.id, undefined, mode));
     if (!selection)
       return wanted
         ? blocked('selection-unavailable', 'Pick a provider and model in the composer.')
@@ -7544,7 +7557,11 @@ export class ChatService {
     // the path a family switch takes, and the thread says why. An effort change alone resumes.
     const session = thread.sessions.find((value) => value.family === selection.family);
     const before =
-      own && !handoffFrom && session && RESUMING.has(selection.family)
+      own &&
+      !handoffFrom &&
+      session &&
+      connection?.backend !== 'google-api' &&
+      RESUMING.has(selection.family)
         ? this.sessionModel(task.id, session, sequence)
         : null;
     if (before && before !== selection.model) {

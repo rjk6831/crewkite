@@ -21,8 +21,7 @@ import type { Store } from '../store/index.ts';
 // Billing connections (ADR 0056). Each family has its own route: its subscription sign-in, or
 // Local, which bills nothing. An API connection runs a turn only for the thread or the role the
 // person assigned it to. The catalog never counts one as connected, so no ranking, default or
-// preselect reaches it, and an automatic move never lands on one. The client keeps the
-// credential; nothing here holds a key.
+// preselect reaches it, and an automatic move never lands on one. The connection records hold no keys.
 
 type Refusal = Extract<ChatAdmission, { outcome: 'refused' }>;
 const NEXT = 'Reconnect it in Settings, or clear its assignment for this thread or role.';
@@ -42,7 +41,10 @@ export function connectionRefusal(
     outcome: 'refused',
     reason: 'provider-not-ready',
     message,
-    next: NEXT,
+    next:
+      connection.backend === 'google-api'
+        ? 'Run crewkite connections for the Google API sign-in block, or clear the assignment.'
+        : NEXT,
   });
   if (!modes.includes(connection.billingMode))
     return refused(
@@ -365,7 +367,7 @@ export class Connections {
     // The person can run a connection's sign-in line again at any time. One that cannot be built
     // leaves only its own line out.
     const loginLines = connections.flatMap((connection) => {
-      if (connection.billingMode === 'local' || connection.backend !== 'native-client') return [];
+      if (connection.billingMode === 'local') return [];
       try {
         return [{ connectionId: connection.connectionId, line: this.client.loginLine(connection) }];
       } catch {
@@ -402,7 +404,7 @@ export class Connections {
    * second account, as for the first sign-in (ADR 0051). Restoring never starts work.
    */
   add(
-    family: ConnectionFamily,
+    family: ConnectionFamily | 'google',
     label: string | undefined,
     billingMode: 'subscription' | 'api' = 'api',
   ) {
@@ -412,7 +414,10 @@ export class Connections {
         'connections-full',
         `CrewKite keeps at most ${MAX_CONNECTIONS} connections. Forget one first.`,
       );
-    if (billingMode === 'subscription' && !this.client.secondAccount?.(family))
+    if (
+      billingMode === 'subscription' &&
+      (family === 'google' || !this.client.secondAccount?.(family))
+    )
       throw new ConnectionsRefused(
         'second-account-unavailable',
         'A second account is not available for this provider in this build.',
@@ -427,7 +432,7 @@ export class Connections {
     const connection: Connection = {
       connectionId,
       family,
-      backend: 'native-client',
+      backend: family === 'google' ? 'google-api' : 'native-client',
       billingMode,
       profileId: `${prefix}-${connectionId.slice(4).toLowerCase()}`,
       ...(label ? { label } : {}),
@@ -577,7 +582,13 @@ export class Connections {
   }
 
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
-    return this.put({ ...this.find(connectionId), keepConnected });
+    const connection = this.find(connectionId);
+    if (connection.backend === 'google-api' && keepConnected)
+      throw new ConnectionsRefused(
+        'profile-unavailable',
+        'Google API keys last until disconnect or controller shutdown.',
+      );
+    return this.put({ ...connection, keepConnected });
   }
 
   /**

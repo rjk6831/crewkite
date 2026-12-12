@@ -4,13 +4,13 @@ This page says how CrewKite stands with each provider: how you sign in, what Cre
 
 ## What CrewKite never does
 
-These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) records the rule.
+[ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) covers subscription routes. [Proposed ADR 0080](adr/0080-google-api-session.md) covers the Google API connection.
 
-- It handles no provider token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token. The token of a Local model server on your own machine is the one secret CrewKite can keep, and only if you ask, as the Local section says.
-- It runs no proxy. The controller sends no request to a hosted provider's API. Its only requests toward a provider's hosts download the clients' published builds, and they carry no credentials. The clients make their own requests, to their own provider.
+- It never reads a provider client's credential files. Subscription sign-ins stay with the clients. The Google API connection takes a dedicated project key in memory. Only Local can save a token on this device, with permission.
+- It runs no proxy. The Google API connection sends a model lookup and assigned text requests directly to Google. Subscription clients make their own requests.
 - It modifies no client. It starts the client you installed, or a copy it fetched itself whose macOS signature names the vendor. Before each launch it checks that the file is the one whose version it read and that no other user can write to it ([ADR 0009](adr/0009-native-client-trust-profile.md)).
 - It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only you move a running thread to the other set, with Continue on set 2 or by choosing the set yourself. A recipe you wrote can name set 2 for its runs. A plan lane runs on the thread's set unless you pick another on the plan card before Run.
-- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one. A monthly budget you set on a connection, or one cap over all of them, stops new turns before they are sent. The budget counts the cost each turn reports. A turn already running finishes, and a turn that reports no cost adds nothing, so spend can pass the budget. CrewKite never reads or sets a budget at the provider.
+- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one. A monthly budget you set on a connection, or one cap over all of them, stops new turns before they are sent. The budget counts reported costs and estimates, including Google API prices applied to token counts. A turn already running finishes, and a turn that reports no cost adds nothing, so spend can pass the budget. CrewKite never reads or sets a budget at the provider.
 - It never buys credits, tops up an account or changes a plan. Spending existing credits is a switch per account, and it is off until you turn it on.
 
 ## OpenAI
@@ -32,7 +32,8 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 ## Google
 
 - I read Google's [Additional Terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) on 12 December 2026. The permission for the unmodified agent includes “wrapping it with a third-party user interface (e.g., via agent client protocol)”. I read that as covering CrewKite's ACP connection. Google has not approved CrewKite.
-- Press Connect Google to download and check the official agent. Google handles sign-in in your browser. CrewKite keeps no Google credentials.
+- Press Connect Google to download and check the official agent. Google handles sign-in in your browser. CrewKite keeps no subscription credential.
+- The [Google API connection](providers.md#google-api-connection) uses a separate project key you supply at the terminal. Read the [API terms](https://aistudio.google.com/docs/terms) before using it. Only use a paid project for professional work in a supported region if you are at least 18. You confirm the billing tier. Project charges and limits apply.
 - Use your own account. Do not share or resell access, use the agent's credentials outside it, bypass the runtime or turn it into a model proxy. Your plan limits apply. Check the permissions you give unattended work. See [Google and your account](providers.md#google-and-your-account).
 
 ## Local

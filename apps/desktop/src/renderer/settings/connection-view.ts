@@ -26,8 +26,7 @@ import { familyName } from '../family-name.ts';
 export const CHARGES_APPLY = 'Provider charges apply.';
 
 /** An API connection the person set up. A subscription or Local route is never one. */
-export const isApiConnection = (connection: Connection) =>
-  connection.billingMode === 'api' && connection.backend === 'native-client';
+export const isApiConnection = (connection: Connection) => connection.billingMode === 'api';
 
 /** A provider's second account is a subscription connection. Its first sign-in has no record. */
 export const isSecondAccount = (connection: Pick<Connection, 'billingMode'>) =>
