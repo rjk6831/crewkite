@@ -14,6 +14,7 @@ export type ReplyParagraph = {
 type TextEvent = Extract<AgentEvent, { type: 'text.delta' | 'text.completed' }>;
 
 const startBreaks = /^[\r\n]+/;
+const sentenceEnd = /[.!?…。！？]["'”’)]*$/u;
 function withoutEndBreaks(text: string) {
   let end = text.length;
   while (end > 0 && (text[end - 1] === '\r' || text[end - 1] === '\n')) end--;
@@ -53,8 +54,7 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
       // the introduction when the next delta anchors the end of a sentence.
       if (
         !index &&
-        (at < 1 ||
-          (!/[.!?…。！？]$/u.test(revised) && !text.slice(revised.length, at).includes('\n')))
+        (at < 1 || (!sentenceEnd.test(revised) && !text.slice(revised.length, at).includes('\n')))
       )
         return null;
       if (!revised || (end < 1 && anchor)) return null;
@@ -71,12 +71,15 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
         text = text.slice(stop[0].length);
       }
     }
-    // Missing text usually starts the next paragraph. Move it back only when
-    // it finishes a word cut off before the tool, with no intervening break.
+    // A gap between intact deltas can belong to either paragraph. A break
+    // or a finished sentence puts the missing words with the next one.
     const rest = text.replace(startBreaks, '');
     if (!anchor || rest.startsWith(anchor)) continue;
     if (!following && !rest.endsWith(anchor)) continue;
-    const at = following ? rest.indexOf(anchor) : rest.length - anchor.length;
+    // A later paragraph can quote this one. Only the last delta can anchor the suffix.
+    const nextIsLast = !following || (index + 2 === earlier.length && !last);
+    const at =
+      nextIsLast && rest.endsWith(anchor) ? rest.length - anchor.length : rest.indexOf(anchor);
     if (at < 1) continue;
     const gap = rest.slice(0, at);
     const missing = gap.trimEnd();
@@ -84,8 +87,8 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
       text = rest.slice(at);
     } else if (
       text === rest &&
-      /[\p{L}\p{M}\p{N}]$/u.test(known) &&
-      /^[\p{L}\p{M}\p{N}]*[.!?…。！？]?$/u.test(missing)
+      !sentenceEnd.test(known.trimEnd()) &&
+      (sentenceEnd.test(missing) || /[\r\n]/.test(gap) || /^[\p{L}\p{M}\p{N}]+$/u.test(missing))
     ) {
       corrections.set(part, known + missing);
       text = rest.slice(at);

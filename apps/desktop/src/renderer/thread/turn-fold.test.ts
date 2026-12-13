@@ -104,6 +104,19 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     const view = [...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
     assert.equal(replySource(view.blocks), [first, answer, final].join('\n\n'));
   }
+  const repeated = `Build passed. ${answer}`;
+  for (const separator of ['', '\n\n']) {
+    const parts = [first, answer, repeated];
+    const stream: AgentEvent[] = [
+      { type: 'text.delta', turnId, itemId: 'm', text: 'I see changes worth ' },
+      ...three.slice(1, -1),
+      { type: 'text.delta', turnId, itemId: 'm', text: repeated },
+      { type: 'text.completed', turnId, itemId: 'm', text: parts.join(separator) },
+    ];
+    const view = stream.reduce(applyEvent, blankTurn(turnId));
+    assert.equal(replySource(view.blocks), parts.join('\n\n'));
+  }
+
   // Some providers put the separator in a delta. A final item can also supply the last
   // letters of the paragraph before the tool, when the following paragraph arrived intact.
   const paragraphs = [first, answer, final];
@@ -112,6 +125,8 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     [[`${first}\r\n`, `\r\n${answer}\n`, `\n${final}`], `${first}\r\n\r\n${answer}\n\n${final}`],
     [[first.slice(0, -1), answer], first + answer],
     [[first.slice(0, -2), answer], first + answer],
+    [['I see changes worth ', answer], first + answer],
+    [['I see changes worth', answer], first + answer],
     [[first, 'orders.'], first + answer],
     [[first, 'orders.'], first + answer, true],
     [[first, 'demo-shop handles payments.'], first + answer, true],

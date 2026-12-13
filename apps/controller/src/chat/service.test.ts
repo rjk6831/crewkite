@@ -244,15 +244,17 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
       ],
       [first, answer],
     ],
-    [
-      'Completion supplies the end of the introduction',
-      [
-        { kind: 'text', itemId: 'm', chunks: [first.slice(0, -2)], complete: false },
-        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
-        { kind: 'text', itemId: 'm', chunks: [answer], complete: first + answer },
+    ...[first.slice(0, -2), 'I see changes worth ', 'I see changes worth'].map(
+      (prefix): [string, ChatScriptStep[], string[]] => [
+        `Completion supplies the introduction after ${prefix.length} characters`,
+        [
+          { kind: 'text', itemId: 'm', chunks: [prefix], complete: false },
+          { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+          { kind: 'text', itemId: 'm', chunks: [answer], complete: first + answer },
+        ],
+        [first, answer],
       ],
-      [first, answer],
-    ],
+    ),
     [
       'Mixed completions',
       [...split('m', first + answer), ...split('n', answer)],
