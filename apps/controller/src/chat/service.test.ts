@@ -161,16 +161,26 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
   const answer = 'demo-shop handles orders.';
   const earlier = 'I checked the repository.';
   const prelude = (itemId: string): ChatScriptStep => ({ kind: 'text', itemId, chunks: [earlier] });
-  const split = (id: string, complete: string, end = id): ChatScriptStep[] => [
+  const split = (id: string, complete: string | false, end = id): ChatScriptStep[] => [
     { kind: 'text', itemId: id, chunks: [first], complete: false },
     { kind: 'tool', callId: id, toolKind: 'other', title: 'List folder' },
     { kind: 'text', itemId: end, chunks: [answer], complete },
   ];
+  const paragraphs = [first, answer, 'I would test discounts.'];
   const cases: [string, ChatScriptStep[], string[]][] = [
     ['Whole item', [prelude('a'), ...split('m', first + answer)], [earlier, first, answer]],
     ['Last paragraph', [prelude('a'), ...split('m', answer)], [earlier, first, answer]],
     ['Reused id', [prelude('m'), ...split('m', first + answer)], [earlier, first, answer]],
     ['New id after the tool', split('m', answer, 'n'), [first, answer]],
+    [
+      'A whole item with paragraph breaks across two tool groups',
+      [
+        ...split('m', false),
+        { kind: 'tool', callId: 'c', toolKind: 'command', title: 'Check tests' },
+        { kind: 'text', itemId: 'm', chunks: ['I would test.'], complete: paragraphs.join('\n\n') },
+      ],
+      paragraphs,
+    ],
     [
       'Mixed completions',
       [...split('m', first + answer), ...split('n', answer)],

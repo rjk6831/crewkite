@@ -13,6 +13,15 @@ export type ReplyParagraph = {
 
 type TextEvent = Extract<AgentEvent, { type: 'text.delta' | 'text.completed' }>;
 
+// A whole item can repeat the deltas verbatim or already separate paragraphs.
+function tailAfter(text: string, parts: readonly ReplyParagraph[]): string | null {
+  for (const part of parts) {
+    if (!text.startsWith(part.text)) return null;
+    text = text.slice(part.text.length).replace(/^\r?\n\r?\n/, '');
+  }
+  return text;
+}
+
 /**
  * A client can keep one text item open across a tool call. Keep each paragraph where it
  * arrived, even when completion repeats the entire item or corrects the last few words.
@@ -36,19 +45,15 @@ export function replyText<B extends { kind: string; id?: string; source?: string
   // An id can come back for another message. Only the paragraphs since the last
   // completion can be part of this one.
   const earlier = done && current.source ? blocks.slice(0, at).filter(matches) : [];
-  const prefix = earlier
-    .slice(earlier.findLastIndex((part) => part.completion !== undefined) + 1)
-    .map((part) => part.text)
-    .join('');
-  const full = prefix + current.text;
-  const repeated = done && (event.text === current.text || event.text === full);
+  const prefix = earlier.slice(earlier.findLastIndex((part) => part.completion !== undefined) + 1);
+  const tail = done ? tailAfter(event.text, prefix) : null;
+  const repeated = done && (event.text === current.text || tail === current.text);
   const later = !repeated && (current.done || afterTool);
   let text = event.text;
   if (repeated) text = current.text;
-  else if (done && !current.done) {
-    const covered = later ? full : prefix;
-    if (text.startsWith(covered)) text = text.slice(covered.length);
-  } else if (!later) text = current.text + text;
+  else if (done && !current.done && tail !== null) {
+    text = afterTool ? (tailAfter(tail, [current]) ?? event.text) : tail;
+  } else if (!done && !later) text = current.text + text;
   const next = [...blocks];
   if (later) {
     next[at] = { ...current, done: true };

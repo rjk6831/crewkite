@@ -56,12 +56,13 @@ test('one open text item reads in paragraphs around the calls, live and on repla
   ];
   const live = events.reduce(applyEvent, blankTurn(turnId));
   assert.equal(replySource(live.blocks), `${first}\n\n${answer}`);
-  for (const [stream, text] of [
+  for (const [stream, text, expected = answer] of [
     [events.slice(0, -2), answer],
     [events.slice(0, -2), first + answer],
     [events, answer],
     [events, first + answer],
-    [events, `${first}demo-shop handles payments.`],
+    [events, [first, answer].join('\n\n')],
+    [events, `${first}demo-shop handles payments.`, 'demo-shop handles payments.'],
   ] as const) {
     const complete = { type: 'text.completed', turnId, itemId: 'm', text } as const;
     const earlier = { ...complete, text: 'Earlier.' };
@@ -75,10 +76,28 @@ test('one open text item reads in paragraphs around the calls, live and on repla
           ...before.map((item) => item.text),
           first,
           'Read 1 file, listed 1 folder, searched once',
-          text.replace(first, ''),
+          expected,
         ],
       );
     }
+  }
+
+  const final = 'I would test discounts.';
+  const three: AgentEvent[] = [
+    ...events,
+    { type: 'tool.started', turnId, callId: 'c', kind: 'command', title: 'Check tests' },
+    { type: 'tool.completed', turnId, callId: 'c', status: 'ok' },
+    { type: 'text.delta', turnId, itemId: 'm', text: 'I would test.' },
+  ];
+  for (const [stream, text] of [
+    [three, [first, answer, final].join('\n\n')],
+    [three, first + answer + final],
+    [three.slice(0, -1), [first, answer, final].join('\n\n')],
+    [three, `${first}${answer}\n\n${final}`],
+  ] as const) {
+    const complete = { type: 'text.completed', turnId, itemId: 'm', text } as const;
+    const view = [...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
+    assert.equal(replySource(view.blocks), [first, answer, final].join('\n\n'));
   }
 });
 
