@@ -157,9 +157,9 @@ This one signs both second accounts out, so it comes after the checks that need 
 
 Look for the new turn: its state, its failure if any, and its route.
 
-Pass: the turn ends done on account 1 with no failure.
+Pass: the second accounts are gone before the turn and stay gone. The turn finishes on account 1 of a provider whose second account I removed. A turn on an unrelated provider leaves the check open.
 
-Fail: the turn fails, stops, or runs on another route.
+Fail: a second account remains, or the turn fails, stops, or runs on another route.
 
 ### 10. The bench comparison on live runs
 
