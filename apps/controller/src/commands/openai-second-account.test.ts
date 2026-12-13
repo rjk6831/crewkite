@@ -184,8 +184,13 @@ test('a second account reads its own usage and credits, and a connection with no
     [own]: { account: chatgpt('two@example.test'), limits: limits(25) },
   }));
   assert.deepEqual(controller.store.connectionUsage(), []);
+  const updated: string[] = [];
+  controller.subscribe((event) => {
+    if (event.type === 'chat.catalog') updated.push(event.payload.family);
+  });
   await run('ProveConnection', { connectionId: id });
   await controller.refreshOpenAiConnectionUsage('connect');
+  assert.deepEqual(updated, ['openai']);
   const [row] = controller.store.connectionUsage();
   assert.equal(row?.connectionId, id);
   assert.deepEqual(
@@ -199,6 +204,37 @@ test('a second account reads its own usage and credits, and a connection with no
     limitReached: false,
     observedAt: row?.readAt,
   });
+});
+
+test('a subscription that no longer reports an identity drops the old email', async (t) => {
+  const { controller, id, run, clock } = await withHomes(t, (own) => ({
+    [own]: { account: chatgpt(null) },
+  }));
+  const connection = controller.store.connection(id);
+  assert(connection);
+  controller.store.transaction(() =>
+    controller.store.putConnection(
+      { ...connection, identity: 'previous@example.test' },
+      clock.now(),
+    ),
+  );
+  assert.equal((await run('ProveConnection', { connectionId: id })).outcome, 'applied');
+  assert.equal(controller.store.connection(id)?.identity, undefined);
+});
+
+test('an in-flight usage read cannot update another sign-in in the same home', async (t) => {
+  const { controller, id, run, clock } = await withHomes(t, (own) => ({
+    [own]: { account: chatgpt('two@example.test'), limits: limits(25) },
+  }));
+  await run('ProveConnection', { connectionId: id });
+  const pending = controller.refreshOpenAiConnectionUsage('connect');
+  const connection = controller.store.connection(id);
+  assert(connection);
+  controller.store.transaction(() =>
+    controller.store.putConnection({ ...connection, identity: 'three@example.test' }, clock.now()),
+  );
+  await pending;
+  assert.deepEqual(controller.store.connectionUsage(), []);
 });
 
 // Claim: after a turn on account 2, while the first sign-in's reading is fresh, the read after the

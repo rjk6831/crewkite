@@ -18,6 +18,7 @@ import {
   tightestAllowance,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
+import { windowLabel } from '../usage-presentation.ts';
 
 // What a person reads about an API connection. Settings, the Crew tab, the rail and the CLI use
 // the same words, so a connection reads the same wherever it shows.
@@ -204,7 +205,14 @@ export function accountUsage(entry: UsageEntry | undefined): AccountUsage {
     if (window.percent !== null && (!tightest || window.percent < (tightest.percent ?? 100)))
       tightest = window;
   if (!tightest || tightest.percent === null) return { kind: 'unknown' };
-  const { label, resetsAt } = tightest;
+  const { resetsAt, windowId } = tightest;
+  // The client can report a slot without a duration. It says nothing about the account number.
+  let label = tightest.label;
+  if (label === windowId && /:(primary|secondary)$/i.test(windowId)) {
+    label = windowLabel(windowId);
+    if (entry?.windows.length === 1 && (label === 'Main window' || label === 'Second window'))
+      label = '';
+  }
   return tightest.percent < 1
     ? { kind: 'capped', label, resetsAt }
     : { kind: 'room', percent: Math.floor(tightest.percent), label, resetsAt };
@@ -214,12 +222,9 @@ export function accountUsage(entry: UsageEntry | undefined): AccountUsage {
 export function accountActions(connection: Connection, hasLoginLine: boolean) {
   const second = isSecondAccount(connection);
   return {
-    // OpenAI signs the second account in from CrewKite. Every other row signs in from a terminal,
-    // and its line shows while the account needs attention. A second account that a sign-out
-    // disconnected shows it too, since that is where the person signs it in again.
+    // Keep the profile-specific terminal line available if the browser cannot open.
     signIn: second && connection.family === 'openai' && connection.readiness !== 'ready',
     copyLine:
-      !(second && connection.family === 'openai') &&
       hasLoginLine &&
       (connection.readiness === 'needs-attention' ||
         (second && connection.readiness === 'disconnected')),
@@ -312,4 +317,26 @@ export function effectiveAccount(
 export function readyAccounts(read: ConnectionsRead | null, family: ChatFamily) {
   const second = secondAccount(read, family);
   return second && connectionAttention(second) === null ? ([1, 2] satisfies AccountSet[]) : [];
+}
+
+/** Only a sign-in answer from this client can open a browser without a separate link click. */
+export async function openAccountSignIn(
+  next: string | undefined,
+  open: ((url: string) => Promise<string>) | undefined,
+): Promise<boolean> {
+  const prefix = 'Open this page to sign in: ';
+  if (!open || !next?.startsWith(prefix)) return false;
+  try {
+    const url = new URL(next.slice(prefix.length));
+    if (
+      url.origin !== 'https://auth.openai.com' ||
+      url.pathname !== '/oauth/authorize' ||
+      url.username ||
+      url.password
+    )
+      return false;
+    return (await open(url.href)) === 'opened';
+  } catch {
+    return false;
+  }
 }

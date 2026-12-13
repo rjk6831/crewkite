@@ -1867,7 +1867,7 @@ export class Controller {
    * started shows the copy it got or why it got none without a press. The OpenAI event carries
    * the last model read's line, which the card keeps.
    */
-  private clientCardChanged(family: 'openai' | 'anthropic') {
+  clientCardChanged(family: 'openai' | 'anthropic') {
     if (this.closed) return;
     try {
       const reason = family === 'openai' ? (this.chatModelReadRecord()?.reason ?? null) : null;
