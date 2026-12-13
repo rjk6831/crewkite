@@ -227,7 +227,8 @@
   flex-basis: 100%;
   min-width: 0;
 }
-.th-stop-forecast {
+.th-stop-forecast,
+.th-stop-note {
   overflow-wrap: anywhere;
 }
 .th-stop-role {

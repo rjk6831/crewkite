@@ -318,8 +318,8 @@ export type ControllerOptions = {
   nativeSpawn?: Parameters<typeof startReplacement>[2]['spawn'];
   /** Test seam for the Grok process. Production leaves it unset. */
   xaiSpawn?: AcpSpawn;
-  /** Test seam for `grok usage --json`. Production runs that command. */
-  xaiUsage?: () => Promise<string | null>;
+  /** Test seam for finding grok. Production searches PATH and ~/.grok/bin. */
+  xaiResolve?: () => ReturnType<typeof resolveXaiClient>;
   anthropicUsageReader?: Parameters<
     typeof import('../providers/anthropic/native-usage-reader.ts').startAnthropicUsageReader
   >[1];
@@ -471,7 +471,7 @@ export class Controller {
     home: string | undefined;
     buckets: Parameters<typeof googleUsageObservations>[0];
   };
-  xaiUsageRead?: Promise<void>;
+  private xaiSeen?: { at: number; found: ReturnType<typeof resolveXaiClient> };
   usageRead?: {
     key: string;
     hash: string;
@@ -702,8 +702,8 @@ export class Controller {
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
-        else if (family === 'xai') await this.refreshXaiUsage();
-        else await this.refreshGoogleUsage('interval');
+        // Grok hands CrewKite no usage, so a start at reset has nothing to read for it.
+        else if (family !== 'xai') await this.refreshGoogleUsage('interval');
       },
       launchRead: (family) => this.launchReads.get(family),
       attached: () => this.clients > 0,
@@ -1411,7 +1411,6 @@ export class Controller {
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
-        else if (family === 'xai') await this.refreshXaiUsage();
         else if (family === 'google') await this.refreshGoogleUsage('interval');
       },
       // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
@@ -1649,6 +1648,8 @@ export class Controller {
         anthropic: this.store.creditSpending('anthropic'),
       },
       xai: this.store.xaiSetup(),
+      xaiDetected:
+        mode === 'recorded' || this.store.xaiSetup().client ? null : this.xaiResolution(),
       windows: [
         ...this.store.list<Observation>('window').map((observation) => ({
           family: this.store.get<Route>('route', observation.routeId)?.family,
@@ -2533,6 +2534,7 @@ export class Controller {
         });
       },
       spawn: this.options.xaiSpawn,
+      models: () => this.store.xaiSetup().models,
     });
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
@@ -2588,20 +2590,99 @@ export class Controller {
     });
   }
 
-  private async connectXai(): Promise<CommandResult> {
-    const found = resolveXaiClient();
+  /**
+   * The last look for grok, for the card before the first Connect. Only an enabled preview looks.
+   * The catalog read never probes: a look older than 10 minutes, or none, is queued after the read,
+   * and the card shows it on the next read. Connect looks again and replaces it.
+   */
+  private xaiResolution() {
+    if (!this.store.xaiSetup().enabled) return null;
+    const seen = this.xaiSeen;
+    if (!seen || Date.parse(this.now()) - seen.at >= 600_000) this.lookForXai();
+    return seen?.found ?? null;
+  }
+
+  private xaiLooking = false;
+  private lookForXai() {
+    if (this.xaiLooking || this.closed) return;
+    this.xaiLooking = true;
+    setImmediate(() => {
+      this.xaiLooking = false;
+      if (this.closed) return;
+      try {
+        this.xaiSeen = { at: Date.parse(this.now()), found: this.findXai() };
+      } catch {
+        // The next catalog read after the interval looks again.
+      }
+    });
+  }
+
+  private findXai() {
+    return this.options.xaiResolve ? this.options.xaiResolve() : resolveXaiClient();
+  }
+
+  /** A Connect or Check again that fails leaves Grok not connected, so the card says so. */
+  private xaiCheckFailed(result: CommandResult): CommandResult {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      if (!current.connected) return;
+      this.store.putXaiSetup({ ...current, connected: false, revision: current.revision + 1 });
+      this.xaiCardChanged();
+    });
+    return result;
+  }
+
+  /**
+   * The card, the rail and the picker read the catalog again on this event. Without it a sign
+   * out or a failed check showed Connected until the window reloaded. Call it in the transaction
+   * that changed the Grok setup.
+   */
+  xaiCardChanged() {
+    this.event('chat.catalog', null, 0, {
+      family: 'xai',
+      models: Math.min(this.store.xaiSetup().models.length, 64),
+      reason: null,
+    });
+  }
+
+  /** A second press while a Connect runs gets the same answer. Only one grok probe runs. */
+  private xaiConnecting?: Promise<CommandResult>;
+  private connectXai(): Promise<CommandResult> {
+    if (this.xaiConnecting) return this.xaiConnecting;
+    const running = this.connectXaiOnce().finally(() => {
+      if (this.xaiConnecting === running) this.xaiConnecting = undefined;
+    });
+    this.xaiConnecting = running;
+    return running;
+  }
+
+  private async connectXaiOnce(): Promise<CommandResult> {
+    const found = this.findXai();
+    this.xaiSeen = { at: Date.parse(this.now()), found };
     const client = found.client;
-    if (!client) return { outcome: 'blocked', reason: 'client-missing', next: found.line };
+    if (!client)
+      return this.xaiCheckFailed({
+        outcome: 'blocked',
+        reason: 'client-missing',
+        next: found.line,
+      });
     try {
       assertXaiIdentity(client);
     } catch (error) {
-      return {
+      return this.xaiCheckFailed({
         outcome: 'blocked',
         reason: 'xai-connect-failed',
         next: error instanceof Error ? error.message : found.line,
-      };
+      });
     }
-    if (!this.store.xaiSetup().acknowledged)
+    const setup = this.store.xaiSetup();
+    const stale = () => this.closed || this.store.xaiSetup().revision !== setup.revision;
+    const changed = {
+      outcome: 'blocked',
+      reason: 'setup-changed',
+      next: 'Check the current connection and try again.',
+    } as const;
+    if (!setup.acknowledged)
       return {
         outcome: 'blocked',
         reason: 'terms-pending',
@@ -2613,6 +2694,7 @@ export class Controller {
         environment: process.env,
         spawn: this.options.xaiSpawn,
       });
+      if (stale()) return changed;
       this.store.transaction(() => {
         const current = this.store.xaiSetup();
         this.store.putXaiSetup({
@@ -2621,17 +2703,24 @@ export class Controller {
           client,
           proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
+          capabilities: connected.capabilities,
+          probe:
+            `Self-test of ${client.version}: initialize, sign-in with ${connected.method} and a new session answered, with no prompt.`.slice(
+              0,
+              400,
+            ),
           revision: current.revision + 1,
         });
+        this.xaiCardChanged();
       });
-      void this.refreshXaiUsage();
       return { outcome: 'applied' };
     } catch (error) {
-      return {
+      if (stale()) return changed;
+      return this.xaiCheckFailed({
         outcome: 'blocked',
         reason: 'xai-connect-failed',
         next: error instanceof Error ? error.message : 'Grok is not signed in.',
-      };
+      });
     }
   }
 
@@ -2703,6 +2792,8 @@ export class Controller {
           acknowledged: command.payload.acknowledged,
           revision: current.revision + 1,
         });
+        // Onboarding reads the catalog only on this event, so without it the switch stayed off.
+        this.xaiCardChanged();
         return { outcome: 'applied' };
       });
     }

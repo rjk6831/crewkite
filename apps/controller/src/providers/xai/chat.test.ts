@@ -78,7 +78,11 @@ function request(f: ReturnType<typeof rig>, patch: Partial<ChatTurnRequest> = {}
   };
 }
 
-async function run(scenario: AcpChatPeerCase, patch: Partial<ChatTurnRequest> = {}) {
+async function run(
+  scenario: AcpChatPeerCase,
+  patch: Partial<ChatTurnRequest> = {},
+  saved = ['grok-4.7'],
+) {
   const f = rig(scenario);
   const frames: { method?: string; params?: Record<string, unknown> }[] = [];
   let launched: NodeJS.ProcessEnv = {};
@@ -99,7 +103,7 @@ async function run(scenario: AcpChatPeerCase, patch: Partial<ChatTurnRequest> = 
   const adapter = xaiChatAdapter({
     resolve: () => f.client,
     spawn,
-    models: () => ['grok-4.7'],
+    models: () => saved,
   });
   const handle = adapter.startTurn(request(f, patch), (event) => {
     events.push(AgentEventSchema.parse(event));
@@ -233,10 +237,23 @@ test('a builder turn stops before the prompt until a mode is verified, and a ref
   });
   assert.equal(refused.frames.length, 0);
   assert.match(refused.result.failure?.message ?? '', /Allow credit spending/);
+  const stale = await run(
+    'xai-turn',
+    {
+      selection: { family: 'xai', model: 'old-model', effort: 'default' },
+    },
+    ['old-model'],
+  );
+  assert.equal(stale.result.failure?.kind, 'model-unavailable');
+  assert.equal(methods(stale.frames).includes('session/prompt'), false);
   const billed = await run('xai-turn', {
     creditSpending: true,
     selection: { family: 'xai', model: 'other-model', effort: 'default' },
   });
+  assert.equal(
+    billed.frames.find((frame) => frame.method === 'session/set_model')?.params?.modelId,
+    'other-model',
+  );
   assert.equal(methods(billed.frames).includes('session/prompt'), true);
   assert.equal(
     billed.events.some(

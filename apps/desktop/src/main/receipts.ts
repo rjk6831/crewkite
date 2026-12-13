@@ -39,6 +39,7 @@ const PROVIDER_SETUP: ReadonlySet<string> = new Set([
   'SignInOpenAi',
   'SignOutOpenAi',
   'SignOutProvider',
+  'ConnectXai',
 ]);
 
 // Stop and a permission answer act on a running turn. Sent again, the controller refuses them as

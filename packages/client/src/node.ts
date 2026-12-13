@@ -555,7 +555,10 @@ export class ControllerClient {
                                                 // within its own ten-minute deadline.
                                                 command.command === 'PrepareDependencies'
                                                 ? 630000
-                                                : 5000),
+                                                : // Grok's Connect runs its client for up to 30 s.
+                                                  command.command === 'ConnectXai'
+                                                  ? 35000
+                                                  : 5000),
       );
       this.pending.set(command.key, { resolve, timer });
       socket.write(frame);

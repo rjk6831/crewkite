@@ -2842,3 +2842,46 @@ test('a Google setup step left unknown clears at restart or on an explicit stop 
     f.dispose();
   }
 });
+
+test('an unhandled notification still fails a caller that does not ask to record it, and is kept as a diagnostic for one that does', async () => {
+  const { PassThrough } = await import('node:stream');
+  const line = Buffer.from(
+    `${JSON.stringify({ jsonrpc: '2.0', method: '_x.ai/session_notification', params: {} })}\n`,
+  );
+  let reason = '';
+  const strict = new AcpConnection(new PassThrough(), (error) => {
+    reason = error.reason;
+  });
+  strict.push(line);
+  assert.equal(reason, 'protocol');
+  let failed = false;
+  const recording = new AcpConnection(new PassThrough(), () => {
+    failed = true;
+  });
+  recording.recordUnknown = true;
+  recording.push(line);
+  assert.equal(failed, false);
+  assert.deepEqual(recording.unheard, { site: 'notification', method: 'other' });
+});
+
+test('a JSON-RPC error keeps its message on the diagnostic only for a caller that asks, cut at 500 characters', async () => {
+  const { PassThrough } = await import('node:stream');
+  const output = new PassThrough();
+  const connection = new AcpConnection(output, () => {});
+  connection.keepRpcMessage = true;
+  const pending = connection.request('initialize', {});
+  const sent = JSON.parse(String(output.read())) as { id: number };
+  connection.push(
+    Buffer.from(
+      `${JSON.stringify({ jsonrpc: '2.0', id: sent.id, error: { code: -32603, message: `rate limit ${'x'.repeat(600)}` } })}\n`,
+    ),
+  );
+  const error = await pending.then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  assert.ok(error instanceof AcpError);
+  assert.equal(error.diagnostic?.rpcCode, -32603);
+  assert.equal(error.diagnostic?.rpcMessage?.length, 500);
+  assert.match(error.diagnostic?.rpcMessage ?? '', /^rate limit x/);
+});

@@ -493,7 +493,7 @@ test('a usage window is labelled by a length it reports, and an unlabelled one s
 });
 
 // Claim: a saved Grok plan limit is one weekly window. A reset that has passed is not shown.
-test('a saved Grok usage reading is the weekly remainder', () => {
+test('Grok shows no usage window, even from a reading an earlier build saved', () => {
   const nowMs = Date.parse('2026-12-07T00:00:00.000Z');
   const usage = {
     remainingPercent: 57.5,
@@ -525,14 +525,7 @@ test('a saved Grok usage reading is the weekly remainder', () => {
         models: [],
       },
     });
-  const shown = catalog(usage).families.find((entry) => entry.family === 'xai');
-  assert.equal(shown?.remaining[0]?.label, 'weekly');
-  assert.equal(shown?.remaining[0]?.percent, 57.5);
+  // Grok hands CrewKite no plan usage. A reading an earlier build saved is not shown as current.
+  assert.deepEqual(catalog(usage).families.find((entry) => entry.family === 'xai')?.remaining, []);
   assert.deepEqual(catalog(null).families.find((entry) => entry.family === 'xai')?.remaining, []);
-  assert.deepEqual(
-    catalog({ ...usage, resetsAt: '2026-12-01T00:00:00.000Z' }).families.find(
-      (entry) => entry.family === 'xai',
-    )?.remaining,
-    [],
-  );
 });
