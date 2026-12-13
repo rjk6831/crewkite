@@ -602,7 +602,7 @@ export function Composer({
     event.preventDefault();
     attach({ from: 'paste', files: pasted });
   }
-  const entry = catalog?.families.find(({ family }) => family === chosen?.family);
+  const { entry, model } = findModel(catalog, next);
   // Only what the selected family's client reported. A client that reported nothing gets no line.
   const delivery = (file: ChipFile) => {
     const how = entry && file.mimeType ? deliveryOf(entry, file.mimeType) : null;
@@ -789,7 +789,7 @@ export function Composer({
                 title={`The crew sends this message to ${familyName(planner.family)} · ${planner.model}. Open Crew to change the orchestrator.`}
               >
                 <span className={`th-dot family-${planner.family}`} aria-hidden="true" />
-                Crew · orchestrator {findModel(catalog, planner).model?.label ?? planner.model}
+                Crew · orchestrator {model?.label ?? planner.model}
               </button>
             </div>
           ) : (
