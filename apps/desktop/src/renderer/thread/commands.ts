@@ -10,6 +10,7 @@ import {
   ArtifactRangeSchema,
   AssignAccountSetPayloadSchema,
   AssignConnectionPayloadSchema,
+  CHAT_MESSAGE_TEXT_MAX,
   type ChatAnalyticsRead,
   ChatAnalyticsReadSchema,
   type ChatAttachment,
@@ -549,7 +550,13 @@ export const removeNote = async (
 export const sendMessage = (
   source: ThreadSource,
   input: Input<typeof SendChatMessagePayloadSchema>,
-) => run(source, 'SendChatMessage', SendChatMessagePayloadSchema.parse(input));
+) => {
+  if (input.text.length > CHAT_MESSAGE_TEXT_MAX)
+    throw new Error(
+      `Shorten the message to ${CHAT_MESSAGE_TEXT_MAX.toLocaleString('en-US')} characters or attach it as a file.`,
+    );
+  return run(source, 'SendChatMessage', SendChatMessagePayloadSchema.parse(input));
+};
 // The controller copies the file into the thread's files folder and answers with what it stored.
 export const importAttachment = (
   source: ThreadSource,

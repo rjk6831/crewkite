@@ -264,6 +264,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await send.click();
       await expect(threadRow).toHaveCount(1);
       await expect(message).toHaveValue(refused);
+      await expect(page.locator('.th-note[role="status"]')).toHaveText(
+        'Shorten the message to 65,536 characters or attach it as a file.',
+      );
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(message).toBeHidden();
       await test.step('Local and MCP mount without probing secret storage on a fresh profile', async () => {
