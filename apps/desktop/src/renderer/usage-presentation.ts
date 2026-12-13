@@ -906,8 +906,9 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
                 ];
   const until = tightest.resetsAt ? Date.parse(tightest.resetsAt) - nowMs : null;
   const endpoint = entry.family === 'local' ? options.localSetup?.endpoint : null;
-  const multiple =
-    entry.remaining.length > 1 &&
+  // At zero the reset can be unknown or too long for a shared row. Keep it in the tooltip.
+  const showWindow =
+    (entry.remaining.length > 1 || tightest.percent === 0) &&
     bars.length > 0 &&
     (entry.family === 'google' || entry.family === 'openai' || entry.family === 'anthropic');
   const shown = applies.find(
@@ -917,7 +918,7 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
     family: entry.family,
     bars,
     ...(endpoint ? { server: isOpenAiLocalEndpoint(endpoint) ? endpoint : 'LM Studio' } : {}),
-    ...(multiple
+    ...(showWindow
       ? {
           meter: {
             label: shown ? shortWindow(shown) : null,
