@@ -334,6 +334,13 @@ test('a plan window slot never doubles as an account name', () => {
   const main = { ...window(100), windowId: 'plan:primary', label: 'plan:primary' };
   const entry = { connectionId: id(7), windows: [main], readAt: at };
   assert.deepEqual(accountUsage(entry), { kind: 'room', percent: 100, label: '', resetsAt: null });
+  const raw = { ...main, windowId: 'weekly_pool_42', label: 'weekly_pool_42' };
+  assert.deepEqual(accountUsage({ ...entry, windows: [raw] }), {
+    kind: 'room',
+    percent: 100,
+    label: 'Weekly pool 42',
+    resetsAt: null,
+  });
   const other = { ...window(40), windowId: 'plan:secondary', label: 'plan:secondary' };
   assert.deepEqual(accountUsage({ ...entry, windows: [main, other] }), {
     kind: 'room',

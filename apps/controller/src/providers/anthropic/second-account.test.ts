@@ -193,6 +193,7 @@ test('usage reads for two accounts never overlap and land on their own connectio
   );
   const primary = Promise.withResolvers<void>();
   let primaryRead: Promise<void> | undefined = primary.promise;
+  let blocked = true;
   const usage = new AnthropicConnectionUsage({
     store,
     home: directory,
@@ -200,6 +201,7 @@ test('usage reads for two accounts never overlap and land on their own connectio
     resolve: () => profileFor(directory),
     folder: (value) => folders.get(value.connectionId) as string,
     primaryRead: () => primaryRead,
+    primaryBlocked: () => blocked,
     reader,
   });
   const waiting = usage.readAll();
@@ -208,6 +210,9 @@ test('usage reads for two accounts never overlap and land on their own connectio
   primaryRead = undefined;
   primary.resolve();
   await waiting;
+  assert.deepEqual(seen, [], 'ownership must settle before a second reader can start');
+  blocked = false;
+  await usage.readAll();
   assert.equal(overlap(), 1);
   assert.deepEqual(seen, [
     join(directory, 'one'),
@@ -351,9 +356,10 @@ test('the mode check refuses an API sign-in and the same account twice', async (
 });
 
 test('a new second sign-in populates its gauge and notifies the open window', async (t) => {
+  let email = 'other@example.test';
   const { controller, run, seen } = accountHome(t, (folder) => ({
     authMethod: 'claude.ai',
-    email: folder ? 'other@example.test' : 'own@example.test',
+    email: folder ? email : 'own@example.test',
   }));
   const added = await run('AddConnection', { family: 'anthropic', billingMode: 'subscription' });
   assert(added.data?.kind === 'connection-added');
@@ -371,6 +377,7 @@ test('a new second sign-in populates its gauge and notifies the open window', as
     [[connectionId, 70]],
   );
   assert.deepEqual(updated, ['anthropic']);
+  email = email.toUpperCase();
   assert.equal((await run('ProveConnection', { connectionId })).outcome, 'applied');
   assert.equal(seen.length, 1, 'an immediate recheck respects the usage cooldown');
 });
@@ -402,29 +409,42 @@ for (const next of ['other@example.test', undefined]) {
   });
 }
 
-test('manual usage refresh retries a second account after the first account finishes', async (t) => {
-  let available = false;
-  const { controller, run, seen, clock } = accountHome(
-    t,
-    (folder) => ({
-      authMethod: 'claude.ai',
-      email: folder ? 'other@example.test' : 'own@example.test',
-    }),
-    () => (available ? 35 : undefined),
-  );
-  const added = await run('AddConnection', { family: 'anthropic', billingMode: 'subscription' });
-  assert(added.data?.kind === 'connection-added');
-  const { connectionId } = added.data.connection;
-  await run('ProveConnection', { connectionId });
-  await controller.anthropicConnectionUsage().readAll();
-  assert.deepEqual(controller.store.connectionUsage(), []);
-  available = true;
-  clock.advance(60_000);
-  const refreshed = await run('RefreshAnthropicUsage', {});
-  assert.equal(refreshed.outcome, 'applied', refreshed.reason);
-  assert.equal(seen.length, 3);
-  assert.equal(seen[0], seen[2]);
-  assert.notEqual(seen[0], seen[1]);
-  await controller.anthropicConnectionUsage().readAll();
-  assert.equal(controller.store.connectionUsage()[0]?.windows[0]?.percent, 65);
-});
+for (const primary of ['reported', 'unavailable', 'cooldown']) {
+  test(`manual refresh checks an eligible second subscription when the first is ${primary}`, async (t) => {
+    let attempt = 0;
+    const { controller, run, seen, clock } = accountHome(
+      t,
+      (folder) => ({
+        authMethod: 'claude.ai',
+        email: folder ? 'other@example.test' : 'own@example.test',
+      }),
+      () => {
+        attempt++;
+        if (attempt === 1 || (attempt === 2 && primary === 'unavailable')) return undefined;
+        return 35;
+      },
+    );
+    const added = await run('AddConnection', { family: 'anthropic', billingMode: 'subscription' });
+    assert(added.data?.kind === 'connection-added');
+    const { connectionId } = added.data.connection;
+    await run('ProveConnection', { connectionId });
+    await controller.anthropicConnectionUsage().readAll();
+    assert.deepEqual(controller.store.connectionUsage(), []);
+    clock.advance(30_000);
+    if (primary === 'cooldown')
+      await controller.anthropicUsage().refreshWhenDue('cmd_01KA0000000000000000000081');
+    clock.advance(30_000);
+    const refreshed = await run('RefreshAnthropicUsage', {});
+    assert.equal(
+      refreshed.outcome,
+      primary === 'reported' ? 'applied' : 'blocked',
+      refreshed.reason,
+    );
+    if (primary === 'cooldown') assert.equal(refreshed.reason, 'usage-reader-cooldown');
+    assert.equal(seen.length, 3);
+    assert.equal(seen[0], seen[2]);
+    assert.notEqual(seen[0], seen[1]);
+    await controller.anthropicConnectionUsage().readAll();
+    assert.equal(controller.store.connectionUsage()[0]?.windows[0]?.percent, 65);
+  });
+}

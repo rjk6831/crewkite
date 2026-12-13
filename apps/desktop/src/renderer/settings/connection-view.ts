@@ -208,7 +208,7 @@ export function accountUsage(entry: UsageEntry | undefined): AccountUsage {
   const { resetsAt, windowId } = tightest;
   // The client can report a slot without a duration. It says nothing about the account number.
   let label = tightest.label;
-  if (label === windowId && /:(primary|secondary)$/i.test(windowId)) {
+  if (label === windowId) {
     label = windowLabel(windowId);
     if (entry?.windows.length === 1 && (label === 'Main window' || label === 'Second window'))
       label = '';

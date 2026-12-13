@@ -1277,6 +1277,7 @@ export class Controller {
           CREWKITE_CLAUDE_PROFILE: connection.profileId,
         }) as string,
       primaryRead: () => this.anthropicUsage().activeRead(),
+      primaryBlocked: () => !!this.anthropicUsage().blocker(),
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
       // A second account's turn closes its usage pair on the first reading of that account after
@@ -2916,10 +2917,9 @@ export class Controller {
     if (command.command === 'SignOutOpenAi') return this.signOutOpenAi(command);
     if (command.command === 'SignOutProvider') return this.signOutProvider(command);
     if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage') {
-      const result = await this.anthropicUsage().execute(command);
-      if (command.command === 'RefreshAnthropicUsage' && result.outcome === 'applied')
+      return this.anthropicUsage().execute(command, () => {
         void this.anthropicConnectionUsage().readAll();
-      return result;
+      });
     }
     if (command.command === 'ObserveUsage') return this.observeUsageCommand(command, principal);
     // A model read changes no task and no authority. A retry with the same key reads again.

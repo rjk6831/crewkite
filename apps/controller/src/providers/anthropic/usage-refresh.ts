@@ -359,7 +359,7 @@ export class AnthropicUsageRefresh {
       .run(canonicalJson(result), key);
   }
 
-  async execute(command: UsageCommand): Promise<CommandResult> {
+  async execute(command: UsageCommand, refreshSecond?: () => void): Promise<CommandResult> {
     const { store } = this.options;
     const requestHash = hashCanonical(command);
     const prior = store.receipt(command.key);
@@ -417,8 +417,13 @@ export class AnthropicUsageRefresh {
     }
     const previous = this.state();
     const attemptedAt = this.options.now();
-    if (previous && Date.parse(attemptedAt) - Date.parse(previous.attemptedAt) < 60000)
-      return refused('usage-reader-cooldown');
+    // The cooldown belongs to this sign-in. A new manual request can still read
+    // the other subscription after the shared ownership and client checks.
+    if (previous && Date.parse(attemptedAt) - Date.parse(previous.attemptedAt) < minimumRecheckMs) {
+      const result = refused('usage-reader-cooldown');
+      refreshSecond?.();
+      return result;
+    }
     // A trust payload from an earlier desktop still parses. The resolved client needs none, so the
     // payload changes nothing.
     const record: Record = {
@@ -567,7 +572,18 @@ export class AnthropicUsageRefresh {
       if (this.active === active) this.active = undefined;
       completion.resolve({ outcome: 'outcome-unknown', reason: 'anthropic-usage-storage-failed' });
     });
-    return active.done;
+    const result = await active.done;
+    if (
+      refreshSecond &&
+      !active.stopped &&
+      !this.closed &&
+      result.outcome !== 'outcome-unknown' &&
+      record.state === 'quiescent' &&
+      record.reason !== 'native-trust-scope-changed' &&
+      !this.options.blocked()
+    )
+      refreshSecond();
+    return result;
   }
 
   /**
@@ -747,6 +763,7 @@ export class AnthropicConnectionUsage {
     /** The connection's own CLAUDE_CONFIG_DIR. */
     folder: (connection: Connection) => string;
     primaryRead: () => Promise<unknown> | undefined;
+    primaryBlocked: () => boolean;
     schedule?: Schedule;
     reader?: Parameters<typeof startAnthropicUsageReader>[1];
     /** Runs after a reading lands, so a turn's usage pair can close on it (ADR 0069). */
@@ -802,7 +819,7 @@ export class AnthropicConnectionUsage {
     if (primary) await primary;
     if (this.closed) return;
     for (const connection of store.connections()) {
-      if (this.closed || this.options.primaryRead()) return;
+      if (this.closed || this.options.primaryRead() || this.options.primaryBlocked()) return;
       if (
         connection.family !== 'anthropic' ||
         connection.billingMode !== 'subscription' ||
@@ -811,16 +828,17 @@ export class AnthropicConnectionUsage {
         continue;
       const at = Date.parse(this.options.now());
       const epoch = store.signInEpoch(connection.connectionId);
+      const identity = connection.identity?.toLowerCase();
       const last = this.lastAttempt;
       if (
         last?.id === connection.connectionId &&
         last.epoch === epoch &&
-        last.identity === connection.identity &&
+        last.identity === identity &&
         at >= last.at &&
         at - last.at < minimumRecheckMs
       )
         continue;
-      this.lastAttempt = { id: connection.connectionId, identity: connection.identity, epoch, at };
+      this.lastAttempt = { id: connection.connectionId, identity, epoch, at };
       // A turn running in this folder does not stop the read: /usage is a local command that
       // sends no prompt and keeps no session, so it shares nothing with the turn.
       this.reading = true;
@@ -831,7 +849,7 @@ export class AnthropicConnectionUsage {
           reading?.status === 'reported' &&
           reading.windows.length &&
           current?.readiness === 'ready' &&
-          current.identity === connection.identity &&
+          current.identity?.toLowerCase() === identity &&
           store.signInEpoch(connection.connectionId) === epoch
         ) {
           store.transaction(() =>
