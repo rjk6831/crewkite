@@ -296,7 +296,7 @@ function accountHome(
       },
       'local-owner',
     );
-  return { controller, run, seen: usage.seen };
+  return { controller, run, seen: usage.seen, clock };
 }
 
 // Claim: Check sign-in reads the second account's own folder and needs a subscription there. An
@@ -389,3 +389,30 @@ for (const next of ['other@example.test', undefined]) {
     assert.equal(seen.length, 2);
   });
 }
+
+test('manual usage refresh retries a second account after the first account finishes', async (t) => {
+  let available = false;
+  const { controller, run, seen, clock } = accountHome(
+    t,
+    (folder) => ({
+      authMethod: 'claude.ai',
+      email: folder ? 'other@example.test' : 'own@example.test',
+    }),
+    () => (available ? 35 : undefined),
+  );
+  const added = await run('AddConnection', { family: 'anthropic', billingMode: 'subscription' });
+  assert(added.data?.kind === 'connection-added');
+  const { connectionId } = added.data.connection;
+  await run('ProveConnection', { connectionId });
+  await controller.anthropicConnectionUsage().readAll();
+  assert.deepEqual(controller.store.connectionUsage(), []);
+  available = true;
+  clock.advance(60_000);
+  const refreshed = await run('RefreshAnthropicUsage', {});
+  assert.equal(refreshed.outcome, 'applied', refreshed.reason);
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0], seen[2]);
+  assert.notEqual(seen[0], seen[1]);
+  await controller.anthropicConnectionUsage().readAll();
+  assert.equal(controller.store.connectionUsage()[0]?.windows[0]?.percent, 65);
+});

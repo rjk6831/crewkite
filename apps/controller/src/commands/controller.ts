@@ -1273,13 +1273,7 @@ export class Controller {
       // A second account's turn closes its usage pair on the first reading of that account after
       // it ends, which arrives here and not with the person's own read.
       onRead: () => {
-        this.store.transaction(() =>
-          this.event('chat.catalog', null, 0, {
-            family: 'anthropic',
-            models: Math.min(this.anthropicModelRows?.length ?? 0, 64),
-            reason: null,
-          }),
-        );
+        this.clientCardChanged('anthropic');
         this.sweepTurnUsage();
       },
     });
@@ -2911,8 +2905,12 @@ export class Controller {
     }
     if (command.command === 'SignOutOpenAi') return this.signOutOpenAi(command);
     if (command.command === 'SignOutProvider') return this.signOutProvider(command);
-    if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage')
-      return this.anthropicUsage().execute(command);
+    if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage') {
+      const result = await this.anthropicUsage().execute(command);
+      if (command.command === 'RefreshAnthropicUsage' && result.outcome === 'applied')
+        void this.anthropicConnectionUsage().readAll();
+      return result;
+    }
     if (command.command === 'ObserveUsage') return this.observeUsageCommand(command, principal);
     // A model read changes no task and no authority. A retry with the same key reads again.
     if (command.command === 'RefreshChatModels')
