@@ -338,9 +338,9 @@ function harness(t: TestContext, setup: Setup) {
 // Claim: each step of a plan leaves one record holding the role and model of its first turn, the
 // rules that turn received, the first check after the step, the first review of a build or a fix
 // and the fix rounds of the build. A check that lands while a step is open, a check of another
-// slice, a review that failed and a step of the whole plan take nothing. A review with no count
-// reads unknown, every fix that ended counts, an unknown round leaves the time unknown, and the
-// rules stay the first round's.
+// slice and a review that failed take nothing. Only the closing fix takes the plan's gate.
+// A review with no count reads unknown. Every fix that ended counts, an unknown round leaves
+// the time unknown, and the rules stay the first round's.
 test('a plan leaves one record per step, with who ran it and what the first check and the first review said', {
   timeout: 60000,
 }, async (t) => {
@@ -353,12 +353,14 @@ test('a plan leaves one record per step, with who ran it and what the first chec
       reply('Rounding drops a cent.\nFindings: 1'),
       write('export const net = 2;\n', 'Fixed.'),
       reply('Looks right.\nFindings: 0'),
-      reply('The rounding holds.'),
+      reply('The total still truncates.\nFindings: 1'),
+      reply('The rounding holds.\nFindings: 0'),
+      write('export const net = 3;\n', 'Fixed the total.'),
     ],
   });
   await h.until(finished);
   await h.quiet();
-  const [plan, build, review, fix, second, challenge] = h.turns();
+  const [plan, build, review, fix, second, final, challenge, closingFix] = h.turns();
   const rules = build.rules?.digest;
   assert.ok(rules);
   const records = h.records();
@@ -418,7 +420,15 @@ test('a plan leaves one record per step, with who ran it and what the first chec
         effort: null,
         durationMs: null,
       },
-      // A step of the whole plan has no slice of its own to check.
+      {
+        ...base,
+        step: 'review',
+        slice: null,
+        anchorTurnId: plan.id,
+        role: 'reviewer',
+        firstGate: 'none',
+        durationMs: spanOf(final),
+      },
       {
         ...base,
         step: 'challenge',
@@ -427,6 +437,15 @@ test('a plan leaves one record per step, with who ran it and what the first chec
         role: 'challenger',
         firstGate: 'none',
         durationMs: spanOf(challenge),
+      },
+      {
+        ...base,
+        step: 'fix',
+        slice: null,
+        anchorTurnId: plan.id,
+        role: 'fixer',
+        rulesDigest: rules,
+        durationMs: spanOf(closingFix),
       },
     ],
   );
@@ -573,6 +592,7 @@ test('two builders on one model keep their own records and their own rows', {
       plan,
       write('export const a = 1;\n', 'Built.', 'a.mjs'),
       write('export const b = 1;\n', 'Built.', 'b.mjs'),
+      reply('Findings: 0'),
     ],
   });
   await h.until(finished);
@@ -592,6 +612,7 @@ test('two builders on one model keep their own records and their own rows', {
     [
       ['builder', 'Main', 'openai-model', 1],
       ['builder', 'Second', 'openai-model', 1],
+      ['reviewer', undefined, 'openai-model', 1],
     ],
   );
 });
@@ -641,7 +662,7 @@ test("a record's final state moves once, from waiting to what the person decided
     h.act((effects) => h.chat.runPlan({ taskId: h.taskId, planId: 'p1', sliceId: 1 }, effects));
     await paused;
   };
-  const changed = [planOf(1), write('export const net = 1;\n', 'Built.')];
+  const changed = [planOf(1), write('export const net = 1;\n', 'Built.'), reply('Findings: 0')];
   /** An emptied copy as the service reports it, heard while the build is still at work. */
   const emptied = (h: H) =>
     h.recorder.observe({
@@ -654,6 +675,7 @@ test("a record's final state moves once, from waiting to what the person decided
       name: 'Accept, then a second Accept and a delete',
       openai: changed,
       before: 'waiting',
+      records: ['build', 'merge', 'review'],
       steps: [
         [
           'Accept',
@@ -666,8 +688,13 @@ test("a record's final state moves once, from waiting to what the person decided
     },
     {
       name: 'a change in two files, discarded one at a time',
-      openai: [planOf(1), write('export const net = 1;\n', 'Built.', 'net.mjs', 'other.mjs')],
+      openai: [
+        planOf(1),
+        write('export const net = 1;\n', 'Built.', 'net.mjs', 'other.mjs'),
+        reply('Findings: 0'),
+      ],
       before: 'waiting',
+      records: ['build', 'merge', 'review'],
       steps: [
         ['the first discard', discard('net.mjs'), 'waiting'],
         ['the second discard', discard('other.mjs'), 'discarded'],
@@ -687,6 +714,7 @@ test("a record's final state moves once, from waiting to what the person decided
       name: 'a delete',
       openai: changed,
       before: 'waiting',
+      records: ['build', 'merge', 'review'],
       steps: [['a delete', remove, 'discarded']],
     },
     {
@@ -1269,6 +1297,44 @@ test('allowance is stored only where a reading stood on both sides', (t) => {
   });
 });
 
+test('a restart ends a closing review or fix on the plan and leaves the slice intact', {
+  timeout: 60000,
+}, async (t) => {
+  for (const step of ['review', 'fix'] as const) {
+    const h = harness(t, {
+      crew: crewOf('orchestrator', 'builder'),
+      openai: [
+        planOf(1),
+        write('export const net = 1;\n', 'Built.'),
+        ...(step === 'fix' ? [reply('Rounding drops a cent.\nFindings: 1')] : []),
+        wait,
+      ],
+    });
+    const mark = step === 'review' ? 'final-review' : 'closing-fix';
+    await h.until(
+      (event) =>
+        event.type === 'chat.turn' &&
+        event.payload.state === 'running' &&
+        event.payload.step === mark,
+      lineIs(/^(Plan stopped|Crew stopped|Crew finished)/),
+    );
+    await h.quiet();
+    const { chat, recorder } = h.start();
+    chat.recover();
+    recorder.reconcile();
+    const records = h.records();
+    const closing = records.find((record) => record.slice === null && record.step === step);
+    const turns = h.turns();
+    assert.equal(closing?.anchorTurnId, turns[0].id);
+    assert.ok(closing?.endedAt);
+    assert.equal(closing.endedAt, turns.at(-1)?.endedAt);
+    assert.equal(closing.durationMs, null);
+    assert.equal(records.find((record) => record.step === 'build')?.fixRounds, 0);
+    recorder.reconcile();
+    assert.deepEqual(h.records(), records);
+  }
+});
+
 // Claim: a slice run again after a restart cut a fix off, and a second plan on the same thread,
 // each get records of their own, and once the run has ended they name no recipe. A step's later
 // rounds fold into its record, adding their time. The cut-off fix ends once, from its turn, with
@@ -1289,9 +1355,11 @@ test('a retried slice and a second plan on the same thread get their own records
       reply('Rounding drops a cent.\nFindings: 1'),
       write('export const net = 3;\n', 'Fixed.'),
       reply('Looks right.\nFindings: 0'),
+      reply('Findings: 0'),
       planOf(1, 'p2'),
       write('export const net = 4;\n', 'Built once more.'),
       reply('Looks right.\nFindings: 0'),
+      reply('Findings: 0'),
     ],
   });
   await h.until(
@@ -1335,6 +1403,10 @@ test('a retried slice and a second plan on the same thread get their own records
   const [cutFix, retryFix] = of('fixer');
   assert.equal(builds.length, 3);
   const anchor = new Map(builds.map((turn, at) => [turn.id, ['cut', 'retry', 'second'][at]]));
+  const [firstPlan, secondPlan] = turns.filter((turn) => turn.role === 'orchestrator');
+  anchor.set(firstPlan.id, 'first plan');
+  anchor.set(secondPlan.id, 'second plan');
+  const [firstClose, secondClose] = turns.filter((turn) => turn.step === 'final-review');
   const records = h.records();
   assert.ok(records.every((record) => record.endedAt !== null));
   assert.equal(records[2].endedAt, cutFix.endedAt);
@@ -1355,9 +1427,11 @@ test('a retried slice and a second plan on the same thread get their own records
       ['retry', 'review', spanOf(retryReview) + spanOf(retrySecond), null, null],
       ['retry', 'fix', spanOf(retryFix), null, null],
       ['retry', 'merge', null, null, null],
+      ['first plan', 'review', spanOf(firstClose), null, null],
       ['second', 'build', spanOf(builds[2]), 0, null],
       ['second', 'review', spanOf(secondReview), null, null],
       ['second', 'merge', null, null, null],
+      ['second plan', 'review', spanOf(secondClose), null, null],
     ],
   );
 

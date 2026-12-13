@@ -574,20 +574,19 @@ async function runTask(
       taskId = started.data.run.taskId;
       turn = await sendAndWait(api, transport, taskId, 'orchestrator', options);
     } else {
-      if (options.crew || commands.length) {
-        const crew = options.crew?.crew ?? {
-          name: 'Solo',
-          members: [{ role: 'builder', selection: options.selection }],
-        };
-        await api.run('ConfigureChatThread', {
-          taskId,
-          crew,
-          flightMode: 'glide',
-          selection: options.selection,
-        });
-        // Glide starts the gate but also enables handoff. Solo stays on one provider.
-        if (!options.crew) await api.run('ConfigureChatThread', { taskId, autoHandoff: false });
-      }
+      // Even a task with no visible commands gets the Solo closing review.
+      const crew = options.crew?.crew ?? {
+        name: 'Solo',
+        members: [{ role: 'builder', selection: options.selection }],
+      };
+      await api.run('ConfigureChatThread', {
+        taskId,
+        crew,
+        flightMode: 'glide',
+        selection: options.selection,
+      });
+      // Glide starts the gate but also enables handoff. Solo stays on one provider.
+      if (!options.crew) await api.run('ConfigureChatThread', { taskId, autoHandoff: false });
       for (const command of commands) {
         const item = detected.find((value) => value.command === command);
         const checks = item ? { switch: { id: item.id, enabled: true } } : { add: command };

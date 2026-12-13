@@ -278,7 +278,7 @@ test('allow once covers only the value it was given for, and findings sent to th
   // The gate after each write fails on the values left, and the second fix is the last.
   assert.equal(
     ((await finished).payload as { text: string }).text,
-    'Crew finished: 1 review round, 2 fixes.',
+    'Crew finished: 1 review round, 2 fixes. Checks: Changed CSS, TSX and JSX files against version 1 (failed), Changed CSS, TSX and JSX files against version 1 (failed), Changed CSS, TSX and JSX files against version 1 (failed). Log in the thread.',
   );
   const fixers = adapter.requests.filter((request) => request.role === 'fixer');
   const listed = (index: number) => fixers[index]?.prompt.match(/^- src\/card\.css:.*$/gm);

@@ -1099,7 +1099,7 @@ test('a stop handoff names open writes, never moves work onto a provider past it
     const run = stopThread(
       t,
       {
-        openai: [planOf(1), built('one.mjs'), reply('Report.')],
+        openai: [planOf(1), built('one.mjs'), reply('Findings: 0')],
         anthropic: [reply('Never sent.')],
       },
       base === undefined
@@ -1155,8 +1155,10 @@ test('a stop handoff names open writes, never moves work onto a provider past it
     [
       ['orchestrator', 'openai', 'done'],
       ['assistant', 'openai', 'done'],
+      ['reviewer', 'openai', 'done'],
     ],
   );
+  assert.equal(going.thread().plan?.phase, 'finished');
   assert.equal(going.requests('anthropic').length, 0);
 
   // A slice moves to OpenAI, whose reading is older than the plan's last turn there, and no read

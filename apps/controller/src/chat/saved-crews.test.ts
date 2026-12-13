@@ -191,7 +191,7 @@ test('migration 021 upgrades a version 20 database after its backup', (t) => {
 
 // Claim: the commands reach the crews through the real controller, a refusal carries the sentence
 // for the person, a replayed key answers from its receipt, and the crews survive a restart.
-test('crew commands run through the controller and survive a restart', async (t) => {
+test('crew commands and the Solo review switch survive a controller restart', async (t) => {
   const home = temp(t, 'crewkite-crews-home-');
   const clock = createTestClock();
   const id = createTestIds(clock.now(), 9000n);
@@ -201,13 +201,22 @@ test('crew commands run through the controller and survive a restart', async (t)
     CommandSchema.parse({
       protocol: 1,
       key,
-      actor: { id: 'crews-fixture', kind: name === 'ReadSavedCrews' ? 'cli' : 'desktop' },
+      actor: { id: 'crews-fixture', kind: name.startsWith('Read') ? 'cli' : 'desktop' },
       command: name,
       payload,
-      ...(name === 'ReadSavedCrews' ? {} : { expectedRevision: 0 }),
+      ...(name.startsWith('Read') ? {} : { expectedRevision: 0 }),
     });
   const run = (name: string, payload: unknown, key?: string) =>
     controller.commitCommand(command(name, payload, key), 'crews-fixture');
+
+  const soloReview = () => {
+    const { data } = run('ReadSavedCrews', {});
+    assert(data?.kind === 'saved-crews');
+    return data.soloReview ?? true;
+  };
+  assert.equal(soloReview(), true);
+  const disable = id('cmd');
+  assert.equal(run('SetDefaultCrew', { soloReview: false }, disable).outcome, 'applied');
 
   const save = id('cmd');
   const saved = run('SaveCrew', { crew: crew('crew-a', 'Review heavy') }, save);
@@ -235,6 +244,10 @@ test('crew commands run through the controller and survive a restart', async (t)
 
   await controller.close();
   controller = new Controller({ home, now: clock.now, id });
+  assert.equal(soloReview(), false);
+  assert.equal(run('SetDefaultCrew', { soloReview: true }).outcome, 'applied');
+  assert.equal(run('SetDefaultCrew', { soloReview: false }, disable).outcome, 'already-applied');
+  assert.equal(soloReview(), true);
   const read = run('ReadSavedCrews', {});
   assert.equal(read.data?.kind, 'saved-crews');
   if (read.data?.kind !== 'saved-crews') return;

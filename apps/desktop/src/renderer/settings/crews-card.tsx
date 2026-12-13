@@ -10,6 +10,7 @@ import {
 import { Pencil, Plus, RotateCw, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '../components.tsx';
+import { run, type ThreadSource } from '../thread/commands.ts';
 import { InfoMark, RoleInfo } from '../thread/role-info.tsx';
 import { SubagentSwitch } from '../thread/subagent-switch.tsx';
 import {
@@ -589,6 +590,66 @@ export function CrewDialog({
   );
 }
 
+function SoloReviewSwitch({ source }: { source: ThreadSource }) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    run(source, 'ReadSavedCrews', {}).then(
+      ({ data }) => {
+        if (!live) return;
+        if (data?.kind === 'saved-crews') setEnabled(data.soloReview ?? true);
+        else setError('Solo self-review is unavailable.');
+      },
+      () => live && setError('Could not read Solo self-review. Open Settings again.'),
+    );
+    return () => {
+      live = false;
+    };
+  }, [source]);
+
+  async function save(next: boolean) {
+    setSaving(true);
+    setError(null);
+    try {
+      await run(source, 'SetDefaultCrew', { soloReview: next });
+      setEnabled(next);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'The change was not saved.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (enabled === null)
+    return error ? <p role="alert">{error}</p> : <p role="status">Reading Solo self-review.</p>;
+
+  return (
+    <div className="st-row">
+      <div className="st-field">
+        <label className="sa-switch">
+          <input
+            type="checkbox"
+            role="switch"
+            aria-describedby="solo-review-hint"
+            aria-checked={enabled}
+            checked={enabled}
+            disabled={saving}
+            onChange={(event) => void save(event.target.checked)}
+          />
+          <span>Solo self-review</span>
+        </label>
+        <small className="st-hint" id="solo-review-hint">
+          In Balanced and Glide, a Solo turn that changes files adds one read-only review on the
+          same model and up to one fix. This applies to the desktop and CLI.
+        </small>
+        {error && <small role="alert">{error}</small>}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Crews in Settings: the crew new threads start with, a project's own crew, the built-in presets
  * and the crews the person saved.
@@ -596,7 +657,9 @@ export function CrewDialog({
 export function CrewsCard({
   catalog,
   projects,
+  source,
 }: {
+  source?: ThreadSource;
   catalog: ChatCatalogRead | null;
   projects: readonly { id: string; name: string }[];
 }) {
@@ -674,6 +737,7 @@ export function CrewsCard({
             {problem}
           </p>
         )}
+        {source && <SoloReviewSwitch source={source} />}
         {project && (
           <div className="st-row">
             <span className="st-field">

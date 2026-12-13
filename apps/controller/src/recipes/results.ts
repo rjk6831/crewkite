@@ -75,10 +75,9 @@ export function nextRecord(
     case 'step-ended':
       return ended(record, event);
     case 'gate':
-      // A slice step reads the checks of its own slice once it has ended. A step of the whole
-      // plan has no slice of its own to check, so it keeps none.
-      if (record.slice === null || record.endedAt === null || record.firstGate !== 'none')
-        return record;
+      // The closing fix writes to the plan copy. Its gate belongs to that fix alone.
+      if (record.slice === null && record.step !== 'fix') return record;
+      if (record.endedAt === null || record.firstGate !== 'none') return record;
       return record.anchorTurnId === event.anchorTurnId
         ? { ...record, firstGate: event.result }
         : record;
@@ -806,9 +805,8 @@ export class ResultRecorder {
 
   /**
    * The end a turn recovery failed stands for, or null when no open step owns it. The turn's role
-   * and slice name the step. A build is its own anchor. The challenge or the report of the whole
-   * plan is the current plan's record of that step, anchored on the plan's orchestrator turn. Any
-   * other step, a slice's challenge included, is the newest record of its kind for the slice in
+   * and slice name the step. A build is its own anchor. Closing steps share the current plan's
+   * orchestrator turn as their anchor. A slice step is the newest record of its kind for the slice in
    * the thread's current plan, opened before the turn ended. A record that ended at or after the
    * turn began already holds this round, so a step is never closed twice.
    */
@@ -817,24 +815,18 @@ export class ResultRecorder {
     const began = Date.parse(turn.startedAt);
     const stopped = Date.parse(turn.endedAt);
     const plan = this.deps.store.chatThread(turn.taskId)?.plan;
-    // The report turn is an orchestrator turn of the plan after the one that wrote it. The plan
-    // runner keeps which one in memory only, so the open report record of the plan stands for it.
-    const steps: SliceResult['step'][] =
-      turn.slice === undefined
-        ? turn.role === 'challenger'
-          ? ['challenge']
-          : turn.role === 'orchestrator' && plan && turn.id !== plan.orchestratorTurnId
-            ? ['report']
-            : []
-        : turn.role === 'assistant' || turn.role === 'ask'
-          ? ['build']
-          : turn.role === 'reviewer'
-            ? ['review']
-            : turn.role === 'challenger'
-              ? ['challenge']
-              : turn.role === 'fixer'
-                ? ['fix', 'resolve']
-                : [];
+    // Only a marked review or fix closes the plan. A direct turn can share the same role.
+    const steps: SliceResult['step'][] = [];
+    if (turn.slice === undefined) {
+      if (turn.step === 'final-review') steps.push('review');
+      else if (turn.step === 'closing-fix') steps.push('fix');
+      else if (turn.role === 'challenger') steps.push('challenge');
+      else if (turn.role === 'orchestrator' && plan && turn.id !== plan.orchestratorTurnId)
+        steps.push('report');
+    } else if (turn.role === 'assistant' || turn.role === 'ask') steps.push('build');
+    else if (turn.role === 'reviewer') steps.push('review');
+    else if (turn.role === 'challenger') steps.push('challenge');
+    else if (turn.role === 'fixer') steps.push('fix', 'resolve');
     if (!steps.length || !plan) return null;
     const planStart = this.deps.store.db
       .prepare("SELECT json_extract(body,'$.startedAt') AS at FROM chat_turns WHERE id=?")
@@ -851,9 +843,13 @@ export class ResultRecorder {
     );
     if (!record) return null;
     if (record.endedAt !== null && Date.parse(record.endedAt) >= began) return null;
-    // A later orchestrator turn may be the person's next request, so only a report that never
-    // ended is taken as cut off.
-    if (record.step === 'report' && record.endedAt !== null) return null;
+    // A later thread turn can share a closing step's mark after the plan has finished.
+    if (
+      record.slice === null &&
+      record.endedAt !== null &&
+      (record.step === 'report' || plan.phase === 'finished')
+    )
+      return null;
     return {
       kind: 'step-ended',
       taskId: turn.taskId,

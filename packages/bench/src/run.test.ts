@@ -218,8 +218,9 @@ test('a scripted run of two tasks writes one JSON file and a table that disclose
 
   const fixedResult = byId.get('fixed');
   assert.equal(fixedResult?.outcome, 'passed');
-  assert.equal(fixedResult?.tokensIn, 120);
-  assert.equal(fixedResult?.tokensOut, 30);
+  // The initial edit, its closing review and one fix. The optional blind review is separate.
+  assert.equal(fixedResult?.tokensIn, 290);
+  assert.equal(fixedResult?.tokensOut, 69);
   assert.equal(fixedResult?.changedFiles, 1);
   assert.deepEqual(fixedResult?.quality, {
     files: 1,
@@ -255,7 +256,7 @@ test('a scripted run of two tasks writes one JSON file and a table that disclose
   // findings, review tokens and the manual field. Unknown must sit in the cells that are unknown.
   assert.match(
     table,
-    /\| fixed \| easy \| assertion \| passed \| 1\/1 \| [\d.]+ \| 120 \| 30 \| 1 \| 50 \| 9 \| not checked \|/,
+    /\| fixed \| easy \| assertion \| passed \| 1\/1 \| [\d.]+ \| 290 \| 69 \| 1 \| 50 \| 9 \| not checked \|/,
   );
   assert.match(
     table,
@@ -331,20 +332,22 @@ test('rules off records the empty set and repeats start with the same clean snap
     tasks: [item],
     rules: 'off',
     repeat: 2,
-    scripted: () => ({
+    scripted: (_task, role) => ({
       steps:
-        ++turn === 1
-          ? [
-              {
-                kind: 'tool',
-                callId: 'edit',
-                toolKind: 'edit',
-                title: 'Write',
-                write: { path: 'a.txt', content: 'right\n' },
-              },
-              { kind: 'text', itemId: 'done', chunks: ['Done.'] },
-            ]
-          : [{ kind: 'text', itemId: 'done', chunks: ['No change.'] }],
+        role === 'reviewer'
+          ? [{ kind: 'text', itemId: 'review', chunks: ['Findings: 0'] }]
+          : ++turn === 1
+            ? [
+                {
+                  kind: 'tool',
+                  callId: 'edit',
+                  toolKind: 'edit',
+                  title: 'Write',
+                  write: { path: 'a.txt', content: 'right\n' },
+                },
+                { kind: 'text', itemId: 'done', chunks: ['Done.'] },
+              ]
+            : [{ kind: 'text', itemId: 'done', chunks: ['No change.'] }],
     }),
     timeoutMs: 120_000,
     runId: 'fixture-repeat',

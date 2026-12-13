@@ -254,6 +254,7 @@ test('the interactive /crew list offers the presets and the crews saved in the d
     },
   });
   await client.run('SetDefaultCrew', { id: 'saved:crew-a' });
+  await client.run('SetDefaultCrew', { soloReview: false });
   const screen = terminal();
   const app = render(
     h(App, {
@@ -289,6 +290,7 @@ test('the interactive /crew list offers the presets and the crews saved in the d
   // The thread has no crew yet, so the list starts on the default.
   await screen.shows('› 4 Review heavy  default');
   assert.ok(screen.stdout.screen.includes('1 Solo'));
+  assert.ok(screen.stdout.screen.includes('Self-review off in Balanced and Glide.'));
   assert.ok(screen.stdout.screen.includes('Crew: none'));
   screen.type('\r');
   await screen.shows('Crew: Review heavy.');

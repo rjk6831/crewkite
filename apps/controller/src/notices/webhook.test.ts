@@ -381,10 +381,11 @@ test('a turn the person sent, its gate and its questions post what the person ne
             },
             ...reply('Edited.'),
           ],
+          reply('Findings: 0'),
         ],
       },
       configure: { crew: solo, flightMode: 'balanced' },
-      ends: turnIn('done'),
+      ends: lineIs(/^Solo finished/),
       expect: ['finished'],
     },
     {
@@ -433,7 +434,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
         permissionPolicy: 'allow-all',
         checks: { add: 'node --no-such-flag' },
       },
-      ends: lineIs(/^Crew finished/),
+      ends: lineIs(/^Solo finished/),
       expect: ['failed'],
     },
     {
@@ -516,6 +517,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
         openai: [
           [writeStep('gate.mjs', GATE), ...reply('Built.')],
           [writeStep('fixed.txt', 'yes\n'), ...reply('Fixed.')],
+          reply('Findings: 0'),
         ],
       },
       options: { ticking: true },
@@ -528,7 +530,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
           checks: { add: 'node gate.mjs' },
         });
       },
-      ends: lineIs(/^Crew finished/),
+      ends: lineIs(/^Solo finished/),
       expect: ['finished'],
     },
     {
@@ -538,6 +540,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
         openai: [
           [writeStep('gate.mjs', GATE), ...reply('Built.')],
           [writeStep('fixed.txt', 'yes\n'), ...reply('Fixed.')],
+          reply('Findings: 0'),
         ],
       },
       before: (thread) => {
@@ -549,7 +552,7 @@ test('a turn the person sent, its gate and its questions post what the person ne
           checks: { add: 'node gate.mjs' },
         });
       },
-      ends: lineIs(/^Crew finished/),
+      ends: lineIs(/^Solo finished/),
       expect: ['finished'],
     },
   ];
@@ -619,7 +622,9 @@ test('a crew chain posts once at its end and nothing when the person stops it', 
       name: 'a clean review',
       openai: [reply('Built.'), reply('Looks right.\nFindings: 0')],
       ends: /^Crew finished/,
-      expect: [{ kind: 'finished', line: 'Crew finished: 1 review round, 0 fixes.' }],
+      expect: [
+        { kind: 'finished', line: 'Crew finished: 1 review round, 0 fixes, no checks ran.' },
+      ],
     },
     {
       name: 'a fix round',
@@ -630,7 +635,7 @@ test('a crew chain posts once at its end and nothing when the person stops it', 
         reply('Looks right.\nFindings: 0'),
       ],
       ends: /^Crew finished/,
-      expect: [{ kind: 'finished', line: 'Crew finished: 2 review rounds, 1 fix.' }],
+      expect: [{ kind: 'finished', line: 'Crew finished: 2 review rounds, 1 fix, no checks ran.' }],
     },
     {
       name: 'a review that fails',
@@ -802,7 +807,7 @@ test('a plan posts once for how it ends and nothing the person caused', {
   }[] = [
     {
       name: 'a plan that runs to its end',
-      openai: [planOf(1), built],
+      openai: [planOf(1), built, reply('Findings: 0')],
       run: async (thread) => {
         const ended = thread.until(lineIs(/^Crew finished/));
         thread.send('Plan it.');

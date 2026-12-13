@@ -16,6 +16,57 @@ import {
   writes,
 } from './service-test-support.ts';
 
+test('a plan stops after one retry when the final review still has no count', {
+  timeout: 30000,
+}, async (t) => {
+  const plan = await lanePlan(t, {
+    slices: 1,
+    gate: () => '',
+    openai: [writes('a.txt', 'one'), textReply('Looks fine.'), textReply('Findings: unknown')],
+  });
+  await plan.until((read) => read.thread.plan?.phase === 'stopped');
+  const read = plan.read();
+  assert.deepEqual(
+    read.turns.flatMap((turn) => turn.step ?? []),
+    ['final-review', 'final-review'],
+  );
+  assert.match(read.thread.crewChain?.reason ?? '', /did not state its findings/);
+});
+
+test('a closing fix runs the merge gate once and a failure stops the plan with its output', {
+  timeout: 30000,
+}, async (t) => {
+  const plan = await lanePlan(t, {
+    slices: 1,
+    gate: () =>
+      "if (readFileSync('a.txt', 'utf8') === 'broken') { console.log('total is missing'); process.exitCode = 1; }",
+    openai: [
+      writes('a.txt', 'one'),
+      textReply('The total omits tax.'),
+      textReply('Findings: 1'),
+      writes('a.txt', 'broken'),
+    ],
+  });
+  await plan.until((read) => read.thread.plan?.phase === 'stopped');
+  const read = plan.read();
+  assert.deepEqual(
+    read.turns.flatMap((turn) => turn.step ?? []),
+    ['final-review', 'final-review', 'closing-fix'],
+  );
+  assert.match(plan.openai.requests.at(-2)?.prompt ?? '', /Return only the missing Findings: N/);
+  assert.match(plan.openai.requests.at(-1)?.prompt ?? '', /The total omits tax/);
+  assert.equal(plan.local.requests.length, 0);
+  assert.deepEqual(
+    plan.runs().map(([trigger, status]) => [trigger, status]),
+    [
+      ['after-write', 'passed'],
+      ['combined', 'passed'],
+      ['combined', 'failed'],
+    ],
+  );
+  assert.match(read.messages.at(-1)?.text ?? '', /total is missing/);
+});
+
 // Claim: each merge runs the checks on the thread copy, so two slices that pass alone and break
 // together are caught at the second merge. The plan stops there with the slice named, and the
 // slice shows failed on its builder turn, where Retry runs it again. Each run names the slice it
@@ -175,12 +226,13 @@ test('a slice whose declared check did not pass is not merged', { timeout: 90000
     {
       // A card stored before the rule has no lists, and Glide runs it with no gate on them.
       name: 'a plan stored before slices declared checks',
-      openai: [writes('a.txt', 'one\n')],
+      openai: [writes('a.txt', 'one\n'), textReply('Findings: 0')],
       late: 'before-rule',
       acts: async (plan) => {
         assert.equal(run(plan).outcome, 'applied');
       },
-      ended: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      ended:
+        'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0. Checks: node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
       card: ['finished', 'done', undefined],
       merged: true,
     },
@@ -210,7 +262,7 @@ test('a slice whose declared check did not pass is not merged', { timeout: 90000
         );
         assert.equal(run(plan, 1).outcome, 'applied');
       },
-      ended: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      ended: 'Crew finished: 1 slice, 0 reviews, 0 fixes, no checks ran.',
       card: ['finished', 'done', []],
       merged: true,
     },
@@ -503,7 +555,7 @@ test('Accept refuses an unrun declared check', { timeout: 240000 }, async (t) =>
           row.resolve ?? writes('net.mjs', 'one\ntwo\n'),
           ...(row.next ?? []),
         ],
-        local: [writes('net.mjs', 'two\n'), writes('c.txt', 'three\n')],
+        local: [writes('net.mjs', 'two\n'), writes('c.txt', 'three\n'), textReply('Findings: 0')],
       });
       t.after(() => plan.service.close());
       // Both gates and the checks after slice 1 merged pass. The row takes it from the resolve.
@@ -556,7 +608,12 @@ test("a stop during a resolve turn keeps its writes as the plan's own", {
         slices: 3,
         gate: () => '',
         openai: [writes('net.mjs', 'one\n'), row.resolve],
-        local: [writes('net.mjs', 'two\n'), writes('c.txt', 'three\n'), writes('d.txt', 'four\n')],
+        local: [
+          writes('net.mjs', 'two\n'),
+          writes('c.txt', 'three\n'),
+          writes('d.txt', 'four\n'),
+          textReply('Findings: 0'),
+        ],
       });
       t.after(() => plan.service.close());
       await plan.until((read) => {
@@ -635,7 +692,7 @@ test('a moved base refuses the write and keeps the verified slices', {
     policy: 'allow-edits',
     gate: () => '',
     openai: [writes('a.txt', 'one\n')],
-    local: [writes('b.txt', 'two\n'), writes('b.txt', 'two\n')],
+    local: [writes('b.txt', 'two\n'), writes('b.txt', 'two\n'), textReply('Findings: 0')],
   });
   await plan.answerNext('allow');
   await plan.answerNext('allow');
@@ -698,6 +755,7 @@ test('two slices in parallel gate in their own copies with their own dependency 
         { kind: 'tool', callId: 'c-cmd', toolKind: 'command', title: 'npm test' },
         ...writes('b.txt', 'two\n'),
       ],
+      textReply('Findings: 0'),
     ],
   });
   // The thread allows edits only, so the checks ask once and Allow for this thread covers the rest.
@@ -724,7 +782,7 @@ test('two slices in parallel gate in their own copies with their own dependency 
   writeFileSync(join(dirname(plan.root), 'release'), '');
   assert.equal(
     await plan.ended,
-    'Crew finished: 2 slices, 0 reviews, 0 fixes.',
+    'Crew finished: 2 slices, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0. Checks: node gate.mjs (exit 0), node gate.mjs (exit 0), node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
     plan.lines().join('\n'),
   );
   const runs = plan.runs();
