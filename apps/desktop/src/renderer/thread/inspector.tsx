@@ -530,6 +530,7 @@ function ThreadTab({
           Permissions <InfoMark {...permissionInfo[thread?.permissionPolicy ?? 'ask']} />
         </span>
         <Select
+          aria-label="Permissions"
           value={thread?.permissionPolicy ?? 'ask'}
           disabled={!thread}
           onChange={(event) =>
@@ -681,6 +682,7 @@ function CrewTab({
           stopped.activeTurnId,
           stopped.usageStops,
           stopped.selection,
+          stopped.flightMode,
           crew?.members,
           crew?.builders,
         ])
@@ -966,6 +968,7 @@ function CrewTab({
           Flight mode <InfoMark {...flightModeInfo[mode.id]} />
         </span>
         <Select
+          aria-label="Flight mode"
           value={mode.id}
           title={mode.title}
           disabled={!thread}
@@ -989,6 +992,7 @@ function CrewTab({
           Permissions <InfoMark {...permissionInfo[thread?.permissionPolicy ?? 'ask']} />
         </span>
         <Select
+          aria-label="Permissions"
           value={thread?.permissionPolicy ?? 'ask'}
           disabled={!thread}
           onChange={(event) =>

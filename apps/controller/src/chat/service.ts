@@ -8276,8 +8276,8 @@ export class ChatService {
   /**
    * What a turn belongs to, for the forecast. A plan slice's turns, every role of them, are one
    * slice anchored on its build. A builder's turn and the crew steps that follow it are one send
-   * anchored on the builder's turn. A plan's own turn, its report, a side question and an
-   * advisor's turn belong to no sample.
+   * anchored on the builder's turn. A send to an orchestrator ends with its answer or plan.
+   * The controller's own briefs, side questions and advisor turns stay out of that sample.
    */
   private usageFacts(turn: ChatTurn): TurnUsageFacts {
     const thread = this.thread(turn.taskId);
@@ -8296,7 +8296,13 @@ export class ChatService {
         ...recipe,
       };
     }
-    if (turn.role === 'ask' || turn.role === 'advisor' || turn.role === 'orchestrator')
+    if (
+      turn.role === 'ask' ||
+      turn.role === 'advisor' ||
+      (turn.role === 'orchestrator' &&
+        (this.plans.isReportTurn(turn) ||
+          briefRole(this.findEntry(turn.taskId, turn.userMessageId), turn)))
+    )
       return { graph: null, flight: thread.flightMode, unit: 'other', anchor: turn.id, ...recipe };
     const chain = thread.crewChain;
     const step = turn.role !== 'assistant' && chain && crewRole(thread) === turn.role;
@@ -8327,10 +8333,10 @@ export class ChatService {
 
   /**
    * The usage forecast of the next send, or with `plan` of the slices the thread's plan has not
-   * run (ADR 0069). One entry per metered provider the work runs on, with the stop the builder's
-   * turns there run under. Each model and effort is forecast from its own samples on the same
+   * run (ADR 0069). One entry per metered provider the work runs on, with the stop the first
+   * turn there runs under. Each model and effort is forecast from its own samples on the same
    * graph, and the provider's entry adds them up on one window, which it names as the rail does.
-   * A send goes to `selection` when the person picked one. It only reads.
+   * A crew can route a send to the orchestrator before the builder gets any work.
    */
   readUsageForecast(
     taskId: string,
@@ -8342,9 +8348,21 @@ export class ChatService {
     if (!task) return null;
     const thread = this.thread(task.id);
     const unit = plan ? 'slice' : 'send';
+    const send = plan
+      ? null
+      : this.plans.route<Message>(thread, {
+          role: 'assistant',
+          selection,
+          text: '',
+          attachments: [],
+          files: [],
+        });
+    const role = send?.role ?? 'assistant';
     // A send is one unit on each model it runs, which the forecast names as slice 0.
     const planned: { selection: ChatModelSelection; slices: number[] }[] = [];
     if (plan) planned.push(...this.plans.plannedSelections(task.id));
+    else if (send?.role === 'orchestrator' && send.selection)
+      planned.push({ selection: send.selection, slices: [0] });
     else
       for (const value of this.sendSelections(thread, selection))
         planned.push({ selection: value, slices: [0] });
@@ -8360,8 +8378,8 @@ export class ChatService {
     for (const { selection: each, slices } of planned) {
       const family = MeteredFamilySchema.safeParse(each.family);
       if (!family.success) continue;
-      // The builder's account names the route, so a second account never borrows the first's.
-      const route = this.route(task.id, 'assistant', each.family);
+      // A role on a second account must not borrow the first account's history.
+      const route = this.route(task.id, role, each.family);
       const second = route?.billingMode === 'subscription' ? route : null;
       const fit = log?.rate(family.data, each.model, second) ?? { rate: null, window: null };
       const past = log?.samples(
@@ -8401,7 +8419,7 @@ export class ChatService {
           ),
         ),
         window: window?.slice(0, 60) ?? null,
-        stop: stopFor(thread, { role: 'assistant' }, family)?.stop ?? null,
+        stop: stopFor(thread, { role }, family)?.stop ?? null,
         forecast,
       };
     });

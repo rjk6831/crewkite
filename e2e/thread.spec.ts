@@ -53,6 +53,7 @@ const script: ChatScriptStep[][] = [
   editTurn,
   [{ kind: 'text', itemId: 'side', chunks: ['Only orderTotal ', 'in cart.mjs calls it.'] }],
   [{ kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] }],
+  [{ kind: 'text', itemId: 'answer', chunks: ['The shop handles discounts.'] }],
   editTurn,
 ];
 
@@ -265,6 +266,39 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         .getByText('Add a test for a large discount.', { exact: true })
         .boundingBox();
       assert(block && next && next.y > block.y + block.height - 1);
+    });
+
+    await test.step('the composer names the orchestrator that answers in Glide', async () => {
+      await page.locator('.th-flight').click();
+      const choose = async (name: string, option: string) => {
+        await inspector.getByRole('combobox', { name, exact: true }).click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+      };
+      await choose('Crew', 'Full crew');
+      await expect(
+        inspector.getByRole('combobox', { name: 'Permissions', exact: true }),
+      ).toHaveText('Ask each time');
+      await choose('Flight mode', 'Glide');
+      await choose('Builder', 'Scripted model A');
+      await choose('Orchestrator', 'Scripted model B');
+      await expect(
+        inspector.getByRole('combobox', { name: 'Orchestrator', exact: true }),
+      ).toHaveText('Scripted model B');
+      await page.getByRole('button', { name: 'Toggle inspector', exact: true }).click();
+      const picker = page.locator('.th-composer-bar .th-picker > button');
+      const before = await picker.innerText();
+      await message.fill('What does this project do?');
+      await send.click();
+      await seen('The shop handles discounts.');
+      await expect(thread.locator('.sa-chip').last()).toContainText('Scripted model B');
+      expect(before).toBe('Crew · orchestrator Scripted model B');
+      await picker.click();
+      await expect(inspector.getByRole('tab', { name: 'Crew' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await choose('Flight mode', 'Manual');
+      await expect(picker).toHaveText('Anthropic · Scripted model A');
     });
 
     const stopped = 'Stop at the ask';
