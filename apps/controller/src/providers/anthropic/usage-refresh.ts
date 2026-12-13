@@ -749,7 +749,10 @@ export function connectionCredits(reading: UsageReading): ChatCredits | null {
  */
 export class AnthropicConnectionUsage {
   private running?: Promise<void>;
-  private lastAttempt?: { id: string; identity: string | undefined; epoch: number; at: number };
+  private readonly attempts = new Map<
+    string,
+    { identity: string | undefined; epoch: number; at: number }
+  >();
   private reading = false;
   private closed = false;
   private cancel?: () => void;
@@ -818,7 +821,11 @@ export class AnthropicConnectionUsage {
     const primary = this.options.primaryRead();
     if (primary) await primary;
     if (this.closed) return;
-    for (const connection of store.connections()) {
+    const connections = store.connections();
+    for (const id of this.attempts.keys())
+      if (!connections.some((connection) => connection.connectionId === id))
+        this.attempts.delete(id);
+    for (const connection of connections) {
       if (this.closed || this.options.primaryRead() || this.options.primaryBlocked()) return;
       if (
         connection.family !== 'anthropic' ||
@@ -829,16 +836,10 @@ export class AnthropicConnectionUsage {
       const at = Date.parse(this.options.now());
       const epoch = store.signInEpoch(connection.connectionId);
       const identity = connection.identity?.toLowerCase();
-      const last = this.lastAttempt;
-      if (
-        last?.id === connection.connectionId &&
-        last.epoch === epoch &&
-        last.identity === identity &&
-        at >= last.at &&
-        at - last.at < minimumRecheckMs
-      )
+      const last = this.attempts.get(connection.connectionId);
+      if (last?.epoch === epoch && last.identity === identity && at - last.at < minimumRecheckMs)
         continue;
-      this.lastAttempt = { id: connection.connectionId, identity, epoch, at };
+      this.attempts.set(connection.connectionId, { identity, epoch, at });
       // A turn running in this folder does not stop the read: /usage is a local command that
       // sends no prompt and keeps no session, so it shares nothing with the turn.
       this.reading = true;
@@ -849,7 +850,7 @@ export class AnthropicConnectionUsage {
           reading?.status === 'reported' &&
           reading.windows.length &&
           current?.readiness === 'ready' &&
-          current.identity?.toLowerCase() === identity &&
+          store.usageOwner(current) === store.usageOwner(connection) &&
           store.signInEpoch(connection.connectionId) === epoch
         ) {
           store.transaction(() =>

@@ -194,10 +194,11 @@ test('usage reads for two accounts never overlap and land on their own connectio
   const primary = Promise.withResolvers<void>();
   let primaryRead: Promise<void> | undefined = primary.promise;
   let blocked = true;
+  let offset = 0;
   const usage = new AnthropicConnectionUsage({
     store,
     home: directory,
-    now: clock.now,
+    now: () => new Date(Date.parse(clock.now()) + offset).toISOString(),
     resolve: () => profileFor(directory),
     folder: (value) => folders.get(value.connectionId) as string,
     primaryRead: () => primaryRead,
@@ -212,6 +213,8 @@ test('usage reads for two accounts never overlap and land on their own connectio
   await waiting;
   assert.deepEqual(seen, [], 'ownership must settle before a second reader can start');
   blocked = false;
+  await usage.readAll();
+  offset = -1000;
   await usage.readAll();
   assert.equal(overlap(), 1);
   assert.deepEqual(seen, [

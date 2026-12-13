@@ -31,7 +31,7 @@ type Running = { stop: () => void; result: Promise<unknown> };
 type UsageAttempt = {
   at: number;
   epoch: number;
-  identity: string | undefined;
+  owner: string | number;
   running?: Promise<void>;
 };
 type Held = {
@@ -332,7 +332,8 @@ export class OpenAiConnectionCommands {
       if (only && !only.includes(connection.connectionId)) continue;
       const last = state.reads.get(connection.connectionId);
       const epoch = this.store.signInEpoch(connection.connectionId);
-      const sameAccount = last?.epoch === epoch && last.identity === connection.identity;
+      const owner = this.store.usageOwner(connection);
+      const sameAccount = last?.epoch === epoch && last.owner === owner;
       if (last?.running) {
         // A new sign-in gets its own read after the old client releases the folder.
         reads.push(
@@ -349,7 +350,7 @@ export class OpenAiConnectionCommands {
       const entry: UsageAttempt = {
         at: Date.parse(this.now()),
         epoch,
-        identity: connection.identity,
+        owner,
       };
       entry.running = this.readOpenAiConnectionUsage(connection)
         .catch(() => {})
@@ -377,7 +378,7 @@ export class OpenAiConnectionCommands {
       const current = this.store.connection(connection.connectionId);
       if (
         current?.readiness !== 'ready' ||
-        current.identity !== connection.identity ||
+        this.store.usageOwner(current) !== this.store.usageOwner(connection) ||
         this.store.signInEpoch(connection.connectionId) !== epoch
       )
         return;

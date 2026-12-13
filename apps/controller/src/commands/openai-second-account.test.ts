@@ -129,9 +129,16 @@ async function withHomes(
 }
 
 test('a sign-in for the second account runs in its own home and never touches the first', async (t) => {
-  const { run, id, profileId, requests } = await withHomes(t, (own) => ({
+  const { run, id, profileId, requests, controller, command } = await withHomes(t, (own) => ({
     [own]: { account: chatgpt(null) },
   }));
+  const list = await controller.execute(
+    { ...command('ReadConnections', {}), actor: { kind: 'desktop', id: 'desktop' } },
+    'local-owner',
+  );
+  assert(list.data?.kind === 'connections');
+  const line = list.data.loginLines?.find((row) => row.connectionId === id)?.line;
+  assert(line?.includes(profileId), 'the fallback uses the second account folder');
   const result = await run('SignInConnection', { connectionId: id, consent: 'explicit' });
   assert.equal(result.outcome, 'applied');
   assert.equal(result.next, `Open this page to sign in: https://auth.example.test/${profileId}`);
@@ -248,6 +255,27 @@ test('a subscription that no longer reports an identity drops the old email', as
   );
   assert.equal((await run('ProveConnection', { connectionId: id })).outcome, 'applied');
   assert.equal(controller.store.connection(id)?.identity, undefined);
+});
+
+test('without a reported identity a new proof drops both saved and pending usage', async (t) => {
+  const { controller, id, run, clock } = await withHomes(t, (own) => ({
+    [own]: { account: chatgpt(null), limits: limits(25) },
+  }));
+  await run('ProveConnection', { connectionId: id });
+  await controller.refreshOpenAiConnectionUsage('connect');
+  assert.equal(controller.store.connectionUsage().length, 1);
+  const pending = controller.refreshOpenAiConnectionUsage('connect');
+  const connection = controller.store.connection(id);
+  assert(connection);
+  controller.store.transaction(() =>
+    controller.store.putConnection(
+      { ...connection, proofGeneration: connection.proofGeneration + 1 },
+      clock.now(),
+    ),
+  );
+  const saved = controller.store.connectionUsage().length;
+  await pending;
+  assert.deepEqual([saved, controller.store.connectionUsage().length], [0, 0]);
 });
 
 test('an in-flight usage read cannot update another sign-in in the same home', async (t) => {
