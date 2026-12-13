@@ -69,16 +69,42 @@ test('the steps and the schedule strip say what a run of the recipe does', () =>
   // and the strip counts the runs waiting unless its own line already does. A catch-up start that
   // did not run says why and how many starts it missed.
   for (const [name, recipe, keys] of [
-    ['a builder alone', base, ['split', 'build', 'merge', 'resolve', 'end']],
+    [
+      'a builder alone',
+      base,
+      ['split', 'build', 'merge', 'resolve', 'final-review', 'closing-fix', 'end'],
+    ],
     [
       'checks gate the slice and the merge, and a failing gate asks for a fix',
       { ...base, checks: [{ command: 'pnpm test' }] },
-      ['split', 'build', 'check', 'fix', 'merge', 'check-merge', 'resolve', 'end'],
+      [
+        'split',
+        'build',
+        'check',
+        'fix',
+        'merge',
+        'check-merge',
+        'resolve',
+        'final-review',
+        'closing-fix',
+        'end',
+      ],
     ],
     [
       'a reviewer brings the fix, a challenger the challenge',
       withCrew(['reviewer', 'challenger']),
-      ['split', 'build', 'review', 'fix', 'merge', 'resolve', 'challenge', 'end'],
+      [
+        'split',
+        'build',
+        'review',
+        'fix',
+        'merge',
+        'resolve',
+        'final-review',
+        'challenge',
+        'closing-fix',
+        'end',
+      ],
     ],
     [
       'a report only reads',
@@ -94,7 +120,18 @@ test('the steps and the schedule strip say what a run of the recipe does', () =>
           checks: { slice: [] },
         },
       }),
-      ['split', 'build', 'fix', 'challenge-slice', 'merge', 'check-merge', 'resolve', 'end'],
+      [
+        'split',
+        'build',
+        'fix',
+        'challenge-slice',
+        'merge',
+        'check-merge',
+        'resolve',
+        'final-review',
+        'closing-fix',
+        'end',
+      ],
     ],
   ] as const)
     assert.deepEqual(
@@ -156,6 +193,7 @@ test('the review lists every field that differs, and a revert takes back one lin
   // the hash covers them.
   for (const [name, other] of [
     ['the crew name', { ...base, crew: { ...base.crew, name: 'Other' } }],
+    ['the tiered template', { ...base, crew: { ...base.crew, tiered: true } }],
     ['a description that reads as the empty one', { ...base, description: 'None' }],
     [
       'a handoff mode while handoff is off',

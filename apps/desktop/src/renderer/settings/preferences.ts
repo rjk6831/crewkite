@@ -28,10 +28,12 @@ import {
   MAX_CREW_BUILDERS,
   orderedCrew,
   rankFamilies,
+  resolveGraphPolicy,
   SAVED_CREWS_MAX,
   SavedCrewMemberSchema,
   SavedCrewSchema,
   type SavedCrewsRead,
+  tieredCrew,
 } from '@crewkite/contracts';
 import type { ThreadSettings } from '../thread/thread-state.ts';
 
@@ -380,9 +382,13 @@ export function composerPick(
 ): DraftSettings {
   const next = applyDraft(draft, { selection });
   if (!automatic || !next.crew) return next;
-  // Only the crew moves. Running startCrew whole would reset an automatic handoff turned off since.
-  const { crew } = startCrew(next, automatic.choice, automatic.catalog, selection, true);
-  return { ...next, crew };
+  // Keep the handoff switch. A tiered crew can change the effort on the picked model.
+  const started = startCrew(next, automatic.choice, automatic.catalog, selection, true);
+  return {
+    ...next,
+    crew: started.crew,
+    selection: started.crew?.tiered ? started.selection : selection,
+  };
 }
 
 /**
@@ -444,10 +450,12 @@ export const crewRoleNames: Record<ChatCrewRole, string> = {
   fixer: 'Fixer',
   orchestrator: 'Orchestrator',
 };
+const fullRoles = ['builder', 'reviewer', 'challenger', 'fixer', 'orchestrator'] as const;
 const presetRoles = {
   Solo: ['builder'],
   Tandem: ['builder', 'reviewer'],
-  'Full crew': ['builder', 'reviewer', 'challenger', 'fixer', 'orchestrator'],
+  'Full crew': fullRoles,
+  'Full crew tiered': fullRoles,
 } as const satisfies Record<string, readonly ChatCrewRole[]>;
 export type CrewPresetName = keyof typeof presetRoles;
 export const crewPresetNames = Object.keys(presetRoles) as CrewPresetName[];
@@ -464,6 +472,8 @@ export const crewPresetHints: Record<CrewPresetName, string> = {
   Solo: 'The builder can review its own changes in Balanced and Glide.',
   Tandem: 'A builder and a reviewer on another family.',
   'Full crew': 'Builder, reviewer, challenger and fixer, with an orchestrator that plans the work.',
+  'Full crew tiered':
+    "Regular and Heavy share the thread's model. Heavy takes hard slices. The challenger uses a third family when available.",
 };
 /**
  * One role of a crew a thread can start from. Null picks the role's model and effort when a
@@ -482,6 +492,7 @@ export type CrewMemberPin = {
  * selection on a named builder picks another connected family when a thread starts.
  */
 export type CrewTemplate = {
+  tiered?: true;
   name: string;
   members: CrewMemberPin[];
   builders?: NamedBuilder<ChatModelSelection | null>[];
@@ -522,8 +533,15 @@ export function readCrewPresets(store: Store | null = browserStore()): CrewPrese
   const saved = read(presetKey);
   const switches = read(subagentsKey);
   const named = read(buildersKey);
-  return crewPresetNames.map((name) =>
-    withSavedBuilders(
+  return crewPresetNames.map((name) => {
+    if (name === 'Full crew tiered') {
+      return {
+        name,
+        tiered: true,
+        members: fullRoles.map((role) => ({ role, selection: null })),
+      };
+    }
+    return withSavedBuilders(
       {
         name,
         members: presetRoles[name].map((role) => {
@@ -537,8 +555,8 @@ export function readCrewPresets(store: Store | null = browserStore()): CrewPrese
         }),
       },
       named?.[name],
-    ),
-  );
+    );
+  });
 }
 
 export function writeCrewPresets(presets: CrewPreset[], store: Store | null = browserStore()) {
@@ -675,6 +693,7 @@ function crewAround(
       ...(typeof allowSubagents === 'boolean' ? { allowSubagents } : {}),
     });
   }
+  if (preset.tiered) return tieredCrew({ name: preset.name, members }, catalog);
   // An automatic builder steers clear of every pinned one, wherever the pin sits in the list.
   const pins = (preset.builders ?? []).map(({ selection }) => listed(catalog, selection));
   const building = [builder.family, ...pins.flatMap((pin) => (pin ? [pin.family] : []))];
@@ -688,6 +707,26 @@ function crewAround(
     };
   });
   return { name: preset.name, members, ...(builders.length > 0 ? { builders } : {}) };
+}
+
+/** Step efforts for the tiered preset. Before a family connects, show the targets. */
+export function tieredSteps(
+  crew: ChatCrew | null,
+  catalog: ChatCatalogRead | null,
+): [string, string][] {
+  const final = catalog && crew && resolveGraphPolicy(null, crew, catalog).final;
+  const effort = (role: CrewMemberPin['role']) =>
+    crew?.members.find((member) => member.role === role)?.selection.effort;
+  return [
+    ['Orchestrator', effort('orchestrator') ?? 'medium'],
+    ['Regular', effort('builder') ?? 'medium'],
+    ['Heavy', crew?.builders?.[0]?.selection.effort ?? 'high'],
+    ['Slice review', effort('reviewer') ?? 'medium'],
+    ['Slice fix', effort('fixer') ?? 'medium'],
+    ['Final review', final?.review.effort ?? 'xhigh'],
+    ['Challenge', final?.challenge.effort ?? 'high or xhigh on a third family'],
+    ['Closing fix', "Last writing builder's effort"],
+  ];
 }
 
 /**

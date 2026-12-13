@@ -1,5 +1,7 @@
 import { parseArgs } from 'node:util';
 import {
+  type ChatCatalogRead,
+  type ChatCrew,
   type ChatFamily,
   CLI_EXIT,
   type CommandResult,
@@ -12,6 +14,7 @@ import {
   type PlanRecipesRead,
   PlanRecipesReadSchema,
   type PlanRecipeTrigger,
+  resolveGraphPolicy,
 } from '@crewkite/contracts';
 import { scheduleSaid } from '../../../desktop/src/renderer/recipes/model.ts';
 import { flightModes, handoffModes } from '../../../desktop/src/renderer/settings/preferences.ts';
@@ -116,7 +119,46 @@ export function recipeListText(read: PlanRecipesRead): string {
   return read.more ? `${shown}\n${read.more} more files in this folder are not shown.` : shown;
 }
 
-export function recipeShowText(read: PlanRecipeRead): string {
+export function crewRows(crew: ChatCrew) {
+  return [
+    ...crew.members.map(({ role, name, selection }) => ({
+      label: name ? `${role} ${name}` : role,
+      selection,
+    })),
+    ...(crew.builders ?? []).map(({ name, selection }) => ({
+      label: `builder ${name}`,
+      selection,
+    })),
+  ];
+}
+
+/** A plan can close on any writing slice. Only name a fix effort when every builder agrees. */
+export function planEfforts(crew: ChatCrew, recipe: PlanRecipe | null, catalog?: ChatCatalogRead) {
+  if (!crew.members.some(({ role }) => role === 'orchestrator')) return [];
+  const policy = resolveGraphPolicy(recipe, crew, catalog);
+  const challenge = `Challenge  ${policy.final.challenge.effort}`;
+  if (recipe?.shape === 'report') return policy.challenge === 'never' ? [] : [challenge];
+  const efforts = new Set(policy.builders.map(({ selection }) => selection.effort));
+  if (policy.fixer) efforts.add(policy.fixer.effort);
+  const common = efforts.size === 1 ? policy.builders[0].selection.effort : null;
+  const closing = common ?? "last writing builder's effort";
+  const fix =
+    policy.fixBy === 'fixer' && policy.fixer
+      ? policy.fixer.effort
+      : (common ?? "slice builder's effort");
+  return [
+    ...(policy.reviewRounds && policy.reviewer ? [`Slice review  ${policy.reviewer.effort}`] : []),
+    ...(policy.fixLimit ? [`Slice fix  ${fix}`] : []),
+    ...(policy.challenge === 'each-slice' && policy.challenger
+      ? [`Slice challenge  ${policy.challenger.effort}`]
+      : []),
+    `Final review  ${policy.final.review.useBuilder ? closing : policy.final.review.effort}`,
+    ...(policy.challenge === 'end' && policy.challenger ? [challenge] : []),
+    `Closing fix  ${closing}`,
+  ];
+}
+
+export function recipeShowText(read: PlanRecipeRead, catalog?: ChatCatalogRead): string {
   const { entry } = read;
   const body: PlanRecipe | null = read.saved ?? read.recipe;
   if (!body)
@@ -140,10 +182,12 @@ export function recipeShowText(read: PlanRecipeRead): string {
     `On a limit ${handoff.auto ? `Move to another provider, ${mode}` : 'Stop and say so'}`,
     '',
     'Crew',
-    ...body.crew.members.map(
-      ({ role, selection }) =>
-        `  ${role}  ${provider[selection.family]}  ${selection.model}  ${selection.effort}`,
+    ...crewRows(body.crew).map(
+      ({ label, selection }) =>
+        `  ${label}  ${provider[selection.family]}  ${selection.model}  ${selection.effort}`,
     ),
+    '',
+    ...planEfforts(body.crew, body, catalog).map((line) => `  ${line}`),
     '',
     'Checks',
     ...(body.checks.length ? body.checks.map((check) => `  ${check.command}`) : ['  No checks.']),
@@ -284,7 +328,9 @@ export async function runRecipeCommand(args: string[], io: Io, connect: Connect)
       if (refused !== null) return refused;
       if (!json) {
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
-        await io.out(`${recipeShowText(PlanRecipeReadSchema.parse(rest))}\n`);
+        await io.out(
+          `${recipeShowText(PlanRecipeReadSchema.parse(rest), await client.readCatalog())}\n`,
+        );
       }
       return 0;
     }

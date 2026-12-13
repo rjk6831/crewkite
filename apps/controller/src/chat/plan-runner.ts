@@ -33,6 +33,7 @@ import {
   type GraphPick,
   type GraphPolicy,
   graphName,
+  listedEffort,
   type PlanRecipe,
   type PlanRecipeRun,
   resolveGraphPolicy,
@@ -536,7 +537,23 @@ export class PlanRunner {
     return { ...message, role: 'orchestrator', selection: orchestrator };
   }
 
-  /** The thread's policy: its plan's recipe with the crew as it stands now. */
+  // The last writing builder can be a named model with a different effort range.
+  closingSelection(
+    thread: ChatThread,
+    step: 'review' | 'challenge',
+    selection: ChatModelSelection,
+  ): ChatModelSelection {
+    const recipe = this.recipe(thread);
+    if (!recipe?.graph?.final?.[step] && !(step === 'review' && thread.crew?.tiered))
+      return selection;
+    const policy = resolveGraphPolicy(recipe, thread.crew ?? NO_CREW);
+    return {
+      ...selection,
+      effort: listedEffort(selection, policy.final[step].effort, this.host.catalog(thread.taskId)),
+    };
+  }
+
+  /** The plan's recipe with the crew as it stands now. */
   private policy(thread: ChatThread): PlanPolicy {
     return planPolicy(this.recipe(thread), thread.crew ?? NO_CREW);
   }
