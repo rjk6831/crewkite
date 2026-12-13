@@ -250,6 +250,7 @@ export const readableReason = (reason: string | undefined): string | null =>
 export * from './analytics-csv.ts';
 export * from './analytics-format.ts';
 export * from './mentions.ts';
+export * from './reply-text.ts';
 export * from './results.ts';
 export * from './slash-commands.ts';
 export * from './workflow.ts';

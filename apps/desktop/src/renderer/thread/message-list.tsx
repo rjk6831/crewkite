@@ -504,15 +504,36 @@ export function MessageList({
   useEffect(() => {
     const element = column.current;
     if (!element || !populated) return;
+    // Consume the click once. Focus stays on the button after the person scrolls
+    // back to the end, where the next reply should follow the bottom again.
+    let opening: HTMLElement | null = null;
+    const capture = (event: MouseEvent) => {
+      opening =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>('[data-tool-run][aria-expanded="false"]')
+          : null;
+    };
+    element.addEventListener('click', capture, true);
     const watch = new ResizeObserver(() => {
+      const toggle = opening;
+      opening = null;
       const scrolled = scroller.current;
-      if (scrolled && stick.current) {
-        scrolled.scrollTop = scrolled.scrollHeight;
-        syncView();
-      }
+      if (!scrolled || !stick.current) return;
+      if (
+        toggle?.matches('[aria-expanded="true"]:focus') &&
+        scrolled.scrollHeight - scrolled.scrollTop > scrolled.clientHeight + 80
+      ) {
+        stick.current = false;
+        toggle.scrollIntoView({ block: 'start' });
+        setAway(true);
+      } else scrolled.scrollTop = scrolled.scrollHeight;
+      syncView();
     });
     watch.observe(element);
-    return () => watch.disconnect();
+    return () => {
+      element.removeEventListener('click', capture, true);
+      watch.disconnect();
+    };
   }, [populated, syncView]);
   // Content can grow between a pinned scroll and its queued scroll event, so the view looks far
   // from the end without the person moving. Only a move up releases the follow. A return to the

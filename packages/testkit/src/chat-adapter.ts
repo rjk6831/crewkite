@@ -23,8 +23,8 @@ import type {
 // so a grant for the thread cannot be created through the fake, only read from the request.
 
 export type ChatScriptStep =
-  /** Stream chunks for one text item. `complete: false` leaves the item open. */
-  | { kind: 'text'; itemId: string; chunks: string[]; complete?: boolean }
+  /** Stream chunks, then the final text if supplied. `complete: false` leaves the item open. */
+  | { kind: 'text'; itemId: string; chunks: string[]; complete?: boolean | string }
   /**
    * Ask for permission and wait for respondPermission with this request ID. Before a tool step it
    * guards that tool. Alone it parks the turn, and `toolKind` names what the ask is for.
@@ -37,6 +37,7 @@ export type ChatScriptStep =
       toolKind: ChatToolKind;
       title: string;
       output?: string;
+      failed?: boolean;
       write?: { path: string; content: string };
     }
   /** Park until stop(). */
@@ -146,7 +147,7 @@ export function createScriptedChatAdapter(options: {
         const finishTool = (step: ToolStep) => {
           if (step.output)
             emit({ type: 'tool.output', turnId, callId: step.callId, chunk: step.output });
-          if (step.write) {
+          if (step.write && !step.failed) {
             const root = resolve(request.scratch.directory);
             const target = resolve(root, step.write.path);
             if (!target.startsWith(`${root}/`))
@@ -155,7 +156,12 @@ export function createScriptedChatAdapter(options: {
             writeFileSync(target, step.write.content);
             written.push(step.write.path);
           }
-          emit({ type: 'tool.completed', turnId, callId: step.callId, status: 'ok' });
+          emit({
+            type: 'tool.completed',
+            turnId,
+            callId: step.callId,
+            status: step.failed ? 'error' : 'ok',
+          });
         };
         // What the thread policy answers without the person, or null when the person decides.
         const automatic = (kind: ChatToolKind) => {
@@ -226,6 +232,7 @@ export function createScriptedChatAdapter(options: {
               emit({ type: 'text.delta', turnId, itemId: step.itemId, text: chunk });
             }
             if (!stopped && step.complete !== false) {
+              if (typeof step.complete === 'string') text = step.complete;
               emit({ type: 'text.completed', turnId, itemId: step.itemId, text });
               completed.push(text);
             }

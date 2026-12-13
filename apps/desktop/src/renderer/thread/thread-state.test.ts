@@ -917,7 +917,7 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
   assert.equal(reopened([first, aside])?.turnId, first.id);
 });
 
-test('finished reads and searches in a row fold into one line, and anything to act on stands alone', () => {
+test('consecutive tool calls share a running count and keep each permission visible', () => {
   const tool = (call: string, toolKind: ToolBlock['toolKind'], more: Partial<ToolBlock> = {}) =>
     ({
       kind: 'tool',
@@ -967,13 +967,13 @@ test('finished reads and searches in a row fold into one line, and anything to a
     },
     { name: 'a lone read keeps its card', blocks: [tool('r1', 'read')], want: ['tool:r1'] },
     {
-      name: 'a running read ends the run',
+      name: 'a running read updates the same group',
       blocks: [tool('r1', 'read'), tool('r2', 'read'), tool('r3', 'read', { status: 'running' })],
       ended: false,
-      want: ['Read 2 files', 'tool:r3'],
+      want: ['3 tool calls, 1 running'],
     },
     {
-      name: 'an edit, a command, a failure and text stand alone',
+      name: 'text separates runs and a failed call marks its group',
       blocks: [
         tool('s1', 'search'),
         tool('s2', 'search'),
@@ -984,7 +984,18 @@ test('finished reads and searches in a row fold into one line, and anything to a
         tool('c1', 'command'),
         tool('r3', 'read', { status: 'error' }),
       ],
-      want: ['Searched 2 times', 'tool:e1', 'tool:r1', 'text:a', 'tool:r2', 'tool:c1', 'tool:r3'],
+      want: ['Read 1 file, searched 2 times, 1 edit', 'text:a', '3 tool calls, 1 failed'],
+    },
+    {
+      name: 'a running group keeps the failed count',
+      blocks: [tool('r1', 'read', { status: 'error' }), tool('r2', 'read', { status: 'running' })],
+      ended: false,
+      want: ['2 tool calls, 1 running, 1 failed'],
+    },
+    {
+      name: 'folder listings, file reads and searches can arrive as unclassified calls',
+      blocks: [tool('list_dir', 'other'), tool('read_file', 'other'), tool('search_tool', 'other')],
+      want: ['Read 1 file, listed 1 folder, searched once'],
     },
     {
       name: 'a read that asked first stands alone',
@@ -1305,10 +1316,10 @@ test('events that a thread read or a stored turn read already covers apply once'
     agent(cursor, { type: 'turn.completed', stopReason: 'done', failure: null });
   const shown = (state: ReturnType<typeof initialThreadState>) => {
     const { blocks } = turnOf(threadItems(state));
-    const text = blocks.find((block) => block.kind === 'text');
+    const text = blocks.flatMap((block) => (block.kind === 'text' ? [block.text] : []));
     const tool = blocks.find((block) => block.kind === 'tool');
     return {
-      text: text?.kind === 'text' ? text.text : '',
+      text,
       output: tool?.kind === 'tool' ? tool.output : '',
     };
   };
@@ -1321,7 +1332,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       live: fresh,
       cursor: '12',
       after: [...fresh, delta(13, ' there'), output(14, 'more\n')],
-      want: { text: 'Hello there', output: 'line\nmore\n' },
+      want: { text: ['Hello', ' there'], output: 'line\nmore\n' },
     },
     {
       name: 'view had folded part of the read',
@@ -1329,7 +1340,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       live: [started(10), delta(11, 'Hel'), delta(12, 'lo')],
       cursor: '12',
       after: [delta(12, 'lo'), delta(13, '!')],
-      want: { text: 'Hello!', output: '' },
+      want: { text: ['Hello!'], output: '' },
     },
     {
       // The stream got past the read before the read returned. The snapshot must not erase what
@@ -1339,7 +1350,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       live: [started(10), delta(11, 'Hel'), delta(12, 'lo')],
       cursor: '12',
       after: [delta(14, '?')],
-      want: { text: 'Hello!?', output: '' },
+      want: { text: ['Hello!?'], output: '' },
     },
     // A finished turn after a reopen. Its stored events come from ReadChatTurnEvents, which carry
     // no cursor of their own.
@@ -1350,7 +1361,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       cursor: '20',
       after: [],
       stored: [[...fresh, done(13)]],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       name: 'stored events replace the tail the stream replayed before the read',
@@ -1359,7 +1370,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       cursor: '20',
       after: [],
       stored: [[...fresh, done(13)]],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       name: 'a stored turn read that lands twice shows its events once',
@@ -1371,7 +1382,7 @@ test('events that a thread read or a stored turn read already covers apply once'
         [...fresh, done(13)],
         [...fresh, done(13)],
       ],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       name: 'a stream event replayed after the stored events adds nothing',
@@ -1381,7 +1392,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       after: [],
       stored: [[...fresh, done(13)]],
       late: [delta(11, 'Hello'), output(12, 'line\n')],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       // A later page failed, or the page cap ended the read. The turn shows what was read.
@@ -1392,7 +1403,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       after: [],
       stored: [[started(10), delta(11, 'Hello')]],
       partial: true,
-      want: { text: 'Hello', output: '' },
+      want: { text: ['Hello'], output: '' },
       note: "Part of this turn's history could not load.",
     },
   ];

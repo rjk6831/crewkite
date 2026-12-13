@@ -156,6 +156,128 @@ test('a sent message streams agent events and saves the reply when the turn fini
   assert.equal(basename(request.scratch.directory), 'demo-shop');
 });
 
+test('the saved reply preserves a paragraph break across a tool in an open text item', async (t) => {
+  const first = 'I see changes worth making.';
+  const answer = 'demo-shop handles orders.';
+  const earlier = 'I checked the repository.';
+  const prelude = (itemId: string): ChatScriptStep => ({ kind: 'text', itemId, chunks: [earlier] });
+  const split = (id: string, complete: string | false, end = id): ChatScriptStep[] => [
+    { kind: 'text', itemId: id, chunks: [first], complete: false },
+    { kind: 'tool', callId: id, toolKind: 'other', title: 'List folder' },
+    { kind: 'text', itemId: end, chunks: [answer], complete },
+  ];
+  const paragraphs = [first, answer, 'I would test discounts.'];
+  const cases: [string, ChatScriptStep[], string[]][] = [
+    ['Whole item', [prelude('a'), ...split('m', first + answer)], [earlier, first, answer]],
+    ['Last paragraph', [prelude('a'), ...split('m', answer)], [earlier, first, answer]],
+    ['Reused id', [prelude('m'), ...split('m', first + answer)], [earlier, first, answer]],
+    ['New id after the tool', split('m', answer, 'n'), [first, answer]],
+    [
+      'A whole item with paragraph breaks across two tool groups',
+      [
+        ...split('m', false),
+        { kind: 'tool', callId: 'c', toolKind: 'command', title: 'Check tests' },
+        { kind: 'text', itemId: 'm', chunks: ['I would test.'], complete: paragraphs.join('\n\n') },
+      ],
+      paragraphs,
+    ],
+    [
+      'Breaks in the middle delta',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [`\n\n${answer}`], complete: false },
+        { kind: 'tool', callId: 's', toolKind: 'search', title: 'Search' },
+        {
+          kind: 'text',
+          itemId: 'm',
+          chunks: [paragraphs[2]],
+          complete: `${first}\n\n${answer}${paragraphs[2]}`,
+        },
+      ],
+      paragraphs,
+    ],
+    [
+      'A trailing call before a correction to the answer',
+      [
+        ...split('m', false),
+        { kind: 'tool', callId: 's', toolKind: 'search', title: 'Search' },
+        { kind: 'text', itemId: 'm', chunks: [], complete: `${first}demo-shop handles payments.` },
+      ],
+      [first, 'demo-shop handles payments.'],
+    ],
+    ...['', ' '].map((gap): [string, ChatScriptStep[], string[]] => [
+      gap
+        ? 'A space follows a corrected introduction'
+        : 'An exact answer follows a corrected introduction',
+      [
+        { kind: 'text', itemId: 'm', chunks: ['I see room for changes.'], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [answer], complete: first + gap + answer },
+      ],
+      [first, answer],
+    ]),
+    [
+      'A paragraph break finishes a word with no later delta',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first.slice(0, -2)], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [], complete: [first, answer].join('\n\n') },
+      ],
+      [first, answer],
+    ],
+    [
+      'The last period arrives after the call',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first.slice(0, -1)], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [], complete: first },
+      ],
+      [first],
+    ],
+    [
+      'Completion supplies the beginning of the answer',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: ['orders.'], complete: first + answer },
+      ],
+      [first, answer],
+    ],
+    ...[first.slice(0, -2), 'I see changes worth ', 'I see changes worth'].map(
+      (prefix): [string, ChatScriptStep[], string[]] => [
+        `Completion supplies the introduction after ${prefix.length} characters`,
+        [
+          { kind: 'text', itemId: 'm', chunks: [prefix], complete: false },
+          { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+          { kind: 'text', itemId: 'm', chunks: [answer], complete: first + answer },
+        ],
+        [first, answer],
+      ],
+    ),
+    [
+      'Mixed completions',
+      [...split('m', first + answer), ...split('n', answer)],
+      [first, answer, first, answer],
+    ],
+  ];
+  const { controller, send, read } = await chat(
+    t,
+    cases.map(([, steps]) => steps),
+  );
+  const saved = [];
+  for (const [question] of cases) {
+    const done = turnReaches(controller, 'done');
+    assert.equal((await send(question)).outcome, 'applied');
+    await done;
+    saved.push([question, (await read()).messages.at(-1)?.text]);
+  }
+  assert.deepEqual(
+    saved,
+    cases.map(([question, , paragraphs]) => [question, paragraphs.join('\n\n')]),
+  );
+});
+
 test('a permission request parks the turn until the person answers through the command', {
   timeout: 30000,
 }, async (t) => {
