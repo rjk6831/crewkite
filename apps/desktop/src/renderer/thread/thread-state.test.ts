@@ -1316,10 +1316,10 @@ test('events that a thread read or a stored turn read already covers apply once'
     agent(cursor, { type: 'turn.completed', stopReason: 'done', failure: null });
   const shown = (state: ReturnType<typeof initialThreadState>) => {
     const { blocks } = turnOf(threadItems(state));
-    const text = blocks.find((block) => block.kind === 'text');
+    const text = blocks.flatMap((block) => (block.kind === 'text' ? [block.text] : []));
     const tool = blocks.find((block) => block.kind === 'tool');
     return {
-      text: text?.kind === 'text' ? text.text : '',
+      text,
       output: tool?.kind === 'tool' ? tool.output : '',
     };
   };
@@ -1332,7 +1332,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       live: fresh,
       cursor: '12',
       after: [...fresh, delta(13, ' there'), output(14, 'more\n')],
-      want: { text: 'Hello there', output: 'line\nmore\n' },
+      want: { text: ['Hello', ' there'], output: 'line\nmore\n' },
     },
     {
       name: 'view had folded part of the read',
@@ -1340,7 +1340,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       live: [started(10), delta(11, 'Hel'), delta(12, 'lo')],
       cursor: '12',
       after: [delta(12, 'lo'), delta(13, '!')],
-      want: { text: 'Hello!', output: '' },
+      want: { text: ['Hello!'], output: '' },
     },
     {
       // The stream got past the read before the read returned. The snapshot must not erase what
@@ -1350,7 +1350,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       live: [started(10), delta(11, 'Hel'), delta(12, 'lo')],
       cursor: '12',
       after: [delta(14, '?')],
-      want: { text: 'Hello!?', output: '' },
+      want: { text: ['Hello!?'], output: '' },
     },
     // A finished turn after a reopen. Its stored events come from ReadChatTurnEvents, which carry
     // no cursor of their own.
@@ -1361,7 +1361,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       cursor: '20',
       after: [],
       stored: [[...fresh, done(13)]],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       name: 'stored events replace the tail the stream replayed before the read',
@@ -1370,7 +1370,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       cursor: '20',
       after: [],
       stored: [[...fresh, done(13)]],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       name: 'a stored turn read that lands twice shows its events once',
@@ -1382,7 +1382,7 @@ test('events that a thread read or a stored turn read already covers apply once'
         [...fresh, done(13)],
         [...fresh, done(13)],
       ],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       name: 'a stream event replayed after the stored events adds nothing',
@@ -1392,7 +1392,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       after: [],
       stored: [[...fresh, done(13)]],
       late: [delta(11, 'Hello'), output(12, 'line\n')],
-      want: { text: 'Hello', output: 'line\n' },
+      want: { text: ['Hello'], output: 'line\n' },
     },
     {
       // A later page failed, or the page cap ended the read. The turn shows what was read.
@@ -1403,7 +1403,7 @@ test('events that a thread read or a stored turn read already covers apply once'
       after: [],
       stored: [[started(10), delta(11, 'Hello')]],
       partial: true,
-      want: { text: 'Hello', output: '' },
+      want: { text: ['Hello'], output: '' },
       note: "Part of this turn's history could not load.",
     },
   ];
