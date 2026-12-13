@@ -29,7 +29,8 @@ import { previewLoginLine } from './providers/preview-sign-in.ts';
 // set to continue on. Nothing leaves the window.
 
 const connectionId = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
-const profileOf = (id: string) => `api-${id.slice(4).toLowerCase()}`;
+const profileOf = (id: string, subscription = false) =>
+  `${subscription ? 'account' : 'api'}-${id.slice(4).toLowerCase()}`;
 // The client's read takes a moment, so Checking sign-in shows the way it does in the app.
 const CHECK_MS = 600;
 
@@ -71,7 +72,7 @@ function secondRecord(family: 'openai' | 'anthropic', n: number, now: string): C
     family,
     backend: 'native-client',
     billingMode: 'subscription',
-    profileId: profileOf(connectionId(n)),
+    profileId: profileOf(connectionId(n), true),
     keepConnected: true,
     readiness: 'ready',
     proofGeneration: 1,
@@ -317,7 +318,7 @@ export function connectionsPreview(
             family,
             backend: 'native-client',
             billingMode: subscription ? 'subscription' : 'api',
-            profileId: profileOf(next),
+            profileId: profileOf(next, subscription),
             ...(typeof payload.label === 'string' ? { label: payload.label } : {}),
             keepConnected: subscription,
             readiness: 'needs-attention',

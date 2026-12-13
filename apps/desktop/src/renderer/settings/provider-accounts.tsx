@@ -72,18 +72,6 @@ export function usageText(usage: AccountUsage): string {
   return `${usage.label ? `${usage.label} · ` : ''}${amount}${reset}`;
 }
 
-function AccountIdentity({ identity }: { identity: string }) {
-  return (
-    <>
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut text from the title */}
-      <span className="st-truncate st-identity" title={identity} tabIndex={0}>
-        {identity}
-      </span>
-      {' · '}
-    </>
-  );
-}
-
 /**
  * The accounts of one provider: its first sign-in, a second subscription account, and the API
  * connections that bill through the same client. Each runs in a client profile of its own. An API
@@ -183,7 +171,7 @@ export function ProviderAccounts({
                 <div className="st-field">
                   <span className="st-name">{accountName(name, 1)}</span>
                   <small className="st-hint">
-                    {primaryIdentity && <AccountIdentity identity={primaryIdentity} />}
+                    {primaryIdentity && <bdi className="st-identity">{primaryIdentity}</bdi>}
                     {CONNECTION_COPY.subscriptionLabel} ·{' '}
                     {firstSignedIn ? 'Signed in' : 'Not signed in'}
                   </small>
@@ -375,9 +363,7 @@ export function AccountRow({
       )
     : null;
   const status = [
-    connection.observedMode
-      ? `Client reports ${observedModeText(connection.observedMode)}`
-      : 'Not signed in',
+    connection.observedMode ? observedModeText(connection.observedMode) : 'Not signed in',
     readinessText[connection.readiness],
   ].join(' · ');
 
@@ -469,7 +455,9 @@ export function AccountRow({
             )}
           </span>
           <small className="st-hint">
-            {second && connection.identity && <AccountIdentity identity={connection.identity} />}
+            {second && connection.identity && (
+              <bdi className="st-identity">{connection.identity}</bdi>
+            )}
             {status}
           </small>
         </div>
