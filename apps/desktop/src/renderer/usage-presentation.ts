@@ -761,7 +761,10 @@ function windowDetail(window: RailWindow, nowMs: number) {
 function shortWindow(window: RailWindow) {
   if (window.label === 'weekly') return barNames.weekly;
   if (window.label === 'five-hour') return barNames['five-hour'];
-  return windowLabel(window.windowId).replace(/ window$/, '');
+  // A slot without a reported period has only its position. A shared row has 19 px for it.
+  const slot = bucketWindow.exec(window.windowId);
+  if (slot) return slot[2].toLowerCase() === 'primary' ? '1st' : '2nd';
+  return windowLabel(window.windowId);
 }
 
 /**

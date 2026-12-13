@@ -654,6 +654,15 @@ test('the rail shows five-hour and weekly bars, one bar for a single window and 
       'OpenAI · 5-hour 25% left, resets in 1 h 10 min · weekly 60% left, resets in 2 d 2 h',
     ],
     [
+      entry('openai', [
+        window('client:primary', 'client:primary', 75, 30),
+        window('client:secondary', 'client:secondary', 12, 60),
+      ]),
+      '2nd',
+      12,
+      'OpenAI · Main window 75% left, resets in 30 min · Second window 12% left, resets in 1 h',
+    ],
+    [
       entry('anthropic', [
         window('five-hour', 'five-hour', 8, -5),
         window('weekly', 'weekly', 45, 600),
