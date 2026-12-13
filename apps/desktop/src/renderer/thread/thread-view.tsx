@@ -21,6 +21,7 @@ import { PlanGraph } from '../graphs/graph-chart.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
 import { effectiveAccount, handAssigned, isSecondAccount } from '../settings/connection-view.ts';
+import { composerPick } from '../settings/preferences.ts';
 import { useConnections } from '../settings/use-catalog.ts';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
 import { ChecksCard } from './checks-card.tsx';
@@ -873,7 +874,13 @@ function ThreadBody({
             notice={notice}
             onSend={send}
             onStop={stop}
-            onConfigured={(selection) => dispatch({ type: 'configured', patch: { selection } })}
+            onPick={(selection) =>
+              configure(
+                thread?.crew
+                  ? { selection, crew: composerPick(thread, selection, null).crew }
+                  : { selection },
+              )
+            }
             onHandoff={handoff}
             onOpenCrew={() => setInspector({ open: true, tab: 'crew', focus: null })}
             onCatalog={setCatalog}

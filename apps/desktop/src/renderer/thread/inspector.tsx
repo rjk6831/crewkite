@@ -669,6 +669,13 @@ function CrewTab({
   const { choices } = useCrewChoices();
   const current = choiceNamed(choices, crew?.name);
   const idBase = useId();
+  // The model control can open an existing tab or wait for its catalog. If focus moved
+  // elsewhere during the read, leave it there.
+  useLayoutEffect(() => {
+    if (document.activeElement?.hasAttribute('data-focus-orchestrator')) {
+      document.getElementById(`${idBase}-orchestrator`)?.focus();
+    }
+  });
   const billing = useCrewBilling(source, thread, draft, draftBilling);
   // A stop needs the thread's record, so a new thread sets its stops after the first message. The
   // forecast is read again when a turn ends, a stop changes or the thread's model or effort

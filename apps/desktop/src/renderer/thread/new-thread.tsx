@@ -372,7 +372,7 @@ export function NewThread({
           notice={null}
           onSend={send}
           onStop={async () => {}}
-          onConfigured={(selection) => {
+          onPick={(selection) => {
             composerPicked.current = true;
             const automatic =
               catalog && !crewPicked.current

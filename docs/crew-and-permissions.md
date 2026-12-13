@@ -12,7 +12,7 @@ The scratch copy is the thread's own working copy of the project. Nothing a turn
 | Balanced | The project checks that are on, the reviewer, up to two fixer rounds, the challenger, then one closing line. A plan waits for Run plan, with a family picker per slice. | A command outside the read-only set, network access, an edit outside the scratch copy, a delete and any tool CrewKite cannot classify. The Permissions policy does not apply to the builder. | Read-only commands inside the scratch copy, edits inside it that are not deletes, and, once I allow them for the thread, the project checks after each writing turn. |
 | Glide | The same chain, to the end. A plan starts at once and shows Stop. | Only what the Permissions policy does not cover, a check whose command or script changed, and a project's design preview, once per thread, even under Allow all. | Read-only commands inside the scratch copy, and everything the policy allows. |
 
-In Balanced and Glide, a crew with an orchestrator sends my message to it first. The composer names the orchestrator and its model. Clicking the name opens Crew, where I can change the assignment. In Manual or with no orchestrator, the composer picks the builder's model.
+In Balanced and Glide, a crew with an orchestrator sends my message to it first. The composer names the orchestrator and its model. Clicking the name takes me to Orchestrator in Crew. In Manual or with no orchestrator, the composer picks the builder's model. Changing Builder in either place updates both for this thread. The other roles and my saved crew keep their assignments.
 
 A thread with no crew is Manual. Entering Glide turns automatic handoff on. If I turn it off, Glide stops on a usage limit like the other modes.
 
