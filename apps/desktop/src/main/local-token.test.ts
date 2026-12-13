@@ -149,10 +149,16 @@ test('Local status and reconnect leave storage alone until there is a token to r
   };
   const vault = new LocalTokenVault(profile, safe);
   let address: string | null = null;
+  let authMode: 'token' | 'none' = 'token';
   const token = new RememberedLocalToken(
     vault,
     { supported: true, take: async () => 'example', give: async () => false },
-    async () => ({ endpoint: address, authMode: 'token', secretConfigured: true, revision: 1 }),
+    async () => ({
+      endpoint: address,
+      authMode,
+      secretConfigured: authMode === 'token',
+      revision: 1,
+    }),
     async () => {},
   );
   let reads = 0;
@@ -168,15 +174,22 @@ test('Local status and reconnect leave storage alone until there is a token to r
     [endpoint, 'token'],
   ] as const) {
     address = current;
+    authMode = mode;
+    // A saved mode change from the CLI never passed through the desktop command handler.
+    if (mode === 'none')
+      new LocalTokenVault(profile, storage('kwallet6')).remember(endpoint, 'token', 'example');
     const mounted = Promise.withResolvers<LocalTokenStatus | null>();
     const unmount = watchLocalToken(source, current, mode, mounted.resolve);
     const configured = current && mode === 'token';
-    assert.equal(reads, configured ? 1 : 0);
+
     assert.deepEqual(
       await mounted.promise,
       configured ? { available: null, remembered: false } : null,
     );
     unmount?.();
+    assert.equal(existsSync(join(profile, 'local-token.json')), false);
+    assert.equal(reads, current ? 1 : 0);
+    reads = 0;
     assert.equal(await token.supply(), false);
   }
   assert.equal(probes, 0);

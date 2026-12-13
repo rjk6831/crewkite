@@ -8,13 +8,14 @@ export function watchLocalToken(
   mode: LocalSetup['authMode'],
   show: (status: LocalTokenStatus | null) => void,
 ) {
-  if (!source?.localTokenStatus || !endpoint || mode === 'none') {
+  if (!source?.localTokenStatus || !endpoint) {
     show(null);
     return;
   }
   let active = true;
+  // A mode change from the CLI still needs main to discard the old token.
   void source.localTokenStatus().then(
-    (status) => active && show(status),
+    (status) => active && show(mode === 'none' ? null : status),
     () => active && show(null),
   );
   return () => {
