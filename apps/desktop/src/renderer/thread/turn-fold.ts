@@ -1,4 +1,4 @@
-import { type ReplyParagraph, replyText } from '@crewkite/client';
+import { joinParagraphs, type ReplyParagraph, replyText } from '@crewkite/client';
 import type {
   AgentEvent,
   ChatEffort,
@@ -150,10 +150,11 @@ export const roleLabels: Record<ChatRole, string | null> = {
  * rendered view.
  */
 export function replySource(blocks: readonly Block[]): string {
-  return blocks
-    .flatMap((block) => (block.kind === 'text' && block.text.trim() !== '' ? [block.text] : []))
-    .join('\n\n')
-    .trim();
+  return joinParagraphs(
+    blocks.flatMap((block) =>
+      block.kind === 'text' && block.text.trim() !== '' ? [block.text] : [],
+    ),
+  ).trim();
 }
 
 export const blankTurn = (id: string): TurnView => ({

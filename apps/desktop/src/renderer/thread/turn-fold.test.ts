@@ -99,6 +99,36 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     const view = [...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
     assert.equal(replySource(view.blocks), [first, answer, final].join('\n\n'));
   }
+  // Some providers put the separator in a delta. A final item can also supply the last
+  // letters of the paragraph before the tool, when the following paragraph arrived intact.
+  const paragraphs = [first, answer, final];
+  for (const [chunks, text] of [
+    [[first, `\n\n${answer}`, final], `${first}\n\n${answer}${final}`],
+    [[`${first}\r\n`, `\r\n${answer}\n`, `\n${final}`], `${first}\r\n\r\n${answer}\n\n${final}`],
+    [[first.slice(0, -2), answer], first + answer],
+    [[first.slice(0, -2), `\n\n${answer}`, final], first + answer + final],
+  ] as const) {
+    const stream: AgentEvent[] = [];
+    for (const [index, text] of chunks.entries()) {
+      if (index > 0)
+        stream.push({
+          type: 'tool.started',
+          turnId,
+          callId: String(index),
+          kind: 'read',
+          title: 'Read',
+        });
+      stream.push({ type: 'text.delta', turnId, itemId: 'item', text });
+    }
+    const end = { type: 'text.completed', turnId, itemId: 'item', text } as const;
+    const { blocks } = [...stream, end, end].reduce(applyEvent, blankTurn(turnId));
+    const parts = paragraphs.slice(0, chunks.length);
+    assert.equal(replySource(blocks), parts.join('\n\n'));
+    assert.deepEqual(
+      blocks.flatMap((b) => (b.kind === 'text' ? [b.text.trim()] : [])),
+      parts,
+    );
+  }
 });
 
 // Claim: once the controller says a turn stopped, its history shows no running tool and no ask

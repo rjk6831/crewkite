@@ -13,13 +13,51 @@ export type ReplyParagraph = {
 
 type TextEvent = Extract<AgentEvent, { type: 'text.delta' | 'text.completed' }>;
 
-// A whole item can repeat the deltas verbatim or already separate paragraphs.
-function tailAfter(text: string, parts: readonly ReplyParagraph[]): string | null {
-  for (const part of parts) {
-    if (!text.startsWith(part.text)) return null;
-    text = text.slice(part.text.length).replace(/^\r?\n\r?\n/, '');
+const startBreaks = /^[\r\n]+/;
+function withoutEndBreaks(text: string) {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === '\r' || text[end - 1] === '\n')) end--;
+  return text.slice(0, end);
+}
+
+// A provider can send the blank line on either side of a tool, even split across deltas.
+// Keep indentation and blank lines inside Markdown intact.
+export function joinParagraphs(parts: readonly string[]): string {
+  return parts
+    .map((part, index) => {
+      const text = index ? part.replace(startBreaks, '') : part;
+      return index === parts.length - 1 ? text : withoutEndBreaks(text);
+    })
+    .join('\n\n');
+}
+
+const body = (text: string) => withoutEndBreaks(text.replace(startBreaks, ''));
+
+// A completion may be the last paragraph alone. Only split a whole item when every
+// earlier paragraph matches, in order. A failed match leaves the stream untouched.
+function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
+  const corrections = new Map<ReplyParagraph, string>();
+  for (const [index, part] of earlier.entries()) {
+    const known = body(part.text);
+    text = text.replace(startBreaks, '');
+    if (!text.startsWith(known)) return null;
+    text = text.slice(known.length);
+
+    // A lost delta can leave a word unfinished before a tool. The paragraph on
+    // the other side tells us where the missing letters end. An explicit break
+    // after the known words already puts the new text after the tool.
+    const following = earlier[index + 1];
+    const anchor = body(following?.text ?? last);
+    if (!anchor || startBreaks.test(text) || text.startsWith(anchor)) continue;
+    if (!following && !text.endsWith(anchor)) continue;
+    const at = following ? text.indexOf(anchor) : text.length - anchor.length;
+    if (at < 1) continue;
+    const missing = withoutEndBreaks(text.slice(0, at));
+    if (/[\r\n]/.test(missing)) continue;
+    corrections.set(part, withoutEndBreaks(part.text) + missing);
+    text = text.slice(at);
   }
-  return text;
+  return { tail: text.replace(startBreaks, ''), corrections };
 }
 
 /**
@@ -41,20 +79,32 @@ export function replyText<B extends { kind: string; id?: string; source?: string
   if (!current || !matches(current))
     return [...blocks, { kind: 'text', id, text: event.text, done, ...completion }];
 
-  const afterTool = blocks.slice(at + 1).some((block) => block.kind === 'tool');
-  // An id can come back for another message. Only the paragraphs since the last
-  // completion can be part of this one.
-  const earlier = done && current.source ? blocks.slice(0, at).filter(matches) : [];
-  const prefix = earlier.slice(earlier.findLastIndex((part) => part.completion !== undefined) + 1);
-  const tail = done ? tailAfter(event.text, prefix) : null;
-  const repeated = done && (event.text === current.text || tail === current.text);
-  const later = !repeated && (current.done || afterTool);
-  let text = event.text;
-  if (repeated) text = current.text;
-  else if (done && !current.done && tail !== null) {
-    text = afterTool ? (tailAfter(tail, [current]) ?? event.text) : tail;
-  } else if (!done && !later) text = current.text + text;
   const next = [...blocks];
+  if (done && event.text === current.completion) return next;
+  const afterTool = blocks.slice(at + 1).some((block) => block.kind === 'tool');
+  let later = current.done || afterTool;
+  let text = event.text;
+  if (!done) {
+    if (!later) text = current.text + text;
+  } else if (text === current.text) later = false;
+  else if (!current.done && (current.source || afterTool)) {
+    // A client can reuse an id for another message. Earlier completions belong
+    // to the old message, even when the id matches.
+    const previous = blocks.slice(0, at).filter(matches);
+    const earlier = previous.slice(
+      previous.findLastIndex((part) => part.completion !== undefined) + 1,
+    );
+    if (afterTool) earlier.push(current);
+    const item = earlier.length ? matchItem(text, earlier, afterTool ? '' : current.text) : null;
+    if (item) {
+      for (const [part, text] of item.corrections) next[blocks.indexOf(part)] = { ...part, text };
+      if (afterTool && item.tail === '') {
+        next[at] = { ...current, done, ...completion };
+        return next;
+      }
+      text = item.tail;
+    }
+  }
   if (later) {
     next[at] = { ...current, done: true };
     next.push({ kind: 'text', id: `part:${at}:${id}`, source: id, text, done, ...completion });

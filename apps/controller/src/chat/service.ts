@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { type ReplyParagraph, replyText } from '@crewkite/client';
+import { joinParagraphs, type ReplyParagraph, replyText } from '@crewkite/client';
 import {
   type AcceptanceAttempt,
   type AccountSet,
@@ -10577,7 +10577,7 @@ function joinText(items: readonly ReplyPart[], reported = ''): string {
     (item): item is ReplyParagraph => item.kind === 'text' && item.text.trim() !== '',
   );
   const text = parts.map((part) => part.text);
-  const streamed = text.join('\n\n');
+  const streamed = joinParagraphs(text);
   if (!reported.trim() || reported === streamed) return streamed;
   if (!items.some((item) => item.kind === 'tool')) return reported;
   if (reported === text.join('') || reported === text.at(-1)) return streamed;

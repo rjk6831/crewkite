@@ -182,6 +182,31 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
       paragraphs,
     ],
     [
+      'Breaks in the middle delta',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [`\n\n${answer}`], complete: false },
+        { kind: 'tool', callId: 's', toolKind: 'search', title: 'Search' },
+        {
+          kind: 'text',
+          itemId: 'm',
+          chunks: [paragraphs[2]],
+          complete: `${first}\n\n${answer}${paragraphs[2]}`,
+        },
+      ],
+      paragraphs,
+    ],
+    [
+      'Completion supplies the end of the introduction',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first.slice(0, -2)], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [answer], complete: first + answer },
+      ],
+      [first, answer],
+    ],
+    [
       'Mixed completions',
       [...split('m', first + answer), ...split('n', answer)],
       [first, answer, first, answer],
