@@ -9,11 +9,12 @@ import {
   UsageStopActionSchema,
   usageForecastLine,
 } from '@crewkite/contracts';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { Select } from '../select.tsx';
 import { FAMILY_DISPLAY_ORDER } from '../usage-presentation.ts';
 import { readUsageForecast, setUsageStop, type ThreadSource } from './commands.ts';
+import { type StopNotes, stopNoteId } from './usage-stop-notes.ts';
 
 // Usage stops and the usage forecast (ADR 0069). The controller keeps the stops and computes the
 // forecast from turns it measured. The desktop sets one stop per edit and prints the forecast with
@@ -109,6 +110,7 @@ function StopRow({
   startLeft,
   empty,
   scope,
+  describedBy,
   onChange,
 }: {
   id: string;
@@ -119,6 +121,8 @@ function StopRow({
   empty: string;
   /** Goes before the group's name for a screen reader, such as the role the stop belongs to. */
   scope: string;
+  /** The id of a note beside the row, which a screen reader reads with the stop. */
+  describedBy?: string;
   onChange: (edit: StopEdit) => void;
 }) {
   const name = familyName(family);
@@ -140,31 +144,37 @@ function StopRow({
     onChange({ left, action: stop.action });
   }
   return (
-    <fieldset className="th-stop-row" aria-label={`${scope}${name} usage stop`}>
+    <fieldset
+      className="th-stop-row"
+      aria-label={`${scope}${name} usage stop`}
+      aria-describedby={describedBy}
+    >
       <label className="th-stop-words" htmlFor={`${id}-left`}>
         When {name} reaches
       </label>
-      <input
-        id={`${id}-left`}
-        className="th-stop-left"
-        type="number"
-        inputMode="numeric"
-        min={1}
-        max={99}
-        step={1}
-        value={typed}
-        aria-invalid={left === null || undefined}
-        onChange={(event) => setTyped(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key !== 'Enter') return;
-          event.preventDefault();
-          commit();
-        }}
-      />
-      <label className="th-stop-words" htmlFor={`${id}-left`}>
-        % left:
-      </label>
+      <span className="th-stop-amount">
+        <input
+          id={`${id}-left`}
+          className="th-stop-left"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={99}
+          step={1}
+          value={typed}
+          aria-invalid={left === null || undefined}
+          onChange={(event) => setTyped(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            commit();
+          }}
+        />
+        <label className="th-stop-words" htmlFor={`${id}-left`}>
+          % left:
+        </label>
+      </span>
       <Select
         aria-label={`When ${name} reaches ${left ?? shown}% left`}
         value={stop?.action ?? ''}
@@ -205,11 +215,14 @@ export function ThreadStops({
   id,
   thread,
   entries,
+  notes = {},
   onEdit,
 }: {
   id: string;
   thread: ChatThread;
   entries: readonly UsageForecastEntry[];
+  /** A provider's note, such as why it has no allowance to count down. */
+  notes?: StopNotes;
   onEdit: (family: MeteredFamily, stop: StopEdit) => void;
 }) {
   return (
@@ -224,8 +237,14 @@ export function ThreadStops({
             startLeft={START_LEFT}
             empty="No stop"
             scope="Thread: "
+            describedBy={notes[family] ? stopNoteId(`${id}-${family}`) : undefined}
             onChange={(stop) => onEdit(family, stop)}
           />
+          {notes[family] && (
+            <p id={stopNoteId(`${id}-${family}`)} className="th-muted th-stop-note">
+              {notes[family]}
+            </p>
+          )}
           {forecastLines(entries, family).map((line) => (
             <p key={line} className="th-muted th-stop-forecast">
               {line}
@@ -249,6 +268,7 @@ export function RoleStops({
   family,
   stops,
   thread,
+  notes = {},
   onEdit,
 }: {
   id: string;
@@ -257,6 +277,7 @@ export function RoleStops({
   family: string;
   stops: readonly UsageStop[];
   thread: ChatThread;
+  notes?: StopNotes;
   onEdit: (family: MeteredFamily, stop: StopEdit) => void;
 }) {
   const families = [
@@ -266,16 +287,23 @@ export function RoleStops({
   return (
     <div className="th-stop-role">
       {families.map((each) => (
-        <StopRow
-          key={each}
-          id={`${id}-${each}`}
-          family={each}
-          stop={stops.find((stop) => stop.family === each)}
-          startLeft={thread.usageStops?.find((stop) => stop.family === each)?.left ?? START_LEFT}
-          empty="Uses the thread's stop"
-          scope={`${label}: `}
-          onChange={(stop) => onEdit(each, stop)}
-        />
+        <Fragment key={each}>
+          <StopRow
+            id={`${id}-${each}`}
+            family={each}
+            stop={stops.find((stop) => stop.family === each)}
+            startLeft={thread.usageStops?.find((stop) => stop.family === each)?.left ?? START_LEFT}
+            empty="Uses the thread's stop"
+            scope={`${label}: `}
+            describedBy={notes[each] ? stopNoteId(`${id}-${each}`) : undefined}
+            onChange={(stop) => onEdit(each, stop)}
+          />
+          {notes[each] && (
+            <p id={stopNoteId(`${id}-${each}`)} className="th-muted th-stop-note">
+              {notes[each]}
+            </p>
+          )}
+        </Fragment>
       ))}
     </div>
   );

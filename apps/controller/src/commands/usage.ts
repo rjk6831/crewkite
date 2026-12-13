@@ -48,7 +48,6 @@ import {
   type NativeProfileResolution,
   unavailableNativeProfile,
 } from '../providers/openai/profile.ts';
-import { readCheckedXaiUsage, xaiUsageUnchanged } from '../providers/xai/usage.ts';
 import { deriveWindow } from '../usage/index.ts';
 import type { Controller } from './controller.ts';
 import { removeUsageDirectory } from './google-usage-sweep.ts';
@@ -247,7 +246,7 @@ export class UsageCommands {
         ...reads,
         google: this.googleLaunch(reads.google),
         local: this.connectLog.mode('local') === 'auto' ? this.localLaunch.promise : undefined,
-        xai: this.refreshXaiUsage(),
+        xai: undefined,
       };
       for (const family of ChatFamilySchema.options) {
         const read = Promise.resolve(launch[family])
@@ -529,7 +528,8 @@ export class UsageCommands {
    * own home, so no client file and no sign-in is touched. The family drops out of the catalog,
    * its launch, periodic and post-turn reads stop, and a send on it is refused until Connect
    * runs. A turn already running is not stopped. A Google step that still runs holds the setup,
-   * so Sign out waits for it.
+   * so Sign out waits for it. Grok's Sign out marks the preview not connected, so sends on it are
+   * refused until Connect. It does not run `grok logout`, and the client stays signed in.
    */
   signOutProvider(
     this: Controller,
@@ -537,6 +537,20 @@ export class UsageCommands {
   ): CommandResult {
     if (command.expectedRevision !== 0) return { outcome: 'stale-revision', revision: 0 };
     const { family } = command.payload;
+    if (family === 'xai') {
+      this.store.transaction(() => {
+        const current = this.store.xaiSetup();
+        if (!current.connected) return;
+        this.store.putXaiSetup({
+          ...current,
+          connected: false,
+          usage: null,
+          revision: current.revision + 1,
+        });
+        this.xaiCardChanged();
+      });
+      return { outcome: 'applied' };
+    }
     if (family === 'google' && this.store.googleAcpSetup().operationId)
       return {
         outcome: 'blocked',
@@ -871,48 +885,7 @@ export class UsageCommands {
     if (!primary) return undefined;
     if (family === 'anthropic') return this.anthropicUsage().refreshWhenDue(this.id('cmd'));
     if (family === 'google') return this.refreshGoogleUsage('turn');
-    if (family === 'xai') return this.refreshXaiUsage();
     return undefined;
-  }
-
-  /**
-   * The plan limit from `grok usage --json`, on launch and after a turn. The command names no
-   * model and sends no prompt. A missing report clears the saved reading.
-   */
-  refreshXaiUsage(this: Controller): Promise<void> {
-    if (this.closed) return Promise.resolve();
-    const setup = this.store.xaiSetup();
-    if (!setup.connected || !setup.client) return Promise.resolve();
-    if (this.xaiUsageRead) return this.xaiUsageRead;
-    const read = (async () => {
-      const usage = await readCheckedXaiUsage({
-        setup,
-        proved: this.xaiProofMatches(setup),
-        now: this.now(),
-        save: (client) => this.saveXaiClient(client),
-        run: this.options.xaiUsage ? async () => this.options.xaiUsage?.() ?? null : undefined,
-      });
-      if (this.closed) return;
-      try {
-        if (xaiUsageUnchanged(this.store.xaiSetup().usage, usage)) return;
-        this.store.transaction(() => {
-          const current = this.store.xaiSetup();
-          if (xaiUsageUnchanged(current.usage, usage)) return;
-          this.store.putXaiSetup({ ...current, usage, revision: current.revision + 1 });
-          this.event('chat.catalog', null, 0, {
-            family: 'xai',
-            models: Math.min(current.models.length, 64),
-            reason: null,
-          });
-        });
-      } catch {
-        // The next launch or turn reads again.
-      }
-    })().finally(() => {
-      if (this.xaiUsageRead === read) this.xaiUsageRead = undefined;
-    });
-    this.xaiUsageRead = read;
-    return read;
   }
 
   /** Google is connected once its setup is ready: installed, signed in and discovered. */

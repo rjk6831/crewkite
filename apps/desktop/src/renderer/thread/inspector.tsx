@@ -58,7 +58,11 @@ import {
 import { useProviderActions } from '../settings/provider-actions.ts';
 import { useCatalog } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
-import { projectUsagePresentation, usageCardFamily, xaiUsageCards } from '../usage-presentation.ts';
+import {
+  projectUsagePresentation,
+  usageCardFamily,
+  XAI_USAGE_UNREPORTED,
+} from '../usage-presentation.ts';
 import { AccountChoice, ApiBilling, useCrewBilling } from './api-billing.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
@@ -68,6 +72,7 @@ import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
 import { usageCards, useUsageClock } from './usage-cards.ts';
+import { xaiStopNotes } from './usage-stop-notes.ts';
 import { RoleStops, stopEditor, ThreadStops, useUsageForecast } from './usage-stops.tsx';
 import './crew.css';
 import { Select } from '../select.tsx';
@@ -291,21 +296,18 @@ function UsageTab({
   if (!header) return <p className="th-muted">Usage is not available yet.</p>;
   const scopes = projectUsagePresentation(header, null, now);
   const grok = catalog?.families.find((entry) => entry.family === 'xai' && entry.enabled);
-  const reported = xaiUsageCards(grok);
   const cards = [
     ...usageCards(scopes, header, now),
     ...(grok
-      ? reported.length > 0
-        ? reported
-        : [
-            {
-              id: 'xai:usage',
-              title: 'Grok',
-              tags: ['Preview'],
-              primary: [],
-              emptyText: 'Usage is not reported by this client',
-            },
-          ]
+      ? [
+          {
+            id: 'xai:usage',
+            title: 'Grok',
+            tags: ['Preview'],
+            primary: [],
+            emptyText: XAI_USAGE_UNREPORTED,
+          },
+        ]
       : []),
   ];
   const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
@@ -667,12 +669,21 @@ function CrewTab({
   const { choices } = useCrewChoices();
   const current = choiceNamed(choices, crew?.name);
   const idBase = useId();
+  // The model control can open an existing tab or wait for its catalog. If focus moved
+  // elsewhere during the read, leave it there.
+  useLayoutEffect(() => {
+    if (document.activeElement?.hasAttribute('data-focus-orchestrator')) {
+      document.getElementById(`${idBase}-orchestrator`)?.focus();
+    }
+  });
   const billing = useCrewBilling(source, thread, draft, draftBilling);
   // A stop needs the thread's record, so a new thread sets its stops after the first message. The
   // forecast is read again when a turn ends, a stop changes or the thread's model or effort
   // changes, since each moves its lines.
   const stopped = !draft && thread ? thread : null;
   const editStop = stopped && stopEditor(source, stopped.taskId, setNote);
+  // The Grok client reports no allowance, so its stop says where to read one.
+  const stopNotes = xaiStopNotes(catalog);
   const forecast = useUsageForecast(
     source,
     stopped?.taskId ?? null,
@@ -701,6 +712,7 @@ function CrewTab({
           family={builder.selection.family}
           stops={builder.usageStops ?? []}
           thread={stopped}
+          notes={stopNotes}
           onEdit={(family, stop) => editStop?.({ family, builder: name, stop })}
         />
       )
@@ -885,6 +897,7 @@ function CrewTab({
                   family={member.selection.family}
                   stops={member.usageStops ?? []}
                   thread={stopped}
+                  notes={stopNotes}
                   onEdit={(family, stop) => editStop?.({ family, role, stop })}
                 />
               )}
@@ -1023,6 +1036,7 @@ function CrewTab({
           id={`${idBase}-stops`}
           thread={stopped}
           entries={forecast}
+          notes={stopNotes}
           onEdit={(family, stop) => editStop?.({ family, stop })}
         />
       ) : (

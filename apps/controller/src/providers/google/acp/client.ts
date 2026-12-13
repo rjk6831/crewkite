@@ -214,6 +214,8 @@ export const AcpDiagnosticSchema = z.strictObject({
     ])
     .optional(),
   rpcCode: z.number().int().safe().optional(),
+  /** The message of a JSON-RPC error reply, cut at 500 characters. */
+  rpcMessage: z.string().max(500).optional(),
   pendingToolCount: z.number().int().min(0).max(256).optional(),
   permissionStage: z
     .enum([
@@ -432,6 +434,16 @@ export type AcpProcessOptions = {
   spawn?: AcpSpawn;
   /** A chat turn streams far more than a bounded writer. Callers raise these on purpose. */
   limits?: Partial<AcpLimits>;
+  /**
+   * 'record' keeps a notification no handler took as a diagnostic on the connection. Left out, it
+   * fails the run as a protocol error, which is what Google callers get.
+   */
+  unknownNotifications?: 'record';
+  /**
+   * 'keep' puts the message of a JSON-RPC error on its diagnostic, cut at 500 characters. Left
+   * out, the diagnostic keeps only the code, so a provider's private text stays out of it.
+   */
+  rpcMessages?: 'keep';
   /** Google callers leave this out. A named agent uses NamedAcpProcessOptions. */
   launch?: undefined;
 };
@@ -512,8 +524,15 @@ export class AcpConnection {
     if (diagnostic && !this.firstDiagnostic)
       this.firstDiagnostic = AcpDiagnosticSchema.parse(diagnostic);
   }
-  onNotification: (method: string, params: Record<string, unknown>) => void = () => {
-    throw new AcpError('protocol');
+  /** Set by the unknownNotifications option. Off, an unhandled notification throws. */
+  recordUnknown = false;
+  /** Set by the rpcMessages option. Off, an error diagnostic keeps only the code. */
+  keepRpcMessage = false;
+  /** The last notification no handler took, when recordUnknown is on. */
+  unheard: AcpDiagnostic | null = null;
+  onNotification: (method: string, params: Record<string, unknown>) => void = (method) => {
+    if (!this.recordUnknown) throw new AcpError('protocol');
+    this.unheard = { site: 'notification', method: acpMethod(method) };
   };
   onRequest: (id: RpcId, method: string, params: Record<string, unknown>) => void = () => {
     throw new AcpError('protocol');
@@ -655,6 +674,11 @@ export class AcpConnection {
                 site: 'rpc-error',
                 method: pending.method,
                 ...(Number.isSafeInteger(value.error.code) ? { rpcCode: value.error.code } : {}),
+                ...(this.keepRpcMessage &&
+                typeof value.error.message === 'string' &&
+                value.error.message.trim()
+                  ? { rpcMessage: value.error.message.trim().slice(0, 500) }
+                  : {}),
               },
             );
             this.noteDiagnostic(error.diagnostic);
@@ -837,6 +861,8 @@ export function startAcpProcess<T>(
     },
     limits,
   );
+  if (options.unknownNotifications === 'record') connection.recordUnknown = true;
+  if (options.rpcMessages === 'keep') connection.keepRpcMessage = true;
 
   child.stdout.on('data', (bytes: Buffer) => connection.push(bytes));
   child.stdout.once('end', () => connection.end());

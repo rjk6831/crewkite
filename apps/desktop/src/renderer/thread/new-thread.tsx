@@ -162,10 +162,10 @@ export function NewThread({
   const created = useRef<Task | null>(null);
   const composer = useRef<ComposerHandle>(null);
   const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
-  // The side panel edits these before the thread exists. The first send applies them once.
+  // The side panel can edit the draft until the first message goes through.
   const [draft, setDraft] = useState<DraftSettings>(() => draftSettings());
   const pending = useMemo(() => draftThread(draft), [draft]);
-  const configured = useRef(false);
+  const configured = useRef<DraftSettings | null>(null);
   const [sendGate] = useState(draftSendGate);
   const [sending, setSending] = useState(false);
   const [finished, setFinished] = useState<FirstSend | null>(null);
@@ -252,6 +252,7 @@ export function NewThread({
 
   async function firstSend({ text, files, selection }: SendInput) {
     if (!project) throw new Error('Choose a project first.');
+    const retry = created.current !== null;
     if (!created.current) {
       const result = await createTask({
         command: 'CreateTask',
@@ -268,12 +269,13 @@ export function NewThread({
       created.current = saved.data;
     }
     const { id: taskId, title } = created.current;
-    // A failure here stops the send, so the first turn never runs on settings the person did not
-    // pick. A retry applies them again on the same thread.
-    if (!configured.current) {
-      for (const patch of draftConfigure(draft))
-        await configureThread(source, { taskId, ...patch });
-      configured.current = true;
+    if (configured.current !== draft) {
+      const patches = draftConfigure(draft);
+      // A rejected send can leave the task on Glide or a more permissive policy.
+      // On retry, send even the defaults the person switched back to.
+      if (retry) patches[0] = { ...draft, selection: draft.selection ?? undefined };
+      for (const patch of patches) await configureThread(source, { taskId, ...patch });
+      configured.current = draft;
     }
     const stored: ChatAttachment[] = [];
     for (const item of files)
@@ -310,7 +312,7 @@ export function NewThread({
                   const next = event.target.value;
                   if (sendGate.pending() || next === projectId) return;
                   created.current = null;
-                  configured.current = false;
+                  configured.current = null;
                   setBilling(null);
                   onProject(next);
                 }}
@@ -372,7 +374,7 @@ export function NewThread({
           notice={null}
           onSend={send}
           onStop={async () => {}}
-          onConfigured={(selection) => {
+          onPick={(selection) => {
             composerPicked.current = true;
             const automatic =
               catalog && !crewPicked.current

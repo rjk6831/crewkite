@@ -662,7 +662,12 @@ export function railDetail(
 ) {
   if (!railConnected(row)) return `${name}${SEP}not connected`;
   if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
-  if (row.unreported) return [name, 'usage not reported'].join(SEP);
+  if (row.unreported)
+    return (
+      row.family === 'xai'
+        ? [name, 'usage not reported by the client', 'see /usage in grok']
+        : [name, 'usage not reported']
+    ).join(SEP);
   const left = tightest(row);
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
@@ -698,33 +703,12 @@ export type RailFamily = {
   credit: string | null;
 };
 
-/** One weekly dial from the catalog, or nothing when the client did not report a pool. */
-export function xaiUsageCards(
-  entry: { remaining: ChatCatalogEntry['remaining'] } | null | undefined,
-) {
-  const weekly = entry?.remaining.find(
-    (window) => window.label === 'weekly' && window.percent !== null,
-  );
-  if (!weekly || weekly.percent === null) return [];
-  return [
-    {
-      id: 'xai:usage',
-      title: 'Grok',
-      tags: ['Preview'],
-      primary: [
-        {
-          id: 'weekly',
-          label: 'Weekly',
-          windowId: 'weekly',
-          remaining: { unit: 'percent' as const, value: weekly.percent },
-          state: 'reported' as const,
-          observedAt: weekly.observedAt,
-          resetsAt: weekly.resetsAt,
-        },
-      ],
-    },
-  ];
-}
+/**
+ * Why Grok has no reading. On 1.0.106 `grok usage` reads the plan limit only through Grok's
+ * background service, and on the route CrewKite starts it refuses and points to /usage.
+ */
+export const XAI_USAGE_UNREPORTED =
+  'The Grok client does not hand its plan usage to CrewKite. Run /usage inside grok to see it.';
 
 const barNames = { 'five-hour': '5 h', weekly: 'week' } as const;
 const percentText = (percent: number | null) =>

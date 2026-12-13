@@ -1,12 +1,18 @@
 import { useId, useState } from 'react';
-import { connectXaiPreview, setXaiPreview } from '../thread/commands.ts';
-import { xaiUsageCards } from '../usage-presentation.ts';
+import { connectXaiPreview, setXaiPreview, signOutXaiPreview } from '../thread/commands.ts';
+import { XAI_USAGE_UNREPORTED } from '../usage-presentation.ts';
 import { Allowance, type CardProps, CreditSwitch, ProviderCard } from './provider-card.tsx';
 
 const INCLUDED = 'With credit spending off, turns run on the models the Grok client lists.';
 
+const SIGN_OUT =
+  'Sign out disconnects CrewKite from Grok. It does not run `grok logout`, so the Grok client stays signed in.';
+
 const PREVIEW =
   'Grok Build is a preview. It is not qualified, and an xAI terms review is still pending.';
+
+// No shared helper shortens a path in the renderer, so this card writes the home as ~.
+const shortHome = (text: string) => text.replace(/(^|\s)\/(?:Users|home)\/[^/\s]+(?=\/)/g, '$1~');
 
 export function XaiCard({ workspace, entry, now }: CardProps) {
   const id = useId();
@@ -16,8 +22,18 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
   const [saving, setSaving] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [checked, setChecked] = useState<string | null>(null);
+  const connected = entry?.connected === true;
+  const client = entry?.client
+    ? {
+        ...entry.client,
+        message: shortHome(entry.client.message),
+        ...(entry.client.copy
+          ? { copy: { ...entry.client.copy, path: shortHome(entry.client.copy.path) } }
+          : {}),
+      }
+    : undefined;
   const acknowledged = entry?.reason !== 'terms-pending' && (enabled || entry?.connected === true);
-  const usage = xaiUsageCards(entry);
   async function enable(next: boolean) {
     if (!source) return;
     setSaving(true);
@@ -34,10 +50,29 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
     if (!source) return;
     setConnecting(true);
     setFailure(null);
+    setChecked(null);
     try {
       await connectXaiPreview(source);
+      // A connected card presses this as Check again: the same sign-in and model probe, no prompt.
+      if (connected)
+        setChecked(
+          `Checked at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`,
+        );
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'Connect Grok did not finish.');
+    } finally {
+      setConnecting(false);
+    }
+  }
+  async function signOut() {
+    if (!source) return;
+    setConnecting(true);
+    setFailure(null);
+    setChecked(null);
+    try {
+      await signOutXaiPreview(source);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'Sign out did not finish.');
     } finally {
       setConnecting(false);
     }
@@ -47,13 +82,11 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
       family="xai"
       entry={entry}
       badge="Preview"
+      client={client}
       evidence={{
         signIn: entry?.connected ? 'Signed in on this device' : 'Not signed in',
         models: INCLUDED,
-        usage:
-          usage.length > 0
-            ? 'One weekly pool, read from the Grok client.'
-            : 'Usage is not reported by this client',
+        usage: 'Not reported by the Grok client. Run /usage inside grok to see it.',
         blocker: null,
       }}
       main={
@@ -84,22 +117,39 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
               disabled={!source || !live || !enabled || connecting}
               onClick={() => void connect()}
             >
-              {connecting ? 'Connecting…' : 'Connect Grok'}
+              {connected
+                ? connecting
+                  ? 'Checking…'
+                  : 'Check again'
+                : connecting
+                  ? 'Connecting…'
+                  : 'Connect Grok'}
             </button>
+            {connected && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={!source || !live || connecting}
+                  onClick={() => void signOut()}
+                >
+                  Sign out
+                </button>
+              </>
+            )}
           </p>
-          {entry?.client && <p className="st-note">{entry.client.message}</p>}
+          {connected && <small className="st-hint">{SIGN_OUT}</small>}
+          {checked && (
+            <p className="st-note" role="status">
+              {checked}
+            </p>
+          )}
           <CreditSwitch family="xai" entry={entry} workspace={workspace} offHint={INCLUDED} />
           {failure && <p role="status">{failure}</p>}
         </>
       }
-      side={
-        <Allowance
-          label="Grok"
-          cards={usage}
-          now={now}
-          none="Usage is not reported by this client."
-        />
-      }
+      side={<Allowance label="Grok" cards={[]} now={now} none={XAI_USAGE_UNREPORTED} />}
     />
   );
 }
