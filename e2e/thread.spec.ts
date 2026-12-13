@@ -41,11 +41,26 @@ const edit = {
   path: 'net.mjs',
   content: 'export function netMinor(a, b) {\n  return Math.max(0, a - b);\n}\n',
 };
+const command = `node --test ${'fixtures/'.repeat(35)}net.test.mjs`;
 const editTurn: ChatScriptStep[] = [
   { kind: 'text', itemId: 'plan', chunks: ['I will read net.mjs ', 'and then edit it.'] },
   { kind: 'tool', callId: 'read', toolKind: 'read', title: 'Read net.mjs' },
   { kind: 'permission', requestId: 'allow-edit', question: 'Edit net.mjs?' },
-  { kind: 'tool', callId: 'edit', toolKind: 'edit', title: 'Edit net.mjs', write: edit },
+  {
+    kind: 'tool',
+    callId: 'edit',
+    toolKind: 'edit',
+    title: 'Edit net.mjs',
+    write: edit,
+    diff: {
+      path: edit.path,
+      additions: 2,
+      deletions: 2,
+      patch:
+        "@@ -1,3 +1,3 @@\n-export function netMinor() {\n-  throw new Error('netMinor is not implemented.');\n+export function netMinor(a, b) {\n+  return Math.max(0, a - b);\n }",
+    },
+  },
+  { kind: 'tool', callId: 'test', toolKind: 'command', title: command.slice(0, 120), command },
   { kind: 'text', itemId: 'done', chunks: ['netMinor now ', 'clamps at zero.'] },
 ];
 // Later turns replay the last entry, so the stop step after the side question asks to edit again.
@@ -68,7 +83,11 @@ const script: ChatScriptStep[][] = [
     { kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] },
   ],
   [{ kind: 'text', itemId: 'answer', chunks: ['The shop handles discounts.'] }],
-  editTurn,
+  [
+    { kind: 'tool', callId: 'status', toolKind: 'command', title: 'git status' },
+    { kind: 'tool', callId: 'diff', toolKind: 'command', title: 'git diff', running: true },
+    ...editTurn,
+  ],
 ];
 
 // The test timeout bounds a controller that never reports ready.
@@ -232,12 +251,29 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     await expect(permission.getByText('Edit net.mjs?')).toBeVisible();
     await permission.getByRole('button', { name: 'Allow once', exact: true }).click();
     await expect(permission.getByRole('button')).toHaveCount(0);
-    await expect(permission.getByText('Allow once', { exact: true })).toBeVisible();
-    await expect(thread.getByRole('button', { name: /Edit net\.mjs/ })).toBeVisible();
     await seen('netMinor now clamps at zero.');
+    await test.step('one line opens the read, approved edit and full command', async () => {
+      const group = thread.getByRole('button', { name: /Read 1 file, 1 edit, 1 command/ });
+      await expect(group).toHaveAttribute('aria-expanded', 'false');
+      await expect(permission).toBeHidden();
+      await group.press('Enter');
+      const edit = thread.getByRole('button', { name: /Edit net\.mjs/ });
+      await expect(edit).toHaveAttribute('aria-expanded', 'false');
+      await edit.press('Space');
+      await seen('Edit net.mjs?');
+      await expect(thread.getByText('Allow once', { exact: true })).toBeVisible();
+      const testCommand = thread.getByRole('button', { name: /node --test fixtures/ });
+      await testCommand.press('Enter');
+      const full = thread.getByText(command, { exact: true });
+      await expect(full).toBeVisible();
+      expect(await full.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await seen('+  return Math.max(0, a - b);');
+      await thread.getByRole('button', { name: 'Open in Changes', exact: true }).click();
+      await group.press('Space');
+      await expect(edit).toBeHidden();
+    });
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Toggle inspector', exact: true }).click();
     const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
     await expect(inspector.getByRole('tab', { name: 'Changes' })).toHaveAttribute(
       'aria-selected',
@@ -377,7 +413,14 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await message.fill(stopped);
       await send.click();
       await expect(permission.getByText('Edit net.mjs?')).toBeVisible();
+      const live = thread.getByRole('button', { name: /2 tool calls, 1 running/ });
+      await expect(live).toHaveAttribute('aria-expanded', 'false');
+      await expect(live.getByLabel('Running')).toBeVisible();
       await page.getByRole('button', { name: 'Stop', exact: true }).click();
+      await expect(thread.getByRole('button', { name: /2 tool calls, 1 stopped/ })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
       await expect(permission.getByText('Not run. The turn ended before an answer.')).toBeVisible();
       await expect(permission.getByRole('button')).toHaveCount(0);
       await expect(banner).toHaveCount(0);

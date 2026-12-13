@@ -50,6 +50,7 @@ import {
   triedFamilies,
 } from './thread-state.ts';
 import {
+  answerNote,
   type Block,
   blankTurn,
   briefLabel,
@@ -571,7 +572,7 @@ test('a stopped turn shows its partial text and the line that says why, and no f
   assert.equal(turnOf(run([started(10), end(11)])).status, 'stopped');
 });
 
-test('an ask nobody put to the person folds into one line on its tool card', () => {
+test('a tool keeps the exact request and the source of its answer, even when the client asks first', () => {
   const options = [
     { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
     { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
@@ -586,7 +587,7 @@ test('an ask nobody put to the person folds into one line on its tool card', () 
       note: 'Allowed: read-only command in the scratch copy',
     },
     { by: 'read-only', choice: 'deny', note: 'Declined: this turn only reads' },
-    { by: 'person', choice: 'allow-thread', note: undefined },
+    { by: 'person', choice: 'allow-thread', note: 'Allow for this thread' },
   ] as const;
   for (const row of rows) {
     // The client asks before the tool starts, so the line lands once the card exists.
@@ -611,16 +612,15 @@ test('an ask nobody put to the person folds into one line on its tool card', () 
         agent(13, { type: 'tool.started', callId: 'c1', kind: 'command', title: 'ls' }),
       ]),
     );
-    assert.deepEqual(
-      view.blocks.map((block) => [block.kind, block.kind === 'tool' ? block.note : undefined]),
-      row.by === 'person'
-        ? [
-            ['permission', undefined],
-            ['tool', undefined],
-          ]
-        : [['tool', row.note]],
-      row.by,
-    );
+    const shown = viewBlocks(view.blocks, false);
+    assert.equal(shown.length, 1);
+    const call = shown[0];
+    assert.ok(call.kind === 'tool');
+    const decision = call.decisions?.[0];
+    assert.ok(decision);
+    assert.equal(decision.detail, 'ls');
+    assert.equal(decision.answeredBy, row.by);
+    assert.equal(answerNote(decision, call.toolKind), row.note);
   }
 });
 
@@ -917,7 +917,7 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
   assert.equal(reopened([first, aside])?.turnId, first.id);
 });
 
-test('consecutive tool calls share a running count and keep each permission visible', () => {
+test('only an open request interrupts a group of approved tools', () => {
   const tool = (call: string, toolKind: ToolBlock['toolKind'], more: Partial<ToolBlock> = {}) =>
     ({
       kind: 'tool',
@@ -965,7 +965,7 @@ test('consecutive tool calls share a running count and keep each permission visi
       blocks: [tool('r1', 'read'), tool('r2', 'read'), tool('s1', 'search')],
       want: ['Read 2 files, searched once'],
     },
-    { name: 'a lone read keeps its card', blocks: [tool('r1', 'read')], want: ['tool:r1'] },
+    { name: 'a single call keeps its own line', blocks: [tool('r1', 'read')], want: ['tool:r1'] },
     {
       name: 'a running read updates the same group',
       blocks: [tool('r1', 'read'), tool('r2', 'read'), tool('r3', 'read', { status: 'running' })],
@@ -998,9 +998,9 @@ test('consecutive tool calls share a running count and keep each permission visi
       want: ['Read 1 file, listed 1 folder, searched once'],
     },
     {
-      name: 'a read that asked first stands alone',
+      name: 'an answered read stays in the run',
       blocks: [tool('r1', 'read'), tool('r2', 'read'), tool('r3', 'read'), asked],
-      want: ['Read 2 files', 'tool:r3', 'permission:p1'],
+      want: ['Read 3 files'],
     },
     {
       // One state per request: the command waits in its request card alone.
@@ -1015,15 +1015,62 @@ test('consecutive tool calls share a running count and keep each permission visi
       want: ['permission:p2', 'permission:p3'],
     },
     {
+      name: 'a cancelled request shows once with the reason it never ran',
+      blocks: [tool('c1', 'command', { status: 'stopped' }), ask('p2', 'c1', 'cancelled')],
+      want: ['permission:p2'],
+    },
+    {
       name: 'a request asked again for the same call shows the newest one',
       blocks: [tool('c1', 'command', { status: 'running' }), ask('p2', 'c1'), ask('p3', 'c1')],
       ended: false,
       want: ['permission:p3'],
     },
     {
-      name: 'an answered request keeps the card of the call it allowed',
+      name: 'a single call keeps the answer in its details',
       blocks: [tool('c1', 'command'), ask('p2', 'c1', 'once')],
-      want: ['tool:c1', 'permission:p2'],
+      want: ['tool:c1'],
+    },
+    {
+      name: 'commands with either kind of answer stay together until the next paragraph',
+      blocks: [
+        tool('c1', 'command'),
+        ask('p4', 'c1', 'once'),
+        { ...said, text: '  ' },
+        { ...asked, answeredBy: 'policy' },
+        tool('r3', 'read'),
+        said,
+        tool('c2', 'command'),
+        tool('c3', 'command'),
+      ],
+      want: ['Read 1 file, 1 command', 'text:a', 'Ran commands'],
+    },
+    {
+      name: 'a linked denial stays visible even if the provider leaves the call running',
+      blocks: [
+        tool('r1', 'read'),
+        { ...asked, choice: 'no', options: [{ id: 'no', kind: 'deny', label: 'Deny' }] },
+        tool('r3', 'read', { status: 'running' }),
+      ],
+      want: ['2 tool calls, 1 running, 1 permission denied'],
+    },
+    {
+      name: 'a refusal with no matching call keeps the group open',
+      blocks: [
+        tool('r1', 'read'),
+        {
+          ...asked,
+          callId: null,
+          choice: 'no',
+          options: [{ id: 'no', kind: 'deny', label: 'Deny' }],
+        },
+        tool('r2', 'read'),
+      ],
+      want: ['2 tool calls, 1 permission denied'],
+    },
+    {
+      name: 'a decision without a call id stays between calls without inflating the count',
+      blocks: [tool('c1', 'command'), { ...asked, callId: null }, tool('r3', 'read')],
+      want: ['Read 1 file, 1 command'],
     },
     {
       name: 'a thought that ended with no text draws nothing and keeps the run',
@@ -1043,6 +1090,17 @@ test('consecutive tool calls share a running count and keep each permission visi
       want,
       name,
     );
+
+  const first = ask('p2', 'c1', 'once');
+  const second = ask('p3', 'c1', 'once');
+  const unlinked = { ...asked, callId: null };
+  const [group] = viewBlocks(
+    [tool('c1', 'command'), first, second, unlinked, tool('r3', 'read')],
+    true,
+  );
+  assert.ok(group.kind === 'run');
+  assert.deepEqual(group.tools[0].decisions, [first, second]);
+  assert.equal(group.items[1], unlinked);
 });
 
 test('the thread moves away from the family of its newest assistant turn, even one with no text', () => {

@@ -39,8 +39,8 @@ export type ToolBlock = {
   diff: FileDiff | null;
   summary: string | null;
   subagents: SubagentActivity | null;
-  /** Who answered the call's ask when nobody asked the person, such as a thread grant. */
-  note?: string;
+  /** In the view, each answer stays with the call that asked for it. */
+  decisions?: PermissionBlock[];
 };
 export type PermissionBlock = {
   kind: 'permission';
@@ -185,8 +185,7 @@ const liveStatus = (blocks: readonly Block[]): TurnStatus =>
     : 'running';
 
 function withBlocks(view: TurnView, blocks: Block[]): TurnView {
-  const shown = answeredLines(blocks);
-  return { ...view, blocks: shown, status: view.ended ? view.status : liveStatus(shown) };
+  return { ...view, blocks, status: view.ended ? view.status : liveStatus(blocks) };
 }
 
 /** An answer nobody asked the person for. A cancelled ask was never answered. */
@@ -196,41 +195,17 @@ export const automatic = (block: PermissionBlock) =>
   block.answeredBy !== undefined &&
   block.answeredBy !== 'person';
 
-/** The one line an automatic answer shows. */
+/** The person's choice, or the rule that answered for them. */
 export function answerNote(block: PermissionBlock, toolKind?: ChatToolKind): string {
-  if (block.options.find((option) => option.id === block.choice)?.kind === 'deny')
-    return 'Declined: this turn only reads';
+  const chosen = block.options.find((option) => option.id === block.choice);
+  if (!automatic(block)) return chosen?.label ?? block.choice ?? '';
+  if (chosen?.kind === 'deny') return 'Declined: this turn only reads';
   if (block.answeredBy === 'thread-grant') return 'Allowed for this thread';
   if (block.answeredBy === 'policy') return 'Allowed by the Permissions policy';
   if (block.answeredBy === 'read-only') return 'Allowed: read-only command in the scratch copy';
   return toolKind === 'command'
     ? 'Allowed: read-only command in the scratch copy'
     : 'Allowed: edit inside the scratch copy';
-}
-
-/**
- * An ask CrewKite or the client answered on its own folds into one line on its tool card, so it
- * never looks like a choice the person made. Until the tool card exists the ask keeps its block,
- * which shows the same line. A client may ask before the tool starts, so this runs on every fold.
- */
-function answeredLines(blocks: Block[]): Block[] {
-  const notes = new Map<string, PermissionBlock>();
-  for (const block of blocks)
-    if (block.kind === 'permission' && block.callId && automatic(block))
-      notes.set(`tool:${block.callId}`, block);
-  if (!notes.size) return blocks;
-  const tools = new Set(
-    blocks.flatMap((block) => (block.kind === 'tool' && notes.has(block.id) ? [block.id] : [])),
-  );
-  if (!tools.size) return blocks;
-  return blocks.flatMap((block): Block[] => {
-    if (block.kind === 'permission' && automatic(block) && tools.has(`tool:${block.callId}`))
-      return [];
-    const asked = block.kind === 'tool' ? notes.get(block.id) : undefined;
-    if (block.kind === 'tool' && asked)
-      return [{ ...block, note: answerNote(asked, block.toolKind) }];
-    return [block];
-  });
 }
 
 // Adapters report a stop with a failure of kind 'stopped'. A stop is no failure: the turn ends as
@@ -262,16 +237,34 @@ export function settle(view: TurnView, status: TurnStatus): TurnView {
   return { ...view, blocks, ended: true, status };
 }
 
-/** Consecutive calls without a separate control or permission to keep in view. */
-export type ToolRun = { kind: 'run'; id: string; tools: ToolBlock[] };
+type Activity = ToolBlock | PermissionBlock;
+export type ToolRun = {
+  kind: 'run';
+  id: string;
+  /** A provider can answer an ask without ever naming a call. Keep it in order. */
+  items: Activity[];
+  tools: ToolBlock[];
+  deniedRequests: number;
+};
 
-const routine = (block: ToolBlock, asked: ReadonlySet<string>) =>
-  !block.diff && !block.subagents && !block.note && !asked.has(block.id);
+// Some clients report a denial and leave the tool running. Keep the refusal
+// visible until the tool itself reports it.
+export function deniedPermissions(item: Activity): number {
+  if (item.kind === 'tool' && item.status === 'denied') return 0;
+  const asks = item.kind === 'permission' ? [item] : item.decisions;
+  return (
+    asks?.filter((ask) =>
+      ask.options.some((option) => option.id === ask.choice && option.kind === 'deny'),
+    ).length ?? 0
+  );
+}
+
+const answered = (block: PermissionBlock) => block.choice !== null && block.choice !== 'cancelled';
 
 // A text item with no text yet, and a thinking block that ended with none, such as a redacted one
 // or a summary that never came. They draw nothing, so they must not split a run either.
 const blank = (block: Block, ended: boolean) =>
-  (block.kind === 'text' && block.text === '') ||
+  (block.kind === 'text' && block.text.trim() === '') ||
   (block.kind === 'thinking' && block.text.trim() === '' && (block.done || ended));
 
 /**
@@ -286,7 +279,7 @@ function shownByRequest(blocks: readonly Block[]): Set<string> {
   for (const block of blocks)
     if (block.kind === 'permission' && block.callId) latest.set(block.callId, block.id);
   for (const block of blocks) {
-    if (block.kind !== 'permission' || !block.callId || block.choice !== null) continue;
+    if (block.kind !== 'permission' || !block.callId || answered(block)) continue;
     if (latest.get(block.callId) !== block.id) hidden.add(block.id);
     else hidden.add(`tool:${block.callId}`);
   }
@@ -295,28 +288,53 @@ function shownByRequest(blocks: readonly Block[]): Set<string> {
 
 /** The blocks of a turn as the thread lays them out. Only the view changes; the turn stays as is. */
 export function viewBlocks(blocks: readonly Block[], ended: boolean): (Block | ToolRun)[] {
-  const asked = new Set(
-    blocks.flatMap((block) =>
-      block.kind === 'permission' && block.callId ? [`tool:${block.callId}`] : [],
-    ),
-  );
   const hidden = shownByRequest(blocks);
+  // An answer can arrive ahead of its call. Match only explicit ids and keep every
+  // answer. An unrelated request must never look like permission for this command.
+  const decisions = new Map<string, PermissionBlock[]>();
+  for (const block of blocks)
+    if (block.kind === 'tool' && !hidden.has(block.id)) decisions.set(block.id, []);
+  for (const block of blocks) {
+    if (block.kind !== 'permission' || !block.callId || !answered(block)) continue;
+    const entries = decisions.get(`tool:${block.callId}`);
+    if (entries) {
+      entries.push(block);
+      hidden.add(block.id);
+    }
+  }
+
   const laid: (Block | ToolRun)[] = [];
-  let run: ToolBlock[] = [];
+  let run: Activity[] = [];
   const close = () => {
-    if (run.length > 1) laid.push({ kind: 'run', id: `run:${run[0].id}`, tools: run });
-    else laid.push(...run);
+    const tools = run.filter((item) => item.kind === 'tool');
+    if (run.length > 1 && tools.length) {
+      const deniedRequests = run.reduce((count, item) => count + deniedPermissions(item), 0);
+      // Keep the first toggle mounted when another call joins it.
+      laid.push({ kind: 'run', id: tools[0].id, tools, items: run, deniedRequests });
+    } else laid.push(...run);
     run = [];
   };
   for (const block of blocks) {
-    if (blank(block, ended) || hidden.has(block.id) || (block.kind === 'notice' && block.trace))
+    if (
+      blank(block, ended) ||
+      hidden.has(block.id) ||
+      block.kind === 'compacted' ||
+      (block.kind === 'notice' && block.trace)
+    )
       continue;
-    if (block.kind === 'tool' && routine(block, asked)) {
-      run.push(block);
-      continue;
+    if (block.kind === 'tool') {
+      const entries = decisions.get(block.id);
+      const tool = entries?.length ? { ...block, decisions: entries } : block;
+      // A running subagent has its own controls and a live list of actions.
+      if (tool.subagents) {
+        close();
+        laid.push(tool);
+      } else run.push(tool);
+    } else if (block.kind === 'permission' && answered(block)) run.push(block);
+    else {
+      close();
+      laid.push(block);
     }
-    close();
-    laid.push(block);
   }
   close();
   return laid;
@@ -334,7 +352,7 @@ function operation(tool: ToolBlock): ChatToolKind | 'list' {
   return tool.toolKind;
 }
 
-export function runLabel({ tools }: ToolRun): string {
+export function runLabel({ tools, deniedRequests }: ToolRun): string {
   const statuses = { running: 0, error: 0, denied: 0, stopped: 0, ok: 0 };
   const counts = { read: 0, list: 0, search: 0, edit: 0, command: 0, other: 0 };
   for (const tool of tools) {
@@ -342,17 +360,19 @@ export function runLabel({ tools }: ToolRun): string {
     counts[operation(tool)]++;
   }
   const { running, error, denied, stopped, ok } = statuses;
-  if (ok !== tools.length)
+  if (ok !== tools.length || deniedRequests)
     return [
-      `${tools.length} tool calls`,
+      `${tools.length} tool call${tools.length === 1 ? '' : 's'}`,
       running && `${running} running`,
       error && `${error} failed`,
       denied && `${denied} denied`,
+      deniedRequests && `${deniedRequests} permission${deniedRequests === 1 ? '' : 's'} denied`,
       stopped && `${stopped} stopped`,
     ]
       .filter(Boolean)
       .join(', ');
   const { read, list, search, edit, command, other } = counts;
+  if (command > 1 && command === tools.length) return 'Ran commands';
   const number = (value: number, noun: string) => `${value} ${noun}${value === 1 ? '' : 's'}`;
   const parts = [
     read && `read ${number(read, 'file')}`,
