@@ -8,6 +8,7 @@ import {
   type Connection,
   type ConnectionsRead,
   canonicalJson,
+  isOpenAiLocalEndpoint,
   type LocalHardwareStatus,
   type LocalSetup,
   type Observation,
@@ -625,8 +626,9 @@ export function readAgo(
 export const railConnected = (row: RailFamily) =>
   !row.needsConnect && !row.unavailable && !row.setUp;
 
-/** The smallest percent left across a row's bars, or null when none reports one. */
+/** The smallest percent left for the selected model, or null when none reports one. */
 export function tightest(row: RailFamily): number | null {
+  if (row.meter) return row.meter.percent;
   const values = row.bars.flatMap((bar) => (bar.percent === null ? [] : [bar.percent]));
   return values.length === 0 ? null : Math.min(...values);
 }
@@ -661,7 +663,11 @@ export function railDetail(
   name = familyName(row.family),
 ) {
   if (!railConnected(row)) return `${name}${SEP}not connected`;
-  if (row.family === 'local') return [name, 'no limits', model ?? 'model not chosen'].join(SEP);
+  if (row.family === 'local') {
+    const target = [model ?? 'model not chosen', row.server].filter(Boolean).join(' on ');
+    return [name, target, 'no allowance'].join(SEP);
+  }
+  if (row.meter) return [name, ...row.meter.windows, row.credit].filter(Boolean).join(SEP);
   if (row.unreported)
     return (
       row.family === 'xai'
@@ -683,6 +689,9 @@ export type RailFamily = {
   family: ChatFamily;
   /** A bar for each period the family reports and one for a window with no length that limits the model, else one. Empty for Local and for a family not connected that has read nothing. */
   bars: RailBar[];
+  /** All windows go on hover. Only the tightest one for the selected model sets the bar. */
+  meter?: { label: string | null; percent: number | null; windows: string[] };
+  server?: string;
   /** The family runs on this computer and reports no allowance. */
   unlimited: boolean;
   /** Milliseconds until the tightest window resets. Null when unknown or already passed. */
@@ -690,7 +699,7 @@ export type RailFamily = {
   resetPassed: boolean;
   /** Usage reads, but chat waits for Connect in Settings. */
   needsConnect: boolean;
-  /** Local with no endpoint saved. The row reads "Set up" and opens the Local card. */
+  /** With no endpoint saved, the Connect tile opens the Local card. */
   setUp: boolean;
   /** This computer cannot run the family. The row stays, greyed, and says so. */
   unavailable: boolean;
@@ -732,6 +741,27 @@ export function creditText(
   if (state === 'unlimited') return 'Credits unlimited';
   if (state === 'extra-usage-on') return 'Extra usage on';
   return null;
+}
+
+type RailWindow = ChatCatalogEntry['remaining'][number];
+
+function windowDetail(window: RailWindow, nowMs: number) {
+  const period =
+    window.label === 'weekly' ? 604800 : window.label === 'five-hour' ? 18000 : undefined;
+  const title = windowLabel(window.windowId, period);
+  const label = title === 'Five-hour' ? '5-hour' : title === 'Weekly' ? 'weekly' : title;
+  if (pastReset(window.resetsAt, nowMs)) return `${label} reset passed`;
+  const left = window.percent === null ? 'usage unknown' : `${percentText(window.percent)} left`;
+  const reset = window.resetsAt
+    ? `resets in ${formatSpan(Date.parse(window.resetsAt) - nowMs)}`
+    : 'reset time unknown';
+  return `${label} ${left}, ${reset}`;
+}
+
+function shortWindow(window: RailWindow) {
+  if (window.label === 'weekly') return barNames.weekly;
+  if (window.label === 'five-hour') return barNames['five-hour'];
+  return windowLabel(window.windowId).replace(/ window$/, '');
 }
 
 /**
@@ -872,9 +902,27 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
                   },
                 ];
   const until = tightest.resetsAt ? Date.parse(tightest.resetsAt) - nowMs : null;
+  const endpoint = entry.family === 'local' ? options.localSetup?.endpoint : null;
+  const multiple =
+    entry.remaining.length > 1 &&
+    bars.length > 0 &&
+    (entry.family === 'google' || entry.family === 'openai' || entry.family === 'anthropic');
+  const shown = applies.find(
+    (window) => window.percent !== null && window.percent === tightest.percent,
+  );
   return {
     family: entry.family,
     bars,
+    ...(endpoint ? { server: isOpenAiLocalEndpoint(endpoint) ? endpoint : 'LM Studio' } : {}),
+    ...(multiple
+      ? {
+          meter: {
+            label: shown ? shortWindow(shown) : null,
+            percent: tightest.percent,
+            windows: entry.remaining.map((window) => windowDetail(window, nowMs)),
+          },
+        }
+      : {}),
     unlimited,
     resetsIn: until !== null && until > 0 ? until : null,
     resetPassed: until !== null && until <= 0,
@@ -1236,7 +1284,7 @@ export function railGroups(
     account = false,
   ) => {
     // Only an OpenAI or Anthropic account says its reading is waiting on a new one.
-    if (account && railConnected(row) && row.resetPassed && tightest(row) === null)
+    if (account && !row.meter && railConnected(row) && row.resetPassed && tightest(row) === null)
       return [name ?? familyName(row.family), 'reset passed', 'waiting for a new reading'].join(
         SEP,
       );
