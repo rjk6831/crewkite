@@ -152,27 +152,29 @@ function StopRow({
       <label className="th-stop-words" htmlFor={`${id}-left`}>
         When {name} reaches
       </label>
-      <input
-        id={`${id}-left`}
-        className="th-stop-left"
-        type="number"
-        inputMode="numeric"
-        min={1}
-        max={99}
-        step={1}
-        value={typed}
-        aria-invalid={left === null || undefined}
-        onChange={(event) => setTyped(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key !== 'Enter') return;
-          event.preventDefault();
-          commit();
-        }}
-      />
-      <label className="th-stop-words" htmlFor={`${id}-left`}>
-        % left:
-      </label>
+      <span className="th-stop-amount">
+        <input
+          id={`${id}-left`}
+          className="th-stop-left"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={99}
+          step={1}
+          value={typed}
+          aria-invalid={left === null || undefined}
+          onChange={(event) => setTyped(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            commit();
+          }}
+        />
+        <label className="th-stop-words" htmlFor={`${id}-left`}>
+          % left:
+        </label>
+      </span>
       <Select
         aria-label={`When ${name} reaches ${left ?? shown}% left`}
         value={stop?.action ?? ''}

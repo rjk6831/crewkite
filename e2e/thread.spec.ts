@@ -198,6 +198,11 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       expect(await storageProbes.evaluate((count) => count())).toBe(0);
       await storageProbes.dispose();
       await message.fill(title);
+      await page.locator('.th-composer-bar .th-picker > button').click();
+      await page.getByRole('menuitemradio', { name: /Scripted model B/ }).click();
+      await expect(page.locator('.th-composer-bar .th-picker > button')).toContainText(
+        'Scripted model B',
+      );
       await send.click();
     });
 
@@ -274,6 +279,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         await inspector.getByRole('combobox', { name, exact: true }).click();
         await page.getByRole('option', { name: option, exact: true }).click();
       };
+      await expect(inspector.getByRole('combobox', { name: 'Builder', exact: true })).toHaveText(
+        'Scripted model B',
+      );
       await choose('Crew', 'Full crew');
       await expect(
         inspector.getByRole('combobox', { name: 'Permissions', exact: true }),
@@ -297,7 +305,22 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         'aria-selected',
         'true',
       );
+      const orchestrator = inspector.getByRole('combobox', { name: 'Orchestrator', exact: true });
+      await expect.soft(orchestrator).toBeFocused();
+      await choose('Orchestrator', 'Scripted model A');
+      await expect(picker).toHaveText('Crew · orchestrator Scripted model A');
+      await picker.click();
+      await expect(orchestrator).toBeFocused();
       await choose('Flight mode', 'Manual');
+      await expect(picker).toHaveText('Anthropic · Scripted model A');
+      await picker.click();
+      await page.getByRole('menuitemradio', { name: /Scripted model B/ }).click();
+      await expect(picker).toHaveText('Anthropic · Scripted model B');
+      await expect(inspector.getByRole('combobox', { name: 'Builder', exact: true })).toHaveText(
+        'Scripted model B',
+      );
+      await expect(orchestrator).toHaveText('Scripted model A');
+      await choose('Builder', 'Scripted model A');
       await expect(picker).toHaveText('Anthropic · Scripted model A');
     });
 

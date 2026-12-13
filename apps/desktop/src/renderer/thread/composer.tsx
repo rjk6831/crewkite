@@ -47,7 +47,6 @@ import { type ChipFile, chipOf, FileChips, keepThumbnail } from './attach.tsx';
 import {
   compactThread,
   completeMention,
-  configureThread,
   importAttachment,
   readCatalog,
   readPrompts,
@@ -135,11 +134,11 @@ export function Composer({
   running,
   meter = null,
   currentFamily,
-  blocked,
+  blocked: unavailable,
   notice,
   onSend,
   onStop,
-  onConfigured,
+  onPick,
   onHandoff,
   onOpenCrew,
   onCatalog,
@@ -169,10 +168,9 @@ export function Composer({
   notice: string | null;
   onSend: (input: SendInput) => Promise<void>;
   onStop: () => Promise<void>;
-  onConfigured: (selection: ChatModelSelection) => void;
+  onPick: (selection: ChatModelSelection) => void | Promise<void>;
   onHandoff: (selection: ChatModelSelection) => Promise<void>;
-  /** Opens the inspector on the Crew tab. A new thread has no crew yet and leaves it out. */
-  onOpenCrew?: () => void;
+  onOpenCrew: () => void;
   /** Each catalog the composer reads, so the thread can offer the same families. */
   onCatalog?: (catalog: ChatCatalogRead) => void;
   /** The saved Local setup, and a workspace read to get its current revision. */
@@ -194,7 +192,8 @@ export function Composer({
   const [files, setFiles] = useState<ComposerFile[]>([]);
   const [dropping, setDropping] = useState(false);
   const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
-  const [selection, setSelection] = useState<ChatModelSelection | null>(thread?.selection ?? null);
+  const [picking, setPicking] = useState(false);
+  const blocked = unavailable ?? (picking ? 'Saving the model choice.' : null);
   const [note, setNote] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -253,10 +252,7 @@ export function Composer({
       }),
     [source, loadCatalog],
   );
-  useEffect(() => {
-    if (thread?.selection) setSelection(thread.selection);
-  }, [thread?.selection]);
-  const chosen = selection ?? composerDefault(thread, catalog, startSelection);
+  const chosen = thread?.selection ?? composerDefault(thread, catalog, startSelection);
   // Keep the builder on the message. A queued send follows the crew in force when it starts.
   const planner = thread && firstAnswer(thread, null);
   const next = planner ?? chosen;
@@ -346,15 +342,15 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
   }, [text]);
 
-  // A new thread has no record yet, so its draft keeps the pick until the first send applies it.
-  function select(next: ChatModelSelection) {
-    setSelection(next);
-    if (!taskId) return onConfigured(next);
-    configureThread(source, { taskId, selection: next }).then(
-      () => onConfigured(next),
-      (failure: unknown) =>
-        setNote(failure instanceof Error ? failure.message : 'The choice was not saved.'),
-    );
+  // Keep the saved model on screen until the controller accepts the change.
+  async function select(next: ChatModelSelection) {
+    if (picking) return;
+    setPicking(true);
+    try {
+      await onPick(next);
+    } finally {
+      setPicking(false);
+    }
   }
   const refreshLocal = localState?.refresh;
   const observeLocal = useCallback(() => {
@@ -462,7 +458,7 @@ export function Composer({
       thread: taskId !== null,
       newThread: !!onNewThread,
       settings: !!onOpenSettings,
-      crew: !!onOpenCrew,
+      crew: true,
       changes: !!onOpenChanges,
     });
     setNote(said);
@@ -511,7 +507,7 @@ export function Composer({
     if (clearsDraft(action, keepDraft)) clearBox();
     if (action === 'new-thread') onNewThread?.();
     else if (action === 'open-settings') onOpenSettings?.();
-    else if (action === 'open-crew') onOpenCrew?.();
+    else if (action === 'open-crew') onOpenCrew();
     else if (action === 'open-changes') onOpenChanges?.();
     else if (action === 'pick-model')
       bar.current?.querySelector<HTMLButtonElement>('.th-picker > button')?.click();
@@ -785,8 +781,15 @@ export function Composer({
               <button
                 type="button"
                 className="th-pill"
-                onClick={onOpenCrew}
-                title={`The crew sends this message to ${familyName(planner.family)} · ${planner.model}. Open Crew to change the orchestrator.`}
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  event.currentTarget.dataset.focusOrchestrator = '';
+                  onOpenCrew();
+                }}
+                onBlur={(event) => {
+                  delete event.currentTarget.dataset.focusOrchestrator;
+                }}
+                title={`Change this thread's orchestrator in Crew. Now ${familyName(planner.family)} · ${planner.model}.`}
               >
                 <span className={`th-dot family-${planner.family}`} aria-hidden="true" />
                 Crew · orchestrator {model?.label ?? planner.model}
@@ -803,6 +806,8 @@ export function Composer({
               onOpen={loadCatalog}
               localSeen={seen}
               onObserve={refreshLocal ? observeLocal : undefined}
+              label={thread?.crew ? 'Builder for this thread' : undefined}
+              disabled={picking}
               onSelect={select}
               onHandoff={(next) =>
                 onHandoff(next).catch((failure: unknown) =>
@@ -811,7 +816,7 @@ export function Composer({
               }
             />
           )}
-          {onOpenCrew && thread && (
+          {thread && (
             <button
               type="button"
               className="th-pill th-flight"

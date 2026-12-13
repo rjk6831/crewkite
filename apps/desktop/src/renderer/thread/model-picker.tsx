@@ -136,6 +136,7 @@ export function ModelPicker({
   onHandoff,
   handoffMode = 'most-left',
   label: menuLabel = 'Provider and model',
+  disabled = false,
   localSeen = null,
   onObserve,
 }: {
@@ -151,6 +152,7 @@ export function ModelPicker({
   /** The thread's mode, so the suggested provider is the one an automatic handoff would pick. */
   handoffMode?: ChatHandoffMode;
   label?: string;
+  disabled?: boolean;
   /** `Last seen 2 h ago. Not connected.` for Local, when only a cached observation exists. */
   localSeen?: string | null;
   /** Reads the Local runtime again. Runs when the menu opens and every 15 seconds while it is open. */
@@ -246,6 +248,8 @@ export function ModelPicker({
         ref={trigger}
         type="button"
         className="th-pill"
+        disabled={disabled}
+        title={menuLabel}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
