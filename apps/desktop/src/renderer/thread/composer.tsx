@@ -188,7 +188,7 @@ export function Composer({
   /** A new thread's billing choices, the ones its Crew tab edits, so the crew pill can name them. */
   draftBilling?: DraftBillingControls;
 }) {
-  const size = useChatSize();
+  const { size } = useChatSize();
   const draftKey = taskId ?? 'new';
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [files, setFiles] = useState<ComposerFile[]>([]);
@@ -667,7 +667,7 @@ export function Composer({
   }
 
   return (
-    <div className="th-composer-wrap" data-chat-size={size}>
+    <div className="th-composer-wrap">
       <form
         className={dropping ? 'th-composer is-dropping' : 'th-composer'}
         onSubmit={(event) => void submit(event)}

@@ -507,6 +507,11 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         await sizes.getByText(name, { exact: true }).click();
         await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
         await checkSize(pixels, gap);
+        await thread.getByRole('button', { name: 'Open on the side', exact: true }).click();
+        await expect(inspector.getByText('Only orderTotal in cart.mjs calls it.')).toHaveCSS(
+          'font-size',
+          pixels,
+        );
       }
       await page.reload();
       await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();

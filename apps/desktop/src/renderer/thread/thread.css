@@ -397,6 +397,8 @@
   gap: var(--space-4);
 }
 .th-side-asked {
+  font-size: var(--chat-text);
+  line-height: var(--chat-leading);
   justify-self: start;
   padding: var(--space-3) var(--space-5);
   border: 1px solid var(--border);

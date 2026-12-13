@@ -293,7 +293,7 @@ export function MessageList({
 
   // A long thread mounts only the rows near the view. A row's height is known once it has been
   // drawn, and the rest use an estimate. See virtual-window.ts.
-  const size = useChatSize();
+  const { size } = useChatSize();
   const gap = size === 'Small' ? 12 : ROW_GAP;
   const measured = useRef(new Map<string, number>());
   const [version, setVersion] = useState(0);
@@ -558,7 +558,7 @@ export function MessageList({
     <div className="th-scroll-frame">
       {populated ? (
         <div className="th-scroll" ref={scroller} onScroll={onScroll}>
-          <div className="th-column" data-chat-size={size} ref={column}>
+          <div className="th-column" ref={column}>
             {earlier && (
               <div className="th-earlier">
                 <button

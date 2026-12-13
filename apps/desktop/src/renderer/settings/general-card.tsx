@@ -8,7 +8,7 @@ import type { ThreadSource } from '../thread/commands.ts';
 import { effortLevels, shownEffort } from '../thread/model-groups.ts';
 import { EffortSelect } from '../thread/model-picker.tsx';
 import { InfoMark } from '../thread/role-info.tsx';
-import { chatSizes, setChatSize, useChatSize } from './chat-size.ts';
+import { chatSizes, useChatSize } from './chat-size.ts';
 import {
   handoffModes,
   permissionInfo,
@@ -161,7 +161,7 @@ export function GeneralCard({
   /** The header the connection read follows. */
   changed?: unknown;
 }) {
-  const size = useChatSize();
+  const { size, setSize } = useChatSize();
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [saved, setSaved] = useState<ThreadDefaults>(() => readThreadDefaults());
   const change = (next: ThreadDefaults) => {
@@ -274,7 +274,7 @@ export function GeneralCard({
             </fieldset>
           </div>
         </div>
-        <div className="st-row" data-chat-size={size}>
+        <div className="st-row">
           <span className="st-field">
             <span className="st-name" id="settings-chat-size">
               Chat text size
@@ -290,7 +290,7 @@ export function GeneralCard({
                     name="settings-chat-size"
                     value={name}
                     checked={size === name}
-                    onChange={() => setChatSize(name)}
+                    onChange={() => setSize(name)}
                   />
                   {name}
                 </label>
