@@ -109,6 +109,10 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     [[first.slice(0, -2), answer], first + answer],
     [[first, 'orders.'], first + answer],
     [[first, 'orders.'], first + answer, true],
+    [[first, 'demo-shop handles payments.'], first + answer, true],
+    [[first, 'demo-shop handles payments.'], [first, answer, final].join('\n\n'), true],
+    [[first.slice(0, -1)], first, true],
+    [[first.slice(0, -1)], [first, answer].join('\n\n'), true],
     [[first, 'orders.'], first + answer + final, true],
     [[first, 'orders.', final], first + answer + final],
     [[first, 'orders.', final], [first, answer, final].join('\n\n')],
@@ -130,7 +134,7 @@ test('one open text item reads in paragraphs around the calls, live and on repla
       stream.push({ type: 'tool.started', turnId, callId: 'last', kind: 'read', title: 'Read' });
     const end = { type: 'text.completed', turnId, itemId: 'item', text } as const;
     const { blocks } = [...stream, end, end].reduce(applyEvent, blankTurn(turnId));
-    const parts = paragraphs.slice(0, text.endsWith(final) ? 3 : 2);
+    const parts = paragraphs.slice(0, text === first ? 1 : text.endsWith(final) ? 3 : 2);
     assert.equal(replySource(blocks), parts.join('\n\n'));
     assert.deepEqual(
       blocks.flatMap((b) => (b.kind === 'text' ? [b.text.trim()] : [])),

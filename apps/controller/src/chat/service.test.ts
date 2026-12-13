@@ -198,6 +198,24 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
       paragraphs,
     ],
     [
+      'A trailing call before a correction to the answer',
+      [
+        ...split('m', false),
+        { kind: 'tool', callId: 's', toolKind: 'search', title: 'Search' },
+        { kind: 'text', itemId: 'm', chunks: [], complete: `${first}demo-shop handles payments.` },
+      ],
+      [first, 'demo-shop handles payments.'],
+    ],
+    [
+      'The last period arrives after the call',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first.slice(0, -1)], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [], complete: first },
+      ],
+      [first],
+    ],
+    [
       'Completion supplies the beginning of the answer',
       [
         { kind: 'text', itemId: 'm', chunks: [first], complete: false },

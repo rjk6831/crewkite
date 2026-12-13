@@ -33,20 +33,36 @@ export function joinParagraphs(parts: readonly string[]): string {
 
 const body = (text: string) => withoutEndBreaks(text.replace(startBreaks, ''));
 
-// A completion may be the last paragraph alone. Only split a whole item when every
-// earlier paragraph matches, in order. A failed match leaves the stream untouched.
+// A completion may be the last paragraph alone. A matching prefix identifies a
+// whole item. A later correction stays between the calls that surrounded it.
 function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
   const corrections = new Map<ReplyParagraph, string>();
   for (const [index, part] of earlier.entries()) {
     const known = body(corrections.get(part) ?? part.text);
     text = text.replace(startBreaks, '');
-    if (!text.startsWith(known)) return null;
-    text = text.slice(known.length);
-
-    // Missing text usually starts the next paragraph. Move it back only when
-    // it finishes a word cut off before the tool, with no intervening break.
     const following = earlier[index + 1];
     const anchor = body(following?.text ?? last);
+    if (!text.startsWith(known)) {
+      if (!index || !text) return null;
+      // A trailing tool has no delta to mark where a revised paragraph ends.
+      // Use the next known paragraph or an explicit break in the completion.
+      const end = anchor ? text.indexOf(anchor) : text.search(/\r?\n\r?\n/);
+      if (end < 1 && anchor) return null;
+      corrections.set(part, end < 0 ? text : withoutEndBreaks(text.slice(0, end)));
+      text = end < 0 ? '' : text.slice(end);
+      continue;
+    }
+    text = text.slice(known.length);
+    // A sentence can finish after the last call with no further delta.
+    if (!anchor && /[\p{L}\p{M}\p{N}]$/u.test(known)) {
+      const stop = /^[.!?…。！？]+/u.exec(text);
+      if (stop) {
+        corrections.set(part, known + stop[0]);
+        text = text.slice(stop[0].length);
+      }
+    }
+    // Missing text usually starts the next paragraph. Move it back only when
+    // it finishes a word cut off before the tool, with no intervening break.
     const rest = text.replace(startBreaks, '');
     if (!anchor || rest.startsWith(anchor)) continue;
     if (!following && !rest.endsWith(anchor)) continue;
