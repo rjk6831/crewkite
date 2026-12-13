@@ -81,6 +81,7 @@ test('enabling Grok saves the switch and tells the card, so onboarding shows it 
   assert.equal(result.outcome, 'applied');
   assert.equal(controller.store.xaiSetup().enabled, true);
   assert.equal(heard.length, 1);
-  const grok = controller.chatCatalog().families.find((entry) => entry.family === 'xai');
-  assert.equal(grok?.enabled, true);
+  const read = await controller.execute(command('ReadChatCatalog', {}) as never, 'local-owner');
+  const catalog = read.data as { families: { family: string; enabled?: boolean }[] };
+  assert.equal(catalog.families.find((entry) => entry.family === 'xai')?.enabled, true);
 });
