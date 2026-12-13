@@ -1,6 +1,7 @@
 import {
   beforeRun,
   type CatalogGraph,
+  type ChatCatalogRead,
   type ChatCheck,
   type ChatCheckRun,
   type ChatCrew,
@@ -11,6 +12,7 @@ import {
   GRAPH_CATALOG,
   type GraphId,
   type GraphPolicy,
+  listedEffort,
   MAX_PLAN_SLICES,
   type PlanRecipeGraph,
   resolveGraphPolicy,
@@ -457,22 +459,34 @@ type ChartPolicy = GraphPolicy & { featureLoop?: true; readOnly?: boolean };
  * keeps the catalog graph it matched when it ran.
  */
 export function chartPolicy(
-  plan: Pick<ChatPlanState, 'graph' | 'phase'>,
+  plan: Pick<ChatPlanState, 'graph' | 'phase'> & Partial<Pick<ChatPlanState, 'slices'>>,
   crew: ChatCrew,
   recipe: PlanRecipeGraph | null,
+  catalog?: ChatCatalogRead,
 ): ChartPolicy {
   const pick = plan.graph;
   if (pick?.rule === 'feature-loop')
     return {
-      ...resolveGraphPolicy({ graph: GRAPH_CATALOG['long-run'].graph }, crew),
+      ...resolveGraphPolicy({ graph: GRAPH_CATALOG['long-run'].graph }, crew, catalog),
       featureLoop: true,
     };
   if (pick?.rule === 'person' && pick.graphId)
-    return resolveGraphPolicy({ graph: GRAPH_CATALOG[pick.graphId].graph }, crew);
-  if (pick?.rule === 'recipe' && recipe) return resolveGraphPolicy({ graph: recipe }, crew);
+    return resolveGraphPolicy({ graph: GRAPH_CATALOG[pick.graphId].graph }, crew, catalog);
+  if (pick?.rule === 'recipe' && recipe) {
+    const policy = resolveGraphPolicy({ graph: recipe }, crew, catalog);
+    const writer = plan.slices?.findLast((row) => !row.readOnly)?.assignment;
+    if (writer && !policy.reviewer && !policy.final.review.useBuilder)
+      policy.final.review.effort = listedEffort(
+        { ...writer, effort: 'default' },
+        policy.final.review.effort,
+        catalog,
+      );
+    return policy;
+  }
   // Only a rules pick names a catalog graph without a person behind it.
-  if (plan.phase === 'finished' && pick?.graphId) return catalogPolicy(GRAPH_CATALOG[pick.graphId]);
-  return resolveGraphPolicy(null, crew);
+  if (!crew.tiered && plan.phase === 'finished' && pick?.graphId)
+    return catalogPolicy(GRAPH_CATALOG[pick.graphId]);
+  return resolveGraphPolicy(null, crew, catalog);
 }
 
 type SliceStage = 'slice' | 'merge';

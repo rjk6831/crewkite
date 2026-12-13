@@ -58,7 +58,7 @@ export function listedEffort(
     .find((entry) => entry.family === selection.family)
     ?.models.find((entry) => entry.model === selection.model);
   if (!model || wanted === 'default' || model.efforts.includes(wanted)) return wanted;
-  const ceiling = levels.indexOf(wanted);
+  const ceiling = wanted === 'xhigh' ? levels.length - 1 : levels.indexOf(wanted);
   return (
     levels.findLast((level, index) => index <= ceiling && model.efforts.includes(level)) ??
     model.defaultEffort
@@ -130,10 +130,7 @@ export function resolveGraphPolicy(
       review:
         !reviewer && !graph?.final?.review && !crew.tiered
           ? { effort: member('builder')?.effort ?? 'default', useBuilder: true }
-          : final(
-              reviewer ?? member('builder'),
-              graph?.final?.review?.effort ?? (crew.tiered ? 'xhigh' : undefined),
-            ),
+          : final(reviewer, graph?.final?.review?.effort ?? (crew.tiered ? 'xhigh' : undefined)),
       challenge: final(challenger, graph?.final?.challenge?.effort),
     },
     // `chained`: a writing slice is reviewed when the crew has a reviewer, after its build and
@@ -226,7 +223,11 @@ const sameModel = (a: ChatModelSelection, b: ChatModelSelection) =>
  * connections or allowance, so it shows the crew's own choice. A slice that only reads gets no
  * review, fix or challenge of its own, as in a plan.
  */
-export function dryRunGraph(policy: GraphPolicy, slices: readonly GraphSlice[]): GraphDryRun {
+export function dryRunGraph(
+  policy: GraphPolicy,
+  slices: readonly GraphSlice[],
+  catalog?: ChatCatalogRead,
+): GraphDryRun {
   const builders = policy.builders.map((builder): GraphTaker => ({ role: 'builder', ...builder }));
   const first = builders[0] as GraphTaker;
   const fixer: GraphTaker | null = policy.fixer && {
@@ -281,7 +282,9 @@ export function dryRunGraph(policy: GraphPolicy, slices: readonly GraphSlice[]):
       step: 'review',
       selection: {
         ...review,
-        effort: policy.final.review.useBuilder ? builder.effort : policy.final.review.effort,
+        effort: policy.final.review.useBuilder
+          ? builder.effort
+          : listedEffort(review, policy.final.review.effort, catalog),
       },
     });
     if (policy.challenge === 'end' && policy.challenger)

@@ -582,7 +582,7 @@ export function dryRun(recipe: PlanRecipe, catalog?: ChatCatalogRead) {
   const report = recipe.shape === 'report';
   const sample = report ? SAMPLE.map((slice) => ({ ...slice, readOnly: true })) : SAMPLE;
   const policy = runPolicy(recipe, catalog);
-  const result = dryRunGraph(policy, sample);
+  const result = dryRunGraph(policy, sample, catalog);
   const fixes = graphTurns(policy, 1).fix;
   const rows = result.slices.map((row, index): DryRunRow => {
     const slice = sample[index] as GraphSlice;

@@ -287,6 +287,11 @@ test('the tiered preset follows the picked model and raises effort for a third f
     assert.equal(steps['Final review'], 'xhigh');
     assert.equal(steps.Challenge, count === 3 ? 'xhigh' : 'high');
   }
+  for (const family of catalog.families) family.models[0].efforts = ['medium', 'high', 'max'];
+  const next = startCrew(draftSettings(null), choice, catalog, null, false);
+  const resolved = Object.fromEntries(tieredSteps(ChatCrewSchema.parse(next.crew), catalog));
+  assert.equal(resolved['Final review'], 'max');
+  assert.equal(resolved.Challenge, 'max');
 });
 
 test('Balanced and Glide start the Solo crew on a thread with none, and keep a crew the thread has', () => {

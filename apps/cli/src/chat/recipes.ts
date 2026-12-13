@@ -158,7 +158,7 @@ export function planEfforts(crew: ChatCrew, recipe: PlanRecipe | null, catalog?:
   ];
 }
 
-export function recipeShowText(read: PlanRecipeRead): string {
+export function recipeShowText(read: PlanRecipeRead, catalog?: ChatCatalogRead): string {
   const { entry } = read;
   const body: PlanRecipe | null = read.saved ?? read.recipe;
   if (!body)
@@ -187,7 +187,7 @@ export function recipeShowText(read: PlanRecipeRead): string {
         `  ${label}  ${provider[selection.family]}  ${selection.model}  ${selection.effort}`,
     ),
     '',
-    ...planEfforts(body.crew, body).map((line) => `  ${line}`),
+    ...planEfforts(body.crew, body, catalog).map((line) => `  ${line}`),
     '',
     'Checks',
     ...(body.checks.length ? body.checks.map((check) => `  ${check.command}`) : ['  No checks.']),
@@ -328,7 +328,9 @@ export async function runRecipeCommand(args: string[], io: Io, connect: Connect)
       if (refused !== null) return refused;
       if (!json) {
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
-        await io.out(`${recipeShowText(PlanRecipeReadSchema.parse(rest))}\n`);
+        await io.out(
+          `${recipeShowText(PlanRecipeReadSchema.parse(rest), await client.readCatalog())}\n`,
+        );
       }
       return 0;
     }
