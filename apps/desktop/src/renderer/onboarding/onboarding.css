@@ -92,6 +92,7 @@
 }
 /* Two columns so Google and Grok can share the G row. Every other family spans both. */
 .onb-families {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: start;
@@ -110,11 +111,15 @@
 .onb-family.is-half {
   grid-column: auto;
 }
+@container (max-width: 680px) {
+  .onb-family.is-half {
+    grid-column: 1 / -1;
+  }
+}
 .onb-family.is-unavailable {
   opacity: 0.55;
 }
-/* Name, status and Set up on the first line, the copy under the name. The copy runs under the
-   status too, so a half-width card keeps it on one line, and every card is the same height. */
+/* The description can wrap under the status and action, including on a half-width card. */
 .onb-family-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
@@ -154,12 +159,10 @@
 .onb-family-note {
   grid-area: note;
   min-width: 0;
-  overflow: hidden;
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .onb-family-card {
   padding: 0 var(--space-7) var(--space-7);

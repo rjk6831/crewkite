@@ -158,6 +158,8 @@ export async function startDemoController(
       );
     const source = join(directory, 'demo-shop');
     if (!existsSync(source)) createSyntheticRepository(source);
+    // The scripted desktop journey adds this folder through the welcome.
+    if (options.chatScript) return runtime;
     const result = await runtime.controller.execute(
       CommandSchema.parse({
         protocol: 1,

@@ -22,12 +22,8 @@ import {
   projectUsagePresentation,
   sharesRailLine,
 } from '../usage-presentation.ts';
-import {
-  ONBOARDING_STEPS,
-  type OnboardingStep,
-  type OnboardingView,
-  SUGGESTED_FIRST_MESSAGE,
-} from './flow.ts';
+import { ONBOARDING_STEPS, type OnboardingStep, type OnboardingView } from './flow.ts';
+import type { useOnboarding } from './use-onboarding.ts';
 import './onboarding.css';
 import { Select } from '../select.tsx';
 
@@ -42,7 +38,7 @@ const familyNotes: Record<ChatFamily, string> = {
   openai: 'The OpenAI client, signed in once inside CrewKite.',
   anthropic: 'The Anthropic client, signed in with your own account.',
   google: 'Google’s unmodified agent handles your sign-in.',
-  local: 'A model server on this computer, reached over loopback.',
+  local: 'A model server on this computer or your local network.',
   xai: 'Grok Build on your Grok sign-in. Read-only for now.',
 };
 
@@ -349,6 +345,7 @@ export function Onboarding({
   catalog,
   modelRead,
   view,
+  draft,
   onContinue,
   onBack,
   onSkip,
@@ -359,6 +356,7 @@ export function Onboarding({
   catalog: ChatCatalogRead | null;
   modelRead: ChatCatalogChange | null;
   view: Extract<OnboardingView, { visible: true }>;
+  draft: ReturnType<typeof useOnboarding>['draft'];
   onContinue: () => void;
   onBack: () => void;
   onSkip: () => void;
@@ -367,9 +365,7 @@ export function Onboarding({
 }) {
   const { step, ready, canContinue, skipLabel } = view;
   const heading = useRef<HTMLHeadingElement>(null);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const [message, setMessage] = useState(SUGGESTED_FIRST_MESSAGE);
-  const project = workspace.projects.find(({ id }) => id === chosen) ?? workspace.projects[0];
+  const { projectId, choose, message, setMessage } = draft;
   const hint = useId();
   // A step change moves focus to its heading, so a screen reader starts at the new step.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `step` is the trigger
@@ -426,11 +422,7 @@ export function Onboarding({
           )}
           {step === 'crew' && <CrewStep catalog={catalog} />}
           {step === 'project' && (
-            <ProjectStep
-              workspace={workspace}
-              projectId={project?.id ?? null}
-              onProject={setChosen}
-            />
+            <ProjectStep workspace={workspace} projectId={projectId} onProject={choose} />
           )}
           {step === 'message' && <MessageStep message={message} onMessage={setMessage} />}
         </section>
@@ -452,8 +444,8 @@ export function Onboarding({
             <button
               type="button"
               className="button primary"
-              disabled={!project}
-              onClick={() => project && onFinish(project.id, message)}
+              disabled={!projectId}
+              onClick={() => projectId && onFinish(projectId, message)}
             >
               Open the composer
             </button>
