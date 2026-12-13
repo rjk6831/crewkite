@@ -462,7 +462,11 @@ export function AccountRow({
             <span className="st-truncate" id={`${ids}-name`} title={name} tabIndex={0}>
               {second ? name : (connection.label ?? name)}
             </span>
-            {second && <span className="st-pill">{CONNECTION_COPY.preview}</span>}
+            {second && (
+              <span className="st-pill" title={CONNECTION_COPY.previewDetail}>
+                {CONNECTION_COPY.preview}
+              </span>
+            )}
           </span>
           <small className="st-hint">
             {second && connection.identity && <AccountIdentity identity={connection.identity} />}
@@ -547,7 +551,6 @@ export function AccountRow({
           </div>
         )}
       </div>
-      {second && <small className="st-hint">{CONNECTION_COPY.previewDetail}</small>}
       {mismatch && <p className="st-error">{mismatchText(connection)}</p>}
       {actions.copyLine &&
         line &&

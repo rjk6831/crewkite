@@ -246,13 +246,19 @@ export function connectionsPreview(
       spend: spend.filter((row) =>
         connections.some((value) => value.connectionId === row.connectionId),
       ),
-      // OpenAI signs its second account in from the app, so only the other rows carry a line.
-      loginLines: connections
-        .filter((value) => !(isSecond(value) && value.family === 'openai'))
-        .map((value) => ({
-          connectionId: value.connectionId,
-          line: previewLoginLine(value.family, value.profileId, isSecond(value)),
-        })),
+      ...(accounts && !taskId
+        ? {
+            primaryIdentities: Object.fromEntries(
+              connections
+                .filter((row) => isSecond(row) && row.readiness === 'ready')
+                .map((row) => [row.family, `first.${row.family}@example.com`]),
+            ),
+          }
+        : {}),
+      loginLines: connections.map((value) => ({
+        connectionId: value.connectionId,
+        line: previewLoginLine(value.family, value.profileId, isSecond(value)),
+      })),
       usage: structuredClone(usage),
       ...(budgets ? { budgets: structuredClone(budgets) } : {}),
     };

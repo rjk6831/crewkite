@@ -108,7 +108,7 @@ I ran this adapter live against the real client during development. The dated qu
 
 #### Two accounts
 
-OpenAI's second account is in Preview. I have not signed one in live yet, so it is not qualified. [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md) records the design.
+OpenAI's second account is in Preview. I have checked sign-in on a development build. The release build still needs live acceptance. [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md) records the design.
 
 I can add a second OpenAI account beside the first sign-in. A provider takes one. It is a connection with subscription billing and a Codex home of its own, at `providers/openai/codex-profiles/<profile>` under the state root. The first sign-in stays the family's own route with no record, so every thread, grant and receipt from before reads as it did. To add the account I press Add a second account on the OpenAI card in Settings, then Sign in on the new row. Sign in runs the app-server's own `account/login/start` with the ChatGPT method in that account's folder, the same flow as the first account. If the browser stays closed, Sign in from Terminal shows the command for that folder. I run it, then press Check sign-in. `crewkite connections add --subscription openai --confirm` makes the row from a terminal and prints a sign-in line for the same folder. The account counts as ready only when the client reports a ChatGPT sign-in, and a turn on it stops before it sends when the client reports an API key. When both accounts report an identity and the two match, Check sign-in refuses with "This account is already connected."
 
@@ -138,7 +138,7 @@ I ran this adapter live against the real client during development. The dated qu
 
 #### Two accounts
 
-Anthropic's second account is in Preview. I have not signed one in live yet, so it is not qualified. [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md) records the design.
+Anthropic's second account is in Preview. I have checked sign-in on a development build. The release build still needs live acceptance. [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md) records the design.
 
 I can add a second Anthropic account beside my own client sign-in. A provider takes one. It is a connection with subscription billing and a client folder of its own, at `providers/anthropic/claude-profiles/<profile>`, which CrewKite sets as `CLAUDE_CONFIG_DIR` for every process on that account. My own client home and sign-in stay untouched. After I press Add a second account on the Anthropic card in Settings, the row shows one line to run in my terminal: `CLAUDE_CONFIG_DIR='<folder>' claude auth login`, with the folder's real path. The line carries no flag that picks a sign-in method. The client offers its own choices, and CrewKite checks what I chose, so no built-in method is removed or restricted. I choose my Claude subscription account there. Check sign-in then reads `claude auth status` in that folder. `crewkite connections add --subscription anthropic --confirm` adds the row from a terminal and prints the same line. The account counts as ready only when the client reports a subscription sign-in, and a turn on it stops before it sends when the first frame reports an API key. A folder that reports the other mode shows "Sign-in changed. Reconnect this account." When both accounts report an identity and the two match, Check sign-in refuses with "This account is already connected." CrewKite holds no token.
 

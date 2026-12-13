@@ -415,7 +415,7 @@ export const CONNECTION_COPY = {
   secondAccountTaken: 'This provider already has a second account. Remove it to add another.',
   duplicateAccount: 'This account is already connected.',
   preview: 'Preview',
-  previewDetail: 'Not yet qualified with a live sign-in.',
+  previewDetail: 'Second account support is in Preview.',
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
   balanceSets: 'Balance new threads across sets',
