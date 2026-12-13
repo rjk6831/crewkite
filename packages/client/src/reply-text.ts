@@ -43,10 +43,14 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
     const following = earlier[index + 1];
     const anchor = body(following?.text ?? last);
     if (!text.startsWith(known)) {
-      if (!index || !text) return null;
+      if (!text) return null;
       // A trailing tool has no delta to mark where a revised paragraph ends.
       // Use the next known paragraph or an explicit break in the completion.
-      const end = anchor ? text.indexOf(anchor) : text.search(/\r?\n\r?\n/);
+      const at = anchor ? text.indexOf(anchor) : -1;
+      // A final paragraph alone may have its own line breaks. Only replace
+      // the introduction when the next delta anchors the end of a sentence.
+      if (!index && (at < 1 || !/[.!?…。！？\r\n]/u.test(text[at - 1]))) return null;
+      const end = at >= 0 ? at : text.search(/\r?\n\r?\n/);
       if (end < 1 && anchor) return null;
       corrections.set(part, end < 0 ? text : withoutEndBreaks(text.slice(0, end)));
       text = end < 0 ? '' : text.slice(end);
@@ -55,7 +59,7 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
     text = text.slice(known.length);
     // A sentence can finish after the last call with no further delta.
     if (!anchor && /[\p{L}\p{M}\p{N}]$/u.test(known)) {
-      const stop = /^[.!?…。！？]+/u.exec(text);
+      const stop = /^(?:[\p{L}\p{M}\p{N}]+[.!?…。！？]?(?=\r?\n\r?\n)|[.!?…。！？]+)/u.exec(text);
       if (stop) {
         corrections.set(part, known + stop[0]);
         text = text.slice(stop[0].length);

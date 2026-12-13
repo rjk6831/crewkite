@@ -207,6 +207,24 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
       [first, 'demo-shop handles payments.'],
     ],
     [
+      'An exact answer follows a corrected introduction',
+      [
+        { kind: 'text', itemId: 'm', chunks: ['I see room for changes.'], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [answer], complete: first + answer },
+      ],
+      [first, answer],
+    ],
+    [
+      'A paragraph break finishes a word with no later delta',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first.slice(0, -2)], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: [], complete: [first, answer].join('\n\n') },
+      ],
+      [first, answer],
+    ],
+    [
       'The last period arrives after the call',
       [
         { kind: 'text', itemId: 'm', chunks: [first.slice(0, -1)], complete: false },
