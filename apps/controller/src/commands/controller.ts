@@ -1267,12 +1267,21 @@ export class Controller {
           ...this.chatEnvironment('anthropic'),
           CREWKITE_CLAUDE_PROFILE: connection.profileId,
         }) as string,
-      primaryBusy: () => this.anthropicUsage().busy(),
+      primaryRead: () => this.anthropicUsage().activeRead(),
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
       // A second account's turn closes its usage pair on the first reading of that account after
       // it ends, which arrives here and not with the person's own read.
-      onRead: () => this.sweepTurnUsage(),
+      onRead: () => {
+        this.store.transaction(() =>
+          this.event('chat.catalog', null, 0, {
+            family: 'anthropic',
+            models: Math.min(this.anthropicModelRows?.length ?? 0, 64),
+            reason: null,
+          }),
+        );
+        this.sweepTurnUsage();
+      },
     });
     // The person's own read is skipped or refused while an account read runs.
     this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);
@@ -2879,7 +2888,14 @@ export class Controller {
                 }
               : proof;
           }
-          if (this.store.connection(id)?.family !== 'openai') return result;
+          const checked = this.store.connection(id);
+          if (
+            checked?.family === 'anthropic' &&
+            checked.billingMode === 'subscription' &&
+            result.outcome === 'applied'
+          )
+            void this.anthropicConnectionUsage().afterSignIn();
+          if (checked?.family !== 'openai') return result;
           if (result.outcome === 'applied') void this.refreshOpenAiConnectionUsage('connect');
           // A sign-in the provider refused leaves the home signed out. The check says why in the
           // provider's words.

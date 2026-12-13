@@ -1762,6 +1762,7 @@ export class Store {
   putConnection(record: Connection, at: string) {
     this.recordWrite();
     const value = ConnectionSchema.parse(record);
+    const previous = this.connection(value.connectionId);
     const result = this.db
       .prepare(
         `INSERT INTO connections(connection_id,family,billing_mode,body,created_at,updated_at) VALUES (?,?,?,?,?,?)
@@ -1787,6 +1788,9 @@ export class Store {
             epoch=epoch+(lower(identity)<>lower(excluded.identity))`,
         )
         .run(value.connectionId, value.identity);
+    // Even losing the identity makes the previous quota and credits unsafe to show.
+    if (previous && previous.identity?.toLowerCase() !== value.identity?.toLowerCase())
+      this.db.prepare('DELETE FROM connection_usage WHERE connection_id=?').run(value.connectionId);
   }
 
   /**

@@ -141,9 +141,9 @@ export class AnthropicUsageRefresh {
     this.peerBusy = peerBusy;
   }
 
-  /** True while a read of the person's own account runs. */
-  busy(): boolean {
-    return this.active !== undefined;
+  /** A second account can wait for the first reader without starting another read. */
+  activeRead(): Promise<CommandResult> | undefined {
+    return this.active?.done;
   }
 
   private anthropicTurnRunning(): boolean {
@@ -733,6 +733,7 @@ export function connectionCredits(reading: UsageReading): ChatCredits | null {
  */
 export class AnthropicConnectionUsage {
   private running?: Promise<void>;
+  private lastAttempt?: { id: string; identity: string | undefined; epoch: number; at: number };
   private reading = false;
   private closed = false;
   private cancel?: () => void;
@@ -745,8 +746,7 @@ export class AnthropicConnectionUsage {
     resolve: () => NativeProfileResolution;
     /** The connection's own CLAUDE_CONFIG_DIR. */
     folder: (connection: Connection) => string;
-    /** True while the person's own account is being read. */
-    primaryBusy: () => boolean;
+    primaryRead: () => Promise<unknown> | undefined;
     schedule?: Schedule;
     reader?: Parameters<typeof startAnthropicUsageReader>[1];
     /** Runs after a reading lands, so a turn's usage pair can close on it (ADR 0069). */
@@ -776,6 +776,12 @@ export class AnthropicConnectionUsage {
     arm();
   }
 
+  /** A sweep already in flight may belong to a profile that has since been removed. */
+  async afterSignIn() {
+    if (this.running) await this.running;
+    await this.readAll();
+  }
+
   /** Joins the read already running, so a caller never starts a second one beside it. */
   readAll(): Promise<void> {
     if (this.closed) return Promise.resolve();
@@ -790,25 +796,43 @@ export class AnthropicConnectionUsage {
 
   private async sweep() {
     const { store } = this.options;
+    // Both five-minute timers can fire together. Wait for the primary reader before
+    // selecting profiles, since a sign-in may change while it runs.
+    const primary = this.options.primaryRead();
+    if (primary) await primary;
+    if (this.closed) return;
     for (const connection of store.connections()) {
-      if (this.closed || this.options.primaryBusy()) return;
+      if (this.closed || this.options.primaryRead()) return;
       if (
         connection.family !== 'anthropic' ||
         connection.billingMode !== 'subscription' ||
         connection.readiness !== 'ready'
       )
         continue;
+      const at = Date.parse(this.options.now());
+      const epoch = store.signInEpoch(connection.connectionId);
+      const last = this.lastAttempt;
+      if (
+        last?.id === connection.connectionId &&
+        last.epoch === epoch &&
+        last.identity === connection.identity &&
+        at >= last.at &&
+        at - last.at < minimumRecheckMs
+      )
+        continue;
+      this.lastAttempt = { id: connection.connectionId, identity: connection.identity, epoch, at };
       // A turn running in this folder does not stop the read: /usage is a local command that
       // sends no prompt and keeps no session, so it shares nothing with the turn.
       this.reading = true;
       try {
         const reading = await this.read(connection);
-        // The connection may have been forgotten while the read ran.
+        const current = !this.closed ? store.connection(connection.connectionId) : undefined;
         if (
           reading?.status === 'reported' &&
           reading.windows.length &&
-          !this.closed &&
-          store.connection(connection.connectionId)
+          current?.readiness === 'ready' &&
+          current.identity === connection.identity &&
+          store.signInEpoch(connection.connectionId) === epoch
         ) {
           store.transaction(() =>
             store.putConnectionUsage(
