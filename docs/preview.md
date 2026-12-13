@@ -87,7 +87,7 @@ I record the exact source revision, verification and provider qualification in t
 
 ## Linux preview
 
-On Linux x64 and arm64, the preview runs the OpenAI, Anthropic and Local families. Follow the [installed package steps](#installed-packages) above for DEB and RPM downloads. To run from source, follow the [README](../README.md#install) and start the desktop with `pnpm desktop`, or use the CLI. Google is not available on Linux yet. The shortcuts use Ctrl in place of Command, and the Remember the token on this device option for a Local token is hidden when the system has no keychain that encrypts it. Windows is not supported. WSL2 is untested, so I cannot say whether the Linux preview runs there. [ADR 0013](adr/0013-macos-first-local-optional.md) records the platform order.
+On Linux x64 and arm64, the preview runs the OpenAI, Anthropic and Local families. Follow the [installed package steps](#installed-packages) above for DEB and RPM downloads. To run from source, follow the [README](../README.md#install) and start the desktop with `pnpm desktop`, or use the CLI. Google is not available on Linux yet. The shortcuts use Ctrl in place of Command, and Remember refuses to save a Local token when the system has no keychain that encrypts it. Windows is not supported. WSL2 is untested, so I cannot say whether the Linux preview runs there. [ADR 0013](adr/0013-macos-first-local-optional.md) records the platform order.
 
 ## Walkthrough
 

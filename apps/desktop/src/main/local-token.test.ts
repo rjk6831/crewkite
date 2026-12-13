@@ -3,7 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { LocalTokenStatus } from '@crewkite/client';
 import type { Command } from '@crewkite/contracts';
+import { watchLocalToken } from '../renderer/settings/credential-status.ts';
 import {
   controllerPort,
   type LocalTokenPort,
@@ -43,6 +45,8 @@ test('a remembered Local token needs a real backend and goes with a changed endp
       [undefined, true, true],
       ['gnome_libsecret', false, false],
     ];
+    const seeded = new LocalTokenVault(profile, storage('kwallet6'));
+    seeded.remember(endpoint, 'token', 'example');
     for (const [backend, encryption, available] of backends) {
       const found = new LocalTokenVault(profile, storage(backend, { encryption })).capability(
         endpoint,
@@ -51,6 +55,7 @@ test('a remembered Local token needs a real backend and goes with a changed endp
       assert.equal(found.available, available, `${backend} ${encryption}`);
       assert.equal(found.reason, available ? undefined : UNAVAILABLE_REASON);
     }
+    seeded.forget();
     assert.throws(
       () => new LocalTokenVault(profile, storage('basic_text')).remember(endpoint, 'token', 'abc'),
       /keychain/,
@@ -129,4 +134,67 @@ test('a remembered Local token needs a real backend and goes with a changed endp
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
+});
+
+test('Local status and reconnect leave storage alone until there is a token to remember', async (t) => {
+  const profile = mkdtempSync(join(tmpdir(), 'crewkite-token-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  let probes = 0;
+  const safe = {
+    ...storage('basic_text'),
+    isEncryptionAvailable: () => {
+      probes++;
+      return true;
+    },
+  };
+  const vault = new LocalTokenVault(profile, safe);
+  let address: string | null = null;
+  let authMode: 'token' | 'none' = 'token';
+  const token = new RememberedLocalToken(
+    vault,
+    { supported: true, take: async () => 'example', give: async () => false },
+    async () => ({
+      endpoint: address,
+      authMode,
+      secretConfigured: authMode === 'token',
+      revision: 1,
+    }),
+    async () => {},
+  );
+  let reads = 0;
+  const source = {
+    localTokenStatus: () => {
+      reads++;
+      return token.status();
+    },
+  };
+  for (const [current, mode] of [
+    [null, 'token'],
+    [endpoint, 'none'],
+    [endpoint, 'token'],
+  ] as const) {
+    address = current;
+    authMode = mode;
+    // A saved mode change from the CLI never passed through the desktop command handler.
+    if (mode === 'none')
+      new LocalTokenVault(profile, storage('kwallet6')).remember(endpoint, 'token', 'example');
+    const mounted = Promise.withResolvers<LocalTokenStatus | null>();
+    const unmount = watchLocalToken(source, current, mode, mounted.resolve);
+    const configured = current && mode === 'token';
+
+    assert.deepEqual(
+      await mounted.promise,
+      configured ? { available: null, remembered: false } : null,
+    );
+    unmount?.();
+    assert.equal(existsSync(join(profile, 'local-token.json')), false);
+    assert.equal(reads, current ? 1 : 0);
+    reads = 0;
+    assert.equal(await token.supply(), false);
+  }
+  assert.equal(probes, 0);
+  const status = await token.remember();
+  assert.deepEqual(status, { available: false, reason: UNAVAILABLE_REASON, remembered: false });
+  assert.equal(probes, 1);
+  assert.equal(existsSync(join(profile, 'local-token.json')), false);
 });
