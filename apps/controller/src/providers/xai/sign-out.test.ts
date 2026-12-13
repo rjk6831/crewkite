@@ -70,3 +70,17 @@ test('a saved Grok row from before capabilities and probe still reads', async (t
   assert.equal(row.capabilities, undefined);
   assert.equal(row.probe, undefined);
 });
+
+test('enabling Grok saves the switch and tells the card, so onboarding shows it on', async (t) => {
+  const { controller, command } = await setup(t, { schedule: () => () => {} });
+  const heard = grokCatalogEvents(controller);
+  const result = await controller.execute(
+    command('SetXaiPreview', { enabled: true, acknowledged: true }, 0) as never,
+    'local-owner',
+  );
+  assert.equal(result.outcome, 'applied');
+  assert.equal(controller.store.xaiSetup().enabled, true);
+  assert.equal(heard.length, 1);
+  const grok = controller.chatCatalog().families.find((entry) => entry.family === 'xai');
+  assert.equal(grok?.enabled, true);
+});

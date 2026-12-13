@@ -2792,6 +2792,8 @@ export class Controller {
           acknowledged: command.payload.acknowledged,
           revision: current.revision + 1,
         });
+        // Onboarding reads the catalog only on this event, so without it the switch stayed off.
+        this.xaiCardChanged();
         return { outcome: 'applied' };
       });
     }
