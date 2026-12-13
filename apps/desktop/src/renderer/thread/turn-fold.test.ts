@@ -104,6 +104,26 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     const view = [...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
     assert.equal(replySource(view.blocks), [first, answer, final].join('\n\n'));
   }
+  // A repeated completion must keep the same blocks, even if a punctuation
+  // delta also matches the end of a later paragraph.
+  const exact: AgentEvent[] = [
+    { type: 'text.delta', turnId, itemId: 'm', text: 'I will check' },
+    ...events.slice(1, 3),
+    { type: 'text.delta', turnId, itemId: 'm', text: '.' },
+    ...events.slice(3, 5),
+    { type: 'text.delta', turnId, itemId: 'm', text: '\n\nThe total rounds once.' },
+  ];
+  const shown = exact.reduce(applyEvent, blankTurn(turnId));
+  const order = (view: typeof shown) =>
+    view.blocks.map((block) => (block.kind === 'text' ? block.text : block.id));
+  const confirmed = applyEvent(shown, {
+    type: 'text.completed',
+    turnId,
+    itemId: 'm',
+    text: 'I will check.\n\nThe total rounds once.',
+  });
+  assert.deepEqual(order(confirmed), order(shown));
+
   const repeated = `Build passed. ${answer}`;
   for (const separator of ['', '\n\n']) {
     const parts = [first, answer, repeated];

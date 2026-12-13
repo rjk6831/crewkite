@@ -153,6 +153,13 @@ export function replyText<B extends { kind: string; id?: string; source?: string
     const earlier = previous.slice(
       previous.findLastIndex((part) => part.completion !== undefined) + 1,
     );
+    // The stream already fixes the order. Only infer boundaries when the completed
+    // item contains a correction or words that the stream omitted.
+    const chunks = [...earlier, current].map((part) => part.text);
+    if (text === chunks.join('') || text === joinParagraphs(chunks)) {
+      next[at] = { ...current, done, ...completion };
+      return next;
+    }
     if (afterTool) earlier.push(current);
     const item = earlier.length ? matchItem(text, earlier, afterTool ? '' : current.text) : null;
     if (item) {
