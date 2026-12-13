@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { type ReplyParagraph, replyText } from '@crewkite/client';
 import {
   type AcceptanceAttempt,
   type AccountSet,
@@ -569,8 +570,8 @@ type LiveTurn = {
   /** Why CrewKite asked the turn to stop. Null for a turn the client stopped on its own. */
   stop: Stop | null;
   finished: boolean;
-  /** Streamed text by item, kept so a stop or crash keeps what the person already saw. */
-  items: Map<string, string>;
+  /** Streamed paragraphs and the tool boundaries between them survive a stop. */
+  items: ReplyPart[];
   /** Open permission requests: the options each one accepts and the tool call it is about. */
   permissions: Map<
     string,
@@ -4396,7 +4397,7 @@ export class ChatService {
       stopRequested: false,
       stop: null,
       finished: false,
-      items: new Map(),
+      items: [],
       permissions: new Map(),
       kinds: new Map(),
       answered: new Map(),
@@ -5047,7 +5048,7 @@ export class ChatService {
     }
     // The turn is complete when the service settles it, after its processes are proven gone.
     if (event.type === 'turn.completed' && !settling) return;
-    addText(live.items, event);
+    live.items = addText(live.items, event);
     if (event.type === 'tool.started') {
       live.kinds.set(event.callId, event.kind);
       live.calls.set(event.callId, { title: event.title, input: event.input });
@@ -10474,7 +10475,7 @@ function reportedTokens(result: ChatTurnResult): { tokens?: ChatTurn['tokens'] }
 
 function ending(
   result: ChatTurnResult,
-  items: ReadonlyMap<string, string>,
+  items: readonly ReplyPart[],
   groups: readonly number[],
 ): Ending {
   const stopReason =
@@ -10503,8 +10504,7 @@ function ending(
     state,
     failure,
     stopReason,
-    // Adapters may report only finished items on stop. The streamed text is what was shown.
-    text: reportedText.trim() ? reportedText : joinText(items),
+    text: joinText(items, reportedText),
     session: session.success ? session.data : null,
     groups,
     ...(state === 'done' && outputLimit.success ? { outputLimit: outputLimit.data } : {}),
@@ -10563,20 +10563,41 @@ function withGroups(turn: ChatTurn, groups: readonly number[]): ChatTurn {
   return groups.length ? { ...rest, groups: groups.slice(-64) } : rest;
 }
 
-function addText(items: Map<string, string>, event: AgentEvent) {
-  if (event.type === 'text.delta')
-    items.set(event.itemId, (items.get(event.itemId) ?? '') + event.text);
-  if (event.type === 'text.completed') items.set(event.itemId, event.text);
+type ReplyPart = ReplyParagraph | { kind: 'tool' };
+
+function addText(items: ReplyPart[], event: AgentEvent): ReplyPart[] {
+  if (event.type === 'text.delta' || event.type === 'text.completed')
+    return replyText(items, event);
+  if (event.type === 'tool.started' && items.at(-1)?.kind === 'text') items.push({ kind: 'tool' });
+  return items;
 }
 
-function joinText(items: ReadonlyMap<string, string>): string {
-  return [...items.values()].filter((text) => text.trim()).join('\n\n');
+function joinText(items: readonly ReplyPart[], reported = ''): string {
+  const parts = items.filter(
+    (item): item is ReplyParagraph => item.kind === 'text' && item.text.trim() !== '',
+  );
+  const text = parts.map((part) => part.text);
+  const streamed = text.join('\n\n');
+  if (!reported.trim() || reported === streamed) return streamed;
+  if (!items.some((item) => item.kind === 'tool')) return reported;
+  if (reported === text.join('')) return streamed;
+
+  // A provider can return the whole item or only its final paragraph. Preserve
+  // any other answer. The provider may have sent more than the stream held.
+  const whole = new Map<string, string>();
+  const last = new Map<string, string>();
+  for (const part of parts) {
+    const id = part.source ?? part.id;
+    whole.set(id, (whole.get(id) ?? '') + part.text);
+    last.set(id, part.text);
+  }
+  return [whole, last].some((items) => [...items.values()].join('\n\n') === reported)
+    ? streamed
+    : reported;
 }
 
 function streamedText(events: readonly AgentEvent[]): string {
-  const items = new Map<string, string>();
-  for (const event of events) addText(items, event);
-  return joinText(items);
+  return joinText(events.reduce<ReplyPart[]>(addText, []));
 }
 
 /** Keep provider text inside the entry limits: valid Unicode, no NUL, bounded bytes. */

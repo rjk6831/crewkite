@@ -7,7 +7,7 @@ import {
   reduceThread,
   threadItems,
 } from './thread-state.ts';
-import { applyEvent, blankTurn } from './turn-fold.ts';
+import { applyEvent, blankTurn, replySource, runLabel, viewBlocks } from './turn-fold.ts';
 
 // Claim: a turn's blocks read in the order they arrived, also when a client sends a later message
 // under an item id it used before (H6).
@@ -31,6 +31,41 @@ test('a later message under a reused item id lands after the tool calls that cam
     ),
     ['text:I will read the files.', 'tool:tool:c1', 'text:The total rounds once.'],
   );
+});
+
+test('one open text item reads in paragraphs around the calls, live and on replay', () => {
+  const turnId = 'trn_01M51M322B2AEBXD9MA74CBCFM';
+  const first = 'I see changes worth making.';
+  const answer = 'demo-shop handles orders.';
+  const events: AgentEvent[] = [
+    { type: 'text.delta', turnId, itemId: 'm', text: first },
+    { type: 'tool.started', turnId, callId: 'd', kind: 'other', title: 'list_dir' },
+    { type: 'tool.completed', turnId, callId: 'd', status: 'ok' },
+    { type: 'tool.started', turnId, callId: 'r', kind: 'read', title: 'read_file' },
+    { type: 'tool.completed', turnId, callId: 'r', status: 'ok' },
+    { type: 'tool.started', turnId, callId: 's', kind: 'search', title: 'search_tool' },
+    { type: 'tool.completed', turnId, callId: 's', status: 'ok' },
+    { type: 'text.delta', turnId, itemId: 'm', text: 'demo-shop ' },
+    { type: 'text.delta', turnId, itemId: 'm', text: 'handles orders.' },
+  ];
+  const live = events.reduce(applyEvent, blankTurn(turnId));
+  assert.equal(replySource(live.blocks), `${first}\n\n${answer}`);
+  for (const [stream, text] of [
+    [events.slice(0, -2), answer],
+    [events.slice(0, -2), first + answer],
+    [events, answer],
+    [events, first + answer],
+    [events, `${first}demo-shop handles payments.`],
+  ] as const) {
+    const complete = { type: 'text.completed', turnId, itemId: 'm', text } as const;
+    const view = [...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
+    assert.deepEqual(
+      viewBlocks(view.blocks, true).map((block) =>
+        block.kind === 'text' ? block.text : block.kind === 'run' ? runLabel(block) : block.id,
+      ),
+      [first, 'Read 1 file, listed 1 folder, searched once', text.replace(first, '')],
+    );
+  }
 });
 
 // Claim: once the controller says a turn stopped, its history shows no running tool and no ask

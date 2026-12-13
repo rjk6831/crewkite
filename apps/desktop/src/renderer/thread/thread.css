@@ -833,12 +833,13 @@
   overflow-x: hidden;
   overflow-wrap: anywhere;
 }
-/* A folded run of reads and searches. The summary reads as a sentence, the cards inside keep paths. */
+/* A long summary can wrap. Individual tools keep their full paths in the title. */
 .th-run {
   display: grid;
   gap: var(--space-3);
 }
 .th-tool .th-run-title {
+  white-space: normal;
   color: var(--text-muted);
   font-family: inherit;
 }

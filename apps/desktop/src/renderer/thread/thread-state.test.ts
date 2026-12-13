@@ -917,7 +917,7 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
   assert.equal(reopened([first, aside])?.turnId, first.id);
 });
 
-test('finished reads and searches in a row fold into one line, and anything to act on stands alone', () => {
+test('consecutive tool calls share a running count and keep each permission visible', () => {
   const tool = (call: string, toolKind: ToolBlock['toolKind'], more: Partial<ToolBlock> = {}) =>
     ({
       kind: 'tool',
@@ -967,13 +967,13 @@ test('finished reads and searches in a row fold into one line, and anything to a
     },
     { name: 'a lone read keeps its card', blocks: [tool('r1', 'read')], want: ['tool:r1'] },
     {
-      name: 'a running read ends the run',
+      name: 'a running read updates the same group',
       blocks: [tool('r1', 'read'), tool('r2', 'read'), tool('r3', 'read', { status: 'running' })],
       ended: false,
-      want: ['Read 2 files', 'tool:r3'],
+      want: ['3 tool calls, 1 running'],
     },
     {
-      name: 'an edit, a command, a failure and text stand alone',
+      name: 'text separates runs and a failed call marks its group',
       blocks: [
         tool('s1', 'search'),
         tool('s2', 'search'),
@@ -984,7 +984,18 @@ test('finished reads and searches in a row fold into one line, and anything to a
         tool('c1', 'command'),
         tool('r3', 'read', { status: 'error' }),
       ],
-      want: ['Searched 2 times', 'tool:e1', 'tool:r1', 'text:a', 'tool:r2', 'tool:c1', 'tool:r3'],
+      want: ['Read 1 file, searched 2 times, 1 edit', 'text:a', '3 tool calls, 1 failed'],
+    },
+    {
+      name: 'a running group keeps the failed count',
+      blocks: [tool('r1', 'read', { status: 'error' }), tool('r2', 'read', { status: 'running' })],
+      ended: false,
+      want: ['2 tool calls, 1 running, 1 failed'],
+    },
+    {
+      name: 'folder listings, file reads and searches can arrive as unclassified calls',
+      blocks: [tool('list_dir', 'other'), tool('read_file', 'other'), tool('search_tool', 'other')],
+      want: ['Read 1 file, listed 1 folder, searched once'],
     },
     {
       name: 'a read that asked first stands alone',

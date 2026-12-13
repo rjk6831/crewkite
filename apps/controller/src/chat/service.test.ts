@@ -156,6 +156,27 @@ test('a sent message streams agent events and saves the reply when the turn fini
   assert.equal(basename(request.scratch.directory), 'demo-shop');
 });
 
+test('the saved reply preserves a paragraph break across a tool in an open text item', async (t) => {
+  const first = 'I see changes worth making.';
+  const answer = 'demo-shop handles orders.';
+  const script = (complete: string): ChatScriptStep[] => [
+    { kind: 'text', itemId: 'a', chunks: ['I checked the repository.'] },
+    { kind: 'text', itemId: 'm', chunks: [first], complete: false },
+    { kind: 'tool', callId: 'd', toolKind: 'other', title: 'List folder' },
+    { kind: 'text', itemId: 'm', chunks: [answer], complete },
+  ];
+  const { controller, send, read } = await chat(t, [script(first + answer), script(answer)]);
+  for (const question of ['What does this project do?', 'Check again.']) {
+    const done = turnReaches(controller, 'done');
+    assert.equal((await send(question)).outcome, 'applied');
+    await done;
+    assert.equal(
+      (await read()).messages.at(-1)?.text,
+      ['I checked the repository.', first, answer].join('\n\n'),
+    );
+  }
+});
+
 test('a permission request parks the turn until the person answers through the command', {
   timeout: 30000,
 }, async (t) => {

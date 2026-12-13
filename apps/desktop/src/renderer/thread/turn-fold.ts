@@ -1,3 +1,4 @@
+import { type ReplyParagraph, replyText } from '@crewkite/client';
 import type {
   AgentEvent,
   ChatEffort,
@@ -19,7 +20,7 @@ export type FileDiff = NonNullable<Extract<AgentEvent, { type: 'tool.completed' 
 export type ToolStatus = 'running' | 'ok' | 'error' | 'denied' | 'stopped';
 export type TurnStatus = 'running' | 'waiting-permission' | 'done' | 'stopped' | 'failed';
 
-export type TextBlock = { kind: 'text'; id: string; text: string; done: boolean };
+export type TextBlock = ReplyParagraph;
 export type ThinkingBlock = { kind: 'thinking'; id: string; text: string; done: boolean };
 /** The subagents a tool call started, as the client last reported them. */
 export type SubagentActivity = Omit<
@@ -260,17 +261,11 @@ export function settle(view: TurnView, status: TurnStatus): TurnView {
   return { ...view, blocks, ended: true, status };
 }
 
-/** Two or more finished reads and searches in a row, shown as one line that opens into the cards. */
+/** Consecutive calls without a separate control or permission to keep in view. */
 export type ToolRun = { kind: 'run'; id: string; tools: ToolBlock[] };
 
-// A read or search that finished cleanly has nothing to act on, so a run of them collapses. A
-// running card, an edit, a command, a failure and a call that asked first keep their own card.
 const routine = (block: ToolBlock, asked: ReadonlySet<string>) =>
-  (block.toolKind === 'read' || block.toolKind === 'search') &&
-  block.status === 'ok' &&
-  block.diff === null &&
-  block.note === undefined &&
-  !asked.has(block.id);
+  !block.diff && !block.subagents && !block.note && !asked.has(block.id);
 
 // A text item with no text yet, and a thinking block that ended with none, such as a redacted one
 // or a summary that never came. They draw nothing, so they must not split a run either.
@@ -313,7 +308,8 @@ export function viewBlocks(blocks: readonly Block[], ended: boolean): (Block | T
     run = [];
   };
   for (const block of blocks) {
-    if (blank(block, ended) || hidden.has(block.id)) continue;
+    if (blank(block, ended) || hidden.has(block.id) || (block.kind === 'notice' && block.trace))
+      continue;
     if (block.kind === 'tool' && routine(block, asked)) {
       run.push(block);
       continue;
@@ -325,13 +321,48 @@ export function viewBlocks(blocks: readonly Block[], ended: boolean): (Block | T
   return laid;
 }
 
-export function runLabel(run: ToolRun): string {
-  const reads = run.tools.filter((tool) => tool.toolKind === 'read').length;
-  const searches = run.tools.length - reads;
-  const read = `${reads} ${reads === 1 ? 'file' : 'files'}`;
-  const searched = searches === 1 ? 'once' : `${searches} times`;
-  if (searches === 0) return `Read ${read}`;
-  return reads === 0 ? `Searched ${searched}` : `Read ${read}, searched ${searched}`;
+// Some clients classify a file or folder operation only in the title. This affects
+// the summary alone. Permission decisions always use the reported kind.
+function operation(tool: ToolBlock): ChatToolKind | 'list' {
+  const title = tool.title.trim();
+  if (tool.toolKind === 'other' || tool.toolKind === 'read') {
+    if (/^list[ _-]?(dir(ectory)?|folder|files?)(?:$|[ :])/i.test(title)) return 'list';
+    if (/^read[ _-]?file(?:$|[ :])/i.test(title)) return 'read';
+    if (/^(grep|search([ _-]?(tool|files?))?)(?:$|[ :])/i.test(title)) return 'search';
+  }
+  return tool.toolKind;
+}
+
+export function runLabel({ tools }: ToolRun): string {
+  const statuses = { running: 0, error: 0, denied: 0, stopped: 0, ok: 0 };
+  const counts = { read: 0, list: 0, search: 0, edit: 0, command: 0, other: 0 };
+  for (const tool of tools) {
+    statuses[tool.status]++;
+    counts[operation(tool)]++;
+  }
+  const { running, error, denied, stopped, ok } = statuses;
+  if (ok !== tools.length)
+    return [
+      `${tools.length} tool calls`,
+      running && `${running} running`,
+      error && `${error} failed`,
+      denied && `${denied} denied`,
+      stopped && `${stopped} stopped`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  const { read, list, search, edit, command, other } = counts;
+  const number = (value: number, noun: string) => `${value} ${noun}${value === 1 ? '' : 's'}`;
+  const parts = [
+    read && `read ${number(read, 'file')}`,
+    list && `listed ${number(list, 'folder')}`,
+    search && `searched ${search === 1 ? 'once' : number(search, 'time')}`,
+    edit && number(edit, 'edit'),
+    command && number(command, 'command'),
+    other && number(other, 'tool call'),
+  ];
+  const label = parts.filter(Boolean).join(', ');
+  return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
 export function applyEvent(view: TurnView, event: AgentEvent): TurnView {
@@ -347,37 +378,8 @@ export function applyEvent(view: TurnView, event: AgentEvent): TurnView {
         },
       };
     case 'text.delta':
-    case 'text.completed': {
-      const done = event.type === 'text.completed';
-      const id = `text:${event.itemId}`;
-      // The newest block of this item, the item's own or one opened when its id came back.
-      const at = view.blocks.findLastIndex(
-        (block) => block.id === id || block.id.startsWith(`${id}:`),
-      );
-      const current = view.blocks[at];
-      const own = current?.id ?? id;
-      // A text item that already finished takes nothing more in its place. A client that uses
-      // the same item id again for a later message gets a new block where the text arrives, so
-      // the turn reads in the order it ran. The same completed text again changes nothing.
-      if (current?.kind === 'text' && current.done) {
-        if (done && current.text === event.text) return view;
-        const later = `${id}:${view.blocks.length}`;
-        return withBlocks(view, [
-          ...view.blocks,
-          { kind: 'text', id: later, text: event.text, done },
-        ]);
-      }
-      return withBlocks(
-        view,
-        put(view.blocks, own, (previous) => ({
-          kind: 'text',
-          id: own,
-          // A completed item carries the whole text, which repairs any delta lost on the way.
-          text: done || previous?.kind !== 'text' ? event.text : previous.text + event.text,
-          done,
-        })),
-      );
-    }
+    case 'text.completed':
+      return withBlocks(view, replyText(view.blocks, event));
     case 'thinking.delta':
     case 'thinking.completed': {
       const done = event.type === 'thinking.completed';

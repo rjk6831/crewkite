@@ -52,7 +52,21 @@ const editTurn: ChatScriptStep[] = [
 const script: ChatScriptStep[][] = [
   editTurn,
   [{ kind: 'text', itemId: 'side', chunks: ['Only orderTotal ', 'in cart.mjs calls it.'] }],
-  [{ kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] }],
+  [
+    { kind: 'tool', toolKind: 'search', title: 'Search project', callId: 'find' },
+    { kind: 'tool', toolKind: 'read', title: 'Read missing file', callId: 'missing', failed: true },
+    { kind: 'text', itemId: 'next', chunks: ['I will check the cart.'], complete: false },
+    { kind: 'tool', toolKind: 'other', title: 'list_dir', callId: 'dir' },
+    ...Array.from({ length: 10 }, (_, index) => ({
+      kind: 'tool' as const,
+      toolKind: 'read' as const,
+      title: `Read part ${index + 1}`,
+      callId: `read-${index}`,
+      output: `Content of part ${index + 1}`,
+    })),
+    { kind: 'tool', toolKind: 'search', title: 'Search cart', callId: 'search' },
+    { kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] },
+  ],
   [{ kind: 'text', itemId: 'answer', chunks: ['The shop handles discounts.'] }],
   editTurn,
 ];
@@ -266,6 +280,38 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         .getByText('Add a test for a large discount.', { exact: true })
         .boundingBox();
       assert(block && next && next.y > block.y + block.height - 1);
+    });
+
+    await test.step('a long tool group opens in place between the text it joined', async () => {
+      await page.setViewportSize({ width: 980, height: 700 });
+      const failed = thread.getByRole('button', { name: /1 failed/ });
+      await expect(failed).toHaveAttribute('aria-expanded', 'true');
+      await expect(thread.getByRole('button', { name: 'Read missing file Failed' })).toBeVisible();
+      const group = thread.getByRole('button', {
+        name: /Read 10 files, listed 1 folder, searched once/,
+      });
+      const intro = thread.getByText('I will check the cart.', { exact: true });
+      const answer = thread.getByText('Added a test for a large discount.', { exact: true });
+      await expect(group).toHaveAttribute('aria-expanded', 'false');
+      const top = async (locator: typeof group) => {
+        const box = await locator.boundingBox();
+        assert(box);
+        return box.y;
+      };
+      expect(await top(intro)).toBeLessThan(await top(group));
+      expect(await top(group)).toBeLessThan(await top(answer));
+      await group.press('Enter');
+      await expect(group).toHaveAttribute('aria-expanded', 'true');
+      const read = thread.getByRole('button', { name: /Read part 1 / });
+      await expect(thread.getByRole('button', { name: /Read part 10 / })).toBeAttached();
+      await expect(read).toBeInViewport();
+      await expect(group).toBeInViewport();
+      await read.click();
+      await seen('Content of part 1');
+      await group.press('Space');
+      await expect(read).toBeHidden();
+      await expect(group).toHaveAttribute('aria-expanded', 'false');
+      await page.setViewportSize({ width: 1440, height: 900 });
     });
 
     await test.step('the composer names the orchestrator that answers in Glide', async () => {

@@ -506,10 +506,18 @@ export function MessageList({
     if (!element || !populated) return;
     const watch = new ResizeObserver(() => {
       const scrolled = scroller.current;
-      if (scrolled && stick.current) {
-        scrolled.scrollTop = scrolled.scrollHeight;
-        syncView();
-      }
+      if (!scrolled || !stick.current) return;
+      // Opening a long run should leave the toggle and first calls in reach. Following
+      // the bottom here would scroll the control that has focus off the top.
+      const toggle = element.querySelector<HTMLElement>(
+        '.th-run > .th-card > button[aria-expanded="true"]:focus',
+      );
+      if (toggle && scrolled.scrollHeight - scrolled.scrollTop > scrolled.clientHeight + 80) {
+        stick.current = false;
+        toggle.scrollIntoView({ block: 'start' });
+        setAway(true);
+      } else scrolled.scrollTop = scrolled.scrollHeight;
+      syncView();
     });
     watch.observe(element);
     return () => watch.disconnect();

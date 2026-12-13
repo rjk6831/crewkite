@@ -14,7 +14,7 @@ import {
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useId, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { formatSpan } from '../usage-gauges.tsx';
 import type { TryWithChoice } from './file-fit.ts';
@@ -217,23 +217,37 @@ export function ToolRunCard({
   run: ToolRun;
   onOpenChanges: (path: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const failed = run.tools.find((tool) => tool.status !== 'ok' && tool.status !== 'running');
+  const status = run.tools.some((tool) => tool.status === 'running')
+    ? 'running'
+    : (failed?.status ?? 'ok');
+  const open = !!failed || expanded;
+  const label = runLabel(run);
   const kinds = new Set(run.tools.map((tool) => tool.toolKind));
-  const Icon = kinds.size > 1 ? FileSearch : kinds.has('search') ? Search : FileText;
+  const Icon = kinds.size > 1 ? FileSearch : toolIcons[run.tools[0].toolKind];
   return (
     <div className="th-run">
-      <div className="th-card th-tool is-ok">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <div className={`th-card th-tool is-${status}`}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          aria-label={failed ? label : `${label}. ${open ? 'Hide tool calls' : 'Show tool calls'}`}
+          aria-disabled={failed ? true : undefined}
+          onClick={() => !failed && setExpanded(!open)}
+        >
           <Icon size={14} aria-hidden="true" />
-          <span className="th-card-title th-run-title">{runLabel(run)}</span>
+          <span className="th-card-title th-run-title">{label}</span>
           <span className="th-tool-status">
-            <StatusMark status="ok" />
+            <StatusMark status={status} />
           </span>
-          <ChevronRight size={14} className="th-chevron" aria-hidden="true" />
+          {!failed && <ChevronRight size={14} className="th-chevron" aria-hidden="true" />}
         </button>
       </div>
       {open && (
-        <div className="th-run-list">
+        <div id={id} className="th-run-list">
           {run.tools.map((tool) => (
             <ToolCard key={tool.id} block={tool} onOpenChanges={onOpenChanges} />
           ))}
