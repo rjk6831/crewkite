@@ -40,7 +40,7 @@ import { ContextGauge } from '../context-gauge.tsx';
 import { lastSeen, observeOpenConnection } from '../local-setup-flow.ts';
 import { provide } from '../palette/actions.ts';
 import { CHARGES_APPLY } from '../settings/connection-view.ts';
-import { flightModes, preferredSelection } from '../settings/preferences.ts';
+import { firstAnswer, flightModes, preferredSelection } from '../settings/preferences.ts';
 import { SetChip, useSetChip } from './account-set.tsx';
 import { useCrewBilling } from './api-billing.tsx';
 import { type ChipFile, chipOf, FileChips, keepThumbnail } from './attach.tsx';
@@ -58,7 +58,7 @@ import { canSend, isMacPlatform, shortcutFor } from './composer-rules.ts';
 import type { DraftBillingControls } from './draft-billing.ts';
 import { deliveryNote, deliveryOf } from './file-fit.ts';
 import { InstructionChip } from './instruction-chip.tsx';
-import { defaultSelection, ModelPicker } from './model-picker.tsx';
+import { defaultSelection, findModel, ModelPicker } from './model-picker.tsx';
 import { type NextMessageInput, nextMessage } from './next-message.ts';
 import { NotesChip } from './project-notes.tsx';
 import {
@@ -257,6 +257,9 @@ export function Composer({
     if (thread?.selection) setSelection(thread.selection);
   }, [thread?.selection]);
   const chosen = selection ?? composerDefault(thread, catalog, startSelection);
+  // Keep the builder on the message. A queued send follows the crew in force when it starts.
+  const planner = thread && firstAnswer(thread, null);
+  const next = planner ?? chosen;
   // An unfinished @ mention at the caret, or a slash command name at the start of the box.
   const trigger = taskId ? findMentionTrigger(text, caret) : null;
   const triggerQuery = trigger?.query;
@@ -314,10 +317,10 @@ export function Composer({
     false,
     text.trim() === ''
       ? null
-      : JSON.stringify([thread?.activeTurnId ?? null, stops, chosen ?? null]),
-    chosen ?? null,
+      : JSON.stringify([thread?.activeTurnId ?? null, thread?.flightMode, stops, next]),
+    planner ? null : chosen,
   );
-  const forecastLine = (chosen && forecastLines(forecast, chosen.family)[0]) ?? null;
+  const forecastLine = (next && forecastLines(forecast, next.family)[0]) ?? null;
   const roles = useRoleRun({
     source,
     taskId,
@@ -374,12 +377,12 @@ export function Composer({
   // The meter is about the next message for the selected model, so it moves with the model, the
   // draft and the attachments. Local reads its window from the loaded instance.
   const estimate =
-    meter && selection
+    meter && next
       ? nextMessage({
-          family: selection.family,
+          family: next.family,
           capacity:
-            (selection.family === 'local' ? saved?.contextTokens : null) ??
-            meter.windowFor(selection.family, selection.model),
+            (next.family === 'local' ? saved?.contextTokens : null) ??
+            meter.windowFor(next.family, next.model),
           history: meter.history,
           draft: text,
           fileBytes: files.reduce((sum, file) => sum + file.bytes, 0),
@@ -599,7 +602,7 @@ export function Composer({
     event.preventDefault();
     attach({ from: 'paste', files: pasted });
   }
-  const entry = catalog?.families.find(({ family }) => family === chosen?.family);
+  const { entry, model } = findModel(catalog, next);
   // Only what the selected family's client reported. A client that reported nothing gets no line.
   const delivery = (file: ChipFile) => {
     const how = entry && file.mimeType ? deliveryOf(entry, file.mimeType) : null;
@@ -777,23 +780,37 @@ export function Composer({
           >
             <Paperclip size={16} aria-hidden="true" />
           </button>
-          <ModelPicker
-            catalog={catalog}
-            selection={chosen}
-            currentFamily={currentFamily}
-            handoffMode={thread?.handoffMode}
-            running={running}
-            nowMs={Date.now()}
-            onOpen={loadCatalog}
-            localSeen={seen}
-            onObserve={refreshLocal ? observeLocal : undefined}
-            onSelect={select}
-            onHandoff={(next) =>
-              onHandoff(next).catch((failure: unknown) =>
-                setNote(failure instanceof Error ? failure.message : 'The thread was not moved.'),
-              )
-            }
-          />
+          {planner ? (
+            <div className="th-picker">
+              <button
+                type="button"
+                className="th-pill"
+                onClick={onOpenCrew}
+                title={`The crew sends this message to ${familyName(planner.family)} · ${planner.model}. Open Crew to change the orchestrator.`}
+              >
+                <span className={`th-dot family-${planner.family}`} aria-hidden="true" />
+                Crew · orchestrator {model?.label ?? planner.model}
+              </button>
+            </div>
+          ) : (
+            <ModelPicker
+              catalog={catalog}
+              selection={chosen}
+              currentFamily={currentFamily}
+              handoffMode={thread?.handoffMode}
+              running={running}
+              nowMs={Date.now()}
+              onOpen={loadCatalog}
+              localSeen={seen}
+              onObserve={refreshLocal ? observeLocal : undefined}
+              onSelect={select}
+              onHandoff={(next) =>
+                onHandoff(next).catch((failure: unknown) =>
+                  setNote(failure instanceof Error ? failure.message : 'The thread was not moved.'),
+                )
+              }
+            />
+          )}
           {onOpenCrew && thread && (
             <button
               type="button"
@@ -842,7 +859,7 @@ export function Composer({
                 tone={estimate.tone}
                 folding={estimate.folds}
                 detail={{
-                  status: `For ${selection?.model ?? 'the selected model'}`,
+                  status: `For ${next?.model ?? 'the selected model'}`,
                   rows: [
                     [
                       'This message',

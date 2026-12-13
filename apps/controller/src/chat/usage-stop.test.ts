@@ -386,7 +386,7 @@ function stopThread(
     turns,
     lines,
     thread: () => chat.readThread({ taskId: task.id, limit: 100 }).thread,
-    forecast: () => chat.readUsageForecast(task.id),
+    forecast: (pick?: ChatTurn['selection']) => chat.readUsageForecast(task.id, false, pick),
     until,
     quiet,
     settled,
@@ -1291,7 +1291,7 @@ test('a send is recorded under the key its forecast asks for', { timeout: 60000 
   let log: TurnUsageLog | undefined;
   const run = stopThread(
     t,
-    { anthropic: [reply('Done.')] },
+    { anthropic: [reply('Done.')], openai: [reply('The shop handles discounts.')] },
     {
       deps: {
         turnUsage: {
@@ -1312,10 +1312,14 @@ test('a send is recorded under the key its forecast asks for', { timeout: 60000 
   await run.until(() => run.turns()[0]?.state === 'done');
   await run.settled();
   run.forecast();
-  const recorded = run.store.db
-    .prepare('SELECT family, model, effort, graph_kind AS graph, flight, unit FROM turn_usage')
-    .all()
-    .map((row) => ({ ...row }));
+  const records = () =>
+    run.store.db
+      .prepare(
+        'SELECT family, model, effort, graph_kind AS graph, flight, unit FROM turn_usage ORDER BY rowid',
+      )
+      .all()
+      .map((row) => ({ ...row }));
+  const recorded = records();
   assert.deepEqual(recorded, [
     {
       family: 'anthropic',
@@ -1327,4 +1331,29 @@ test('a send is recorded under the key its forecast asks for', { timeout: 60000 
     },
   ]);
   assert.deepEqual(asked, recorded);
+
+  const stop = { left: 8, action: 'pause' } as const;
+  assert.equal(
+    run.configure({
+      crew: planCrew,
+      flightMode: 'glide',
+      usageStop: { family: 'openai', role: 'orchestrator', stop },
+    }),
+    'applied',
+  );
+  const forecast = run.forecast(on('anthropic'));
+  assert.equal(run.send('What does this project do?'), 'applied');
+  await run.until(() => run.turns()[1]?.state === 'done');
+  await run.settled();
+  assert.deepEqual(
+    run.turns().map((turn) => turn.family),
+    ['anthropic', 'openai'],
+  );
+  assert.deepEqual(
+    forecast?.entries.map((entry) => [entry.family, entry.stop]),
+    [['openai', { family: 'openai', ...stop }]],
+  );
+  const turns = records();
+  assert.equal(turns[1].unit, 'send');
+  assert.deepEqual(asked, turns);
 });
