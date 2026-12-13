@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { type PlanRecipe, PlanRecipeSchema } from '@crewkite/contracts';
-import { dryRun, graphCosts } from './graph-model.ts';
-import { recipeSteps } from './model.ts';
+import { dryRun, graphCosts, setFinalEffort } from './graph-model.ts';
+import { recipeChanges, recipeSteps, revertChange } from './model.ts';
 
 const on = (family: string) => ({ family, model: `${family}-model`, effort: 'default' });
 const recipe = (roles: string[], checks: string[], graph?: object, maxSlices = 4): PlanRecipe =>
@@ -69,7 +69,7 @@ test('the cost lines and the dry run count only the steps a run reaches', () => 
         slice: counts(costs.slice),
         merge: counts(costs.merge),
         each: costs.challenge.startsWith('Challenge each slice'),
-        end: costs.challenge === 'One challenge turn after the last slice.',
+        end: costs.challenge.startsWith('One challenge after the last slice'),
       },
       {
         review: steps.has('review'),
@@ -88,21 +88,50 @@ test('the cost lines and the dry run count only the steps a run reaches', () => 
   assert.deepEqual(
     [graphCosts(blank).fix, graphCosts(blank).accept, dryRun(blank).total],
     [
-      'No fix turns, since the slice gate has no check and nothing reviews or challenges a slice.',
+      'No slice fixes, since the slice gate has no check and nothing reviews or challenges a slice.',
       'No check at Accept.',
-      'At most 5 turns for these five slices. The plan and any conflict resolve come on top.',
+      'At most 8 turns for these five slices and closing steps. The plan and any conflict resolve come on top.',
     ],
   );
   assert.deepEqual(
     [graphCosts(checked).fix, dryRun(checked).accept, dryRun(checked).total],
     [
-      'Up to 8 fix turns in a 4-slice run, by the builder that took each slice.',
+      'Up to 8 slice fixes in a 4-slice run, by the builder that took each slice.',
       'Accept: pnpm test.',
-      'At most 13 turns for these five slices. The plan and any conflict resolve come on top.',
+      'At most 16 turns for these five slices and closing steps. The plan and any conflict resolve come on top.',
     ],
   );
   assert.equal(
     graphCosts(recipe(all, [], { steps: { challenge: { when: 'each-slice' } } }, 8)).challenge,
-    'Challenge each slice adds up to 8 turns to an 8-slice run.',
+    'Challenge each slice adds up to 16 turns including retries to an 8-slice run.',
+  );
+});
+
+test('closing efforts can be changed and reverted independently of slice efforts', () => {
+  const saved = recipe(['reviewer', 'challenger'], []);
+  const draft = structuredClone(saved);
+  setFinalEffort(draft, 'review', 'xhigh');
+  setFinalEffort(draft, 'challenge', 'high');
+  assert.deepEqual(
+    recipeChanges(saved, draft).map((row) => row.path),
+    ['graph.final.review', 'graph.final.challenge'],
+  );
+  const preview = dryRun(draft);
+  assert.deepEqual(
+    preview.closing.map(({ step, selection }) => [step, selection.effort]),
+    [
+      ['review', 'xhigh'],
+      ['challenge', 'high'],
+      ['fix', 'default'],
+    ],
+  );
+  assert.match(preview.total, /^At most 42 turns /);
+  const reverted = revertChange(saved, draft, 'graph.final.review');
+  assert.deepEqual(reverted.graph, { final: { challenge: { effort: 'high' } } });
+  setFinalEffort(reverted, 'challenge', null);
+  assert.equal(reverted.graph, undefined);
+  assert.deepEqual(
+    dryRun({ ...saved, shape: 'report' }).closing.map((row) => row.step),
+    ['challenge'],
   );
 });

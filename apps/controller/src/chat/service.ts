@@ -6110,6 +6110,8 @@ export class ChatService {
         selection = { ...builder, effort: effort ?? 'default' };
       }
     }
+    if (selection && step !== 'fix' && (chain.closing === 'plan' || mark === 'end-challenge'))
+      selection = this.plans.closingSelection(thread, step, selection);
     if (!selection && step === 'challenge') return this.finishCrew(task, thread, chain, effects);
     if (!selection)
       return this.stopCrew(

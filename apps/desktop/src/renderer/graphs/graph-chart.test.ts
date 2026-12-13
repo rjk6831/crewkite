@@ -99,7 +99,7 @@ const check = (command: string, enabled: boolean): ChatCheck => ({
 });
 
 // The cost line states the dry run's own count: the turns of a writing slice that never tries
-// Local, one challenge turn after the last slice when the plan has one, and one more turn when
+// Local, the closing turns including count retries, and one more turn when
 // some slice can be handed on from Local. The Build step says the same about the hand-on.
 function costed(policy: GraphPolicy, name: string): boolean {
   const cost = graphCost(policy);
@@ -108,9 +108,9 @@ function costed(policy: GraphPolicy, name: string): boolean {
   assert.ok(row, name);
   assert.equal(Number(/^Up to (\d+) turns? for each slice/.exec(cost)?.[1]), row.turns, name);
   assert.equal(
-    cost.includes('and one challenge turn after the last slice'),
-    one.turns - row.turns === 1,
-    `${name} end challenge`,
+    Number(/and up to (\d+) turns to close/.exec(cost)?.[1]),
+    one.turns - row.turns,
+    `${name} closing turns`,
   );
   const handOn = dryRunGraph(policy, KINDS).slices.some((slice) => slice.local.fallback);
   assert.equal(cost.includes('outgrows its window takes one more'), handOn, `${name} cost hand-on`);
@@ -153,25 +153,36 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
   );
   assert.deepEqual(shapes, {
     solo: {
-      steps: 'plan build slice-checks fix merge merge-checks accept-checks',
+      steps:
+        'plan build slice-checks fix merge merge-checks final-review closing-fix accept-checks',
       back: 'fix>slice-checks',
       counts: 'build slice-checks fix merge merge-checks',
       build: 'The builder takes each slice.',
     },
     tandem: {
-      steps: 'plan build slice-checks review fix merge merge-checks accept-checks',
+      steps:
+        'plan build slice-checks review fix merge merge-checks final-review closing-fix accept-checks',
       back: 'fix>slice-checks',
       counts: 'build slice-checks review fix merge merge-checks',
       build: 'The builder takes each slice.',
     },
     balanced: {
-      steps: 'plan build slice-checks review fix merge merge-checks challenge accept-checks',
+      steps:
+        'plan build slice-checks review fix merge merge-checks final-review challenge closing-fix accept-checks',
       back: 'fix>slice-checks',
       counts: 'build slice-checks review fix merge merge-checks',
       build:
         'The builder takes each slice. A hard slice goes to the fixer when it runs a model of its own.',
     },
   });
+
+  const reads = stagePolicy(resolveGraphPolicy(null, full), [], [], [{ id: 1, readOnly: true }]);
+  assert.deepEqual(
+    graphSteps(reads)
+      .filter((step) => !step.perSlice)
+      .map((step) => step.id),
+    ['plan'],
+  );
 
   // A recipe with three named builders, rules to two of them and to the fixer, its own checks per
   // stage with none after a merge, and a challenge of each slice. The challenge runs once for each
@@ -227,6 +238,11 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
         'One read-only turn for each build, before the merge. Its findings go to the fix.',
       ],
       ['merge', "The slice merges into the thread's copy in plan order."],
+      ['final-review', 'Review the whole change against the plan at default effort.'],
+      [
+        'closing-fix',
+        'The last writing builder fixes any closing findings once at its own effort.',
+      ],
       ['accept-checks', 'pnpm test, pnpm lint, when you accept the change.'],
     ],
   );
@@ -245,14 +261,14 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
     [
       'no checks at any stage',
       resolveGraphPolicy({ graph: { checks: { slice: [], merge: [], accept: [] } } }, tandem),
-      'plan build review fix merge',
+      'plan build review fix merge final-review closing-fix',
       'fix>review',
       false,
     ],
     [
       'zero fixes',
       resolveGraphPolicy({ graph: { steps: { fix: { by: 'builder', fixes: 0 } } } }, tandem),
-      'plan build slice-checks review merge merge-checks accept-checks',
+      'plan build slice-checks review merge merge-checks final-review closing-fix accept-checks',
       '',
       false,
     ],
@@ -262,7 +278,7 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
         { graph: { steps: { challenge: { when: 'each-slice' } }, checks: { slice: [] } } },
         crewOf(['orchestrator', 'builder', 'challenger']),
       ),
-      'plan build fix challenge-slice merge merge-checks accept-checks',
+      'plan build fix challenge-slice merge merge-checks final-review closing-fix accept-checks',
       'challenge-slice>fix',
       false,
     ],
@@ -276,21 +292,21 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
           { role: 'fixer', selection: local },
         ],
       }),
-      'plan build slice-checks fix merge merge-checks accept-checks',
+      'plan build slice-checks fix merge merge-checks final-review closing-fix accept-checks',
       'fix>slice-checks',
       true,
     ],
     [
       'a builder member on Local has no one to hand on to',
       resolveGraphPolicy(null, crewOf(['orchestrator', 'builder'], local)),
-      'plan build slice-checks fix merge merge-checks accept-checks',
+      'plan build slice-checks fix merge merge-checks final-review closing-fix accept-checks',
       'fix>slice-checks',
       false,
     ],
     [
       'the fallback turned off',
       resolveGraphPolicy({ graph: { ...graph, local: { fallback: false } } }, named),
-      'plan build slice-checks review fix challenge-slice merge accept-checks',
+      'plan build slice-checks review fix challenge-slice merge final-review closing-fix accept-checks',
       'fix>slice-checks challenge-slice>fix',
       false,
     ],
@@ -319,7 +335,7 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
     [
       "a person's pick runs on the thread's crew, here with its fixer on Local",
       [{ phase: 'proposed', graph: pick('person', 'tandem') }, localFixer, null],
-      `${ids(resolveGraphPolicy(null, tandem))} | Up to 6 turns for each slice that writes. A Local build that outgrows its window takes one more. The plan and any conflict resolve come on top.`,
+      `${ids(resolveGraphPolicy(null, tandem))} | Up to 9 turns for each slice that writes and up to 3 turns to close, including retries. A Local build that outgrows its window takes one more. The plan and any conflict resolve come on top.`,
     ],
     [
       'a recipe pick',
@@ -354,7 +370,7 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
   assert.deepEqual(
     [ids(staged), staged.checks],
     [
-      'plan build slice-checks review fix merge accept-checks',
+      'plan build slice-checks review fix merge final-review closing-fix accept-checks',
       { slice: ['pnpm lint'], merge: [], accept: ['pnpm lint', 'pnpm test'] },
     ],
     'the gates a recipe plan draws',
@@ -665,6 +681,24 @@ test("each step's state comes from the plan card and the newest attempt at each 
   };
   const rows: Row[] = [
     {
+      name: 'the closing steps link to the latest marked turns, including a count retry',
+      crew: full,
+      plan: plan('running', [slice(1, 'done')]),
+      turns: [
+        orch,
+        t(10, 'assistant', 1),
+        t(11, 'reviewer', 1),
+        t(20, 'reviewer', undefined, 'done', 'final-review'),
+        t(21, 'reviewer', undefined, 'done', 'final-review'),
+        t(22, 'challenger', undefined, 'done', 'end-challenge'),
+        t(23, 'fixer', undefined, 'running', 'closing-fix'),
+      ],
+      runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
+      expect:
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | final-review done | challenge done | closing-fix running | accept-checks waiting',
+      links: { 'final-review': 21, challenge: 22, 'closing-fix': 23 },
+    },
+    {
       name: 'running, with an earlier plan on the thread and a read-only slice',
       crew: full,
       plan: plan('running', [
@@ -691,7 +725,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('combined', 'passed', 25, 1),
       ],
       expect:
-        'plan done | build done (3 of 3 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review running (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | challenge waiting | accept-checks waiting',
+        'plan done | build done (3 of 3 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review running (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | final-review waiting | challenge waiting | closing-fix waiting | accept-checks waiting',
       links: { plan: 5, build: 30, review: 21, fix: 23, challenge: null },
       work: 'slice-checks merge merge-checks',
     },
@@ -701,7 +735,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1)],
       runs: [run('after-write', 'running', 11, 1)],
       expect:
-        'plan done | build done | slice-checks running | review waiting | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks running | review waiting | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       work: 'slice-checks',
     },
     {
@@ -712,7 +746,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ]),
       turns: [orch, t(10, 'assistant', 1), t(20, 'ask', 2)],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks running | review waiting | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks running | review waiting | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       work: '',
     },
     {
@@ -721,7 +755,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(12, 'fixer', 1)],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks running | review done | fix done | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks running | review done | fix done | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       work: 'slice-checks',
     },
     {
@@ -733,7 +767,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(20, 'assistant', 2), t(22, 'fixer', 2, 'running')],
       runs: [run('after-write', 'failed', 21, 2)],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks failed (0 of 2 slices past this step) | review waiting (0 of 2 slices past this step) | fix running (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks failed (0 of 2 slices past this step) | review waiting (0 of 2 slices past this step) | fix running (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks waiting',
     },
     {
       name: 'a challenge of each slice running, with a fix still to come',
@@ -745,7 +779,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(12, 'challenger', 1, 'running')],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix waiting | challenge-slice running | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix waiting | challenge-slice running | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { 'challenge-slice': 12 },
     },
     {
@@ -767,7 +801,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('after-write', 'passed', 14, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix done | challenge-slice waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix done | challenge-slice waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { 'challenge-slice': 12, fix: 13 },
     },
     {
@@ -775,7 +809,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       plan: plan('running', [slice(1, 'running', { lane: lane('review', 10), turnId: turn(11) })]),
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1, 'waiting-permission')],
       expect:
-        'plan done | build done | slice-checks unkept | review running | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks unkept | review running | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { review: 11 },
     },
     {
@@ -793,7 +827,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('after-write', 'passed', 20, 2)],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review running (0 of 2 slices past this step) | fix waiting (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review running (0 of 2 slices past this step) | fix waiting (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks waiting',
     },
     {
       name: 'stopped after slice 1, with three slices never run',
@@ -807,7 +841,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
-        'plan done | build stopped (1 of 4 slices past this step) | slice-checks stopped (1 of 4 slices past this step) | review stopped (1 of 4 slices past this step) | fix stopped (1 of 4 slices past this step, 1 skipped) | merge stopped (1 of 4 slices past this step) | merge-checks stopped (1 of 4 slices past this step) | challenge stopped | accept-checks stopped',
+        'plan done | build stopped (1 of 4 slices past this step) | slice-checks stopped (1 of 4 slices past this step) | review stopped (1 of 4 slices past this step) | fix stopped (1 of 4 slices past this step, 1 skipped) | merge stopped (1 of 4 slices past this step) | merge-checks stopped (1 of 4 slices past this step) | final-review stopped | challenge stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'a slice queued again after a retry has no attempt yet',
@@ -824,7 +858,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'failed', 13, 1)],
       expect:
-        'plan done | build running (0 of 2 slices past this step) | slice-checks waiting (0 of 2 slices past this step) | review waiting (0 of 2 slices past this step) | fix waiting (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build running (0 of 2 slices past this step) | slice-checks waiting (0 of 2 slices past this step) | review waiting (0 of 2 slices past this step) | fix waiting (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { review: null, fix: null },
     },
     {
@@ -835,7 +869,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(12, 'fixer', 1, 'failed')],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build waiting | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build waiting | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { build: null, review: null, fix: null },
       work: '',
     },
@@ -847,7 +881,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(12, 'fixer', 1)],
       runs: [run('after-write', 'failed', 10, 1), run('after-write', 'passed', 13, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix done | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix done | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
     },
     {
       name: 'a gate whose failing run left the kept window reads No kept run',
@@ -856,7 +890,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'fixer', 1), t(12, 'fixer', 1)],
       runs: [run('after-write', 'passed', 13, 1, 'types')],
       expect:
-        'plan done | build done | slice-checks unkept | review skipped | fix done | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks stopped (0 of 1 slice past this step, 1 failed) | accept-checks stopped',
+        'plan done | build done | slice-checks unkept | review skipped | fix done | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks stopped (0 of 1 slice past this step, 1 failed) | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: "one slice's gate missing a run while another slice's gate passed, and its review can still come",
@@ -872,7 +906,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('after-write', 'passed', 22, 2, 'types'),
       ],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review waiting (1 of 2 slices past this step, 1 skipped) | fix running (1 of 2 slices past this step, 1 skipped) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review waiting (1 of 2 slices past this step, 1 skipped) | fix running (1 of 2 slices past this step, 1 skipped) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks waiting',
     },
     {
       name: 'merge checks missing the run of one command read No kept run',
@@ -885,7 +919,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('combined', 'passed', 12, 1, 'types'),
       ],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks unkept | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks unkept | final-review skipped | closing-fix skipped | accept-checks waiting',
     },
     {
       name: 'a check that failed and was switched off before the next gate leaves no Failed',
@@ -899,7 +933,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('combined', 'passed', 14, 1, 'types'),
       ],
       expect:
-        'plan done | build done | slice-checks passed | review skipped | fix done | merge passed | merge-checks passed | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review skipped | fix done | merge passed | merge-checks passed | final-review skipped | closing-fix skipped | accept-checks waiting',
     },
     {
       name: 'a review that ended without its findings fails the slice at no step',
@@ -907,7 +941,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix stopped (0 of 1 slice past this step, 1 failed) | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks stopped (0 of 1 slice past this step, 1 failed) | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review done | fix stopped (0 of 1 slice past this step, 1 failed) | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks stopped (0 of 1 slice past this step, 1 failed) | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'switched to Manual while the slice gate ran, which fails the slice',
@@ -916,7 +950,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       runs: [run('after-write', 'passed', 11, 1)],
       manual: true,
       expect:
-        'plan done | build done | slice-checks passed | review manual | fix manual | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks manual | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review manual | fix manual | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks manual | final-review manual | closing-fix manual | accept-checks stopped',
     },
     {
       name: 'switched to Manual while running, after the first slice had its review, with no gate due',
@@ -936,7 +970,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       manual: true,
       expect:
-        'plan done | build done (3 of 3 slices past this step) | slice-checks passed (2 of 3 slices past this step) | review done (2 of 3 slices past this step) | fix manual | merge waiting (2 of 3 slices past this step) | merge-checks passed (2 of 3 slices past this step) | challenge manual | accept-checks waiting',
+        'plan done | build done (3 of 3 slices past this step) | slice-checks passed (2 of 3 slices past this step) | review done (2 of 3 slices past this step) | fix manual | merge waiting (2 of 3 slices past this step) | merge-checks passed (2 of 3 slices past this step) | final-review manual | challenge manual | closing-fix manual | accept-checks waiting',
     },
     {
       name: 'switched to Manual while the end challenge runs, which still reads running',
@@ -951,7 +985,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       manual: true,
       expect:
-        'plan done | build done | slice-checks passed | review done | fix manual | merge passed | merge-checks passed | challenge running | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix manual | merge passed | merge-checks passed | final-review manual | challenge running | closing-fix manual | accept-checks waiting',
       links: { challenge: 20 },
     },
     {
@@ -965,7 +999,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 20, 1), run('combined', 'passed', 22, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review skipped | fix skipped | merge passed | merge-checks passed | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review skipped | fix skipped | merge passed | merge-checks passed | final-review skipped | closing-fix skipped | accept-checks waiting',
       links: { merge: null },
     },
     {
@@ -979,7 +1013,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('accept', 'passed', 40),
       ],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | accept-checks passed',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | final-review skipped | closing-fix skipped | accept-checks passed',
     },
     {
       name: 'an Accept missing the run of one command reads No kept run',
@@ -988,7 +1022,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       runs: [run('accept', 'passed', 30, undefined, 'lint')],
       expect:
-        'plan done | build done | slice-checks unkept | review done | fix skipped | merge passed | merge-checks unkept | accept-checks unkept',
+        'plan done | build done | slice-checks unkept | review done | fix skipped | merge passed | merge-checks unkept | final-review skipped | closing-fix skipped | accept-checks unkept',
     },
     {
       name: 'an Accept from before a slice ran again from the card reads No kept run during that run',
@@ -999,7 +1033,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(20, 'assistant', 2, 'running')],
       runs: [run('accept', 'passed', 15)],
       expect:
-        'plan done | build running (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | accept-checks unkept',
+        'plan done | build running (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks unkept',
     },
     {
       name: 'an Accept from before a slice ran again from the card reads No kept run after that run',
@@ -1013,14 +1047,14 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('accept', 'passed', 15)],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review done (2 of 2 slices past this step) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks unkept (2 of 2 slices past this step) | accept-checks unkept',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review done (2 of 2 slices past this step) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks unkept (2 of 2 slices past this step) | final-review skipped | closing-fix skipped | accept-checks unkept',
     },
     {
       name: 'a Local build handed on waits queued for a busy family',
       plan: plan('running', [slice(1, 'queued')]),
       turns: [orch, t(10, 'assistant', 1, 'failed')],
       expect:
-        'plan done | build waiting | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build waiting | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { build: null },
     },
     {
@@ -1030,7 +1064,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(20, 'assistant', 2)],
       manual: true,
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review skipped (2 of 2 slices past this step) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks unkept (2 of 2 slices past this step) | challenge skipped | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review skipped (2 of 2 slices past this step) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks unkept (2 of 2 slices past this step) | final-review skipped | challenge skipped | closing-fix skipped | accept-checks waiting',
     },
     {
       name: 'a finished plan reads what it ran, though the thread is in Manual now',
@@ -1046,14 +1080,14 @@ test("each step's state comes from the plan card and the newest attempt at each 
       runs: [run('after-write', 'passed', 12, 1), run('combined', 'passed', 14, 1)],
       manual: true,
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review done (2 of 2 slices past this step, 1 skipped) | fix done (2 of 2 slices past this step, 1 skipped) | merge passed (2 of 2 slices past this step) | merge-checks unkept (2 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks unkept (2 of 2 slices past this step) | review done (2 of 2 slices past this step, 1 skipped) | fix done (2 of 2 slices past this step, 1 skipped) | merge passed (2 of 2 slices past this step) | merge-checks unkept (2 of 2 slices past this step) | final-review skipped | closing-fix skipped | accept-checks waiting',
     },
     {
       name: 'finished with no run of its gates on the thread',
       plan: plan('finished', [slice(1, 'done')]),
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       expect:
-        'plan done | build done | slice-checks unkept | review done | fix skipped | merge passed | merge-checks unkept | accept-checks waiting',
+        'plan done | build done | slice-checks unkept | review done | fix skipped | merge passed | merge-checks unkept | final-review skipped | closing-fix skipped | accept-checks waiting',
     },
     {
       name: 'finished with every check off and no end challenge',
@@ -1062,7 +1096,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       plan: plan('finished', [slice(1, 'done'), slice(2, 'done')]),
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(20, 'assistant', 2)],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | review done (2 of 2 slices past this step, 1 skipped) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | challenge skipped',
+        'plan done | build done (2 of 2 slices past this step) | review done (2 of 2 slices past this step, 1 skipped) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | final-review skipped | challenge skipped | closing-fix skipped',
       work: 'merge',
     },
     {
@@ -1080,7 +1114,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('after-write', 'passed', 20, 2)],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review done (2 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review done (2 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { fix: null, merge: null },
       work: 'slice-checks',
     },
@@ -1099,7 +1133,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('after-write', 'passed', 12, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix done | merge running | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix done | merge running | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { merge: 14, fix: 12 },
       work: 'slice-checks merge',
     },
@@ -1114,7 +1148,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { merge: null, fix: null },
     },
     {
@@ -1124,7 +1158,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'fixer', 1, 'done', 'resolve')],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review skipped | fix skipped | merge passed | merge-checks passed | challenge skipped | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review skipped | fix skipped | merge passed | merge-checks passed | final-review skipped | challenge skipped | closing-fix skipped | accept-checks waiting',
       links: { merge: 11, fix: null },
     },
     {
@@ -1133,7 +1167,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'fixer', 1, 'failed', 'resolve')],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review skipped | fix skipped | merge failed | merge-checks stopped | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review skipped | fix skipped | merge failed | merge-checks stopped | final-review stopped | closing-fix stopped | accept-checks stopped',
       links: { merge: 11, fix: null },
     },
     {
@@ -1142,7 +1176,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(12, 'fixer', 1)],
       runs: [run('after-write', 'passed', 12, 1), run('combined', 'passed', 14, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix done | merge passed | merge-checks passed | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix done | merge passed | merge-checks passed | final-review skipped | closing-fix skipped | accept-checks waiting',
       links: { merge: null, fix: 12 },
     },
     {
@@ -1151,7 +1185,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'unknown', 12, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks failed | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks failed | final-review stopped | closing-fix stopped | accept-checks stopped',
       work: 'slice-checks merge merge-checks',
     },
     {
@@ -1160,7 +1194,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1)],
       runs: [run('after-write', 'stopped', 11, 1)],
       expect:
-        'plan done | build done | slice-checks stopped | review stopped | fix stopped | merge stopped | merge-checks stopped | accept-checks stopped',
+        'plan done | build done | slice-checks stopped | review stopped | fix stopped | merge stopped | merge-checks stopped | final-review stopped | closing-fix stopped | accept-checks stopped',
       work: 'slice-checks',
     },
     {
@@ -1173,7 +1207,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('after-write', 'stopped', 11, 1, 'types'),
       ],
       expect:
-        'plan done | build done | slice-checks failed | review stopped | fix stopped | merge stopped | merge-checks stopped | accept-checks stopped',
+        'plan done | build done | slice-checks failed | review stopped | fix stopped | merge stopped | merge-checks stopped | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'a slice run again from the card outranks the Failed of a slice that sits it out',
@@ -1183,7 +1217,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ]),
       turns: [orch, t(10, 'assistant', 1, 'failed'), t(20, 'assistant', 2, 'running')],
       expect:
-        'plan done | build running (0 of 2 slices past this step) | slice-checks waiting (0 of 2 slices past this step) | review waiting (0 of 2 slices past this step) | fix waiting (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | accept-checks waiting',
+        'plan done | build running (0 of 2 slices past this step) | slice-checks waiting (0 of 2 slices past this step) | review waiting (0 of 2 slices past this step) | fix waiting (0 of 2 slices past this step) | merge waiting (0 of 2 slices past this step) | merge-checks waiting (0 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks waiting',
     },
     {
       name: 'stopped by the person while the merge checks ran',
@@ -1191,7 +1225,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1)],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'stopped', 12, 1)],
       expect:
-        'plan done | build stopped (1 of 2 slices past this step) | slice-checks stopped (1 of 2 slices past this step) | review stopped (1 of 2 slices past this step) | fix stopped (1 of 2 slices past this step, 1 skipped) | merge stopped (1 of 2 slices past this step) | merge-checks stopped (0 of 2 slices past this step) | accept-checks stopped',
+        'plan done | build stopped (1 of 2 slices past this step) | slice-checks stopped (1 of 2 slices past this step) | review stopped (1 of 2 slices past this step) | fix stopped (1 of 2 slices past this step, 1 skipped) | merge stopped (1 of 2 slices past this step) | merge-checks stopped (0 of 2 slices past this step) | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'a retry after the merge checks failed counts only the new build',
@@ -1199,7 +1233,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(20, 'assistant', 1, 'failed')],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'failed', 12, 1)],
       expect:
-        'plan done | build failed | slice-checks stopped | review stopped | fix stopped | merge stopped | merge-checks stopped | accept-checks stopped',
+        'plan done | build failed | slice-checks stopped | review stopped | fix stopped | merge stopped | merge-checks stopped | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'a retried slice at its build',
@@ -1213,7 +1247,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build running | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build running | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
       links: { build: 20, fix: null },
     },
     {
@@ -1230,7 +1264,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'failed', 15, 1)],
       expect:
-        'plan done | build done | slice-checks failed | review done | fix done | merge stopped | merge-checks stopped | accept-checks stopped',
+        'plan done | build done | slice-checks failed | review done | fix done | merge stopped | merge-checks stopped | final-review stopped | closing-fix stopped | accept-checks stopped',
       links: { fix: 14 },
     },
     {
@@ -1239,7 +1273,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1, 'stopped')],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review stopped | fix stopped | merge stopped | merge-checks stopped | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review stopped | fix stopped | merge stopped | merge-checks stopped | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'a review that could not start',
@@ -1247,7 +1281,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1)],
       runs: [run('after-write', 'passed', 10, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review stopped (0 of 1 slice past this step, 1 failed) | fix stopped (0 of 1 slice past this step, 1 failed) | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks stopped (0 of 1 slice past this step, 1 failed) | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review stopped (0 of 1 slice past this step, 1 failed) | fix stopped (0 of 1 slice past this step, 1 failed) | merge stopped (0 of 1 slice past this step, 1 failed) | merge-checks stopped (0 of 1 slice past this step, 1 failed) | final-review stopped | closing-fix stopped | accept-checks stopped',
     },
     {
       name: 'a plan whose own turn is not read has no states',
@@ -1263,7 +1297,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(20, 'assistant')],
       runs: [run('accept', 'passed', 25)],
       expect:
-        'plan done | build waiting | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | accept-checks waiting',
+        'plan done | build waiting | slice-checks waiting | review waiting | fix waiting | merge waiting | merge-checks waiting | final-review waiting | closing-fix waiting | accept-checks waiting',
     },
     {
       name: 'stopped after Run and before any slice started, then a build and a challenge of the person',
@@ -1271,7 +1305,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       plan: plan('stopped', [slice(1, 'queued'), slice(2, 'queued')]),
       turns: [orch, t(20, 'assistant'), t(21, 'challenger')],
       expect:
-        'plan done | build stopped (0 of 2 slices past this step) | slice-checks stopped (0 of 2 slices past this step) | review stopped (0 of 2 slices past this step) | fix stopped (0 of 2 slices past this step) | merge stopped (0 of 2 slices past this step) | merge-checks stopped (0 of 2 slices past this step) | challenge stopped | accept-checks stopped',
+        'plan done | build stopped (0 of 2 slices past this step) | slice-checks stopped (0 of 2 slices past this step) | review stopped (0 of 2 slices past this step) | fix stopped (0 of 2 slices past this step) | merge stopped (0 of 2 slices past this step) | merge-checks stopped (0 of 2 slices past this step) | final-review stopped | challenge stopped | closing-fix stopped | accept-checks stopped',
       links: { challenge: null },
     },
     {
@@ -1286,7 +1320,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | challenge stopped | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | final-review stopped | challenge stopped | closing-fix stopped | accept-checks stopped',
       links: { challenge: 40 },
     },
     {
@@ -1303,7 +1337,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('accept', 'passed', 20)],
       expect:
-        'plan done | build done | slice-checks unkept | review done | fix skipped | merge passed | merge-checks unkept | challenge skipped | accept-checks passed',
+        'plan done | build done | slice-checks unkept | review done | fix skipped | merge passed | merge-checks unkept | final-review skipped | challenge skipped | closing-fix skipped | accept-checks passed',
       links: { challenge: null },
     },
     {
@@ -1328,7 +1362,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('combined', 'passed', 52, 2),
       ],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review done (2 of 2 slices past this step) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks passed (2 of 2 slices past this step) | challenge running | accept-checks unkept',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review done (2 of 2 slices past this step) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks passed (2 of 2 slices past this step) | final-review waiting | challenge running | closing-fix waiting | accept-checks unkept',
       links: { challenge: 60 },
     },
     {
@@ -1349,7 +1383,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
-        'plan done | build running (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | challenge waiting | accept-checks waiting',
+        'plan done | build running (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | final-review waiting | challenge waiting | closing-fix waiting | accept-checks waiting',
       links: { challenge: null },
     },
     {
@@ -1365,7 +1399,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | challenge running | accept-checks waiting',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | final-review waiting | challenge running | closing-fix waiting | accept-checks waiting',
       links: { challenge: 13 },
     },
     {
@@ -1385,7 +1419,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('accept', 'passed', 65),
       ],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | challenge done | accept-checks passed',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | final-review skipped | challenge done | closing-fix skipped | accept-checks passed',
       links: { challenge: 60 },
     },
     {
@@ -1395,7 +1429,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(70, 'challenger', undefined, 'running')],
       runs: [run('accept', 'passed', 65)],
       expect:
-        'plan done | build done | slice-checks unkept | review skipped | fix skipped | merge passed | merge-checks unkept | challenge skipped | accept-checks passed',
+        'plan done | build done | slice-checks unkept | review skipped | fix skipped | merge passed | merge-checks unkept | final-review skipped | challenge skipped | closing-fix skipped | accept-checks passed',
       links: { challenge: null },
     },
     {
@@ -1411,7 +1445,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       ],
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
-        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | challenge running | accept-checks stopped',
+        'plan done | build done | slice-checks passed | review done | fix skipped | merge passed | merge-checks passed | final-review stopped | challenge running | closing-fix stopped | accept-checks stopped',
       links: { challenge: 61 },
     },
     {
@@ -1423,7 +1457,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       turns: [orch, t(10, 'assistant', 1), t(11, 'reviewer', 1), t(20, 'assistant', 2, 'failed')],
       runs: [run('accept', 'passed', 30)],
       expect:
-        'plan done | build waiting (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | accept-checks unkept',
+        'plan done | build waiting (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | final-review waiting | closing-fix waiting | accept-checks unkept',
     },
     {
       name: 'a crew that lost its reviewer mid-run skipped the review of one slice',
@@ -1437,7 +1471,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
         run('combined', 'passed', 22, 2),
       ],
       expect:
-        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review done (2 of 2 slices past this step, 1 skipped) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks passed (2 of 2 slices past this step) | challenge skipped | accept-checks waiting',
+        'plan done | build done (2 of 2 slices past this step) | slice-checks passed (2 of 2 slices past this step) | review done (2 of 2 slices past this step, 1 skipped) | fix skipped (2 of 2 slices past this step) | merge passed (2 of 2 slices past this step) | merge-checks passed (2 of 2 slices past this step) | final-review skipped | challenge skipped | closing-fix skipped | accept-checks waiting',
     },
   ];
   for (const row of rows) {

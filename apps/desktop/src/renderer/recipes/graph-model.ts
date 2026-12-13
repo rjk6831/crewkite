@@ -1,4 +1,6 @@
 import {
+  type ChatCatalogRead,
+  type ChatEffort,
   type ChatFamily,
   crewBuilders,
   dryRunGraph,
@@ -46,8 +48,8 @@ export const graphPolicy = (recipe: PlanRecipe): GraphPolicy =>
  * of it switches on. A run gates only on checks it has, so a recipe with no checks runs none at
  * any stage. The steps, the cost lines and the dry run all count from this.
  */
-export function runPolicy(recipe: PlanRecipe): GraphPolicy {
-  const policy = graphPolicy(recipe);
+export function runPolicy(recipe: PlanRecipe, catalog?: ChatCatalogRead): GraphPolicy {
+  const policy = resolveGraphPolicy(recipe, recipe.crew, catalog);
   const own = stageChoices(recipe);
   const { slice, merge, accept } = policy.checks;
   return { ...policy, checks: { slice: slice ?? own, merge: merge ?? own, accept: accept ?? own } };
@@ -70,6 +72,7 @@ export function pruneGraph(recipe: PlanRecipe): void {
   const graph = recipe.graph;
   if (!graph) return;
   if (graph.steps && !keep(graph.steps)) delete graph.steps;
+  if (graph.final && !keep(graph.final)) delete graph.final;
   if (graph.assign?.length === 0) delete graph.assign;
   if (graph.checks && !keep(graph.checks)) delete graph.checks;
   if (!keep(graph)) delete recipe.graph;
@@ -106,6 +109,21 @@ export function setChallenge(draft: PlanRecipe, when: GraphPolicy['challenge']):
   const steps = stepsOf(draft);
   if (when === defaults(draft).challenge) delete steps.challenge;
   else steps.challenge = { when };
+  pruneGraph(draft);
+}
+
+export const finalSteps = ['review', 'challenge'] as const;
+export const finalLabels = { review: 'Final review', challenge: 'Final challenge' };
+
+export function setFinalEffort(
+  draft: PlanRecipe,
+  step: keyof GraphPolicy['final'],
+  effort: ChatEffort | null,
+): void {
+  const graph = graphOf(draft);
+  graph.final ??= {};
+  if (effort === null) delete graph.final[step];
+  else graph.final[step] = { effort };
   pruneGraph(draft);
 }
 
@@ -291,6 +309,12 @@ export function graphParts(
       raw: steps?.challenge,
       value: mark(steps?.challenge, challengeWords[policy.challenge]),
     },
+    ...finalSteps.map((step) => ({
+      path: `graph.final.${step}`,
+      label: `${finalLabels[step]} effort`,
+      raw: graph?.final?.[step],
+      value: graph?.final?.[step]?.effort ?? 'Crew default',
+    })),
     {
       path: 'graph.assign',
       label: 'Assignment rules',
@@ -327,6 +351,9 @@ export function revertGraph(saved: PlanRecipe, next: PlanRecipe, path: string): 
   if (part === 'review' || part === 'fix' || part === 'challenge') {
     graph.steps ??= {};
     copyKey(graph.steps, old?.steps, part);
+  } else if (part === 'final.review' || part === 'final.challenge') {
+    graph.final ??= {};
+    copyKey(graph.final, old?.final, part === 'final.review' ? 'review' : 'challenge');
   } else if (part === 'assign' || part === 'local') copyKey(graph, old, part);
   else {
     const stage = STAGES.find((item) => part === `checks.${item}`);
@@ -450,24 +477,24 @@ export function graphCosts(recipe: PlanRecipe): GraphCosts {
   return {
     review:
       reviews === 0
-        ? 'No review turns.'
-        : `Up to ${turns.review} review turns in ${run(n)}.${
+        ? 'No slice reviews.'
+        : `Up to ${turns.review * 2} review turns including retries in ${run(n)}.${
             policy.reviewRounds > reviews
               ? ` With ${plural(policy.fixLimit, 'fix', 'fixes')}, a slice gets ${reviews} at most.`
               : ''
           }`,
     fix:
       policy.fixLimit === 0
-        ? 'No fix turns. A slice that fails its checks stops the plan.'
+        ? 'No slice fixes. A slice that fails its checks stops the plan.'
         : fixes === 0
-          ? 'No fix turns, since the slice gate has no check and nothing reviews or challenges a slice.'
-          : `Up to ${turns.fix} fix turns in ${run(n)}, by ${
+          ? 'No slice fixes, since the slice gate has no check and nothing reviews or challenges a slice.'
+          : `Up to ${turns.fix} slice fixes in ${run(n)}, by ${
               policy.fixBy === 'fixer' ? 'the fixer' : 'the builder that took each slice'
             }.`,
     challenge: challenged
-      ? `Challenge each slice adds up to ${turns.challenge} turns to ${run(n)}.`
+      ? `Challenge each slice adds up to ${turns.challenge * 2} turns including retries to ${run(n)}.`
       : policy.challenge === 'end'
-        ? 'One challenge turn after the last slice.'
+        ? 'One challenge after the last slice, plus one retry if the count is missing.'
         : 'No challenge turn.',
     assign,
     local,
@@ -478,7 +505,7 @@ export function graphCosts(recipe: PlanRecipe): GraphCosts {
     merge:
       policy.checks.merge?.length === 0
         ? 'No check after a merge.'
-        : `Runs after each merge, up to ${n} times in ${run(n)}.`,
+        : `Runs after each merge and the closing fix, up to ${n + 1} times in ${run(n)}.`,
     accept: policy.checks.accept?.length === 0 ? 'No check at Accept.' : 'Runs once at Accept.',
   };
 }
@@ -551,14 +578,23 @@ export const takerWords = (taker: GraphTaker) =>
  * where it falls back, which checks run where, and the most turns. It runs `dryRunGraph` on the
  * draft as it stands and asks no model, so it follows every edit.
  */
-export function dryRun(recipe: PlanRecipe): { rows: DryRunRow[]; accept: string; total: string } {
+export function dryRun(recipe: PlanRecipe, catalog?: ChatCatalogRead) {
   const report = recipe.shape === 'report';
   const sample = report ? SAMPLE.map((slice) => ({ ...slice, readOnly: true })) : SAMPLE;
-  const policy = runPolicy(recipe);
+  const policy = runPolicy(recipe, catalog);
   const result = dryRunGraph(policy, sample);
+  const fixes = graphTurns(policy, 1).fix;
   const rows = result.slices.map((row, index): DryRunRow => {
     const slice = sample[index] as GraphSlice;
     const why = row.rule === null ? '' : `, by rule ${row.rule + 1}`;
+    const fix = policy.fixBy === 'fixer' ? policy.fixer : row.to?.selection;
+    const efforts = [
+      policy.reviewRounds && policy.reviewer && `Review at ${policy.reviewer.effort} effort.`,
+      policy.challenge === 'each-slice' &&
+        policy.challenger &&
+        `Challenge at ${policy.challenger.effort} effort.`,
+      fixes && fix && `Fix at ${fix.effort} effort.`,
+    ].filter(Boolean);
     return {
       slice: [
         difficultyWords[slice.difficulty],
@@ -576,16 +612,29 @@ export function dryRun(recipe: PlanRecipe): { rows: DryRunRow[]; accept: string;
           : 'Tried on Local, with no fallback.',
       checks: slice.readOnly
         ? 'It only reads, so no review, fix or check of its own.'
-        : `Gate: ${stageList(row.checks.slice)}. Merge: ${stageList(row.checks.merge)}.`,
+        : [
+            `Gate: ${stageList(row.checks.slice)}.`,
+            ...efforts,
+            `Merge: ${stageList(row.checks.merge)}.`,
+          ].join(' '),
       turns: row.turns,
     };
   });
-  const { challenge } = policy;
+  // A report has its own challenge of the findings. Its slices never change files.
+  const closing =
+    report && policy.challenger
+      ? [
+          {
+            step: 'challenge' as const,
+            selection: { ...policy.challenger, effort: policy.final.challenge.effort },
+          },
+        ]
+      : result.closing;
+  const turns = result.turns + (report ? closing.length : 0);
   return {
     rows,
+    closing,
     accept: report ? '' : `Accept: ${stageList(result.accept)}.`,
-    total: `At most ${result.turns} turns for these five slices${
-      challenge === 'end' ? ' and the challenge' : ''
-    }. The plan${report ? ' and the closing message' : ' and any conflict resolve'} come on top.`,
+    total: `At most ${turns} turns for these five slices${closing.length ? ' and closing steps' : ''}. The plan${report ? ' and the closing message' : ' and any conflict resolve'} come on top.`,
   };
 }

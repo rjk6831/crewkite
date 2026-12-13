@@ -537,6 +537,22 @@ export class PlanRunner {
   }
 
   /** The thread's policy: its plan's recipe with the crew as it stands now. */
+  closingSelection(
+    thread: ChatThread,
+    step: 'review' | 'challenge',
+    selection: ChatModelSelection,
+  ): ChatModelSelection {
+    const recipe = this.recipe(thread);
+    if (!recipe?.graph?.final?.[step] && !(step === 'review' && thread.crew?.tiered))
+      return selection;
+    const policy = resolveGraphPolicy(
+      recipe,
+      thread.crew ?? NO_CREW,
+      this.host.catalog(thread.taskId),
+    );
+    return { ...selection, effort: policy.final[step].effort };
+  }
+
   private policy(thread: ChatThread): PlanPolicy {
     return planPolicy(this.recipe(thread), thread.crew ?? NO_CREW);
   }

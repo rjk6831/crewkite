@@ -32,6 +32,7 @@ import {
 } from '../../../desktop/src/renderer/thread/turn-fold.ts';
 import { gaugeAge, railFamilies } from '../../../desktop/src/renderer/usage-presentation.ts';
 import { type SlashCommand, slashCommands } from '../chat/composer-shared.ts';
+import { crewRows, planEfforts } from '../chat/recipes.ts';
 import { usageStopLines } from '../chat/scripting.ts';
 import { type Art, pickWordmark, spinnerFrames } from './brand.ts';
 import type { Composer } from './composer-state.ts';
@@ -608,6 +609,7 @@ export type CrewRow = { id: string; name: string; hint: string };
  * thread's crew alone.
  */
 export function CrewView({
+  catalog,
   thread,
   colors,
   choices = [],
@@ -616,6 +618,7 @@ export function CrewView({
 }: {
   thread: ChatThread;
   colors: Palette;
+  catalog?: ChatCatalogRead | null;
   choices?: readonly CrewRow[];
   defaultId?: string | null;
   selected?: number;
@@ -625,14 +628,17 @@ export function CrewView({
     Box,
     { flexDirection: 'column' },
     h(Text, { bold: true }, `Crew: ${thread.crew ? safeText(thread.crew.name) : 'none'}`),
-    ...(thread.crew?.members ?? []).map((member) =>
+    ...(thread.crew ? crewRows(thread.crew) : []).map(({ label, selection }) =>
       h(
         Text,
-        { key: member.role },
-        `  ${member.role.padEnd(13)}`,
-        FamilyMark({ family: member.selection.family, colors }),
-        ` ${safeText(member.selection.model)}${effortSuffix(member.selection.effort)}`,
+        { key: label },
+        `  ${safeText(label).padEnd(12)} `,
+        FamilyMark({ family: selection.family, colors }),
+        ` ${safeText(selection.model)} ${selection.effort}`,
       ),
+    ),
+    ...(thread.crew ? planEfforts(thread.crew, null, catalog ?? undefined) : []).map((line) =>
+      h(Text, { key: line }, `  ${line}`),
     ),
     h(Text, null, `Flight mode: ${flightLabels[thread.flightMode]}`),
     h(Text, null, `Permission policy: ${policyLabels[thread.permissionPolicy]}`),

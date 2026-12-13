@@ -7,6 +7,7 @@ import {
   type ChatCrewRole,
   type ChatPlanState,
   type ChatTurn,
+  dryRunGraph,
   GRAPH_CATALOG,
   type GraphId,
   type GraphPolicy,
@@ -32,7 +33,9 @@ export type GraphStepId =
   | 'challenge-slice'
   | 'merge'
   | 'merge-checks'
+  | 'final-review'
   | 'challenge'
+  | 'closing-fix'
   | 'accept-checks';
 
 export type GraphStep<Id extends string = GraphStepId> = {
@@ -103,6 +106,7 @@ function mergeCheckDetail(policy: GraphPolicy | StagedPolicy): string {
  */
 export function graphSteps(policy: ChartPolicy | StagedPolicy): GraphStep[] {
   const { review: reviews, fix: fixes } = graphTurns(policy, 1);
+  const close = !policy.featureLoop && !policy.readOnly;
   const steps: (GraphStep | null)[] = [
     {
       id: 'plan',
@@ -183,13 +187,35 @@ export function graphSteps(policy: ChartPolicy | StagedPolicy): GraphStep[] {
           detail: mergeCheckDetail(policy),
           perSlice: true,
         },
-    policy.challenge === 'end'
+    close
+      ? {
+          id: 'final-review',
+          kind: 'turn',
+          title: 'Final review',
+          short: 'Final',
+          detail: policy.final.review.useBuilder
+            ? 'The last writing builder reviews the whole change at its own effort.'
+            : `Review the whole change against the plan at ${policy.final.review.effort} effort.`,
+          perSlice: false,
+        }
+      : null,
+    close && policy.challenge === 'end' && policy.challenger
       ? {
           id: 'challenge',
           kind: 'turn',
           title: 'Challenge',
           short: 'Challenge',
-          detail: 'One read-only turn after the last slice.',
+          detail: `Challenge the whole change at ${policy.final.challenge.effort} effort.`,
+          perSlice: false,
+        }
+      : null,
+    close
+      ? {
+          id: 'closing-fix',
+          kind: 'turn',
+          title: 'Closing fix',
+          short: 'Last fix',
+          detail: 'The last writing builder fixes any closing findings once at its own effort.',
           perSlice: false,
         }
       : null,
@@ -284,7 +310,7 @@ export function wrapStepDetail(text: string, max: number): string[] {
 
 const FULL = { x: 36, w: 320, gap: 30, top: 16, head: 30, line: 16, pad: 12, wrap: 48 };
 // A compact box puts its state icon above the title, so the widest title, Challenge at 12 px, sets
-// its width. Nine steps then fit the thread's column.
+// its width. Longer plans scroll horizontally.
 const COMPACT = { x: 12, w: 68, h: 50, gap: 6, top: 26, below: 34 };
 const GROUP_PAD = 10;
 // Room right of a full chart for its loops and their labels. The longest label is "Again, up to 2
@@ -423,7 +449,7 @@ export const catalogWords: Partial<Record<GraphId, string>> = {
   balanced: 'A builder, a reviewer and a fixer on each slice, and one challenge at the end.',
 };
 
-type ChartPolicy = GraphPolicy & { featureLoop?: true };
+type ChartPolicy = GraphPolicy & { featureLoop?: true; readOnly?: boolean };
 
 /**
  * A catalog pick or recipe uses its own graph. A crew pick uses the same steps the crew would run
@@ -503,6 +529,7 @@ export function stagePolicy(
   };
   return {
     ...policy,
+    readOnly: slices.length > 0 && slices.every((slice) => slice.readOnly),
     checks: { slice: aggregate('slice'), merge: aggregate('merge'), accept: at('accept') },
     sliceGates,
   };
@@ -513,11 +540,10 @@ export function stagePolicy(
  * run's, the one the Recipes page shows, for the costliest slice the policy can meet.
  */
 export function graphCost(policy: GraphPolicy): string {
-  const { review, fix, challenge } = graphTurns(policy, 1);
-  const each = 1 + review + fix + (policy.challenge === 'each-slice' ? challenge : 0);
-  return `Up to ${plural(each, 'turn', 'turns')} for each slice that writes${
-    policy.challenge === 'end' ? ', and one challenge turn after the last slice' : ''
-  }.${localHandOn(policy) ? ' A Local build that outgrows its window takes one more.' : ''} The plan and any conflict resolve come on top.`;
+  const sample = dryRunGraph(policy, [{ difficulty: 'medium', readOnly: false, fitsLocal: false }]);
+  const each = sample.slices[0]?.turns ?? 0;
+  const closing = sample.turns - each;
+  return `Up to ${plural(each, 'turn', 'turns')} for each slice that writes and up to ${closing} turns to close, including retries.${localHandOn(policy) ? ' A Local build that outgrows its window takes one more.' : ''} The plan and any conflict resolve come on top.`;
 }
 
 /**
@@ -908,10 +934,10 @@ export function planStates(
       status.work =
         step.kind !== 'turn' &&
         marks.some((mark) => (mark.seen && mark.state !== 'waiting') || mark.state === 'passed');
-    } else if (step.id === 'challenge') {
-      // The runner marks the end challenge it opens after the last slice. A challenger turn the
-      // person sends carries no mark, and neither does one stored before the mark existed.
-      const last = turns.findLast((turn) => turn.step === 'end-challenge');
+    } else if (step.id === 'challenge' || step.id === 'final-review' || step.id === 'closing-fix') {
+      // A turn sent by hand has no closing mark, even when the role matches.
+      const mark = step.id === 'challenge' ? 'end-challenge' : step.id;
+      const last = turns.findLast((turn) => turn.step === mark);
       status.turnId = last?.id ?? null;
       status.state = last
         ? turnState(last)
@@ -925,12 +951,12 @@ export function planStates(
     } else {
       // Accept follows a finished plan, so its checks wait there and read nothing while the plan
       // runs again. A run does not record which Accept it belongs to, so Accept reads the newest
-      // run of each check since the plan's newest slice turn. A turn of no slice, such as a side
-      // question, the end challenge or a turn the person sends after the plan, leaves an Accept
-      // current. An Accept from before a slice ran again checked other work, so it reads No kept
-      // run.
+      // run of each check since the newest slice turn or closing fix. An earlier Accept checked
+      // other work. A side question or a turn sent by hand leaves the Accept current.
       const accepts = started ? runs.filter((run) => run.trigger === 'accept') : [];
-      const since = (turns.findLast((turn) => turn.slice !== undefined) ?? own).startedAt;
+      const since = (
+        turns.findLast((turn) => turn.slice !== undefined || turn.step === 'closing-fix') ?? own
+      ).startedAt;
       const found =
         plan.phase === 'running'
           ? null
