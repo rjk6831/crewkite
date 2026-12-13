@@ -43,6 +43,8 @@ test('a remembered Local token needs a real backend and goes with a changed endp
       [undefined, true, true],
       ['gnome_libsecret', false, false],
     ];
+    const seeded = new LocalTokenVault(profile, storage('kwallet6'));
+    seeded.remember(endpoint, 'token', 'example');
     for (const [backend, encryption, available] of backends) {
       const found = new LocalTokenVault(profile, storage(backend, { encryption })).capability(
         endpoint,
@@ -51,6 +53,7 @@ test('a remembered Local token needs a real backend and goes with a changed endp
       assert.equal(found.available, available, `${backend} ${encryption}`);
       assert.equal(found.reason, available ? undefined : UNAVAILABLE_REASON);
     }
+    seeded.forget();
     assert.throws(
       () => new LocalTokenVault(profile, storage('basic_text')).remember(endpoint, 'token', 'abc'),
       /keychain/,
@@ -129,4 +132,35 @@ test('a remembered Local token needs a real backend and goes with a changed endp
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
+});
+
+test('Local status and reconnect leave storage alone until there is a token to remember', async (t) => {
+  const profile = mkdtempSync(join(tmpdir(), 'crewkite-token-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  let probes = 0;
+  const safe = {
+    ...storage('basic_text'),
+    isEncryptionAvailable: () => {
+      probes++;
+      return true;
+    },
+  };
+  const vault = new LocalTokenVault(profile, safe);
+  let address: string | null = null;
+  const token = new RememberedLocalToken(
+    vault,
+    { supported: true, take: async () => 'example', give: async () => false },
+    async () => ({ endpoint: address, authMode: 'token', secretConfigured: true, revision: 1 }),
+    async () => {},
+  );
+  for (const current of [null, endpoint]) {
+    address = current;
+    assert.deepEqual(await token.status(), { available: null, remembered: false });
+    assert.equal(await token.supply(), false);
+  }
+  assert.equal(probes, 0);
+  const status = await token.remember();
+  assert.deepEqual(status, { available: false, reason: UNAVAILABLE_REASON, remembered: false });
+  assert.equal(probes, 1);
+  assert.equal(existsSync(join(profile, 'local-token.json')), false);
 });

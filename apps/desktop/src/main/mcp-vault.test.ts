@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { type McpServerInput, mcpSecrets, scrubSecrets } from '@crewkite/contracts';
+import { type McpServerInput, McpStateSchema, mcpSecrets, scrubSecrets } from '@crewkite/contracts';
 import type { SecretStorage } from './local-token.ts';
 import { McpVault, NO_KEYCHAIN } from './mcp-vault.ts';
 
@@ -68,4 +68,24 @@ test('a stored secret is sealed on disk, never returned to the window, and remov
   assert.equal(bare.save({ ...input, secretArgs: [], env: {} }).servers.length, 1);
   // Removing a server removes it from every thread.
   assert.deepEqual(vault.remove('notes').threads, {});
+});
+
+test('opening Settings and supplying servers without secrets make no storage probe', (t) => {
+  const profile = mkdtempSync(join(tmpdir(), 'crewkite-mcp-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  let probes = 0;
+  const vault = new McpVault(profile, {
+    ...storage('basic_text'),
+    isEncryptionAvailable: () => {
+      probes++;
+      return true;
+    },
+  });
+  assert.equal(McpStateSchema.parse(vault.state()).encrypted, null);
+  vault.save({ ...input, secretArgs: [], env: {} });
+  assert.equal(McpStateSchema.parse(vault.state()).encrypted, null);
+  vault.supply();
+  assert.equal(probes, 0);
+  assert.throws(() => vault.save(input), { message: NO_KEYCHAIN });
+  assert.equal(probes, 1);
 });

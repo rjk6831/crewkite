@@ -120,7 +120,7 @@ export function McpCard() {
           variables are stored encrypted on this device and never shown again.
         </p>
         {!bridge && <p className="st-note">MCP servers need the desktop app.</p>}
-        {state && !state.encrypted && <p className="st-note">{state.reason}</p>}
+        {state?.encrypted === false && <p className="st-note">{state.reason}</p>}
         <ul className="st-models">
           {state?.servers.map((server) => (
             <li key={server.name}>

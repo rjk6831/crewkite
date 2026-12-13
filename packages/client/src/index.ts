@@ -136,7 +136,7 @@ export interface DesktopSource {
     setFinished(finished: boolean): Promise<void>;
   };
 }
-export type LocalTokenStatus = { available: boolean; reason?: string; remembered: boolean };
+export type LocalTokenStatus = { available: boolean | null; reason?: string; remembered: boolean };
 export type ThreadAttentionInput = {
   badge: number;
   notice: {

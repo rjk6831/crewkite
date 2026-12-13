@@ -26,7 +26,7 @@ After a connect that used a token, the card offers "Remember the token on this d
 
 The blob belongs to one endpoint in Token mode. A different host or port does not find it, and a changed endpoint or a saved no-token mode deletes it.
 
-The option is offered only when the storage really encrypts. On Linux the fallback backend is `basic_text`, which uses a fixed key, so a blob under it is a plain file with extra steps. There the option is hidden and the card says "This device has no keychain that encrypts stored secrets, so the token is asked for each launch." The token is asked for at each launch, as before. This is the one secret CrewKite can keep, and it is the token of a runtime on this device, not a provider credential.
+With no saved token, opening Settings leaves secret storage alone. Choosing Remember checks whether the device can encrypt the token. On Linux the fallback backend is `basic_text`, which uses a fixed key. CrewKite refuses to save a token there and explains why. Connect asks for it again at the next launch.
 
 ## HTTP servers
 

@@ -201,7 +201,10 @@ export function LocalSetup({
   const tokenHeld = Boolean(setup?.secretConfigured) && setup?.connectedWithoutToken === false;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the inputs name when the answer can change
   useEffect(() => {
-    if (!source?.localTokenStatus || preview) return;
+    if (!source?.localTokenStatus || preview || !setup?.endpoint || setup.authMode === 'none') {
+      setRemembered(null);
+      return;
+    }
     let live = true;
     void source
       .localTokenStatus()
@@ -496,12 +499,12 @@ export function LocalSetup({
       {/* Remember appears once a token was used. A saved no-token mode keeps no token. */}
       {remembered &&
         authMode === 'token' &&
-        (remembered.remembered || (remembered.available && tokenHeld)) && (
+        (remembered.remembered || (remembered.available !== false && tokenHeld)) && (
           <div className="button-row">
             <p className="muted small">
               {remembered.remembered
                 ? 'The token is kept on this device for this endpoint.'
-                : 'Connect will not ask for it again after a restart.'}
+                : 'Remember checks whether this device can encrypt the token.'}
             </p>
             <button
               className="button secondary"
@@ -515,7 +518,7 @@ export function LocalSetup({
         )}
       {remembered &&
         authMode === 'token' &&
-        !remembered.available &&
+        remembered.available === false &&
         !remembered.remembered &&
         tokenHeld && <p className="muted small">{remembered.reason}</p>}
       {setup?.operation && !(quiet && setup.operation.kind === 'discovery') && (
@@ -753,9 +756,17 @@ export function useLocalReconnect(workspace: Workspace) {
     },
     [],
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the kept token belongs to the endpoint and mode
   useEffect(() => {
-    if (!live || !once || !source?.localTokenStatus) return;
+    if (
+      !live ||
+      !once ||
+      !source?.localTokenStatus ||
+      !setup?.endpoint ||
+      setup.authMode === 'none'
+    ) {
+      setRemembered(false);
+      return;
+    }
     let active = true;
     void source
       .localTokenStatus()
