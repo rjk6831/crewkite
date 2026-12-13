@@ -206,15 +206,17 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
       ],
       [first, 'demo-shop handles payments.'],
     ],
-    [
-      'An exact answer follows a corrected introduction',
+    ...['', ' '].map((gap): [string, ChatScriptStep[], string[]] => [
+      gap
+        ? 'A space follows a corrected introduction'
+        : 'An exact answer follows a corrected introduction',
       [
         { kind: 'text', itemId: 'm', chunks: ['I see room for changes.'], complete: false },
         { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
-        { kind: 'text', itemId: 'm', chunks: [answer], complete: first + answer },
+        { kind: 'text', itemId: 'm', chunks: [answer], complete: first + gap + answer },
       ],
       [first, answer],
-    ],
+    ]),
     [
       'A paragraph break finishes a word with no later delta',
       [

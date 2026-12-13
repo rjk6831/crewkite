@@ -46,13 +46,19 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
       if (!text) return null;
       // A trailing tool has no delta to mark where a revised paragraph ends.
       // Use the next known paragraph or an explicit break in the completion.
-      const at = anchor ? text.indexOf(anchor) : -1;
+      const at = anchor ? (following ? text.indexOf(anchor) : text.lastIndexOf(anchor)) : -1;
+      const end = at >= 0 ? at : text.search(/\r?\n\r?\n/);
+      const revised = end < 0 ? text : text.slice(0, end).trimEnd();
       // A final paragraph alone may have its own line breaks. Only replace
       // the introduction when the next delta anchors the end of a sentence.
-      if (!index && (at < 1 || !/[.!?…。！？\r\n]/u.test(text[at - 1]))) return null;
-      const end = at >= 0 ? at : text.search(/\r?\n\r?\n/);
-      if (end < 1 && anchor) return null;
-      corrections.set(part, end < 0 ? text : withoutEndBreaks(text.slice(0, end)));
+      if (
+        !index &&
+        (at < 1 ||
+          (!/[.!?…。！？]$/u.test(revised) && !text.slice(revised.length, at).includes('\n')))
+      )
+        return null;
+      if (!revised || (end < 1 && anchor)) return null;
+      corrections.set(part, revised);
       text = end < 0 ? '' : text.slice(end);
       continue;
     }
@@ -73,9 +79,10 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
     const at = following ? rest.indexOf(anchor) : rest.length - anchor.length;
     if (at < 1) continue;
     const gap = rest.slice(0, at);
-    const missing = withoutEndBreaks(gap);
-    if (
-      missing &&
+    const missing = gap.trimEnd();
+    if (!missing) {
+      text = rest.slice(at);
+    } else if (
       text === rest &&
       /[\p{L}\p{M}\p{N}]$/u.test(known) &&
       /^[\p{L}\p{M}\p{N}]*[.!?…。！？]?$/u.test(missing)
