@@ -145,9 +145,7 @@ export function resolveGraphPolicy(
     challenge: steps?.challenge?.when ?? (has('challenger') ? 'end' : 'never'),
     // Null keeps assignSlice as it is: the builder takes a slice, and a fixer on its own model
     // takes a hard one.
-    assign:
-      graph?.assign ??
-      (heavy ? [{ when: { difficulty: 'hard', readOnly: false }, to: 'Heavy' }] : null),
+    assign: graph?.assign ?? (heavy ? [{ when: { difficulty: 'hard' }, to: 'Heavy' }] : null),
     // handOn: a Local build that failed for its window goes to the builder member once.
     localFallback: graph?.local?.fallback ?? true,
     // One enabled set runs at the slice gate, after each merge and at Accept.
@@ -257,6 +255,8 @@ export function dryRunGraph(
     const fallback =
       tried && policy.localFallback && first.selection.family !== 'local' ? first : null;
     const writes = !slice.readOnly;
+    // A writing slice gets one fresh build if the first attempt changes no files.
+    const builds = writes ? 2 : 1;
     const reviews = writes ? Math.min(policy.reviewRounds, policy.fixLimit + 1) : 0;
     const challenge = writes && policy.challenge === 'each-slice' ? 1 : 0;
     // A fix needs something to ask for it: a gate that runs a check, a review or a challenge.
@@ -270,7 +270,7 @@ export function dryRunGraph(
         ? { slice: policy.checks.slice, merge: policy.checks.merge }
         : { slice: [], merge: [] },
       // A build that outgrew Local is one turn before the slice starts over on the fallback.
-      turns: (fallback ? 1 : 0) + 1 + 2 * reviews + fixes + 2 * challenge,
+      turns: (fallback ? 1 : 0) + builds + 2 * reviews + fixes + 2 * challenge,
     };
   });
   const closing: GraphDryRun['closing'] = [];

@@ -141,28 +141,28 @@ test('the dry run of a mixed plan says who builds each slice and counts the most
       row.turns,
     ]),
     [
-      // Each reader can use one more turn to supply a count.
-      ['Main', null, false, null, 7],
-      ['fixer', 1, false, null, 7],
+      // An empty write gets a fresh build. Each reader can retry a missing count.
+      ['Main', null, false, null, 8],
+      ['fixer', 1, false, null, 8],
       // A Local build that outgrows the window is one more turn before Main builds it again.
       ['On device', 0, true, 'Main', 2],
       // The fit check passes the rule's Local pick over, so Main builds it.
       ['Main', 0, false, null, 1],
-      ['Main', null, false, null, 7],
+      ['Main', null, false, null, 8],
     ],
   );
   assert.deepEqual(run.slices[0]?.checks, { slice: ['pnpm lint'], merge: null });
   assert.deepEqual(run.slices[2]?.checks, { slice: [], merge: [] });
   assert.deepEqual(run.accept, ['pnpm test']);
-  assert.equal(run.turns, 3 * 7 + 3 + 3);
-  // With no graph a hard slice goes to the fixer, each writing slice takes a build, three reviews
+  assert.equal(run.turns, 3 * 8 + 3 + 3);
+  // With no graph a hard slice goes to the fixer, each writing slice takes two builds, three reviews
   // and two fixes, and the challenger runs once at the end.
   const before = dryRunGraph(resolveGraphPolicy(null, full), sample);
   assert.deepEqual(
     before.slices.map((row) => row.to?.role),
     ['builder', 'fixer', 'builder', 'builder', 'builder'],
   );
-  assert.equal(before.turns, 3 * 9 + 2 + 5);
+  assert.equal(before.turns, 3 * 10 + 2 + 5);
 });
 
 test('tiered efforts follow the chosen models and a graph can override the closing readers', () => {
@@ -179,11 +179,11 @@ test('tiered efforts follow the chosen models and a graph can override the closi
       ['fix', 'high'],
     ],
   );
-  assert.equal(run.turns, 14);
-  assert.deepEqual(
-    dryRunGraph(resolveGraphPolicy(null, crew), [{ ...hard, readOnly: true }]).closing,
-    [],
-  );
+  assert.equal(run.turns, 15);
+  const read = dryRunGraph(resolveGraphPolicy(null, crew), [{ ...hard, readOnly: true }]);
+  assert.equal(read.slices[0].to?.name, 'Heavy');
+  assert.equal(read.turns, 1);
+  assert.deepEqual(read.closing, []);
   const policy = resolveGraphPolicy(
     { graph: { final: { review: { effort: 'medium' }, challenge: { effort: 'low' } } } },
     crew,

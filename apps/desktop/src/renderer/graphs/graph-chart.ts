@@ -925,6 +925,12 @@ export function planStates(
         });
     return sliceMarks(slice, own, records, turns, runs, settled);
   });
+  // A closing turn from before a slice reran belongs to a different diff.
+  const closing = plan.slices.some(
+    (slice) => slice.status === 'queued' || slice.status === 'running',
+  )
+    ? []
+    : turns.slice(turns.findLastIndex((turn) => turn.slice !== undefined) + 1);
   const result = {} as Record<GraphStepId, StepStatus>;
   for (const step of steps) {
     const status: StepStatus = { state: 'waiting', progress: null, turnId: null, work: false };
@@ -951,7 +957,7 @@ export function planStates(
     } else if (step.id === 'challenge' || step.id === 'final-review' || step.id === 'closing-fix') {
       // A turn sent by hand has no closing mark, even when the role matches.
       const mark = step.id === 'challenge' ? 'end-challenge' : step.id;
-      const last = turns.findLast((turn) => turn.step === mark);
+      const last = closing.findLast((turn) => turn.step === mark);
       status.turnId = last?.id ?? null;
       status.state = last
         ? turnState(last)

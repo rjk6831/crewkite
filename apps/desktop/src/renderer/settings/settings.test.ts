@@ -282,6 +282,10 @@ test('the tiered preset follows the picked model and raises effort for a third f
       { name: 'Regular', selection: draft.selection },
       { name: 'Heavy', selection: { ...picked, effort: 'high' } },
     ]);
+    if (count === 2) {
+      const challenger = crew.members.find((member) => member.role === 'challenger');
+      assert.equal(challenger?.selection.family, 'openai');
+    }
     const steps = Object.fromEntries(tieredSteps(crew, connected));
     assert.equal(steps['Slice review'], 'medium');
     assert.equal(steps['Final review'], 'xhigh');

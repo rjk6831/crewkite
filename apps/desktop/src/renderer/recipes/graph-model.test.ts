@@ -83,14 +83,14 @@ test('the cost lines and the dry run count only the steps a run reaches', () => 
     );
   }
 
-  // Counted by hand on the five sample slices, four of which write. A blank recipe builds each
-  // once. One check and no reviewer adds the check at every stage and two fixes to each write.
+  // Counted by hand on the five sample slices, four of which write. Each write can retry an
+  // empty build. One check and no reviewer adds the gate and two fixes to each write.
   assert.deepEqual(
     [graphCosts(blank).fix, graphCosts(blank).accept, dryRun(blank).total],
     [
       'No slice fixes, since the slice gate has no check and nothing reviews or challenges a slice.',
       'No check at Accept.',
-      'At most 8 turns for these five slices and closing steps. The plan and any conflict resolve come on top.',
+      'At most 12 turns for these five slices and closing steps. The plan and any conflict resolve come on top.',
     ],
   );
   assert.deepEqual(
@@ -98,7 +98,7 @@ test('the cost lines and the dry run count only the steps a run reaches', () => 
     [
       'Up to 8 slice fixes in a 4-slice run, by the builder that took each slice.',
       'Accept: pnpm test.',
-      'At most 16 turns for these five slices and closing steps. The plan and any conflict resolve come on top.',
+      'At most 20 turns for these five slices and closing steps. The plan and any conflict resolve come on top.',
     ],
   );
   assert.equal(
@@ -125,7 +125,7 @@ test('closing efforts can be changed and reverted independently of slice efforts
       ['fix', 'default'],
     ],
   );
-  assert.match(preview.total, /^At most 42 turns /);
+  assert.match(preview.total, /^At most 46 turns /);
   const reverted = revertChange(saved, draft, 'graph.final.review');
   assert.deepEqual(reverted.graph, { final: { challenge: { effort: 'high' } } });
   setFinalEffort(reverted, 'challenge', null);

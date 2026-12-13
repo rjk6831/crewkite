@@ -473,7 +473,7 @@ export const crewPresetHints: Record<CrewPresetName, string> = {
   Tandem: 'A builder and a reviewer on another family.',
   'Full crew': 'Builder, reviewer, challenger and fixer, with an orchestrator that plans the work.',
   'Full crew tiered':
-    "Regular and Heavy share the thread's model. Heavy takes hard writing slices. The challenger uses a third family when available.",
+    "Regular and Heavy share the thread's model. Heavy takes hard slices. The challenger uses a third family when available.",
 };
 /**
  * One role of a crew a thread can start from. Null picks the role's model and effort when a

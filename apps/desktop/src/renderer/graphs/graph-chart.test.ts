@@ -335,7 +335,7 @@ test("the chart draws the plan's graph: the steps, loops and gates it runs and t
     [
       "a person's pick runs on the thread's crew, here with its fixer on Local",
       [{ phase: 'proposed', graph: pick('person', 'tandem') }, localFixer, null],
-      `${ids(resolveGraphPolicy(null, tandem))} | Up to 9 turns for each slice that writes and up to 3 turns to close, including retries. A Local build that outgrows its window takes one more. The plan and any conflict resolve come on top.`,
+      `${ids(resolveGraphPolicy(null, tandem))} | Up to 10 turns for each slice that writes and up to 3 turns to close, including retries. A Local build that outgrows its window takes one more. The plan and any conflict resolve come on top.`,
     ],
     [
       'a recipe pick',
@@ -663,7 +663,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
   // slice that failed with no record of where is counted failed on the steps it never reached and
   // pins Failed on none. A slice that never ran never counts as past a step, and its Failed ranks
   // below a step that runs now. A side question counts for nothing. The end challenge is the
-  // newest marked turn since the plan's own turn, and Manual does not hide one. Accept reads
+  // newest marked turn since the last slice, and Manual does not hide one. Accept reads
   // nothing while the plan runs, and otherwise only the runs since the plan's newest slice turn.
   type Row = {
     name: string;
@@ -1349,6 +1349,8 @@ test("each step's state comes from the plan card and the newest attempt at each 
         t(10, 'assistant', 1),
         t(11, 'reviewer', 1),
         t(20, 'assistant', 2, 'failed'),
+        t(22, 'reviewer', undefined, 'done', 'final-review'),
+        t(24, 'fixer', undefined, 'done', 'closing-fix'),
         t(40, 'ask'),
         t(50, 'assistant', 2),
         t(51, 'reviewer', 2),
@@ -1366,7 +1368,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       links: { challenge: 60 },
     },
     {
-      name: 'a challenger turn the person sends between two runs of the plan is no end challenge',
+      name: 'a new slice attempt leaves earlier closing turns and a manual challenge out of the chart',
       crew: full,
       plan: plan('running', [
         slice(1, 'done'),
@@ -1377,6 +1379,9 @@ test("each step's state comes from the plan card and the newest attempt at each 
         t(10, 'assistant', 1),
         t(11, 'reviewer', 1),
         t(20, 'assistant', 2, 'failed'),
+        t(22, 'reviewer', undefined, 'done', 'final-review'),
+        t(23, 'challenger', undefined, 'done', 'end-challenge'),
+        t(24, 'fixer', undefined, 'done', 'closing-fix'),
         t(40, 'ask'),
         t(41, 'challenger'),
         t(50, 'assistant', 2, 'running'),
@@ -1384,7 +1389,7 @@ test("each step's state comes from the plan card and the newest attempt at each 
       runs: [run('after-write', 'passed', 10, 1), run('combined', 'passed', 12, 1)],
       expect:
         'plan done | build running (1 of 2 slices past this step) | slice-checks waiting (1 of 2 slices past this step) | review waiting (1 of 2 slices past this step) | fix waiting (1 of 2 slices past this step, 1 skipped) | merge waiting (1 of 2 slices past this step) | merge-checks waiting (1 of 2 slices past this step) | final-review waiting | challenge waiting | closing-fix waiting | accept-checks waiting',
-      links: { challenge: null },
+      links: { 'final-review': null, challenge: null, 'closing-fix': null },
     },
     {
       name: 'a side question asked while the review ran leaves the end challenge after it',
