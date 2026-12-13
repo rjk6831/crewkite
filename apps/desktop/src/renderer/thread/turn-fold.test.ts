@@ -127,6 +127,8 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     [[first.slice(0, -2), answer], first + answer],
     [['I see changes worth ', answer], first + answer],
     [['I see changes worth', answer], first + answer],
+    [['I see changes', 'orders.'], [first, answer].join('\n\n')],
+    [['I see changes', 'orders.', final], [first, answer, final].join('\r\n\r\n')],
     [[first, 'orders.'], first + answer],
     [[first, 'orders.'], first + answer, true],
     [[first, 'demo-shop handles payments.'], first + answer, true],

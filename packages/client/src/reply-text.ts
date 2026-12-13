@@ -63,9 +63,29 @@ function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
       continue;
     }
     text = text.slice(known.length);
+    // A missing delta can span the end of the introduction and the beginning
+    // of the answer. Split at the provider's break before guessing from punctuation.
+    const split = text.search(/\r?\n\r?\n/);
+    if (split > 0) {
+      const next = text.slice(split).replace(startBreaks, '');
+      const finish = text.slice(0, split);
+      const at = anchor ? next.indexOf(anchor) : 0;
+      const alreadyShown = anchor && finish.startsWith(anchor) && !/^[.!?…。！？]+$/u.test(anchor);
+      if (
+        at >= 0 &&
+        !alreadyShown &&
+        !sentenceEnd.test(known.trimEnd()) &&
+        !/[\r\n]/.test(finish)
+      ) {
+        corrections.set(part, known + finish);
+        if (following && at) corrections.set(following, next.slice(0, at) + anchor);
+        text = next;
+        continue;
+      }
+    }
     // A sentence can finish after the last call with no further delta.
     if (!anchor && /[\p{L}\p{M}\p{N}]$/u.test(known)) {
-      const stop = /^(?:[\p{L}\p{M}\p{N}]+[.!?…。！？]?(?=\r?\n\r?\n)|[.!?…。！？]+)/u.exec(text);
+      const stop = /^[.!?…。！？]+/u.exec(text);
       if (stop) {
         corrections.set(part, known + stop[0]);
         text = text.slice(stop[0].length);
