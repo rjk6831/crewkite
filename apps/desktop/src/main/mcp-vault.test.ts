@@ -3,7 +3,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { type McpServerInput, McpStateSchema, mcpSecrets, scrubSecrets } from '@crewkite/contracts';
+import {
+  type McpServerInput,
+  type McpState,
+  McpStateSchema,
+  mcpSecrets,
+  scrubSecrets,
+} from '@crewkite/contracts';
+import { watchMcp } from '../renderer/settings/credential-status.ts';
 import type { SecretStorage } from './local-token.ts';
 import { McpVault, NO_KEYCHAIN } from './mcp-vault.ts';
 
@@ -70,7 +77,7 @@ test('a stored secret is sealed on disk, never returned to the window, and remov
   assert.deepEqual(vault.remove('notes').threads, {});
 });
 
-test('opening Settings and supplying servers without secrets make no storage probe', (t) => {
+test('opening Settings and supplying servers without secrets make no storage probe', async (t) => {
   const profile = mkdtempSync(join(tmpdir(), 'crewkite-mcp-'));
   t.after(() => rmSync(profile, { recursive: true, force: true }));
   let probes = 0;
@@ -81,7 +88,13 @@ test('opening Settings and supplying servers without secrets make no storage pro
       return true;
     },
   });
-  assert.equal(McpStateSchema.parse(vault.state()).encrypted, null);
+  const mounted = Promise.withResolvers<McpState>();
+  const unmount = watchMcp(
+    { state: async () => McpStateSchema.parse(vault.state()) },
+    mounted.resolve,
+  );
+  assert.equal((await mounted.promise).encrypted, null);
+  unmount();
   vault.save({ ...input, secretArgs: [], env: {} });
   assert.equal(McpStateSchema.parse(vault.state()).encrypted, null);
   vault.supply();

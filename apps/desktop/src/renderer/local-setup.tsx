@@ -30,6 +30,7 @@ import {
   waitForLocalReadiness,
 } from './local-setup-flow.ts';
 import { Select } from './select.tsx';
+import { watchLocalToken } from './settings/credential-status.ts';
 import { useClock } from './settings/use-catalog.ts';
 import { type DesktopCommand, localResultLine, type Workspace } from './source.ts';
 
@@ -200,20 +201,16 @@ export function LocalSetup({
   // connect that held a token, so it is read again then.
   const tokenHeld = Boolean(setup?.secretConfigured) && setup?.connectedWithoutToken === false;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the inputs name when the answer can change
-  useEffect(() => {
-    if (!source?.localTokenStatus || preview || !setup?.endpoint || setup.authMode === 'none') {
-      setRemembered(null);
-      return;
-    }
-    let live = true;
-    void source
-      .localTokenStatus()
-      .then((status) => live && setRemembered(status))
-      .catch(() => live && setRemembered(null));
-    return () => {
-      live = false;
-    };
-  }, [source, preview, setup?.endpoint, setup?.authMode, tokenHeld]);
+  useEffect(
+    () =>
+      watchLocalToken(
+        preview ? undefined : source,
+        setup?.endpoint,
+        setup?.authMode,
+        setRemembered,
+      ),
+    [source, preview, setup?.endpoint, setup?.authMode, tokenHeld],
+  );
   async function keepToken(keep: boolean) {
     const change = keep ? source?.rememberLocalToken : source?.forgetLocalToken;
     if (!change || requested) return;
@@ -756,26 +753,16 @@ export function useLocalReconnect(workspace: Workspace) {
     },
     [],
   );
-  useEffect(() => {
-    if (
-      !live ||
-      !once ||
-      !source?.localTokenStatus ||
-      !setup?.endpoint ||
-      setup.authMode === 'none'
-    ) {
-      setRemembered(false);
-      return;
-    }
-    let active = true;
-    void source
-      .localTokenStatus()
-      .then((status) => active && setRemembered(status.remembered))
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [live, once, source, setup?.endpoint, setup?.authMode]);
+  useEffect(
+    () =>
+      watchLocalToken(
+        live && once ? source : undefined,
+        setup?.endpoint,
+        setup?.authMode,
+        (status) => setRemembered(status?.remembered ?? false),
+      ),
+    [live, once, source, setup?.endpoint, setup?.authMode],
+  );
   const due = live && launchReconnect(setup, once, remembered);
   // The attempt outlives this effect on purpose. Its own connect command starts an operation,
   // which turns `due` off for a moment; cancelling there would drop the attempt and never set

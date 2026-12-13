@@ -3,7 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { LocalTokenStatus } from '@crewkite/client';
 import type { Command } from '@crewkite/contracts';
+import { watchLocalToken } from '../renderer/settings/credential-status.ts';
 import {
   controllerPort,
   type LocalTokenPort,
@@ -153,9 +155,28 @@ test('Local status and reconnect leave storage alone until there is a token to r
     async () => ({ endpoint: address, authMode: 'token', secretConfigured: true, revision: 1 }),
     async () => {},
   );
-  for (const current of [null, endpoint]) {
+  let reads = 0;
+  const source = {
+    localTokenStatus: () => {
+      reads++;
+      return token.status();
+    },
+  };
+  for (const [current, mode] of [
+    [null, 'token'],
+    [endpoint, 'none'],
+    [endpoint, 'token'],
+  ] as const) {
     address = current;
-    assert.deepEqual(await token.status(), { available: null, remembered: false });
+    const mounted = Promise.withResolvers<LocalTokenStatus | null>();
+    const unmount = watchLocalToken(source, current, mode, mounted.resolve);
+    const configured = current && mode === 'token';
+    assert.equal(reads, configured ? 1 : 0);
+    assert.deepEqual(
+      await mounted.promise,
+      configured ? { available: null, remembered: false } : null,
+    );
+    unmount?.();
     assert.equal(await token.supply(), false);
   }
   assert.equal(probes, 0);
