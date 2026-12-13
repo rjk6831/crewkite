@@ -72,6 +72,7 @@ import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
 import { usageCards, useUsageClock } from './usage-cards.ts';
+import { xaiStopNotes } from './usage-stop-notes.ts';
 import { RoleStops, stopEditor, ThreadStops, useUsageForecast } from './usage-stops.tsx';
 import './crew.css';
 import { Select } from '../select.tsx';
@@ -673,6 +674,8 @@ function CrewTab({
   // changes, since each moves its lines.
   const stopped = !draft && thread ? thread : null;
   const editStop = stopped && stopEditor(source, stopped.taskId, setNote);
+  // The Grok client reports no allowance, so its stop says where to read one.
+  const stopNotes = xaiStopNotes(catalog);
   const forecast = useUsageForecast(
     source,
     stopped?.taskId ?? null,
@@ -700,6 +703,7 @@ function CrewTab({
           family={builder.selection.family}
           stops={builder.usageStops ?? []}
           thread={stopped}
+          notes={stopNotes}
           onEdit={(family, stop) => editStop?.({ family, builder: name, stop })}
         />
       )
@@ -884,6 +888,7 @@ function CrewTab({
                   family={member.selection.family}
                   stops={member.usageStops ?? []}
                   thread={stopped}
+                  notes={stopNotes}
                   onEdit={(family, stop) => editStop?.({ family, role, stop })}
                 />
               )}
@@ -1020,6 +1025,7 @@ function CrewTab({
           id={`${idBase}-stops`}
           thread={stopped}
           entries={forecast}
+          notes={stopNotes}
           onEdit={(family, stop) => editStop?.({ family, stop })}
         />
       ) : (
