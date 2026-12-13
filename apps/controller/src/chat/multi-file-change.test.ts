@@ -213,7 +213,10 @@ test('a multi-file change fails its regression on the old source, is fixed, chec
       ['reviewer', 'anthropic', 'done'],
     ],
   );
-  assert.equal(after.messages.at(-1)?.text, 'Crew finished: 1 review round, 1 fix.');
+  assert.equal(
+    after.messages.at(-1)?.text,
+    'Crew finished: 1 review round, 1 fix. Checks: npm run test (exit 1), node acceptance.mjs (exit 0), npm run test (exit 0), node acceptance.mjs (exit 0). Log in the thread.',
+  );
   const runs = after.thread.checks?.runs ?? [];
   assert.deepEqual(
     runs.map((run) => [run.trigger, run.command, run.status, run.exitCode]),

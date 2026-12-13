@@ -76,7 +76,7 @@ export const flightModeInfo: Record<ChatFlightMode, InfoText> = {
   },
   balanced: {
     name: 'Balanced',
-    text: 'The reviewer, up to two fixes and the challenger run after each builder turn. A plan waits for Run plan. Read-only commands and edits inside the scratch copy run without asking. Everything else asks, whatever the policy says.',
+    text: 'The crew reviews changes and can fix findings. In Solo the builder reviews its own changes when self-review is on. A plan waits for Run plan. Read-only commands and edits inside the scratch copy run without asking. Everything else asks, whatever the policy says.',
   },
   glide: {
     name: 'Glide',
@@ -461,7 +461,7 @@ export function flightPreset(hasCrew: boolean, mode: ChatFlightMode): CrewPreset
 }
 /** What each preset holds, in the words Settings and the Crew tab show. */
 export const crewPresetHints: Record<CrewPresetName, string> = {
-  Solo: 'The builder only. Nothing runs after a reply.',
+  Solo: 'The builder can review its own changes in Balanced and Glide.',
   Tandem: 'A builder and a reviewer on another family.',
   'Full crew': 'Builder, reviewer, challenger and fixer, with an orchestrator that plans the work.',
 };

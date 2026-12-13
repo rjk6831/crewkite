@@ -85,7 +85,7 @@ const tokenStatus = async (channel: string): Promise<LocalTokenStatus> => {
   const value: unknown = await invoke(channel);
   const found = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
   return {
-    available: found.available === true,
+    available: found.available === null ? null : found.available === true,
     remembered: found.remembered === true,
     ...(typeof found.reason === 'string' ? { reason: found.reason.slice(0, 200) } : {}),
   };

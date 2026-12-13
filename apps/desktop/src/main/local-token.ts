@@ -20,7 +20,8 @@ export type SecretStorage = {
   decryptString(blob: Buffer): string;
 };
 export type LocalTokenCapability = {
-  available: boolean;
+  /** Null until a saved token or a request to remember one needs storage. */
+  available: boolean | null;
   /** Present when available is false. Shown on the Local card. */
   reason?: string;
   /** True when a blob exists for the current endpoint. */
@@ -68,7 +69,10 @@ export class LocalTokenVault {
       const value: unknown = JSON.parse(text);
       if (!value || typeof value !== 'object') return null;
       const { version, endpoint, blob } = value as Record<string, unknown>;
-      return version === 1 && typeof endpoint === 'string' && typeof blob === 'string'
+      return version === 1 &&
+        typeof endpoint === 'string' &&
+        typeof blob === 'string' &&
+        blob.length > 0
         ? { version, endpoint, blob }
         : null;
     } catch {
@@ -79,17 +83,24 @@ export class LocalTokenVault {
   /** Deletes the blob unless it belongs to this endpoint in token mode. */
   reconcile(endpoint: string | null, mode: LocalTokenMode | undefined) {
     const record = this.load();
-    if (!record || (record.endpoint === endpoint && mode === 'token')) return;
+    if (!record) return false;
+    if (record.endpoint === endpoint && mode === 'token') return true;
     this.forget();
+    return false;
   }
 
-  capability(endpoint: string | null, mode: LocalTokenMode | undefined): LocalTokenCapability {
-    this.reconcile(endpoint, mode);
+  capability(
+    endpoint: string | null,
+    mode: LocalTokenMode | undefined,
+    remember = false,
+  ): LocalTokenCapability {
+    const saved = this.reconcile(endpoint, mode);
+    if (!saved && !remember) return { available: null, remembered: false };
     const available = storageUsable(this.storage);
     return {
       available,
       ...(available ? {} : { reason: UNAVAILABLE_REASON }),
-      remembered: available && this.load()?.endpoint === endpoint,
+      remembered: available && saved,
     };
   }
 
@@ -205,17 +216,19 @@ export class RememberedLocalToken {
   async status(): Promise<LocalTokenCapability> {
     const setup = await this.readSetup();
     const found = this.vault.capability(setup?.endpoint ?? null, setup?.authMode ?? 'token');
-    return found.available && !this.port.supported
+    return found.available !== false && !this.port.supported
       ? { available: false, reason: PORT_REASON, remembered: false }
       : found;
   }
 
   async remember(): Promise<LocalTokenCapability> {
     const setup = await this.readSetup();
-    const found = await this.status();
-    if (!found.available || !setup?.endpoint)
-      throw new Error(found.reason ?? 'Set up Local first.');
-    if (!setup.secretConfigured) throw new Error('Connect with a token before remembering it.');
+    if (!this.port.supported) throw new Error(PORT_REASON);
+    if (!setup?.endpoint) throw new Error('Set up Local first.');
+    if (setup.authMode === 'none' || !setup.secretConfigured)
+      throw new Error('Connect with a token before remembering it.');
+    const found = this.vault.capability(setup.endpoint, 'token', true);
+    if (!found.available) return found;
     const token = await this.port.take();
     if (!token) throw new Error('The controller has no token to remember.');
     this.vault.remember(setup.endpoint, setup.authMode ?? 'token', token);

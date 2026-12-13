@@ -6,6 +6,7 @@ import type {
 } from '@crewkite/contracts';
 import { useCallback, useEffect, useState } from 'react';
 import { Select } from '../select.tsx';
+import { watchMcp } from './credential-status.ts';
 
 const lines = (text: string) => text.split('\n').filter((line) => line.length > 0);
 const READ_TOOLS = /[\s,]+/;
@@ -36,16 +37,7 @@ function useMcp(): {
 } {
   const bridge = window.crewkite?.mcp;
   const [state, set] = useState<McpState | null>(null);
-  useEffect(() => {
-    let live = true;
-    void bridge?.state().then(
-      (value) => live && set(value),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [bridge]);
+  useEffect(() => watchMcp(bridge, set), [bridge]);
   return { bridge, state, set };
 }
 
@@ -120,7 +112,7 @@ export function McpCard() {
           variables are stored encrypted on this device and never shown again.
         </p>
         {!bridge && <p className="st-note">MCP servers need the desktop app.</p>}
-        {state && !state.encrypted && <p className="st-note">{state.reason}</p>}
+        {state?.encrypted === false && <p className="st-note">{state.reason}</p>}
         <ul className="st-models">
           {state?.servers.map((server) => (
             <li key={server.name}>

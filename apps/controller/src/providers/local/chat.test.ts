@@ -62,6 +62,7 @@ function start(
     reasoningBudget?: boolean;
     structuredOutput?: true;
   } = {},
+  stopAtPermission = false,
 ) {
   const events: AgentEvent[] = [];
   let handle: ChatTurnHandle | undefined;
@@ -89,8 +90,10 @@ function start(
   });
   handle = adapter.startTurn(request, (event) => {
     events.push(AgentEventSchema.parse(event));
-    if (event.type === 'permission.requested')
-      handle?.respondPermission(event.requestId, 'allow-once');
+    if (event.type === 'permission.requested') {
+      if (stopAtPermission) handle?.stop();
+      else handle?.respondPermission(event.requestId, 'allow-once');
+    }
   });
   return { events, handle, disposals: () => disposals, prepared };
 }
@@ -258,6 +261,28 @@ test('a local turn streams, reads freely, edits after permission and reports its
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a fresh Local review cannot inherit a writer summary that covers zero messages', async (t) => {
+  const { root, home, clock, request } = fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sidecar = join(home, 'chat', taskId, 'local-summary.json');
+  mkdirSync(dirname(sidecar), { recursive: true });
+  writeFileSync(
+    sidecar,
+    JSON.stringify({
+      version: 1,
+      covered: 0,
+      coveredHash: createHash('sha256').update('[]').digest('hex'),
+      summary: 'Private tool output.',
+    }),
+  );
+  for (const role of ['reviewer', 'challenger'] as const) {
+    const { model, calls } = fakeModel([{ steps: [{ text: 'Findings: 0' }], stats: {} }], clock);
+    const turn = start(model, 8192, request(0, { role, readOnly: true }));
+    assert.equal((await turn.handle.result).stopReason, 'done');
+    assert.doesNotMatch(JSON.stringify(calls[0].chat), /Private tool output/);
   }
 });
 
@@ -1389,6 +1414,68 @@ test('a Local planner resolves one path while preserving its draft', async () =>
   }
 });
 
+test('a raw planning frame gets one guarded read round and a schema for the final plan', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    writeFileSync(join(scratch, 'src/f1.ts'), 'export const ready = true;');
+    const raw =
+      '<|start|>assistant to=functions.write<|channel|>commentary json<|message|>{"path":"unexpected.txt","content":"bad"}';
+    const plan = {
+      planId: 'p1',
+      goal: 'Update ready.',
+      slices: [
+        {
+          id: 1,
+          title: 'Change ready',
+          brief: 'Set ready to false.',
+          files: ['src/f1.ts'],
+          depends: [],
+          difficulty: 'easy',
+          readOnly: false,
+        },
+      ],
+    };
+    const { model, calls } = fakeModel(
+      [
+        { steps: [{ text: raw }], stats: {} },
+        { steps: [readOf(1)], stats: {} },
+        { steps: [{ text: raw }], stats: {} },
+        { steps: [{ text: JSON.stringify(plan) }], stats: {} },
+      ],
+      clock,
+      undefined,
+      true,
+    );
+    const turn = start(
+      model,
+      8192,
+      request(0, {
+        role: 'orchestrator',
+        readOnly: true,
+        localPlan: { request: plan.goal, checks: [], required: true },
+      }),
+      { structuredOutput: true },
+    );
+    const result = await turn.handle.result;
+    assert.equal(result.stopReason, 'done');
+    assert.equal(calls.length, 3);
+    assert.equal(calls[1].toolChoice?.mode, 'required');
+    assert.equal(
+      calls[1].tools.some((tool) => tool.name === 'write'),
+      false,
+    );
+    assert.deepEqual(calls[1].chat[0], calls[0].chat[0]);
+    assert.deepEqual(calls[2].tools, []);
+    assert.partialDeepStrictEqual(calls[2].structured, {
+      type: 'json',
+      jsonSchema: { required: ['planId', 'goal', 'slices'] },
+    });
+    assert.match(result.assistantText, /json plan/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a scripted planning decline retries once while a discussion reply finishes', async () => {
   const { root, scratch, clock, request } = fixture();
   try {
@@ -1547,6 +1634,132 @@ test('a Local slice or side question that cannot fit fails with the counts, and 
     assert.ok(isLocalFitFailure(result.failure));
     assert.equal(result.failure?.message, "The turn filled the Local model's 8,192 token context.");
     assert.equal(turn.events.filter((event) => event.type === 'context.compacted').length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a fresh Local builder or a raw call gets one bounded proposal through the edit gate', async () => {
+  for (const retryEmpty of [true, false]) {
+    const { root, scratch, clock, request } = fixture();
+    try {
+      const path = 'src/a.ts';
+      const raw =
+        'to=functions.edit<|channel|>commentary json<|message|>{"path":"src/a.ts","old":"1","new":"9"}';
+      const proposal = { edits: [{ path, old: 'const n = 1', new: 'const n = 2' }] };
+      const { model, calls } = fakeModel(
+        [
+          ...(retryEmpty ? [] : [{ steps: [{ text: raw }], stats: {} }]),
+          { steps: [{ text: JSON.stringify(proposal) }], stats: {} },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, {
+          slice: 1,
+          localSliceScope: {
+            paths: [path],
+            outline: path,
+            text: readFileSync(join(scratch, path), 'utf8'),
+            retryEmpty,
+          },
+        }),
+        { structuredOutput: true },
+      );
+      const result = await turn.handle.result;
+      assert.equal(result.stopReason, 'done', result.failure?.message);
+      assert.deepEqual(result.changedPaths, [path]);
+      assert.match(readFileSync(join(scratch, path), 'utf8'), /const n = 2/);
+      assert.equal(turn.events.filter((event) => event.type === 'permission.requested').length, 1);
+      assert.equal(calls.length, retryEmpty ? 1 : 2);
+      assert.ok(calls.at(-1)?.structured);
+      assert.deepEqual(calls.at(-1)?.tools, []);
+      assert.doesNotMatch(result.assistantText, /functions.edit|"edits"/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('an invalid path or truncated proposal cannot apply an earlier valid edit', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    const path = 'src/a.ts';
+    const original = readFileSync(join(scratch, path), 'utf8');
+    const edit = { path, old: 'const n = 1', new: 'const n = 2' };
+    for (const truncated of [true, false]) {
+      const { model } = fakeModel(
+        [
+          {
+            steps: [
+              {
+                text: JSON.stringify({
+                  edits: truncated ? [edit] : [edit, { ...edit, path: 'src/other.ts' }],
+                }),
+              },
+            ],
+            stats: truncated ? { stopReason: 'maxPredictedTokensReached' } : {},
+          },
+        ],
+        clock,
+        undefined,
+        true,
+      );
+      const turn = start(
+        model,
+        8192,
+        request(0, {
+          slice: 1,
+          localSliceScope: { paths: [path], outline: path, text: original, retryEmpty: true },
+        }),
+        { structuredOutput: true },
+      );
+      assert.equal((await turn.handle.result).stopReason, 'error');
+      assert.equal(readFileSync(join(scratch, path), 'utf8'), original);
+      assert.equal(
+        turn.events.some((event) => event.type === 'tool.started'),
+        false,
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Stop at a proposed edit leaves the file untouched and settles as stopped', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    const path = 'src/a.ts';
+    const original = readFileSync(join(scratch, path), 'utf8');
+    const { model } = fakeModel(
+      [
+        {
+          steps: [
+            { text: JSON.stringify({ edits: [{ path, old: 'const n = 1', new: 'const n = 2' }] }) },
+          ],
+          stats: {},
+        },
+      ],
+      clock,
+      undefined,
+      true,
+    );
+    const turn = start(
+      model,
+      8192,
+      request(0, {
+        slice: 1,
+        localSliceScope: { paths: [path], outline: path, text: original, retryEmpty: true },
+      }),
+      { structuredOutput: true },
+      true,
+    );
+    assert.equal((await turn.handle.result).stopReason, 'stopped');
+    assert.equal(readFileSync(join(scratch, path), 'utf8'), original);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -1705,7 +1705,7 @@ test('a scheduled turn does not start above its limit, and a manual run is never
   const challenge = turnRun(
     t,
     'schedule',
-    { openai: [onePlan, writes], anthropic: [] },
+    { openai: [onePlan, writes, reply('Findings: 0')], anthropic: [] },
     {
       auto: false,
       crew: [

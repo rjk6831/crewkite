@@ -194,3 +194,7 @@ export const frame = z.object({
   eval_count: z.number().int().nonnegative().optional(),
   eval_duration: z.number().nonnegative().optional(),
 });
+
+// The native server has no required tool choice. A constrained retry can request one
+// project search. The regular guard still decides whether that search runs.
+export const searchRetry = z.strictObject({ pattern: z.string().min(1).max(256) });

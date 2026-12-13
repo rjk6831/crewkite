@@ -68,8 +68,8 @@ export const McpServerViewSchema = z.strictObject({
 });
 export type McpServerView = z.infer<typeof McpServerViewSchema>;
 export const McpStateSchema = z.strictObject({
-  /** False when this device has no keychain that encrypts. Servers with secrets are refused. */
-  encrypted: z.boolean(),
+  /** Null before a saved secret needs storage. False means storage cannot encrypt. */
+  encrypted: z.boolean().nullable(),
   reason: z.string().optional(),
   servers: z.array(McpServerViewSchema),
   threads: McpThreadPoliciesSchema,

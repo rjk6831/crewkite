@@ -122,14 +122,19 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     const child = application.process();
     assert(child);
     electronRoot.acknowledge(child);
-    // Settings checks encryption support. The scripted journey needs no host keychain.
-    await application.evaluate(({ safeStorage }) => {
+    // Count probes on the same storage object the desktop bridge holds.
+    const storageProbes = await application.evaluateHandle(({ safeStorage }) => {
+      let probes = 0;
       const unavailable = () => {
         throw new Error('The desktop fixture has no secret storage.');
       };
-      safeStorage.isEncryptionAvailable = () => false;
+      safeStorage.isEncryptionAvailable = () => {
+        probes++;
+        return false;
+      };
       safeStorage.encryptString = unavailable;
       safeStorage.decryptString = unavailable;
+      return () => probes;
     });
     const page = await application.firstWindow();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -149,6 +154,13 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await expect(message).toHaveValue(refused);
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(message).toBeHidden();
+      await test.step('Local and MCP mount without probing secret storage on a fresh profile', async () => {
+        await page.getByRole('tab', { name: 'App', exact: true }).click();
+        await page.getByRole('tab', { name: 'Providers', exact: true }).click();
+        await expect(page.getByRole('heading', { name: 'Local setup', exact: true })).toBeVisible();
+        await page.getByRole('tab', { name: 'Tools', exact: true }).click();
+        await expect(page.getByRole('heading', { name: 'MCP servers', exact: true })).toBeVisible();
+      });
       await test.step('open each catalog graph in Project Harness', async () => {
         await page.getByRole('tab', { name: 'Project', exact: true }).click();
         await page.getByRole('tab', { name: 'Harness', exact: true }).click();
@@ -182,6 +194,8 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       });
       await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
       await expect(message).toHaveValue(refused);
+      expect(await storageProbes.evaluate((count) => count())).toBe(0);
+      await storageProbes.dispose();
       await message.fill(title);
       await send.click();
     });

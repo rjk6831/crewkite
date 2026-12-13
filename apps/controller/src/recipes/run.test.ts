@@ -173,6 +173,7 @@ test('a finished plan thread saved as a recipe and run again sets up the same cr
     planOf(2),
     build(1),
     build(2),
+    reply('Findings: 0'),
     reply('Nothing to split.'),
     reply('Nothing to repeat.'),
   ]);

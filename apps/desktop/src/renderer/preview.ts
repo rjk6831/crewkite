@@ -158,6 +158,7 @@ export function createPreviewSource(): DesktopSource {
   let crews = {
     crews: [] as { id: string }[],
     defaultCrew: 'preset:Solo',
+    soloReview: true,
     imported: true,
   };
   function crewCommand(name: string, payload: Record<string, unknown>): CommandResult | null {
@@ -176,7 +177,11 @@ export function createPreviewSource(): DesktopSource {
         defaultCrew:
           crews.defaultCrew === `saved:${payload.id}` ? 'preset:Solo' : crews.defaultCrew,
       };
-    else if (name === 'SetDefaultCrew') crews = { ...crews, defaultCrew: String(payload.id) };
+    else if (name === 'SetDefaultCrew')
+      crews =
+        'soloReview' in payload
+          ? { ...crews, soloReview: payload.soloReview === true }
+          : { ...crews, defaultCrew: String(payload.id) };
     else if (name !== 'ReadSavedCrews' && name !== 'ImportSavedCrews') return null;
     return {
       outcome: 'applied',

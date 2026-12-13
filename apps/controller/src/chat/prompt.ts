@@ -12,6 +12,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   type ChatAttachment,
   type ChatCheck,
+  type ChatCheckRun,
   type ChatFamily,
   type ChatPlan,
   type ChatPlanFileRange,
@@ -149,6 +150,16 @@ const LOCAL_WRITING_RULES: Readonly<Record<string, string>> = {
   'bounded-output': 'Keep exit status and failure detail. Bound other output.',
   'stop-at-scope': 'Stay on task. Report open failures.',
   'independent-calls': 'Batch independent work. Order dependent work and approvals.',
+  'match-conventions': 'Follow a nearby example and its conventions.',
+  'keep-compatible':
+    'Keep APIs, saved data, config and flags compatible unless asked. Report breaks.',
+  'untrusted-input': 'Validate untrusted input. Use parameters. Protect secrets.',
+  'no-suppression': 'Fix failures or report them. Never suppress checks.',
+  'edge-cases': 'Check edge cases and surface errors.',
+  'test-the-change':
+    'Unless asked to skip, test behavior changes with a failing then passing case.',
+  'clean-diff': 'Keep the diff small. Remove leftovers.',
+  'reread-diff': 'Review the full diff and fix mistakes.',
 };
 
 /** The rules a writing turn receives and the section that carries them. */
@@ -384,6 +395,46 @@ const ADVICE_ANSWER_CHARACTERS = 16_000;
 
 type ReviewFile = { path: string; additions: number; deletions: number; patch: string | null };
 
+const REVIEW_CHECKLIST = [
+  'Keep it simple. Flag unnecessary code at low severity when an existing helper, library or platform feature does the job.',
+  'Count each broken rule below as a finding.',
+  '- Departures from nearby conventions.',
+  '- Unrequested breaks to APIs, saved data, configuration or flags.',
+  '- Unvalidated input, unsafe interpolation or leaked secrets.',
+  '- Suppressed tests, type errors or lint failures.',
+  '- Missed edge cases or swallowed errors.',
+  '- Behavior changes without a focused regression test, unless the request waived it.',
+  '- Unrelated edits, dead code or debug leftovers.',
+  '- Mistakes visible on rereading the whole diff, including inconsistent names and unhandled paths.',
+  'End your reply with one line that reads exactly `Findings: N`, where N is the number of findings you listed. Write `Findings: 0` when there are none.',
+].join('\n');
+
+/** A check can run several times while the builder repairs a change. Only its latest output matters. */
+export function reviewScope(
+  plan: ChatPlanState | null,
+  request: string,
+  runs: readonly ChatCheckRun[],
+  budget: number,
+): string {
+  const latest = new Map(runs.map((run) => [run.checkId, run]));
+  const lines = plan
+    ? [
+        `Plan ${plan.planId}: ${oneLine(plan.goal)}`,
+        ...plan.slices.map(({ id, title }) => `Slice ${id}: ${oneLine(title)}`),
+      ]
+    : [`Request: ${request}`];
+  const checks = [...latest.values()].map(
+    (run) =>
+      `${run.command} (${run.status}, exit ${run.exitCode ?? 'unknown'})\n${run.tail || run.reason || ''}`,
+  );
+  return [
+    quoted(fitted(lines.join('\n'), budget)),
+    checks.length
+      ? `Latest check output [observation]:\n${quoted(fitted(checks.join('\n'), budget))}`
+      : 'No checks ran for this scope.',
+  ].join('\n');
+}
+
 /**
  * Brief for a reviewer turn. It lists every changed file with its counts, then as many whole
  * patches as fit in 48 KiB, and names the files whose patch had to be left out. A review inside
@@ -400,19 +451,21 @@ export function reviewContext(
   unreadable?: string,
   localEvidence?: number,
   slice = false,
+  challenge = false,
 ): string {
   const lines = [
-    `You are reviewing changes in the project ${projectName}. ${copyLocation(family, directory)}`,
+    `You are ${challenge ? 'challenging the assumptions behind' : 'reviewing'} changes in the project ${projectName}. ${copyLocation(family, directory)}`,
     slice
       ? 'Review the current slice. Later slices may use its exports. Check planned consumers before flagging an unused export.'
       : `Review the current changes in that copy against the base commit ${base}.`,
     readOnlyRules(family, 'check a change against the code around it'),
     'List your findings ordered by severity, most severe first. For each one, name the file and the line, say what is wrong and why it matters, and say what you would change. If you find nothing worth reporting, say so in one sentence.',
-    ...(statesFindings
+    ...(challenge
       ? [
-          'End your reply with one line that reads exactly `Findings: N`, where N is the number of findings you listed. Write `Findings: 0` when there are none.',
+          'Test the assumptions behind the changes against the request. Explain the evidence for each wrong assumption.',
         ]
       : []),
+    ...(statesFindings ? [REVIEW_CHECKLIST] : []),
   ];
   if (files === null) return [...lines, unreadable ?? 'The changes could not be read.'].join('\n');
   if (files.length === 0)
@@ -432,7 +485,9 @@ export function reviewContext(
       ...lines,
       'Changed files [observation]:',
       ...listed,
-      ...(patches.length ? ['Slice patch [observation]:', ...patches] : []),
+      ...(patches.length
+        ? [slice ? 'Slice patch [observation]:' : 'Patch [observation]:', ...patches]
+        : []),
       'Read more with thread_diff in small pages when available. Read surrounding lines as needed.',
     ].join('\n');
   }
@@ -495,26 +550,17 @@ export function askContext(projectName: string, directory: string, family: ChatF
   ].join('\n');
 }
 
-/**
- * Brief for a challenger turn: the assumptions the last answer rests on, and which may not hold.
- * The challenge of a plan slice ends on a count line, since its findings go to the fixer.
- */
+/** A manual challenge examines the answer the person selected. */
 export function challengeContext(
   projectName: string,
   directory: string,
   family: ChatFamily,
   answer: string | null,
-  statesFindings = false,
 ): string {
   const lines = [
     `You are challenging the last answer in a thread about the project ${projectName}. ${copyLocation(family, directory)}`,
     readOnlyRules(family, 'check an assumption'),
     'Name the assumptions the answer rests on, starting with the one that would change it most if it were wrong. For each, say whether it is verified, unverified or wrong, and what evidence would settle it. Keep it under 300 words.',
-    ...(statesFindings
-      ? [
-          'A fixer works from your reply. For each assumption that is wrong, name the file and the line and say what you would change. End your reply with one line that reads exactly `Findings: N`, where N is the number of assumptions you found wrong. Write `Findings: 0` when none is.',
-        ]
-      : []),
   ];
   if (answer === null) return [...lines, 'There is no earlier answer in this thread.'].join('\n');
   const text =

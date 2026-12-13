@@ -14,7 +14,12 @@ export type ScriptedTurn = {
 };
 /** The account a scripted turn runs on: a provider, and its first sign-in (1) or second account (2). */
 export type ScriptedRoute = { family: ChatFamily; account: 1 | 2 };
-export type ScriptedPlan = (task: Task, role: ChatRole, route: ScriptedRoute) => ScriptedTurn;
+export type ScriptedPlan = (
+  task: Task,
+  role: ChatRole,
+  route: ScriptedRoute,
+  checks?: string[],
+) => ScriptedTurn;
 
 const statsFor = (
   turnId: string,
@@ -35,6 +40,12 @@ const statsFor = (
   },
 });
 
+// The controller puts a valid doneWhen example in its orchestrator brief.
+function roleChecks(brief: string): string[] {
+  const id = /"doneWhen":\s*\["([A-Za-z0-9:._-]+)"\]/.exec(brief)?.[1];
+  return id ? [id] : [];
+}
+
 /** One adapter for the controller. It looks up the task the runner is working on for each turn. */
 export function scriptedAdapter(
   family: ChatFamily,
@@ -53,10 +64,15 @@ export function scriptedAdapter(
     ) {
       const task = current();
       const turn: ScriptedTurn = task
-        ? plan(task, request.role, {
-            family,
-            account: request.connection?.billingMode === 'subscription' ? 2 : 1,
-          })
+        ? plan(
+            task,
+            request.role,
+            {
+              family,
+              account: request.connection?.billingMode === 'subscription' ? 2 : 1,
+            },
+            roleChecks(request.systemContext),
+          )
         : { steps: [{ kind: 'text', itemId: 'reply', chunks: ['No task is running.'] }] };
       const inner = createScriptedChatAdapter({ family, turns: [turn.steps] });
       return inner.startTurn(request, (event) => {
@@ -75,7 +91,34 @@ export function scriptedAdapter(
  * findings.
  */
 export function oraclePlan(self: string): ScriptedPlan {
-  return (task, role) => {
+  return (task, role, _route, checks) => {
+    if (role === 'orchestrator') {
+      const plan = {
+        planId: 'p1',
+        goal: task.title,
+        slices: [
+          {
+            id: 1,
+            title: task.title,
+            brief: task.text,
+            files: [],
+            depends: [],
+            difficulty: task.difficulty,
+            readOnly: false,
+            doneWhen: checks ?? [],
+          },
+        ],
+      };
+      return {
+        steps: [
+          {
+            kind: 'text',
+            itemId: 'plan',
+            chunks: [`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``],
+          },
+        ],
+      };
+    }
     if (role !== 'assistant')
       return { steps: [{ kind: 'text', itemId: 'review', chunks: ['No findings.\nFindings: 0'] }] };
     if (!task.solution)

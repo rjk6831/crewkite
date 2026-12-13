@@ -69,6 +69,7 @@ import { McpRegistry } from './mcp-servers.ts';
 import { parsePlan } from './plan.ts';
 import { treeDigest } from './plan-lanes.ts';
 import { stripTurnNotes } from './prompt.ts';
+import { SavedCrews } from './saved-crews.ts';
 import { chatScratchDirectory } from './scratch-folder.ts';
 import type { ChatService, ChatServiceDeps } from './service.ts';
 import {
@@ -1262,6 +1263,70 @@ test('auto handoff moves a message at most once and never to a family at zero', 
   }
 });
 
+test('automatic reviews on the writer family get a fresh session and only the current evidence', async (t) => {
+  const now = createTestClock().now();
+  const adapter = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [
+      [...writes('tax.txt', 'new rate\n'), ...textReply('The writer says to approve.')],
+      textReply('The reviewer agrees.\nFindings: 0'),
+      textReply('Findings: 0'),
+    ],
+  });
+  const thread = standalone(t, {
+    adapters: new Map([['openai', adapter]]),
+    catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+    projectNotes: () => ['A private project note.'],
+  });
+  const { store, service, taskId } = thread;
+  const selection = pick('openai');
+  const crew: ChatCrew = {
+    name: 'Full crew',
+    members: [
+      { role: 'builder', selection },
+      { role: 'reviewer', selection },
+      { role: 'challenger', selection },
+    ],
+  };
+  store.transaction(() => service.configure({ taskId, crew, flightMode: 'glide' }));
+  const ended = next(
+    thread,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^Crew (finished|stopped)/.test((event.payload as { text: string }).text),
+  );
+  assert.equal(thread.send('Set the tax rate.', selection).outcome, 'applied');
+  await ended;
+  const requests = adapter.requests as unknown as ChatTurnRequest[];
+  assert.deepEqual(
+    requests.map(({ role }) => role),
+    ['assistant', 'reviewer', 'challenger'],
+  );
+  const writer = requests[0];
+  assert.ok(writer.systemContext.includes('A private project note.'));
+  assert.equal(thread.read().thread.sessions[0]?.sessionId, `session-${writer.turnId}`);
+  for (const review of requests.slice(1)) {
+    assert.equal(review.readOnly, true);
+    assert.equal(review.resumable, false);
+    assert.equal(review.session, null);
+    assert.deepEqual(review.history, []);
+    assert.deepEqual(review.files, []);
+    assert.doesNotMatch(JSON.stringify(review), /writer says|reviewer agrees|private project note/);
+    assert.match(review.systemContext, /Set the tax rate\./);
+    assert.match(review.systemContext, /^\+new rate$/m);
+    assert.match(review.systemContext, /Keep it simple.*low severity/);
+    assert.match(review.systemContext, /Count each broken rule/);
+    assert.equal(review.systemContext.match(/^- /gm)?.length, 8);
+    assert.match(review.systemContext, /`Findings: N`/);
+    const reader = service.threadReads(taskId, review.scratch.directory, review.turnId);
+    assert.match(reader.diff({}).diff, /^\+new rate$/m);
+    assert.throws(() => reader.turn({ id: writer.turnId }), /Only the current diff/);
+    assert.throws(() => reader.turns({ limit: 1 }), /Only the current diff/);
+    assert.throws(() => reader.live(), /Only the current diff/);
+    assert.throws(() => reader.checks(), /Only the current diff/);
+  }
+});
+
 test('a reviewer turn runs read only with the review brief and the ask policy, whatever the thread allows', {
   timeout: 30000,
 }, async (t) => {
@@ -2276,6 +2341,25 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
   };
   const planReply = (plan: object) =>
     reply(`Two parts.\n\n\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``);
+  const cleanClose = {
+    step: 'finished',
+    retry: false,
+    reviewRounds: 1,
+    fixes: 0,
+    reason: null,
+    closing: 'plan',
+    skipChallenge: false,
+    reviewFindings: 0,
+    challengeFindings: 0,
+  } as const;
+  const challenged = {
+    step: 'finished',
+    closing: 'challenge',
+    reviewFindings: 0,
+    challengeFindings: 0,
+    retry: false,
+    reason: null,
+  } as const;
   const cases = [
     {
       name: 'findings 2 then 0',
@@ -2288,8 +2372,8 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 2 review rounds, 1 fix.',
-      chain: { step: 'finished', reviewRounds: 2, fixes: 1, reason: null },
+      line: 'Crew finished: 2 review rounds, 1 fix. Challenge: 0 findings, no checks ran.',
+      chain: { ...challenged, reviewRounds: 2, fixes: 1 },
     },
     {
       name: 'a failing check goes to the fixer as its message, then the chain goes on',
@@ -2304,8 +2388,8 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 2 review rounds, 2 fixes.',
-      chain: { step: 'finished', reviewRounds: 2, fixes: 2, reason: null },
+      line: 'Crew finished: 2 review rounds, 2 fixes. Challenge: 0 findings. Checks: node gate.mjs (exit 1), node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
+      chain: { ...challenged, reviewRounds: 2, fixes: 2 },
     },
     {
       name: 'a fixer that edits the check script makes the chain ask before the check runs',
@@ -2313,6 +2397,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
       autoHandoff: undefined,
       gate: true,
       edit: true,
+      challenges: [reply('Still short a cent.\nFindings: 1')],
       turns: [
         ['assistant', 'openai'],
         ['fixer', 'openai'],
@@ -2321,8 +2406,8 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 2 review rounds, 2 fixes.',
-      chain: { step: 'finished', reviewRounds: 2, fixes: 2, reason: null },
+      line: 'Crew finished: 2 review rounds, 2 fixes. Challenge: 1 finding. Checks: node gate.mjs (exit 1), node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
+      chain: { ...challenged, reviewRounds: 2, fixes: 2, challengeFindings: 1 },
     },
     {
       name: 'findings 0 at once',
@@ -2333,21 +2418,23 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 1 review round, 0 fixes.',
-      chain: { step: 'finished', reviewRounds: 1, fixes: 0, reason: null },
+      line: 'Crew finished: 1 review round, 0 fixes. Challenge: 0 findings, no checks ran.',
+      chain: { ...challenged, reviewRounds: 1, fixes: 0 },
     },
     {
-      name: 'no findings line',
-      reviews: [reply('Looks fine to me.')],
+      name: 'a missing review count gets one retry and a malformed count stops the crew',
+      reviews: [reply('Looks fine to me.'), reply('Findings: unknown')],
       autoHandoff: undefined,
       turns: [
         ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
         ['reviewer', 'anthropic'],
       ],
       line: 'Crew stopped: the review did not state its findings. Ask for a fix or review again.',
       chain: {
         step: 'stopped',
-        reviewRounds: 1,
+        retry: true,
+        reviewRounds: 0,
         fixes: 0,
         reason: 'The review did not state its findings.',
       },
@@ -2362,8 +2449,8 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'local'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 1 review round, 0 fixes.',
-      chain: { step: 'finished', reviewRounds: 1, fixes: 0, reason: null },
+      line: 'Crew finished: 1 review round, 0 fixes. Challenge: 0 findings, no checks ran.',
+      chain: { ...challenged, reviewRounds: 1, fixes: 0 },
     },
     {
       name: 'limit with handoff off',
@@ -2382,7 +2469,45 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
       },
     },
     {
-      name: 'a plan runs each slice with its review, then one challenge',
+      name: 'findings from the closing review and challenge go to one builder fix',
+      plan: [planReply(twoSlices)],
+      builds: [build(1), build(2), build(2, 'Addressed both reports.')],
+      reviews: [reply('Findings: 0'), reply('Findings: 0'), reply(twoFindings)],
+      challenges: [reply('Rounding starts too early.\nFindings: 1')],
+      autoHandoff: undefined,
+      turns: [
+        ['orchestrator', 'openai'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['reviewer', 'anthropic'],
+        ['challenger', 'google'],
+        ['fixer', 'openai'],
+      ],
+      line: 'Crew finished: 2 slices, 3 reviews, 1 fix. Final review: 2 findings. Challenge: 1 finding. Closing fixes: 1, no checks ran.',
+      chain: { ...cleanClose, fixes: 1, reviewFindings: 2, challengeFindings: 1 },
+      builderAt: 3,
+      card: ['finished', 'done', 'done'],
+    },
+    {
+      name: 'a slice stops after one correction still leaves the count unknown',
+      plan: [planReply(twoSlices)],
+      builds: [build(1)],
+      reviews: [reply('No issue.'), reply('Findings: none')],
+      autoHandoff: undefined,
+      turns: [
+        ['orchestrator', 'openai'],
+        ['assistant', 'openai'],
+        ['reviewer', 'anthropic'],
+        ['reviewer', 'anthropic'],
+      ],
+      line: 'Plan stopped: the review of slice 1 did not state its findings.',
+      chain: null,
+      card: ['stopped', 'failed', 'not-run'],
+    },
+    {
+      name: 'a plan reviews each slice, then reviews and challenges the whole change',
       plan: [planReply(twoSlices)],
       builds: [build(1), build(2)],
       reviews: [reply('Clean.\nFindings: 0'), reply('Clean.\nFindings: 0')],
@@ -2397,11 +2522,11 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['assistant', 'openai'],
         ['reviewer', 'anthropic'],
+        ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 2 slices, 2 reviews, 0 fixes.',
-      // Each slice reviews in its own lane. The thread's chain holds the challenge alone.
-      chain: { step: 'finished', reviewRounds: 0, fixes: 0, reason: null },
+      line: 'Crew finished: 2 slices, 3 reviews, 0 fixes. Final review: 0 findings. Challenge: 0 findings. Closing fixes: 0, no checks ran.',
+      chain: cleanClose,
       builderAt: 4,
       card: ['finished', 'done', 'done'],
     },
@@ -2419,11 +2544,12 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['assistant', 'openai'],
         ['reviewer', 'anthropic'],
+        ['reviewer', 'anthropic'],
         ['challenger', 'google'],
         ['challenger', 'local'],
       ],
-      line: 'Crew finished: 2 slices, 2 reviews, 0 fixes.',
-      chain: { step: 'finished', reviewRounds: 0, fixes: 0, reason: null },
+      line: 'Crew finished: 2 slices, 3 reviews, 0 fixes. Final review: 0 findings. Challenge: 0 findings. Closing fixes: 0, no checks ran.',
+      chain: cleanClose,
       builderAt: 3,
       card: ['finished', 'done', 'done'],
     },
@@ -2441,12 +2567,17 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['reviewer', 'anthropic'],
         ['assistant', 'openai'],
         ['reviewer', 'anthropic'],
+        ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
       line: 'Crew stopped: Google reached its usage limit.',
       chain: {
         step: 'stopped',
-        reviewRounds: 0,
+        reviewRounds: 1,
+        closing: 'plan',
+        skipChallenge: false,
+        retry: false,
+        reviewFindings: 0,
         fixes: 0,
         reason: 'Google reached its usage limit.',
       },
@@ -2469,10 +2600,11 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['assistant', 'openai'],
         ['reviewer', 'anthropic'],
         ['ask', 'openai'],
+        ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 2 slices, 1 review, 0 fixes.',
-      chain: { step: 'finished', reviewRounds: 0, fixes: 0, reason: null },
+      line: 'Crew finished: 2 slices, 2 reviews, 0 fixes. Final review: 0 findings. Challenge: 0 findings. Closing fixes: 0, no checks ran.',
+      chain: cleanClose,
       builderAt: 1,
       card: ['finished', 'done', 'done'],
       // The adapter request that carried the read-only slice.
@@ -2492,10 +2624,11 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         ['orchestrator', 'openai'],
         ['assistant', 'anthropic'],
         ['reviewer', 'anthropic'],
+        ['reviewer', 'anthropic'],
         ['challenger', 'google'],
       ],
-      line: 'Crew finished: 1 slice, 1 review, 0 fixes.',
-      chain: { step: 'finished', reviewRounds: 0, fixes: 0, reason: null },
+      line: 'Crew finished: 1 slice, 2 reviews, 0 fixes. Final review: 0 findings. Challenge: 0 findings. Closing fixes: 0, no checks ran.',
+      chain: cleanClose,
       builderAt: 1,
       card: ['finished', 'done'],
     },
@@ -2620,7 +2753,10 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
             turns:
               'challenges' in row
                 ? row.challenges
-                : [reply('It holds.'), reply('One part waits on the other.')],
+                : [
+                    reply('It holds.\nFindings: 0'),
+                    reply('One part waits on the other.\nFindings: 0'),
+                  ],
           }),
         ],
         [
@@ -2782,12 +2918,16 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
         row.turns,
         row.name,
       );
-      // The challenge after a plan's last slice carries the end challenge mark, and a chain
-      // outside a plan marks no turn.
+      // Only the crew turns on the merged copy carry closing marks.
       assert.deepEqual(
         read.turns.flatMap((turn) => turn.step ?? []),
         planned
-          ? read.turns.filter((turn) => turn.role === 'challenger').map(() => 'end-challenge')
+          ? read.turns.flatMap((turn) => {
+              if (turn.slice !== undefined) return [];
+              if (turn.role === 'reviewer') return ['final-review'];
+              if (turn.role === 'challenger') return ['end-challenge'];
+              return turn.role === 'fixer' ? ['closing-fix'] : [];
+            })
           : [],
         row.name,
       );
@@ -2873,8 +3013,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
             "Slice 1 (medium) assigned to OpenAI (openai-model): Builder, the crew's model.",
             row.name,
           );
-          // No turn ran outside the plan: every turn after the orchestrator is a slice or the
-          // challenge after the last one.
+          // Only the closing review and challenge run outside the slice lanes.
           assert.deepEqual(
             again.turns.map((turn) => [turn.role, turn.slice ?? null]),
             [
@@ -2884,6 +3023,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
               ['reviewer', 1],
               ['assistant', 2],
               ['reviewer', 2],
+              ['reviewer', null],
               ['challenger', null],
             ],
             row.name,
@@ -2891,6 +3031,11 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
           return;
         }
         const asked = adapters.get('openai')?.requests ?? [];
+        if (row.chain?.fixes === 1) {
+          const fix = asked.at(-1);
+          assert.match(fix?.prompt ?? '', /Totals skip tax/);
+          assert.match(fix?.prompt ?? '', /Rounding starts too early/);
+        }
         assert.equal(asked[0]?.role, 'orchestrator', row.name);
         assert.match(asked[0]?.systemContext ?? '', /```json plan/, row.name);
         if ('answered' in row) {
@@ -2999,7 +3144,7 @@ test('the crew chain runs review, fix, second review and challenger, and stops w
       const unchanged = '[conclusion; the copy is unchanged since]';
       for (const text of [
         `CrewKite's brief to the reviewer:\n> Review the current changes.\n\nAnthropic, reviewer (anthropic-model), turn ${review.id} ${unchanged}:\n> Clean.\n> Findings: 0`,
-        `CrewKite's brief to the challenger:\n> Challenge the assumptions behind the last answer.\n\nGoogle, challenger (google-model), turn ${challenge.id} ${unchanged}:\n> It holds.`,
+        `CrewKite's brief to the challenger:\n> Challenge the assumptions behind the changes.\n\nGoogle, challenger (google-model), turn ${challenge.id} ${unchanged}:\n> It holds.\n> Findings: 0`,
       ])
         assert.ok(delta.includes(text), text);
       // After /i-compact the builder's brief heads every crew brief as CrewKite's, never as the
@@ -3073,8 +3218,8 @@ test('plan slices run side by side in their own copies, merge in plan order and 
         // The message queued during the plan, answered once the plan finished.
         [reply('Queued answer.')],
       ],
-      local: [[write('b.txt', 'two\n')], [write('d.txt', 'four\n')]],
-      line: 'Crew finished: 4 slices, 0 reviews, 0 fixes.',
+      local: [[write('b.txt', 'two\n')], [write('d.txt', 'four\n')], [reply('Findings: 0')]],
+      line: 'Crew finished: 4 slices, 1 review, 0 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
       card: ['finished', 'done', 'done', 'done', 'done'],
       files: { 'a.txt': 'one\n', 'b.txt': 'two\n', 'c.txt': 'three\n', 'd.txt': 'four\n' },
     },
@@ -3090,7 +3235,7 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       compacted: true,
       // The clean c.txt merges only after the resolve turn ends done.
       local: [[write('net.mjs', 'two\n'), write('c.txt', 'clean\n')], [reply('Fixed the totals.')]],
-      line: 'Crew finished: 2 slices, 3 reviews, 2 fixes.',
+      line: 'Crew finished: 2 slices, 4 reviews, 2 fixes. Final review: 0 findings. Closing fixes: 0, no checks ran.',
       card: ['finished', 'done', 'done'],
       files: { 'net.mjs': 'one\ntwo\n', 'c.txt': 'clean\n' },
       conflict: true,
@@ -3116,10 +3261,11 @@ test('plan slices run side by side in their own copies, merge in plan order and 
         [write('shape/keep.txt', 'first slice\n')],
         edits ? [write('shape/keep.txt', 'resolved\n'), reply('Merged.')] : [reply('No edit.')],
         [write('dependent.txt', 'third slice\n')],
+        [reply('Findings: 0')],
       ],
       local: [[write('shape', 'second slice\n')]],
       line: edits
-        ? 'Crew finished: 3 slices, 0 reviews, 1 fix.'
+        ? 'Crew finished: 3 slices, 1 review, 1 fix. Final review: 0 findings. Closing fixes: 0, no checks ran.'
         : 'Plan stopped: slice 2 did not merge: the resolve turn left no file changes. Run it again from the plan card.',
       card: edits ? ['finished', 'done', 'done', 'done'] : ['stopped', 'done', 'failed', 'not-run'],
       files: {
@@ -3156,7 +3302,7 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       slices: [{ ...slice(1, 'hard'), readOnly: true }],
       openai: [],
       local: [[reply('Read it.')]],
-      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes.',
+      line: 'Crew finished: 1 slice, 0 reviews, 0 fixes, no checks ran.',
       card: ['finished', 'done'],
       files: { 'NOTES.md': 'a file now\n' },
       linked: true,
@@ -3384,7 +3530,10 @@ test('plan slices run side by side in their own copies, merge in plan order and 
       const after = thread.read();
       assert.deepEqual(
         after.turns.slice(5).map((turn) => [turn.role, turn.state]),
-        [['orchestrator', 'done']],
+        [
+          ['reviewer', 'done'],
+          ['orchestrator', 'done'],
+        ],
         row.name,
       );
       assert.ok(!after.messages.some((message) => message.text.startsWith('Plan stopped')));
@@ -5631,12 +5780,13 @@ test('a queued main message starts after the plan finishes its end challenge', {
     turns: [
       ownershipPlan(false),
       writes('a.txt', 'Built it.\n'),
+      textReply('Findings: 0'),
       textReply('Answered the follow-up.'),
     ],
   });
   const anthropic = createScriptedChatAdapter({
     family: 'anthropic',
-    turns: [textReply('It holds.')],
+    turns: [textReply('It holds.\nFindings: 0')],
   });
   const thread = standalone(t, {
     adapters: new Map([
@@ -5687,7 +5837,7 @@ test('a queued main message starts after the plan finishes its end challenge', {
   const held = thread.read();
   assert.equal(held.thread.plan?.phase, 'running');
   assert.equal(held.thread.queued.length, 1);
-  assert.equal(held.turns.length, 3);
+  assert.equal(held.turns.length, 4);
 
   const replied = next(
     thread,
@@ -5705,10 +5855,12 @@ test('a queued main message starts after the plan finishes its end challenge', {
   assert.equal(after.thread.queued.length, 0);
   assert.deepEqual(
     after.turns.map((turn) => turn.state),
-    ['done', 'done', 'done', 'done'],
+    ['done', 'done', 'done', 'done', 'done'],
   );
   const lines = after.messages.map((message) => message.text);
-  const finished = lines.indexOf('Crew finished: 1 slice, 0 reviews, 0 fixes.');
+  const finished = lines.indexOf(
+    'Crew finished: 1 slice, 1 review, 0 fixes. Final review: 0 findings. Challenge: 0 findings. Closing fixes: 0, no checks ran.',
+  );
   assert.ok(finished >= 0);
   assert.ok(lines.indexOf('One follow-up.') > finished);
 });
@@ -7016,7 +7168,9 @@ test('a builder turn in Balanced runs the gate, each failure goes to the fixer o
     ),
   );
   assert.equal(answered.outcome, 'applied');
-  assert.equal(await ended, 'Crew finished: 1 review round, 2 fixes.');
+  const finish =
+    'Crew finished: 1 review round, 2 fixes. Checks: node gate.mjs (exit 1), node gate.mjs (exit 1), node gate.mjs (exit 1). Log in the thread.';
+  assert.equal(await ended, finish);
 
   const read = thread.read();
   assert.deepEqual(
@@ -7041,7 +7195,7 @@ test('a builder turn in Balanced runs the gate, each failure goes to the fixer o
     'Checks failed: node gate.mjs. The fixer runs on their output.',
     'Checks failed: node gate.mjs. The fixer runs on their output.',
     'Checks failed: node gate.mjs. They still fail after 2 fixes, so the chain goes on.',
-    'Crew finished: 1 review round, 2 fixes.',
+    finish,
   ]);
 });
 
@@ -7124,12 +7278,15 @@ test('the gate total stops the open check and nothing goes on until its process 
       assert.deepEqual(thread.lines(), []);
       assert.equal(thread.read().turns.length, 1);
 
-      const ended = thread.line(/^Crew (finished|stopped)/);
+      const ended = thread.line(/^(Crew stopped|Solo finished)/);
       launches[0].close(proven, null);
       const over =
         'The checks after this turn reached their 15-minute total, so this one did not finish.';
       if (proven) {
-        assert.equal(await ended, 'Crew finished: 0 review rounds, 1 fix.');
+        assert.equal(
+          await ended,
+          'Solo finished: 0 review rounds, 1 fix. Checks: node first.mjs (failed), node second.mjs (failed), node first.mjs (exit 0), node second.mjs (exit 0). Log in the thread.',
+        );
         const read = thread.read();
         assert.deepEqual(
           read.thread.checks?.runs.map((run) => [run.label, run.status, run.reason]),
@@ -7208,6 +7365,9 @@ test('a copy that needs preparing and whose preparation fails runs no checks and
     },
   });
   const { store, taskId, root, clock } = thread;
+  store.transaction(() =>
+    new SavedCrews(store.db, () => new Date(0).toISOString()).setSoloReview(false),
+  );
   const id = `prp_${'0'.repeat(25)}2`;
   late.preparer = new DependencyPreparer({
     store,
@@ -7353,6 +7513,9 @@ test('a stale dependency copy blocks the gate with its line and starts no repair
         },
       });
       const { store, taskId, root, clock } = thread;
+      store.transaction(() =>
+        new SavedCrews(store.db, () => new Date(0).toISOString()).setSoloReview(false),
+      );
       const id = `prp_${'0'.repeat(25)}1`;
       late.preparer = new DependencyPreparer({
         store,
@@ -7484,7 +7647,7 @@ test("a slice's gate runs in its own copy before the merge, a failure repairs wi
         'Checks passed in slice 1: node gate.mjs.',
         'Slice 1 finished: 1 file merged.',
         'Checks passed after slice 1 merged: node gate.mjs.',
-        'Crew finished: 1 slice, 0 reviews, 1 fix.',
+        'Crew finished: 1 slice, 1 review, 1 fix. Final review: 0 findings. Closing fixes: 0. Checks: node gate.mjs (exit 1), node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
       ],
       card: ['finished', 'done'],
       runs: [
@@ -7536,7 +7699,7 @@ test("a slice's gate runs in its own copy before the merge, a failure repairs wi
         'Checks passed in slice 1: node gate.mjs.',
         'Slice 1 finished: 1 file merged.',
         'Checks passed after slice 1 merged: node gate.mjs.',
-        'Crew finished: 1 slice, 1 review, 0 fixes.',
+        'Crew finished: 1 slice, 2 reviews, 0 fixes. Final review: 0 findings. Closing fixes: 0. Checks: node gate.mjs (exit 0), node gate.mjs (exit 0). Log in the thread.',
       ],
       card: ['finished', 'done'],
       runs: [
@@ -7551,7 +7714,8 @@ test("a slice's gate runs in its own copy before the merge, a failure repairs wi
       const plan = await lanePlan(t, {
         slices: 1,
         gate: row.gate,
-        openai: 'openai' in row ? [...row.openai] : [writes('a.txt', 'one\n')],
+        openai:
+          'openai' in row ? [...row.openai] : [writes('a.txt', 'one\n'), textReply('Findings: 0')],
         local: [...row.local],
         ...('prepared' in row ? { prepared: row.prepared } : {}),
         ...('policy' in row ? { policy: row.policy } : {}),

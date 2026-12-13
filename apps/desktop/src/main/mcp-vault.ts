@@ -82,10 +82,12 @@ export class McpVault {
 
   state(): McpState {
     const file = this.load();
-    const encrypted = storageUsable(this.storage);
+    const encrypted = file.servers.some((server) => server.blob)
+      ? storageUsable(this.storage)
+      : null;
     return {
       encrypted,
-      ...(encrypted ? {} : { reason: NO_KEYCHAIN }),
+      ...(encrypted === false ? { reason: NO_KEYCHAIN } : {}),
       servers: file.servers.map((server) => ({
         name: server.name,
         command: server.command,

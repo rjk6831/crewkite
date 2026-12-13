@@ -232,6 +232,7 @@ export function App(props: AppProps) {
   const [modelPick, setModelPick] = useState<ModelPick>({ filter: '', index: 0, efforts: {} });
   // The crews saved in the desktop, read again each time /crew opens.
   const [savedCrews, setSavedCrews] = useState<SavedCrewsRead | null>(null);
+  const [soloReview, setSoloReview] = useState<boolean | null>(null);
   const [crewIndex, setCrewIndex] = useState(0);
   const taskRef = useRef<string | null>(null);
   taskRef.current = taskId;
@@ -464,6 +465,7 @@ export function App(props: AppProps) {
         setView('crew');
         // The list starts on the thread's crew, else on the default for new threads.
         const read = await client.readCrews();
+        setSoloReview(read.soloReview ?? true);
         setSavedCrews(read);
         const listed = crewChoices(store, read.crews);
         const at = listed.findIndex((choice) => choice.name === thread?.crew?.name);
@@ -1140,7 +1142,14 @@ export function App(props: AppProps) {
         return h(CrewView, {
           thread,
           colors,
-          choices: listed,
+          choices: listed.map((choice) =>
+            choice.id === 'preset:Solo' && soloReview !== null
+              ? {
+                  ...choice,
+                  hint: `Self-review ${soloReview ? 'on' : 'off'} in Balanced and Glide.`,
+                }
+              : choice,
+          ),
           defaultId: savedCrews ? defaultChoiceId(listed, savedCrews.defaultCrew) : null,
           selected: clampIndex(crewIndex, listed.length),
         });
