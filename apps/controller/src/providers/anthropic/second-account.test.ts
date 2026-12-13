@@ -336,6 +336,18 @@ test('the mode check refuses an API sign-in and the same account twice', async (
   second = { authMethod: 'claude.ai', email: 'second@example.test' };
   assert.equal((await run('ProveConnection', { connectionId })).outcome, 'applied');
   assert.equal(controller.store.connection(connectionId)?.identity, 'second@example.test');
+  const result = await controller.execute(
+    {
+      protocol: 1,
+      key: 'cmd_01KA0000000000000000000066',
+      actor: { kind: 'desktop', id: 'desktop' },
+      command: 'ReadConnections',
+      payload: {},
+    },
+    'local-owner',
+  );
+  assert(result.data?.kind === 'connections');
+  assert.equal(result.data.primaryIdentities?.anthropic, own.email);
 });
 
 test('a new second sign-in populates its gauge and notifies the open window', async (t) => {

@@ -72,6 +72,18 @@ export function usageText(usage: AccountUsage): string {
   return `${usage.label ? `${usage.label} · ` : ''}${amount}${reset}`;
 }
 
+function AccountIdentity({ identity }: { identity: string }) {
+  return (
+    <>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut text from the title */}
+      <span className="st-truncate st-identity" title={identity} tabIndex={0}>
+        {identity}
+      </span>
+      {' · '}
+    </>
+  );
+}
+
 /**
  * The accounts of one provider: its first sign-in, a second subscription account, and the API
  * connections that bill through the same client. Each runs in a client profile of its own. An API
@@ -102,6 +114,7 @@ export function ProviderAccounts({
   const heading = useRef<HTMLHeadingElement>(null);
   const name = familyName(family);
   const second = secondAccount(read, family);
+  const primaryIdentity = firstSignedIn && read?.primaryIdentities?.[family];
   const apis = (read?.connections ?? []).filter(
     (connection) => connection.family === family && isApiConnection(connection),
   );
@@ -170,8 +183,9 @@ export function ProviderAccounts({
                 <div className="st-field">
                   <span className="st-name">{accountName(name, 1)}</span>
                   <small className="st-hint">
+                    {primaryIdentity && <AccountIdentity identity={primaryIdentity} />}
                     {CONNECTION_COPY.subscriptionLabel} ·{' '}
-                    {firstSignedIn ? 'Signed in' : 'Not signed in'} · The sign-in in this card
+                    {firstSignedIn ? 'Signed in' : 'Not signed in'}
                   </small>
                 </div>
               </div>
@@ -451,15 +465,7 @@ export function AccountRow({
             {second && <span className="st-pill">{CONNECTION_COPY.preview}</span>}
           </span>
           <small className="st-hint">
-            {second && connection.identity && (
-              <>
-                {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut text from the title */}
-                <span className="st-truncate st-identity" title={connection.identity} tabIndex={0}>
-                  {connection.identity}
-                </span>
-                {' · '}
-              </>
-            )}
+            {second && connection.identity && <AccountIdentity identity={connection.identity} />}
             {status}
           </small>
         </div>

@@ -179,6 +179,34 @@ test('a different identity is accepted and kept on the connection', async (t) =>
   assert.equal(controller.store.connection(id)?.identity, 'two@example.test');
 });
 
+test('only the desktop account list shows the primary identity from the last comparison', async (t) => {
+  const { controller, id, run, command, clock } = await withHomes(t, (own) => ({
+    'codex-home': { account: chatgpt('one@example.test') },
+    [own]: { account: chatgpt('two@example.test') },
+  }));
+  const read = async (kind: 'desktop' | 'cli') => {
+    const answer = await controller.execute(
+      {
+        ...command('ReadConnections', {}),
+        actor: { kind, id: kind },
+      },
+      'local-owner',
+    );
+    assert(answer.data?.kind === 'connections');
+    return answer.data.primaryIdentities?.openai;
+  };
+  assert.equal(await read('desktop'), undefined);
+  await run('ProveConnection', { connectionId: id });
+  assert.equal(await read('desktop'), 'one@example.test');
+  assert.equal(await read('cli'), undefined);
+  controller.connectedNow('openai');
+  assert.equal(await read('desktop'), undefined);
+  await run('ProveConnection', { connectionId: id });
+  assert.equal(await read('desktop'), 'one@example.test');
+  controller.store.transaction(() => controller.store.markSignedOut('openai', clock.now()));
+  assert.equal(await read('desktop'), undefined);
+});
+
 test('a second account reads its own usage and credits, and a connection with no reading has no row', async (t) => {
   const { controller, id, run } = await withHomes(t, (own) => ({
     [own]: { account: chatgpt('two@example.test'), limits: limits(25) },

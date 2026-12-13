@@ -1249,9 +1249,18 @@ export class Controller {
   private async anthropicSameAsPrimary(connection: Connection): Promise<boolean> {
     if (connection.family !== 'anthropic') return false;
     const own = this.store.connection(connection.connectionId)?.identity;
-    if (!own) return false;
-    const primary = (await this.anthropicAuthStatus(null, true))?.identity;
-    return primary !== undefined && primary.toLowerCase() === own.toLowerCase();
+    return this.connections().comparePrimary(
+      'anthropic',
+      connection.connectionId,
+      own,
+      async () => {
+        const status = await this.anthropicAuthStatus(null, true);
+        return {
+          identity: status?.identity,
+          subscription: !!status && authStatusMode(status) === 'subscription',
+        };
+      },
+    );
   }
 
   private connectionUsageRuntime?: AnthropicConnectionUsage;
@@ -2144,6 +2153,7 @@ export class Controller {
    */
   connectedNow(family: 'openai' | 'anthropic' | 'google' | 'local') {
     if (this.closed) return;
+    if (family === 'openai' || family === 'anthropic') this.connections().forgetPrimary(family);
     if (family === 'openai') this.openAiConnects++;
     this.store.transaction(() => {
       this.store.markConnectedOnce(family);

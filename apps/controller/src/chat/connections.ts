@@ -290,6 +290,8 @@ export type ConnectionClient = {
   sameAsPrimary?: (connection: Connection) => Promise<boolean>;
 };
 
+type PrimaryLabel = { connectionId: string; identity?: string; epoch: number };
+
 /**
  * The connection records and the person's assignments. Keeping a connection, assigning it and
  * permission to run stay three facts: a restart restores the first two and never the third.
@@ -325,11 +327,54 @@ export class Connections {
     this.dropGrants = deps.dropGrants ?? (() => {});
   }
 
+  // The first sign-in has no connection row. Its label lasts only for this controller session.
+  private readonly primary = new Map<ConnectionFamily, PrimaryLabel>();
+
+  forgetPrimary(family: ConnectionFamily) {
+    this.primary.delete(family);
+  }
+
+  async comparePrimary(
+    family: ConnectionFamily,
+    connectionId: string,
+    second: string | null | undefined,
+    read: () => Promise<{ identity?: string | null; subscription: boolean }>,
+  ): Promise<boolean> {
+    this.primary.delete(family);
+    if (!second) return false;
+    // A reconnect during the read drops this row. A late result can only fill the old row.
+    const row: PrimaryLabel = {
+      connectionId,
+      epoch: this.store.usageEpoch(family),
+    };
+    if (!this.store.signedOut(family)) this.primary.set(family, row);
+    const { identity, subscription } = await read();
+    if (!identity) return false;
+    const same = identity.toLowerCase() === second.toLowerCase();
+    if (!same && subscription && identity.length <= 320) row.identity = identity;
+    return same;
+  }
+
+  private primaryIdentities(connections: Connection[]) {
+    const labels: NonNullable<ConnectionsRead['primaryIdentities']> = {};
+    for (const [family, row] of this.primary) {
+      if (
+        !row.identity ||
+        row.epoch !== this.store.usageEpoch(family) ||
+        this.store.signedOut(family)
+      )
+        continue;
+      if (connections.some((c) => c.connectionId === row.connectionId && c.readiness === 'ready'))
+        labels[family] = row.identity;
+    }
+    return labels;
+  }
+
   /**
    * The connections, the given thread's assignments, the spend on each API connection and this
    * month's budgets. Spend comes from the turns that ran there, in every thread.
    */
-  read(taskId?: string): ConnectionsRead {
+  read(taskId?: string, desktop = false): ConnectionsRead {
     if (taskId !== undefined && !this.store.get('task', taskId))
       throw new ConnectionsRefused('task-not-found', 'Choose a registered thread.');
     const connections = this.store.connections();
@@ -374,7 +419,15 @@ export class Connections {
     });
     const usage = this.store.connectionUsage();
     const budgets = readBudgets(this.store, connections, this.now(), this.timeZone);
-    return { connections, assignments, spend, loginLines, usage, budgets };
+    return {
+      connections,
+      assignments,
+      spend,
+      loginLines,
+      usage,
+      budgets,
+      ...(desktop && !taskId ? { primaryIdentities: this.primaryIdentities(connections) } : {}),
+    };
   }
 
   /**
@@ -740,7 +793,10 @@ export function connectionsCommand(
     if (command.command === 'ReadConnections')
       return {
         outcome: 'applied',
-        data: { kind: 'connections', ...connections.read(command.payload.taskId) },
+        data: {
+          kind: 'connections',
+          ...connections.read(command.payload.taskId, command.actor?.kind === 'desktop'),
+        },
       };
     if (command.command === 'AddConnection')
       return {

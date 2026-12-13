@@ -267,6 +267,13 @@ export const ApiBudgetsSchema = z.strictObject({
 export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
 
 export const ConnectionsReadSchema = z.strictObject({
+  /** The first sign-ins seen during the last duplicate check, for the desktop account list. */
+  primaryIdentities: z
+    .strictObject({
+      openai: z.string().min(1).max(320).optional(),
+      anthropic: z.string().min(1).max(320).optional(),
+    })
+    .optional(),
   connections: z
     .array(ConnectionSchema)
     .max(MAX_CONNECTIONS)

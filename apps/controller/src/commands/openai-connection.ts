@@ -128,9 +128,10 @@ export class OpenAiConnectionCommands {
   async openAiSameAsPrimary(this: Controller, connection: Connection): Promise<boolean> {
     if (connection.family !== 'openai' || connection.billingMode !== 'subscription') return false;
     const own = heldFor(this).identities.get(connection.connectionId);
-    if (!own) return false;
-    const primary = await this.readOpenAiHome(null);
-    return !!primary?.identity && primary.identity === own;
+    return this.connections().comparePrimary('openai', connection.connectionId, own, async () => {
+      const status = await this.readOpenAiHome(null);
+      return { identity: status?.identity, subscription: status?.mode === 'subscription' };
+    });
   }
 
   /**
