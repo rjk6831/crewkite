@@ -621,6 +621,7 @@ test('a tool keeps the exact request and the source of its answer, even when the
     assert.equal(decision.detail, 'ls');
     assert.equal(decision.answeredBy, row.by);
     assert.equal(answerNote(decision, call.toolKind), row.note);
+    assert.equal(answerNote(decision), row.note);
   }
 });
 

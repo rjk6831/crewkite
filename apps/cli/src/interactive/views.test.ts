@@ -227,6 +227,40 @@ test('each interactive view draws a scripted thread in colour and without it und
       ],
     },
     {
+      name: 'the terminal keeps the command, the choice and the rule that allowed it',
+      view: (colors) => {
+        const ask = answered.turn.blocks.find((block) => block.kind === 'permission');
+        assert(ask);
+        const approved = {
+          ...ask,
+          callId: null,
+          question: 'Run?',
+          detail: 'git status',
+          answeredBy: 'policy' as const,
+        };
+        const cancelled = { ...ask, id: 'permission:later', choice: 'cancelled' };
+        const blocks = [approved, cancelled];
+        return rows([{ ...answered, turn: { ...answered.turn, blocks } }], colors);
+      },
+      shows: ['git status', 'Allow once', 'Allowed by the Permissions policy', 'Not run.'],
+    },
+    {
+      name: 'only successful calls share a check in the terminal',
+      view: (colors) => {
+        const tool = answered.turn.blocks.find((block) => block.kind === 'tool');
+        assert(tool);
+        const blocks = (['ok', 'ok', 'error', 'running'] as const).map((status, index) => ({
+          ...tool,
+          id: `tool:${index}`,
+          title: `Command ${index}`,
+          toolKind: 'command' as const,
+          status,
+        }));
+        return rows([{ ...answered, turn: { ...answered.turn, blocks, ended: false } }], colors);
+      },
+      shows: ['2 commands', '✗ Command 2', '… Command 3'],
+    },
+    {
       name: 'thread after the answer',
       view: (colors) => rows(done, colors),
       shows: ['Answered: Allow once', '✓ Edit net.mjs', 'Done.'],

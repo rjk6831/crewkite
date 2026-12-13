@@ -22,6 +22,8 @@ import {
   type ThreadItem,
 } from '../../../desktop/src/renderer/thread/thread-state.ts';
 import {
+  answerNote,
+  automatic,
   type Block,
   briefLabel,
   roleLabels,
@@ -269,6 +271,12 @@ export function PermissionPrompt({
 }) {
   const answered = block.choice !== null;
   const chosen = block.options.find((option) => option.id === block.choice);
+  const result =
+    block.choice === 'cancelled'
+      ? 'Not run. The turn ended before an answer.'
+      : automatic(block)
+        ? `${chosen?.label ?? block.choice}. ${answerNote(block)}`
+        : `Answered: ${answerNote(block)}`;
   return h(
     Box,
     {
@@ -280,11 +288,7 @@ export function PermissionPrompt({
     h(Text, { bold: true }, safeText(block.question)),
     block.detail ? h(Text, { color: colors.muted }, safeText(block.detail)) : null,
     answered
-      ? h(
-          Text,
-          { color: colors.muted },
-          `Answered: ${safeText(chosen?.label ?? block.choice ?? '')}`,
-        )
+      ? h(Text, { color: colors.muted }, safeText(result))
       : h(
           Text,
           null,
@@ -366,10 +370,10 @@ export function TurnCard({
   policy: ChatThread['permissionPolicy'] | null;
   showThinking: boolean;
 }) {
-  const laid = viewBlocks(turn.blocks, turn.ended);
+  const laid = viewBlocks(turn.blocks, turn.ended, 'inline');
   const blockNode = (item: ReturnType<typeof viewBlocks>[number]): ReactNode => {
     if (item.kind === 'run')
-      return h(Text, { key: item.id, color: colors.muted }, `✓ ${runLabel(item)}`);
+      return h(Text, { key: item.id, color: colors.muted }, `✓ ${runLabel(item, 'inline')}`);
     switch (item.kind) {
       case 'text':
         return h(Markdown, { key: item.id, text: item.text, colors, width: width - 2 });

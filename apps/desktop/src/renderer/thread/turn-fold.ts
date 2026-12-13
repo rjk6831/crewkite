@@ -47,6 +47,7 @@ export type PermissionBlock = {
   id: string;
   requestId: string;
   callId: string | null;
+  toolKind?: ChatToolKind;
   question: string;
   detail: string | null;
   options: ChatPermissionOption[];
@@ -196,13 +197,14 @@ export const automatic = (block: PermissionBlock) =>
   block.answeredBy !== 'person';
 
 /** The person's choice, or the rule that answered for them. */
-export function answerNote(block: PermissionBlock, toolKind?: ChatToolKind): string {
+export function answerNote(block: PermissionBlock, toolKind = block.toolKind): string {
   const chosen = block.options.find((option) => option.id === block.choice);
   if (!automatic(block)) return chosen?.label ?? block.choice ?? '';
   if (chosen?.kind === 'deny') return 'Declined: this turn only reads';
   if (block.answeredBy === 'thread-grant') return 'Allowed for this thread';
   if (block.answeredBy === 'policy') return 'Allowed by the Permissions policy';
   if (block.answeredBy === 'read-only') return 'Allowed: read-only command in the scratch copy';
+  if (!toolKind) return 'Allowed by the flight mode';
   return toolKind === 'command'
     ? 'Allowed: read-only command in the scratch copy'
     : 'Allowed: edit inside the scratch copy';
@@ -287,7 +289,13 @@ function shownByRequest(blocks: readonly Block[]): Set<string> {
 }
 
 /** The blocks of a turn as the thread lays them out. Only the view changes; the turn stays as is. */
-export function viewBlocks(blocks: readonly Block[], ended: boolean): (Block | ToolRun)[] {
+export function viewBlocks(
+  blocks: readonly Block[],
+  ended: boolean,
+  layout: 'expandable' | 'inline' = 'expandable',
+): (Block | ToolRun)[] {
+  // The terminal has no disclosure control. Keep decisions and changes on their own lines.
+  const inline = layout === 'inline';
   const hidden = shownByRequest(blocks);
   // An answer can arrive ahead of its call. Match only explicit ids and keep every
   // answer. An unrelated request must never look like permission for this command.
@@ -299,7 +307,7 @@ export function viewBlocks(blocks: readonly Block[], ended: boolean): (Block | T
     const entries = decisions.get(`tool:${block.callId}`);
     if (entries) {
       entries.push(block);
-      hidden.add(block.id);
+      if (!inline) hidden.add(block.id);
     }
   }
 
@@ -318,19 +326,19 @@ export function viewBlocks(blocks: readonly Block[], ended: boolean): (Block | T
     if (
       blank(block, ended) ||
       hidden.has(block.id) ||
-      block.kind === 'compacted' ||
+      (!inline && block.kind === 'compacted') ||
       (block.kind === 'notice' && block.trace)
     )
       continue;
     if (block.kind === 'tool') {
       const entries = decisions.get(block.id);
-      const tool = entries?.length ? { ...block, decisions: entries } : block;
+      const tool = !inline && entries?.length ? { ...block, decisions: entries } : block;
       // A running subagent has its own controls and a live list of actions.
-      if (tool.subagents) {
+      if (tool.subagents || (inline && (entries?.length || tool.diff || tool.status !== 'ok'))) {
         close();
         laid.push(tool);
       } else run.push(tool);
-    } else if (block.kind === 'permission' && answered(block)) run.push(block);
+    } else if (!inline && block.kind === 'permission' && answered(block)) run.push(block);
     else {
       close();
       laid.push(block);
@@ -352,7 +360,10 @@ function operation(tool: ToolBlock): ChatToolKind | 'list' {
   return tool.toolKind;
 }
 
-export function runLabel({ tools, deniedRequests }: ToolRun): string {
+export function runLabel(
+  { tools, deniedRequests }: ToolRun,
+  layout: 'expandable' | 'inline' = 'expandable',
+): string {
   const statuses = { running: 0, error: 0, denied: 0, stopped: 0, ok: 0 };
   const counts = { read: 0, list: 0, search: 0, edit: 0, command: 0, other: 0 };
   for (const tool of tools) {
@@ -372,7 +383,8 @@ export function runLabel({ tools, deniedRequests }: ToolRun): string {
       .filter(Boolean)
       .join(', ');
   const { read, list, search, edit, command, other } = counts;
-  if (command > 1 && command === tools.length) return 'Ran commands';
+  if (command > 1 && command === tools.length)
+    return layout === 'inline' ? `Ran ${command} commands` : 'Ran commands';
   const number = (value: number, noun: string) => `${value} ${noun}${value === 1 ? '' : 's'}`;
   const parts = [
     read && `read ${number(read, 'file')}`,
@@ -469,6 +481,7 @@ export function applyEvent(view: TurnView, event: AgentEvent): TurnView {
           id,
           requestId: event.requestId,
           callId: event.callId,
+          ...(event.kind ? { toolKind: event.kind } : {}),
           question: event.question,
           detail: event.detail,
           options: event.options,
