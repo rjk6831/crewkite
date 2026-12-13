@@ -39,6 +39,7 @@ import { familyName } from '../components.tsx';
 import { ContextGauge } from '../context-gauge.tsx';
 import { lastSeen, observeOpenConnection } from '../local-setup-flow.ts';
 import { provide } from '../palette/actions.ts';
+import { useChatSize } from '../settings/chat-size.ts';
 import { CHARGES_APPLY } from '../settings/connection-view.ts';
 import { firstAnswer, flightModes, preferredSelection } from '../settings/preferences.ts';
 import { SetChip, useSetChip } from './account-set.tsx';
@@ -187,6 +188,7 @@ export function Composer({
   /** A new thread's billing choices, the ones its Crew tab edits, so the crew pill can name them. */
   draftBilling?: DraftBillingControls;
 }) {
+  const size = useChatSize();
   const draftKey = taskId ?? 'new';
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [files, setFiles] = useState<ComposerFile[]>([]);
@@ -334,13 +336,13 @@ export function Composer({
     },
   });
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the box resizes when its text changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the box resizes when its text or type size changes
   useEffect(() => {
     const element = field.current;
     if (!element) return;
     element.style.height = 'auto';
     element.style.height = `${Math.min(element.scrollHeight, 200)}px`;
-  }, [text]);
+  }, [text, size]);
 
   // Keep the saved model on screen until the controller accepts the change.
   async function select(next: ChatModelSelection) {
@@ -665,7 +667,7 @@ export function Composer({
   }
 
   return (
-    <div className="th-composer-wrap">
+    <div className="th-composer-wrap" data-chat-size={size}>
       <form
         className={dropping ? 'th-composer is-dropping' : 'th-composer'}
         onSubmit={(event) => void submit(event)}

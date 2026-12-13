@@ -8,6 +8,7 @@ import type { ThreadSource } from '../thread/commands.ts';
 import { effortLevels, shownEffort } from '../thread/model-groups.ts';
 import { EffortSelect } from '../thread/model-picker.tsx';
 import { InfoMark } from '../thread/role-info.tsx';
+import { chatSizes, setChatSize, useChatSize } from './chat-size.ts';
 import {
   handoffModes,
   permissionInfo,
@@ -160,6 +161,7 @@ export function GeneralCard({
   /** The header the connection read follows. */
   changed?: unknown;
 }) {
+  const size = useChatSize();
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [saved, setSaved] = useState<ThreadDefaults>(() => readThreadDefaults());
   const change = (next: ThreadDefaults) => {
@@ -172,7 +174,6 @@ export function GeneralCard({
     <section className="st-card" aria-labelledby="settings-general">
       <header className="st-card-head">
         <h2 id="settings-general">General</h2>
-        <span className="st-detail">Applies to new threads</span>
       </header>
       <div className="st-rows">
         <div className="st-row">
@@ -198,8 +199,8 @@ export function GeneralCard({
               Permissions <InfoMark {...permissionInfo[saved.permissionPolicy]} />
             </span>
             <small className="st-hint">
-              {permissionPolicies.find(({ id }) => id === saved.permissionPolicy)?.title} Each
-              thread can change it under Thread in the inspector.
+              {permissionPolicies.find(({ id }) => id === saved.permissionPolicy)?.title} New
+              threads start here. Change it under Thread in the inspector.
             </small>
           </label>
           <div className="st-controls">
@@ -268,6 +269,30 @@ export function GeneralCard({
                     onChange={() => onTheme(name)}
                   />
                   {name === 'dark' ? 'Dark' : name === 'light' ? 'Light' : 'System'}
+                </label>
+              ))}
+            </fieldset>
+          </div>
+        </div>
+        <div className="st-row" data-chat-size={size}>
+          <span className="st-field">
+            <span className="st-name" id="settings-chat-size">
+              Chat text size
+            </span>
+            <small className="st-chat-sample">Messages and drafts in every thread.</small>
+          </span>
+          <div className="st-controls">
+            <fieldset className="st-segment" aria-labelledby="settings-chat-size">
+              {chatSizes.map((name) => (
+                <label key={name} className={size === name ? 'is-on' : undefined}>
+                  <input
+                    type="radio"
+                    name="settings-chat-size"
+                    value={name}
+                    checked={size === name}
+                    onChange={() => setChatSize(name)}
+                  />
+                  {name}
                 </label>
               ))}
             </fieldset>

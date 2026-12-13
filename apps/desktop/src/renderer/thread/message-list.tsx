@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { familyName } from '../components.tsx';
+import { useChatSize } from '../settings/chat-size.ts';
 import { AttachmentChips, chipOf, FileChips } from './attach.tsx';
 import { FailureLine, PermissionCard, ThinkingCard, ToolCard } from './cards.tsx';
 import { Markdown } from './markdown.tsx';
@@ -24,7 +25,7 @@ import type { ThreadItem, TurnView } from './thread-state.ts';
 import { TurnChip } from './turn-chip.tsx';
 import { blankTurn, briefLabel, replySource, type TurnIdentity, viewBlocks } from './turn-fold.ts';
 import { TurnStats } from './turn-stats.tsx';
-import { layoutRows, mountPlan, rowTop, rowWindow } from './virtual-window.ts';
+import { layoutRows, mountPlan, ROW_GAP, rowTop, rowWindow } from './virtual-window.ts';
 
 /**
  * `OpenAI · large-1 · Ultra`, after the family mark. A default effort is left out: the client
@@ -292,12 +293,17 @@ export function MessageList({
 
   // A long thread mounts only the rows near the view. A row's height is known once it has been
   // drawn, and the rest use an estimate. See virtual-window.ts.
+  const size = useChatSize();
+  const gap = size === 'Small' ? 12 : ROW_GAP;
   const measured = useRef(new Map<string, number>());
   const [version, setVersion] = useState(0);
   const [, setTick] = useState(0);
   const keys = useMemo(() => items.map((item) => item.key), [items]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new measurement changes the layout
-  const layout = useMemo(() => layoutRows(keys, measured.current), [keys, version]);
+  const layout = useMemo(
+    () => layoutRows(keys, measured.current, undefined, gap),
+    [keys, version, gap],
+  );
   const layoutNow = useRef(layout);
   layoutNow.current = layout;
   const view = useRef({ top: 0, height: 800 });
@@ -552,7 +558,7 @@ export function MessageList({
     <div className="th-scroll-frame">
       {populated ? (
         <div className="th-scroll" ref={scroller} onScroll={onScroll}>
-          <div className="th-column" ref={column}>
+          <div className="th-column" data-chat-size={size} ref={column}>
             {earlier && (
               <div className="th-earlier">
                 <button

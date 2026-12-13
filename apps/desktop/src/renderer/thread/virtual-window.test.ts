@@ -16,6 +16,12 @@ test('layout uses the measured height of a row and the estimate for the rest', (
   const layout = layoutRows(['a', 'b', 'c'], new Map([['b', 300]]), 100, 10);
   assert.deepEqual(layout.offsets, [0, 110, 420, 530]);
   assert.equal(layout.total, 530);
+  // A compact thread leaves the same gap on either side of a row it did not mount.
+  assert.deepEqual(mountPlan(layout, rowWindow(layout, 110, 1, 0, 0)), [
+    { kind: 'pad', height: 100 },
+    { kind: 'row', index: 1 },
+    { kind: 'pad', height: 100 },
+  ]);
   assert.deepEqual(layoutRows([], new Map()).offsets, [0]);
 });
 

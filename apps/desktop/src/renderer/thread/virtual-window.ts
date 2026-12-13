@@ -13,6 +13,7 @@ export const WINDOW_AFTER_ROWS = 60;
 export type RowLayout = {
   /** `offsets[i]` is the top of row i in the window's own coordinates. `offsets[count]` is the end. */
   offsets: number[];
+  gap: number;
   total: number;
 };
 
@@ -40,7 +41,7 @@ export function layoutRows(
     top += (measured.get(keys[index]) ?? estimate) + gap;
   }
   offsets[keys.length] = top;
-  return { offsets, total: top };
+  return { offsets, gap, total: top };
 }
 
 /** The first index in [0, count] whose value passes `past`. The values only grow. */
@@ -99,7 +100,7 @@ export type MountItem = { kind: 'row'; index: number } | { kind: 'pad'; height: 
  * What to draw, top to bottom: the rows of the window and the pinned rows outside it, with a block
  * of padding for each stretch of rows left out. A pinned row is one that has to stay mounted
  * wherever the view is, such as the row holding focus, a card the person opened or a permission
- * waiting for an answer. Drawn with `ROW_GAP` between items, the items stand for the full height.
+ * waiting for an answer. Drawn with the layout gap between items, the items stand for the full height.
  */
 export function mountPlan(
   layout: RowLayout,
@@ -116,13 +117,13 @@ export function mountPlan(
     // The padding stands for the rows left out between two drawn ones. The gaps around it are
     // counted with it, since the column draws a gap beside every item.
     const from = previous < 0 ? 0 : layout.offsets[previous + 1];
-    const height = layout.offsets[index] - from - ROW_GAP;
+    const height = layout.offsets[index] - from - layout.gap;
     if (index > previous + 1 && height > 0) items.push({ kind: 'pad', height });
     items.push({ kind: 'row', index });
     previous = index;
   }
   if (previous >= 0 && previous < count - 1) {
-    const height = layout.total - layout.offsets[previous + 1] - ROW_GAP;
+    const height = layout.total - layout.offsets[previous + 1] - layout.gap;
     if (height > 0) items.push({ kind: 'pad', height });
   }
   return items;

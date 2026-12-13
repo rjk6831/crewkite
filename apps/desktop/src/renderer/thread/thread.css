@@ -100,6 +100,26 @@
 }
 
 /* Messages */
+[data-chat-size] {
+  --chat-text: 14px;
+  --chat-gap: var(--space-10);
+  --chat-leading: 1.55;
+  --reply-leading: 1.7;
+}
+[data-chat-size="Small"] {
+  --chat-text: 13px;
+  --chat-gap: var(--space-6);
+  --chat-leading: 1.45;
+  --reply-leading: 1.5;
+}
+[data-chat-size="Large"] {
+  --chat-text: 16px;
+}
+.st-chat-sample {
+  color: var(--text-muted);
+  font-size: var(--chat-text);
+  line-height: var(--chat-leading);
+}
 .th-scroll-frame {
   position: relative;
   flex: 1;
@@ -114,7 +134,7 @@
 .th-column {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--chat-gap);
   max-width: 760px;
   margin: 0 auto;
 }
@@ -124,7 +144,7 @@
 .th-slot {
   display: flex;
   flex-direction: column;
-  gap: var(--space-10);
+  gap: var(--chat-gap);
   min-width: 0;
 }
 .th-pad {
@@ -225,8 +245,8 @@
   border: 1px solid transparent;
   border-radius: var(--radius-6);
   background: var(--surface-raised);
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: var(--chat-text);
+  line-height: var(--chat-leading);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -265,7 +285,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-  font-size: 14px;
+  font-size: var(--chat-text);
 }
 .th-turn-head {
   display: flex;
@@ -489,7 +509,7 @@
 
 /* Markdown */
 .th-md {
-  line-height: 1.7;
+  line-height: var(--reply-leading, 1.7);
   overflow-wrap: anywhere;
 }
 .th-md > * + * {
@@ -499,13 +519,13 @@
   margin-top: var(--space-6);
 }
 .th-md :is(h2, h3, h4, h5, h6) {
-  font-size: 15px;
+  font-size: calc(var(--chat-text, 14px) + 1px);
   font-weight: 600;
   letter-spacing: -0.1px;
   line-height: 1.4;
 }
 .th-md h2 {
-  font-size: 17px;
+  font-size: calc(var(--chat-text, 14px) + 3px);
 }
 .th-md :is(ul, ol) {
   margin: 0;
@@ -541,7 +561,7 @@
 }
 .th-md-table table {
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: max(13px, calc(var(--chat-text, 14px) - 1px));
   line-height: 1.5;
 }
 .th-md-table :is(th, td) {
@@ -564,7 +584,7 @@
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-3);
   background: var(--surface-raised);
-  font-size: 12.5px;
+  font-size: max(12px, calc(var(--chat-text, 14px) - 1.5px));
 }
 .th-md-url {
   color: var(--text-dim);
@@ -602,6 +622,10 @@
 .th-code button:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+.th-md pre,
+.th-md pre code {
+  font-size: max(12px, calc(var(--chat-text, 14px) - 2px));
 }
 .th-code pre {
   margin: 0;
@@ -1016,8 +1040,8 @@ div.th-decision {
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 14px;
-  line-height: 1.55;
+  font-size: var(--chat-text);
+  line-height: var(--chat-leading);
   outline: none;
   resize: none;
 }
