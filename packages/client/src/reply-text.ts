@@ -38,24 +38,33 @@ const body = (text: string) => withoutEndBreaks(text.replace(startBreaks, ''));
 function matchItem(text: string, earlier: ReplyParagraph[], last: string) {
   const corrections = new Map<ReplyParagraph, string>();
   for (const [index, part] of earlier.entries()) {
-    const known = body(part.text);
+    const known = body(corrections.get(part) ?? part.text);
     text = text.replace(startBreaks, '');
     if (!text.startsWith(known)) return null;
     text = text.slice(known.length);
 
-    // A lost delta can leave a word unfinished before a tool. The paragraph on
-    // the other side tells us where the missing letters end. An explicit break
-    // after the known words already puts the new text after the tool.
+    // Missing text usually starts the next paragraph. Move it back only when
+    // it finishes a word cut off before the tool, with no intervening break.
     const following = earlier[index + 1];
     const anchor = body(following?.text ?? last);
-    if (!anchor || startBreaks.test(text) || text.startsWith(anchor)) continue;
-    if (!following && !text.endsWith(anchor)) continue;
-    const at = following ? text.indexOf(anchor) : text.length - anchor.length;
+    const rest = text.replace(startBreaks, '');
+    if (!anchor || rest.startsWith(anchor)) continue;
+    if (!following && !rest.endsWith(anchor)) continue;
+    const at = following ? rest.indexOf(anchor) : rest.length - anchor.length;
     if (at < 1) continue;
-    const missing = withoutEndBreaks(text.slice(0, at));
-    if (/[\r\n]/.test(missing)) continue;
-    corrections.set(part, withoutEndBreaks(part.text) + missing);
-    text = text.slice(at);
+    const gap = rest.slice(0, at);
+    const missing = withoutEndBreaks(gap);
+    if (
+      missing &&
+      text === rest &&
+      /[\p{L}\p{M}\p{N}]$/u.test(known) &&
+      /^[\p{L}\p{M}\p{N}]*[.!?…。！？]?$/u.test(missing)
+    ) {
+      corrections.set(part, known + missing);
+      text = rest.slice(at);
+    } else if (following && !/[\r\n]/.test(gap)) {
+      corrections.set(following, gap + anchor);
+    }
   }
   return { tail: text.replace(startBreaks, ''), corrections };
 }
@@ -73,7 +82,7 @@ export function replyText<B extends { kind: string; id?: string; source?: string
   const matches = (block: B | ReplyParagraph): block is ReplyParagraph =>
     block.kind === 'text' && (block.id === id || block.source === id);
   const at = blocks.findLastIndex(matches);
-  const current = blocks[at];
+  let current = blocks[at];
   const done = event.type === 'text.completed';
   const completion = done ? { completion: event.text } : {};
   if (!current || !matches(current))
@@ -97,7 +106,10 @@ export function replyText<B extends { kind: string; id?: string; source?: string
     if (afterTool) earlier.push(current);
     const item = earlier.length ? matchItem(text, earlier, afterTool ? '' : current.text) : null;
     if (item) {
-      for (const [part, text] of item.corrections) next[blocks.indexOf(part)] = { ...part, text };
+      for (const [part, text] of item.corrections) {
+        if (part === current) current = { ...part, text };
+        else next[blocks.indexOf(part)] = { ...part, text };
+      }
       if (afterTool && item.tail === '') {
         next[at] = { ...current, done, ...completion };
         return next;

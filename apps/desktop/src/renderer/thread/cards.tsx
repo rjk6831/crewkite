@@ -232,6 +232,7 @@ export function ToolRunCard({
       <div className={`th-card th-tool is-${status}`}>
         <button
           type="button"
+          data-tool-run=""
           aria-expanded={open}
           aria-controls={open ? id : undefined}
           aria-label={failed ? label : `${label}. ${open ? 'Hide tool calls' : 'Show tool calls'}`}

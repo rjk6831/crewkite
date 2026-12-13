@@ -102,10 +102,16 @@ test('one open text item reads in paragraphs around the calls, live and on repla
   // Some providers put the separator in a delta. A final item can also supply the last
   // letters of the paragraph before the tool, when the following paragraph arrived intact.
   const paragraphs = [first, answer, final];
-  for (const [chunks, text] of [
+  for (const [chunks, text, endsWithTool = false] of [
     [[first, `\n\n${answer}`, final], `${first}\n\n${answer}${final}`],
     [[`${first}\r\n`, `\r\n${answer}\n`, `\n${final}`], `${first}\r\n\r\n${answer}\n\n${final}`],
+    [[first.slice(0, -1), answer], first + answer],
     [[first.slice(0, -2), answer], first + answer],
+    [[first, 'orders.'], first + answer],
+    [[first, 'orders.'], first + answer, true],
+    [[first, 'orders.'], first + answer + final, true],
+    [[first, 'orders.', final], first + answer + final],
+    [[first, 'orders.', final], [first, answer, final].join('\n\n')],
     [[first.slice(0, -2), `\n\n${answer}`, final], first + answer + final],
   ] as const) {
     const stream: AgentEvent[] = [];
@@ -120,9 +126,11 @@ test('one open text item reads in paragraphs around the calls, live and on repla
         });
       stream.push({ type: 'text.delta', turnId, itemId: 'item', text });
     }
+    if (endsWithTool)
+      stream.push({ type: 'tool.started', turnId, callId: 'last', kind: 'read', title: 'Read' });
     const end = { type: 'text.completed', turnId, itemId: 'item', text } as const;
     const { blocks } = [...stream, end, end].reduce(applyEvent, blankTurn(turnId));
-    const parts = paragraphs.slice(0, chunks.length);
+    const parts = paragraphs.slice(0, text.endsWith(final) ? 3 : 2);
     assert.equal(replySource(blocks), parts.join('\n\n'));
     assert.deepEqual(
       blocks.flatMap((b) => (b.kind === 'text' ? [b.text.trim()] : [])),

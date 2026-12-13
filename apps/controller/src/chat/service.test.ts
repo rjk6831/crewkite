@@ -198,6 +198,15 @@ test('the saved reply preserves a paragraph break across a tool in an open text 
       paragraphs,
     ],
     [
+      'Completion supplies the beginning of the answer',
+      [
+        { kind: 'text', itemId: 'm', chunks: [first], complete: false },
+        { kind: 'tool', callId: 'r', toolKind: 'read', title: 'Read' },
+        { kind: 'text', itemId: 'm', chunks: ['orders.'], complete: first + answer },
+      ],
+      [first, answer],
+    ],
+    [
       'Completion supplies the end of the introduction',
       [
         { kind: 'text', itemId: 'm', chunks: [first.slice(0, -2)], complete: false },
