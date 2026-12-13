@@ -159,22 +159,39 @@ test('a sent message streams agent events and saves the reply when the turn fini
 test('the saved reply preserves a paragraph break across a tool in an open text item', async (t) => {
   const first = 'I see changes worth making.';
   const answer = 'demo-shop handles orders.';
-  const script = (complete: string): ChatScriptStep[] => [
-    { kind: 'text', itemId: 'a', chunks: ['I checked the repository.'] },
-    { kind: 'text', itemId: 'm', chunks: [first], complete: false },
-    { kind: 'tool', callId: 'd', toolKind: 'other', title: 'List folder' },
-    { kind: 'text', itemId: 'm', chunks: [answer], complete },
+  const earlier = 'I checked the repository.';
+  const prelude = (itemId: string): ChatScriptStep => ({ kind: 'text', itemId, chunks: [earlier] });
+  const split = (id: string, complete: string, end = id): ChatScriptStep[] => [
+    { kind: 'text', itemId: id, chunks: [first], complete: false },
+    { kind: 'tool', callId: id, toolKind: 'other', title: 'List folder' },
+    { kind: 'text', itemId: end, chunks: [answer], complete },
   ];
-  const { controller, send, read } = await chat(t, [script(first + answer), script(answer)]);
-  for (const question of ['What does this project do?', 'Check again.']) {
+  const cases: [string, ChatScriptStep[], string[]][] = [
+    ['Whole item', [prelude('a'), ...split('m', first + answer)], [earlier, first, answer]],
+    ['Last paragraph', [prelude('a'), ...split('m', answer)], [earlier, first, answer]],
+    ['Reused id', [prelude('m'), ...split('m', first + answer)], [earlier, first, answer]],
+    ['New id after the tool', split('m', answer, 'n'), [first, answer]],
+    [
+      'Mixed completions',
+      [...split('m', first + answer), ...split('n', answer)],
+      [first, answer, first, answer],
+    ],
+  ];
+  const { controller, send, read } = await chat(
+    t,
+    cases.map(([, steps]) => steps),
+  );
+  const saved = [];
+  for (const [question] of cases) {
     const done = turnReaches(controller, 'done');
     assert.equal((await send(question)).outcome, 'applied');
     await done;
-    assert.equal(
-      (await read()).messages.at(-1)?.text,
-      ['I checked the repository.', first, answer].join('\n\n'),
-    );
+    saved.push([question, (await read()).messages.at(-1)?.text]);
   }
+  assert.deepEqual(
+    saved,
+    cases.map(([question, , paragraphs]) => [question, paragraphs.join('\n\n')]),
+  );
 });
 
 test('a permission request parks the turn until the person answers through the command', {

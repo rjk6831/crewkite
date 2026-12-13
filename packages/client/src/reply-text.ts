@@ -5,7 +5,9 @@ export type ReplyParagraph = {
   id: string;
   text: string;
   done: boolean;
-  /** The original item when a tool split it into several paragraphs. */
+  /** A tool can end a paragraph while the item is still open. Only the client completes it. */
+  completion?: string;
+  /** The original id when another paragraph uses it again. */
   source?: string;
 };
 
@@ -26,31 +28,31 @@ export function replyText<B extends { kind: string; id?: string; source?: string
   const at = blocks.findLastIndex(matches);
   const current = blocks[at];
   const done = event.type === 'text.completed';
+  const completion = done ? { completion: event.text } : {};
   if (!current || !matches(current))
-    return [...blocks, { kind: 'text', id, text: event.text, done }];
+    return [...blocks, { kind: 'text', id, text: event.text, done, ...completion }];
 
   const afterTool = blocks.slice(at + 1).some((block) => block.kind === 'tool');
-  const prefix =
-    done && current.source
-      ? blocks
-          .slice(0, at)
-          .filter(matches)
-          .map((part) => part.text)
-          .join('')
-      : '';
+  // An id can come back for another message. Only the paragraphs since the last
+  // completion can be part of this one.
+  const earlier = done && current.source ? blocks.slice(0, at).filter(matches) : [];
+  const prefix = earlier
+    .slice(earlier.findLastIndex((part) => part.completion !== undefined) + 1)
+    .map((part) => part.text)
+    .join('');
   const full = prefix + current.text;
   const repeated = done && (event.text === current.text || event.text === full);
   const later = !repeated && (current.done || afterTool);
   let text = event.text;
   if (repeated) text = current.text;
-  else if (done) {
+  else if (done && !current.done) {
     const covered = later ? full : prefix;
     if (text.startsWith(covered)) text = text.slice(covered.length);
   } else if (!later) text = current.text + text;
   const next = [...blocks];
   if (later) {
     next[at] = { ...current, done: true };
-    next.push({ kind: 'text', id: `part:${at}:${id}`, source: id, text, done });
-  } else next[at] = { ...current, text, done };
+    next.push({ kind: 'text', id: `part:${at}:${id}`, source: id, text, done, ...completion });
+  } else next[at] = { ...current, text, done, ...completion };
   return next;
 }

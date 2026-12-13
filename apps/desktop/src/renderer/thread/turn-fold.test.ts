@@ -23,13 +23,19 @@ test('a later message under a reused item id lands after the tool calls that cam
     { type: 'text.completed', turnId, itemId: 'm', text: 'The total rounds once.' },
     // A repeat of the finished text changes nothing.
     { type: 'text.completed', turnId, itemId: 'm', text: 'The total rounds once.' },
+    { type: 'text.completed', turnId, itemId: 'm', text: 'The total rounds once. So does tax.' },
   ];
   const view = events.reduce(applyEvent, blankTurn(turnId));
   assert.deepEqual(
     view.blocks.map((block) =>
       block.kind === 'text' ? `text:${block.text}` : `${block.kind}:${block.id}`,
     ),
-    ['text:I will read the files.', 'tool:tool:c1', 'text:The total rounds once.'],
+    [
+      'text:I will read the files.',
+      'tool:tool:c1',
+      'text:The total rounds once.',
+      'text:The total rounds once. So does tax.',
+    ],
   );
 });
 
@@ -58,13 +64,21 @@ test('one open text item reads in paragraphs around the calls, live and on repla
     [events, `${first}demo-shop handles payments.`],
   ] as const) {
     const complete = { type: 'text.completed', turnId, itemId: 'm', text } as const;
-    const view = [...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
-    assert.deepEqual(
-      viewBlocks(view.blocks, true).map((block) =>
-        block.kind === 'text' ? block.text : block.kind === 'run' ? runLabel(block) : block.id,
-      ),
-      [first, 'Read 1 file, listed 1 folder, searched once', text.replace(first, '')],
-    );
+    const earlier = { ...complete, text: 'Earlier.' };
+    for (const before of [[], [earlier]]) {
+      const view = [...before, ...stream, complete, complete].reduce(applyEvent, blankTurn(turnId));
+      assert.deepEqual(
+        viewBlocks(view.blocks, true).map((block) =>
+          block.kind === 'text' ? block.text : block.kind === 'run' ? runLabel(block) : block.id,
+        ),
+        [
+          ...before.map((item) => item.text),
+          first,
+          'Read 1 file, listed 1 folder, searched once',
+          text.replace(first, ''),
+        ],
+      );
+    }
   }
 });
 

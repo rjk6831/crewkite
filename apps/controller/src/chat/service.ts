@@ -10580,18 +10580,28 @@ function joinText(items: readonly ReplyPart[], reported = ''): string {
   const streamed = text.join('\n\n');
   if (!reported.trim() || reported === streamed) return streamed;
   if (!items.some((item) => item.kind === 'tool')) return reported;
-  if (reported === text.join('')) return streamed;
+  if (reported === text.join('') || reported === text.at(-1)) return streamed;
 
-  // A provider can return the whole item or only its final paragraph. Preserve
-  // any other answer. The provider may have sent more than the stream held.
-  const whole = new Map<string, string>();
-  const last = new Map<string, string>();
+  // Some clients report the completed items, others only the last paragraph
+  // of each. Keep a different answer if it includes text the stream missed.
+  const open = new Map<string, string>();
+  const whole: string[] = [];
+  const last: string[] = [];
+  const completed: string[] = [];
   for (const part of parts) {
     const id = part.source ?? part.id;
-    whole.set(id, (whole.get(id) ?? '') + part.text);
-    last.set(id, part.text);
+    const item = (open.get(id) ?? '') + part.text;
+    if (part.completion === undefined) open.set(id, item);
+    else {
+      open.delete(id);
+      whole.push(item);
+      last.push(part.text);
+      completed.push(part.completion);
+    }
   }
-  return [whole, last].some((items) => [...items.values()].join('\n\n') === reported)
+  return [whole, last, completed].some(
+    (items) => items.join('\n\n') === reported || items.at(-1) === reported,
+  )
     ? streamed
     : reported;
 }
