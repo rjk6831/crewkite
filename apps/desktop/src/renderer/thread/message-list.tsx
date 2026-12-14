@@ -246,6 +246,10 @@ function rowsTop(scroller: HTMLElement, rows: HTMLElement) {
   );
 }
 
+// A fractional scroll position can finish just short of an integer height.
+const atBottom = (element: HTMLElement) =>
+  element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
+
 export type ReadingPosition = { taskId: string; key: string; from: number };
 
 export function MessageList({
@@ -424,7 +428,7 @@ export function MessageList({
       reading.current = null;
       // A short thread can fit within the follow threshold even when
       // the reader deliberately scrolled to the first message.
-      if (element.scrollHeight - element.scrollTop - element.clientHeight <= 1) return;
+      if (atBottom(element)) return;
       const top = element.getBoundingClientRect().top;
       for (const row of block.querySelectorAll<HTMLElement>('[data-slot]')) {
         const rect = row.getBoundingClientRect();
@@ -464,6 +468,7 @@ export function MessageList({
       const from = Math.max(saved.from, 1 - row.offsetHeight);
       element.scrollTop +=
         row.getBoundingClientRect().top - element.getBoundingClientRect().top - from;
+      stick.current = !wantsHistory?.size && atBottom(element);
     } else {
       element.scrollTop = rowsTop(element, block) + rowTop(layout, index);
     }
@@ -488,9 +493,9 @@ export function MessageList({
         return;
       }
     }
-    // A compact thread may now fit in full. Wait for the saved turns to
+    // A smaller font can clamp the restored position to the end. Wait for saved turns to
     // arrive before deciding this, since their placeholders also fit.
-    if (!stick.current && !wantsHistory?.size && element.scrollHeight <= element.clientHeight) {
+    if (!stick.current && !wantsHistory?.size && atBottom(element)) {
       stick.current = true;
       setAway(false);
     }
