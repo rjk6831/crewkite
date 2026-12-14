@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Controller } from '../../commands/controller.ts';
 import { setup } from '../../store/controller-fixture.ts';
 
@@ -213,4 +225,122 @@ test('Read plan usage off drops the plan window and keeps the token counts; on s
   const off = await grokEntry(context);
   assert.deepEqual(off.remaining, []);
   assert.equal(off.metered?.today.tokens, 19966);
+});
+
+// Claim: a failed Check again disconnects Grok and drops its plan reading, before and after a
+// reopen, and keeps the turn counts.
+test('a failed Check again clears the plan reading and keeps the turn totals, also after reopening', async (t) => {
+  const first = await setup(t, { schedule: () => () => {}, xaiResolve: gone }, async (each) => {
+    if (!closed) await each.close();
+  });
+  let closed = false;
+  const now = Date.parse(first.clock.now());
+  const turns = [
+    { at: new Date(now).toISOString(), tokens: 19966, ms: 2460, costTicks: 384240000 },
+  ];
+  first.controller.store.transaction(() =>
+    first.controller.store.putXaiSetup({
+      ...first.controller.store.xaiSetup(),
+      enabled: true,
+      acknowledged: true,
+      connected: true,
+      client,
+      models: ['grok-4.7'],
+      usage: {
+        remainingPercent: 73,
+        resetsAt: new Date(now + 3 * 86_400_000).toISOString(),
+        observedAt: new Date(now).toISOString(),
+      },
+      turns,
+      revision: 1,
+    }),
+  );
+  assert.equal((await grokEntry(first)).remaining.length, 1);
+  await first.controller.execute(first.command('ConnectXai', {}, 0) as never, 'local-owner');
+  const failed = await grokEntry(first);
+  assert.equal(failed.connected, false);
+  assert.deepEqual(failed.remaining, []);
+  assert.equal(first.controller.store.xaiSetup().usage, null);
+  assert.deepEqual(first.controller.store.xaiSetup().turns, turns);
+  assert.equal(failed.metered?.today.tokens, 19966);
+  closed = true;
+  await first.controller.close();
+  const controller = new Controller({
+    home: first.controller.home,
+    now: first.clock.now,
+    id: first.id,
+    schedule: () => () => {},
+    xaiResolve: gone,
+  });
+  t.after(() => controller.close());
+  const reopened = await grokEntry({ ...first, controller });
+  assert.deepEqual(reopened.remaining, []);
+  assert.equal(reopened.metered?.today.tokens, 19966);
+});
+
+test('a disconnected Grok row that still holds a reading shows no weekly window', async (t) => {
+  const context = await connectedGrok(t);
+  const now = Date.parse(context.clock.now());
+  context.controller.store.transaction(() =>
+    context.controller.store.putXaiSetup({
+      ...context.controller.store.xaiSetup(),
+      connected: false,
+      usage: {
+        remainingPercent: 73,
+        resetsAt: new Date(now + 3 * 86_400_000).toISOString(),
+        observedAt: new Date(now).toISOString(),
+      },
+    }),
+  );
+  assert.deepEqual((await grokEntry(context)).remaining, []);
+});
+
+// Claim: Connect, Check again and a finished turn share the one-minute plan rule.
+test('Connect, Check again and a turn ask for the plan at most once a minute between them', async (t) => {
+  mkdirSync(resolve('internal'), { recursive: true });
+  const directory = realpathSync(mkdtempSync(resolve('internal/xai-plan-')));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const executable = join(directory, 'grok');
+  const log = join(directory, 'billing.log');
+  const script = fileURLToPath(
+    new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
+  );
+  writeFileSync(
+    executable,
+    `#!${process.execPath}\nimport {appendFileSync} from 'node:fs';import {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};process.stdin.on('data',(chunk)=>{{for(const line of String(chunk).split('\\n'))if(line.includes('"_x.ai/billing"'))appendFileSync(${JSON.stringify(log)},'billing\\n')}});runGrok106Peer('billing');\n`,
+    { mode: 0o755 },
+  );
+  const found = {
+    version: '1.0.112',
+    sha256: createHash('sha256').update(readFileSync(executable)).digest('hex'),
+    executable,
+  };
+  const context = await setup(t, {
+    schedule: () => () => {},
+    xaiResolve: () => ({ client: found, line: 'Grok Build 1.0.112 found.' }),
+  });
+  const { controller, command, clock } = context;
+  // The recorded weekly period runs 11 to 18 December 2026.
+  clock.advance(Date.parse('2026-12-14T09:00:00.000Z') - Date.parse(clock.now()));
+  controller.store.transaction(() =>
+    controller.store.putXaiSetup({
+      ...controller.store.xaiSetup(),
+      enabled: true,
+      acknowledged: true,
+      revision: 1,
+    }),
+  );
+  const asked = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0);
+  const connect = () => controller.execute(command('ConnectXai', {}, 0) as never, 'local-owner');
+  const first = await connect();
+  assert.equal(first.outcome, 'applied', JSON.stringify(first));
+  assert.equal(asked(), 1);
+  assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
+  // Check again straight after Connect does not ask again, and keeps the reading.
+  assert.equal((await connect()).outcome, 'applied');
+  assert.equal(asked(), 1);
+  assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
+  clock.advance(61_000);
+  assert.equal((await connect()).outcome, 'applied');
+  assert.equal(asked(), 2);
 });

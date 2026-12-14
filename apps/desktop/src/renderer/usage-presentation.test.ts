@@ -1484,3 +1484,64 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   assert.deepEqual(FAMILY_DISPLAY_ORDER, ['google', 'xai', 'openai', 'anthropic', 'local']);
   assert.deepEqual(FAMILY_DISPLAY_ORDER.filter(sharesRailLine), ['google', 'xai']);
 });
+
+// Claim: with Read plan usage off, the fallback says the switch is off, not that the client
+// reports nothing. Partial token and dollar totals say "at least".
+test('Grok fallback names the switch when plan reading is off, and marks partial totals', () => {
+  const now = Date.parse('2026-12-14T09:00:00.000Z');
+  const entry = (extra: Record<string, unknown>) =>
+    railFamilies(
+      {
+        families: [
+          {
+            family: 'xai',
+            connected: true,
+            reason: null,
+            models: [],
+            defaultModel: null,
+            remaining: [],
+            readAt: null,
+            accepts: null,
+            optional: true,
+            enabled: true,
+            metered: {
+              today: { turns: 12, tokens: 41_234, ms: 30_000, costTicks: 4_800_000_000 },
+              week: { turns: 40, tokens: 150_000, ms: 90_000, costTicks: 16_000_000_000 },
+              lastTurnTicks: 384_240_000,
+            },
+            ...extra,
+          },
+        ],
+      } as never,
+      now,
+    ).find((value) => value.family === 'xai');
+  const off = entry({ planReading: false });
+  assert.ok(off);
+  const offSentence = railDetail(off, null, null);
+  assert.match(offSentence, /Read plan usage is off in Settings/);
+  assert.doesNotMatch(offSentence, /not reported by the client/);
+  assert.match(offSentence, /\/usage in grok shows the plan/);
+  const missing = entry({});
+  assert.ok(missing);
+  assert.match(railDetail(missing, null, null), /plan allowance not reported by the client/);
+  assert.deepEqual(off.consumptionForms, ['41k tok today', '41k tok', '41k']);
+  const [offCard] = xaiUsageCards({ remaining: [], planReading: false, metered: off.metered });
+  assert.match(offCard?.emptyText ?? '', /Read plan usage is off in Settings/);
+  const partial = entry({
+    metered: {
+      today: {
+        turns: 3,
+        tokens: 20_000,
+        ms: 3_000,
+        costTicks: 1_000_000_000,
+        tokensPartial: true,
+        costPartial: true,
+      },
+      week: { turns: 3, tokens: 20_000, ms: 3_000, costTicks: 1_000_000_000 },
+      lastTurnTicks: null,
+    },
+  });
+  assert.ok(partial);
+  assert.match(railDetail(partial, null, null), /at least 20k tokens and 3 turns/);
+  assert.match(railDetail(partial, null, null), /at least \$0\.10 today/);
+});

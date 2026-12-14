@@ -24,6 +24,7 @@ import { permissionDetail } from '../google/permission-detail.ts';
 import {
   promptCounts,
   readXaiBilling,
+  XAI_PLAN_WAIT_MS,
   type XaiMeteredTurn,
   type XaiPlanReading,
 } from './billing.ts';
@@ -68,6 +69,7 @@ const asked = z.object({
       toolCallId: z.string().optional(),
       kind: z.string().optional(),
       locations: z.array(z.object({ path: z.string() })).optional(),
+      rawInput: z.unknown().optional(),
     })
     .optional(),
   options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string() })),
@@ -132,8 +134,33 @@ function fromError(error: unknown, summary: AcpStderrSummary | null): ChatFailur
 
 const kindOf = (value: unknown) => {
   if (value === 'read' || value === 'search' || value === 'edit') return value;
+  // A delete or a move changes a file, so it follows the edit rules and the scratch paths.
+  if (value === 'delete' || value === 'move') return 'edit' as const;
   if (value === 'execute') return 'command' as const;
   return 'other' as const;
+};
+
+/** Paths a call names in its input, so a move is checked at both ends. */
+const inputPaths = (value: unknown): string[] => {
+  if (!value || typeof value !== 'object') return [];
+  const keys = [
+    'path',
+    'file_path',
+    'filePath',
+    'target_file',
+    'source',
+    'destination',
+    'from',
+    'to',
+    'old_path',
+    'new_path',
+    'oldPath',
+    'newPath',
+  ];
+  return keys.flatMap((key) => {
+    const each = (value as Record<string, unknown>)[key];
+    return typeof each === 'string' && each ? [each] : [];
+  });
 };
 
 const optionKind = (value: unknown) => {
@@ -152,6 +179,8 @@ export function xaiChatAdapter(deps: {
   spawn?: AcpSpawn;
   /** Ids the client listed. Empty until Connect has read them. */
   models?: () => readonly string[];
+  /** How long the optional plan lookup may take. Tests shorten it. */
+  planWaitMs?: number;
   /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
   usage?: {
     /** The plan reading switch is on and the last reading is old enough to read again. */
@@ -174,6 +203,8 @@ export function xaiChatAdapter(deps: {
         grants: request.permissionGrants ?? [],
       };
       let asks = 0;
+      // What earlier tool_call updates said about each call, for an ask that leaves its kind out.
+      const calls = new Map<string, { kind?: string; paths: string[] }>();
       const send = (event: AgentEvent) => {
         if (!closed) emit(event);
       };
@@ -206,6 +237,7 @@ export function xaiChatAdapter(deps: {
           costTicks: null,
         };
         const startedAt = request.now?.() ?? Date.now();
+        const launchedAt = Date.now();
         const finish = (
           reason: 'done' | 'stopped' | 'limit' | 'error',
           next: ChatFailure | null,
@@ -357,7 +389,31 @@ export function xaiChatAdapter(deps: {
                       itemId: 'text',
                       text: content.text,
                     });
-                  } else if (sessionUpdate === 'tool_call') {
+                  } else if (
+                    sessionUpdate === 'tool_call' ||
+                    sessionUpdate === 'tool_call_update'
+                  ) {
+                    const seen = z
+                      .object({
+                        toolCallId: z.string(),
+                        kind: z.string().optional(),
+                        locations: z.array(z.object({ path: z.string() })).optional(),
+                        rawInput: z.unknown().optional(),
+                      })
+                      .safeParse(update).data;
+                    if (seen) {
+                      const before = calls.get(seen.toolCallId);
+                      calls.set(seen.toolCallId, {
+                        kind: seen.kind ?? before?.kind,
+                        paths: [
+                          ...(before?.paths ?? []),
+                          ...(seen.locations?.map((location) => location.path) ?? []),
+                          ...inputPaths(seen.rawInput),
+                        ],
+                      });
+                    }
+                  }
+                  if (sessionUpdate === 'tool_call') {
                     send({
                       type: 'tool.started',
                       turnId: request.turnId,
@@ -417,13 +473,24 @@ export function xaiChatAdapter(deps: {
                   const ask = asked.safeParse(params).data;
                   if (!ask?.options.length) return;
                   const requestId = `${request.turnId}:permission:${++asks}`;
-                  const kind = kindOf(ask.toolCall?.kind);
+                  const earlier = ask.toolCall?.toolCallId
+                    ? calls.get(ask.toolCall.toolCallId)
+                    : undefined;
+                  // Only the kind the ask itself names counts. An ask with no kind is ambiguous,
+                  // even when its tool_call named one, so it is declined on a read-only turn and
+                  // goes to the person on a builder turn.
+                  const rawKind = ask.toolCall?.kind;
+                  const kind = kindOf(rawKind);
                   const options = ask.options.map((option) => ({
                     id: option.optionId,
                     label: option.name,
                     kind: optionKind(option.kind),
                   }));
-                  const paths = ask.toolCall?.locations?.map((location) => location.path) ?? [];
+                  const paths = [
+                    ...(ask.toolCall?.locations?.map((location) => location.path) ?? []),
+                    ...inputPaths(ask.toolCall?.rawInput),
+                    ...(earlier?.paths ?? []),
+                  ];
                   const inside =
                     paths.length > 0 &&
                     paths.every((path) => {
@@ -436,15 +503,18 @@ export function xaiChatAdapter(deps: {
                       );
                     });
                   const option = (wanted: string) => options.find((each) => each.kind === wanted);
-                  const allow = option('allow-once') ?? option('allow-thread');
-                  // Review and advice turns read only, whatever the policy says.
-                  const refuses =
-                    request.readOnly === true && (kind === 'edit' || kind === 'command');
+                  // An automatic answer takes the one-time option only. With no allow_once offered,
+                  // the ask goes to the person, so a one-time answer never becomes allow_always.
+                  const allow = option('allow-once');
+                  // Review and advice turns read only, whatever the policy says. Only a known read
+                  // or search may proceed there. Edits, deletes, moves, commands, unknown kinds and
+                  // a missing kind are declined before grants or the policy are read.
+                  const refuses = request.readOnly === true && kind !== 'read' && kind !== 'search';
                   const permitted =
                     allow &&
                     (kind === 'edit'
                       ? (limit.policy === 'allow-edits' || limit.policy === 'allow-all') && inside
-                      : limit.policy === 'allow-all');
+                      : kind !== 'other' && limit.policy === 'allow-all');
                   const granted =
                     kind !== 'other' &&
                     limit.grants.includes(kind as ChatToolKind) &&
@@ -612,8 +682,20 @@ export function xaiChatAdapter(deps: {
                   ms: Math.max(0, (request.now?.() ?? Date.now()) - startedAt),
                   costTicks: counts.costTicks,
                 });
-                if (deps.usage?.planDue())
-                  deps.usage.plan(await readXaiBilling(live, () => request.now?.() ?? Date.now()));
+                if (deps.usage?.planDue()) {
+                  // The lookup stays inside what is left of the turn's time, less the close.
+                  const left =
+                    Math.min(chatAcpLimits.maxTimeoutMs, Math.max(2000, request.deadlineMs)) -
+                    1500 -
+                    (Date.now() - launchedAt);
+                  deps.usage.plan(
+                    await readXaiBilling(
+                      live,
+                      () => request.now?.() ?? Date.now(),
+                      Math.min(deps.planWaitMs ?? XAI_PLAN_WAIT_MS, left),
+                    ),
+                  );
+                }
                 if (prompted.stopReason === 'cancelled') state.stop = 'stopped';
                 else if (prompted.stopReason === 'end_turn') state.stop = 'done';
                 else

@@ -23,7 +23,11 @@ const instant = z.iso.datetime({ offset: true });
 const billingReply = z.object({
   config: z.object({
     creditUsagePercent: z.number().min(0).max(100),
-    currentPeriod: z.object({ start: instant, end: instant }),
+    currentPeriod: z.object({
+      type: z.literal('USAGE_PERIOD_TYPE_WEEKLY'),
+      start: instant,
+      end: instant,
+    }),
   }),
 });
 
@@ -32,8 +36,11 @@ export function parseXaiBilling(value: unknown, nowMs: number): XaiPlanReading |
   const parsed = billingReply.safeParse(value);
   if (!parsed.success) return null;
   const end = Date.parse(parsed.data.config.currentPeriod.end);
-  // A period that already ended says nothing about the one in force.
-  if (!Number.isFinite(end) || end <= nowMs) return null;
+  const start = Date.parse(parsed.data.config.currentPeriod.start);
+  // Only the weekly period in force counts: start <= now < end. A period that has not started,
+  // one that already ended, or any other period type says nothing about the week in force.
+  if (!Number.isFinite(end) || !Number.isFinite(start) || end <= nowMs || start > nowMs)
+    return null;
   return {
     remainingPercent: 100 - parsed.data.config.creditUsagePercent,
     resetsAt: new Date(end).toISOString(),
@@ -41,21 +48,47 @@ export function parseXaiBilling(value: unknown, nowMs: number): XaiPlanReading |
   };
 }
 
+/** The longest the optional plan lookup may hold a finished turn or a Connect. */
+export const XAI_PLAN_WAIT_MS = 3000;
+/** Below this much time left before the operation deadline, the lookup is skipped. */
+export const XAI_PLAN_MIN_WAIT_MS = 250;
+
 /**
  * Asks the client the plan reading on a connection it already opened. A build without the method
  * answers -32601, and any failure is no reading. Nothing here fails the turn or the Connect.
+ * A client that never answers is given up on after `waitMs`, and its open request is abandoned so
+ * a late reply, or the end of output, cannot fail work that already finished.
  */
 export async function readXaiBilling(
   live: AcpConnection,
   now: () => number,
+  waitMs = XAI_PLAN_WAIT_MS,
 ): Promise<XaiPlanReading | null> {
-  if (live.failed) return null;
+  if (live.failed || waitMs < XAI_PLAN_MIN_WAIT_MS) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reply = live.request('_x.ai/billing', {});
+  // A reply that arrives after the wait gave up must not surface as an unhandled rejection.
+  reply.catch(() => {});
   try {
-    return parseXaiBilling(await live.request('_x.ai/billing', {}), now());
+    const answer = await Promise.race([
+      reply,
+      new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), waitMs);
+      }),
+    ]);
+    if (answer === timedOut) {
+      live.abandonOpenRequests();
+      return null;
+    }
+    return parseXaiBilling(answer, now());
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+const timedOut = Symbol('billing timed out');
 
 const promptUsage = z.object({
   _meta: z
@@ -67,7 +100,7 @@ const promptUsage = z.object({
           totalTokens: count,
           cachedReadTokens: count.optional(),
           cacheCreationTokens: count.optional(),
-          costUsdTicks: count.optional(),
+          costUsdTicks: count.nullish(),
         })
         .optional(),
     })

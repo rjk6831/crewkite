@@ -46,3 +46,10 @@ test('a reported Grok window, a disabled preview and other families get no note'
 test('the note has an id the stop row can point to', () => {
   assert.equal(stopNoteId('crew-xai'), 'crew-xai-unreported');
 });
+
+test('a Grok stop with Read plan usage off says the switch is off', () => {
+  const notes = xaiStopNotes(read(entry('xai', { enabled: true, planReading: false })));
+  assert.match(notes.xai ?? '', /Read plan usage is off in Settings/);
+  assert.doesNotMatch(notes.xai ?? '', /does not hand/);
+  assert.match(notes.xai ?? '', /\/usage/);
+});

@@ -1680,6 +1680,23 @@ div.th-decision {
   height: 100%;
   background: var(--family-fill);
 }
+/* Grok with no plan reading shows its token count across the empty bar and the figure column, so
+   the count gets the room the bar would have used. */
+.rail-line.is-consumption > .rail-gap {
+  display: none;
+}
+.rail-line.is-consumption,
+.rail-split > .rail-line.is-consumption {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.rail-consumption {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .rail-percent {
   min-width: 0;
   overflow: hidden;

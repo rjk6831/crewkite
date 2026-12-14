@@ -1808,6 +1808,10 @@ const meteredTally = z.strictObject({
   ms: z.number().int().min(0),
   /** Cost in the client's ticks, 1e10 to the dollar. Null when no turn reported a cost. */
   costTicks: z.number().int().min(0).nullable(),
+  /** Some turns in the tally reported no token count, so `tokens` leaves them out. */
+  tokensPartial: z.boolean().optional(),
+  /** Some turns in the tally reported no cost, so `costTicks` leaves them out. */
+  costPartial: z.boolean().optional(),
 });
 /** Turns, billed tokens, time and cost CrewKite counted itself on a family's own turns. */
 export const ChatMeteredSchema = z.strictObject({

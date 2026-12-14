@@ -5,11 +5,11 @@ type Remaining = ChatCatalogEntry['remaining'][number];
 type ClientStatus = NonNullable<ChatCatalogEntry['client']>;
 
 /**
- * The plan reading as one weekly window. The switch off, no reading, or a reset that has passed
- * shows none, so a stale reading never reads as current.
+ * The plan reading as one weekly window. The switch off, not connected, no reading, or a reset
+ * that has passed shows none, so a stale reading never reads as current.
  */
 export function xaiRemaining(setup: XaiSetup | undefined, nowMs: number): Remaining[] {
-  const usage = setup?.planReading === false ? null : setup?.usage;
+  const usage = setup?.planReading === false || setup?.connected !== true ? null : setup?.usage;
   if (!usage || Date.parse(usage.resetsAt) <= nowMs) return [];
   return [
     {
@@ -33,11 +33,17 @@ export function xaiMetered(setup: XaiSetup | undefined, nowMs: number): ChatMete
       return at >= since && at <= nowMs;
     });
     const costs = counted.flatMap((turn) => (turn.costTicks === null ? [] : [turn.costTicks]));
+    // A turn that reported no tokens or no cost is left out of that sum and marks it partial, so
+    // a missing count never reads as a measured zero.
+    const tokensPartial = counted.some((turn) => turn.tokens === null);
+    const costPartial = costs.length > 0 && costs.length < counted.length;
     return {
       turns: counted.length,
       tokens: counted.reduce((sum, turn) => sum + (turn.tokens ?? 0), 0),
       ms: counted.reduce((sum, turn) => sum + turn.ms, 0),
       costTicks: costs.length ? costs.reduce((sum, ticks) => sum + ticks, 0) : null,
+      ...(tokensPartial ? { tokensPartial } : {}),
+      ...(costPartial ? { costPartial } : {}),
     };
   };
   return {

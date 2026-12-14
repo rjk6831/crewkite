@@ -672,15 +672,17 @@ export function railDetail(
   if (row.unreported && row.family === 'xai' && row.metered)
     return [
       name,
-      `${tokenText(row.metered.today.tokens)} tokens and ${turnText(row.metered.today.turns)} in CrewKite today`,
+      `${tokensSaid(row.metered.today)} and ${turnText(row.metered.today.turns)} in CrewKite today`,
       ...dollarParts(row.metered),
-      'plan allowance not reported by the client',
+      row.planOff ? XAI_PLAN_OFF : 'plan allowance not reported by the client',
       '/usage in grok shows the plan',
     ].join(SEP);
   if (row.unreported)
     return (
       row.family === 'xai'
-        ? [name, 'usage not reported by the client', 'see /usage in grok']
+        ? row.planOff
+          ? [name, XAI_PLAN_OFF, '/usage in grok shows the plan']
+          : [name, 'usage not reported by the client', 'see /usage in grok']
         : [name, 'usage not reported']
     ).join(SEP);
   const left = tightest(row);
@@ -693,10 +695,7 @@ export function railDetail(
       ? [
           'Preview',
           ...(row.metered
-            ? [
-                `${tokenText(row.metered.today.tokens)} tokens today`,
-                ...dollarParts(row.metered).slice(0, 1),
-              ]
+            ? [`${tokensSaid(row.metered.today)} today`, ...dollarParts(row.metered).slice(0, 1)]
             : []),
         ]
       : [];
@@ -722,8 +721,9 @@ export function tickDollars(ticks: number) {
 const turnText = (turns: number) => `${turns} ${turns === 1 ? 'turn' : 'turns'}`;
 
 function dollarParts(metered: ChatMetered) {
+  const today = dollarsSaid(metered.today);
   return [
-    ...(metered.today.costTicks === null ? [] : [`${tickDollars(metered.today.costTicks)} today`]),
+    ...(today === null ? [] : [`${today} today`]),
     ...(metered.lastTurnTicks === null ? [] : [`last turn ${tickDollars(metered.lastTurnTicks)}`]),
   ];
 }
@@ -758,6 +758,10 @@ export type RailFamily = {
   metered?: ChatMetered;
   /** What the row says in place of a percent when the plan goes unread, such as 41k tok today. */
   consumption?: string;
+  /** The shorter forms of `consumption`, longest first, for a narrow rail. */
+  consumptionForms?: string[];
+  /** The Read plan usage switch is off. Grok only. */
+  planOff?: boolean;
 };
 
 /**
@@ -767,12 +771,29 @@ export type RailFamily = {
 export const XAI_USAGE_UNREPORTED =
   'The Grok client does not hand its plan usage to CrewKite. Run /usage inside grok to see it.';
 
+/** Why there is no plan reading when the person turned Read plan usage off. */
+export const XAI_PLAN_OFF = 'Read plan usage is off in Settings';
+
+type Tally = ChatMetered['today'];
+
+/** Tokens, marked when some turns reported none, so a partial sum never reads as the whole. */
+const tokensSaid = (tally: Tally) =>
+  tally.tokensPartial
+    ? `at least ${tokenText(tally.tokens)} tokens`
+    : `${tokenText(tally.tokens)} tokens`;
+
+/** Dollars, marked when some turns reported no cost. */
+const dollarsSaid = (tally: Tally) =>
+  tally.costTicks === null
+    ? null
+    : `${tally.costPartial ? 'at least ' : ''}${tickDollars(tally.costTicks)}`;
+
 /**
  * The Grok card for Settings and the Usage tab. A plan reading is one weekly dial, a Preview.
  * Without one the card says what CrewKite counted in tokens and dollars, never as a percent.
  */
 export function xaiUsageCards(
-  entry: Pick<ChatCatalogEntry, 'remaining' | 'metered'> | null | undefined,
+  entry: Pick<ChatCatalogEntry, 'remaining' | 'metered' | 'planReading'> | null | undefined,
 ): UsageCard[] {
   const weekly = entry?.remaining.find(
     (window) => window.windowId === 'weekly' && window.percent !== null,
@@ -780,10 +801,14 @@ export function xaiUsageCards(
   const metered = entry?.metered;
   const counted = metered
     ? [
-        `${tokenText(metered.today.tokens)} tokens and ${turnText(metered.today.turns)} in CrewKite today`,
-        ...(metered.today.costTicks === null ? [] : [tickDollars(metered.today.costTicks)]),
+        `${tokensSaid(metered.today)} and ${turnText(metered.today.turns)} in CrewKite today`,
+        ...(dollarsSaid(metered.today) === null ? [] : [dollarsSaid(metered.today) as string]),
       ].join(', ')
     : null;
+  const missing =
+    entry?.planReading === false
+      ? `${XAI_PLAN_OFF}. Run /usage inside grok to see the plan.`
+      : XAI_USAGE_UNREPORTED;
   if (!weekly || weekly.percent === null)
     return [
       {
@@ -791,7 +816,7 @@ export function xaiUsageCards(
         title: 'Grok',
         tags: ['Preview'],
         primary: [],
-        emptyText: counted ? `${counted}. ${XAI_USAGE_UNREPORTED}` : XAI_USAGE_UNREPORTED,
+        emptyText: counted ? `${counted}. ${missing}` : missing,
       },
     ];
   return [
@@ -1034,6 +1059,13 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
       ? {
           metered: entry.metered,
           consumption: `${tokenText(entry.metered.today.tokens)} tok today`,
+          // Longest first. A narrow rail shows the first form that fits.
+          consumptionForms: [
+            `${tokenText(entry.metered.today.tokens)} tok today`,
+            `${tokenText(entry.metered.today.tokens)} tok`,
+            tokenText(entry.metered.today.tokens),
+          ],
+          ...(entry.planReading === false ? { planOff: true } : {}),
         }
       : {}),
     read: readAgo(entry.readAt, nowMs, true),

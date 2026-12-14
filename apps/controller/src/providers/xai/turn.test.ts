@@ -67,6 +67,7 @@ async function turn(
   options: {
     saved?: string[];
     planDue?: boolean;
+    planWaitMs?: number;
     answer?: (event: Extract<AgentEvent, { type: 'permission.requested' }>) => string | null;
   } = {},
 ) {
@@ -81,6 +82,7 @@ async function turn(
       resolve: () => rig.client,
       spawn: recorder(frames),
       models: () => options.saved ?? ['grok-4.7', 'grok-4.6'],
+      ...(options.planWaitMs === undefined ? {} : { planWaitMs: options.planWaitMs }),
       usage: {
         planDue: () => options.planDue ?? true,
         plan: (reading) => plans.push(reading),
@@ -101,7 +103,7 @@ async function turn(
         scratch: { directory: rig.scratch, base: 'a'.repeat(40), projectName: 'demo' },
         work: { directory: rig.work, home: rig.home },
         permissionPolicy: 'ask',
-        deadlineMs: 60_000,
+        deadlineMs: patch.deadlineMs ?? 60_000,
         environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
         now: () => {
           clock += 1000;
@@ -260,4 +262,150 @@ test('connect reads the plan when the client answers billing and reads none on -
       rig.dispose();
     }
   }
+});
+
+// Claim: a read-only turn declines every ask that is not a known read, whatever kind the ask names.
+test('a read-only turn under Allow all declines delete, move, other and missing kinds', async () => {
+  for (const scenario of [
+    'ask-edit',
+    'ask-delete',
+    'ask-move',
+    'ask-other',
+    'ask-none',
+    'ask-none-after-edit',
+  ] as const) {
+    const run = await turn(scenario, {
+      readOnly: true,
+      role: 'reviewer',
+      permissionPolicy: 'allow-all',
+    });
+    assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.message}`);
+    assert.deepEqual(
+      answered(run.frames),
+      { outcome: 'selected', optionId: 'reject-once' },
+      scenario,
+    );
+    assert.deepEqual(
+      resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+      [['reject-once', 'read-only']],
+      scenario,
+    );
+  }
+});
+
+// Claim: a read-only turn still lets a known read proceed.
+test('a read-only turn lets a read ask follow the policy', async () => {
+  const run = await turn('ask-read', { readOnly: true, permissionPolicy: 'allow-all' });
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'allow-once' });
+});
+
+// Claim: a builder's unknown or ambiguous operation goes to the person, even under Allow all.
+test('a builder ask with an unknown or missing kind goes to the person under Allow all', async () => {
+  for (const scenario of ['ask-other', 'ask-none', 'ask-none-after-edit'] as const) {
+    const run = await turn(
+      scenario,
+      { readOnly: false, permissionPolicy: 'allow-all' },
+      { answer: () => 'reject-once' },
+    );
+    assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.message}`);
+    assert.deepEqual(
+      answered(run.frames),
+      { outcome: 'selected', optionId: 'reject-once' },
+      scenario,
+    );
+    assert.deepEqual(
+      resolved(run.events).map((event) => event.answeredBy),
+      [undefined],
+      scenario,
+    );
+  }
+});
+
+// Claim: the policy answers an edit on its one-time option and never promotes it to allow_always.
+test('a builder edit under Allow all with no allow_once option goes to the person', async () => {
+  const run = await turn(
+    'ask-edit-always-only',
+    { readOnly: false, permissionPolicy: 'allow-all' },
+    { answer: () => 'reject-once' },
+  );
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'reject-once' });
+  assert.deepEqual(
+    resolved(run.events).map((event) => event.answeredBy),
+    [undefined],
+  );
+});
+
+// Claim: a builder delete or move inside the scratch copy is an edit, and a move checks both ends.
+test('a builder delete or move inside the scratch copy follows the edit policy, and a move out of it asks', async () => {
+  for (const scenario of ['ask-delete', 'ask-move'] as const) {
+    const run = await turn(scenario, { readOnly: false, permissionPolicy: 'allow-edits' });
+    assert.deepEqual(
+      answered(run.frames),
+      { outcome: 'selected', optionId: 'allow-once' },
+      scenario,
+    );
+  }
+  const out = await turn(
+    'ask-move-outside',
+    { readOnly: false, permissionPolicy: 'allow-all' },
+    { answer: () => 'reject-once' },
+  );
+  assert.deepEqual(answered(out.frames), { outcome: 'selected', optionId: 'reject-once' });
+  assert.deepEqual(
+    resolved(out.events).map((event) => event.answeredBy),
+    [undefined],
+  );
+});
+
+// Claim: an optional plan lookup that never answers cannot fail a turn that already finished.
+test('a billing request the client never answers leaves the finished turn done, counted and without a reading', async () => {
+  for (const scenario of ['billing-silent', 'billing-silent-late'] as const) {
+    const run = await turn(scenario, { deadlineMs: 4500 }, { planWaitMs: 300 });
+    assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.kind}`);
+    assert.equal(run.result.failure, null, scenario);
+    assert.equal(run.result.assistantText, 'Done.', scenario);
+    assert.equal(run.metered.length, 1, scenario);
+    assert.equal(run.metered[0]?.tokens, 19966, scenario);
+    assert.ok(methods(run.frames).includes('_x.ai/billing'), scenario);
+    assert.deepEqual(run.plans, [null], scenario);
+  }
+});
+
+test('connect succeeds with its models when the client never answers billing', async () => {
+  const rig = peer('billing-silent');
+  try {
+    const connected = await connectXai({
+      client: rig.client,
+      environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+      plan: true,
+      planWaitMs: 300,
+    });
+    assert.deepEqual(connected.models, ['grok-4.7', 'grok-4.6']);
+    assert.equal(connected.plan, null);
+  } finally {
+    rig.dispose();
+  }
+});
+
+// Claim: only the weekly period in force is a plan reading.
+test('a billing period that has not started or is not weekly leaves no reading', async () => {
+  for (const scenario of [
+    'billing-future-start',
+    'billing-late-start',
+    'billing-monthly',
+  ] as const) {
+    const run = await turn(scenario);
+    assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+    assert.deepEqual(run.plans, [null], scenario);
+  }
+});
+
+// Claim: a missing cost does not erase the tokens the client reported.
+test('a turn with a null cost keeps its tokens and reports no cost', async () => {
+  const run = await turn('billing-nocost');
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.deepEqual(run.result.tokens, { input: 18759, output: 55, cacheRead: 1152, cacheWrite: 0 });
+  assert.equal(run.metered[0]?.tokens, 19966);
+  assert.equal(run.metered[0]?.costTicks, null);
 });

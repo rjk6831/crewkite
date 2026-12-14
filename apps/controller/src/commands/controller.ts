@@ -2545,15 +2545,10 @@ export class Controller {
       models: () => this.store.xaiSetup().models,
       usage: {
         planDue: () => {
-          const setup = this.store.xaiSetup();
-          const now = Date.parse(this.now());
-          if (setup.planReading === false || !setup.connected) return false;
-          if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS)
-            return false;
-          this.xaiPlanTriedAt = now;
-          return true;
+          this.xaiTurnRevision = this.store.xaiSetup().revision;
+          return this.xaiPlanDue();
         },
-        plan: (reading) => this.saveXaiPlan(reading),
+        plan: (reading) => this.saveXaiPlan(reading, this.xaiTurnRevision),
         metered: (turn) => this.saveXaiTurn(turn),
       },
     });
@@ -2597,18 +2592,34 @@ export class Controller {
     });
   }
 
-  /** When the plan was last asked for, so a run of turns asks at most once a minute. */
+  /** When the plan was last asked for, so Connect, Check again and turns ask at most once a minute. */
   private xaiPlanTriedAt: number | null = null;
+  /** The Grok setup revision when the running turn asked whether the plan was due. */
+  private xaiTurnRevision: number | undefined;
+
+  /** The one-minute rule for every plan read. Asking marks the time. */
+  private xaiPlanDue() {
+    const setup = this.store.xaiSetup();
+    const now = Date.parse(this.now());
+    if (setup.planReading === false) return false;
+    if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS)
+      return false;
+    this.xaiPlanTriedAt = now;
+    return true;
+  }
 
   /**
    * A reading replaces the last one. A failed or unparsed read clears it, so the card falls back
    * to token counts with no error line (ADR 0082). The switch turned off during the turn wins.
    * Usage writes leave the revision alone, so a turn ending mid Connect does not void it.
    */
-  private saveXaiPlan(reading: XaiPlanReading | null) {
+  private saveXaiPlan(reading: XaiPlanReading | null, revision?: number) {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
       if (current.planReading === false) return;
+      // A reply that lands after a disconnect, a failed check or a new connection belongs to the
+      // connection before it, so it is dropped.
+      if (!current.connected || (revision !== undefined && current.revision !== revision)) return;
       this.store.putXaiSetup({ ...current, usage: reading });
       this.xaiCardChanged();
     });
@@ -2677,8 +2688,16 @@ export class Controller {
   private xaiCheckFailed(result: CommandResult): CommandResult {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
-      if (!current.connected) return;
-      this.store.putXaiSetup({ ...current, connected: false, revision: current.revision + 1 });
+      // A failed check disconnects Grok, so the plan reading it held is no longer current. The
+      // turn counts stay.
+      const had = current.connected || current.usage !== null;
+      if (!had) return;
+      this.store.putXaiSetup({
+        ...current,
+        connected: false,
+        usage: null,
+        revision: current.revision + 1,
+      });
       this.xaiCardChanged();
     });
     return result;
@@ -2745,7 +2764,7 @@ export class Controller {
         client,
         environment: process.env,
         spawn: this.options.xaiSpawn,
-        plan: setup.planReading !== false,
+        plan: this.xaiPlanDue(),
         now: () => Date.parse(this.now()),
       });
       if (stale()) return changed;
@@ -2758,7 +2777,19 @@ export class Controller {
           proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
           capabilities: connected.capabilities,
-          ...(current.planReading === false ? {} : { usage: connected.plan }),
+          // A new reading replaces the old one. A skipped or unanswered lookup keeps the reading
+          // only when the same copy of the client is still connected. Another copy, or a new
+          // connection, starts with no reading.
+          ...(current.planReading === false
+            ? {}
+            : connected.plan !== null
+              ? { usage: connected.plan }
+              : connected.planAsked
+                ? // The client was asked and gave no reading, so the old one is cleared (ADR 0082).
+                  { usage: null }
+                : current.connected && current.client?.sha256 === client.sha256
+                  ? {}
+                  : { usage: null }),
           probe:
             `Self-test of ${client.version}: initialize, sign-in with ${connected.method} and a new session answered, with no prompt.`.slice(
               0,

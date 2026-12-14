@@ -47,12 +47,16 @@ export async function connectXai(options: {
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
   plan?: boolean;
+  /** How long the optional plan lookup may take. Tests shorten it. */
+  planWaitMs?: number;
   now?: () => number;
 }): Promise<{
   models: string[];
   capabilities: string[];
   method: string;
   plan: XaiPlanReading | null;
+  /** False when the plan was not asked for, so a kept reading is not mistaken for a failed read. */
+  planAsked: boolean;
 }> {
   const environment = xaiTurnEnvironment(options.environment);
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
@@ -112,12 +116,16 @@ export async function connectXai(options: {
           const listed = created.models?.availableModels?.map((model) => model.modelId) ?? [];
           const fromInit =
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
-          const plan = options.plan ? await readXaiBilling(live, options.now ?? Date.now) : null;
+          // The lookup is optional, so it gets a short wait of its own inside Connect's 30 s.
+          const plan = options.plan
+            ? await readXaiBilling(live, options.now ?? Date.now, options.planWaitMs)
+            : null;
           return {
             models: listed.length ? listed : fromInit,
             capabilities: listedCapabilities(handshake.agentCapabilities),
             method: methodId,
             plan,
+            planAsked: options.plan === true,
           };
         } catch (error) {
           reported = connectReported(step, error);
@@ -136,7 +144,15 @@ export async function connectXai(options: {
           exitCode: outcome.exitCode,
         }),
       );
-    return outcome.metadata ?? { models: [], capabilities: [], method: 'none', plan: null };
+    return (
+      outcome.metadata ?? {
+        models: [],
+        capabilities: [],
+        method: 'none',
+        plan: null,
+        planAsked: false,
+      }
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
