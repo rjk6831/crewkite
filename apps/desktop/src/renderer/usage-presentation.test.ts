@@ -342,7 +342,7 @@ test('native usage gauges show the remaining percent without inventing freshness
   assert.equal(anthropicUsageCard({ usageReaders: [] }, beforeReset), null);
 });
 
-test('the rail shows five-hour and weekly bars, one bar for a single window, and No limits for Local', () => {
+test('the rail shows five-hour and weekly bars, one bar for a single window and the Local server', () => {
   type Entry = ChatCatalogRead['families'][number];
   const at = (minutes: number) => new Date(nowMs + minutes * 60_000).toISOString();
   const window = (windowId: string, label: string, percent: number, resetIn: number) => ({
@@ -575,7 +575,7 @@ test('the rail shows five-hour and weekly bars, one bar for a single window, and
       expect: { bars: [], needsConnect: false, unavailable: true },
     },
     {
-      claim: 'Local has no bars, reads No limits and carries the hardware line',
+      claim: 'Local has no bars and carries the hardware line',
       entry: entry('local', [], { lastTurnStats: stats, readAt: null }),
       expect: {
         bars: [],
@@ -618,6 +618,100 @@ test('the rail shows five-hour and weekly bars, one bar for a single window, and
     const view = { ...row, bars: row.bars.map((bar) => bar.text) };
     for (const [key, value] of Object.entries(expect))
       assert.deepEqual(view[key as keyof typeof view], value, `${claim}: ${key}`);
+  }
+  const cell = (family: Entry, setup?: LocalSetup) => {
+    const catalog = { families: [family] };
+    const options = { localSetup: setup, localModel: family.defaultModel };
+    const [group] = railGroups(
+      railFamilies(catalog, nowMs, options),
+      catalog,
+      null,
+      nowMs,
+      options,
+    );
+    const [item] = group.cells;
+    assert.equal(item.kind, 'allowance');
+    return item;
+  };
+  for (const [family, label, percent, detail] of [
+    [
+      entry(
+        'google',
+        [window('gemini-weekly', 'weekly', 47, 305), window('gemini-5h', 'five-hour', 98, 267)],
+        { defaultModel: 'gemini-large' },
+      ),
+      'week',
+      47,
+      'Google · weekly 47% left, resets in 5 h 5 min · 5-hour 98% left, resets in 4 h 27 min',
+    ],
+    [
+      entry('openai', [
+        window('client:primary', 'five-hour', 25, 70),
+        window('client:secondary', 'weekly', 60, 3000),
+      ]),
+      '5 h',
+      25,
+      'OpenAI · 5-hour 25% left, resets in 1 h 10 min · weekly 60% left, resets in 2 d 2 h',
+    ],
+    [
+      entry('google', [{ ...window('weekly', 'weekly', 0, 60), resetsAt: null }]),
+      'week',
+      0,
+      'Google · weekly 0% left, reset time unknown',
+    ],
+    [
+      entry('anthropic', [window('weekly', 'weekly', 0, 9780)]),
+      'week',
+      0,
+      'Anthropic · weekly 0% left, resets in 6 d 19 h',
+    ],
+    [
+      entry('openai', [
+        window('client:primary', 'client:primary', 75, 30),
+        window('client:secondary', 'client:secondary', 12, 60),
+      ]),
+      '2nd',
+      12,
+      'OpenAI · Main window 75% left, resets in 30 min · Second window 12% left, resets in 1 h',
+    ],
+    [
+      entry('anthropic', [
+        window('five-hour', 'five-hour', 8, -5),
+        window('weekly', 'weekly', 45, 600),
+        window('weekly-fable', 'weekly', 15, 30),
+      ]),
+      'week',
+      45,
+      'Anthropic · 5-hour reset passed · weekly 45% left, resets in 10 h · Fable, weekly 15% left, resets in 30 min',
+    ],
+    [
+      entry(
+        'openai',
+        [
+          { ...window('client:primary', 'five-hour', 0, 60), resetsAt: null },
+          window('client:secondary', 'weekly', 9, 60),
+        ],
+        { creditSpending: false },
+      ),
+      '5 h',
+      0,
+      'OpenAI · 5-hour 0% left, reset time unknown · weekly 9% left, resets in 1 h · Credits paused',
+    ],
+  ] as const) {
+    const item = cell(family);
+    assert.equal(item.detail, detail);
+    assert.equal(item.row.meter?.label, label);
+    assert.equal(tightest(item.row), percent);
+  }
+  const local = entry('local', [], { defaultModel: 'openai/gpt-oss-20b' });
+  for (const [endpoint, server] of [
+    ['ws://127.0.0.1:1234', 'LM Studio'],
+    ['http://server.local:8080', 'http://server.local:8080'],
+  ]) {
+    assert.equal(
+      cell(local, { ...localSetup, endpoint }).detail,
+      `Local · openai/gpt-oss-20b on ${server} · no allowance`,
+    );
   }
   // The rail reads Google, OpenAI, Anthropic, Local whatever order the catalog sends (ADR 0053).
   assert.deepEqual(
@@ -1096,7 +1190,7 @@ test('the rail detail sentence says what is known for each state', () => {
       null,
       'Grok \u00b7 usage not reported by the client \u00b7 see /usage in grok',
     ],
-    ['local', row('local'), 'qwen', 'Local \u00b7 no limits \u00b7 qwen'],
+    ['local', row('local'), 'qwen', 'Local \u00b7 qwen \u00b7 no allowance'],
   ];
   for (const [name, input, model, expected] of cases) {
     assert.equal(railDetail(input, model, null), expected, name);

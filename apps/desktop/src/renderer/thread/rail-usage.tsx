@@ -152,7 +152,7 @@ export function RailUsage({
   });
   const waiting = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER);
 
-  const cell = (item: RailCell) => {
+  const cell = (item: RailCell, split = false) => {
     const open = (
       <span className="rail-tip" aria-hidden="true">
         {item.detail}
@@ -187,32 +187,38 @@ export function RailUsage({
       );
     const { row } = item;
     const left = tightest(row);
-    const limited = left === 0;
+    // With a period beside the bar, the reset time fits only in the tooltip.
+    const showReset = left === 0 && !row.meter;
+    const label = row.meter?.label;
+    const period = split && label === 'week' ? 'wk' : split && label === '5 h' ? '5h' : label;
+    const bar =
+      row.unreported || left === null ? (
+        <span className="rail-gap" />
+      ) : (
+        <span className="rail-bar" aria-hidden="true">
+          <span className={`family-${row.family}`} style={{ width: `${left}%` }} />
+        </span>
+      );
     return (
       <button {...props}>
         {open}
         <FamilyMark family={row.family} numeral={item.account === 2 ? 2 : null} />
         {row.family === 'local' ? (
-          <span className="rail-local">
-            <span aria-hidden="true">∞</span>
-            <span className="rail-model">{localModel ?? 'Local'}</span>
-          </span>
+          <span className="rail-local">Local ∞</span>
         ) : (
           <>
-            {row.unreported || left === null ? (
-              <span className="rail-gap" />
-            ) : (
-              <span className="rail-bar" aria-hidden="true">
-                <span
-                  className={`family-${row.family}`}
-                  style={{ width: limited ? '0%' : `${left}%` }}
-                />
+            {period ? (
+              <span className="rail-meter" aria-hidden="true">
+                <span className="rail-period">{period}</span>
+                {bar}
               </span>
+            ) : (
+              bar
             )}
-            <span className={limited ? 'rail-percent is-limit' : 'rail-percent'}>
+            <span className={showReset ? 'rail-percent is-limit' : 'rail-percent'}>
               {row.unreported || left === null ? (
                 '-'
-              ) : limited ? (
+              ) : showReset ? (
                 <>
                   <Clock size={11} aria-hidden="true" />
                   {resetLabel(row.resetsIn)}
@@ -235,9 +241,9 @@ export function RailUsage({
       {groups.map((group) =>
         group.cells.length === 2 ? (
           <div key={group.key} className="rail-split">
-            {cell(group.cells[0])}
+            {cell(group.cells[0], true)}
             <span className="rail-split-gap" />
-            {cell(group.cells[1])}
+            {cell(group.cells[1], true)}
           </div>
         ) : (
           <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>

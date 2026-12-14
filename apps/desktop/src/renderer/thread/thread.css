@@ -1720,16 +1720,32 @@ div.th-decision {
 }
 .rail-local {
   grid-column: 2 / -1;
-  display: flex;
+  white-space: nowrap;
+}
+.rail-meter {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
 }
-.rail-model {
+.rail-period {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-muted);
+}
+.rail-split > .rail-line:has(.rail-meter) {
+  column-gap: var(--space-1);
+}
+.rail-split .rail-meter {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+.rail-split .rail-period {
+  text-align: center;
+  font-size: 10px;
+  line-height: 11px;
 }
 /* The tiles step on a fixed pitch counted from the row tile column: a tile column wide and 4px
    apart, so five tiles fit the full rail. The word takes the first two steps. The narrower
@@ -1768,6 +1784,7 @@ div.th-decision {
   z-index: 30;
   width: max-content;
   max-width: 340px;
+  overflow-wrap: anywhere;
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-3);
