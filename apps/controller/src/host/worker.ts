@@ -13,6 +13,7 @@ import {
 import { basename, isAbsolute, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isDeepStrictEqual } from 'node:util';
 import {
   type FakeWorkerEvent,
   FakeWorkerEventSchema,
@@ -20,6 +21,7 @@ import {
   FakeWorkerInputSchema,
   MAX_FRAME_BYTES,
 } from '@crewkite/contracts';
+import { anthropicUsageReaderPlan } from '../providers/anthropic/usage-reader.ts';
 import {
   type CheckRoot,
   checkEnvironment,
@@ -166,7 +168,10 @@ export function verifyOwnedCommandExecutable(executable: string, sha256: string)
   }
 }
 
-function validateCommandLaunch(launch: OwnedCommandLaunch) {
+function validateCommandLaunch(
+  launch: OwnedCommandLaunch,
+  usageProfile?: StreamingCommandOptions['usageProfile'],
+) {
   if (
     !/^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}$/.test(launch.operationId) ||
     launch.executableIdentity !== 'verified-prelaunch-sha256' ||
@@ -195,8 +200,19 @@ function validateCommandLaunch(launch: OwnedCommandLaunch) {
     throw Error('Command environment is invalid.');
   let environmentBytes = 0;
   for (const [name, value] of Object.entries(launch.environment)) {
-    if (!commandEnvironmentNames.has(name) || typeof value !== 'string' || value.includes('\0'))
+    if (typeof value !== 'string' || value.includes('\0'))
       throw Error('Command environment is invalid.');
+    // Project commands cannot opt into an account by copying a flag or operation ID.
+    if (name === 'CLAUDE_CONFIG_DIR' && usageProfile?.directory === value) {
+      const plan = anthropicUsageReaderPlan({
+        clientSha256: launch.executableSha256,
+        clientVersion: usageProfile.clientVersion,
+        sessionId: usageProfile.sessionId,
+      });
+      if (!isDeepStrictEqual(launch.argv, plan.argv))
+        throw Error('Command environment is invalid.');
+      commandDirectory(value);
+    } else if (!commandEnvironmentNames.has(name)) throw Error('Command environment is invalid.');
     environmentBytes += Buffer.byteLength(name) + Buffer.byteLength(value);
   }
   if (environmentBytes > 16 * 1024) throw Error('Command environment exceeds its bound.');
@@ -237,6 +253,8 @@ export type StreamingCommandOptions = Readonly<{
   argv: readonly string[];
   directory: string;
   environment: Readonly<Record<string, string>>;
+  /** The usage reader supplies the directory bound to its accepted scope. */
+  usageProfile?: { directory: string; clientVersion: string; sessionId: string };
   lifecycle: OwnedCommandLifecycle;
   input?: AsyncIterable<Uint8Array>;
 }>;
@@ -409,7 +427,7 @@ export class OwnedCommand {
         environment: Object.freeze({ ...options.environment }),
         shell: false,
       });
-      validateCommandLaunch(launch);
+      validateCommandLaunch(launch, options.usageProfile);
       synchronous(() => options.lifecycle.intent(launch as OwnedCommandLaunch));
       this.lifecycle = options.lifecycle;
     } else {
