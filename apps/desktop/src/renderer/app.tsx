@@ -76,6 +76,7 @@ import { useWorkspace, type Workspace } from './source.ts';
 import { setFamilyModel } from './thread/commands.ts';
 import { adjacentThread, isMacPlatform, searchHint, shortcutFor } from './thread/composer-rules.ts';
 import type { HistoryFind } from './thread/history-reveal.ts';
+import type { ReadingPosition } from './thread/message-list.tsx';
 import { NewThread } from './thread/new-thread.tsx';
 import { RailUsage } from './thread/rail-usage.tsx';
 import { type FirstSend, OpeningThread, ThreadView } from './thread/thread-view.tsx';
@@ -561,6 +562,7 @@ export function App() {
       : connection === 'offline'
         ? 'Controller offline'
         : titleCase(connection);
+  const reading = useRef<ReadingPosition | null>(null);
   const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design'>('tasks');
   // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
   const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
@@ -1471,6 +1473,7 @@ export function App() {
         ) : shown ? (
           <ThreadView
             key={shown.id}
+            reading={reading}
             source={threadSource}
             task={shown}
             first={firstSend}

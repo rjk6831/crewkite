@@ -500,6 +500,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         ['Small', '13px', '12px'],
         ['Large', '16px', '20px'],
       ]) {
+        const reading = thread.locator('.th-bubble').first();
+        await reading.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+        await expect(reading).toBeInViewport();
         await page.getByRole('button', { name: 'Settings', exact: true }).click();
         await page.getByRole('tab', { name: 'App', exact: true }).click();
         await page.getByRole('tab', { name: 'General', exact: true }).click();
@@ -507,6 +510,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         await sizes.getByText(name, { exact: true }).click();
         await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
         await checkSize(pixels, gap);
+        await expect(reading).toBeInViewport();
         await thread.getByRole('button', { name: 'Open on the side', exact: true }).click();
         await expect(inspector.getByText('Only orderTotal in cart.mjs calls it.')).toHaveCSS(
           'font-size',

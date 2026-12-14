@@ -49,7 +49,13 @@ import { BudgetStopCard, LimitOfferCard, SetPauseCard, useBudgetStop } from './h
 import { limitOffer } from './handoff-offer.ts';
 import type { HistoryFind } from './history-reveal.ts';
 import { Inspector, type InspectorTab } from './inspector.tsx';
-import { MessageList, modelLine, type Reveal, StartingTurn } from './message-list.tsx';
+import {
+  MessageList,
+  modelLine,
+  type ReadingPosition,
+  type Reveal,
+  StartingTurn,
+} from './message-list.tsx';
 import { catalogLabels, ModelLabels } from './model-labels.ts';
 import { outputLimitLine } from './output-limit.ts';
 import { planCard, planRow } from './plan-card.ts';
@@ -131,6 +137,7 @@ export function ThreadView(props: Parameters<typeof ThreadBody>[0]) {
 }
 
 function ThreadBody({
+  reading,
   source,
   task,
   projectId,
@@ -147,6 +154,7 @@ function ThreadBody({
 }: {
   source: ThreadSource;
   task: ThreadTask;
+  reading?: React.RefObject<ReadingPosition | null>;
   /** The message this thread was just created with, shown at once in place of the skeleton. */
   first?: FirstSend | null;
   projectId?: string;
@@ -791,6 +799,7 @@ function ThreadBody({
             </button>
           </header>
           <MessageList
+            reading={state.loaded ? reading : undefined}
             items={items}
             empty={empty}
             footer={
