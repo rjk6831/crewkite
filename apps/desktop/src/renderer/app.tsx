@@ -63,6 +63,7 @@ import { RecipesPage, type RecipesView } from './recipes/recipes-page.tsx';
 import { ResultsView } from './recipes/results-view.tsx';
 import { SchedulesView } from './recipes/schedules-view.tsx';
 import { RetryBanner } from './retry-banner.tsx';
+import { type ChatSize, ChatSizeContext } from './settings/chat-size.ts';
 import { loadCrews } from './settings/crew-store.ts';
 import {
   onFamilyDefaults,
@@ -75,6 +76,7 @@ import { useWorkspace, type Workspace } from './source.ts';
 import { setFamilyModel } from './thread/commands.ts';
 import { adjacentThread, isMacPlatform, searchHint, shortcutFor } from './thread/composer-rules.ts';
 import type { HistoryFind } from './thread/history-reveal.ts';
+import type { ReadingPosition } from './thread/message-list.tsx';
 import { NewThread } from './thread/new-thread.tsx';
 import { RailUsage } from './thread/rail-usage.tsx';
 import { type FirstSend, OpeningThread, ThreadView } from './thread/thread-view.tsx';
@@ -115,6 +117,7 @@ function readFoldedProjects(): ReadonlySet<string> {
 // Light, Dark or System. System follows the operating system and is the default. The key is new
 // because the old one held a theme the app wrote on first launch, not a choice.
 type ThemeMode = 'system' | 'dark' | 'light';
+const CHAT_SIZE_KEY = 'crewkite-chat-text-size';
 const THEME_KEY = 'crewkite-theme-mode';
 function readThemeMode(): ThemeMode {
   const saved = readPreference(THEME_KEY);
@@ -559,6 +562,7 @@ export function App() {
       : connection === 'offline'
         ? 'Controller offline'
         : titleCase(connection);
+  const reading = useRef<ReadingPosition | null>(null);
   const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design'>('tasks');
   // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
   const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
@@ -659,6 +663,11 @@ export function App() {
     }
   }, [selected, projects, taskPages, removed, workspace.navigationStale, workspace.loadTasks]);
   const [themeMode, setThemeMode] = useState<ThemeMode>(readThemeMode);
+  const [size, setSize] = useState<ChatSize>(() => {
+    const saved = readPreference(CHAT_SIZE_KEY);
+    return saved === 'Small' || saved === 'Large' ? saved : 'Medium';
+  });
+  const chatSize = useMemo(() => ({ size, setSize }), [size]);
   const systemTheme = useSystemTheme();
   const theme = themeMode === 'system' ? systemTheme : themeMode;
   const [collapsed, setCollapsed] = useState(
@@ -888,6 +897,9 @@ export function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   useEffect(() => {
+    writePreference(CHAT_SIZE_KEY, size);
+  }, [size]);
+  useEffect(() => {
     writePreference(THEME_KEY, themeMode);
   }, [themeMode]);
   useEffect(() => {
@@ -953,7 +965,7 @@ export function App() {
   const inThread = !!header && page === 'tasks' && (newThread !== null || !!task);
   const threadSource = workspace.source;
   const shell = (
-    <div className="app-shell">
+    <div className="app-shell" data-chat-size={size}>
       <aside
         id="workspace-navigation"
         className={collapsed ? 'navigation is-collapsed' : 'navigation'}
@@ -1461,6 +1473,7 @@ export function App() {
         ) : shown ? (
           <ThreadView
             key={shown.id}
+            reading={reading}
             source={threadSource}
             task={shown}
             first={firstSend}
@@ -1556,7 +1569,11 @@ export function App() {
     </div>
   );
   // Settings and a thread's Design tab open the Design page through this, and read its saves.
-  return <DesignContext.Provider value={design}>{shell}</DesignContext.Provider>;
+  return (
+    <DesignContext.Provider value={design}>
+      <ChatSizeContext.Provider value={chatSize}>{shell}</ChatSizeContext.Provider>
+    </DesignContext.Provider>
+  );
 }
 
 const credits = [

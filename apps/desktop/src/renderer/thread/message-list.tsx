@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { familyName } from '../components.tsx';
+import { useChatSize } from '../settings/chat-size.ts';
 import { AttachmentChips, chipOf, FileChips } from './attach.tsx';
 import { FailureLine, PermissionCard, ThinkingCard, ToolCard } from './cards.tsx';
 import { Markdown } from './markdown.tsx';
@@ -24,7 +25,7 @@ import type { ThreadItem, TurnView } from './thread-state.ts';
 import { TurnChip } from './turn-chip.tsx';
 import { blankTurn, briefLabel, replySource, type TurnIdentity, viewBlocks } from './turn-fold.ts';
 import { TurnStats } from './turn-stats.tsx';
-import { layoutRows, mountPlan, rowTop, rowWindow } from './virtual-window.ts';
+import { layoutRows, mountPlan, ROW_GAP, rowTop, rowWindow } from './virtual-window.ts';
 
 /**
  * `OpenAI · large-1 · Ultra`, after the family mark. A default effort is left out: the client
@@ -245,7 +246,14 @@ function rowsTop(scroller: HTMLElement, rows: HTMLElement) {
   );
 }
 
+// A fractional scroll position can finish just short of an integer height.
+const atBottom = (element: HTMLElement) =>
+  element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
+
+export type ReadingPosition = { taskId: string; key: string; from: number };
+
 export function MessageList({
+  reading,
   items,
   empty,
   footer,
@@ -260,6 +268,7 @@ export function MessageList({
   onOpenChanges,
 }: {
   items: readonly ThreadItem[];
+  reading?: React.RefObject<ReadingPosition | null>;
   /** Draws a side question block where it was asked. */
   side?: (item: SideItem) => ReactNode;
   empty: ReactNode;
@@ -292,12 +301,17 @@ export function MessageList({
 
   // A long thread mounts only the rows near the view. A row's height is known once it has been
   // drawn, and the rest use an estimate. See virtual-window.ts.
+  const { size } = useChatSize();
+  const gap = size === 'Small' ? 12 : ROW_GAP;
   const measured = useRef(new Map<string, number>());
   const [version, setVersion] = useState(0);
   const [, setTick] = useState(0);
   const keys = useMemo(() => items.map((item) => item.key), [items]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new measurement changes the layout
-  const layout = useMemo(() => layoutRows(keys, measured.current), [keys, version]);
+  const layout = useMemo(
+    () => layoutRows(keys, measured.current, undefined, gap),
+    [keys, version, gap],
+  );
   const layoutNow = useRef(layout);
   layoutNow.current = layout;
   const view = useRef({ top: 0, height: 800 });
@@ -404,6 +418,65 @@ export function MessageList({
       }
   });
 
+  // Settings unmounts the thread. A pixel offset alone points to a different
+  // message after a size change. Keep the first visible row for this visit.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const block = rows.current;
+    if (!populated || !element || !block || !taskId || !reading) return;
+    return () => {
+      reading.current = null;
+      // A short thread can fit within the follow threshold even when
+      // the reader deliberately scrolled to the first message.
+      if (atBottom(element)) return;
+      const top = element.getBoundingClientRect().top;
+      for (const row of block.querySelectorAll<HTMLElement>('[data-slot]')) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom <= top || !row.dataset.slot) continue;
+        reading.current = { taskId, key: row.dataset.slot, from: rect.top - top };
+        break;
+      }
+    };
+  }, [populated, taskId, reading]);
+
+  // An unmounted row needs an estimated scroll first. Align the actual row
+  // once the window includes it.
+  useLayoutEffect(() => {
+    const saved = reading?.current;
+    const element = scroller.current;
+    const block = rows.current;
+    if (!reading || !saved || !element || !block) return;
+    const index = keyIndex.get(saved.key);
+    if (
+      index === undefined ||
+      saved.taskId !== taskId ||
+      reveal ||
+      (last?.kind === 'user' && last.pending)
+    ) {
+      reading.current = null;
+      return;
+    }
+    stick.current = false;
+    const row = [...block.querySelectorAll<HTMLElement>('[data-slot]')].find(
+      (node) => node.dataset.slot === saved.key,
+    );
+    if (row) {
+      // Scrolling deep into a tall reply before its measured height reaches
+      // the layout would move the window past the reply and unmount it.
+      if (row.offsetHeight && measured.current.get(saved.key) !== row.offsetHeight) return;
+      reading.current = null;
+      const from = Math.max(saved.from, 1 - row.offsetHeight);
+      element.scrollTop +=
+        row.getBoundingClientRect().top - element.getBoundingClientRect().top - from;
+      stick.current = !wantsHistory?.size && atBottom(element);
+    } else {
+      element.scrollTop = rowsTop(element, block) + rowTop(layout, index);
+    }
+    lastTop.current = element.scrollTop;
+    setAway(!stick.current);
+    syncView();
+  });
+
   // Follow the newest output unless the person scrolled up. Sending a message always follows.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the layout is read when the items change
   useLayoutEffect(() => {
@@ -420,10 +493,16 @@ export function MessageList({
         return;
       }
     }
+    // A smaller font can clamp the restored position to the end. Wait for saved turns to
+    // arrive before deciding this, since their placeholders also fit.
+    if (!stick.current && !wantsHistory?.size && atBottom(element)) {
+      stick.current = true;
+      setAway(false);
+    }
     if (last?.kind === 'user' && last.pending) stick.current = true;
     if (stick.current) element.scrollTop = element.scrollHeight;
     syncView();
-  }, [items, last]);
+  }, [items, last, wantsHistory]);
   // A search hit: put its row at the top, once the thread has it, and mark it.
   const [hit, setHit] = useState<string | null>(null);
   // The nonce of the reveal already done. Null until the first, since any number is a nonce.
@@ -542,7 +621,7 @@ export function MessageList({
     const element = scroller.current;
     if (!element) return;
     const near = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
-    if (near) stick.current = true;
+    if (near) stick.current ||= element.scrollTop > lastTop.current;
     else if (element.scrollTop < lastTop.current) stick.current = false;
     lastTop.current = element.scrollTop;
     setAway(!stick.current);
