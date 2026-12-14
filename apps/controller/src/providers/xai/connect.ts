@@ -9,6 +9,7 @@ import {
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
+import { readXaiBilling, type XaiPlanReading } from './billing.ts';
 import {
   assertXaiIdentity,
   XAI_LAUNCH_ARGS,
@@ -37,14 +38,26 @@ const session = z.object({
 });
 
 /**
- * Connect checks the sign-in and reads the model list. It sends no prompt and spends nothing.
- * The work directory is removed when the process ends.
+ * Connect checks the sign-in and reads the model list. With `plan` it also asks the client for
+ * the plan reading. It sends no prompt and spends nothing. The work directory is removed when the
+ * process ends.
  */
 export async function connectXai(options: {
   client: XaiClientIdentity;
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
-}): Promise<{ models: string[]; capabilities: string[]; method: string }> {
+  plan?: boolean;
+  /** How long the optional plan lookup may take. Tests shorten it. */
+  planWaitMs?: number;
+  now?: () => number;
+}): Promise<{
+  models: string[];
+  capabilities: string[];
+  method: string;
+  plan: XaiPlanReading | null;
+  /** False when the plan was not asked for, so a kept reading is not mistaken for a failed read. */
+  planAsked: boolean;
+}> {
   const environment = xaiTurnEnvironment(options.environment);
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
   const groups: number[] = [];
@@ -103,10 +116,16 @@ export async function connectXai(options: {
           const listed = created.models?.availableModels?.map((model) => model.modelId) ?? [];
           const fromInit =
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
+          // The lookup is optional, so it gets a short wait of its own inside Connect's 30 s.
+          const plan = options.plan
+            ? await readXaiBilling(live, options.now ?? Date.now, options.planWaitMs)
+            : null;
           return {
             models: listed.length ? listed : fromInit,
             capabilities: listedCapabilities(handshake.agentCapabilities),
             method: methodId,
+            plan,
+            planAsked: options.plan === true,
           };
         } catch (error) {
           reported = connectReported(step, error);
@@ -125,7 +144,15 @@ export async function connectXai(options: {
           exitCode: outcome.exitCode,
         }),
       );
-    return outcome.metadata ?? { models: [], capabilities: [], method: 'none' };
+    return (
+      outcome.metadata ?? {
+        models: [],
+        capabilities: [],
+        method: 'none',
+        plan: null,
+        planAsked: false,
+      }
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

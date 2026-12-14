@@ -1,7 +1,14 @@
-import { resolve } from 'node:path';
-import type { AgentEvent, ChatFailure, ChatSession } from '@crewkite/contracts';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import type { AgentEvent, ChatFailure, ChatSession, ChatToolKind } from '@crewkite/contracts';
 import { z } from 'zod';
-import { type ChatAdapter, type ChatTurnRequest, chatFailure } from '../../chat/adapter.ts';
+import {
+  type ChatAdapter,
+  type ChatTurnRequest,
+  type ChatTurnResult,
+  chatFailure,
+  limitPolicy,
+  type PolicyLimit,
+} from '../../chat/adapter.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
@@ -14,11 +21,16 @@ import {
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
 import { permissionDetail } from '../google/permission-detail.ts';
+import {
+  promptCounts,
+  readXaiBilling,
+  XAI_PLAN_WAIT_MS,
+  type XaiMeteredTurn,
+  type XaiPlanReading,
+} from './billing.ts';
 import { decideModel } from './models.ts';
 import {
   assertXaiIdentity,
-  XAI_BUILDER,
-  XAI_BUILDER_NEXT,
   XAI_EXPIRED,
   XAI_LAUNCH_ARGS,
   XAI_MISSING,
@@ -51,6 +63,17 @@ const sessionReply = z.object({
     .optional(),
 });
 const promptReply = z.object({ stopReason: z.string().optional() });
+const asked = z.object({
+  toolCall: z
+    .object({
+      toolCallId: z.string().optional(),
+      kind: z.string().optional(),
+      locations: z.array(z.object({ path: z.string() })).optional(),
+      rawInput: z.unknown().optional(),
+    })
+    .optional(),
+  options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string() })),
+});
 
 const limitSignals = new Set(['quota', 'rate-limit', 'resource-exhausted']);
 
@@ -111,8 +134,33 @@ function fromError(error: unknown, summary: AcpStderrSummary | null): ChatFailur
 
 const kindOf = (value: unknown) => {
   if (value === 'read' || value === 'search' || value === 'edit') return value;
+  // A delete or a move changes a file, so it follows the edit rules and the scratch paths.
+  if (value === 'delete' || value === 'move') return 'edit' as const;
   if (value === 'execute') return 'command' as const;
   return 'other' as const;
+};
+
+/** Paths a call names in its input, so a move is checked at both ends. */
+const inputPaths = (value: unknown): string[] => {
+  if (!value || typeof value !== 'object') return [];
+  const keys = [
+    'path',
+    'file_path',
+    'filePath',
+    'target_file',
+    'source',
+    'destination',
+    'from',
+    'to',
+    'old_path',
+    'new_path',
+    'oldPath',
+    'newPath',
+  ];
+  return keys.flatMap((key) => {
+    const each = (value as Record<string, unknown>)[key];
+    return typeof each === 'string' && each ? [each] : [];
+  });
 };
 
 const optionKind = (value: unknown) => {
@@ -122,14 +170,24 @@ const optionKind = (value: unknown) => {
 };
 
 /**
- * Grok Build over ACP. Builder turns stay closed until a session proves a mode that asks
- * before edits. Read-only turns run. Authentication uses the method initialize lists.
+ * Grok Build over ACP. The session runs in the scratch copy. A builder turn's asks are answered
+ * by the thread's Permissions policy or go to the person. A read-only turn declines every edit
+ * and command ask and keeps going. Authentication uses the method initialize lists.
  */
 export function xaiChatAdapter(deps: {
   resolve: (request: ChatTurnRequest) => XaiClientIdentity | null;
   spawn?: AcpSpawn;
   /** Ids the client listed. Empty until Connect has read them. */
   models?: () => readonly string[];
+  /** How long the optional plan lookup may take. Tests shorten it. */
+  planWaitMs?: number;
+  /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
+  usage?: {
+    /** The plan reading switch is on and the last reading is old enough to read again. */
+    planDue(): boolean;
+    plan(reading: XaiPlanReading | null): void;
+    metered(turn: XaiMeteredTurn): void;
+  };
 }): ChatAdapter {
   return {
     family: 'xai',
@@ -139,6 +197,14 @@ export function xaiChatAdapter(deps: {
       let stopRun: (() => void) | undefined;
       let connection: AcpConnection | undefined;
       const pending = new Map<string, { rpc: string | number; choice: Map<string, string> }>();
+      // A policy change during the turn can only narrow what the adapter answers on its own.
+      let limit: PolicyLimit = {
+        policy: request.permissionPolicy,
+        grants: request.permissionGrants ?? [],
+      };
+      let asks = 0;
+      // What earlier tool_call updates said about each call, for an ask that leaves its kind out.
+      const calls = new Map<string, { kind?: string; paths: string[] }>();
       const send = (event: AgentEvent) => {
         if (!closed) emit(event);
       };
@@ -161,6 +227,17 @@ export function xaiChatAdapter(deps: {
         let replay = false;
         const changed = new Set<string>();
         const heard: XaiHeard = { rpc: null };
+        // The prompt's own error words. The connection keeps the first error it saw, which can be
+        // a session/load failure the turn already recovered from.
+        let promptWords: string | null = null;
+        let counts: ReturnType<typeof promptCounts> = {
+          tokens: null,
+          total: null,
+          context: null,
+          costTicks: null,
+        };
+        const startedAt = request.now?.() ?? Date.now();
+        const launchedAt = Date.now();
         const finish = (
           reason: 'done' | 'stopped' | 'limit' | 'error',
           next: ChatFailure | null,
@@ -312,7 +389,31 @@ export function xaiChatAdapter(deps: {
                       itemId: 'text',
                       text: content.text,
                     });
-                  } else if (sessionUpdate === 'tool_call') {
+                  } else if (
+                    sessionUpdate === 'tool_call' ||
+                    sessionUpdate === 'tool_call_update'
+                  ) {
+                    const seen = z
+                      .object({
+                        toolCallId: z.string(),
+                        kind: z.string().optional(),
+                        locations: z.array(z.object({ path: z.string() })).optional(),
+                        rawInput: z.unknown().optional(),
+                      })
+                      .safeParse(update).data;
+                    if (seen) {
+                      const before = calls.get(seen.toolCallId);
+                      calls.set(seen.toolCallId, {
+                        kind: seen.kind ?? before?.kind,
+                        paths: [
+                          ...(before?.paths ?? []),
+                          ...(seen.locations?.map((location) => location.path) ?? []),
+                          ...inputPaths(seen.rawInput),
+                        ],
+                      });
+                    }
+                  }
+                  if (sessionUpdate === 'tool_call') {
                     send({
                       type: 'tool.started',
                       turnId: request.turnId,
@@ -356,6 +457,8 @@ export function xaiChatAdapter(deps: {
                   }
                 };
                 live.onRequest = (id, method, params) => {
+                  // initialize offers no file or terminal service, so a request for one is a
+                  // client this app cannot run. It ends the turn with a line that says so.
                   if (method.startsWith('fs/') || method.startsWith('terminal/')) {
                     state.failure = chatFailure({
                       stage: 'tool',
@@ -367,40 +470,95 @@ export function xaiChatAdapter(deps: {
                     return;
                   }
                   if (method !== 'session/request_permission') return;
-                  const options = z
-                    .array(z.object({ optionId: z.string(), name: z.string(), kind: z.string() }))
-                    .safeParse(
-                      z.object({ options: z.unknown() }).safeParse(params).data?.options,
-                    ).data;
-                  if (!options?.length) return;
-                  const requestId = `perm-${pending.size + 1}`;
-                  const choice = new Map(options.map((option) => [option.optionId, option.kind]));
-                  pending.set(requestId, { rpc: id, choice });
-                  const tool = z
-                    .object({
-                      toolCall: z.object({ toolCallId: z.string().optional() }).optional(),
-                    })
-                    .safeParse(params).data?.toolCall;
+                  const ask = asked.safeParse(params).data;
+                  if (!ask?.options.length) return;
+                  const requestId = `${request.turnId}:permission:${++asks}`;
+                  const earlier = ask.toolCall?.toolCallId
+                    ? calls.get(ask.toolCall.toolCallId)
+                    : undefined;
+                  // Only the kind the ask itself names counts. An ask with no kind is ambiguous,
+                  // even when its tool_call named one, so it is declined on a read-only turn and
+                  // goes to the person on a builder turn.
+                  const rawKind = ask.toolCall?.kind;
+                  const kind = kindOf(rawKind);
+                  const options = ask.options.map((option) => ({
+                    id: option.optionId,
+                    label: option.name,
+                    kind: optionKind(option.kind),
+                  }));
+                  const paths = [
+                    ...(ask.toolCall?.locations?.map((location) => location.path) ?? []),
+                    ...inputPaths(ask.toolCall?.rawInput),
+                    ...(earlier?.paths ?? []),
+                  ];
+                  const inside =
+                    paths.length > 0 &&
+                    paths.every((path) => {
+                      const rest = relative(scratch, resolve(scratch, path));
+                      return (
+                        rest !== '' &&
+                        rest !== '..' &&
+                        !rest.startsWith(`..${sep}`) &&
+                        !isAbsolute(rest)
+                      );
+                    });
+                  const option = (wanted: string) => options.find((each) => each.kind === wanted);
+                  // An automatic answer takes the one-time option only. With no allow_once offered,
+                  // the ask goes to the person, so a one-time answer never becomes allow_always.
+                  const allow = option('allow-once');
+                  // Review and advice turns read only, whatever the policy says. Only a known read
+                  // or search may proceed there. Edits, deletes, moves, commands, unknown kinds and
+                  // a missing kind are declined before grants or the policy are read.
+                  const refuses = request.readOnly === true && kind !== 'read' && kind !== 'search';
+                  const permitted =
+                    allow &&
+                    (kind === 'edit'
+                      ? (limit.policy === 'allow-edits' || limit.policy === 'allow-all') && inside
+                      : kind !== 'other' && limit.policy === 'allow-all');
+                  const granted =
+                    kind !== 'other' &&
+                    limit.grants.includes(kind as ChatToolKind) &&
+                    (kind !== 'edit' || inside)
+                      ? (option('allow-thread') ?? allow)
+                      : undefined;
+                  const automatic = refuses
+                    ? option('deny')
+                    : (granted ?? (permitted ? allow : undefined));
+                  if (!automatic && !refuses)
+                    pending.set(requestId, {
+                      rpc: id,
+                      choice: new Map(options.map((each) => [each.id, each.kind])),
+                    });
                   send({
                     type: 'permission.requested',
                     turnId: request.turnId,
                     requestId,
-                    callId: tool?.toolCallId ?? null,
+                    callId: ask.toolCall?.toolCallId ?? null,
                     question: 'Grok asks before it continues.',
                     detail: permissionDetail(
                       z.object({ toolCall: z.unknown() }).safeParse(params).data?.toolCall,
-                      new Set(),
+                      new Set(paths),
                       scratch,
                     ),
-                    options: options.map((option) => ({
-                      id: option.optionId,
-                      label: option.name,
-                      kind: optionKind(option.kind),
-                    })),
-                    kind: 'edit',
+                    options,
+                    ...(kind === 'edit' ||
+                    kind === 'command' ||
+                    kind === 'read' ||
+                    kind === 'search'
+                      ? { kind }
+                      : {}),
                   });
-                  if (request.readOnly) {
-                    pending.delete(requestId);
+                  if (automatic) {
+                    live.respond(id, { outcome: { outcome: 'selected', optionId: automatic.id } });
+                    send({
+                      type: 'permission.resolved',
+                      turnId: request.turnId,
+                      requestId,
+                      choice: automatic.id,
+                      answeredBy: refuses ? 'read-only' : granted ? 'thread-grant' : 'policy',
+                    });
+                  } else if (refuses) {
+                    // No reject option to pick, so the ask is cancelled, and the thread says why.
                     live.respond(id, { outcome: { outcome: 'cancelled' } });
                     send({
                       type: 'permission.resolved',
@@ -408,6 +566,13 @@ export function xaiChatAdapter(deps: {
                       requestId,
                       choice: 'cancelled',
                       answeredBy: 'read-only',
+                    });
+                    send({
+                      type: 'provider.notice',
+                      turnId: request.turnId,
+                      level: 'info',
+                      message:
+                        'Grok asked to edit or run a command. This turn only reads, so it declined.',
                     });
                   }
                 };
@@ -498,14 +663,39 @@ export function xaiChatAdapter(deps: {
                   sessionId,
                   modelId: request.selection.model,
                 });
-                // No probe has named a mode that asks before edits, so a builder turn stops here.
-                if (!request.readOnly) throw new TurnFailure(readOnlyBuilder());
-                const prompted = promptReply.parse(
-                  await live.request('session/prompt', {
+                let reply: unknown;
+                try {
+                  reply = await live.request('session/prompt', {
                     sessionId,
                     prompt: [{ type: 'text', text: request.prompt }],
-                  }),
-                );
+                  });
+                } catch (error) {
+                  promptWords =
+                    error instanceof AcpError ? (error.diagnostic?.rpcMessage ?? null) : null;
+                  throw error;
+                }
+                const prompted = promptReply.parse(reply);
+                counts = promptCounts(reply);
+                deps.usage?.metered({
+                  at: new Date(request.now?.() ?? Date.now()).toISOString(),
+                  tokens: counts.total,
+                  ms: Math.max(0, (request.now?.() ?? Date.now()) - startedAt),
+                  costTicks: counts.costTicks,
+                });
+                if (deps.usage?.planDue()) {
+                  // The lookup stays inside what is left of the turn's time, less the close.
+                  const left =
+                    Math.min(chatAcpLimits.maxTimeoutMs, Math.max(2000, request.deadlineMs)) -
+                    1500 -
+                    (Date.now() - launchedAt);
+                  deps.usage.plan(
+                    await readXaiBilling(
+                      live,
+                      () => request.now?.() ?? Date.now(),
+                      Math.min(deps.planWaitMs ?? XAI_PLAN_WAIT_MS, left),
+                    ),
+                  );
+                }
                 if (prompted.stopReason === 'cancelled') state.stop = 'stopped';
                 else if (prompted.stopReason === 'end_turn') state.stop = 'done';
                 else
@@ -526,7 +716,7 @@ export function xaiChatAdapter(deps: {
           );
           stopRun = running.stop;
           const outcome = await running.result;
-          heard.rpc = outcome.diagnostic?.rpcMessage ?? null;
+          heard.rpc = promptWords ?? outcome.diagnostic?.rpcMessage ?? null;
           const signal = fromSignals(outcome.stderrSummary);
           if (signal) finish(signal.kind === 'usage-limit' ? 'limit' : 'error', signal);
           else if (state.failure)
@@ -544,7 +734,13 @@ export function xaiChatAdapter(deps: {
           const mapped = fromError(error, null);
           finish(mapped.kind === 'usage-limit' ? 'limit' : 'error', mapped);
         }
-        return done(state.stop, state.failure, assistant, sessionId, changed, request);
+        return {
+          ...done(state.stop, state.failure, assistant, sessionId, changed, request),
+          ...(counts.tokens ? { tokens: counts.tokens } : {}),
+          ...(counts.context !== null
+            ? { usage: { usedTokens: counts.context, capacityTokens: null } }
+            : {}),
+        };
       })();
       return {
         groups,
@@ -560,21 +756,15 @@ export function xaiChatAdapter(deps: {
           }
           send({ type: 'permission.resolved', turnId: request.turnId, requestId, choice });
         },
+        setPermissionPolicy(policy, grants) {
+          limit = limitPolicy(limit, { policy, grants });
+        },
         stop() {
           stopRun?.();
         },
       };
     },
   };
-}
-
-function readOnlyBuilder(): ChatFailure {
-  return chatFailure({
-    stage: 'session',
-    kind: 'protocol',
-    message: XAI_BUILDER,
-    nextAction: XAI_BUILDER_NEXT,
-  });
 }
 
 function done(
@@ -584,7 +774,7 @@ function done(
   sessionId: string | null,
   changed: Set<string>,
   request: ChatTurnRequest,
-) {
+): ChatTurnResult {
   const session: ChatSession | null = sessionId
     ? {
         family: 'xai',

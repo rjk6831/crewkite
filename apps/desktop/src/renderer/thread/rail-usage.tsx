@@ -76,6 +76,35 @@ function ApiSpend({ forms }: { forms: readonly string[] }) {
 }
 
 /**
+ * Grok's token count when the plan goes unread. It takes the empty bar's room, and shows the
+ * longest form that fits: "41k tok today", then "41k tok", then "41k". The full sentence is on
+ * hover and focus.
+ */
+function Consumption({ forms }: { forms: readonly string[] }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const key = forms.join('\n');
+  const [fit, setFit] = useState({ key, at: 0 });
+  const at = fit.key === key ? fit.at : 0;
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node && at < forms.length - 1 && node.scrollWidth > node.clientWidth)
+      setFit({ key, at: at + 1 });
+  });
+  useEffect(() => {
+    const line = ref.current?.closest('.rail-line');
+    if (!line) return;
+    const observer = new ResizeObserver(() => setFit({ key, at: 0 }));
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, [key]);
+  return (
+    <span ref={ref} className="rail-consumption">
+      {forms[at]}
+    </span>
+  );
+}
+
+/**
  * The provider rail. One short line per provider with an account, in GOAL order, and a single
  * Connect line for the rest. A line holds one cell, or two side by side: Google and Grok, or two
  * accounts of OpenAI or Anthropic.
@@ -200,7 +229,14 @@ export function RailUsage({
         </span>
       );
     return (
-      <button {...props}>
+      <button
+        {...props}
+        className={
+          row.consumptionForms && (row.unreported || left === null)
+            ? 'rail-line is-consumption'
+            : 'rail-line'
+        }
+      >
         {open}
         <FamilyMark family={row.family} numeral={item.account === 2 ? 2 : null} />
         {row.family === 'local' ? (
@@ -217,7 +253,12 @@ export function RailUsage({
             )}
             <span className={showReset ? 'rail-percent is-limit' : 'rail-percent'}>
               {row.unreported || left === null ? (
-                '-'
+                // Grok with no plan reading shows CrewKite's own token count, never a percent.
+                row.consumptionForms ? (
+                  <Consumption forms={row.consumptionForms} />
+                ) : (
+                  (row.consumption ?? '-')
+                )
               ) : showReset ? (
                 <>
                   <Clock size={11} aria-hidden="true" />

@@ -58,11 +58,7 @@ import {
 import { useProviderActions } from '../settings/provider-actions.ts';
 import { useCatalog } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
-import {
-  projectUsagePresentation,
-  usageCardFamily,
-  XAI_USAGE_UNREPORTED,
-} from '../usage-presentation.ts';
+import { projectUsagePresentation, usageCardFamily, xaiUsageCards } from '../usage-presentation.ts';
 import { AccountChoice, ApiBilling, useCrewBilling } from './api-billing.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
@@ -296,20 +292,7 @@ function UsageTab({
   if (!header) return <p className="th-muted">Usage is not available yet.</p>;
   const scopes = projectUsagePresentation(header, null, now);
   const grok = catalog?.families.find((entry) => entry.family === 'xai' && entry.enabled);
-  const cards = [
-    ...usageCards(scopes, header, now),
-    ...(grok
-      ? [
-          {
-            id: 'xai:usage',
-            title: 'Grok',
-            tags: ['Preview'],
-            primary: [],
-            emptyText: XAI_USAGE_UNREPORTED,
-          },
-        ]
-      : []),
-  ];
+  const cards = [...usageCards(scopes, header, now), ...(grok ? xaiUsageCards(grok) : [])];
   const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
   // Each provider's Refresh sits in its own card's header, as a small icon button.
   const refresh = (card: UsageCard) => {

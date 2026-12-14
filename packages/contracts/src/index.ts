@@ -65,7 +65,7 @@ import {
   StopChatTurnPayloadSchema,
 } from './chat.ts';
 
-export { type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
+export { XAI_TURNS_KEPT, type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
 
 import { ReleaseChatCheckPayloadSchema } from './checks.ts';
 import { CheckProviderClientPayloadSchema, ClientVersionStatusSchema } from './client-versions.ts';

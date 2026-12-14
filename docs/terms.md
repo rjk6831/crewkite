@@ -47,7 +47,8 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 - Grok is a preview, off until you enable it in Settings and acknowledge the preview. You sign in to the Grok client yourself with `grok login` in a terminal. CrewKite starts the client you installed and never runs that sign-in.
 - CrewKite authenticates with a method the client lists, `grok.com` or `cached_token`, and never with an API key. It does not read `~/.grok/auth.json`, and `XAI_API_KEY` and `GROK_*` stay out of the client's environment.
 - With Allow credit spending off, which is the default, a model the client does not list is refused before a prompt is sent. CrewKite cannot read a Grok credit balance.
-- My review of xAI's terms for a third-party client is still pending, and xAI has not named CrewKite. Using the Grok route is your own choice and your own risk. Sign-in and model notes are in [Provider routes](providers.md#grok-build-preview).
+- The plan reading is a Preview behind the Read plan usage switch. CrewKite asks the grok client for it over the ACP session with the undocumented `_x.ai/billing` method. CrewKite never calls an xAI endpoint and never touches the credential. Token and dollar counts come from what the client reports on each turn and stay on this device.
+- I read xAI's terms on 13 December 2026. Section 3 allows third-party software that has its own terms. The Acceptable Use Policy forbids access "through unauthorized automated or non-human means, through a bot, script, or otherwise." The client's agent mode guide names custom apps, custom tools and ACP SDKs as its clients. No clause names `_x.ai/billing`, and xAI has not named CrewKite. [ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md) records this review. Using the Grok route is your own choice and your own risk. Sign-in and model notes are in [Provider routes](providers.md#grok-build-preview).
 
 ## Setup words
 

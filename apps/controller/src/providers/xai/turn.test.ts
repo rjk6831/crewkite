@@ -1,0 +1,411 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
+import type { Grok106Case } from '../../../../../packages/testkit/src/providers/grok-106-peer.ts';
+import type { ChatTurnRequest } from '../../chat/adapter.ts';
+import { spawnCheckChild } from '../../host/check-ownership.ts';
+import { groupAbsent } from '../../host/worker.ts';
+import type { AcpSpawn } from '../google/acp/client.ts';
+import type { XaiMeteredTurn, XaiPlanReading } from './billing.ts';
+import { xaiChatAdapter } from './chat.ts';
+import { connectXai } from './connect.ts';
+
+// Grok turns on the scripted grok peer: builder turns and the Permissions policy, the plan
+// reading and the tokens the client reports, and a failure that follows a recovered one.
+
+type Frame = { id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown };
+
+function peer(scenario: Grok106Case) {
+  mkdirSync(resolve('internal'), { recursive: true });
+  const home = realpathSync(mkdtempSync(resolve('internal/xai-turn-')));
+  const executable = join(home, 'grok');
+  const script = fileURLToPath(
+    new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
+  );
+  writeFileSync(
+    executable,
+    `#!${process.execPath}\nimport {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};runGrok106Peer(${JSON.stringify(scenario)});\n`,
+    { mode: 0o755 },
+  );
+  const scratch = join(home, 'scratch');
+  const work = join(home, 'work');
+  mkdirSync(scratch, { mode: 0o700 });
+  mkdirSync(work, { mode: 0o700 });
+  return {
+    home,
+    scratch,
+    work,
+    client: {
+      executable,
+      version: '1.0.112',
+      sha256: createHash('sha256').update(readFileSync(executable)).digest('hex'),
+    },
+    dispose: () => rmSync(home, { recursive: true, force: true }),
+  };
+}
+
+const recorder =
+  (frames: Frame[]): AcpSpawn =>
+  (executable, argv, options) => {
+    const child = spawnCheckChild(executable, argv, options);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      for (const line of String(chunk).split('\n').filter(Boolean)) frames.push(JSON.parse(line));
+      return Reflect.apply(write, child.stdin, [chunk, ...rest]);
+    }) as typeof child.stdin.write;
+    return child;
+  };
+
+async function turn(
+  scenario: Grok106Case,
+  patch: Partial<ChatTurnRequest> = {},
+  options: {
+    saved?: string[];
+    planDue?: boolean;
+    planWaitMs?: number;
+    answer?: (event: Extract<AgentEvent, { type: 'permission.requested' }>) => string | null;
+  } = {},
+) {
+  const rig = peer(scenario);
+  const frames: Frame[] = [];
+  const events: AgentEvent[] = [];
+  const plans: (XaiPlanReading | null)[] = [];
+  const metered: XaiMeteredTurn[] = [];
+  let clock = Date.parse('2026-12-13T09:00:00.000Z');
+  try {
+    const adapter = xaiChatAdapter({
+      resolve: () => rig.client,
+      spawn: recorder(frames),
+      models: () => options.saved ?? ['grok-4.7', 'grok-4.6'],
+      ...(options.planWaitMs === undefined ? {} : { planWaitMs: options.planWaitMs }),
+      usage: {
+        planDue: () => options.planDue ?? true,
+        plan: (reading) => plans.push(reading),
+        metered: (value) => metered.push(value),
+      },
+    });
+    const handle = adapter.startTurn(
+      {
+        turnId: 'trn_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        taskId: 'tsk_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+        role: 'assistant',
+        selection: { family: 'xai', model: 'grok-4.7', effort: 'default' },
+        prompt: 'What does this project do?',
+        systemContext: 'Scratch copy.',
+        history: [],
+        session: null,
+        readOnly: true,
+        scratch: { directory: rig.scratch, base: 'a'.repeat(40), projectName: 'demo' },
+        work: { directory: rig.work, home: rig.home },
+        permissionPolicy: 'ask',
+        deadlineMs: patch.deadlineMs ?? 60_000,
+        environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+        now: () => {
+          clock += 1000;
+          return clock;
+        },
+        ...patch,
+      },
+      (event) => {
+        const parsed = AgentEventSchema.parse(event);
+        events.push(parsed);
+        if (parsed.type === 'permission.requested' && options.answer) {
+          const choice = options.answer(parsed);
+          if (choice) setImmediate(() => handle.respondPermission(parsed.requestId, choice));
+        }
+      },
+    );
+    const result = await handle.result;
+    if (handle.groups.length) assert(handle.groups.every(groupAbsent));
+    return { result, frames, events, plans, metered };
+  } finally {
+    rig.dispose();
+  }
+}
+
+/** What CrewKite answered to the client's permission ask. */
+const answered = (frames: Frame[]) =>
+  (frames.find((frame) => frame.id === 'ask-1')?.result as { outcome?: unknown } | undefined)
+    ?.outcome;
+const methods = (frames: Frame[]) => frames.map((frame) => frame.method);
+const resolved = (events: AgentEvent[]) =>
+  events.filter(
+    (event): event is Extract<AgentEvent, { type: 'permission.resolved' }> =>
+      event.type === 'permission.resolved',
+  );
+
+test('a builder turn under Allow all reaches the prompt and the policy answers its edit inside the scratch copy', async () => {
+  const run = await turn('ask-edit', { readOnly: false, permissionPolicy: 'allow-all' });
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.ok(methods(run.frames).includes('session/prompt'));
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'allow-once' });
+  assert.deepEqual(
+    resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+    [['allow-once', 'policy']],
+  );
+  const asked = run.events.find((event) => event.type === 'permission.requested');
+  assert.equal(asked?.type === 'permission.requested' && asked.kind, 'edit');
+});
+
+test('a builder command ask under Allow edits goes to the person, and a denial reaches the client', async () => {
+  const run = await turn(
+    'ask-command',
+    { readOnly: false, permissionPolicy: 'allow-edits' },
+    { answer: () => 'reject-once' },
+  );
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  const asked = run.events.find((event) => event.type === 'permission.requested');
+  assert.equal(asked?.type === 'permission.requested' && asked.kind, 'command');
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'reject-once' });
+  assert.deepEqual(
+    resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+    [['reject-once', undefined]],
+  );
+});
+
+test('a read-only turn declines an edit ask under Allow all, says so, and keeps running', async () => {
+  const run = await turn('ask-edit', { readOnly: true, permissionPolicy: 'allow-all' });
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'reject-once' });
+  assert.deepEqual(
+    resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+    [['reject-once', 'read-only']],
+  );
+});
+
+test('a finished turn reports billed tokens, context and cost, and reads the plan when it is due', async () => {
+  const run = await turn('billing');
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  // The client's totalTokens for the turn is 19966: the parts add up to it, cache included.
+  assert.deepEqual(run.result.tokens, { input: 18759, output: 55, cacheRead: 1152, cacheWrite: 0 });
+  // The top-level totalTokens is the context, 19973, and never counts as billed.
+  assert.deepEqual(run.result.usage, { usedTokens: 19973, capacityTokens: null });
+  assert.equal(run.metered.length, 1);
+  assert.equal(run.metered[0]?.tokens, 19966);
+  assert.equal(run.metered[0]?.costTicks, 384240000);
+  assert.ok((run.metered[0]?.ms ?? 0) > 0);
+  assert.deepEqual(run.plans, [
+    {
+      remainingPercent: 73,
+      resetsAt: '2026-12-18T19:09:29.816Z',
+      observedAt: run.plans[0]?.observedAt,
+    },
+  ]);
+  assert.ok(
+    methods(run.frames).indexOf('_x.ai/billing') > methods(run.frames).indexOf('session/prompt'),
+  );
+});
+
+test('a missing or changed billing reply and a plan reading that is not due leave no reading and no error', async () => {
+  for (const scenario of ['turn', 'billing-changed'] as const) {
+    const run = await turn(scenario);
+    assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+    assert.deepEqual(run.plans, [null], scenario);
+    assert.equal(run.result.failure, null);
+    assert.equal(
+      run.events.some((event) => event.type === 'provider.notice'),
+      false,
+    );
+  }
+  const off = await turn('billing', {}, { planDue: false });
+  assert.equal(methods(off.frames).includes('_x.ai/billing'), false);
+  assert.deepEqual(off.plans, []);
+  assert.equal(off.metered.length, 1);
+});
+
+test('a limit after a recovered session/load failure ends as a usage limit in the prompt failure words', async () => {
+  const run = await turn('lost-limit', {
+    session: {
+      family: 'xai',
+      sessionId: 'gone',
+      model: 'grok-4.7',
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    },
+  });
+  assert.deepEqual(
+    methods(run.frames).filter((method) => method?.startsWith('session/')),
+    ['session/load', 'session/new', 'session/set_model', 'session/prompt'],
+  );
+  assert.equal(run.result.stopReason, 'limit');
+  assert.equal(run.result.failure?.kind, 'usage-limit');
+  assert.equal(run.result.failure?.providerMessage, 'rate limit exceeded');
+  assert.doesNotMatch(JSON.stringify(run.result.failure), /Session not found/);
+});
+
+test('with credit spending off and no listed model, neither set_model nor the prompt is sent', async () => {
+  const run = await turn('no-models', {}, { saved: [] });
+  assert.equal(run.result.failure?.kind, 'model-unavailable');
+  assert.ok(methods(run.frames).includes('session/new'), 'a missing list is looked up live');
+  assert.equal(methods(run.frames).includes('session/set_model'), false);
+  assert.equal(methods(run.frames).includes('session/prompt'), false);
+});
+
+test('connect reads the plan when the client answers billing and reads none on -32601', async () => {
+  for (const [scenario, percent] of [
+    ['billing', 73],
+    ['turn', null],
+  ] as const) {
+    const rig = peer(scenario);
+    try {
+      const connected = await connectXai({
+        client: rig.client,
+        environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+        plan: true,
+      });
+      assert.equal(connected.plan?.remainingPercent ?? null, percent, scenario);
+    } finally {
+      rig.dispose();
+    }
+  }
+});
+
+// Claim: a read-only turn declines every ask that is not a known read, whatever kind the ask names.
+test('a read-only turn under Allow all declines delete, move, other and missing kinds', async () => {
+  for (const scenario of [
+    'ask-edit',
+    'ask-delete',
+    'ask-move',
+    'ask-other',
+    'ask-none',
+    'ask-none-after-edit',
+  ] as const) {
+    const run = await turn(scenario, {
+      readOnly: true,
+      role: 'reviewer',
+      permissionPolicy: 'allow-all',
+    });
+    assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.message}`);
+    assert.deepEqual(
+      answered(run.frames),
+      { outcome: 'selected', optionId: 'reject-once' },
+      scenario,
+    );
+    assert.deepEqual(
+      resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+      [['reject-once', 'read-only']],
+      scenario,
+    );
+  }
+});
+
+// Claim: a read-only turn still lets a known read proceed.
+test('a read-only turn lets a read ask follow the policy', async () => {
+  const run = await turn('ask-read', { readOnly: true, permissionPolicy: 'allow-all' });
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'allow-once' });
+});
+
+// Claim: a builder's unknown or ambiguous operation goes to the person, even under Allow all.
+test('a builder ask with an unknown or missing kind goes to the person under Allow all', async () => {
+  for (const scenario of ['ask-other', 'ask-none', 'ask-none-after-edit'] as const) {
+    const run = await turn(
+      scenario,
+      { readOnly: false, permissionPolicy: 'allow-all' },
+      { answer: () => 'reject-once' },
+    );
+    assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.message}`);
+    assert.deepEqual(
+      answered(run.frames),
+      { outcome: 'selected', optionId: 'reject-once' },
+      scenario,
+    );
+    assert.deepEqual(
+      resolved(run.events).map((event) => event.answeredBy),
+      [undefined],
+      scenario,
+    );
+  }
+});
+
+// Claim: the policy answers an edit on its one-time option and never promotes it to allow_always.
+test('a builder edit under Allow all with no allow_once option goes to the person', async () => {
+  const run = await turn(
+    'ask-edit-always-only',
+    { readOnly: false, permissionPolicy: 'allow-all' },
+    { answer: () => 'reject-once' },
+  );
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'reject-once' });
+  assert.deepEqual(
+    resolved(run.events).map((event) => event.answeredBy),
+    [undefined],
+  );
+});
+
+// Claim: a builder delete or move inside the scratch copy is an edit, and a move checks both ends.
+test('a builder delete or move inside the scratch copy follows the edit policy, and a move out of it asks', async () => {
+  for (const scenario of ['ask-delete', 'ask-move'] as const) {
+    const run = await turn(scenario, { readOnly: false, permissionPolicy: 'allow-edits' });
+    assert.deepEqual(
+      answered(run.frames),
+      { outcome: 'selected', optionId: 'allow-once' },
+      scenario,
+    );
+  }
+  const out = await turn(
+    'ask-move-outside',
+    { readOnly: false, permissionPolicy: 'allow-all' },
+    { answer: () => 'reject-once' },
+  );
+  assert.deepEqual(answered(out.frames), { outcome: 'selected', optionId: 'reject-once' });
+  assert.deepEqual(
+    resolved(out.events).map((event) => event.answeredBy),
+    [undefined],
+  );
+});
+
+// Claim: an optional plan lookup that never answers cannot fail a turn that already finished.
+test('a billing request the client never answers leaves the finished turn done, counted and without a reading', async () => {
+  for (const scenario of ['billing-silent', 'billing-silent-late'] as const) {
+    const run = await turn(scenario, { deadlineMs: 4500 }, { planWaitMs: 300 });
+    assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.kind}`);
+    assert.equal(run.result.failure, null, scenario);
+    assert.equal(run.result.assistantText, 'Done.', scenario);
+    assert.equal(run.metered.length, 1, scenario);
+    assert.equal(run.metered[0]?.tokens, 19966, scenario);
+    assert.ok(methods(run.frames).includes('_x.ai/billing'), scenario);
+    assert.deepEqual(run.plans, [null], scenario);
+  }
+});
+
+test('connect succeeds with its models when the client never answers billing', async () => {
+  const rig = peer('billing-silent');
+  try {
+    const connected = await connectXai({
+      client: rig.client,
+      environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+      plan: true,
+      planWaitMs: 300,
+    });
+    assert.deepEqual(connected.models, ['grok-4.7', 'grok-4.6']);
+    assert.equal(connected.plan, null);
+  } finally {
+    rig.dispose();
+  }
+});
+
+// Claim: only the weekly period in force is a plan reading.
+test('a billing period that has not started or is not weekly leaves no reading', async () => {
+  for (const scenario of [
+    'billing-future-start',
+    'billing-late-start',
+    'billing-monthly',
+  ] as const) {
+    const run = await turn(scenario);
+    assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+    assert.deepEqual(run.plans, [null], scenario);
+  }
+});
+
+// Claim: a missing cost does not erase the tokens the client reported.
+test('a turn with a null cost keeps its tokens and reports no cost', async () => {
+  const run = await turn('billing-nocost');
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.deepEqual(run.result.tokens, { input: 18759, output: 55, cacheRead: 1152, cacheWrite: 0 });
+  assert.equal(run.metered[0]?.tokens, 19966);
+  assert.equal(run.metered[0]?.costTicks, null);
+});

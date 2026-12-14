@@ -47,6 +47,7 @@ import {
   TaskSchema,
   TimestampSchema,
   webhookUrl,
+  XAI_TURNS_KEPT,
   type XaiSetup,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
@@ -199,6 +200,7 @@ import {
 } from '../providers/openai/native-discovery.ts';
 import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { startReplacement } from '../providers/openai/replacement.ts';
+import type { XaiMeteredTurn, XaiPlanReading } from '../providers/xai/billing.ts';
 import { xaiChatAdapter } from '../providers/xai/chat.ts';
 import { connectXai } from '../providers/xai/connect.ts';
 import {
@@ -208,6 +210,7 @@ import {
   XaiProofBodySchema,
   xaiPreviewReady,
 } from '../providers/xai/profile.ts';
+import { XAI_WEEK_MS } from '../providers/xai/status.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
 import { fanOut } from '../recipes/events.ts';
@@ -374,6 +377,9 @@ export type ControllerOptions = {
    */
   previews?: Omit<PreviewHost, 'declared'>;
 };
+
+/** The shortest gap between two plan reads after Grok turns (ADR 0082). */
+const XAI_PLAN_INTERVAL_MS = 60_000;
 
 export class Controller {
   readonly store!: Store;
@@ -1648,8 +1654,10 @@ export class Controller {
         anthropic: this.store.creditSpending('anthropic'),
       },
       xai: this.store.xaiSetup(),
+      // A client that passed a check but is no longer connected shows the latest look, so a copy
+      // that disappeared is never shown as accepted.
       xaiDetected:
-        mode === 'recorded' || this.store.xaiSetup().client ? null : this.xaiResolution(),
+        mode === 'recorded' || this.store.xaiSetup().connected ? null : this.xaiResolution(),
       windows: [
         ...this.store.list<Observation>('window').map((observation) => ({
           family: this.store.get<Route>('route', observation.routeId)?.family,
@@ -2535,6 +2543,14 @@ export class Controller {
       },
       spawn: this.options.xaiSpawn,
       models: () => this.store.xaiSetup().models,
+      usage: {
+        planDue: () => {
+          this.xaiTurnRevision = this.store.xaiSetup().revision;
+          return this.xaiPlanDue();
+        },
+        plan: (reading) => this.saveXaiPlan(reading, this.xaiTurnRevision),
+        metered: (turn) => this.saveXaiTurn(turn),
+      },
     });
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
@@ -2573,6 +2589,53 @@ export class Controller {
       version: client.version,
       sha256: client.sha256,
       executable: client.executable,
+    });
+  }
+
+  /** When the plan was last asked for, so Connect, Check again and turns ask at most once a minute. */
+  private xaiPlanTriedAt: number | null = null;
+  /** The Grok setup revision when the running turn asked whether the plan was due. */
+  private xaiTurnRevision: number | undefined;
+
+  /** The one-minute rule for every plan read. Asking marks the time. */
+  private xaiPlanDue() {
+    const setup = this.store.xaiSetup();
+    const now = Date.parse(this.now());
+    if (setup.planReading === false) return false;
+    if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS)
+      return false;
+    this.xaiPlanTriedAt = now;
+    return true;
+  }
+
+  /**
+   * A reading replaces the last one. A failed or unparsed read clears it, so the card falls back
+   * to token counts with no error line (ADR 0082). The switch turned off during the turn wins.
+   * Usage writes leave the revision alone, so a turn ending mid Connect does not void it.
+   */
+  private saveXaiPlan(reading: XaiPlanReading | null, revision?: number) {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      if (current.planReading === false) return;
+      // A reply that lands after a disconnect, a failed check or a new connection belongs to the
+      // connection before it, so it is dropped.
+      if (!current.connected || (revision !== undefined && current.revision !== revision)) return;
+      this.store.putXaiSetup({ ...current, usage: reading });
+      this.xaiCardChanged();
+    });
+  }
+
+  /** Keep each finished Grok turn for 7 days, for the counts on the rail and the card. */
+  private saveXaiTurn(turn: XaiMeteredTurn) {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      const since = Date.parse(turn.at) - XAI_WEEK_MS;
+      const turns = [
+        ...(current.turns ?? []).filter((each) => Date.parse(each.at) > since),
+        { ...turn, ms: Math.round(turn.ms) },
+      ].slice(-XAI_TURNS_KEPT);
+      this.store.putXaiSetup({ ...current, turns });
+      this.xaiCardChanged();
     });
   }
 
@@ -2625,8 +2688,16 @@ export class Controller {
   private xaiCheckFailed(result: CommandResult): CommandResult {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
-      if (!current.connected) return;
-      this.store.putXaiSetup({ ...current, connected: false, revision: current.revision + 1 });
+      // A failed check disconnects Grok, so the plan reading it held is no longer current. The
+      // turn counts stay.
+      const had = current.connected || current.usage !== null;
+      if (!had) return;
+      this.store.putXaiSetup({
+        ...current,
+        connected: false,
+        usage: null,
+        revision: current.revision + 1,
+      });
       this.xaiCardChanged();
     });
     return result;
@@ -2693,6 +2764,8 @@ export class Controller {
         client,
         environment: process.env,
         spawn: this.options.xaiSpawn,
+        plan: this.xaiPlanDue(),
+        now: () => Date.parse(this.now()),
       });
       if (stale()) return changed;
       this.store.transaction(() => {
@@ -2704,6 +2777,19 @@ export class Controller {
           proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
           capabilities: connected.capabilities,
+          // A new reading replaces the old one. A skipped or unanswered lookup keeps the reading
+          // only when the same copy of the client is still connected. Another copy, or a new
+          // connection, starts with no reading.
+          ...(current.planReading === false
+            ? {}
+            : connected.plan !== null
+              ? { usage: connected.plan }
+              : connected.planAsked
+                ? // The client was asked and gave no reading, so the old one is cleared (ADR 0082).
+                  { usage: null }
+                : current.connected && current.client?.sha256 === client.sha256
+                  ? {}
+                  : { usage: null }),
           probe:
             `Self-test of ${client.version}: initialize, sign-in with ${connected.method} and a new session answered, with no prompt.`.slice(
               0,
@@ -2790,8 +2876,16 @@ export class Controller {
           ...current,
           enabled: command.payload.enabled,
           acknowledged: command.payload.acknowledged,
+          ...(command.payload.planReading === undefined
+            ? {}
+            : {
+                planReading: command.payload.planReading,
+                // Off drops the reading, so the card shows token counts and no stale plan.
+                ...(command.payload.planReading ? {} : { usage: null }),
+              }),
           revision: current.revision + 1,
         });
+        if (command.payload.planReading) this.xaiPlanTriedAt = null;
         // Onboarding reads the catalog only on this event, so without it the switch stayed off.
         this.xaiCardChanged();
         return { outcome: 'applied' };
