@@ -4241,6 +4241,47 @@ test('balanced answers an edit using the adapter target at the ask', async (t) =
   }
 });
 
+test('a policy change leaves ambiguous and persistent-only asks with the person', async (t) => {
+  for (const kind of ['other', 'command', 'edit'] as const) {
+    const inner = editingAdapter([kind === 'other' ? 'edit' : kind], { path: 'net.mjs' }, 'xai');
+    const adapter: ChatAdapter = {
+      family: 'xai',
+      startTurn: (request, emit) =>
+        inner.startTurn(request, (event) => {
+          if (event.type !== 'permission.requested') return emit(event);
+          const options =
+            kind === 'command'
+              ? event.options.filter((o) => o.kind !== 'allow-once')
+              : event.options;
+          const callId = kind === 'edit' ? null : event.callId;
+          emit({ ...event, callId, kind, options });
+        }),
+    };
+    const thread = standalone(t, { adapters: new Map([['xai', adapter]]) });
+    const { store, service, taskId } = thread;
+    t.after(() => service.close());
+    store.transaction(() =>
+      service.configure({ taskId, flightMode: 'manual', permissionPolicy: 'ask' }),
+    );
+    const parked = turnReaches(thread, 'waiting-permission');
+    const idle = settles(thread);
+    thread.send('Go.', pick('xai'));
+    const turn = await parked;
+    const effects: (() => void)[] = [];
+    store.transaction(() => service.configure({ taskId, permissionPolicy: 'allow-all' }, effects));
+    for (const effect of effects.splice(0)) effect();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(thread.read().turns[0].state, 'waiting-permission', kind);
+    const choice = kind === 'other' ? 'allow-thread' : 'deny';
+    store.transaction(() =>
+      service.resolvePermission({ taskId, turnId: turn.id, requestId: 'edit-1', choice }, effects),
+    );
+    for (const effect of effects) effect();
+    await idle;
+    assert.deepEqual(thread.read().thread.grants, []);
+  }
+});
+
 // The person changes the flight mode or the policy while a turn waits on an ask. Each row sends
 // the changes one at a time, as the composer does. The open ask is answered when the new policy
 // covers it, and the adapter hears the narrower policy for the asks still to come.

@@ -580,6 +580,7 @@ type LiveTurn = {
       callId: string | null;
       question: string;
       deletes: boolean;
+      kind?: ChatToolKind;
       editTarget?: () => string | null;
     }
   >;
@@ -602,8 +603,6 @@ type LiveTurn = {
   applied: PolicyLimit;
   /** The scratch copy the turn works in: the thread's, or its plan slice's own. */
   scratch: string;
-  /** This turn started the person's MCP servers. A policy change mid-turn never answers their calls. */
-  mcp: boolean;
   /** The secret values of the person's servers this turn started, scrubbed from its result. */
   secrets: readonly string[];
   /** A Google turn that carries the person's servers: no policy change answers any of its asks. */
@@ -1006,11 +1005,11 @@ export class ChatService {
     // on the same sign-in. A request with no known kind, or one filed under other, could be
     // anything, so the answer stays with this turn. So does one given to a reviewer or advisor,
     // which never edits. The grant is saved first, so a save that fails leaves the ask open.
-    const kind = live.kinds.get(open.callId ?? '');
+    const kind = permissionKind(live, open);
     let choice = payload.choice;
     // Once the turn's sign-in ended, the answer covers this one ask, whatever it was about. The
     // adapter hears allow once, so it does not answer the same ask again for the rest of the turn.
-    // An ask with no allow-once option keeps the person's choice. Every adapter offers one today.
+    // An ask with no allow-once option keeps the person's choice.
     if (option.kind === 'allow-thread' && live.revoked)
       choice = open.options.find((entry) => entry.kind === 'allow-once')?.id ?? choice;
     else if (option.kind === 'allow-thread' && kind && kind !== 'other' && writesScratch(live.role))
@@ -4406,7 +4405,6 @@ export class ChatService {
       grants: [],
       applied: { policy: 'ask', grants: [] },
       scratch: this.scratchDirectory(turn.taskId),
-      mcp: false,
       secrets: [],
       google: false,
       steered: false,
@@ -4517,9 +4515,8 @@ export class ChatService {
     live.grants = request.permissionGrants ?? [];
     live.applied = { policy: live.policy, grants: live.grants };
     live.scratch = request.scratch.directory;
-    live.mcp = (request.mcp?.servers.length ?? 0) > 0;
     live.secrets = request.mcp?.secrets ?? [];
-    live.google = live.mcp && turn.selection.family === 'google';
+    live.google = turn.selection.family === 'google' && (request.mcp?.servers.length ?? 0) > 0;
     // The first turn copies the project, which takes time. Stop may have arrived meanwhile.
     if (this.closed || live.stopRequested) return stoppedResult;
     this.record(turn, live, {
@@ -5074,6 +5071,7 @@ export class ChatService {
         callId: event.callId,
         question: event.question,
         deletes: event.deletes === true,
+        kind: event.kind,
         editTarget,
       });
     if (event.type === 'permission.resolved') live.permissions.delete(event.requestId);
@@ -5155,7 +5153,7 @@ export class ChatService {
    * Otherwise a fresh ask the adapter's own policy covers is the adapter's to answer, so only a
    * thread policy that differs from it answers here. An ask still open after a change is
    * answered by the thread's policy alone: the adapter left it to the person. allow-edits covers
-   * edits inside the scratch copy, allow-all every ask with an allow option except an edit
+   * edits inside the scratch copy, allow-all known asks with a one-time option except an edit
    * outside the copy. Network access and asks during read-only turns always go to the person.
    */
   private covered(
@@ -5165,17 +5163,14 @@ export class ChatService {
     fresh: boolean,
   ): { choice: string; by: 'flight-mode' | 'policy' } | null {
     const open = live.permissions.get(requestId);
-    const allow =
-      open?.options.find((option) => option.kind === 'allow-once') ??
-      open?.options.find((option) => option.kind === 'allow-thread');
+    // A policy change can answer one ask. Only a person can grant future calls.
+    const allow = open?.options.find((option) => option.kind === 'allow-once');
     if (!open || !allow || !writesScratch(live.role)) return null;
     const balanced = thread.flightMode === 'balanced';
     const policy = thread.permissionPolicy;
     const call = live.calls.get(open.callId ?? '');
-    const kind = live.kinds.get(open.callId ?? '');
-    // A call the kinds do not name may be a server's. Its policy was cut at launch and a looser
-    // thread policy set since does not raise it.
-    if (live.google || (live.mcp && (kind === undefined || kind === 'other'))) return null;
+    const kind = permissionKind(live, open);
+    if (live.google || !kind || kind === 'other') return null;
     const words = `${open.question}\n${call?.title ?? ''}`;
     if (/\bnetwork\b/i.test(words)) return null;
     // An adapter that tracks edit targets through permission time supplies the live check.
@@ -10379,6 +10374,14 @@ const KIND_WORDS: Record<Exclude<ChatToolKind, 'other'>, string> = {
 /** The sign-in a turn runs under: its connection, or its family's own sign-in. */
 function grantRoute(turn: Pick<ChatTurn, 'connectionId' | 'selection'>): ChatGrantRoute {
   return turn.connectionId ?? turn.selection.family;
+}
+
+// A tool event and an ask can arrive in either order. A conflict or a missing call ID
+// leaves the decision with the person and cannot create a grant for later calls.
+function permissionKind(live: LiveTurn, ask: { callId: string | null; kind?: ChatToolKind }) {
+  if (!ask.callId) return;
+  const kind = live.kinds.get(ask.callId);
+  return ask.kind && ask.kind !== kind ? undefined : kind;
 }
 
 /** The kinds allowed on one route. What another route was allowed never reaches it. */

@@ -11,7 +11,7 @@ import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import type { AcpSpawn } from '../google/acp/client.ts';
-import type { XaiMeteredTurn, XaiPlanReading } from './billing.ts';
+import { promptCounts, type XaiMeteredTurn, type XaiPlanReading } from './billing.ts';
 import { xaiChatAdapter } from './chat.ts';
 import { connectXai } from './connect.ts';
 
@@ -84,8 +84,7 @@ async function turn(
       models: () => options.saved ?? ['grok-4.7', 'grok-4.6'],
       ...(options.planWaitMs === undefined ? {} : { planWaitMs: options.planWaitMs }),
       usage: {
-        planDue: () => options.planDue ?? true,
-        plan: (reading) => plans.push(reading),
+        planWriter: () => (options.planDue === false ? null : (reading) => plans.push(reading)),
         metered: (value) => metered.push(value),
       },
     });
@@ -255,7 +254,7 @@ test('connect reads the plan when the client answers billing and reads none on -
       const connected = await connectXai({
         client: rig.client,
         environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
-        plan: true,
+        planDue: () => true,
       });
       assert.equal(connected.plan?.remainingPercent ?? null, percent, scenario);
     } finally {
@@ -273,6 +272,7 @@ test('a read-only turn under Allow all declines delete, move, other and missing 
     'ask-other',
     'ask-none',
     'ask-none-after-edit',
+    'ask-read-after-edit',
   ] as const) {
     const run = await turn(scenario, {
       readOnly: true,
@@ -301,13 +301,19 @@ test('a read-only turn lets a read ask follow the policy', async () => {
 
 // Claim: a builder's unknown or ambiguous operation goes to the person, even under Allow all.
 test('a builder ask with an unknown or missing kind goes to the person under Allow all', async () => {
-  for (const scenario of ['ask-other', 'ask-none', 'ask-none-after-edit'] as const) {
+  for (const scenario of [
+    'ask-other',
+    'ask-none',
+    'ask-none-after-edit',
+    'ask-read-after-edit',
+  ] as const) {
     const run = await turn(
       scenario,
       { readOnly: false, permissionPolicy: 'allow-all' },
       { answer: () => 'reject-once' },
     );
     assert.equal(run.result.stopReason, 'done', `${scenario}: ${run.result.failure?.message}`);
+    assert.equal(run.events.find((event) => event.type === 'permission.requested')?.kind, 'other');
     assert.deepEqual(
       answered(run.frames),
       { outcome: 'selected', optionId: 'reject-once' },
@@ -336,6 +342,24 @@ test('a builder edit under Allow all with no allow_once option goes to the perso
   );
 });
 
+test('an edit grant can answer only once on the client, even under Allow all', async () => {
+  for (const [scenario, choice, by] of [
+    ['ask-edit', 'allow-once', 'thread-grant'],
+    ['ask-edit-always-only', 'reject-once', undefined],
+  ] as const) {
+    const run = await turn(
+      scenario,
+      { readOnly: false, permissionPolicy: 'allow-all', permissionGrants: ['edit'] },
+      { answer: () => 'reject-once' },
+    );
+    assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: choice });
+    assert.deepEqual(
+      resolved(run.events).map((event) => event.answeredBy),
+      [by],
+    );
+  }
+});
+
 // Claim: a builder delete or move inside the scratch copy is an edit, and a move checks both ends.
 test('a builder delete or move inside the scratch copy follows the edit policy, and a move out of it asks', async () => {
   for (const scenario of ['ask-delete', 'ask-move'] as const) {
@@ -346,16 +370,18 @@ test('a builder delete or move inside the scratch copy follows the edit policy, 
       scenario,
     );
   }
-  const out = await turn(
-    'ask-move-outside',
-    { readOnly: false, permissionPolicy: 'allow-all' },
-    { answer: () => 'reject-once' },
-  );
-  assert.deepEqual(answered(out.frames), { outcome: 'selected', optionId: 'reject-once' });
-  assert.deepEqual(
-    resolved(out.events).map((event) => event.answeredBy),
-    [undefined],
-  );
+  for (const scenario of ['ask-move-outside', 'ask-move-incomplete'] as const) {
+    const out = await turn(
+      scenario,
+      { readOnly: false, permissionPolicy: 'allow-all' },
+      { answer: () => 'reject-once' },
+    );
+    assert.deepEqual(answered(out.frames), { outcome: 'selected', optionId: 'reject-once' });
+    assert.deepEqual(
+      resolved(out.events).map((event) => event.answeredBy),
+      [undefined],
+    );
+  }
 });
 
 // Claim: an optional plan lookup that never answers cannot fail a turn that already finished.
@@ -378,7 +404,7 @@ test('connect succeeds with its models when the client never answers billing', a
     const connected = await connectXai({
       client: rig.client,
       environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
-      plan: true,
+      planDue: () => true,
       planWaitMs: 300,
     });
     assert.deepEqual(connected.models, ['grok-4.7', 'grok-4.6']);
@@ -408,4 +434,41 @@ test('a turn with a null cost keeps its tokens and reports no cost', async () =>
   assert.deepEqual(run.result.tokens, { input: 18759, output: 55, cacheRead: 1152, cacheWrite: 0 });
   assert.equal(run.metered[0]?.tokens, 19966);
   assert.equal(run.metered[0]?.costTicks, null);
+});
+
+test('Connect keeps the model list when the remaining time cannot cover a plan lookup', async () => {
+  const rig = peer('billing');
+  const frames: Frame[] = [];
+  let elapsed = 0;
+  try {
+    const connected = await connectXai({
+      client: rig.client,
+      environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+      spawn: recorder(frames),
+      planDue: () => assert.fail('A skipped lookup must leave the next one due.'),
+      monotonicNow: () => {
+        const at = elapsed;
+        elapsed = 28_400;
+        return at;
+      },
+    });
+    assert.deepEqual(connected.models, ['grok-4.7', 'grok-4.6']);
+    assert.equal(methods(frames).includes('_x.ai/billing'), false);
+    assert.equal(connected.planAsked, false);
+    assert.equal(connected.plan, null);
+  } finally {
+    rig.dispose();
+  }
+});
+
+test('an unreadable price keeps the reported turn and context counts', () => {
+  for (const costUsdTicks of [-1, 'unknown']) {
+    const counts = promptCounts({
+      _meta: { totalTokens: 30000, usage: { totalTokens: 19966, outputTokens: 55, costUsdTicks } },
+    });
+    assert.deepEqual(
+      [counts.total, counts.context, counts.tokens?.output, counts.costTicks],
+      [19966, 30000, 55, null],
+    );
+  }
 });

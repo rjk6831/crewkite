@@ -778,9 +778,19 @@ type Tally = ChatMetered['today'];
 
 /** Tokens, marked when some turns reported none, so a partial sum never reads as the whole. */
 const tokensSaid = (tally: Tally) =>
-  tally.tokensPartial
-    ? `at least ${tokenText(tally.tokens)} tokens`
-    : `${tokenText(tally.tokens)} tokens`;
+  tally.tokensPartial && tally.tokens === 0
+    ? 'token count unavailable'
+    : tally.tokensPartial
+      ? `at least ${tokenText(tally.tokens)} tokens`
+      : `${tokenText(tally.tokens)} tokens`;
+
+function tokenLabels(tally: Tally) {
+  if (tally.tokensPartial && tally.tokens === 0)
+    return { consumption: 'N/A', consumptionForms: ['N/A'] };
+  const figure = tokenText(tally.tokens) + (tally.tokensPartial ? '+' : '');
+  const consumption = `${figure} tok today`;
+  return { consumption, consumptionForms: [consumption, `${figure} tok`, figure] };
+}
 
 /** Dollars, marked when some turns reported no cost. */
 const dollarsSaid = (tally: Tally) =>
@@ -1058,13 +1068,7 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
     ...(entry.family === 'xai' && entry.metered
       ? {
           metered: entry.metered,
-          consumption: `${tokenText(entry.metered.today.tokens)} tok today`,
-          // Longest first. A narrow rail shows the first form that fits.
-          consumptionForms: [
-            `${tokenText(entry.metered.today.tokens)} tok today`,
-            `${tokenText(entry.metered.today.tokens)} tok`,
-            tokenText(entry.metered.today.tokens),
-          ],
+          ...tokenLabels(entry.metered.today),
           ...(entry.planReading === false ? { planOff: true } : {}),
         }
       : {}),

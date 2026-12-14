@@ -2544,11 +2544,11 @@ export class Controller {
       spawn: this.options.xaiSpawn,
       models: () => this.store.xaiSetup().models,
       usage: {
-        planDue: () => {
-          this.xaiTurnRevision = this.store.xaiSetup().revision;
-          return this.xaiPlanDue();
+        planWriter: () => {
+          const setup = this.store.xaiSetup();
+          if (!setup.connected || !this.xaiPlanDue()) return null;
+          return (reading) => this.saveXaiPlan(reading, setup.revision);
         },
-        plan: (reading) => this.saveXaiPlan(reading, this.xaiTurnRevision),
         metered: (turn) => this.saveXaiTurn(turn),
       },
     });
@@ -2594,8 +2594,6 @@ export class Controller {
 
   /** When the plan was last asked for, so Connect, Check again and turns ask at most once a minute. */
   private xaiPlanTriedAt: number | null = null;
-  /** The Grok setup revision when the running turn asked whether the plan was due. */
-  private xaiTurnRevision: number | undefined;
 
   /** The one-minute rule for every plan read. Asking marks the time. */
   private xaiPlanDue() {
@@ -2613,13 +2611,13 @@ export class Controller {
    * to token counts with no error line (ADR 0082). The switch turned off during the turn wins.
    * Usage writes leave the revision alone, so a turn ending mid Connect does not void it.
    */
-  private saveXaiPlan(reading: XaiPlanReading | null, revision?: number) {
+  private saveXaiPlan(reading: XaiPlanReading | null, revision: number) {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
       if (current.planReading === false) return;
       // A reply that lands after a disconnect, a failed check or a new connection belongs to the
       // connection before it, so it is dropped.
-      if (!current.connected || (revision !== undefined && current.revision !== revision)) return;
+      if (!current.connected || current.revision !== revision) return;
       this.store.putXaiSetup({ ...current, usage: reading });
       this.xaiCardChanged();
     });
@@ -2764,7 +2762,7 @@ export class Controller {
         client,
         environment: process.env,
         spawn: this.options.xaiSpawn,
-        plan: this.xaiPlanDue(),
+        planDue: () => !stale() && this.xaiPlanDue(),
         now: () => Date.parse(this.now()),
       });
       if (stale()) return changed;

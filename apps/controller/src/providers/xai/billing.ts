@@ -49,9 +49,15 @@ export function parseXaiBilling(value: unknown, nowMs: number): XaiPlanReading |
 }
 
 /** The longest the optional plan lookup may hold a finished turn or a Connect. */
-export const XAI_PLAN_WAIT_MS = 3000;
+const XAI_PLAN_WAIT_MS = 3000;
 /** Below this much time left before the operation deadline, the lookup is skipped. */
-export const XAI_PLAN_MIN_WAIT_MS = 250;
+const XAI_PLAN_MIN_WAIT_MS = 250;
+
+// The process reserves its last second for shutdown. Leave another 500 ms to settle the reply.
+export function planWait(deadline: number, elapsed: number, cap = XAI_PLAN_WAIT_MS) {
+  const wait = Math.min(XAI_PLAN_WAIT_MS, cap, deadline - elapsed - 1500);
+  return wait >= XAI_PLAN_MIN_WAIT_MS ? wait : 0;
+}
 
 /**
  * Asks the client the plan reading on a connection it already opened. A build without the method
@@ -100,7 +106,7 @@ const promptUsage = z.object({
           totalTokens: count,
           cachedReadTokens: count.optional(),
           cacheCreationTokens: count.optional(),
-          costUsdTicks: count.nullish(),
+          costUsdTicks: count.nullish().catch(null),
         })
         .optional(),
     })

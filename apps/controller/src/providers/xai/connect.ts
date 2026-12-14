@@ -9,7 +9,7 @@ import {
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
-import { readXaiBilling, type XaiPlanReading } from './billing.ts';
+import { planWait, readXaiBilling, type XaiPlanReading } from './billing.ts';
 import {
   assertXaiIdentity,
   XAI_LAUNCH_ARGS,
@@ -38,7 +38,7 @@ const session = z.object({
 });
 
 /**
- * Connect checks the sign-in and reads the model list. With `plan` it also asks the client for
+ * Connect checks the sign-in and reads the model list. With `planDue` it also asks the client for
  * the plan reading. It sends no prompt and spends nothing. The work directory is removed when the
  * process ends.
  */
@@ -46,9 +46,10 @@ export async function connectXai(options: {
   client: XaiClientIdentity;
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
-  plan?: boolean;
+  planDue?: () => boolean;
   /** How long the optional plan lookup may take. Tests shorten it. */
   planWaitMs?: number;
+  monotonicNow?: () => number;
   now?: () => number;
 }): Promise<{
   models: string[];
@@ -63,6 +64,9 @@ export async function connectXai(options: {
   const groups: number[] = [];
   let reported: string | null = null;
   try {
+    const timeoutMs = 30_000;
+    const clock = options.monotonicNow ?? (() => performance.now());
+    const start = clock();
     const running = startAcpProcess(
       {
         client: options.client,
@@ -76,7 +80,7 @@ export async function connectXai(options: {
           },
           quiescent() {},
         },
-        timeoutMs: 30_000,
+        timeoutMs,
         limits: chatAcpLimits,
         spawn: options.spawn,
         // grok streams `_x.ai/*` and session/update notifications around every reply. Connect
@@ -117,15 +121,16 @@ export async function connectXai(options: {
           const fromInit =
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
           // The lookup is optional, so it gets a short wait of its own inside Connect's 30 s.
-          const plan = options.plan
-            ? await readXaiBilling(live, options.now ?? Date.now, options.planWaitMs)
-            : null;
+          const wait = planWait(timeoutMs, clock() - start, options.planWaitMs);
+          // Reserve the minute only when the request can go out.
+          const planAsked = wait > 0 && options.planDue?.() === true;
+          const plan = planAsked ? await readXaiBilling(live, options.now ?? Date.now, wait) : null;
           return {
             models: listed.length ? listed : fromInit,
             capabilities: listedCapabilities(handshake.agentCapabilities),
             method: methodId,
             plan,
-            planAsked: options.plan === true,
+            planAsked,
           };
         } catch (error) {
           reported = connectReported(step, error);

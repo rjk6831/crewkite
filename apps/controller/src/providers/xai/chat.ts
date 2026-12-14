@@ -22,9 +22,9 @@ import {
 } from '../google/acp/client.ts';
 import { permissionDetail } from '../google/permission-detail.ts';
 import {
+  planWait,
   promptCounts,
   readXaiBilling,
-  XAI_PLAN_WAIT_MS,
   type XaiMeteredTurn,
   type XaiPlanReading,
 } from './billing.ts';
@@ -184,8 +184,7 @@ export function xaiChatAdapter(deps: {
   /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
   usage?: {
     /** The plan reading switch is on and the last reading is old enough to read again. */
-    planDue(): boolean;
-    plan(reading: XaiPlanReading | null): void;
+    planWriter(): ((reading: XaiPlanReading | null) => void) | null;
     metered(turn: XaiMeteredTurn): void;
   };
 }): ChatAdapter {
@@ -237,7 +236,7 @@ export function xaiChatAdapter(deps: {
           costTicks: null,
         };
         const startedAt = request.now?.() ?? Date.now();
-        const launchedAt = Date.now();
+        const launchedAt = performance.now();
         const finish = (
           reason: 'done' | 'stopped' | 'limit' | 'error',
           next: ChatFailure | null,
@@ -404,7 +403,10 @@ export function xaiChatAdapter(deps: {
                     if (seen) {
                       const before = calls.get(seen.toolCallId);
                       calls.set(seen.toolCallId, {
-                        kind: seen.kind ?? before?.kind,
+                        kind:
+                          before?.kind && seen.kind && before.kind !== seen.kind
+                            ? 'other'
+                            : (seen.kind ?? before?.kind),
                         paths: [
                           ...(before?.paths ?? []),
                           ...(seen.locations?.map((location) => location.path) ?? []),
@@ -476,11 +478,10 @@ export function xaiChatAdapter(deps: {
                   const earlier = ask.toolCall?.toolCallId
                     ? calls.get(ask.toolCall.toolCallId)
                     : undefined;
-                  // Only the kind the ask itself names counts. An ask with no kind is ambiguous,
-                  // even when its tool_call named one, so it is declined on a read-only turn and
-                  // goes to the person on a builder turn.
+                  // A later read label cannot clear an earlier edit on the same call.
                   const rawKind = ask.toolCall?.kind;
-                  const kind = kindOf(rawKind);
+                  const kind =
+                    earlier?.kind && earlier.kind !== rawKind ? 'other' : kindOf(rawKind);
                   const options = ask.options.map((option) => ({
                     id: option.optionId,
                     label: option.name,
@@ -493,6 +494,8 @@ export function xaiChatAdapter(deps: {
                   ];
                   const inside =
                     paths.length > 0 &&
+                    (rawKind !== 'move' ||
+                      new Set(paths.map((path) => resolve(scratch, path))).size >= 2) &&
                     paths.every((path) => {
                       const rest = relative(scratch, resolve(scratch, path));
                       return (
@@ -519,10 +522,10 @@ export function xaiChatAdapter(deps: {
                     kind !== 'other' &&
                     limit.grants.includes(kind as ChatToolKind) &&
                     (kind !== 'edit' || inside)
-                      ? (option('allow-thread') ?? allow)
+                      ? allow
                       : undefined;
                   const automatic = refuses
-                    ? option('deny')
+                    ? options.find((_, i) => ask.options[i]?.kind === 'reject_once')
                     : (granted ?? (permitted ? allow : undefined));
                   if (!automatic && !refuses)
                     pending.set(requestId, {
@@ -541,12 +544,7 @@ export function xaiChatAdapter(deps: {
                       scratch,
                     ),
                     options,
-                    ...(kind === 'edit' ||
-                    kind === 'command' ||
-                    kind === 'read' ||
-                    kind === 'search'
-                      ? { kind }
-                      : {}),
+                    kind,
                   });
                   if (automatic) {
                     live.respond(id, { outcome: { outcome: 'selected', optionId: automatic.id } });
@@ -682,20 +680,14 @@ export function xaiChatAdapter(deps: {
                   ms: Math.max(0, (request.now?.() ?? Date.now()) - startedAt),
                   costTicks: counts.costTicks,
                 });
-                if (deps.usage?.planDue()) {
-                  // The lookup stays inside what is left of the turn's time, less the close.
-                  const left =
-                    Math.min(chatAcpLimits.maxTimeoutMs, Math.max(2000, request.deadlineMs)) -
-                    1500 -
-                    (Date.now() - launchedAt);
-                  deps.usage.plan(
-                    await readXaiBilling(
-                      live,
-                      () => request.now?.() ?? Date.now(),
-                      Math.min(deps.planWaitMs ?? XAI_PLAN_WAIT_MS, left),
-                    ),
-                  );
-                }
+                const wait = planWait(
+                  Math.min(chatAcpLimits.maxTimeoutMs, Math.max(2000, request.deadlineMs)),
+                  performance.now() - launchedAt,
+                  deps.planWaitMs,
+                );
+                const savePlan = wait > 0 && deps.usage?.planWriter();
+                if (savePlan)
+                  savePlan(await readXaiBilling(live, () => request.now?.() ?? Date.now(), wait));
                 if (prompted.stopReason === 'cancelled') state.stop = 'stopped';
                 else if (prompted.stopReason === 'end_turn') state.stop = 'done';
                 else

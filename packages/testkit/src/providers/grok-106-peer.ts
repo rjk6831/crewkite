@@ -43,7 +43,7 @@ export const grok106Cases = [
   'billing-future-start',
   'billing-late-start',
   'billing-monthly',
-  'ask-edit',
+  'ask-read-after-edit',
   'ask-delete',
   'ask-move',
   'ask-other',
@@ -51,6 +51,7 @@ export const grok106Cases = [
   'ask-none-after-edit',
   'ask-edit-always-only',
   'ask-move-outside',
+  'ask-move-incomplete',
   'ask-read',
 ] as const;
 const askCases = grok106Cases.filter((each) => each.startsWith('ask-'));
@@ -260,13 +261,15 @@ export function runGrok106Peer(scenario: Grok106Case) {
           const [, named = 'edit', ...flags] = scenario.split('-');
           const edit = scenario !== 'ask-command';
           const callKind =
-            scenario === 'ask-command'
-              ? 'execute'
-              : named === 'none'
-                ? flags.includes('after')
-                  ? 'edit'
-                  : undefined
-                : named;
+            scenario === 'ask-read-after-edit'
+              ? 'edit'
+              : scenario === 'ask-command'
+                ? 'execute'
+                : named === 'none'
+                  ? flags.includes('after')
+                    ? 'edit'
+                    : undefined
+                  : named;
           const askKind =
             scenario === 'ask-command' ? 'execute' : named === 'none' ? undefined : named;
           const alwaysOnly = flags.includes('always');
@@ -292,6 +295,7 @@ export function runGrok106Peer(scenario: Grok106Case) {
                   ? {
                       locations: [
                         { path: `${cwd}/net.mjs` },
+                        ...(scenario === 'ask-move' ? [{ path: `${cwd}/renamed.mjs` }] : []),
                         ...(outside ? [{ path: `${cwd}/../elsewhere.mjs` }] : []),
                       ],
                     }

@@ -1541,6 +1541,12 @@ test('Grok fallback names the switch when plan reading is off, and marks partial
       lastTurnTicks: null,
     },
   });
+  assert.deepEqual(partial?.consumptionForms, ['20k+ tok today', '20k+ tok', '20k+']);
+  const absent = { turns: 1, tokens: 0, ms: 10, costTicks: null, tokensPartial: true };
+  const unknown = entry({ metered: { today: absent, week: absent, lastTurnTicks: null } });
+  assert.ok(unknown);
+  assert.deepEqual(unknown.consumptionForms, ['N/A']);
+  assert.match(railDetail(unknown, null, null), /token count unavailable/);
   assert.ok(partial);
   assert.match(railDetail(partial, null, null), /at least 20k tokens and 3 turns/);
   assert.match(railDetail(partial, null, null), /at least \$0\.10 today/);
