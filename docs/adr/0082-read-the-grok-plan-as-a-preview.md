@@ -1,6 +1,6 @@
 # 0082. Read the Grok plan as a Preview, and count every Grok turn
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 - Amends: [ADR 0069](0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) for Grok
 
