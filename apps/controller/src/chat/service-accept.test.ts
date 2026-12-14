@@ -3625,6 +3625,13 @@ test('a limit stop runs again at its recorded reset once usage reads open, and a
   const on = resetThread(t);
   await on.stopped;
   const [first] = on.read().turns;
+  assert.ok(
+    on
+      .read()
+      .messages.some((message) =>
+        message.text.startsWith('Anthropic account 1 reached its usage limit. Resets '),
+      ),
+  );
   assert.equal(on.schedule(true).outcome, 'applied');
   assert.deepEqual(on.read().thread.startAt, {
     turnId: first.id,
