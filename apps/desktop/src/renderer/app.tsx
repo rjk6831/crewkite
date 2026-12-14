@@ -684,7 +684,9 @@ export function App() {
     unfoldedFor.current = task.id;
     if (folded.has(task.projectId)) foldProject(task.projectId, false);
   });
-  const selectedProjectId = task?.projectId;
+  // A first send can create the thread before the message is accepted. Show that project
+  // in the rail while the draft is still open, including when it is the second project.
+  const selectedProjectId = task?.projectId ?? projects.find(({ id }) => id === newThread)?.id;
   // A thread just created opens on its first message while the workspace read catches up.
   const fresh =
     !task && newThread === null && firstSend?.task.id === selected ? firstSend.task : null;
@@ -1440,6 +1442,7 @@ export function App() {
             catalog={onboarding.catalog}
             modelRead={onboarding.modelRead}
             view={onboarding.view}
+            draft={onboarding.draft}
             onContinue={onboarding.next}
             onBack={onboarding.back}
             onSkip={() => {

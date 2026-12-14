@@ -173,19 +173,100 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     const page = await application.firstWindow();
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
-    // The rail button carries the label. The empty workspace shows a second button with the same
-    // text once the project list arrives, so the role query would match two.
-    await page.getByLabel('New thread', { exact: true }).click();
+    // A project folder with one commit, as a person would add one.
+    const folder = (name: string) => {
+      const path = join(home, name);
+      mkdirSync(path);
+      writeFileSync(join(path, 'README.md'), `# ${name}\n`);
+      git(path, ['init', '--quiet', '--initial-branch=main']);
+      git(path, ['add', 'README.md']);
+      const at = '2026-01-01T00:00:00Z';
+      git(path, ['commit', '--quiet', '-m', 'first'], undefined, { ...fixtureIdentity, at });
+      return path;
+    };
     const title = 'Implement netMinor in net.mjs';
     const message = page.getByPlaceholder('Ask about this project or describe a change');
     const send = page.getByRole('button', { name: 'Send', exact: true });
     const threadRow = page.getByRole('button', { name: `Actions for ${title}`, exact: true });
+    const removeDemoShop = async () => {
+      // The project's menu button takes no room until its row is hovered.
+      await page.locator('.project-name').filter({ hasText: 'demo-shop' }).hover();
+      await page.getByRole('button', { name: 'Actions for demo-shop', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Remove project', exact: true }).click();
+      return page.getByRole('dialog', { name: 'Remove project' });
+    };
+    await test.step('the welcome keeps the project and draft across a visit to Settings', async () => {
+      await page.setViewportSize({ width: 900, height: 700 });
+      const button = (name: string) => page.getByRole('button', { name, exact: true });
+      await expect(button('Review Anthropic')).toBeVisible();
+      const clipped = await page
+        .locator('.onb-family-name, .onb-family-note')
+        .evaluateAll((labels) =>
+          labels
+            .filter((label) => label.scrollWidth > label.clientWidth)
+            .map((label) => label.textContent),
+        );
+      expect(clipped).toEqual([]);
+      await button('Continue').click();
+      await page.getByLabel('Default crew', { exact: true }).click();
+      await page.getByRole('option', { name: 'Solo', exact: true }).click();
+      await button('Continue').click();
+      const project = page.getByRole('region', { name: 'Add a project' });
+      const add = project.getByRole('button', { name: 'Add project', exact: true });
+      await expect(button('Continue')).toBeDisabled();
+      const invalid = join(home, 'not-a-repository');
+      mkdirSync(invalid);
+      await application?.evaluate(
+        ({ dialog }, choices) => {
+          dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: choices.splice(0, 1),
+          });
+        },
+        [invalid, folder('another-shop'), source, source],
+      );
+      await add.click();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(button('Continue')).toBeDisabled();
+      await add.click();
+      await expect(project.getByText('Added another-shop.')).toBeVisible();
+      await button('Add another project').click();
+      await expect(project.getByText('Added demo-shop.')).toBeVisible();
+      await button('Continue').click();
+      const first = page.getByLabel('Your first message');
+      await first.fill(title);
+      await button('Settings').click();
+      await button('Back to threads').click();
+      await expect(first).toBeVisible();
+      await expect(first).toHaveValue(title);
+      // Removing the chosen repository must not silently move this draft to the first one.
+      const confirm = await removeDemoShop();
+      await confirm.getByRole('button', { name: 'Remove project', exact: true }).click();
+      await expect(confirm).toHaveCount(0);
+      await expect(button('Collapse demo-shop')).toHaveCount(0);
+      await expect(project).toBeVisible();
+      await button('Add another project').click();
+      await expect(project.getByText('Added demo-shop.')).toBeVisible();
+      await button('Continue').click();
+      await expect(first).toHaveValue(title);
+      await button('Open the composer').click();
+      await expect(message).toBeVisible();
+      await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveText(
+        'demo-shop',
+      );
+      await expect(message).toHaveValue(title);
+      await expect(threadRow).toHaveCount(0);
+      await page.setViewportSize({ width: 1440, height: 900 });
+    });
     await test.step('retry the same draft after a first-send refusal and a visit to Settings', async () => {
       const refused = `${title}\n${'a'.repeat(CHAT_MESSAGE_TEXT_MAX)}`;
       await message.fill(refused);
       await send.click();
       await expect(threadRow).toHaveCount(1);
       await expect(message).toHaveValue(refused);
+      await expect(page.locator('.th-note[role="status"]')).toHaveText(
+        'Shorten the message to 65,536 characters or attach it as a file.',
+      );
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(message).toBeHidden();
       await test.step('Local and MCP mount without probing secret storage on a fresh profile', async () => {
@@ -490,17 +571,6 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await expect(first).toBeVisible();
     });
 
-    // A project folder with one commit, as a person would add one.
-    const folder = (name: string) => {
-      const path = join(home, name);
-      mkdirSync(path);
-      writeFileSync(join(path, 'README.md'), `# ${name}\n`);
-      git(path, ['init', '--quiet', '--initial-branch=main']);
-      git(path, ['add', 'README.md']);
-      const at = '2026-01-01T00:00:00Z';
-      git(path, ['commit', '--quiet', '-m', 'first'], undefined, { ...fixtureIdentity, at });
-      return path;
-    };
     await test.step('a project added here or by another client shows at once', async () => {
       const picked = folder('picked-shop');
       await application?.evaluate(({ dialog }, path) => {
@@ -520,6 +590,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       const [code] = await once(added, 'exit');
       assert.equal(code, 0);
       await expect(page.getByRole('button', { name: 'Collapse cli-shop' })).toBeVisible();
+      // The first project loads at launch. Return to the second one for its saved threads.
+      await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
+      await expect(threadRow).toBeVisible();
     });
 
     const threadFolders = () =>
@@ -543,11 +616,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     });
 
     await test.step('remove project takes its threads and leaves its folder as it was', async () => {
-      // The project's menu button takes no room until its row is hovered.
-      await page.locator('.project-name').filter({ hasText: 'demo-shop' }).hover();
-      await page.getByRole('button', { name: 'Actions for demo-shop', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Remove project', exact: true }).click();
-      const confirm = page.getByRole('dialog', { name: 'Remove project' });
+      const confirm = await removeDemoShop();
       await expect(
         confirm.getByText(/^This deletes 1 thread and its scratch copy, 0 recipes/),
       ).toBeVisible();
