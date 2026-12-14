@@ -618,6 +618,16 @@ function fitted(text: string, limit: number): string {
   return `${kept}${TRIMMED}`;
 }
 
+/** A finding can suggest a test edit even when the person ruled it out in the last line. */
+export function repairRequestBrief(request: MessageEntry, brief: string, lane: boolean): string {
+  const scope = [
+    'Stay within the original request below. Its file, test and commit restrictions apply to this fix. Leave conflicting findings alone and explain why.',
+    messageBlock(request, request.text),
+  ].join('\n\n');
+  // Keep the narrower slice brief last. In the shared copy the request bounds the whole fix.
+  return (lane ? [scope, brief] : [brief, scope]).join('\n\n');
+}
+
 /** Keep the original request's source visible before the slice brief. */
 export function sliceRequestBrief(request: MessageEntry, brief: string, window: number): string {
   if (!request.text) return brief;
@@ -907,7 +917,7 @@ export function fixerBrief(
         : review;
   return [
     evidenceBytes === undefined
-      ? `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`
+      ? `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy only if the request allows it. Read a file before you change it.`
       : `Check the findings from the ${from} against this slice and its plan. Fix the defects that apply. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
     `The ${from}:\n\n${evidenceBytes === undefined ? quoted(text.trim()) : text}`,

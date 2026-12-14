@@ -284,6 +284,7 @@ import {
   planSummary,
   presentInstructions,
   quoted,
+  repairRequestBrief,
   replyCopy,
   reportChallengeContext,
   reportContext,
@@ -4659,20 +4660,27 @@ export class ChatService {
     const copy = this.plans.laneScratch(task, turn);
     const directory = copy ?? this.scratchDirectory(task.id);
     const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
-    const original = lane && !retryCount ? this.planRequest(task.id, thread) : null;
+    const fixing = briefRole(message, turn) === 'fixer';
+    const chain = fixing && thread.crewChain?.step === 'fix' ? thread.crewChain : null;
+    // The closing builder points at a slice. The planner holds the person's request for the whole plan.
+    const origin =
+      lane || chain?.closing === 'plan' ? thread.plan?.orchestratorTurnId : chain?.builderTurnId;
+    const original = origin && !retryCount ? this.workRequest(task.id, origin) : null;
     // Check output can print the lane's physical directory even when the copy has an alias.
     const text =
       copy && turn.selection.family === 'local'
         ? message.text.replaceAll(realpathSync(copy), '.').replaceAll(copy, '.')
         : message.text;
-    const brief = original
-      ? sliceRequestBrief(
-          original,
-          text,
-          this.reportedWindow(turn.selection) ??
-            (turn.selection.family === 'local' ? 4096 : 16_384),
-        )
-      : text;
+    const brief = !original
+      ? text
+      : fixing
+        ? repairRequestBrief(original, text, lane)
+        : sliceRequestBrief(
+            original,
+            text,
+            this.reportedWindow(turn.selection) ??
+              (turn.selection.family === 'local' ? 4096 : 16_384),
+          );
     const prompt = withAttachments(brief, message.attachments ?? [], directory, root);
     const history = isolated ? [] : this.history(task.id, message.cursor);
     const writer = writesScratch(turn.role);
@@ -8993,14 +9001,14 @@ export class ChatService {
     }
   }
 
-  /** Use the message that started the plan, including when validation opened a correction turn. */
-  private planRequest(taskId: string, thread: ChatThread): MessageEntry | null {
-    const planner = thread.plan && this.turn(thread.plan.orchestratorTurnId);
-    if (!planner) return null;
-    let message = this.findEntry(taskId, planner.userMessageId);
-    if (isPlanCorrection(message)) {
+  /** Follow a plan correction back to the request that opened the plan. */
+  private workRequest(taskId: string, turnId: string): MessageEntry | null {
+    const start = this.turn(turnId);
+    if (!start || start.taskId !== taskId) return null;
+    let message = this.findEntry(taskId, start.userMessageId);
+    if (start.role === 'orchestrator' && isPlanCorrection(message)) {
       const previous = this.turns(taskId).findLast(
-        (turn) => turn.role === 'orchestrator' && turn.sequence < planner.sequence,
+        (turn) => turn.role === 'orchestrator' && turn.sequence < start.sequence,
       );
       message = previous ? this.findEntry(taskId, previous.userMessageId) : undefined;
     }
