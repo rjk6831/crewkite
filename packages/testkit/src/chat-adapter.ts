@@ -37,6 +37,9 @@ export type ChatScriptStep =
       toolKind: ChatToolKind;
       title: string;
       output?: string;
+      command?: string;
+      diff?: Extract<AgentEvent, { type: 'tool.completed' }>['diff'];
+      running?: boolean;
       failed?: boolean;
       write?: { path: string; content: string };
     }
@@ -134,7 +137,9 @@ export function createScriptedChatAdapter(options: {
           // inside the scratch copy.
           const input = step.write
             ? { file_path: resolve(request.scratch.directory, step.write.path) }
-            : undefined;
+            : step.command
+              ? { command: step.command }
+              : undefined;
           emit({
             type: 'tool.started',
             turnId,
@@ -145,6 +150,7 @@ export function createScriptedChatAdapter(options: {
           });
         };
         const finishTool = (step: ToolStep) => {
+          if (step.running) return;
           if (step.output)
             emit({ type: 'tool.output', turnId, callId: step.callId, chunk: step.output });
           if (step.write && !step.failed) {
@@ -161,6 +167,7 @@ export function createScriptedChatAdapter(options: {
             turnId,
             callId: step.callId,
             status: step.failed ? 'error' : 'ok',
+            ...(step.diff ? { diff: step.diff } : {}),
           });
         };
         // What the thread policy answers without the person, or null when the person decides.

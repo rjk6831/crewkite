@@ -10,7 +10,7 @@ import {
   Pencil,
   Search,
   ShieldQuestion,
-  Terminal,
+  SquareTerminal,
   TriangleAlert,
   Wrench,
 } from 'lucide-react';
@@ -25,6 +25,7 @@ import { SubagentBadge } from './turn-chip.tsx';
 import {
   answerNote,
   automatic,
+  deniedPermissions,
   type PermissionBlock,
   runLabel,
   type ThinkingBlock,
@@ -36,7 +37,7 @@ const toolIcons = {
   read: FileText,
   search: Search,
   edit: Pencil,
-  command: Terminal,
+  command: SquareTerminal,
   other: Wrench,
 } as const;
 
@@ -76,8 +77,62 @@ const statusText = { ok: 'Done', error: 'Failed', denied: 'Denied', stopped: 'St
 function StatusMark({ status }: { status: ToolBlock['status'] }): ReactNode {
   if (status === 'running')
     return <LoaderCircle size={14} className="th-spin" aria-label="Running" />;
-  if (status === 'ok') return <Check size={14} aria-label={statusText.ok} />;
-  return <CircleX size={14} aria-label={statusText[status]} />;
+  if (status === 'ok') return <span className="sr-only">{statusText.ok}</span>;
+  return (
+    <span className="th-tool-status">
+      <CircleX size={14} aria-hidden="true" />
+      {statusText[status]}
+    </span>
+  );
+}
+
+// A title can be just the first line of a command. Show the reported command
+// verbatim in the details without dumping unrelated fields from the tool input.
+function commandText({ toolKind, input, title }: ToolBlock): string {
+  if (toolKind === 'command') {
+    if (typeof input === 'string' && input.trim()) return input;
+    if (input && typeof input === 'object')
+      for (const [key, value] of Object.entries(input))
+        if (/^(command(_?line)?|cmd)$/i.test(key) && typeof value === 'string' && value.trim())
+          return value;
+  }
+  return title;
+}
+
+function Decision({
+  block,
+  toolKind,
+}: {
+  block: PermissionBlock;
+  toolKind?: ToolBlock['toolKind'];
+}) {
+  const chosen = block.options.find((option) => option.id === block.choice);
+  const answer = answerNote(block, toolKind);
+  const detail = (
+    <>
+      {block.detail && <pre>{block.detail}</pre>}
+      {block.reason && <p className="th-muted">{block.reason}</p>}
+      <p className="th-resolved">
+        <ShieldQuestion size={13} aria-hidden="true" />
+        <span>{answer}</span>
+        {automatic(block) && <span>{chosen?.label ?? block.choice}</span>}
+      </p>
+    </>
+  );
+  return toolKind ? (
+    <div className="th-decision">
+      <p>{block.question}</p>
+      {detail}
+    </div>
+  ) : (
+    <details className="th-decision">
+      <summary title={block.question}>
+        {chosen?.kind === 'deny' ? 'Permission denied' : answer} · {block.question}
+      </summary>
+      <p>{block.question}</p>
+      {detail}
+    </details>
+  );
 }
 
 function MiniDiff({ patch }: { patch: string }) {
@@ -148,110 +203,117 @@ function SubagentList({
 
 export function ToolCard({
   block,
+  initiallyOpen,
   ended = false,
   subagentStart = 0,
   onOpenChanges,
 }: {
-  block: ToolBlock;
+  block: ToolBlock | ToolRun;
+  initiallyOpen?: boolean;
   /** The turn ended, so a subagent still marked running shows as stopped. */
   ended?: boolean;
   /** How many subagents earlier spawn cards in the turn started, so the numbers run on. */
   subagentStart?: number;
   onOpenChanges: (path: string) => void;
 }) {
-  const Icon = toolIcons[block.toolKind];
-  const [override, setOverride] = useState<boolean | null>(null);
-  const badge = block.subagents ? spawnCardBadge(block.subagents, ended, subagentStart) : null;
-  const hasBody = block.output !== '' || block.summary !== null || badge !== null;
-  // A spawn card stays open while its subagents run, so their latest actions are in view.
-  const open =
-    override ??
-    ((block.status === 'running' && block.output !== '') || (badge?.tone === 'running' && !ended));
-  return (
-    <div className={`th-card th-tool is-${block.status}`}>
-      <button
-        type="button"
-        aria-expanded={hasBody ? open : undefined}
-        disabled={!hasBody}
-        onClick={() => setOverride(!open)}
-      >
-        <Icon size={14} aria-hidden="true" />
-        <span className="th-card-title" title={projectRelative(block.title)}>
-          {projectRelative(block.title)}
-        </span>
-        {badge && <SubagentBadge badge={badge} />}
-        <span className="th-tool-status">
-          <StatusMark status={block.status} />
-        </span>
-        {hasBody && <ChevronRight size={14} className="th-chevron" aria-hidden="true" />}
-      </button>
-      {block.note && <p className="th-muted">{block.note}</p>}
-      {block.diff?.patch && <MiniDiff patch={block.diff.patch} />}
-      {block.diff && (
-        <div className="th-tool-foot">
-          <span>
-            {block.diff.path} <span className="is-add">+{block.diff.additions}</span>{' '}
-            <span className="is-del">-{block.diff.deletions}</span>
-          </span>
-          <button type="button" onClick={() => onOpenChanges(block.diff?.path ?? '')}>
-            Open in Changes
-          </button>
-        </div>
-      )}
-      {open && (
-        <div className="th-tool-body">
-          <SubagentList block={block} ended={ended} start={subagentStart} />
-          {block.summary && <p>{block.summary}</p>}
-          {block.output && <pre>{block.output}</pre>}
-          {block.truncated && <p className="th-muted">Output was cut at the provider limit.</p>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function ToolRunCard({
-  run,
-  onOpenChanges,
-}: {
-  run: ToolRun;
-  onOpenChanges: (path: string) => void;
-}) {
   const id = useId();
-  const [expanded, setExpanded] = useState(false);
-  const failed = run.tools.find((tool) => tool.status !== 'ok' && tool.status !== 'running');
-  const status = run.tools.some((tool) => tool.status === 'running')
-    ? 'running'
-    : (failed?.status ?? 'ok');
-  const open = !!failed || expanded;
-  const label = runLabel(run);
-  const kinds = new Set(run.tools.map((tool) => tool.toolKind));
-  const Icon = kinds.size > 1 ? FileSearch : toolIcons[run.tools[0].toolKind];
-  return (
-    <div className="th-run">
-      <div className={`th-card th-tool is-${status}`}>
+  const [override, setOverride] = useState<boolean | null>(initiallyOpen ?? null);
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  if (block.kind === 'run') {
+    const run = block;
+    const failed =
+      run.deniedRequests > 0 ||
+      run.tools.some((tool) => tool.status !== 'ok' && tool.status !== 'running');
+    const running = run.tools.some((tool) => tool.status === 'running');
+    const open = failed || (expanded ?? override ?? false);
+    const label = runLabel(run);
+    const kinds = new Set(run.tools.map((tool) => tool.toolKind));
+    const Icon = kinds.size > 1 ? FileSearch : toolIcons[run.tools[0].toolKind];
+    const count = label === 'Ran commands' ? `${run.tools.length} ` : '';
+    return (
+      <div className="th-run">
         <button
           type="button"
           data-tool-run=""
           aria-expanded={open}
           aria-controls={open ? id : undefined}
-          aria-label={failed ? label : `${label}. ${open ? 'Hide tool calls' : 'Show tool calls'}`}
-          aria-disabled={failed ? true : undefined}
+          aria-label={failed ? label : `${label}. ${open ? 'Hide' : 'Show'} ${count}tool calls`}
+          aria-disabled={failed || undefined}
           onClick={() => !failed && setExpanded(!open)}
         >
           <Icon size={14} aria-hidden="true" />
-          <span className="th-card-title th-run-title">{label}</span>
-          <span className="th-tool-status">
-            <StatusMark status={status} />
+          <span className="th-card-title" title={label}>
+            {label}
           </span>
-          {!failed && <ChevronRight size={14} className="th-chevron" aria-hidden="true" />}
+          {running && <StatusMark status="running" />}
+          {failed ? (
+            <CircleX size={14} className="th-tool-status" aria-hidden="true" />
+          ) : (
+            <ChevronRight size={13} className="th-chevron" aria-hidden="true" />
+          )}
         </button>
+        {open && (
+          <div id={id} className="th-run-list">
+            {run.items.map((item) =>
+              item.kind === 'tool' ? (
+                <ToolCard
+                  key={item.id}
+                  block={item}
+                  initiallyOpen={expanded === null && item.id === run.id && override === true}
+                  onOpenChanges={onOpenChanges}
+                />
+              ) : (
+                <Decision key={item.id} block={item} />
+              ),
+            )}
+          </div>
+        )}
       </div>
+    );
+  }
+  const Icon = toolIcons[block.toolKind];
+  const badge = block.subagents ? spawnCardBadge(block.subagents, ended, subagentStart) : null;
+  // A spawn card stays open while its subagents run, so their latest actions are in view.
+  const open = override ?? (badge?.tone === 'running' && !ended);
+  const title = projectRelative(block.title);
+  return (
+    <div className={`th-tool is-${block.status}`}>
+      <button type="button" aria-expanded={open} onClick={() => setOverride(!open)}>
+        <Icon size={14} aria-hidden="true" />
+        <span className="th-card-title" title={title}>
+          {title}
+        </span>
+        {badge && <SubagentBadge badge={badge} />}
+        <StatusMark status={block.status} />
+        {deniedPermissions(block) > 0 && <span className="th-tool-status">Permission denied</span>}
+        <ChevronRight size={13} className="th-chevron" aria-hidden="true" />
+      </button>
       {open && (
-        <div id={id} className="th-run-list">
-          {run.tools.map((tool) => (
-            <ToolCard key={tool.id} block={tool} onOpenChanges={onOpenChanges} />
+        <div className="th-tool-body">
+          <SubagentList block={block} ended={ended} start={subagentStart} />
+          {(block.toolKind === 'command' ||
+            title !== block.title ||
+            (!block.output && !block.summary && !block.diff && !badge)) && (
+            <pre>{commandText(block)}</pre>
+          )}
+          {block.decisions?.map((ask) => (
+            <Decision key={ask.id} block={ask} toolKind={block.toolKind} />
           ))}
+          {block.diff?.patch && <MiniDiff patch={block.diff.patch} />}
+          {block.diff && (
+            <div className="th-tool-foot">
+              <span>
+                {block.diff.path} <span className="is-add">+{block.diff.additions}</span>{' '}
+                <span className="is-del">-{block.diff.deletions}</span>
+              </span>
+              <button type="button" onClick={() => onOpenChanges(block.diff?.path ?? '')}>
+                Open in Changes
+              </button>
+            </div>
+          )}
+          {block.summary && <p>{block.summary}</p>}
+          {block.output && <pre>{block.output}</pre>}
+          {block.truncated && <p className="th-muted">Output was cut at the provider limit.</p>}
         </div>
       )}
     </div>
@@ -269,9 +331,7 @@ export function PermissionCard({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const chosen = block.options.find((option) => option.id === block.choice);
-  // Nobody asked the person, so the ask shows as one line until its tool card takes it.
-  if (automatic(block)) return <p className="th-muted">{answerNote(block)}</p>;
+  if (block.choice !== null && block.choice !== 'cancelled') return <Decision block={block} />;
   async function choose(choice: string) {
     setBusy(choice);
     setError(null);
@@ -299,11 +359,6 @@ export function PermissionCard({
       {block.reason && !lapsed && <p className="th-muted">{block.reason}</p>}
       {lapsed ? (
         <p className="th-muted">Not run. The turn ended before an answer.</p>
-      ) : block.choice !== null ? (
-        <p className="th-resolved">
-          <Check size={13} aria-hidden="true" />
-          {chosen ? chosen.label : block.choice}
-        </p>
       ) : (
         <div className="th-permission-options">
           {block.options.map((option) => (

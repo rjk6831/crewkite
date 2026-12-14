@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { familyName } from '../components.tsx';
 import { AttachmentChips, chipOf, FileChips } from './attach.tsx';
-import { FailureLine, PermissionCard, ThinkingCard, ToolCard, ToolRunCard } from './cards.tsx';
+import { FailureLine, PermissionCard, ThinkingCard, ToolCard } from './cards.tsx';
 import { Markdown } from './markdown.tsx';
 import { effortLabel } from './model-picker.tsx';
 import { planlessText } from './plan-card.ts';
@@ -105,7 +105,7 @@ export const TurnRow = memo(function TurnRow({
             );
           }
           case 'run':
-            return <ToolRunCard key={block.id} run={block} onOpenChanges={onOpenChanges} />;
+            return <ToolCard key={block.id} block={block} onOpenChanges={onOpenChanges} />;
           case 'thinking':
             return <ThinkingCard key={block.id} block={block} ended={turn.ended} />;
           case 'tool':
