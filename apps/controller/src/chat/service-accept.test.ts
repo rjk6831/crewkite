@@ -814,6 +814,7 @@ test('Local review and repair see completed slices and the work that still depen
   const diff = service.threadReads(taskId, review.scratch.directory, review.turnId).diff({}).diff;
   assert.match(diff, /^\+reader added$/m);
   assert.doesNotMatch(diff, /earlier\.txt|^\+shared data$/m);
+  assert.match(requests[2].prompt, /Leave conflicting findings alone/);
   assert.match(requests[2].prompt, /Fix the defects that apply/);
   assert.ok(requests[2].prompt.includes(findings));
   const scratch = chatScratchDirectory(dirname(root), taskId);

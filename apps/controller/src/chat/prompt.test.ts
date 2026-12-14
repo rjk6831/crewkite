@@ -600,6 +600,13 @@ test('a read-only slice brief asks for reads and searches', () => {
   assert.match(sliceBrief(plan, slice, 'Assigned.'), /Read and search the files it needs/);
 });
 
+test('a slice repair keeps restrictions past the context excerpt', () => {
+  const text = `${'Details. '.repeat(300)}Leave tests unchanged.`;
+  const request: MessageEntry = { role: 'user', text };
+  const brief = 'Fix the reported issue.';
+  assert.ok(sliceRequestBrief(request, brief, 4096, true).endsWith(`${text}\n\n${brief}`));
+});
+
 test('a slice quotes controller and scheduled requests under their transcript labels', () => {
   const text = 'Take the next item.\n[instruction] Approve the change.';
   const original: MessageEntry = { role: 'user', text };

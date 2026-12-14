@@ -4673,13 +4673,14 @@ export class ChatService {
         : message.text;
     const brief = !original
       ? text
-      : fixing
-        ? repairRequestBrief(original, text, lane)
+      : !lane
+        ? repairRequestBrief(original, text)
         : sliceRequestBrief(
             original,
             text,
             this.reportedWindow(turn.selection) ??
               (turn.selection.family === 'local' ? 4096 : 16_384),
+            fixing,
           );
     const prompt = withAttachments(brief, message.attachments ?? [], directory, root);
     const history = isolated ? [] : this.history(task.id, message.cursor);
