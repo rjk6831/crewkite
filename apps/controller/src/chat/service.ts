@@ -18,6 +18,7 @@ import {
   type AccountSet,
   type AgentEvent,
   AgentEventSchema,
+  accountName,
   allowanceExhausted,
   type ChatAdmission,
   type ChatAttachment,
@@ -154,6 +155,7 @@ import {
   treeFromScratch,
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
+import { usageNotice } from '../providers/anthropic/usage-notice.ts';
 import { localEvidenceBytes, localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
@@ -4920,7 +4922,31 @@ export class ChatService {
       readOnly: !writer,
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
       subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
-      allowanceLeft: connection?.billingMode === 'api' ? null : this.allowanceLeft(turn),
+      allowanceLeft:
+        connection?.billingMode === 'api' || !entry
+          ? null
+          : tightestAllowance(entry, turn.selection.model).percent,
+      ...(family === 'anthropic' &&
+      (!turn.connectionId || connection?.billingMode === 'subscription')
+        ? {
+            allowanceNotice: (model, updates) => {
+              // The handoff line below already covers a spent allowance with credits off.
+              if (turn.connectionId && !this.deps.store.connection(turn.connectionId)) return null;
+              const current = this.turnCatalog(turn).families.find(
+                (value) => value.family === family,
+              );
+              if (current && creditsPaused(current, turn.selection.model)) return null;
+              return usageNotice(
+                this.deps.store,
+                turn.connectionId,
+                model,
+                current?.remaining ?? [],
+                updates,
+                Date.parse(this.deps.now()),
+              );
+            },
+          }
+        : {}),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: this.deps.mcp?.compose({
@@ -4934,18 +4960,6 @@ export class ChatService {
       environment: this.deps.resolveEnvironment(turn.selection.family),
       now: () => Date.parse(this.deps.now()),
     };
-  }
-
-  /** CrewKite's reading of the tightest window the turn's family and model run on, or null. */
-  private allowanceLeft(turn: ChatTurn): number | null {
-    try {
-      const entry = this.turnCatalog(turn).families.find(
-        (value) => value.family === turn.selection.family,
-      );
-      return entry ? tightestAllowance(entry, turn.selection.model).percent : null;
-    } catch {
-      return null;
-    }
   }
 
   private ensureScratch(task: Task, root: string): ChatThread {
@@ -5433,12 +5447,13 @@ export class ChatService {
     // was never sent, and its own line says why.
     if (end.stopReason === 'limit' && end.spend !== null)
       this.appendLimitLine(task, turn, end.failure);
-    if (end.state === 'done' && this.allowanceSpent(turn))
+    if (end.state === 'done' && this.allowanceSpent(turn)) {
       this.appendEntry(task, {
         kind: 'chat-system',
         author: { kind: 'system', turnId: turn.id },
-        text: `${familyName[turn.selection.family]} reached its included allowance during this turn. Credit spending is off, so the next turn moves to another provider.`,
+        text: `${this.allowanceName(turn)} reached its included allowance during this turn. Credit spending is off, so the next turn moves to another provider.`,
       });
+    }
     // Stop, Send now, the plan, a restart and the client all end a turn as stopped. The line says
     // which one, so a stop the person did not ask for never reads like one they did.
     if (end.stop)
@@ -5480,6 +5495,12 @@ export class ChatService {
     }
   }
 
+  private allowanceName(turn: ChatTurn): string {
+    if (turn.selection.family !== 'anthropic') return familyName[turn.selection.family];
+    if (this.onApi(turn)) return 'The Anthropic API connection';
+    return accountName('Anthropic', turn.connectionId ? 2 : 1);
+  }
+
   private appendLimitLine(task: Task, turn: ChatTurn, failure: ChatFailure | null) {
     const resets = failure?.resetsAt
       ? `at ${new Date(failure.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
@@ -5487,7 +5508,7 @@ export class ChatService {
     this.appendEntry(task, {
       kind: 'chat-system',
       author: { kind: 'system', turnId: turn.id },
-      text: `${familyName[turn.selection.family]} reached its usage limit. Resets ${resets}.`,
+      text: `${this.allowanceName(turn)} reached its usage limit. Resets ${resets}.`,
     });
   }
 
