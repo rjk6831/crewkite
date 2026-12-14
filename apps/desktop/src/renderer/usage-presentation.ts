@@ -4,6 +4,7 @@ import {
   type ChatCatalogEntry,
   type ChatCatalogRead,
   type ChatFamily,
+  type ChatMetered,
   CONNECTION_COPY,
   type Connection,
   type ConnectionsRead,
@@ -668,6 +669,14 @@ export function railDetail(
     return [name, target, 'no allowance'].join(SEP);
   }
   if (row.meter) return [name, ...row.meter.windows, row.credit].filter(Boolean).join(SEP);
+  if (row.unreported && row.family === 'xai' && row.metered)
+    return [
+      name,
+      `${tokenText(row.metered.today.tokens)} tokens and ${turnText(row.metered.today.turns)} in CrewKite today`,
+      ...dollarParts(row.metered),
+      'plan allowance not reported by the client',
+      '/usage in grok shows the plan',
+    ].join(SEP);
   if (row.unreported)
     return (
       row.family === 'xai'
@@ -678,10 +687,45 @@ export function railDetail(
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
   const window = windowLabel ? windowPhrase(windowLabel) : null;
+  // The Grok gauge is the plan reading, a Preview. CrewKite's own counts follow it in dollars.
+  const grok =
+    row.family === 'xai'
+      ? [
+          'Preview',
+          ...(row.metered
+            ? [
+                `${tokenText(row.metered.today.tokens)} tokens today`,
+                ...dollarParts(row.metered).slice(0, 1),
+              ]
+            : []),
+        ]
+      : [];
   if (left === 0)
-    return [name, 'nothing left', row.credit, reset, window].filter(Boolean).join(SEP);
+    return [name, 'nothing left', row.credit, reset, window, ...grok].filter(Boolean).join(SEP);
   const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
-  return [name, percent, reset, window].filter(Boolean).join(SEP);
+  return [name, percent, reset, window, ...grok].filter(Boolean).join(SEP);
+}
+
+/** Tokens the way the rail fits them: 950, 41k, 1.2M. Rounded down so a count never grows. */
+export function tokenText(tokens: number) {
+  if (tokens < 1000) return `${Math.max(0, Math.floor(tokens))}`;
+  if (tokens < 1_000_000) return `${Math.floor(tokens / 1000)}k`;
+  return `${Math.floor(tokens / 100_000) / 10}M`;
+}
+
+/** The Grok client prices a turn in ticks, 1e10 to the dollar. */
+export function tickDollars(ticks: number) {
+  const dollars = ticks / 1e10;
+  return dollars > 0 && dollars < 0.005 ? 'under $0.01' : `$${dollars.toFixed(2)}`;
+}
+
+const turnText = (turns: number) => `${turns} ${turns === 1 ? 'turn' : 'turns'}`;
+
+function dollarParts(metered: ChatMetered) {
+  return [
+    ...(metered.today.costTicks === null ? [] : [`${tickDollars(metered.today.costTicks)} today`]),
+    ...(metered.lastTurnTicks === null ? [] : [`last turn ${tickDollars(metered.lastTurnTicks)}`]),
+  ];
 }
 
 export type RailBar = { text: string; percent: number | null };
@@ -710,6 +754,10 @@ export type RailFamily = {
   unreported: boolean;
   /** What the account's credits say once its included allowance is used up, else null. */
   credit: string | null;
+  /** CrewKite's own count of the family's turns. Grok only. */
+  metered?: ChatMetered;
+  /** What the row says in place of a percent when the plan goes unread, such as 41k tok today. */
+  consumption?: string;
 };
 
 /**
@@ -718,6 +766,54 @@ export type RailFamily = {
  */
 export const XAI_USAGE_UNREPORTED =
   'The Grok client does not hand its plan usage to CrewKite. Run /usage inside grok to see it.';
+
+/**
+ * The Grok card for Settings and the Usage tab. A plan reading is one weekly dial, a Preview.
+ * Without one the card says what CrewKite counted in tokens and dollars, never as a percent.
+ */
+export function xaiUsageCards(
+  entry: Pick<ChatCatalogEntry, 'remaining' | 'metered'> | null | undefined,
+): UsageCard[] {
+  const weekly = entry?.remaining.find(
+    (window) => window.windowId === 'weekly' && window.percent !== null,
+  );
+  const metered = entry?.metered;
+  const counted = metered
+    ? [
+        `${tokenText(metered.today.tokens)} tokens and ${turnText(metered.today.turns)} in CrewKite today`,
+        ...(metered.today.costTicks === null ? [] : [tickDollars(metered.today.costTicks)]),
+      ].join(', ')
+    : null;
+  if (!weekly || weekly.percent === null)
+    return [
+      {
+        id: 'xai:usage',
+        title: 'Grok',
+        tags: ['Preview'],
+        primary: [],
+        emptyText: counted ? `${counted}. ${XAI_USAGE_UNREPORTED}` : XAI_USAGE_UNREPORTED,
+      },
+    ];
+  return [
+    {
+      id: 'xai:usage',
+      title: 'Grok',
+      tags: ['Preview'],
+      ...(counted ? { notice: `${counted}.` } : {}),
+      primary: [
+        {
+          id: 'weekly',
+          label: 'Weekly',
+          windowId: 'weekly',
+          remaining: { unit: 'percent', value: weekly.percent },
+          state: 'reported',
+          observedAt: weekly.observedAt,
+          resetsAt: weekly.resetsAt,
+        },
+      ],
+    },
+  ];
+}
 
 const barNames = { 'five-hour': '5 h', weekly: 'week' } as const;
 const percentText = (percent: number | null) =>
@@ -934,6 +1030,12 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
     unavailable,
     setUp,
     unreported,
+    ...(entry.family === 'xai' && entry.metered
+      ? {
+          metered: entry.metered,
+          consumption: `${tokenText(entry.metered.today.tokens)} tok today`,
+        }
+      : {}),
     read: readAgo(entry.readAt, nowMs, true),
     detail:
       entry.family === 'local'

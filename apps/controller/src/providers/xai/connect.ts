@@ -9,6 +9,7 @@ import {
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
+import { readXaiBilling, type XaiPlanReading } from './billing.ts';
 import {
   assertXaiIdentity,
   XAI_LAUNCH_ARGS,
@@ -37,14 +38,22 @@ const session = z.object({
 });
 
 /**
- * Connect checks the sign-in and reads the model list. It sends no prompt and spends nothing.
- * The work directory is removed when the process ends.
+ * Connect checks the sign-in and reads the model list. With `plan` it also asks the client for
+ * the plan reading. It sends no prompt and spends nothing. The work directory is removed when the
+ * process ends.
  */
 export async function connectXai(options: {
   client: XaiClientIdentity;
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
-}): Promise<{ models: string[]; capabilities: string[]; method: string }> {
+  plan?: boolean;
+  now?: () => number;
+}): Promise<{
+  models: string[];
+  capabilities: string[];
+  method: string;
+  plan: XaiPlanReading | null;
+}> {
   const environment = xaiTurnEnvironment(options.environment);
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
   const groups: number[] = [];
@@ -103,10 +112,12 @@ export async function connectXai(options: {
           const listed = created.models?.availableModels?.map((model) => model.modelId) ?? [];
           const fromInit =
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
+          const plan = options.plan ? await readXaiBilling(live, options.now ?? Date.now) : null;
           return {
             models: listed.length ? listed : fromInit,
             capabilities: listedCapabilities(handshake.agentCapabilities),
             method: methodId,
+            plan,
           };
         } catch (error) {
           reported = connectReported(step, error);
@@ -125,7 +136,7 @@ export async function connectXai(options: {
           exitCode: outcome.exitCode,
         }),
       );
-    return outcome.metadata ?? { models: [], capabilities: [], method: 'none' };
+    return outcome.metadata ?? { models: [], capabilities: [], method: 'none', plan: null };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

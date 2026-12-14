@@ -217,7 +217,8 @@ export function RailUsage({
             )}
             <span className={showReset ? 'rail-percent is-limit' : 'rail-percent'}>
               {row.unreported || left === null ? (
-                '-'
+                // Grok with no plan reading shows CrewKite's own token count, never a percent.
+                (row.consumption ?? '-')
               ) : showReset ? (
                 <>
                   <Clock size={11} aria-hidden="true" />

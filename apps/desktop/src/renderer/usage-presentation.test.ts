@@ -38,6 +38,7 @@ import {
   tightest,
   usageCardFamily,
   windowLabel,
+  xaiUsageCards,
 } from './usage-presentation.ts';
 
 const id = createTestIds(DEMO_TIME, 9000n);
@@ -1140,6 +1141,85 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
   );
   assert.equal(shown[1]?.unreported, true);
   assert.deepEqual(shown[1]?.bars, []);
+});
+
+// Claim: with no plan reading, Grok's rail row and tooltip show CrewKite's own token and dollar
+// counts and never a percent. With a reading, the row is the Preview plan gauge.
+test('Grok shows tokens and dollars with no plan reading, and the Preview plan gauge with one', () => {
+  const now = Date.parse('2026-12-14T09:00:00.000Z');
+  const metered = {
+    today: { turns: 12, tokens: 41_234, ms: 30_000, costTicks: 4_800_000_000 },
+    week: { turns: 40, tokens: 150_000, ms: 90_000, costTicks: 16_000_000_000 },
+    lastTurnTicks: 384_240_000,
+  };
+  const grok = (remaining: unknown[]) =>
+    railFamilies(
+      {
+        families: [
+          {
+            family: 'xai',
+            connected: true,
+            reason: null,
+            models: [],
+            defaultModel: null,
+            remaining,
+            readAt: null,
+            accepts: null,
+            optional: true,
+            enabled: true,
+            metered,
+          },
+        ],
+      } as never,
+      now,
+    ).find((value) => value.family === 'xai');
+  const counted = grok([]);
+  assert.ok(counted);
+  assert.equal(counted.unreported, true);
+  assert.deepEqual(counted.bars, []);
+  assert.equal(counted.consumption, '41k tok today');
+  const sentence = railDetail(counted, null, null);
+  assert.equal(
+    sentence,
+    'Grok \u00b7 41k tokens and 12 turns in CrewKite today \u00b7 $0.48 today \u00b7 last turn $0.04 \u00b7 plan allowance not reported by the client \u00b7 /usage in grok shows the plan',
+  );
+  assert.doesNotMatch(`${sentence} ${counted.consumption}`, /%/);
+  const resetsAt = new Date(now + 4 * 86_400_000).toISOString();
+  const gauge = grok([
+    {
+      windowId: 'weekly',
+      label: 'weekly',
+      percent: 73,
+      resetsAt,
+      observedAt: new Date(now).toISOString(),
+    },
+  ]);
+  assert.ok(gauge);
+  assert.equal(gauge.unreported, false);
+  assert.deepEqual(gauge.bars, [{ text: '73% left', percent: 73 }]);
+  assert.match(
+    railDetail(gauge, null, null),
+    /^Grok \u00b7 73% left \u00b7 resets in .+ \u00b7 Preview \u00b7 41k tokens today \u00b7 \$0\.48 today$/,
+  );
+  const [reading] = xaiUsageCards({
+    remaining: [
+      {
+        windowId: 'weekly',
+        label: 'weekly',
+        percent: 73,
+        resetsAt,
+        observedAt: new Date(now).toISOString(),
+      },
+    ],
+    metered,
+  });
+  assert.deepEqual(reading?.tags, ['Preview']);
+  assert.equal(reading?.primary[0]?.remaining?.value, 73);
+  assert.equal(reading?.primary[0]?.resetsAt, resetsAt);
+  const [fallback] = xaiUsageCards({ remaining: [], metered });
+  assert.deepEqual(fallback?.primary, []);
+  assert.match(fallback?.emptyText ?? '', /41k tokens and 12 turns in CrewKite today, \$0\.48/);
+  assert.doesNotMatch(fallback?.emptyText ?? '', /%/);
 });
 
 // Claim: the sentence a rail line speaks names the provider and says only what is known.
