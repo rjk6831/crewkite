@@ -127,7 +127,9 @@ Id `plan-lanes-both-accounts`.
 1. On the plan card, put one lane on set 1 and another on set 2 before Run. Both lanes need the same provider.
 2. Run the plan and wait for it to end.
 
-Look for the route of each slice turn against the set chosen for its lane, which the thread read carries.
+Compare each slice turn with its lane on the current plan. An untouched lane inherits the thread's set, initially set 1. A provider with one account uses it on both sets. A later change to the thread's set can hide the inherited choice. A hand assignment can override a set. The check leaves the verdict to me when it cannot confirm the choice.
+
+If I read too early, I wait for the plan to finish and type `r` at the verdict prompt. This reads the evidence again without running another plan.
 
 Pass: every slice turn ran on the account of its lane's set, one provider has slice turns on both accounts, every lane has a set, and no slice turn ran on an API key.
 

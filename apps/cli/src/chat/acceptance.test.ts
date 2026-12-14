@@ -42,9 +42,13 @@ type Frame = {
   connections?: Connection[];
   anthropicSignedIn?: boolean;
   windows?: string[];
-  turns?: unknown[];
+  turns?: ReturnType<typeof turn>[];
   /** The account set chosen for each plan slice, by slice id. */
   lanes?: Record<number, 1 | 2 | undefined>;
+  accountSet?: 1 | 2;
+  accountSetAt?: string;
+  running?: boolean;
+  assigned?: 'builder' | 'thread';
   budget?: { connectionId: string; usdMicros: number; reportedMicros: number };
 };
 
@@ -71,7 +75,16 @@ function frameReads(frame: Frame) {
     ReadConnections: {
       kind: 'connections',
       connections,
-      assignments: [],
+      assignments: frame.assigned
+        ? [
+            {
+              taskId,
+              family: 'anthropic',
+              role: frame.assigned,
+              connectionId: secondAnthropic.connectionId,
+            },
+          ]
+        : [],
       spend: [],
       loginLines: [],
       usage: connections
@@ -133,13 +146,15 @@ function frameReads(frame: Frame) {
         scratchReady: true,
         base: null,
         selection: { family: 'anthropic', model: 'model-a', effort: 'default' },
+        accountSet: frame.accountSet,
+        accountSetAt: frame.accountSetAt,
         ...(frame.lanes
           ? {
               plan: {
                 planId: 'plan-1',
-                orchestratorTurnId: ulid('trn', 90),
+                orchestratorTurnId: ulid('trn', 9),
                 goal: 'Two lanes',
-                phase: 'finished',
+                phase: frame.running ? 'running' : 'finished',
                 slices: Object.entries(frame.lanes).map(([id, accountSet]) => ({
                   id: Number(id),
                   title: `Lane ${id}`,
@@ -317,7 +332,7 @@ const budget = (reportedMicros: number) => ({
 });
 const builder = turn(1);
 const reviewer = turn(2, { role: 'reviewer', connectionId: secondAnthropic.connectionId });
-const withTurns = (turns: unknown[]): Frame[] => [
+const withTurns = (turns: ReturnType<typeof turn>[]): Frame[] => [
   { connections: [secondAnthropic, apiConnection], turns: [builder, reviewer] },
   { connections: [secondAnthropic, apiConnection], turns },
 ];
@@ -330,16 +345,21 @@ const openaiTwo: Connection = {
  * Slice turns of lanes 1, 2 and so on, one frame. `chosen` is the set picked for each lane and
  * `ran` the account each turn ran on.
  */
-function lanes(chosen: (1 | 2 | undefined)[], ran: (1 | 2)[]): Frame[] {
+function lanes(chosen: (1 | 2 | undefined)[], ran: (1 | 2)[], options: Frame = {}): Frame[] {
   const frame: Frame = {
+    ...options,
     connections: [secondAnthropic],
     lanes: Object.fromEntries(chosen.map((set, at) => [at + 1, set])),
-    turns: ran.map((account, at) =>
-      turn(10 + at, {
-        slice: at + 1,
-        ...(account === 2 ? { connectionId: secondAnthropic.connectionId } : {}),
-      }),
-    ),
+    turns: [
+      turn(9, { role: 'orchestrator' }),
+      ...ran.map((account, at) =>
+        turn(10 + at, {
+          slice: at + 1,
+          ...(account === 2 ? { connectionId: secondAnthropic.connectionId } : {}),
+        }),
+      ),
+      ...(options.turns ?? []),
+    ].sort((a, b) => a.sequence - b.sequence),
   };
   return [frame];
 }
@@ -431,6 +451,53 @@ const suggestions: [string, string, Frame[], 'pass' | 'fail' | null][] = [
     lanes([1, 2], [1, 2]),
     'pass',
   ],
+  [
+    'the first lane inherits set 1',
+    'plan-lanes-both-accounts',
+    lanes([undefined, 2], [1, 2]),
+    'pass',
+  ],
+  [
+    'the earlier plan cannot supply the other account',
+    'plan-lanes-both-accounts',
+    lanes([1, 2], [1], {
+      turns: [turn(1, { slice: 2, connectionId: secondAnthropic.connectionId })],
+    }),
+    null,
+  ],
+  [
+    'a builder assignment obscures the inherited route',
+    'plan-lanes-both-accounts',
+    lanes([undefined, 2], [1, 2], { assigned: 'builder' }),
+    null,
+  ],
+  [
+    'a role assignment can override an explicit lane',
+    'plan-lanes-both-accounts',
+    lanes([1, 2], [2, 2], { assigned: 'builder' }),
+    null,
+  ],
+  [
+    'a hand assignment overrides the default thread set',
+    'plan-lanes-both-accounts',
+    lanes([1, undefined], [1, 2], { assigned: 'thread' }),
+    null,
+  ],
+  [
+    'set 2 borrows the only account for the reviewer family',
+    'plan-lanes-both-accounts',
+    lanes([1, 2], [1, 2], {
+      turns: [
+        turn(12, {
+          role: 'reviewer',
+          slice: 2,
+          selection: { family: 'openai', model: 'model-b', effort: 'default' },
+        }),
+      ],
+    }),
+    'pass',
+  ],
+  ['missing slice', 'plan-lanes-both-accounts', lanes([1], [1, 2]), null],
   ['swapped lanes', 'plan-lanes-both-accounts', lanes([1, 2], [2, 1]), 'fail'],
   [
     'one wrong turn beside right ones',
@@ -438,7 +505,30 @@ const suggestions: [string, string, Frame[], 'pass' | 'fail' | null][] = [
     lanes([1, 2, 1], [1, 2, 2]),
     'fail',
   ],
-  ['a lane with no set chosen', 'plan-lanes-both-accounts', lanes([1, undefined], [1, 2]), null],
+  [
+    'a lane ran outside its inherited set',
+    'plan-lanes-both-accounts',
+    lanes([1, undefined], [1, 2]),
+    'fail',
+  ],
+  [
+    'a later set change hides the inherited set',
+    'plan-lanes-both-accounts',
+    lanes([undefined, 2], [1, 2], { accountSetAt: '2026-12-14T08:02:00.000Z' }),
+    null,
+  ],
+  [
+    'an unfinished plan',
+    'plan-lanes-both-accounts',
+    lanes([1, 2], [1, 2], { running: true }),
+    null,
+  ],
+  [
+    'the second lane inherits set 2',
+    'plan-lanes-both-accounts',
+    lanes([1, undefined], [1, 2], { accountSet: 2, assigned: 'thread' }),
+    'pass',
+  ],
   [
     'a turn on a connection the read no longer lists',
     'roles-across-restart',
@@ -474,6 +564,27 @@ test('the reads suggest a verdict only where they can settle one', async () => {
       });
     assert.equal(CHECKS.find((check) => check.id === id)?.judge(snapshots).suggest, expected, name);
   }
+});
+
+test('an early lane read can be refreshed after the plan ends without running it again', async (t) => {
+  const run = session(['', taskId, '', 'r', 'p', '']);
+  t.after(run.cleanup);
+  const { connect, sent } = peer([
+    {},
+    ...lanes([undefined, 2], [], { running: true }),
+    ...lanes([undefined, 2], [1, 2]),
+  ]);
+  assert.equal(
+    await runAcceptanceCommand(
+      ['run', '--only', 'plan-lanes-both-accounts', '--home', run.home],
+      run.output,
+      connect,
+      run.deps,
+    ),
+    0,
+  );
+  assert.equal(sent.filter((name) => name === 'ReadChatThread').length, 3);
+  assert.equal(recorded(run.home)[0].suggested, 'pass');
 });
 
 test('a thread check reads the typed thread and nothing else that changes state', async (t) => {
