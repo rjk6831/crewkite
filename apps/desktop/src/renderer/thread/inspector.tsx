@@ -433,7 +433,7 @@ function AutoHandoff({
   onConfigure,
 }: {
   thread: ChatThread | null;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
   return (
     <label className="th-toggle">
@@ -467,7 +467,7 @@ function ThreadTab({
   loaded: boolean;
   /** A new thread before its first send. It has no record, sessions or turns yet. */
   draft: boolean;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
   const accepted = thread?.lastAcceptance;
   const groups = turnGroups(turns, messages);
@@ -631,7 +631,7 @@ function CrewTab({
   /** A new thread before its first send. Its checks are read once the thread exists. */
   draft: boolean;
   draftBilling?: DraftBillingControls;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
   /** Closes the panel. */
   onDone: () => void;
 }) {
@@ -707,14 +707,19 @@ function CrewTab({
   // The thread's crew moves when the controller answers. An edit made before then, such as a
   // rename and Add builder in one click, applies to the crew sent last, so neither edit is lost.
   // A crew that arrives from the controller is the one the next edit builds on.
+  const saved = useRef(crew);
   const sent = useRef(crew);
   useEffect(() => {
+    saved.current = crew;
     sent.current = crew;
   }, [crew]);
+  function restoreCrew() {
+    sent.current = saved.current;
+  }
   function send(edit: (current: ChatCrew) => ChatCrew, also: ThreadSettings = {}) {
     if (!sent.current) return;
     sent.current = edit(sent.current);
-    onConfigure({ crew: sent.current, ...also });
+    onConfigure({ crew: sent.current, ...also }, restoreCrew);
   }
   // Builder turns run on the thread's selection, which the composer follows. Moving it in the same
   // configure call keeps the builder row and the composer on one model.
@@ -770,15 +775,18 @@ function CrewTab({
         builder.effort !== thread.selection?.effort);
     const mode = flightMode ?? choice.flightMode;
     sent.current = next;
-    onConfigure({
-      crew: next,
-      ...(moved ? { selection: builder } : {}),
-      ...(mode ? { flightMode: mode } : {}),
-    });
+    onConfigure(
+      {
+        crew: next,
+        ...(moved ? { selection: builder } : {}),
+        ...(mode ? { flightMode: mode } : {}),
+      },
+      restoreCrew,
+    );
   }
   // Balanced or Glide on a thread with no crew starts Solo with that mode. See flightPreset.
   function fly(next: ChatFlightMode) {
-    const preset = flightPreset(crew !== null, next);
+    const preset = flightPreset(sent.current !== null, next);
     if (preset) start(`preset:${preset}`, next);
     else onConfigure({ flightMode: next });
   }
@@ -1103,7 +1111,7 @@ export function Inspector({
   onFocus?: (tab: InspectorTab, path: string, line: number | null) => void;
   /** Scrolls the thread to a turn and marks it, as a search result does. */
   onOpenTurn?: (turnId: string) => void;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
   /** The thread's own dependency copy and the Prepare dependencies the Work and Changes tabs share. */
   copy?: ThreadCopy;
   /**

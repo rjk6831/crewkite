@@ -20,7 +20,7 @@ import type {
   ChatTurn,
   ChatTurnStats,
 } from '@crewkite/contracts';
-import { readThread, type ThreadSource } from './commands.ts';
+import { configureThread, readThread, sendMessage, type ThreadSource } from './commands.ts';
 import { adjacentThread, canSend, shortcutFor } from './composer-rules.ts';
 import { acceptsType, deliveryNote, deliveryOf, tryWithChoices } from './file-fit.ts';
 import { limitOffer, offerChoices } from './handoff-offer.ts';
@@ -2214,4 +2214,96 @@ test('the plan card follows the orchestrator turn while that turn is loaded, and
   assert.equal(planRow(items, { orchestratorTurnId: orchestrator }), orchestrator);
   assert.equal(planRow(items.slice(2), { orchestratorTurnId: orchestrator }), null);
   assert.equal(planRow(items, null), null);
+});
+
+test('a quick flight change and send wait for the crew save and stop on a refusal', async () => {
+  for (const refused of [false, true]) {
+    const first = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const source: ThreadSource = {
+      command: async ({ command }) => {
+        calls.push(command);
+        if (calls.length === 1) {
+          await first.promise;
+          if (refused) return { outcome: 'blocked', next: 'Crew unavailable.' };
+        }
+        return { outcome: 'applied' };
+      },
+      subscribe: () => () => {},
+    };
+    const edits = [
+      configureThread(source, {
+        taskId: task,
+        crew: {
+          name: 'Solo',
+          members: [
+            {
+              role: 'builder',
+              selection: { family: 'anthropic', model: 'fixture', effort: 'low' },
+            },
+          ],
+        },
+      }),
+      configureThread(source, { taskId: task, flightMode: 'glide' }),
+      sendMessage(source, { taskId: task, text: 'Read the cart.', files: [] }),
+    ];
+    assert.deepEqual(calls, ['ConfigureChatThread']);
+    first.resolve();
+    const results = await Promise.allSettled(edits);
+    assert(results.every((result) => result.status === (refused ? 'rejected' : 'fulfilled')));
+    assert.deepEqual(
+      calls,
+      refused
+        ? ['ConfigureChatThread']
+        : ['ConfigureChatThread', 'ConfigureChatThread', 'SendChatMessage'],
+    );
+    await configureThread(source, { taskId: task, flightMode: 'manual' });
+    assert.equal(calls.length, refused ? 2 : 4);
+  }
+});
+
+test('a refused crew edit leaves permission changes and other threads independent', async () => {
+  const calls: string[] = [];
+  const source: ThreadSource = {
+    command: async ({ command }) => {
+      calls.push(command);
+      return calls.length === 1
+        ? { outcome: 'blocked', next: 'Crew unavailable.' }
+        : { outcome: 'applied' };
+    },
+    subscribe: () => () => {},
+  };
+  const results = await Promise.allSettled([
+    configureThread(source, { taskId: task, flightMode: 'glide' }),
+    configureThread(source, { taskId: task, permissionPolicy: 'ask' }),
+    sendMessage(source, { taskId: id('tsk', 2), text: 'Other thread.' }),
+    sendMessage(source, { taskId: task, text: 'Depends on Glide.' }),
+  ]);
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ['rejected', 'fulfilled', 'fulfilled', 'rejected'],
+  );
+  assert.deepEqual(calls, ['ConfigureChatThread', 'ConfigureChatThread', 'SendChatMessage']);
+});
+
+test('a send behind a model change keeps an explicit pick and leaves role picks alone', async () => {
+  const selections: unknown[] = [];
+  const source: ThreadSource = {
+    command: async ({ command, payload }) => {
+      if (command === 'SendChatMessage') selections.push(payload.selection);
+      return { outcome: 'applied' };
+    },
+    subscribe: () => () => {},
+  };
+  const prior = { family: 'anthropic' as const, model: 'prior', effort: 'low' as const };
+  const local = { family: 'local' as const, model: 'selected', effort: 'default' as const };
+  const msg = { taskId: task, text: 'Read the cart.', selection: prior };
+  await Promise.all([
+    configureThread(source, { taskId: task, selection: local }),
+    sendMessage(source, msg),
+    sendMessage(source, { ...msg, role: 'reviewer' }),
+    sendMessage(source, { ...msg, taskId: id('tsk', 2) }),
+  ]);
+  await sendMessage(source, { ...msg, selection: local });
+  assert.deepEqual(selections, [local, prior, prior, local]);
 });

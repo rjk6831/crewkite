@@ -557,6 +557,44 @@ export const removeNote = async (
   return readNotes(source, projectId);
 };
 
+// The window refuses a second mutation while it writes the first receipt. Keep a crew
+// edit, a flight change and Send in click order. A refused edit must also stop a send
+// that would otherwise run on the old crew. Stop and permission replies stay independent.
+type ChangeQueue = {
+  tail?: Promise<void>;
+  failures: Map<string, unknown>;
+  selections: Map<string, ChatModelSelection>;
+};
+const pendingChanges = new WeakMap<ThreadSource, ChangeQueue>();
+
+function inOrder(
+  source: ThreadSource,
+  taskId: string,
+  change: (queue: ChangeQueue) => Promise<CommandResult>,
+  independent = false,
+) {
+  const queue: ChangeQueue = pendingChanges.get(source) ?? {
+    failures: new Map(),
+    selections: new Map(),
+  };
+  const start = () => {
+    if (!independent && queue.failures.has(taskId)) throw queue.failures.get(taskId);
+    return change(queue);
+  };
+  const next = queue.tail ? queue.tail.then(start) : start();
+  const tail = next.then(
+    () => {},
+    (error) => {
+      queue.failures.set(taskId, error);
+    },
+  );
+  queue.tail = tail;
+  pendingChanges.set(source, queue);
+  return next.finally(() => {
+    if (queue.tail === tail) pendingChanges.delete(source);
+  });
+}
+
 export const sendMessage = (
   source: ThreadSource,
   input: Input<typeof SendChatMessagePayloadSchema>,
@@ -565,7 +603,13 @@ export const sendMessage = (
     throw new Error(
       `Shorten the message to ${CHAT_MESSAGE_TEXT_MAX.toLocaleString('en-US')} characters or attach it as a file.`,
     );
-  return run(source, 'SendChatMessage', SendChatMessagePayloadSchema.parse(input));
+  const payload = SendChatMessagePayloadSchema.parse(input);
+  return inOrder(source, payload.taskId, (queue) => {
+    // The composer can still show the model from before a save. Keep the pick
+    // explicit so a missing Local model cannot fall back to a cloud family.
+    const saved = payload.role === 'assistant' && queue.selections.get(payload.taskId);
+    return run(source, 'SendChatMessage', saved ? { ...payload, selection: saved } : payload);
+  });
 };
 // The controller copies the file into the thread's files folder and answers with what it stored.
 export const importAttachment = (
@@ -608,7 +652,20 @@ export const releaseCheck = (source: ThreadSource, taskId: string, note: string)
 export const configureThread = (
   source: ThreadSource,
   input: Input<typeof ConfigureChatThreadPayloadSchema>,
-) => run(source, 'ConfigureChatThread', ConfigureChatThreadPayloadSchema.parse(input));
+) => {
+  const payload = ConfigureChatThreadPayloadSchema.parse(input);
+  // A permission change must still take effect after a refused crew edit.
+  return inOrder(
+    source,
+    payload.taskId,
+    async (queue) => {
+      const result = await run(source, 'ConfigureChatThread', payload);
+      if (payload.selection) queue.selections.set(payload.taskId, payload.selection);
+      return result;
+    },
+    payload.permissionPolicy !== undefined,
+  );
+};
 /** Set or clear one usage stop: the thread's, or one crew role's or named builder's. */
 export const setUsageStop = (
   source: ThreadSource,

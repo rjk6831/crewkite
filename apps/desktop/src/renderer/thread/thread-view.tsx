@@ -375,14 +375,16 @@ function ThreadBody({
   // The controller can change more than the patch, such as automatic handoff on entering Glide.
   // Its chat.thread event brings the whole record; the patch shows at once until then.
   const configure = useCallback(
-    (patch: ThreadSettings) =>
+    (patch: ThreadSettings, refused?: () => void) =>
       configureThread(source, { taskId: task.id, ...patch }).then(
         () => {
           dispatch({ type: 'configured', patch });
           setNotice(null);
         },
-        (failure: unknown) =>
-          setNotice(failure instanceof Error ? failure.message : 'The setting was not saved.'),
+        (failure: unknown) => {
+          refused?.();
+          setNotice(failure instanceof Error ? failure.message : 'The setting was not saved.');
+        },
       ),
     [source, task.id, dispatch],
   );
@@ -929,7 +931,7 @@ function ThreadBody({
             projectId={projectId ?? null}
             onFocus={(tab, focus, line) => setInspector({ open: true, tab, focus, line })}
             onOpenTurn={openTurn}
-            onConfigure={(patch) => void configure(patch)}
+            onConfigure={configure}
             copy={copy}
             side={sidePanel || undefined}
           />
