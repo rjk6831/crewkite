@@ -324,7 +324,7 @@ export function RecipeForm({
         </div>
       </section>
 
-      <GraphFields draft={draft} change={change} problems={problems} />
+      <GraphFields catalog={catalog} draft={draft} change={change} problems={problems} />
 
       <section className="rc-section" aria-labelledby={`${ids}-run`}>
         <h3 id={`${ids}-run`}>How it runs</h3>

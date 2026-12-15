@@ -12,7 +12,7 @@ export { connectionsChanged } from './connection-reads.ts';
  * one is in flight. `modelRead` is the last OpenAI model read, whose failure the OpenAI card
  * shows. Another family's event must not clear that line.
  */
-export function useCatalog(source: ThreadSource | undefined, changed: unknown) {
+export function useCatalog(source: ThreadSource | undefined, changed: unknown, taskId?: string) {
   const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [modelRead, setModelRead] = useState<ChatCatalogChange | null>(null);
@@ -30,7 +30,7 @@ export function useCatalog(source: ThreadSource | undefined, changed: unknown) {
   useEffect(() => {
     if (!source) return;
     let active = true;
-    readCatalog(source).then(
+    readCatalog(source, taskId).then(
       (next) => {
         if (!active) return;
         setCatalog(next);
@@ -46,7 +46,7 @@ export function useCatalog(source: ThreadSource | undefined, changed: unknown) {
     return () => {
       active = false;
     };
-  }, [source, changed, catalogEvents]);
+  }, [source, changed, catalogEvents, taskId]);
   return { catalog, error, modelRead };
 }
 

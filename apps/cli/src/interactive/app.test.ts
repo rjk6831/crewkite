@@ -288,7 +288,7 @@ test('the interactive /crew list offers the presets and the crews saved in the d
   await screen.hides('Show the crew and the flight mode');
   screen.type('\r');
   // The thread has no crew yet, so the list starts on the default.
-  await screen.shows('› 4 Review heavy  default');
+  await screen.shows('› 5 Review heavy  default');
   assert.ok(screen.stdout.screen.includes('1 Solo'));
   assert.ok(screen.stdout.screen.includes('Self-review off in Balanced and Glide.'));
   assert.ok(screen.stdout.screen.includes('Crew: none'));
@@ -306,6 +306,12 @@ test('the interactive /crew list offers the presets and the crews saved in the d
   screen.type('2');
   await screen.shows('Crew: Tandem.');
   assert.equal((await client.readThread(thread.id)).thread.crew?.name, 'Tandem');
+  screen.type('4');
+  await screen.shows('Crew: Full crew tiered.');
+  await screen.shows('builder Heavy');
+  assert.ok(screen.stdout.screen.includes('Final review'));
+  assert.ok(screen.stdout.screen.includes('Closing fix'));
+  assert.equal((await client.readThread(thread.id)).thread.crew?.tiered, true);
   screen.type('\u0003');
   await app.waitUntilExit();
 });

@@ -187,6 +187,8 @@ export const crewBuilderSchema = <S extends z.ZodType>(selection: S) =>
  */
 export const ChatCrewSchema = z
   .strictObject({
+    /** A built-in template. A saved crew with the same display name keeps its own routing. */
+    tiered: z.literal(true).optional(),
     name: z.string().min(1).max(60),
     members: z
       .array(

@@ -184,7 +184,7 @@ export function SettingsPage({
   const [chosen, setChosen] = useState(() => readSettingsProject());
   const projectId = settingsProject(projects, chosen);
   // The Harness row and the Graphs card count and draw the same recipe graphs from one read.
-  const recipeGraphs = useRecipeGraphs(workspace.source ?? null, projectId);
+  const recipeGraphs = useRecipeGraphs(workspace.source ?? null, projectId, catalog ?? undefined);
   return (
     <main ref={page} className="settings-page" aria-labelledby="settings-title">
       <div className="st-column">

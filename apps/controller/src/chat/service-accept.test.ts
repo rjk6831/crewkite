@@ -2913,11 +2913,19 @@ test("each plan stage narrows only the recipe's own checks, a check added by han
       textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``),
       writes('a.txt', 'one\n'),
       textReply('Findings: 0'),
+      textReply('Findings: 0'),
     ],
+  });
+  const family = familyEntry('openai', 50, null, now);
+  family.models[0].efforts = ['default', 'medium', 'high'];
+  family.models.push({
+    ...family.models[0],
+    model: 'second-model',
+    efforts: ['default', 'high', 'xhigh'],
   });
   const thread = standalone(t, {
     adapters: new Map([['openai', openai]]),
-    catalog: () => ({ families: [familyEntry('openai', 50, null, now)] }),
+    catalog: () => ({ families: [family] }),
   });
   const { store, service, taskId, root } = thread;
   const stages = ['slice', 'merge', 'accept'] as const;
@@ -2933,16 +2941,22 @@ test("each plan stage narrows only the recipe's own checks, a check added by han
   const commands = stages.map((stage) => `node ${stage}.mjs`);
   const crew: ChatCrew = {
     name: 'Plan crew',
+    builders: [{ name: 'Heavy', selection: { ...on, model: 'second-model', effort: 'high' } }],
     members: [
-      { role: 'builder', selection: on },
+      { role: 'builder', name: 'Regular', selection: on },
       { role: 'orchestrator', selection: on },
+      { role: 'challenger', selection: { ...on, effort: 'medium' } },
     ],
   };
   recipeRun(store, taskId, now, {
     crew,
     checks: commands.map((command) => ({ command })),
     // An empty stage drops every recipe check there and still runs the one added by hand.
-    graph: { checks: { slice: ['node slice.mjs'], merge: [], accept: ['node accept.mjs'] } },
+    graph: {
+      assign: [{ when: { difficulty: 'medium' }, to: 'Heavy' }],
+      final: { review: { effort: 'xhigh' }, challenge: { effort: 'high' } },
+      checks: { slice: ['node slice.mjs'], merge: [], accept: ['node accept.mjs'] },
+    },
   });
   const ended = next(
     thread,
@@ -2972,8 +2986,18 @@ test("each plan stage narrows only the recipe's own checks, a check added by han
   );
   assert.equal(added.outcome, 'applied', JSON.stringify(added));
   await ended;
-  const closing = openai.requests.at(-1);
+  assert.deepEqual(
+    openai.requests.map((r) => [r.role, r.selection.effort]),
+    [
+      ['orchestrator', 'default'],
+      ['assistant', 'high'],
+      ['reviewer', 'xhigh'],
+      ['challenger', 'high'],
+    ],
+  );
+  const closing = openai.requests.at(-2);
   assert.equal(closing?.role, 'reviewer');
+  assert.equal(closing?.selection.model, 'second-model');
   assert.match(closing?.systemContext ?? '', /node hand\.mjs \(passed, exit 0\)\n> ok/);
   assert.doesNotMatch(closing?.systemContext ?? '', /node slice\.mjs/);
   const runs = () =>

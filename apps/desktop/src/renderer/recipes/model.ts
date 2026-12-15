@@ -305,8 +305,22 @@ export function recipeSteps(recipe: PlanRecipe): Step[] {
       'orchestrator',
       true,
     );
+    add(
+      'final-review',
+      'Review the whole change against the plan.',
+      has('reviewer') ? 'Reviewer' : 'Last writing builder',
+      has('reviewer') ? 'reviewer' : null,
+    );
     if (policy.challenge === 'end')
       add('challenge', 'Challenge the result once.', 'Challenger', 'challenger');
+    add(
+      'closing-fix',
+      runs(policy.checks.merge)
+        ? 'Fix any closing findings once and rerun the merge checks.'
+        : 'Fix any closing findings once.',
+      'Last writing builder',
+      null,
+    );
     add('end', 'Stop at ready for Accept.', null, null);
   }
   return rows.map((row, index) => ({ ...row, id: index + 1 }));
@@ -352,6 +366,7 @@ export function recipeFields(
   add('description', 'Description', recipe.description || 'None', recipe.description);
   add('shape', 'Run type', shapeWords[recipe.shape]);
   add('crew.name', 'Crew name', recipe.crew.name);
+  if (recipe.crew.tiered) add('crew.tiered', 'Crew template', 'Full crew tiered');
   for (const role of ROLE_ORDER) {
     const found = member(recipe, role);
     if (!found) continue;
@@ -566,7 +581,10 @@ export function revertChange(saved: PlanRecipe, draft: PlanRecipe, path: string)
   const next = structuredClone(draft);
   const [head, key, leaf] = path.split('.');
   if (head === 'crew' && key === 'name') next.crew.name = saved.crew.name;
-  else if (head === 'crew-order')
+  else if (head === 'crew' && key === 'tiered') {
+    if (saved.crew.tiered) next.crew.tiered = true;
+    else delete next.crew.tiered;
+  } else if (head === 'crew-order')
     next.crew.members = savedOrder(next.crew.members, roles(next), roles(saved));
   else if (head === 'check-order')
     next.checks = savedOrder(next.checks, commands(next), commands(saved));
