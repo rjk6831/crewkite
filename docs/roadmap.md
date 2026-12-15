@@ -80,7 +80,7 @@ The README lists these in rough order. Each gets its own ADR or amendment before
 
 Pipeline and Fan-out review remain catalog previews. Pipeline needs fixed stages with their own gates. Fan-out review needs parallel reviewers and a way to combine their reports. Long run is available through a saved feature loop. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
 
-- A Google API route inside Google's terms, and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
+- Live qualification of the [Google API connection](providers.md#google-api-connection) and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
 - Grok Build is an optional Preview beside Google. I use the client's own sign-in. CrewKite prefers `grok.com` and accepts `cached_token` when an older client offers it. Provider keys stay out of the child environment. Platform qualification remains open. [Grok setup](providers.md#grok-build-preview) and [ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md) cover the plan reading.
 - The Windows port
 - Google, task writers, formatting and verification on Linux, with packaged installers

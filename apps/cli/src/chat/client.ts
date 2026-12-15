@@ -81,6 +81,7 @@ const readCommands = new Set([
   'ExportResults',
   'InspectSource',
   'SearchChatHistory',
+  'SupplyGoogleApiKey',
 ]);
 // Chat mutations carry revision zero, as the desktop's do. The controller does not race chat
 // commands on the task revision.

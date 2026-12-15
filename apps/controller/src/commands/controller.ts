@@ -151,6 +151,7 @@ import type {
   AcpQualifyRefusal,
   startGoogleAcpSetup,
 } from '../providers/google/acp/writer.ts';
+import { GoogleApi, type GoogleFetch, googleApiLogin } from '../providers/google/api.ts';
 import {
   type GoogleGate,
   type GooglePromptCapabilities,
@@ -165,6 +166,7 @@ import {
   type GoogleUsageClientResolution,
   resolveGoogleUsageClient,
 } from '../providers/google/profile.ts';
+import { type ProjectKeys, projectKeys } from '../providers/google/project-key.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { connectLocalModel } from '../providers/local/chat-connect.ts';
 import { connectOpenAiModel } from '../providers/local/openai-compat.ts';
@@ -328,6 +330,8 @@ export type ControllerOptions = {
   >[1];
   openAiUsageClient?: (options?: { cachedOnly?: boolean }) => NativeProfileResolution;
   openAiUsageSpawn?: Parameters<typeof startNativeSession>[1]['spawn'];
+  googleApiFetch?: GoogleFetch;
+  googleProjectKeys?: ProjectKeys;
   googleUsageClient?: () => GoogleUsageClientResolution;
   googleUsageSpawn?: Parameters<typeof startGoogleUsage>[0]['spawn'];
   googleAcp?: AcpDependencies & {
@@ -538,6 +542,10 @@ export class Controller {
     assertSchemaCompatibility(join(options.home, 'state.sqlite'), migrations);
     this.options = options;
     this.anthropicModelRows = options.anthropicModels ?? null;
+    this.googleApi = new GoogleApi(
+      options.googleApiFetch,
+      options.googleProjectKeys ?? projectKeys(options.localInputHelper),
+    );
     this.usageResolution = options.googleUsageClient?.() ?? resolveGoogleUsageClient();
     this.profiles = [];
     this.home = options.home;
@@ -1035,6 +1043,7 @@ export class Controller {
     return this.dependenciesRuntime;
   }
 
+  private readonly googleApi: GoogleApi;
   private connectionsRuntime?: Connections;
   connections(): Connections {
     // A connection's profile folder sits under the state root its turns' environment names, so
@@ -1054,7 +1063,10 @@ export class Controller {
       // to IdPrefix and to the testkit ID helper.
       id: () => `con_${this.id('msg').slice(4)}`,
       client: {
+        projectKeysAvailable: () => this.googleApi.available(),
+        forgetProjectKey: (id) => this.googleApi.forget(id),
         prepare: (connection) => {
+          if (connection.backend === 'google-api') return;
           if (connection.family !== 'anthropic')
             return prepareCodexHome(nativeDiscoveryEnvironment(environment(connection)));
           // The API settings are in place before the line exists, so a refusal here stops the
@@ -1064,13 +1076,15 @@ export class Controller {
           prepareClaudeConfigDir(environment(connection));
         },
         loginLine: (connection) =>
-          connection.family === 'anthropic'
-            ? connection.billingMode === 'subscription'
-              ? anthropicSubscriptionLoginLine(environment(connection), connection.profileId)
-              : guardedApiLoginLine(environment(connection), connection.profileId)
-            : connection.billingMode === 'subscription'
-              ? openAiSubscriptionLoginLine(environment(connection), connection.profileId)
-              : openAiApiLoginLine(environment(connection), connection.profileId),
+          connection.backend === 'google-api'
+            ? googleApiLogin(connection.connectionId)
+            : connection.family === 'anthropic'
+              ? connection.billingMode === 'subscription'
+                ? anthropicSubscriptionLoginLine(environment(connection), connection.profileId)
+                : guardedApiLoginLine(environment(connection), connection.profileId)
+              : connection.billingMode === 'subscription'
+                ? openAiSubscriptionLoginLine(environment(connection), connection.profileId)
+                : openAiApiLoginLine(environment(connection), connection.profileId),
         readMode: (connection) => this.readConnectionMode(connection),
         secondAccount: (family) =>
           family === 'openai' ? OPENAI_SECOND_ACCOUNT : ANTHROPIC_SECOND_ACCOUNT,
@@ -1079,11 +1093,16 @@ export class Controller {
             ? this.openAiSameAsPrimary(connection)
             : this.anthropicSameAsPrimary(connection),
         signOut: (connection) =>
-          connection.family === 'anthropic'
-            ? this.signOutAnthropicConnection(connection)
-            : this.signOutOpenAiConnection(connection),
+          connection.backend === 'google-api'
+            ? Promise.resolve()
+            : connection.family === 'anthropic'
+              ? this.signOutAnthropicConnection(connection)
+              : this.signOutOpenAiConnection(connection),
       },
-      stopTurns: (connectionId) => this.chat().stopConnectionTurns(connectionId),
+      stopTurns: (connectionId) => {
+        this.googleApi.clear(connectionId);
+        this.chat().stopConnectionTurns(connectionId);
+      },
       dropGrants: (connectionId) => this.chat().dropGrants(connectionId),
     });
     return this.connectionsRuntime;
@@ -1098,6 +1117,7 @@ export class Controller {
   private async readConnectionMode(
     connection: Connection,
   ): Promise<BillingMode | null | undefined> {
+    if (connection.backend === 'google-api') return this.googleApi.restore(connection.connectionId);
     if (connection.family === 'anthropic' && connection.billingMode === 'subscription')
       return this.readAnthropicAccountMode(connection);
     if (connection.family === 'openai' && connection.billingMode === 'subscription')
@@ -2569,7 +2589,14 @@ export class Controller {
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
       ['anthropic', anthropic],
-      ['google', google],
+      [
+        'google',
+        this.googleApi.adapter(
+          google,
+          (id) => this.store.connection(id),
+          (id) => this.connections().record(id, null),
+        ),
+      ],
       ['local', local],
       ['xai', xai],
     ]);
@@ -2868,6 +2895,24 @@ export class Controller {
       ].includes(command.command)
     )
       return this.taskOperations().execute(command as TaskOperationCommand);
+    // A key must never enter a receipt or a retry record.
+    if (command.command === 'SupplyGoogleApiKey') {
+      if (command.actor.kind !== 'cli') return { outcome: 'denied', reason: 'terminal-only' };
+      const { connectionId, apiKey } = command.payload;
+      if (this.store.connection(connectionId)?.backend !== 'google-api')
+        return {
+          outcome: 'blocked',
+          reason: 'connection-family',
+          next: 'Choose a Google API connection.',
+        };
+      return this.googleApi.authorize(
+        connectionId,
+        apiKey,
+        () =>
+          !this.closed &&
+          this.connections().record(connectionId, 'api', true)?.readiness === 'ready',
+      );
+    }
     // Before any receipt path: a server's secrets must not reach a journal row either.
     if (command.command === 'SupplyMcpServers') {
       if (command.actor.kind !== 'desktop')
@@ -3273,6 +3318,7 @@ export class Controller {
   close(): void | Promise<void> {
     if (this.closed) return this.closing;
     this.closed = true;
+    this.googleApi.close();
     this.webhook.close();
     this.schedulerRuntime?.close();
     for (const cancel of this.quotaRetries.values()) cancel();

@@ -1,5 +1,8 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#import <LocalAuthentication/LocalAuthentication.h>
+#include <libproc.h>
 #include <errno.h>
 #include <math.h>
 #include <signal.h>
@@ -95,6 +98,52 @@ static BOOL validSecret(NSString *value) {
 }
 @end
 
+// Only the bundled controller uses this pipe. A shell invocation must not return a key.
+static int projectKey(NSDictionary *request) {
+  char parent[PROC_PIDPATHINFO_MAXSIZE];
+  if (proc_pidpath(getppid(), parent, sizeof(parent)) <= 0) return 1;
+  NSString *bin = NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent;
+  if (![[NSString stringWithUTF8String:parent] isEqualToString:[bin stringByAppendingPathComponent:@"node"]])
+    return 1;
+  NSString *account = request[@"account"];
+  if (!matches(account, @"^con_[0-7][0-9A-HJKMNP-TV-Z]{25}$")) return 1;
+  NSString *action = request[@"projectKey"];
+  BOOL save = [action isEqual:@"save"];
+  if (!keysEqual(request, save ? @[@"projectKey", @"account", @"key"] : @[@"projectKey", @"account"]))
+    return 1;
+  LAContext *context = [LAContext new];
+  context.interactionNotAllowed = YES;
+  NSMutableDictionary *query = [@{
+    (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+    (__bridge id)kSecAttrService: @"CrewKite.Google.Project",
+    (__bridge id)kSecAttrAccount: account,
+    (__bridge id)kSecAttrSynchronizable: @NO,
+    (__bridge id)kSecUseAuthenticationContext: context
+  } mutableCopy];
+  if (save) {
+    if (!matches(request[@"key"], @"^[A-Za-z0-9._-]{16,256}$")) return 1;
+    NSData *data = [request[@"key"] dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *fields = @{(__bridge id)kSecValueData: data};
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)fields);
+    if (status == errSecItemNotFound) {
+      [query addEntriesFromDictionary:fields];
+      status = SecItemAdd((__bridge CFDictionaryRef)query, NULL);
+    }
+    return status == errSecSuccess ? 0 : 1;
+  }
+  if ([action isEqual:@"forget"]) {
+    OSStatus status = SecItemDelete((__bridge CFDictionaryRef)query);
+    return status == errSecSuccess || status == errSecItemNotFound ? 0 : 1;
+  }
+  if (![action isEqual:@"read"]) return 1;
+  query[(__bridge id)kSecReturnData] = @YES;
+  CFTypeRef result = NULL;
+  OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+  if (status != errSecSuccess) return 1;
+  NSData *data = CFBridgingRelease(result);
+  return data.length <= 256 && writeAll(3, data.bytes, data.length) ? 0 : 1;
+}
+
 int main(void) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
@@ -106,6 +155,7 @@ int main(void) {
     NSMutableData *input = [NSMutableData dataWithLength:length];
     if (!readAll(STDIN_FILENO, input.mutableBytes, length)) return 1;
     id request = [NSJSONSerialization JSONObjectWithData:input options:0 error:NULL];
+    if ([request isKindOfClass:[NSDictionary class]] && request[@"projectKey"]) return projectKey(request);
     if (!keysEqual(request, @[@"binding", @"endpoint", @"timeoutMs"])) return 1;
     NSDictionary *binding = request[@"binding"];
     BOOL legacy = keysEqual(binding, @[@"version", @"operationId", @"nonce", @"connectionHash", @"setupHash", @"revision"]) &&
