@@ -2667,14 +2667,19 @@ export class Controller {
   private lookForXai() {
     if (this.xaiLooking || this.closed) return;
     this.xaiLooking = true;
+    const previous = this.xaiSeen;
     setImmediate(() => {
       this.xaiLooking = false;
-      if (this.closed) return;
+      // Connect can replace the cached lookup while this one waits for the catalog read to end.
+      if (this.closed || this.xaiSeen !== previous) return;
+      const setup = this.store.xaiSetup();
+      if (!setup.enabled || setup.connected) return;
       try {
         this.xaiSeen = { at: Date.parse(this.now()), found: this.findXai() };
       } catch {
-        // The next catalog read after the interval looks again.
+        return;
       }
+      this.store.transaction(() => this.xaiCardChanged());
     });
   }
 
@@ -2688,14 +2693,15 @@ export class Controller {
       const current = this.store.xaiSetup();
       // A failed check disconnects Grok, so the plan reading it held is no longer current. The
       // turn counts stay.
-      const had = current.connected || current.usage !== null;
-      if (!had) return;
-      this.store.putXaiSetup({
-        ...current,
-        connected: false,
-        usage: null,
-        revision: current.revision + 1,
-      });
+      if (current.connected || current.usage !== null) {
+        this.store.putXaiSetup({
+          ...current,
+          connected: false,
+          usage: null,
+          revision: current.revision + 1,
+        });
+      }
+      // Even the first failed Connect can replace the client shown on the card.
       this.xaiCardChanged();
     });
     return result;
@@ -2883,7 +2889,6 @@ export class Controller {
               }),
           revision: current.revision + 1,
         });
-        if (command.payload.planReading) this.xaiPlanTriedAt = null;
         // Onboarding reads the catalog only on this event, so without it the switch stayed off.
         this.xaiCardChanged();
         return { outcome: 'applied' };

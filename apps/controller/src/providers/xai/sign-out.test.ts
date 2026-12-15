@@ -84,8 +84,12 @@ test('a saved Grok row from before capabilities and probe still reads', async (t
   assert.equal(row.probe, undefined);
 });
 
-test('enabling Grok saves the switch and tells the card, so onboarding shows it on', async (t) => {
-  const { controller, command } = await setup(t, { schedule: () => () => {} });
+test('enabling Grok tells the card when the first client lookup finishes', async (t) => {
+  const context = await setup(t, {
+    schedule: () => () => {},
+    xaiResolve: () => ({ client, line: 'Grok Build 1.0.106 found.' }),
+  });
+  const { controller, command } = context;
   const heard = grokCatalogEvents(controller);
   const result = await controller.execute(
     command('SetXaiPreview', { enabled: true, acknowledged: true }, 0) as never,
@@ -94,12 +98,20 @@ test('enabling Grok saves the switch and tells the card, so onboarding shows it 
   assert.equal(result.outcome, 'applied');
   assert.equal(controller.store.xaiSetup().enabled, true);
   assert.equal(heard.length, 1);
-  const read = await controller.execute(command('ReadChatCatalog', {}) as never, 'local-owner');
-  const catalog = read.data as { families: { family: string; enabled?: boolean }[] };
-  assert.equal(catalog.families.find((entry) => entry.family === 'xai')?.enabled, true);
+  const before = await grokEntry(context);
+  assert.equal(before.enabled, true);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(heard.length, 2);
+  const found = await grokEntry(context);
+  assert.equal(found.reason, 'connect-required');
+  assert.equal(found.client?.accepted, false);
+  assert.equal(found.connected, false);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(heard.length, 2);
 });
 
 type GrokEntry = {
+  enabled?: boolean;
   connected: boolean;
   reason: string | null;
   remaining: { windowId: string; percent: number | null; resetsAt: string | null }[];
@@ -117,6 +129,31 @@ async function grokEntry(context: Awaited<ReturnType<typeof setup>>) {
   return entry;
 }
 const gone = () => ({ client: null, line: 'Grok Build is not installed on this Mac.' });
+
+test('a failed first Connect replaces a queued lookup and tells the card once', async (t) => {
+  let probes = 0;
+  const context = await setup(t, {
+    schedule: () => () => {},
+    xaiResolve: () => {
+      probes++;
+      return gone();
+    },
+  });
+  const { controller, command } = context;
+  await controller.execute(
+    command('SetXaiPreview', { enabled: true, acknowledged: true }, 0) as never,
+    'local-owner',
+  );
+  const heard = grokCatalogEvents(controller);
+  const revision = controller.store.xaiSetup().revision;
+  await grokEntry(context);
+  const result = await controller.execute(command('ConnectXai', {}, 0) as never, 'local-owner');
+  assert.equal(result.reason, 'client-missing');
+  await new Promise((done) => setImmediate(done));
+  assert.equal(probes, 1);
+  assert.equal(heard.length, 1);
+  assert.equal(controller.store.xaiSetup().revision, revision);
+});
 
 test('after a Check again finds the client gone, the card never shows the last copy as accepted, also after reopening', async (t) => {
   let closed = false;
@@ -295,8 +332,7 @@ test('a disconnected Grok row that still holds a reading shows no weekly window'
   assert.deepEqual((await grokEntry(context)).remaining, []);
 });
 
-// Claim: Connect, Check again and a finished turn share the one-minute plan rule.
-test('Connect, Check again and a turn ask for the plan at most once a minute between them', async (t) => {
+test('Check again respects the one-minute plan interval across a switch off and on', async (t) => {
   mkdirSync(resolve('internal'), { recursive: true });
   const directory = realpathSync(mkdtempSync(resolve('internal/xai-plan-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -340,7 +376,23 @@ test('Connect, Check again and a turn ask for the plan at most once a minute bet
   assert.equal((await connect()).outcome, 'applied');
   assert.equal(asked(), 1);
   assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
+  for (const planReading of [false, true]) {
+    const result = await controller.execute(
+      command(
+        'SetXaiPreview',
+        { enabled: true, acknowledged: true, planReading },
+        controller.store.xaiSetup().revision,
+      ) as never,
+      'local-owner',
+    );
+    assert.equal(result.outcome, 'applied');
+    assert.deepEqual((await grokEntry(context)).remaining, []);
+  }
+  assert.equal((await connect()).outcome, 'applied');
+  assert.equal(asked(), 1);
+  assert.deepEqual((await grokEntry(context)).remaining, []);
   clock.advance(61_000);
   assert.equal((await connect()).outcome, 'applied');
   assert.equal(asked(), 2);
+  assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
 });
