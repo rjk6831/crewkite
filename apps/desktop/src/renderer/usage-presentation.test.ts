@@ -1402,7 +1402,70 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
     groups.map((group) => [group.key, shape(group.cells)]),
     [['openai', ['api $0.42', 'api $0']]],
   );
+  assert.match(groups[0].cells[0].detail, /000001/);
+  assert.match(groups[0].cells[1].detail, /000002/);
   assert.deepEqual(railWaiting(railFamilies(only, nowMs), groups, ['openai']), []);
+
+  // Each line has the same two places. Only turns on the actual sign-ins break a tie.
+  for (const family of ['google', 'openai', 'anthropic'] as const) {
+    const google = family === 'google';
+    const families = catalog(entry(family, 80), ...(google ? [entry('xai', 55)] : []));
+    const api = conn(1, { family, backend: google ? 'google-api' : 'native-client' });
+    const other = google ? 'xai' : sub().connectionId;
+    const value = read(google ? [api] : [api, sub({ family })]);
+    const id = api.connectionId;
+    for (const [activeRoutes, expected] of [
+      [[], [family, other]],
+      [[id], [family, id]],
+      [
+        [family, id],
+        [family, id],
+      ],
+      [
+        [other, id],
+        [other, id],
+      ],
+      [
+        [family, other, id],
+        [family, other],
+      ],
+    ]) {
+      const result = groupsOf(families, { ...value, activeRoutes });
+      assert.deepEqual(
+        result[0].cells.map((cell) => cell.key),
+        expected,
+      );
+      assert.deepEqual(
+        railWaiting(railFamilies(families, nowMs), result, [
+          family,
+          ...(google ? ['xai' as const] : []),
+        ]),
+        [],
+      );
+    }
+    const pinned = groupsOf(families, {
+      ...value,
+      connections: value.connections.map((item) =>
+        item === api ? { ...api, showOnRail: true } : item,
+      ),
+      activeRoutes: [family, other],
+    });
+    assert.deepEqual(
+      pinned[0].cells.map((cell) => cell.key),
+      [family, id],
+    );
+    const hidden = groupsOf(families, {
+      ...value,
+      connections: value.connections.map((item) =>
+        item === api ? { ...api, showOnRail: false } : item,
+      ),
+      activeRoutes: [id],
+    });
+    assert.deepEqual(
+      hidden[0].cells.map((cell) => cell.key),
+      [family, other],
+    );
+  }
 
   // The G line pairs Google and Grok, a lone Grok fills it, and Local is one cell.
   const lines = (families: ReturnType<typeof entry>[]) =>
@@ -1413,6 +1476,10 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   >;
   assert.deepEqual(lines([entry('google', 70), entry('xai', 55)]), [['google', ['google', 'xai']]]);
   assert.deepEqual(lines([grokOnly, entry('xai', 55)]), [['google', ['xai']]]);
+  assert.deepEqual(
+    shape(groupsOf(catalog(grokOnly), read([conn(1, { family: 'google' })]))[0].cells),
+    ['api $0.42'],
+  );
   assert.deepEqual(lines([local]), [['local', ['local']]]);
 
   // A reading past its reset says it waits on a new one for an O or A account, and the G pair keeps
@@ -1485,9 +1552,7 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   assert.deepEqual(FAMILY_DISPLAY_ORDER.filter(sharesRailLine), ['google', 'xai']);
 });
 
-// Claim: with Read plan usage off, the fallback says the switch is off, not that the client
-// reports nothing. Partial token and dollar totals say "at least".
-test('Grok fallback names the switch when plan reading is off, and marks partial totals', () => {
+test('Grok marks partial token and dollar counts as lower bounds', () => {
   const now = Date.parse('2026-12-14T09:00:00.000Z');
   const entry = (extra: Record<string, unknown>) =>
     railFamilies(
@@ -1515,18 +1580,10 @@ test('Grok fallback names the switch when plan reading is off, and marks partial
       } as never,
       now,
     ).find((value) => value.family === 'xai');
-  const off = entry({ planReading: false });
-  assert.ok(off);
-  const offSentence = railDetail(off, null, null);
-  assert.match(offSentence, /Read plan usage is off in Settings/);
-  assert.doesNotMatch(offSentence, /not reported by the client/);
-  assert.match(offSentence, /\/usage in grok shows the plan/);
   const missing = entry({});
   assert.ok(missing);
   assert.match(railDetail(missing, null, null), /no current plan reading/);
-  assert.deepEqual(off.consumptionForms, ['41k tok today', '41k tok', '41k']);
-  const [offCard] = xaiUsageCards({ remaining: [], planReading: false, metered: off.metered });
-  assert.match(offCard?.emptyText ?? '', /Read plan usage is off in Settings/);
+  assert.deepEqual(missing.consumptionForms, ['41k tok today', '41k tok', '41k']);
   const partial = entry({
     metered: {
       today: {
@@ -1581,32 +1638,26 @@ test('Grok shows counts and a retry when the weekly reading is missing', () => {
       now,
     ).find((value) => value.family === 'xai');
 
-  // A fresh toggle and an unusable reply both leave the weekly window empty.
-  for (const planReading of [undefined, true]) {
-    const extra = planReading === undefined ? {} : { planReading };
-    const [card] = xaiUsageCards({ remaining: [], metered, ...extra });
-    const text = card?.emptyText ?? '';
-    assert.match(text, /21k tokens and 1 turn in CrewKite today, \$0\.04/);
-    assert.match(text, /No current Grok plan reading/);
-    assert.match(text, /When connected, use Check again in Settings/);
-    assert.doesNotMatch(text, /pending|waiting|does not hand|not reported by the client/i);
-    assert.doesNotMatch(text, /%/);
-    const [bare] = xaiUsageCards({ remaining: [], ...extra });
-    assert.match(bare?.emptyText ?? '', /No current Grok plan reading/);
-    assert.doesNotMatch(bare?.emptyText ?? '', /does not hand/);
+  const [card] = xaiUsageCards({ remaining: [], metered });
+  const text = card?.emptyText ?? '';
+  assert.match(text, /21k tokens and 1 turn in CrewKite today, \$0\.04/);
+  assert.match(text, /No current Grok plan reading/);
+  assert.match(text, /When connected, use Check again in Settings/);
+  assert.doesNotMatch(text, /pending|waiting|does not hand|not reported by the client/i);
+  assert.doesNotMatch(text, /%/);
+  const [bare] = xaiUsageCards({ remaining: [] });
+  assert.match(bare?.emptyText ?? '', /No current Grok plan reading/);
+  assert.doesNotMatch(bare?.emptyText ?? '', /does not hand/);
 
-    const counted = row({ metered, ...extra });
-    assert.ok(counted);
-    assert.equal(counted.consumption, '21k tok today');
-    const sentence = railDetail(counted, null, null);
-    assert.match(sentence, /21k tokens and 1 turn in CrewKite today/);
-    assert.match(sentence, /no current plan reading/);
-    assert.match(sentence, /use Check again/);
-    assert.doesNotMatch(sentence, /pending|waiting|does not hand|not reported by the client/i);
-    assert.doesNotMatch(sentence, /%/);
-  }
-
-  // A Grok row without CrewKite's counts says the same, and the switch off keeps its own words.
+  const counted = row({ metered });
+  assert.ok(counted);
+  assert.equal(counted.consumption, '21k tok today');
+  const sentence = railDetail(counted, null, null);
+  assert.match(sentence, /21k tokens and 1 turn in CrewKite today/);
+  assert.match(sentence, /no current plan reading/);
+  assert.match(sentence, /use Check again/);
+  assert.doesNotMatch(sentence, /pending|waiting|does not hand|not reported by the client/i);
+  assert.doesNotMatch(sentence, /%/);
   const plain = row({});
   assert.ok(plain);
   assert.doesNotMatch(
@@ -1614,10 +1665,4 @@ test('Grok shows counts and a retry when the weekly reading is missing', () => {
     /pending|waiting|does not hand|not reported by the client/i,
   );
   assert.match(railDetail(plain, null, null), /no current plan reading/);
-  const off = row({ metered, planReading: false });
-  assert.ok(off);
-  assert.match(railDetail(off, null, null), /Read plan usage is off in Settings/);
-  const [offCard] = xaiUsageCards({ remaining: [], planReading: false, metered });
-  assert.match(offCard?.emptyText ?? '', /Read plan usage is off in Settings/);
-  assert.doesNotMatch(offCard?.emptyText ?? '', /No current Grok plan reading/);
 });

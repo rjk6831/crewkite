@@ -10,15 +10,11 @@ const SIGN_OUT =
 
 const PREVIEW = 'Grok Build is a preview. It is not qualified, and xAI has not named CrewKite.';
 
-const PLAN_READING =
-  'Asks the Grok client for the plan use after a turn, at most once a minute. The client does not document this call, so it is a Preview. Off, or when the client gives no answer CrewKite can read, the card shows its own token and dollar counts.';
-
 // No shared helper shortens a path in the renderer, so this card writes the home as ~.
 const shortHome = (text: string) => text.replace(/(^|\s)\/(?:Users|home)\/[^/\s]+(?=\/)/g, '$1~');
 
 export function XaiCard({ workspace, entry, now }: CardProps) {
   const id = useId();
-  const planId = useId();
   const source = workspace.source;
   const live = workspace.connection === 'connected' && !workspace.preview;
   const enabled = entry?.enabled === true;
@@ -37,7 +33,6 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
       }
     : undefined;
   const acknowledged = entry?.reason !== 'terms-pending' && (enabled || entry?.connected === true);
-  const planReading = entry?.planReading !== false;
   const usage = xaiUsageCards(entry);
   const reading = (usage[0]?.primary.length ?? 0) > 0;
   async function enable(next: boolean) {
@@ -46,18 +41,6 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
     setFailure(null);
     try {
       await setXaiPreview(source, next, next || acknowledged);
-    } catch (error) {
-      setFailure(error instanceof Error ? error.message : 'The switch could not be saved.');
-    } finally {
-      setSaving(false);
-    }
-  }
-  async function readPlan(next: boolean) {
-    if (!source) return;
-    setSaving(true);
-    setFailure(null);
-    try {
-      await setXaiPreview(source, enabled, acknowledged, next);
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'The switch could not be saved.');
     } finally {
@@ -165,21 +148,10 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
               {checked}
             </p>
           )}
-          <div className="st-field">
-            <label className="sa-switch" htmlFor={planId}>
-              <input
-                id={planId}
-                type="checkbox"
-                role="switch"
-                checked={planReading}
-                aria-checked={planReading}
-                disabled={!source || !live || !enabled || saving}
-                onChange={(event) => void readPlan(event.target.checked)}
-              />
-              <span>Read plan usage</span>
-            </label>
-            <small className="st-hint">{PLAN_READING}</small>
-          </div>
+          <small className="st-hint">
+            The Grok client checks the weekly balance on connect and after turns, at most once a
+            minute. This Preview uses an undocumented client method.
+          </small>
           <CreditSwitch family="xai" entry={entry} workspace={workspace} offHint={INCLUDED} />
           {failure && <p role="status">{failure}</p>}
         </>

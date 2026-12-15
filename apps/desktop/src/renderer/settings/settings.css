@@ -611,6 +611,48 @@
   width: var(--st-select-width);
   max-width: 100%;
 }
+.st-rail-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+.st-api-total {
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.st-api-total .st-hint {
+  margin: var(--space-1) 0 0;
+}
+.st-api-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.st-api-summary {
+  margin-bottom: var(--space-5);
+  padding: var(--space-5);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  font-size: 12px;
+}
+.st-api-summary summary {
+  cursor: pointer;
+}
+.st-api-summary[open] summary {
+  margin-bottom: var(--space-5);
+}
+.st-api-summary summary .st-api-amount {
+  float: right;
+}
+.st-api-amount[data-tone="warning"] {
+  color: var(--amber);
+}
+.st-api-amount[data-tone="limit"] {
+  color: var(--red);
+}
 /* A budget field: the dollar sign before a short amount, and a note under the whole row. */
 .st-money {
   display: inline-flex;

@@ -1733,10 +1733,23 @@ div.th-decision {
   flex: 1 1 0;
   min-width: var(--space-8);
 }
-/* A half cell has no room for the tag, a bar and a figure. The tag says what the cell is, so the
-   bar goes, and the figure keeps the spend over budget and its tone. */
+/* Stack the API label and budget bar like a subscription period and balance. */
+.rail-split > .rail-line[data-kind="api"] {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-1);
+}
+.rail-split .rail-api {
+  display: grid;
+  grid-template-columns: minmax(20px, 1fr) minmax(0, auto);
+  gap: var(--space-1);
+}
+.rail-split .rail-api-tag {
+  text-align: center;
+  line-height: 11px;
+}
 .rail-split .rail-api-bar {
-  display: none;
+  grid-column: 1;
+  min-width: 0;
 }
 .rail-api-spend {
   flex: 0 1 auto;
@@ -1746,6 +1759,11 @@ div.th-decision {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+.rail-split .rail-api-spend {
+  margin-left: 0;
+  grid-column: 2;
+  grid-row: 1 / 3;
 }
 /* At 80 percent of a budget or the cap the figure and the fill turn amber, and at the limit red,
    where the next turn on the connection is refused. */

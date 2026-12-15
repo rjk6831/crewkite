@@ -10,6 +10,7 @@ import { Check, Copy } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { shortTime } from '../format-time.ts';
+import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
 import { useBalanceSets } from '../thread/account-set.tsx';
 import {
@@ -26,7 +27,9 @@ import {
 } from '../thread/commands.ts';
 import {
   type ApiBudgetState,
+  apiAccountLabel,
   apiBudgetState,
+  apiFigure,
   budgetDollars,
   budgetLine,
   capBudgetState,
@@ -578,15 +581,7 @@ export function AccountRow({
           onSave={(usdMicros) => setApiBudget(source, connection.connectionId, usdMicros)}
         />
       )}
-      <RowSwitch
-        label={CONNECTION_COPY.showOnRail}
-        hint="The rail draws up to two accounts for a provider."
-        checked={connection.showOnRail !== false}
-        disabled={working}
-        onChange={(next) =>
-          void change(() => setShowOnRail(source, connection.connectionId, next), null)
-        }
-      />
+      {second && <RailChoice source={source} connection={connection} disabled={working} />}
       <RowSwitch
         label={CONNECTION_COPY.keepConnectedLabel}
         hint={CONNECTION_COPY.keepConnectedDetail}
@@ -742,6 +737,103 @@ function BudgetField({
   );
 }
 
+function RailChoice({
+  source,
+  connection,
+  disabled = false,
+  name = connectionName(connection),
+}: {
+  source: ThreadSource;
+  connection: Connection;
+  name?: string;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  async function save(value: string) {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await setShowOnRail(
+        source,
+        connection.connectionId,
+        value === 'auto' ? null : value === 'prefer',
+      );
+      connectionsChanged();
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'The rail choice could not be saved.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="st-rail-choice">
+      <label htmlFor={id} className="st-hint">
+        {CONNECTION_COPY.showOnRail}
+      </label>
+      <Select
+        id={id}
+        aria-label={`Show ${name} on rail`}
+        disabled={disabled || busy}
+        title="With more than two accounts, Auto favors running turns. Subscriptions win ties."
+        value={
+          connection.showOnRail === undefined ? 'auto' : connection.showOnRail ? 'prefer' : 'hide'
+        }
+        onChange={(event) => void save(event.target.value)}
+      >
+        <option value="auto">Auto</option>
+        <option value="prefer">Prefer</option>
+        <option value="hide">Hide</option>
+      </Select>
+      {failure && (
+        <span role="status" className="st-error">
+          {failure}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ApiTotals({ read, source }: { read: ConnectionsRead; source?: ThreadSource }) {
+  return read.connections.filter(isApiConnection).map((connection) => {
+    const figure = apiFigure(apiBudgetState(read, connection.connectionId));
+    const label = apiAccountLabel(connection, read);
+    const name =
+      label === CONNECTION_COPY.apiLabel
+        ? familyName(connection.family)
+        : `${familyName(connection.family)} · ${label}`;
+    return (
+      <div className="st-row st-api-total" key={connection.connectionId}>
+        <div>
+          <strong>{name}</strong>
+          <p className="st-hint">{figure.long}</p>
+          {source && <RailChoice source={source} connection={connection} name={name} />}
+        </div>
+        <span className="st-api-amount" data-tone={figure.tone}>
+          {figure.forms[0]}
+        </span>
+      </div>
+    );
+  });
+}
+
+export function ApiSpendSummary({ read }: { read: ConnectionsRead | null }) {
+  if (!read?.budgets || !read.connections.some(isApiConnection)) return null;
+  const state = capBudgetState(read);
+  return (
+    <details className="st-api-summary">
+      <summary>
+        API spend this month{' '}
+        <span className="st-api-amount" data-tone={state.tone}>
+          {apiFigure(state).forms[0]}
+        </span>
+      </summary>
+      <ApiTotals read={read} />
+    </details>
+  );
+}
+
 /**
  * The one monthly cap over every API connection together, beside the API connections it covers.
  * It shows once an API connection exists. Spend on a connection forgotten this month still counts.
@@ -759,6 +851,11 @@ export function ApiCapCard({ source, changed }: { source?: ThreadSource; changed
         <span className="st-detail">{cap === null ? 'No cap' : `Cap ${budgetDollars(cap)}`}</span>
       </header>
       <div className="st-rows">
+        <p className="st-hint">
+          Each rail row has two places. When more accounts are connected, Auto favors running turns.
+          Subscriptions win ties.
+        </p>
+        <ApiTotals read={read} source={source} />
         <BudgetField
           label="Monthly cap on all API connections"
           hint="US dollars per calendar month, across every API connection. Each connection's own budget still applies."

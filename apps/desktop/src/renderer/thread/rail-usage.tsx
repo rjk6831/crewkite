@@ -45,13 +45,8 @@ function placeTip(button: HTMLElement) {
   tip.style.left = `${left}px`;
 }
 
-/**
- * An API cell's figure: the first of its forms that fits, from the fullest to the shortest, so a
- * half cell drops cents before anything truncates. The last form truncates with the full sentence
- * on hover and focus. The cell's width comes from the rail's grid, never from this text, so a
- * change of form cannot resize it.
- */
-function ApiSpend({ forms }: { forms: readonly string[] }) {
+/** Choose the longest figure that fits. The tooltip and accessible name keep the full reading. */
+function RailFigure({ forms, className }: { forms: readonly string[]; className: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const key = forms.join('\n');
   const [fit, setFit] = useState({ key, at: 0 });
@@ -69,36 +64,7 @@ function ApiSpend({ forms }: { forms: readonly string[] }) {
     return () => observer.disconnect();
   }, [key]);
   return (
-    <span ref={ref} className="rail-api-spend">
-      {forms[at]}
-    </span>
-  );
-}
-
-/**
- * Grok's token count when the plan goes unread. It takes the empty bar's room, and shows the
- * longest form that fits: "41k tok today", then "41k tok", then "41k". The full sentence is on
- * hover and focus.
- */
-function Consumption({ forms }: { forms: readonly string[] }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const key = forms.join('\n');
-  const [fit, setFit] = useState({ key, at: 0 });
-  const at = fit.key === key ? fit.at : 0;
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (node && at < forms.length - 1 && node.scrollWidth > node.clientWidth)
-      setFit({ key, at: at + 1 });
-  });
-  useEffect(() => {
-    const line = ref.current?.closest('.rail-line');
-    if (!line) return;
-    const observer = new ResizeObserver(() => setFit({ key, at: 0 }));
-    observer.observe(line);
-    return () => observer.disconnect();
-  }, [key]);
-  return (
-    <span ref={ref} className="rail-consumption">
+    <span ref={ref} className={className}>
       {forms[at]}
     </span>
   );
@@ -117,7 +83,7 @@ export function RailUsage({
 }: {
   source: ThreadSource | undefined;
   header: WorkspaceState;
-  onOpenSettings?: (family: ChatFamily) => void;
+  onOpenSettings?: (family: ChatFamily | 'api-cap') => void;
   refresh?: () => Promise<WorkspaceState>;
 }) {
   const { catalog } = useCatalog(source, header);
@@ -193,11 +159,11 @@ export function RailUsage({
       'aria-label': item.detail,
       onMouseEnter: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
       onFocus: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
-      onClick: () => settings(item.family),
+      onClick: () => onOpenSettings?.(item.kind === 'api' ? 'api-cap' : item.family),
     };
     if (item.kind === 'api')
       return (
-        <button {...props} data-kind="api" data-tone={item.figure.tone}>
+        <button key={item.key} {...props} data-kind="api" data-tone={item.figure.tone}>
           {open}
           <FamilyMark family={item.family} />
           <span className="rail-api">
@@ -210,7 +176,10 @@ export function RailUsage({
                 />
               </span>
             )}
-            <ApiSpend forms={item.figure.forms} />
+            <RailFigure
+              className="rail-api-spend"
+              forms={split ? item.figure.compact : item.figure.forms}
+            />
           </span>
         </button>
       );
@@ -230,6 +199,7 @@ export function RailUsage({
       );
     return (
       <button
+        key={item.key}
         {...props}
         className={
           row.consumptionForms && (row.unreported || left === null)
@@ -255,7 +225,7 @@ export function RailUsage({
               {row.unreported || left === null ? (
                 // Grok with no plan reading shows CrewKite's own token count, never a percent.
                 row.consumptionForms ? (
-                  <Consumption forms={row.consumptionForms} />
+                  <RailFigure className="rail-consumption" forms={row.consumptionForms} />
                 ) : (
                   (row.consumption ?? '-')
                 )

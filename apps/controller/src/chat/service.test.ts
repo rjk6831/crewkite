@@ -907,6 +907,12 @@ test('a thread read explains a provider wait without resolving clients', {
   const running = turnReaches(controller, 'running');
   assert.equal((await send(first, 'Keep answering.')).outcome, 'applied');
   await running;
+  const routes = await controller.execute(
+    { ...command('ReadConnections', {}), actor: { kind: 'desktop', id: 'desktop' } },
+    'local-owner',
+  );
+  assert(routes.data?.kind === 'connections');
+  assert.deepEqual(routes.data.activeRoutes, ['openai']);
   const queued = await send(second, 'Wait here.');
   assert.equal(
     queued.next,

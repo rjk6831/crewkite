@@ -234,9 +234,9 @@ test('a normal sign out offers Connect with the copy found now, and a connected 
   assert.equal(signedOut.client?.version, '1.0.106');
 });
 
-test('Read plan usage off drops the plan window and keeps the token counts; on shows the reading', async (t) => {
+test('a weekly plan reading keeps the token and dollar counts visible', async (t) => {
   const context = await connectedGrok(t);
-  const { controller, command, clock } = context;
+  const { controller, clock } = context;
   const now = Date.parse(clock.now());
   const resetsAt = new Date(now + 3 * 24 * 60 * 60 * 1000).toISOString();
   controller.store.transaction(() =>
@@ -252,16 +252,6 @@ test('Read plan usage off drops the plan window and keeps the token counts; on s
     [['weekly', 73, resetsAt]],
   );
   assert.deepEqual(on.metered?.today, { turns: 1, tokens: 19966, ms: 2460, costTicks: 384240000 });
-  const result = await controller.execute(
-    command('SetXaiPreview', { enabled: true, acknowledged: true, planReading: false }, 1) as never,
-    'local-owner',
-  );
-  assert.equal(result.outcome, 'applied');
-  assert.equal(controller.store.xaiSetup().planReading, false);
-  assert.equal(controller.store.xaiSetup().usage, null);
-  const off = await grokEntry(context);
-  assert.deepEqual(off.remaining, []);
-  assert.equal(off.metered?.today.tokens, 19966);
 });
 
 // Claim: a failed Check again disconnects Grok and drops its plan reading, before and after a
@@ -332,7 +322,7 @@ test('a disconnected Grok row that still holds a reading shows no weekly window'
   assert.deepEqual((await grokEntry(context)).remaining, []);
 });
 
-test('Check again respects the one-minute plan interval across a switch off and on', async (t) => {
+test('an old disabled flag still gets automatic weekly reads at most once a minute', async (t) => {
   mkdirSync(resolve('internal'), { recursive: true });
   const directory = realpathSync(mkdtempSync(resolve('internal/xai-plan-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -362,6 +352,7 @@ test('Check again respects the one-minute plan interval across a switch off and 
     controller.store.putXaiSetup({
       ...controller.store.xaiSetup(),
       enabled: true,
+      planReading: false,
       acknowledged: true,
       revision: 1,
     }),
@@ -376,23 +367,21 @@ test('Check again respects the one-minute plan interval across a switch off and 
   assert.equal((await connect()).outcome, 'applied');
   assert.equal(asked(), 1);
   assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
-  for (const planReading of [false, true]) {
-    const result = await controller.execute(
-      command(
-        'SetXaiPreview',
-        { enabled: true, acknowledged: true, planReading },
-        controller.store.xaiSetup().revision,
-      ) as never,
-      'local-owner',
-    );
-    assert.equal(result.outcome, 'applied');
-    assert.deepEqual((await grokEntry(context)).remaining, []);
-  }
-  assert.equal((await connect()).outcome, 'applied');
-  assert.equal(asked(), 1);
-  assert.deepEqual((await grokEntry(context)).remaining, []);
   clock.advance(61_000);
   assert.equal((await connect()).outcome, 'applied');
   assert.equal(asked(), 2);
   assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
+  const disabled = await controller.execute(
+    command(
+      'SetXaiPreview',
+      { enabled: false, acknowledged: true },
+      controller.store.xaiSetup().revision,
+    ) as never,
+    'local-owner',
+  );
+  assert.equal(disabled.outcome, 'applied');
+  assert.deepEqual((await grokEntry(context)).remaining, []);
+  clock.advance(61_000);
+  assert.equal((await connect()).outcome, 'blocked');
+  assert.equal(asked(), 2);
 });

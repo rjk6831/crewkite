@@ -45,7 +45,7 @@ export const XaiSetupSchema = z.strictObject({
   capabilities: z.array(z.string().min(1).max(80)).max(64).optional(),
   /** The last Connect's self-test line. Absent on older rows. */
   probe: z.string().min(1).max(400).optional(),
-  /** The Read plan usage switch. Absent reads as on (ADR 0082). */
+  /** Older Preview builds saved this flag. Accept it when opening their settings. */
   planReading: z.boolean().optional(),
   /**
    * Each finished Grok turn in the last 7 days, oldest first: the billed tokens, the time it

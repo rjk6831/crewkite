@@ -325,19 +325,13 @@ export const setCreditSpending = (
     }),
   );
 
-export const setXaiPreview = (
-  source: ThreadSource,
-  enabled: boolean,
-  acknowledged: boolean,
-  planReading?: boolean,
-) =>
+export const setXaiPreview = (source: ThreadSource, enabled: boolean, acknowledged: boolean) =>
   run(
     source,
     'SetXaiPreview',
     SetXaiPreviewPayloadSchema.parse({
       enabled,
       acknowledged,
-      ...(planReading === undefined ? {} : { planReading }),
     }),
   );
 
@@ -394,8 +388,11 @@ export const continueOnAccount = (source: ThreadSource, taskId: string, set: Acc
     'ContinueOnAccount',
     ContinueOnAccountPayloadSchema.parse({ taskId, set, consent: 'explicit' }),
   );
-export const setShowOnRail = (source: ThreadSource, connectionId: string, showOnRail: boolean) =>
-  run(source, 'SetShowOnRail', SetShowOnRailPayloadSchema.parse({ connectionId, showOnRail }));
+export const setShowOnRail = (
+  source: ThreadSource,
+  connectionId: string,
+  showOnRail: boolean | null,
+) => run(source, 'SetShowOnRail', SetShowOnRailPayloadSchema.parse({ connectionId, showOnRail }));
 /** Sets one API connection's monthly budget in millionths of a dollar, or with null clears it. */
 export const setApiBudget = (
   source: ThreadSource,

@@ -6,7 +6,9 @@ import {
   ChatCrewRoleSchema,
   type ChatFamily,
   ChatFamilySchema,
+  ChatGrantRouteSchema,
   type ChatRole,
+  type Spend,
   SpendSchema,
 } from './chat.ts';
 
@@ -62,8 +64,8 @@ export const ConnectionSchema = z
     observedMode: BillingModeSchema.nullable(),
     observedAt: timestamp.nullable(),
     /**
-     * Whether the rail draws this account when its provider holds more than two. Missing follows
-     * the rail's order: subscription first, then API connections in the order they were added.
+     * Whether the rail draws this account when its provider holds more than two. Missing lets
+     * running turns take idle places, with subscriptions first on ties.
      */
     showOnRail: z.boolean().optional(),
     /**
@@ -194,7 +196,8 @@ export const ContinueOnAccountPayloadSchema = z.strictObject({
 });
 export const SetShowOnRailPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
-  showOnRail: z.boolean(),
+  /** Null restores automatic selection. */
+  showOnRail: z.boolean().nullable(),
 });
 export const SetKeepConnectedPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
@@ -273,7 +276,15 @@ export const ApiBudgetsSchema = z.strictObject({
 });
 export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
 
+/** Estimates count in full against a budget. An unpriced turn or another currency adds no USD. */
+export function countedMicros(spend: Spend | null): number {
+  const usd = (part: Spend['reported']) => (part?.currency === 'USD' ? part.amountMicros : 0);
+  return spend ? Math.min(usd(spend.reported) + usd(spend.estimated), Number.MAX_SAFE_INTEGER) : 0;
+}
+
 export const ConnectionsReadSchema = z.strictObject({
+  /** Sign-ins with live turns, for the workspace rail. No thread or assignment details. */
+  activeRoutes: z.array(ChatGrantRouteSchema).optional(),
   /** The first sign-ins seen during the last duplicate check, for the desktop account list. */
   primaryIdentities: z
     .strictObject({

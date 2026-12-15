@@ -183,7 +183,7 @@ export function xaiChatAdapter(deps: {
   planWaitMs?: number;
   /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
   usage?: {
-    /** The plan reading switch is on and the last reading is old enough to read again. */
+    /** Connect and turns share the same one-minute interval. */
     planWriter(): ((reading: XaiPlanReading | null) => void) | null;
     metered(turn: XaiMeteredTurn): void;
   };

@@ -9,6 +9,7 @@ import {
   type Connection,
   type ConnectionsRead,
   canonicalJson,
+  countedMicros,
   isOpenAiLocalEndpoint,
   type LocalHardwareStatus,
   type LocalSetup,
@@ -674,15 +675,11 @@ export function railDetail(
       name,
       `${tokensSaid(row.metered.today)} and ${turnText(row.metered.today.turns)} in CrewKite today`,
       ...dollarParts(row.metered),
-      ...(row.planOff ? [XAI_PLAN_OFF, '/usage in grok shows the plan'] : [XAI_PLAN_MISSING_SHORT]),
+      XAI_PLAN_MISSING_SHORT,
     ].join(SEP);
   if (row.unreported)
     return (
-      row.family === 'xai'
-        ? row.planOff
-          ? [name, XAI_PLAN_OFF, '/usage in grok shows the plan']
-          : [name, XAI_PLAN_MISSING_SHORT]
-        : [name, 'usage not reported']
+      row.family === 'xai' ? [name, XAI_PLAN_MISSING_SHORT] : [name, 'usage not reported']
     ).join(SEP);
   const left = tightest(row);
   const reset =
@@ -759,8 +756,6 @@ export type RailFamily = {
   consumption?: string;
   /** The shorter forms of `consumption`, longest first, for a narrow rail. */
   consumptionForms?: string[];
-  /** The Read plan usage switch is off. Grok only. */
-  planOff?: boolean;
 };
 
 // The catalog exposes the same empty window before a read and after an unusable reply.
@@ -768,9 +763,6 @@ export const XAI_PLAN_MISSING =
   'No current Grok plan reading. When connected, use Check again in Settings. Reads are limited to once a minute.';
 
 const XAI_PLAN_MISSING_SHORT = 'no current plan reading, use Check again';
-
-/** Why there is no plan reading when the person turned Read plan usage off. */
-export const XAI_PLAN_OFF = 'Read plan usage is off in Settings';
 
 type Tally = ChatMetered['today'];
 
@@ -801,7 +793,7 @@ const dollarsSaid = (tally: Tally) =>
  * Without one the card says what CrewKite counted in tokens and dollars, never as a percent.
  */
 export function xaiUsageCards(
-  entry: Pick<ChatCatalogEntry, 'remaining' | 'metered' | 'planReading'> | null | undefined,
+  entry: Pick<ChatCatalogEntry, 'remaining' | 'metered'> | null | undefined,
 ): UsageCard[] {
   const weekly = entry?.remaining.find(
     (window) => window.windowId === 'weekly' && window.percent !== null,
@@ -813,10 +805,7 @@ export function xaiUsageCards(
         ...(dollarsSaid(metered.today) === null ? [] : [dollarsSaid(metered.today) as string]),
       ].join(', ')
     : null;
-  const missing =
-    entry?.planReading === false
-      ? `${XAI_PLAN_OFF}. Run /usage inside grok to see the plan.`
-      : XAI_PLAN_MISSING;
+  const missing = XAI_PLAN_MISSING;
   if (!weekly || weekly.percent === null)
     return [
       {
@@ -1067,7 +1056,6 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
       ? {
           metered: entry.metered,
           ...tokenLabels(entry.metered.today),
-          ...(entry.planReading === false ? { planOff: true } : {}),
         }
       : {}),
     read: readAgo(entry.readAt, nowMs, true),
@@ -1107,17 +1095,6 @@ export function spendText(spend: Spend | null): string {
   ]
     .filter(Boolean)
     .join(', ');
-}
-
-/**
- * What a spend counts against an API budget, in millionths of a dollar: reported and estimated US
- * dollars together. The controller refuses a turn by the same rule. A turn nobody priced counts
- * nothing, and neither does another currency.
- */
-export function countedMicros(spend: Spend | null): number {
-  const usd = (part: Money | null | undefined) =>
-    part?.currency === 'USD' ? part.amountMicros : 0;
-  return spend ? usd(spend.reported) + usd(spend.estimated) : 0;
 }
 
 /**
@@ -1236,6 +1213,7 @@ export function capBudgetState(read: ConnectionsRead | null): ApiBudgetState {
  */
 export function apiFigure(state: ApiBudgetState): {
   forms: string[];
+  compact: string[];
   long: string;
   fill: number | null;
   tone: ApiBudgetState['tone'];
@@ -1289,6 +1267,7 @@ export function apiFigure(state: ApiBudgetState): {
   ];
   return {
     forms,
+    compact: !priced && turns > 0 ? [...forms, `${turns}t`] : [...new Set([amount, short])],
     long: parts.filter(Boolean).join(SEP),
     fill: state.fill,
     tone: state.tone,
@@ -1338,6 +1317,18 @@ export type RailCell =
       detail: string;
     };
 
+export function apiAccountLabel(connection: Connection, read: ConnectionsRead | null) {
+  const duplicate = read?.connections.some(
+    (other) =>
+      other.connectionId !== connection.connectionId &&
+      other.family === connection.family &&
+      other.billingMode === 'api' &&
+      other.label === connection.label,
+  );
+  const label = connection.label ?? CONNECTION_COPY.apiLabel;
+  return duplicate ? `${label} · ${connection.connectionId.slice(-6)}` : label;
+}
+
 /** An API connection's cell: this month's spend against its budget, never an allowance. */
 export function apiCell(
   family: ChatFamily,
@@ -1345,7 +1336,7 @@ export function apiCell(
   read: ConnectionsRead | null,
 ): Extract<RailCell, { kind: 'api' }> {
   const figure = apiFigure(apiBudgetState(read, connection.connectionId));
-  const label = connection.label ?? CONNECTION_COPY.apiLabel;
+  const label = apiAccountLabel(connection, read);
   return {
     kind: 'api',
     key: connection.connectionId,
@@ -1356,7 +1347,7 @@ export function apiCell(
     // The hover and the accessible name say API billing even under the person's own label.
     detail: [
       familyName(family),
-      connection.label ? `${connection.label} (${CONNECTION_COPY.apiLabel})` : label,
+      connection.label ? `${label} (${CONNECTION_COPY.apiLabel})` : label,
       figure.long,
       'runs only where you assign it',
     ].join(SEP),
@@ -1368,25 +1359,17 @@ export type RailGroup = { key: 'google' | 'openai' | 'anthropic' | 'local'; cell
 
 const RAIL_CELLS_MAX = 2;
 
-/**
- * The cells of one account row, in the rail's order: the first sign-in, the second subscription
- * account, then API connections as they were added. A home with more than two draws the first two
- * unless Show on rail says otherwise: an account set to off is skipped and one set to on goes
- * first. With two accounts or fewer both draw, whatever the switch says. The order never follows
- * usage.
+/** Explicit choices win. Live turns take idle places, with subscriptions first on ties.
+ * Keep the original order within the chosen pair so an account never jumps ahead of its peer.
  */
-export function pickRailCells<T extends { showOnRail?: boolean }>(candidates: readonly T[]): T[] {
-  // Show on rail only decides between accounts when more than two compete for the two places.
+export function pickRailCells<T extends { showOnRail?: boolean; active?: boolean }>(
+  candidates: readonly T[],
+): T[] {
   if (candidates.length <= RAIL_CELLS_MAX) return [...candidates];
   const eligible = candidates.filter((candidate) => candidate.showOnRail !== false);
-  const preferred = eligible.filter((candidate) => candidate.showOnRail === true);
-  const chosen = new Set(
-    [...preferred, ...eligible.filter((candidate) => candidate.showOnRail !== true)].slice(
-      0,
-      RAIL_CELLS_MAX,
-    ),
-  );
-  return eligible.filter((candidate) => chosen.has(candidate));
+  const rank = (candidate: T) => (candidate.showOnRail ? 2 : candidate.active ? 1 : 0);
+  const chosen = eligible.toSorted((a, b) => rank(b) - rank(a)).slice(0, RAIL_CELLS_MAX);
+  return eligible.filter((candidate) => chosen.includes(candidate));
 }
 
 function shownWindow(entry: Pick<ChatCatalogEntry, 'remaining'>, row: RailFamily) {
@@ -1454,8 +1437,8 @@ export function railGroups(
   const push = (key: RailGroup['key'], cells: RailCell[]) => {
     if (cells.length > 0) groups.push({ key, cells });
   };
-  push('google', [...own('google'), ...own('xai')]);
-  for (const family of ['openai', 'anthropic'] as const) {
+  const active = new Set(read?.activeRoutes);
+  for (const family of ['google', 'openai', 'anthropic'] as const) {
     const primary = entryOf(family);
     const connections = (read?.connections ?? []).filter(
       (connection) => connection.family === family && connection.readiness === 'ready',
@@ -1467,6 +1450,7 @@ export function railGroups(
       second ? 1 : null,
       second ? name(1) : undefined,
     ).map((cell) => ({ cell }));
+    if (family === 'google') candidates.push(...own('xai').map((cell) => ({ cell })));
     if (second && primary) {
       const usage = read?.usage?.find((item) => item.connectionId === second.connectionId);
       const readAt = usage?.readAt ?? null;
@@ -1499,7 +1483,9 @@ export function railGroups(
       });
     push(
       family,
-      pickRailCells(candidates).map(({ cell }) => cell),
+      pickRailCells(
+        candidates.map((candidate) => ({ ...candidate, active: active.has(candidate.cell.key) })),
+      ).map(({ cell }) => cell),
     );
   }
   push('local', own('local'));
@@ -1515,7 +1501,7 @@ export function railWaiting(
   const drawn = new Set(groups.flatMap((group) => group.cells.map((cell) => cell.family)));
   return order.filter((family) => {
     const row = rows.find((value) => value.family === family);
-    return row !== undefined && !drawn.has(family) && !row.unavailable;
+    return row !== undefined && !railConnected(row) && !drawn.has(family) && !row.unavailable;
   });
 }
 

@@ -2580,7 +2580,8 @@ export class Controller {
       usage: {
         planWriter: () => {
           const setup = this.store.xaiSetup();
-          if (!setup.connected || !this.xaiPlanDue()) return null;
+          if (!setup.enabled || !setup.acknowledged || !setup.connected || !this.xaiPlanDue())
+            return null;
           return (reading) => this.saveXaiPlan(reading, setup.revision);
         },
         metered: (turn) => this.saveXaiTurn(turn),
@@ -2638,9 +2639,7 @@ export class Controller {
 
   /** The one-minute rule for every plan read. Asking marks the time. */
   private xaiPlanDue() {
-    const setup = this.store.xaiSetup();
     const now = Date.parse(this.now());
-    if (setup.planReading === false) return false;
     if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS)
       return false;
     this.xaiPlanTriedAt = now;
@@ -2649,13 +2648,12 @@ export class Controller {
 
   /**
    * A reading replaces the last one. A failed or unparsed read clears it, so the card falls back
-   * to token counts with no error line (ADR 0082). The switch turned off during the turn wins.
+   * to token counts with no error line (ADR 0082).
    * Usage writes leave the revision alone, so a turn ending mid Connect does not void it.
    */
   private saveXaiPlan(reading: XaiPlanReading | null, revision: number) {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
-      if (current.planReading === false) return;
       // A reply that lands after a disconnect, a failed check or a new connection belongs to the
       // connection before it, so it is dropped.
       if (!current.connected || current.revision !== revision) return;
@@ -2773,6 +2771,19 @@ export class Controller {
   }
 
   private async connectXaiOnce(): Promise<CommandResult> {
+    const setup = this.store.xaiSetup();
+    const stale = () => this.closed || this.store.xaiSetup().revision !== setup.revision;
+    const changed = {
+      outcome: 'blocked',
+      reason: 'setup-changed',
+      next: 'Check the current connection and try again.',
+    } as const;
+    if (!setup.enabled || !setup.acknowledged)
+      return {
+        outcome: 'blocked',
+        reason: 'terms-pending',
+        next: 'Enable and acknowledge the Grok preview in Settings, then Connect Grok.',
+      };
     const found = this.findXai();
     this.xaiSeen = { at: Date.parse(this.now()), found };
     const client = found.client;
@@ -2791,19 +2802,6 @@ export class Controller {
         next: error instanceof Error ? error.message : found.line,
       });
     }
-    const setup = this.store.xaiSetup();
-    const stale = () => this.closed || this.store.xaiSetup().revision !== setup.revision;
-    const changed = {
-      outcome: 'blocked',
-      reason: 'setup-changed',
-      next: 'Check the current connection and try again.',
-    } as const;
-    if (!setup.acknowledged)
-      return {
-        outcome: 'blocked',
-        reason: 'terms-pending',
-        next: 'Acknowledge the Grok preview in Settings, then Connect Grok.',
-      };
     try {
       const connected = await connectXai({
         client,
@@ -2822,19 +2820,17 @@ export class Controller {
           proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
           capabilities: connected.capabilities,
-          // A new reading replaces the old one. A skipped or unanswered lookup keeps the reading
+          // A new reading replaces the old one. A skipped lookup keeps the reading
           // only when the same copy of the client is still connected. Another copy, or a new
           // connection, starts with no reading.
-          ...(current.planReading === false
-            ? {}
-            : connected.plan !== null
-              ? { usage: connected.plan }
-              : connected.planAsked
-                ? // The client was asked and gave no reading, so the old one is cleared (ADR 0082).
-                  { usage: null }
-                : current.connected && current.client?.sha256 === client.sha256
-                  ? {}
-                  : { usage: null }),
+          ...(connected.plan !== null
+            ? { usage: connected.plan }
+            : connected.planAsked
+              ? // The client was asked and gave no reading, so the old one is cleared (ADR 0082).
+                { usage: null }
+              : current.connected && current.client?.sha256 === client.sha256
+                ? {}
+                : { usage: null }),
           probe:
             `Self-test of ${client.version}: initialize, sign-in with ${connected.method} and a new session answered, with no prompt.`.slice(
               0,
@@ -2939,13 +2935,6 @@ export class Controller {
           ...current,
           enabled: command.payload.enabled,
           acknowledged: command.payload.acknowledged,
-          ...(command.payload.planReading === undefined
-            ? {}
-            : {
-                planReading: command.payload.planReading,
-                // Off drops the reading, so the card shows token counts and no stale plan.
-                ...(command.payload.planReading ? {} : { usage: null }),
-              }),
           revision: current.revision + 1,
         });
         // Onboarding reads the catalog only on this event, so without it the switch stayed off.
@@ -3867,12 +3856,15 @@ export class Controller {
       case 'AddConnection':
       case 'AssignConnection':
       case 'UnassignConnection':
+      case 'SetShowOnRail':
       case 'SetKeepConnected':
       case 'DisconnectConnection':
       case 'ForgetConnection':
       case 'SetApiBudget':
       case 'SetApiBudgetCap':
-        return connectionsCommand(this.connections(), command, effects);
+        return connectionsCommand(this.connections(), command, effects, () =>
+          this.chatRuntime?.activeRoutes(),
+        );
       case 'ReadWritingRules':
         return {
           outcome: 'applied',

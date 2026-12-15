@@ -11,6 +11,7 @@ import {
   type ConnectionFamily,
   type ConnectionRole,
   type ConnectionsRead,
+  countedMicros,
   MAX_CONNECTIONS,
   routeFor,
   type Spend,
@@ -58,18 +59,6 @@ export function connectionRefusal(
       api ? CONNECTION_COPY.signInChanged : `${name} reports another billing mode. Reconnect it.`,
     );
   return null;
-}
-
-/**
- * What one spend counts against an API budget, in millionths of a US dollar: what the client
- * reported plus what it or a price table estimated. Stopping on a generous estimate is the safer
- * error, so an estimate counts in full. A turn nobody priced counts nothing, since nobody knows
- * its cost, and an amount in another currency counts nothing for the same reason.
- */
-export function countedMicros(spend: Spend | null): number {
-  const usd = (part: { amountMicros: number; currency: string } | null | undefined) =>
-    part?.currency === 'USD' ? part.amountMicros : 0;
-  return spend ? addMicros(usd(spend.reported), usd(spend.estimated)) : 0;
 }
 
 /** A spend with any amount in another currency turned into one more unreported turn. */
@@ -641,6 +630,13 @@ export class Connections {
     this.store.deleteConnectionAssignments(taskId, role, family);
   }
 
+  setShowOnRail(connectionId: string, choice: boolean | null) {
+    const connection = this.find(connectionId);
+    if (choice === null) delete connection.showOnRail;
+    else connection.showOnRail = choice;
+    this.put(connection);
+  }
+
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
     const connection = this.find(connectionId);
     return this.put({ ...connection, keepConnected });
@@ -780,6 +776,7 @@ export type ConnectionsCommand = Extract<
       | 'AddConnection'
       | 'AssignConnection'
       | 'UnassignConnection'
+      | 'SetShowOnRail'
       | 'SetKeepConnected'
       | 'DisconnectConnection'
       | 'ForgetConnection'
@@ -796,6 +793,7 @@ export const connectionMutations = [
   'AddConnection',
   'AssignConnection',
   'UnassignConnection',
+  'SetShowOnRail',
   'SetKeepConnected',
   'DisconnectConnection',
   'ForgetConnection',
@@ -812,6 +810,7 @@ export function connectionsCommand(
   connections: Connections,
   command: ConnectionsCommand,
   effects: (() => void)[],
+  activeRoutes?: () => ConnectionsRead['activeRoutes'],
 ): CommandResult {
   try {
     if (command.command === 'ReadConnections')
@@ -819,6 +818,9 @@ export function connectionsCommand(
         outcome: 'applied',
         data: {
           kind: 'connections',
+          ...(command.actor?.kind === 'desktop' && !command.payload.taskId
+            ? { activeRoutes: activeRoutes?.() ?? [] }
+            : {}),
           ...connections.read(command.payload.taskId, command.actor?.kind === 'desktop'),
         },
       };
@@ -842,6 +844,8 @@ export function connectionsCommand(
       );
     else if (command.command === 'UnassignConnection')
       connections.unassign(command.payload.taskId, command.payload.role, command.payload.family);
+    else if (command.command === 'SetShowOnRail')
+      connections.setShowOnRail(command.payload.connectionId, command.payload.showOnRail);
     else if (command.command === 'SetKeepConnected')
       connections.setKeepConnected(command.payload.connectionId, command.payload.keepConnected);
     else if (command.command === 'DisconnectConnection')

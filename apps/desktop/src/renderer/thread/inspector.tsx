@@ -55,8 +55,9 @@ import {
   permissionInfo,
   permissionPolicies,
 } from '../settings/preferences.ts';
+import { ApiSpendSummary } from '../settings/provider-accounts.tsx';
 import { useProviderActions } from '../settings/provider-actions.ts';
-import { useCatalog } from '../settings/use-catalog.ts';
+import { useCatalog, useConnections } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
 import { projectUsagePresentation, usageCardFamily, xaiUsageCards } from '../usage-presentation.ts';
 import { AccountChoice, ApiBilling, useCrewBilling } from './api-billing.tsx';
@@ -285,6 +286,7 @@ function UsageTab({
   preview: boolean;
 }) {
   const { catalog } = useCatalog(source, header);
+  const connections = useConnections(source, header);
   const now = useUsageClock(header?.usage ?? [], preview);
   // The same quota commands the Settings cards send. The workspace reads its snapshot again on
   // the reader events they cause, so the gauges below update without a reload here.
@@ -333,6 +335,7 @@ function UsageTab({
   );
   return (
     <>
+      <ApiSpendSummary read={connections} />
       {notes.map((note) => (
         <p key={note} className="th-muted" role="status">
           {note}

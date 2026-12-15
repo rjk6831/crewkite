@@ -4,12 +4,9 @@ import type { XaiResolution } from './profile.ts';
 type Remaining = ChatCatalogEntry['remaining'][number];
 type ClientStatus = NonNullable<ChatCatalogEntry['client']>;
 
-/**
- * The plan reading as one weekly window. The switch off, not connected, no reading, or a reset
- * that has passed shows none, so a stale reading never reads as current.
- */
+/** Only the connected client can supply a current weekly window. */
 export function xaiRemaining(setup: XaiSetup | undefined, nowMs: number): Remaining[] {
-  const usage = setup?.planReading === false || setup?.connected !== true ? null : setup?.usage;
+  const usage = setup?.connected ? setup.usage : null;
   if (!usage || Date.parse(usage.resetsAt) <= nowMs) return [];
   return [
     {

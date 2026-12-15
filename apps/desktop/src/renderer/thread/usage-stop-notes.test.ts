@@ -46,21 +46,9 @@ test('the note has an id the stop row can point to', () => {
   assert.equal(stopNoteId('crew-xai'), 'crew-xai-unreported');
 });
 
-test('a Grok stop with Read plan usage off says the switch is off', () => {
-  const notes = xaiStopNotes(read(entry('xai', { enabled: true, planReading: false })));
-  assert.match(notes.xai ?? '', /Read plan usage is off in Settings/);
-  assert.doesNotMatch(notes.xai ?? '', /does not hand/);
-  assert.match(notes.xai ?? '', /\/usage/);
-});
-
 test('a Grok stop offers a retry without assuming a read is in progress', () => {
-  for (const extra of [{}, { planReading: true }]) {
-    const notes = xaiStopNotes(read(entry('xai', { enabled: true, ...extra })));
-    assert.match(notes.xai ?? '', /No current Grok plan reading/);
-    assert.match(notes.xai ?? '', /When connected, use Check again in Settings/);
-    assert.doesNotMatch(
-      notes.xai ?? '',
-      /pending|waiting|does not hand|not reported by the client/i,
-    );
-  }
+  const notes = xaiStopNotes(read(entry('xai', { enabled: true })));
+  assert.match(notes.xai ?? '', /No current Grok plan reading/);
+  assert.match(notes.xai ?? '', /When connected, use Check again in Settings/);
+  assert.doesNotMatch(notes.xai ?? '', /pending|waiting|does not hand|not reported by the client/i);
 });

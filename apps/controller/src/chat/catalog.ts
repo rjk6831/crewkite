@@ -295,7 +295,6 @@ function xai(input: ChatCatalogInput): Entry {
     defaultModel: connected ? (models[0]?.model ?? null) : null,
     ...withClient(xaiClientStatus(setup, connected, input.xaiDetected)),
     metered: xaiMetered(setup, input.nowMs),
-    planReading: setup?.planReading !== false,
     reason: !enabled
       ? null
       : !acknowledged
@@ -305,8 +304,8 @@ function xai(input: ChatCatalogInput): Entry {
           : (input.xaiDetected ? input.xaiDetected.client : hasClient)
             ? 'connect-required'
             : 'client-missing',
-    // The plan reading from the client's billing method, a Preview behind a switch (ADR 0082).
-    remaining: xaiRemaining(setup, input.nowMs),
+    // The client reports one weekly window (ADR 0082).
+    remaining: connected ? xaiRemaining(setup, input.nowMs) : [],
   };
 }
 

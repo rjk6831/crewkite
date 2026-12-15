@@ -492,8 +492,7 @@ test('a usage window is labelled by a length it reports, and an unlabelled one s
   }
 });
 
-// Claim: a saved Grok plan reading is one weekly window. A passed reset or the switch off shows none.
-test('a Grok plan reading is one weekly window until its reset passes or the switch turns off', () => {
+test('a saved weekly reading lasts until reset even with an old Preview flag', () => {
   const nowMs = Date.parse('2026-12-07T00:00:00.000Z');
   const usage = {
     remainingPercent: 57.5,
@@ -538,6 +537,6 @@ test('a Grok plan reading is one weekly window until its reset passes or the swi
     },
   ]);
   assert.deepEqual(remaining(null), []);
-  assert.deepEqual(remaining(usage, false), []);
+  assert.deepEqual(remaining(usage, false), remaining(usage));
   assert.deepEqual(remaining(usage, true, Date.parse(usage.resetsAt)), []);
 });

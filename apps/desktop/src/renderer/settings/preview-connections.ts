@@ -394,7 +394,9 @@ export function connectionsPreview(
             ? new Promise((resolve) => setTimeout(() => resolve(applied()), CHECK_MS))
             : gone;
         case 'SetShowOnRail':
-          return change(id, { showOnRail: payload.showOnRail === true });
+          return change(id, {
+            showOnRail: payload.showOnRail === null ? undefined : payload.showOnRail === true,
+          });
         case 'SetCreditSpending':
           // Only a second account's own switch is answered here. The family's goes to the catalog.
           return typeof id === 'string'

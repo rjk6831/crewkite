@@ -833,6 +833,11 @@ export class ChatService {
   private readonly timeZone: string;
   private readonly soloBefore = new Map<string, string>();
   private readonly live = new Map<string, LiveTurn>();
+
+  activeRoutes(): ChatGrantRoute[] {
+    return [...new Set([...this.live.values()].map((turn) => turn.route))];
+  }
+
   /** Thread folders still being removed after their delete answered. */
   private readonly removing = new Set<Promise<void>>();
   /** The hash of the notes each open turn started with, for the session the turn leaves. */

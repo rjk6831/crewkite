@@ -1798,8 +1798,6 @@ export const SetCreditSpendingPayloadSchema = z.strictObject({
 export const SetXaiPreviewPayloadSchema = z.strictObject({
   enabled: z.boolean(),
   acknowledged: z.boolean(),
-  /** The Read plan usage switch. Missing leaves it as it was. */
-  planReading: z.boolean().optional(),
 });
 /** Connect runs initialize, cached_token and session/new. It sends no prompt. */
 export const ConnectXaiPayloadSchema = z.strictObject({});
@@ -1876,8 +1874,6 @@ export const ChatCatalogEntrySchema = z.strictObject({
   lastTurnStats: ChatTurnStatsSchema.nullable().optional(),
   /** CrewKite's own count of this family's turns. Grok only, where the plan may go unread. */
   metered: ChatMeteredSchema.optional(),
-  /** The Read plan usage switch. Grok only (ADR 0082). */
-  planReading: z.boolean().optional(),
   /**
    * MIME patterns such as `image/*` or `application/pdf` the client reports it takes natively.
    * Null when the client reports nothing.
