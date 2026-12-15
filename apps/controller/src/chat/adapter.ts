@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   BillingMode,
   ChatAttachment,
+  ChatCatalogEntry,
   ChatFailure,
   ChatFamily,
   ChatModelSelection,
@@ -127,6 +128,11 @@ export type ChatTurnRequest = Readonly<{
    * started, in percent left. Null or absent when there is no reading.
    */
   allowanceLeft?: number | null;
+  /** One notice for the account that ran this turn, using its latest readings. */
+  allowanceNotice?: (
+    model: string,
+    updates: ChatCatalogEntry['remaining'],
+  ) => { level: 'info' | 'warning'; message: string } | null;
   /** Wall-clock budget for the whole turn, in milliseconds. */
   deadlineMs: number;
   /** Environment for the native client: HOME, PATH and what the profile already resolved. */
