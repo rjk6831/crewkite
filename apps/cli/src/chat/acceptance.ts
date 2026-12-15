@@ -475,8 +475,8 @@ export const CHECKS: readonly Check[] = [
     id: 'sign-out-then-run',
     title: 'Account 1 runs after account 2 signs out',
     look: 'A turn on account 1 right after account 2 is forgotten. Run it on macOS and again on Linux. The record keeps the platform.',
-    pass: 'The turn ends done on account 1 with no failure.',
-    fail: 'The turn fails, stops, or runs on another route.',
+    pass: 'The second accounts disappear before the turn. It finishes on account 1 of a provider whose second account was removed.',
+    fail: 'A second account remains, or the turn fails, stops, or runs on another route.',
     thread: true,
     moves: [
       [
@@ -489,21 +489,26 @@ export const CHECKS: readonly Check[] = [
     judge(snapshots) {
       const last = snapshots.at(-1) as Snapshot;
       if (!last.thread) return noThread;
-      const known = new Set(providerTurns(snapshots.at(-2) as Snapshot).map((turn) => turn.id));
+      const [start, after] = snapshots as [Snapshot, Snapshot, Snapshot];
+      const present = FAMILIES.filter((family) => accountTwo(start, family));
+      const remaining = FAMILIES.filter((family) => accountTwo(after, family));
+      const known = new Set(providerTurns(after).map((turn) => turn.id));
       const added = providerTurns(last).filter((turn) => !known.has(turn.id));
       const ended = added.filter((turn) => turn.endedAt);
-      const fine =
-        ended.length > 0 &&
-        ended.every(
-          (turn) =>
-            turn.state === 'done' &&
-            !turn.failure &&
-            routeOf(turn, last.connections) === 'account 1',
-        );
+      const fine = ended.every(
+        (turn) =>
+          turn.state === 'done' && !turn.failure && routeOf(turn, last.connections) === 'account 1',
+      );
       const left = FAMILIES.filter((family) => accountTwo(last, family));
+      const recovered = present.some((family) =>
+        ended.some((turn) => turn.selection.family === family),
+      );
+      const failed = remaining.length > 0 || left.length > 0 || !fine;
       return {
-        suggest: !ended.length ? null : fine ? 'pass' : 'fail',
+        suggest: failed ? 'fail' : recovered && added.length === ended.length ? 'pass' : null,
         lines: [
+          `Second accounts before removal: ${present.join(', ') || 'none'}.`,
+          `Second accounts before the turn: ${remaining.join(', ') || 'none'}.`,
           `New turns that ended: ${ended.length}.`,
           ...ended.map(
             (turn) =>

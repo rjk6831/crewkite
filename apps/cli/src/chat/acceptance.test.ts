@@ -457,6 +457,40 @@ const suggestions: [string, string, Frame[], 'pass' | 'fail' | null][] = [
     [{}, { connections: [openaiTwo] }],
     'pass',
   ],
+  [
+    'the first account works after both second accounts are removed',
+    'sign-out-then-run',
+    [{ connections: [secondAnthropic, openaiTwo] }, {}, { turns: [builder] }],
+    'pass',
+  ],
+  [
+    'a successful turn cannot prove removal when no second account was present',
+    'sign-out-then-run',
+    [{}, {}, { turns: [builder] }],
+    null,
+  ],
+  [
+    'one second account still exists when the first account sends',
+    'sign-out-then-run',
+    [
+      { connections: [secondAnthropic, openaiTwo] },
+      { connections: [openaiTwo] },
+      { turns: [builder] },
+    ],
+    'fail',
+  ],
+  [
+    'the second account returns before the final read',
+    'sign-out-then-run',
+    [{ connections: [secondAnthropic] }, {}, { connections: [secondAnthropic], turns: [builder] }],
+    'fail',
+  ],
+  [
+    'an unrelated first account cannot prove recovery',
+    'sign-out-then-run',
+    [{ connections: [openaiTwo] }, {}, { turns: [builder] }],
+    null,
+  ],
   // The reads show spend and never the refusal, so the verdict stays mine either way.
   ['spend reached the budget', 'api-budget-stop', [budget(520000)], null],
   ['spend short of the budget', 'api-budget-stop', [budget(100000)], null],
