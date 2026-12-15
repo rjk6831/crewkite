@@ -77,6 +77,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0077](0077-a-plan-lane-can-run-on-its-own-account-set.md) | Let a plan lane run on its own account set, chosen on the plan card before Run | Accepted |
 | [0078](0078-a-selection-names-the-bytes-it-pointed-at.md) | A selection in a message names the bytes it pointed at, by hash and range | Proposed |
 | [0079](0079-google-connection-notice.md) | Drop the Google opt-in now that the terms allow ACP | Accepted |
+| [0081](0081-review-the-merged-plan.md) | Review the merged plan before the crew finishes | Proposed |
 | [0082](0082-read-the-grok-plan-as-a-preview.md) | Read the Grok plan as a Preview, and count every Grok turn | Accepted |
 
 ## Writing a new record

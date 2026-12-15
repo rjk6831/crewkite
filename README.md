@@ -71,7 +71,7 @@ OpenAI compatibility follows its protocol checks and replies; version 0.133.0 in
 
 ## Platforms
 
-- macOS on Apple silicon runs all four families.
+- macOS on Apple silicon runs OpenAI, Anthropic, Google and Local. [Grok Build](docs/providers.md#grok-build-preview) is an optional Preview.
 - Linux x64 and arm64 run OpenAI, Anthropic and Local in a preview. Google, task writers, formatting and verification stay on macOS for now.
 - Windows does not run CrewKite yet.
 
@@ -99,7 +99,7 @@ Google permits third-party interfaces to its unmodified agent over ACP. Connect 
 The [roadmap](docs/roadmap.md) tracks work after 1.0.0. Checklist work for loops and report runs are in the build and switched off.
 
 - A Google API route inside Google's terms, and the full model list for Anthropic.
-- Grok (xAI) as the other choice for the G row. Grok's own coding client speaks the same protocol as the Google route and signs in with your xAI subscription, so it would bring a fourth subscription family to Linux and to people who skip the Google route. It ships after I review xAI's terms and qualify Grok on macOS and Linux.
+- Qualify Grok Build on macOS and Linux before lifting the Preview label.
 - Windows, once the port above is done.
 - Google on Linux, plus Linux task writers, formatting and verification.
 - Large repository work off the controller's main thread, and per-hunk review for large files.
