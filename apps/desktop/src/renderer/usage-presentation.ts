@@ -674,15 +674,14 @@ export function railDetail(
       name,
       `${tokensSaid(row.metered.today)} and ${turnText(row.metered.today.turns)} in CrewKite today`,
       ...dollarParts(row.metered),
-      row.planOff ? XAI_PLAN_OFF : 'plan allowance not reported by the client',
-      '/usage in grok shows the plan',
+      ...(row.planOff ? [XAI_PLAN_OFF, '/usage in grok shows the plan'] : [XAI_PLAN_PENDING_SHORT]),
     ].join(SEP);
   if (row.unreported)
     return (
       row.family === 'xai'
         ? row.planOff
           ? [name, XAI_PLAN_OFF, '/usage in grok shows the plan']
-          : [name, 'usage not reported by the client', 'see /usage in grok']
+          : [name, XAI_PLAN_PENDING_SHORT]
         : [name, 'usage not reported']
     ).join(SEP);
   const left = tightest(row);
@@ -765,11 +764,15 @@ export type RailFamily = {
 };
 
 /**
- * Why Grok has no reading. On 1.0.106 `grok usage` reads the plan limit only through Grok's
- * background service, and on the route CrewKite starts it refuses and points to /usage.
+ * Why Grok shows no plan reading while Read plan usage is on. Turning the switch back on drops
+ * the old reading, and the next read waits for a turn or Check again, at most once a minute. A
+ * skipped or failed read also leaves none. The tokens shown meanwhile are CrewKite's own count.
  */
-export const XAI_USAGE_UNREPORTED =
-  'The Grok client does not hand its plan usage to CrewKite. Run /usage inside grok to see it.';
+export const XAI_PLAN_PENDING =
+  'Waiting for the next Grok plan reading. Check again in a minute to read it now.';
+
+/** The same state in the rail tooltip, beside CrewKite's own counts. */
+export const XAI_PLAN_PENDING_SHORT = 'plan reading pending, Check again in a minute';
 
 /** Why there is no plan reading when the person turned Read plan usage off. */
 export const XAI_PLAN_OFF = 'Read plan usage is off in Settings';
@@ -818,7 +821,7 @@ export function xaiUsageCards(
   const missing =
     entry?.planReading === false
       ? `${XAI_PLAN_OFF}. Run /usage inside grok to see the plan.`
-      : XAI_USAGE_UNREPORTED;
+      : XAI_PLAN_PENDING;
   if (!weekly || weekly.percent === null)
     return [
       {

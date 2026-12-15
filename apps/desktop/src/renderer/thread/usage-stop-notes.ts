@@ -1,12 +1,12 @@
 import type { ChatCatalogRead, MeteredFamily } from '@crewkite/contracts';
-import { XAI_PLAN_OFF, XAI_USAGE_UNREPORTED } from '../usage-presentation.ts';
+import { XAI_PLAN_OFF, XAI_PLAN_PENDING } from '../usage-presentation.ts';
 
 /** What the Crew tab says beside a provider's usage stop, keyed by provider. */
 export type StopNotes = Partial<Record<MeteredFamily, string>>;
 
 /**
  * Grok's stop has no allowance to count down. When the enabled preview reports no window, the stop
- * says so and points to /usage. That is a different fact from the forecast having too little
+ * says why: the switch is off, or the next plan reading is still pending. That is a different fact from the forecast having too little
  * history, so the forecast line stays as it is. A reported window or any other provider adds
  * nothing.
  */
@@ -17,7 +17,7 @@ export function xaiStopNotes(catalog: ChatCatalogRead | null): StopNotes {
     xai:
       grok.planReading === false
         ? `${XAI_PLAN_OFF}. Run /usage inside grok to see the plan.`
-        : XAI_USAGE_UNREPORTED,
+        : XAI_PLAN_PENDING,
   };
 }
 

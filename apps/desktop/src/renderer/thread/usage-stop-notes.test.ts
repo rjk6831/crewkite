@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatCatalogRead } from '@crewkite/contracts';
-import { XAI_USAGE_UNREPORTED } from '../usage-presentation.ts';
+import { XAI_PLAN_PENDING } from '../usage-presentation.ts';
 import { stopNoteId, xaiStopNotes } from './usage-stop-notes.ts';
 
 type Entry = ChatCatalogRead['families'][number];
@@ -27,8 +27,7 @@ const read = (...families: Entry[]) => ({ families }) as ChatCatalogRead;
 
 test('the Crew tab explains a Grok stop when the enabled preview reports no window', () => {
   const notes = xaiStopNotes(read(entry('xai', { enabled: true })));
-  assert.equal(notes.xai, XAI_USAGE_UNREPORTED);
-  assert.ok(XAI_USAGE_UNREPORTED.includes('/usage'));
+  assert.equal(notes.xai, XAI_PLAN_PENDING);
   assert.deepEqual(Object.keys(notes), ['xai']);
 });
 
@@ -52,4 +51,13 @@ test('a Grok stop with Read plan usage off says the switch is off', () => {
   assert.match(notes.xai ?? '', /Read plan usage is off in Settings/);
   assert.doesNotMatch(notes.xai ?? '', /does not hand/);
   assert.match(notes.xai ?? '', /\/usage/);
+});
+
+test('a Grok stop with plan reading on and no reading yet says the plan reading is pending', () => {
+  for (const extra of [{}, { planReading: true }]) {
+    const notes = xaiStopNotes(read(entry('xai', { enabled: true, ...extra })));
+    assert.match(notes.xai ?? '', /Waiting for the next Grok plan reading/);
+    assert.match(notes.xai ?? '', /Check again in a minute/);
+    assert.doesNotMatch(notes.xai ?? '', /does not hand|not reported by the client/);
+  }
 });

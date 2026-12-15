@@ -1181,7 +1181,7 @@ test('Grok shows tokens and dollars with no plan reading, and the Preview plan g
   const sentence = railDetail(counted, null, null);
   assert.equal(
     sentence,
-    'Grok \u00b7 41k tokens and 12 turns in CrewKite today \u00b7 $0.48 today \u00b7 last turn $0.04 \u00b7 plan allowance not reported by the client \u00b7 /usage in grok shows the plan',
+    'Grok \u00b7 41k tokens and 12 turns in CrewKite today \u00b7 $0.48 today \u00b7 last turn $0.04 \u00b7 plan reading pending, Check again in a minute',
   );
   assert.doesNotMatch(`${sentence} ${counted.consumption}`, /%/);
   const resetsAt = new Date(now + 4 * 86_400_000).toISOString();
@@ -1268,7 +1268,7 @@ test('the rail detail sentence says what is known for each state', () => {
       'grok unreported',
       { ...row('openai', { unreported: true }), family: 'xai' },
       null,
-      'Grok \u00b7 usage not reported by the client \u00b7 see /usage in grok',
+      'Grok \u00b7 plan reading pending, Check again in a minute',
     ],
     ['local', row('local'), 'qwen', 'Local \u00b7 qwen \u00b7 no allowance'],
   ];
@@ -1523,7 +1523,7 @@ test('Grok fallback names the switch when plan reading is off, and marks partial
   assert.match(offSentence, /\/usage in grok shows the plan/);
   const missing = entry({});
   assert.ok(missing);
-  assert.match(railDetail(missing, null, null), /plan allowance not reported by the client/);
+  assert.match(railDetail(missing, null, null), /plan reading pending/);
   assert.deepEqual(off.consumptionForms, ['41k tok today', '41k tok', '41k']);
   const [offCard] = xaiUsageCards({ remaining: [], planReading: false, metered: off.metered });
   assert.match(offCard?.emptyText ?? '', /Read plan usage is off in Settings/);
@@ -1550,4 +1550,74 @@ test('Grok fallback names the switch when plan reading is off, and marks partial
   assert.ok(partial);
   assert.match(railDetail(partial, null, null), /at least 20k tokens and 3 turns/);
   assert.match(railDetail(partial, null, null), /at least \$0\.10 today/);
+});
+
+// Claim: with Grok connected, Read plan usage on and no plan reading yet, the card and the rail
+// tooltip say a reading is pending. They never say the client does not hand its usage over, which
+// stopped being true when the plan reader came back.
+test('Grok with plan reading on and no reading yet says the plan reading is pending', () => {
+  const now = Date.parse('2026-12-15T13:00:00.000Z');
+  const metered = {
+    today: { turns: 1, tokens: 21_300, ms: 9_000, costTicks: 400_000_000 },
+    week: { turns: 1, tokens: 21_300, ms: 9_000, costTicks: 400_000_000 },
+    lastTurnTicks: 400_000_000,
+  };
+  const row = (extra: Record<string, unknown>) =>
+    railFamilies(
+      {
+        families: [
+          {
+            family: 'xai',
+            connected: true,
+            reason: null,
+            models: [],
+            defaultModel: null,
+            remaining: [],
+            readAt: null,
+            accepts: null,
+            optional: true,
+            enabled: true,
+            ...extra,
+          },
+        ],
+      } as never,
+      now,
+    ).find((value) => value.family === 'xai');
+
+  // After Read plan usage is turned off and back on, the switch is on and the reading is gone.
+  for (const planReading of [undefined, true]) {
+    const extra = planReading === undefined ? {} : { planReading };
+    const [card] = xaiUsageCards({ remaining: [], metered, ...extra });
+    const text = card?.emptyText ?? '';
+    assert.match(text, /21k tokens and 1 turn in CrewKite today, \$0\.04/);
+    assert.match(text, /Waiting for the next Grok plan reading/);
+    assert.match(text, /Check again in a minute/);
+    assert.doesNotMatch(text, /does not hand|not reported by the client/);
+    assert.doesNotMatch(text, /%/);
+    const [bare] = xaiUsageCards({ remaining: [], ...extra });
+    assert.match(bare?.emptyText ?? '', /Waiting for the next Grok plan reading/);
+    assert.doesNotMatch(bare?.emptyText ?? '', /does not hand/);
+
+    const counted = row({ metered, ...extra });
+    assert.ok(counted);
+    assert.equal(counted.consumption, '21k tok today');
+    const sentence = railDetail(counted, null, null);
+    assert.match(sentence, /21k tokens and 1 turn in CrewKite today/);
+    assert.match(sentence, /plan reading pending/);
+    assert.match(sentence, /Check again in a minute/);
+    assert.doesNotMatch(sentence, /does not hand|not reported by the client/);
+    assert.doesNotMatch(sentence, /%/);
+  }
+
+  // A Grok row without CrewKite's counts says the same, and the switch off keeps its own words.
+  const plain = row({});
+  assert.ok(plain);
+  assert.doesNotMatch(railDetail(plain, null, null), /does not hand|not reported by the client/);
+  assert.match(railDetail(plain, null, null), /plan reading pending/);
+  const off = row({ metered, planReading: false });
+  assert.ok(off);
+  assert.match(railDetail(off, null, null), /Read plan usage is off in Settings/);
+  const [offCard] = xaiUsageCards({ remaining: [], planReading: false, metered });
+  assert.match(offCard?.emptyText ?? '', /Read plan usage is off in Settings/);
+  assert.doesNotMatch(offCard?.emptyText ?? '', /Waiting for the next Grok plan reading/);
 });
