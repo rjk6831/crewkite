@@ -38,6 +38,7 @@ test('a closing fix runs the merge gate once and a failure stops the plan with i
 }, async (t) => {
   const plan = await lanePlan(t, {
     slices: 1,
+    request: 'Fix a.txt only. Leave tests unchanged. Do not commit.',
     gate: () =>
       "if (readFileSync('a.txt', 'utf8') === 'broken') { console.log('total is missing'); process.exitCode = 1; }",
     openai: [
@@ -54,7 +55,13 @@ test('a closing fix runs the merge gate once and a failure stops the plan with i
     ['final-review', 'final-review', 'closing-fix'],
   );
   assert.match(plan.openai.requests.at(-2)?.prompt ?? '', /Return only the missing Findings: N/);
-  assert.match(plan.openai.requests.at(-1)?.prompt ?? '', /The total omits tax/);
+  const repair = plan.openai.requests.at(-1)?.prompt ?? '';
+  assert.match(
+    repair,
+    /Person \[instruction\]:\nFix a\.txt only\. Leave tests unchanged\. Do not commit\.$/,
+  );
+  assert.match(repair, /The total omits tax/);
+  assert.match(repair, /Leave conflicting findings alone/);
   assert.equal(plan.local.requests.length, 0);
   assert.deepEqual(
     plan.runs().map(([trigger, status]) => [trigger, status]),
