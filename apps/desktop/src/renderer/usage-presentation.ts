@@ -674,14 +674,14 @@ export function railDetail(
       name,
       `${tokensSaid(row.metered.today)} and ${turnText(row.metered.today.turns)} in CrewKite today`,
       ...dollarParts(row.metered),
-      ...(row.planOff ? [XAI_PLAN_OFF, '/usage in grok shows the plan'] : [XAI_PLAN_PENDING_SHORT]),
+      ...(row.planOff ? [XAI_PLAN_OFF, '/usage in grok shows the plan'] : [XAI_PLAN_MISSING_SHORT]),
     ].join(SEP);
   if (row.unreported)
     return (
       row.family === 'xai'
         ? row.planOff
           ? [name, XAI_PLAN_OFF, '/usage in grok shows the plan']
-          : [name, XAI_PLAN_PENDING_SHORT]
+          : [name, XAI_PLAN_MISSING_SHORT]
         : [name, 'usage not reported']
     ).join(SEP);
   const left = tightest(row);
@@ -763,16 +763,11 @@ export type RailFamily = {
   planOff?: boolean;
 };
 
-/**
- * Why Grok shows no plan reading while Read plan usage is on. Turning the switch back on drops
- * the old reading, and the next read waits for a turn or Check again, at most once a minute. A
- * skipped or failed read also leaves none. The tokens shown meanwhile are CrewKite's own count.
- */
-export const XAI_PLAN_PENDING =
-  'Waiting for the next Grok plan reading. Check again in a minute to read it now.';
+// The catalog exposes the same empty window before a read and after an unusable reply.
+export const XAI_PLAN_MISSING =
+  'No current Grok plan reading. When connected, use Check again in Settings. Reads are limited to once a minute.';
 
-/** The same state in the rail tooltip, beside CrewKite's own counts. */
-export const XAI_PLAN_PENDING_SHORT = 'plan reading pending, Check again in a minute';
+const XAI_PLAN_MISSING_SHORT = 'no current plan reading, use Check again';
 
 /** Why there is no plan reading when the person turned Read plan usage off. */
 export const XAI_PLAN_OFF = 'Read plan usage is off in Settings';
@@ -821,7 +816,7 @@ export function xaiUsageCards(
   const missing =
     entry?.planReading === false
       ? `${XAI_PLAN_OFF}. Run /usage inside grok to see the plan.`
-      : XAI_PLAN_PENDING;
+      : XAI_PLAN_MISSING;
   if (!weekly || weekly.percent === null)
     return [
       {
