@@ -1751,6 +1751,12 @@ export class Store {
       .run(ApiBudgetMicrosSchema.parse(usdMicros), TimestampSchema.parse(at));
   }
 
+  // Without a reported identity, a reading belongs only to the proof that started it.
+  // A later proof of the same mode can be a different person in the same folder.
+  usageOwner(connection: Connection): string | number {
+    return connection.identity?.toLowerCase() ?? connection.proofGeneration;
+  }
+
   connections(): Connection[] {
     return this.bodies(
       ConnectionSchema,
@@ -1762,6 +1768,7 @@ export class Store {
   putConnection(record: Connection, at: string) {
     this.recordWrite();
     const value = ConnectionSchema.parse(record);
+    const previous = this.connection(value.connectionId);
     const result = this.db
       .prepare(
         `INSERT INTO connections(connection_id,family,billing_mode,body,created_at,updated_at) VALUES (?,?,?,?,?,?)
@@ -1787,6 +1794,8 @@ export class Store {
             epoch=epoch+(lower(identity)<>lower(excluded.identity))`,
         )
         .run(value.connectionId, value.identity);
+    if (previous && this.usageOwner(previous) !== this.usageOwner(value))
+      this.db.prepare('DELETE FROM connection_usage WHERE connection_id=?').run(value.connectionId);
   }
 
   /**

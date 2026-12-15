@@ -43,6 +43,7 @@ import {
   isSecondAccount,
   mismatchText,
   observedModeText,
+  openAccountSignIn,
   readinessText,
   SUBSCRIPTION_SIGNED_OUT,
   secondAccount,
@@ -57,7 +58,7 @@ const OPENAI_SIGN_IN_STEP =
   'Run this in your terminal and enter your API key when it asks, then choose Check sign-in.';
 const SECOND_ACCOUNT_NOTE =
   'A second account signs in through a profile of its own, and a limit on one account never moves work to the other on its own. An API connection runs only where you assign it in the Crew tab, and provider charges apply there.';
-type Note = { text: string; failed: boolean };
+type Note = { text: string; failed: boolean; untilReady?: boolean };
 const failed = (failure: unknown, fallback: string): Note => ({
   text: failure instanceof Error && failure.message ? failure.message : fallback,
   failed: true,
@@ -66,10 +67,9 @@ const failed = (failure: unknown, fallback: string): Note => ({
 /** What one account's usage reading says in a line. Unknown never reads as full. */
 export function usageText(usage: AccountUsage): string {
   if (usage.kind === 'unknown') return 'Usage not read yet.';
-  const reset = usage.resetsAt ? ` Resets ${shortTime(usage.resetsAt)}.` : '';
-  return usage.kind === 'capped'
-    ? `Limit reached in ${usage.label}.${reset}`
-    : `${usage.percent}% left in ${usage.label}.${reset}`;
+  const amount = usage.kind === 'capped' ? 'Limit reached' : `${usage.percent}% left`;
+  const reset = usage.resetsAt ? ` · Resets ${shortTime(usage.resetsAt)}` : '';
+  return `${usage.label ? `${usage.label} · ` : ''}${amount}${reset}`;
 }
 
 /**
@@ -102,6 +102,7 @@ export function ProviderAccounts({
   const heading = useRef<HTMLHeadingElement>(null);
   const name = familyName(family);
   const second = secondAccount(read, family);
+  const primaryIdentity = firstSignedIn && read?.primaryIdentities?.[family];
   const apis = (read?.connections ?? []).filter(
     (connection) => connection.family === family && isApiConnection(connection),
   );
@@ -170,8 +171,9 @@ export function ProviderAccounts({
                 <div className="st-field">
                   <span className="st-name">{accountName(name, 1)}</span>
                   <small className="st-hint">
+                    {primaryIdentity && <bdi className="st-identity">{primaryIdentity}</bdi>}
                     {CONNECTION_COPY.subscriptionLabel} ·{' '}
-                    {firstSignedIn ? 'Signed in' : 'Not signed in'} · The sign-in in this card
+                    {firstSignedIn ? 'Signed in' : 'Not signed in'}
                   </small>
                 </div>
               </div>
@@ -361,9 +363,7 @@ export function AccountRow({
       )
     : null;
   const status = [
-    connection.observedMode
-      ? `Client reports ${observedModeText(connection.observedMode)}`
-      : 'Not signed in',
+    connection.observedMode ? observedModeText(connection.observedMode) : 'Not signed in',
     readinessText[connection.readiness],
   ].join(' · ');
 
@@ -383,6 +383,7 @@ export function AccountRow({
       else if (answer.reason !== 'mode-mismatch' && answer.reason !== SUBSCRIPTION_SIGNED_OUT)
         setNote({
           text: answer.next ?? answer.reason ?? 'The sign-in could not be checked.',
+          untilReady: actions.signIn && answer.reason === 'signed-out',
           failed: true,
         });
     } catch (failure) {
@@ -395,16 +396,26 @@ export function AccountRow({
   async function signIn() {
     setWorking(true);
     setNote(null);
+    setSignedOut(null);
     try {
       const answer = await signInConnection(source, connection.connectionId);
-      setNote(
-        answer.outcome === 'applied' || answer.outcome === 'already-applied'
-          ? { text: 'Finish signing in in your browser, then choose Check sign-in.', failed: false }
-          : {
-              text: answer.next ?? answer.reason ?? 'The sign-in did not start.',
-              failed: true,
-            },
-      );
+      if (answer.outcome !== 'applied' && answer.outcome !== 'already-applied') {
+        setNote({
+          text: answer.next ?? answer.reason ?? 'The sign-in did not start.',
+          failed: true,
+        });
+        return;
+      }
+      const opened = await openAccountSignIn(answer.next, window.crewkite?.openLink);
+      setNote({
+        text: opened
+          ? 'Finish signing in through your browser, then choose Check sign-in.'
+          : line
+            ? 'The browser did not open. Choose Sign in from Terminal.'
+            : 'The browser did not open. Try Sign in again.',
+        failed: !opened,
+        untilReady: true,
+      });
     } catch (failure) {
       setNote(failed(failure, 'The sign-in did not start.'));
     } finally {
@@ -437,17 +448,15 @@ export function AccountRow({
             <span className="st-truncate" id={`${ids}-name`} title={name} tabIndex={0}>
               {second ? name : (connection.label ?? name)}
             </span>
-            {second && <span className="st-pill">{CONNECTION_COPY.preview}</span>}
+            {second && (
+              <span className="st-pill" title={CONNECTION_COPY.previewDetail}>
+                {CONNECTION_COPY.preview}
+              </span>
+            )}
           </span>
           <small className="st-hint">
             {second && connection.identity && (
-              <>
-                {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut text from the title */}
-                <span className="st-truncate st-identity" title={connection.identity} tabIndex={0}>
-                  {connection.identity}
-                </span>
-                {' · '}
-              </>
+              <bdi className="st-identity">{connection.identity}</bdi>
             )}
             {status}
           </small>
@@ -530,16 +539,21 @@ export function AccountRow({
           </div>
         )}
       </div>
-      {second && <small className="st-hint">{CONNECTION_COPY.previewDetail}</small>}
       {mismatch && <p className="st-error">{mismatchText(connection)}</p>}
-      {actions.copyLine && line && (
-        <SignInLine
-          line={line}
-          family={connection.family}
-          second={second}
-          focus={focusNew && !actions.signIn}
-        />
-      )}
+      {actions.copyLine &&
+        line &&
+        (actions.signIn ? (
+          <details className="st-hint">
+            <summary>Sign in from Terminal</summary>
+            <p>
+              Use one sign-in method at a time. If you started a browser sign-in, let it finish or
+              expire first.
+            </p>
+            <SignInLine line={line} family={connection.family} second={second} focus={false} />
+          </details>
+        ) : (
+          <SignInLine line={line} family={connection.family} second={second} focus={focusNew} />
+        ))}
       {second && connection.readiness === 'ready' && (
         <p className={shown.kind === 'capped' ? 'st-hint st-capped' : 'st-hint'} role="status">
           {usageText(shown)}
@@ -587,7 +601,7 @@ export function AccountRow({
           The client reads its sign-in. This can take 30 seconds.
         </p>
       )}
-      {note && (
+      {note && (!note.untilReady || connection.readiness !== 'ready') && (
         <p role="status" className={note.failed ? 'st-error' : 'st-hint'}>
           {note.text}
         </p>

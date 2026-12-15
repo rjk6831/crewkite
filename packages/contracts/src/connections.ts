@@ -267,6 +267,13 @@ export const ApiBudgetsSchema = z.strictObject({
 export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
 
 export const ConnectionsReadSchema = z.strictObject({
+  /** The first sign-ins seen during the last duplicate check, for the desktop account list. */
+  primaryIdentities: z
+    .strictObject({
+      openai: z.string().min(1).max(320).optional(),
+      anthropic: z.string().min(1).max(320).optional(),
+    })
+    .optional(),
   connections: z
     .array(ConnectionSchema)
     .max(MAX_CONNECTIONS)
@@ -408,7 +415,7 @@ export const CONNECTION_COPY = {
   secondAccountTaken: 'This provider already has a second account. Remove it to add another.',
   duplicateAccount: 'This account is already connected.',
   preview: 'Preview',
-  previewDetail: 'Not yet qualified with a live sign-in.',
+  previewDetail: 'Second account support is in Preview.',
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
   balanceSets: 'Balance new threads across sets',

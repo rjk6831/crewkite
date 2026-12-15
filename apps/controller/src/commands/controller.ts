@@ -1255,9 +1255,18 @@ export class Controller {
   private async anthropicSameAsPrimary(connection: Connection): Promise<boolean> {
     if (connection.family !== 'anthropic') return false;
     const own = this.store.connection(connection.connectionId)?.identity;
-    if (!own) return false;
-    const primary = (await this.anthropicAuthStatus(null, true))?.identity;
-    return primary !== undefined && primary.toLowerCase() === own.toLowerCase();
+    return this.connections().comparePrimary(
+      'anthropic',
+      connection.connectionId,
+      own,
+      async () => {
+        const status = await this.anthropicAuthStatus(null, true);
+        return {
+          identity: status?.identity,
+          subscription: !!status && authStatusMode(status) === 'subscription',
+        };
+      },
+    );
   }
 
   private connectionUsageRuntime?: AnthropicConnectionUsage;
@@ -1273,12 +1282,16 @@ export class Controller {
           ...this.chatEnvironment('anthropic'),
           CREWKITE_CLAUDE_PROFILE: connection.profileId,
         }) as string,
-      primaryBusy: () => this.anthropicUsage().busy(),
+      primaryRead: () => this.anthropicUsage().activeRead(),
+      primaryBlocked: () => !!this.anthropicUsage().blocker(),
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
       // A second account's turn closes its usage pair on the first reading of that account after
       // it ends, which arrives here and not with the person's own read.
-      onRead: () => this.sweepTurnUsage(),
+      onRead: () => {
+        this.clientCardChanged('anthropic');
+        this.sweepTurnUsage();
+      },
     });
     // The person's own read is skipped or refused while an account read runs.
     this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);
@@ -1872,7 +1885,7 @@ export class Controller {
    * started shows the copy it got or why it got none without a press. The OpenAI event carries
    * the last model read's line, which the card keeps.
    */
-  private clientCardChanged(family: 'openai' | 'anthropic') {
+  clientCardChanged(family: 'openai' | 'anthropic') {
     if (this.closed) return;
     try {
       const reason = family === 'openai' ? (this.chatModelReadRecord()?.reason ?? null) : null;
@@ -2149,6 +2162,7 @@ export class Controller {
    */
   connectedNow(family: 'openai' | 'anthropic' | 'google' | 'local') {
     if (this.closed) return;
+    if (family === 'openai' || family === 'anthropic') this.connections().forgetPrimary(family);
     if (family === 'openai') this.openAiConnects++;
     this.store.transaction(() => {
       this.store.markConnectedOnce(family);
@@ -2976,7 +2990,14 @@ export class Controller {
                 }
               : proof;
           }
-          if (this.store.connection(id)?.family !== 'openai') return result;
+          const checked = this.store.connection(id);
+          if (
+            checked?.family === 'anthropic' &&
+            checked.billingMode === 'subscription' &&
+            result.outcome === 'applied'
+          )
+            void this.anthropicConnectionUsage().afterSignIn();
+          if (checked?.family !== 'openai') return result;
           if (result.outcome === 'applied') void this.refreshOpenAiConnectionUsage('connect');
           // A sign-in the provider refused leaves the home signed out. The check says why in the
           // provider's words.
@@ -2992,8 +3013,11 @@ export class Controller {
     }
     if (command.command === 'SignOutOpenAi') return this.signOutOpenAi(command);
     if (command.command === 'SignOutProvider') return this.signOutProvider(command);
-    if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage')
-      return this.anthropicUsage().execute(command);
+    if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage') {
+      return this.anthropicUsage().execute(command, () => {
+        void this.anthropicConnectionUsage().readAll();
+      });
+    }
     if (command.command === 'ObserveUsage') return this.observeUsageCommand(command, principal);
     // A model read changes no task and no authority. A retry with the same key reads again.
     if (command.command === 'RefreshChatModels')

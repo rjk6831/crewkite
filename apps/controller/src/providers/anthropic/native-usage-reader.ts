@@ -149,6 +149,13 @@ export function startAnthropicUsageReader(
   const schedule = options.schedule ?? defaultSchedule;
   const owner = (options.create ?? ((value) => new OwnedCommand(value)))({
     streaming: true,
+    usageProfile: context.configDir
+      ? {
+          directory: context.configDir,
+          clientVersion: context.clientVersion,
+          sessionId: context.sessionId,
+        }
+      : undefined,
     operationId: context.operationId,
     executable: context.executable,
     executableIdentity: 'verified-prelaunch-sha256',
