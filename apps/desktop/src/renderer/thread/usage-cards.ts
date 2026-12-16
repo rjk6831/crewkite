@@ -169,10 +169,11 @@ export function inspectorCards(
     const routes = first.filter((card) => card !== native && !fixtureIds.has(card.id));
     const live = routes.filter(hasReadings);
     const current = live.length ? live : routes.slice(0, 1);
-    if (native && hasReadings(native)) {
-      // A report from an earlier sign-in stays separate and keeps its warning.
-      if (native.tags?.length && live.length) current.push(native);
-      else if (!live.length) current.splice(0, current.length, native);
+    // A report can carry paid credits even when it has no allowance windows. An
+    // unverified report stays separate from both the route and the catalog fallback.
+    const separate = native?.tags?.length && (hasReadings(native) || native.credits?.length);
+    if (native && !separate) {
+      if (!live.length) current.splice(0, current.length, native);
       else {
         const seen = new Set(live.flatMap(allReadings).map((row) => row.windowId));
         const extra = allReadings(native).filter((row) => !seen.has(row.windowId));
@@ -184,9 +185,6 @@ export function inspectorCards(
           notice: [base.notice, native.notice].filter(Boolean).join(' ') || undefined,
         };
       }
-    } else if (native) {
-      if (!live.length) current.splice(0, current.length, native);
-      else current[0] = { ...current[0], credits: native.credits };
     }
     if (
       entry?.connected &&
@@ -206,6 +204,7 @@ export function inspectorCards(
     for (const card of current) {
       cards.push(second ? { ...card, title: accountName(name, 1) } : card);
     }
+    if (native && separate) cards.push({ ...native, id: 'anthropic:unverified' });
     cards.push(...fixtures);
     if (!second) continue;
     const usage = read?.usage?.find((value) => value.connectionId === second.connectionId);
