@@ -138,6 +138,10 @@
   border-radius: var(--radius-5);
   background: var(--surface);
 }
+.st-card[id]:focus {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
 .st-card-head {
   display: flex;
   align-items: center;
@@ -575,6 +579,11 @@
   gap: var(--space-5);
   padding: var(--space-7) 0;
   border-top: 1px solid var(--border);
+}
+.st-connection[id]:focus {
+  outline: 2px solid var(--text);
+  outline-offset: var(--space-3);
+  border-radius: var(--radius-2);
 }
 .st-connection:first-child {
   padding-top: 0;

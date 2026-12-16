@@ -547,7 +547,8 @@
     max-width: 68cqi;
     text-wrap: balance;
   }
-  .usage-gauge-face .usage-gauge-caption {
+  .usage-gauge-face[role="img"] .usage-gauge-caption,
+  .usage-gauge-face:has(.usage-missing) .usage-gauge-caption {
     display: none;
   }
   .usage-gauge-short {

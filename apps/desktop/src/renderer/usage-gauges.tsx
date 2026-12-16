@@ -238,6 +238,7 @@ function Missing({ reading, before }: { reading: UsageReading; before: boolean }
       <button
         type="button"
         className="usage-missing-word"
+        aria-label={unavailable ? 'Unavailable' : 'Unknown'}
         aria-describedby={tipId}
         onPointerEnter={() => setDismissed(false)}
         onFocus={() => setDismissed(false)}

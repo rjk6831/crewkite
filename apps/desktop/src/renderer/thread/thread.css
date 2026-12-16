@@ -1905,11 +1905,6 @@ div.th-decision {
 .rail-options .family-mark.family-xai {
   grid-template-columns: 1fr;
 }
-.st-connection[id]:focus,
-.st-card[id]:focus {
-  outline: 2px solid var(--text);
-  outline-offset: -2px;
-}
 .rail-tip {
   position: fixed;
   z-index: 30;
