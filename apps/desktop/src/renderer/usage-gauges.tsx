@@ -444,6 +444,7 @@ export function UsageGauge({
                   : 'No usable report'
               : `${remaining.unit === 'percent' ? '' : `${remaining.unit} `}${reading.state === 'reported' ? 'remaining' : view.dated ? 'left when observed' : 'remaining'}`}
           </span>
+          {view.percent !== null && <span className="usage-gauge-short">left</span>}
         </p>
       </Face>
       <ul className="usage-gauge-lines">

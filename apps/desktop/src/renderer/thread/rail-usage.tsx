@@ -352,6 +352,7 @@ function SharedG({ open }: { open: (family: ChatFamily) => void }) {
             type="button"
             className="rail-option"
             role="menuitem"
+            aria-label={family === 'xai' ? 'Grok Preview' : familyName(family)}
             key={family}
             onClick={() => {
               menu.current?.hidePopover();

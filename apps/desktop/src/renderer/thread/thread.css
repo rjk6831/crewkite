@@ -1812,6 +1812,7 @@ div.th-decision {
    apart, so four tiles fit the full rail. The word takes the first two steps. The narrower
    sidebars let the steps close up. */
 .rail-connect {
+  anchor-scope: --connect-g;
   display: grid;
   grid-template-columns: minmax(max-content, calc(2 * var(--space-12) + var(--space-2)));
   grid-auto-flow: column;
@@ -1841,6 +1842,7 @@ div.th-decision {
   font-size: 10px;
 }
 .rail-choice {
+  anchor-name: --connect-g;
   color: var(--text-muted);
 }
 .rail-choice .family-mark {
@@ -1851,6 +1853,7 @@ div.th-decision {
   );
 }
 .rail-options {
+  position-anchor: --connect-g;
   position: fixed;
   inset: auto;
   bottom: anchor(top);
