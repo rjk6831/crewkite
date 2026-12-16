@@ -1512,6 +1512,22 @@ export function railWaiting(
   });
 }
 
+// A shared G belongs on Connect until one of its providers has a gauge. From then on
+// the empty place is a shortcut on that gauge, so Connect never repeats the letter.
+export function railConnect(rows: readonly RailFamily[], groups: readonly RailGroup[]) {
+  const tiles: (ChatFamily | 'shared-g')[] = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER).filter(
+    (family) => !sharesRailLine(family),
+  );
+  const waiting = railWaiting(rows, [], ['google', 'xai']);
+  const group = groups.find((row) => row.key === 'google');
+  const sibling =
+    waiting.length === 1 && group?.cells.length === 1 && group.cells[0].kind === 'allowance'
+      ? waiting[0]
+      : null;
+  if (!sibling && waiting.length) tiles.unshift(waiting.length === 2 ? 'shared-g' : waiting[0]);
+  return { tiles, sibling };
+}
+
 // A catalog that predates Local, or one read before it, still gets a Local row.
 const localPlaceholder: ChatCatalogEntry = {
   family: 'local',

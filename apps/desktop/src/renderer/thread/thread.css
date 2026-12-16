@@ -1809,7 +1809,7 @@ div.th-decision {
   line-height: 11px;
 }
 /* The tiles step on a fixed pitch counted from the row tile column: a tile column wide and 4px
-   apart, so five tiles fit the full rail. The word takes the first two steps. The narrower
+   apart, so four tiles fit the full rail. The word takes the first two steps. The narrower
    sidebars let the steps close up. */
 .rail-connect {
   display: grid;
@@ -1841,17 +1841,67 @@ div.th-decision {
   font-size: 10px;
 }
 .rail-choice {
-  position: relative;
+  color: var(--text-muted);
 }
-.rail-choice select {
-  position: absolute;
-  inset: 0;
+.rail-choice .family-mark {
+  background: linear-gradient(
+    135deg,
+    transparent 50%,
+    color-mix(in srgb, var(--family-fill) 24%, transparent) 50%
+  );
+}
+.rail-options {
+  position: fixed;
+  inset: auto;
+  bottom: anchor(top);
+  left: anchor(left);
+  position-try-fallbacks: flip-block;
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2);
+  min-width: 154px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-4);
+  background: var(--surface);
+  box-shadow: var(--shadow-overlay);
+  color: var(--text);
+}
+.rail-option,
+.rail-add {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
   width: 100%;
-  height: 100%;
-  opacity: 0;
+  padding: var(--space-4);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
   cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-2);
 }
-.rail-choice:focus-within,
+.rail-options small {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+.rail-with-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px;
+  gap: var(--space-2);
+}
+.rail-add {
+  justify-content: center;
+  color: var(--text-muted);
+  padding: 0;
+}
+.rail-option:is(:hover, :focus-visible),
+.rail-add:is(:hover, :focus-visible) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.rail-connect-tile .family-mark.family-xai,
+.rail-options .family-mark.family-xai {
+  grid-template-columns: 1fr;
+}
 .st-connection[id]:focus,
 .st-card[id]:focus {
   outline: 2px solid var(--text);

@@ -28,6 +28,7 @@ import {
   RAIL_LINES,
   type RailCell,
   type RailFamily,
+  railConnect,
   railDetail,
   railFamilies,
   railGroups,
@@ -1471,6 +1472,23 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   const lines = (families: ReturnType<typeof entry>[]) =>
     groupsOf(catalog(...families), null).map((group) => [group.key, shape(group.cells)]);
   const grokOnly = { ...entry('google', 70), connected: false, remaining: [], needsConnect: true };
+  const xaiOff = { ...grokOnly, family: 'xai' as const };
+  const connect = (...entries: ReturnType<typeof entry>[]) => {
+    const data = catalog(...entries);
+    return railConnect(railFamilies(data, nowMs), groupsOf(data, null));
+  };
+  const anthropicOff = { ...grokOnly, family: 'anthropic' as const };
+  assert.deepEqual(connect(grokOnly, xaiOff, signedOut, anthropicOff), {
+    tiles: ['shared-g', 'openai', 'anthropic', 'local'],
+    sibling: null,
+  });
+  assert.deepEqual(connect(grokOnly), { tiles: ['google', 'local'], sibling: null });
+  assert.deepEqual(connect(grokOnly, entry('xai', 55)), { tiles: ['local'], sibling: 'google' });
+  assert.deepEqual(connect(entry('google', 70), xaiOff), { tiles: ['local'], sibling: 'xai' });
+  assert.deepEqual(connect(entry('google', 70), entry('xai', 55)), {
+    tiles: ['local'],
+    sibling: null,
+  });
   const occupied = catalog(grokOnly, entry('xai', 55));
   assert.deepEqual(
     railWaiting(railFamilies(occupied, nowMs), groupsOf(occupied, null), ['google', 'xai']),

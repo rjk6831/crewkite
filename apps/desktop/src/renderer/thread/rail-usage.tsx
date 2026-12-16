@@ -1,18 +1,17 @@
 import type { ChatFamily, WorkspaceState } from '@crewkite/contracts';
-import { Clock } from 'lucide-react';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, Clock, Plus } from 'lucide-react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
 import { useCatalog, useClock, useConnections } from '../settings/use-catalog.ts';
 import {
-  FAMILY_DISPLAY_ORDER,
   formatSpan,
   type RailCell,
+  railConnect,
   railDetail,
   railFamilies,
   railGroups,
-  railWaiting,
   tightest,
 } from '../usage-presentation.ts';
 import type { ThreadSource } from './commands.ts';
@@ -145,7 +144,7 @@ export function RailUsage({
     localSetup: header.localSetup,
     localModel,
   });
-  const waiting = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER);
+  const { tiles, sibling } = railConnect(rows, groups);
 
   const cell = (item: RailCell, split = false) => {
     const open = (
@@ -247,6 +246,17 @@ export function RailUsage({
     );
   };
 
+  const add = sibling && (
+    <button
+      type="button"
+      className="rail-add"
+      title={`Connect ${familyName(sibling)}`}
+      aria-label={`Connect ${familyName(sibling)}`}
+      onClick={() => settings(sibling)}
+    >
+      <Plus size={13} aria-hidden="true" />
+    </button>
+  );
   return (
     <section className="rail-usage" aria-label="Provider allowance">
       <div className="rail-toast" role="status" aria-live="polite" hidden={!toast}>
@@ -259,36 +269,20 @@ export function RailUsage({
             <span className="rail-split-gap" />
             {cell(group.cells[1], true)}
           </div>
+        ) : group.key === 'google' && add ? (
+          <div className="rail-with-add" key={group.key}>
+            {cell(group.cells[0])}
+            {add}
+          </div>
         ) : (
           <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>
         ),
       )}
-      {waiting.length > 0 && (
+      {tiles.length > 0 && (
         <div className="rail-connect">
           <span>Connect</span>
-          {waiting.map((family) => {
-            if (family === 'xai' && waiting.includes('google')) return null;
-            if (family === 'google' && waiting.includes('xai'))
-              return (
-                <span
-                  className="rail-connect-tile rail-choice"
-                  key={family}
-                  title="Connect Google or Grok"
-                >
-                  <FamilyMark family="google" connect />
-                  <select
-                    aria-label="Connect Google or Grok"
-                    value=""
-                    onChange={(event) => connect(event.target.value === 'xai' ? 'xai' : 'google')}
-                  >
-                    <option disabled value="">
-                      Connect
-                    </option>
-                    <option value="google">Google</option>
-                    <option value="xai">Grok Preview</option>
-                  </select>
-                </span>
-              );
+          {tiles.map((family) => {
+            if (family === 'shared-g') return <SharedG key={family} open={settings} />;
             const row = byFamily.get(family);
             const detail = row ? railDetail(row, localModel, null) : familyName(family);
             return (
@@ -308,5 +302,68 @@ export function RailUsage({
         </div>
       )}
     </section>
+  );
+}
+
+function SharedG({ open }: { open: (family: ChatFamily) => void }) {
+  const id = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const label = 'Connect Google or Grok';
+  return (
+    <>
+      <button
+        className="rail-connect-tile rail-choice"
+        type="button"
+        ref={trigger}
+        popoverTarget={id}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+      >
+        <FamilyMark family="google" connect />
+        <ChevronDown size={10} aria-hidden="true" />
+      </button>
+      <div
+        id={id}
+        ref={menu}
+        role="menu"
+        aria-label={label}
+        className="rail-options"
+        popover="auto"
+        onToggle={(event) => {
+          if ((event.nativeEvent as ToggleEvent).newState === 'open')
+            menu.current?.querySelector('button')?.focus();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' || event.key === 'Tab') {
+            if (event.key === 'Escape') event.preventDefault();
+            menu.current?.hidePopover();
+            trigger.current?.focus();
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.currentTarget.querySelector<HTMLButtonElement>('button:not(:focus)')?.focus();
+          }
+          event.stopPropagation();
+        }}
+      >
+        {(['google', 'xai'] as const).map((family) => (
+          <button
+            type="button"
+            className="rail-option"
+            role="menuitem"
+            key={family}
+            onClick={() => {
+              menu.current?.hidePopover();
+              open(family);
+            }}
+          >
+            <FamilyMark family={family} connect />
+            {familyName(family)}
+            {family === 'xai' && <small>Preview</small>}
+          </button>
+        ))}
+      </div>
+    </>
   );
 }
