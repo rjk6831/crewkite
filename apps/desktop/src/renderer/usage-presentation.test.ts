@@ -635,6 +635,17 @@ test('the rail shows five-hour and weekly bars, one bar for a single window and 
     assert.equal(item.kind, 'allowance');
     return item;
   };
+  for (const family of ['openai', 'anthropic', 'xai'] as const) {
+    const single = cell(entry(family, [window('weekly', 'weekly', 44, 60)], { enabled: true }));
+    assert.equal(single.row.singlePeriod, 'week');
+    assert.match(single.detail, /weekly window/);
+    if (family === 'xai') assert.match(single.detail, /Preview/);
+  }
+  const slot = cell(
+    entry('openai', [{ ...window('client:primary', 'client:primary', 55, 30), scope: 'provider' }]),
+  );
+  assert.equal(slot.row.singlePeriod, '1st');
+  assert.match(slot.detail, /main window/);
   for (const [family, label, percent, detail] of [
     [
       entry(

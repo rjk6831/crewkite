@@ -188,8 +188,8 @@ export function RailUsage({
     const { row } = item;
     const left = tightest(row);
     // With a period beside the bar, the reset time fits only in the tooltip.
-    const showReset = left === 0 && !row.meter;
-    const label = row.meter?.label;
+    const label = row.meter?.label ?? row.singlePeriod;
+    const showReset = left === 0 && !label;
     const period = split && label === 'week' ? 'wk' : split && label === '5 h' ? '5h' : label;
     const bar =
       row.unreported || left === null ? (

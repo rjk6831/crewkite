@@ -652,7 +652,7 @@ const SEP = ' \u00b7 ';
 
 /** The provider's own window name, as the usage record labels it. */
 export function windowPhrase(label: string) {
-  const lower = label.trim().toLowerCase();
+  const lower = (bucketWindow.test(label) ? windowLabel(label) : label).trim().toLowerCase();
   if (lower === 'five-hour') return '5-hour window';
   return lower.endsWith('window') ? lower : `${lower} window`;
 }
@@ -729,6 +729,7 @@ export type RailFamily = {
   family: ChatFamily;
   /** A bar for each period the family reports and one for a window with no length that limits the model, else one. Empty for Local and for a family not connected that has read nothing. */
   bars: RailBar[];
+  singlePeriod?: string;
   /** All windows go on hover. Only the tightest one for the selected model sets the bar. */
   meter?: { label: string | null; percent: number | null; windows: string[] };
   server?: string;
@@ -876,18 +877,19 @@ function windowDetail(window: RailWindow, nowMs: number) {
   return `${label} ${left}, ${reset}`;
 }
 
-function shortWindow(window: RailWindow) {
+function shortWindow(window: RailWindow, single = false) {
   if (
-    window.label === 'weekly' ||
+    window.label.toLowerCase() === 'weekly' ||
     window.windowId === 'weekly' ||
     window.windowId === 'gemini-weekly'
   )
     return barNames.weekly;
-  if (window.label === 'five-hour' || window.windowId === 'five-hour') return barNames['five-hour'];
+  if (window.label.toLowerCase() === 'five-hour' || window.windowId === 'five-hour')
+    return barNames['five-hour'];
   // A slot without a reported period has only its position. A shared row has 19 px for it.
   const slot = bucketWindow.exec(window.windowId);
   if (slot) return slot[2].toLowerCase() === 'primary' ? '1st' : '2nd';
-  return windowLabel(window.windowId);
+  return single ? null : windowLabel(window.windowId);
 }
 
 /**
@@ -1037,9 +1039,12 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
   const shown = applies.find(
     (window) => window.percent !== null && window.percent === tightest.percent,
   );
+  // A single window keeps its own tooltip, including the Preview and turn counts.
+  const single = !showWindow && shown && bars.length ? shortWindow(shown, true) : null;
   return {
     family: entry.family,
     bars,
+    ...(single ? { singlePeriod: single } : {}),
     ...(endpoint ? { server: isOpenAiLocalEndpoint(endpoint) ? endpoint : 'LM Studio' } : {}),
     ...(showWindow
       ? {
