@@ -443,7 +443,11 @@ export function AccountRow({
   }
 
   return (
-    <li className="st-connection" aria-labelledby={`${ids}-name`}>
+    <li
+      id={second ? `st-account-${connection.family}-2` : undefined}
+      className="st-connection"
+      aria-labelledby={`${ids}-name`}
+    >
       <div className="st-row">
         <div className="st-field">
           <span className="st-name st-account-name">

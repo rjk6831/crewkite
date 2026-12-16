@@ -1182,10 +1182,10 @@ export function App() {
           <RailUsage
             source={threadSource}
             header={header}
-            onOpenSettings={(family) =>
+            onOpenSettings={(family, account) =>
               away(() => {
                 setPage('settings');
-                focusSettingsCard(family);
+                focusSettingsCard(family, account);
               })
             }
             refresh={workspace.refresh}

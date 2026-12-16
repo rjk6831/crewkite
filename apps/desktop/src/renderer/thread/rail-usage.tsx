@@ -83,7 +83,7 @@ export function RailUsage({
 }: {
   source: ThreadSource | undefined;
   header: WorkspaceState;
-  onOpenSettings?: (family: ChatFamily | 'api-cap') => void;
+  onOpenSettings?: (family: ChatFamily | 'api-cap', account?: 1 | 2 | null) => void;
   refresh?: () => Promise<WorkspaceState>;
 }) {
   const { catalog } = useCatalog(source, header);
@@ -159,7 +159,10 @@ export function RailUsage({
       'aria-label': item.detail,
       onMouseEnter: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
       onFocus: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
-      onClick: () => onOpenSettings?.(item.kind === 'api' ? 'api-cap' : item.family),
+      onClick: () =>
+        item.kind === 'api'
+          ? onOpenSettings?.('api-cap')
+          : onOpenSettings?.(item.family, item.account),
     };
     if (item.kind === 'api')
       return (
@@ -264,6 +267,28 @@ export function RailUsage({
         <div className="rail-connect">
           <span>Connect</span>
           {waiting.map((family) => {
+            if (family === 'xai' && waiting.includes('google')) return null;
+            if (family === 'google' && waiting.includes('xai'))
+              return (
+                <span
+                  className="rail-connect-tile rail-choice"
+                  key={family}
+                  title="Connect Google or Grok"
+                >
+                  <FamilyMark family="google" connect />
+                  <select
+                    aria-label="Connect Google or Grok"
+                    value=""
+                    onChange={(event) => connect(event.target.value === 'xai' ? 'xai' : 'google')}
+                  >
+                    <option disabled value="">
+                      Connect
+                    </option>
+                    <option value="google">Google</option>
+                    <option value="xai">Grok Preview</option>
+                  </select>
+                </span>
+              );
             const row = byFamily.get(family);
             const detail = row ? railDetail(row, localModel, null) : familyName(family);
             return (

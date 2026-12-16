@@ -149,8 +149,8 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
             </p>
           )}
           <small className="st-hint">
-            The Grok client checks the weekly balance on connect and after turns, at most once a
-            minute. This Preview uses an undocumented client method.
+            The Grok client checks the weekly balance on connect, after turns and every five minutes
+            while idle, at most once a minute. This Preview uses an undocumented client method.
           </small>
           <CreditSwitch family="xai" entry={entry} workspace={workspace} offHint={INCLUDED} />
           {failure && <p role="status">{failure}</p>}

@@ -184,7 +184,7 @@ export function xaiChatAdapter(deps: {
   /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
   usage?: {
     /** Connect and turns share the same one-minute interval. */
-    planWriter(): ((reading: XaiPlanReading | null) => void) | null;
+    planWriter(turnId: string): ((reading: XaiPlanReading | null) => void) | null;
     metered(turn: XaiMeteredTurn): void;
   };
 }): ChatAdapter {
@@ -685,7 +685,7 @@ export function xaiChatAdapter(deps: {
                   performance.now() - launchedAt,
                   deps.planWaitMs,
                 );
-                const savePlan = wait > 0 && deps.usage?.planWriter();
+                const savePlan = wait > 0 && deps.usage?.planWriter(request.turnId);
                 if (savePlan)
                   savePlan(await readXaiBilling(live, () => request.now?.() ?? Date.now(), wait));
                 if (prompted.stopReason === 'cancelled') state.stop = 'stopped';

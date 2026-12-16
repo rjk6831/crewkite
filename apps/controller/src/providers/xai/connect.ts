@@ -46,6 +46,7 @@ export async function connectXai(options: {
   client: XaiClientIdentity;
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
+  signal?: AbortSignal;
   planDue?: () => boolean;
   /** How long the optional plan lookup may take. Tests shorten it. */
   planWaitMs?: number;
@@ -138,7 +139,12 @@ export async function connectXai(options: {
         }
       },
     );
-    const outcome = await running.result;
+    const stop = () => running.stop();
+    options.signal?.addEventListener('abort', stop, { once: true });
+    if (options.signal?.aborted) stop();
+    const outcome = await running.result.finally(() =>
+      options.signal?.removeEventListener('abort', stop),
+    );
     if (reported) throw new Error(reported);
     if (outcome.reason)
       throw new Error(

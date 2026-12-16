@@ -366,6 +366,12 @@ function turnState(turn: ChatTurn): { label: string; tone: string } {
   const limited = turn.stopReason
     ? turn.stopReason === 'limit'
     : turn.failure?.kind === 'usage-limit';
+  if (
+    turn.state === 'failed' &&
+    turn.failure?.kind === 'usage-limit' &&
+    turn.failure.stage === 'launch'
+  )
+    return { label: 'Held before send', tone: 'limit' };
   if (turn.state === 'failed' && limited) return { label: 'Limit reached', tone: 'limit' };
   if (turn.failure?.kind === 'stopped') return { label: 'Stopped', tone: 'stopped' };
   return { label: stateLabels[turn.state], tone: turn.state };
@@ -396,7 +402,15 @@ function turnGroups(turns: readonly ChatTurn[], messages: readonly ChatMessage[]
 }
 
 // The effort the client reported on the reply beats the one the thread asked for.
-function TurnRow({ turn, reply }: { turn: ChatTurn; reply: ChatMessage | undefined }) {
+function TurnRow({
+  turn,
+  reply,
+  account,
+}: {
+  account?: string;
+  turn: ChatTurn;
+  reply: ChatMessage | undefined;
+}) {
   const label = useModelLabel();
   const state = turnState(turn);
   const effort = reply?.author.kind === 'assistant' ? reply.author.effort : undefined;
@@ -411,6 +425,7 @@ function TurnRow({ turn, reply }: { turn: ChatTurn; reply: ChatMessage | undefin
       </div>
       <div className="th-turn-meta">
         <span>{roleNames[turn.role]}</span>
+        {account && <span>{account}</span>}
         {turn.handoffFrom && (
           <span>
             <ArrowRightLeft size={11} aria-hidden="true" />
@@ -452,6 +467,8 @@ function AutoHandoff({
 // a failed reload leaves as it was. A read of its own would queue behind other controller reads,
 // and one that timed out would empty the list.
 function ThreadTab({
+  source,
+  header,
   taskId,
   thread,
   turns,
@@ -460,6 +477,8 @@ function ThreadTab({
   draft,
   onConfigure,
 }: {
+  source: ThreadSource;
+  header: WorkspaceState | null;
   taskId: string;
   thread: ChatThread | null;
   turns: readonly ChatTurn[];
@@ -469,6 +488,17 @@ function ThreadTab({
   draft: boolean;
   onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
+  const connections = useConnections(source, header)?.connections ?? [];
+  function accountFor(turn: ChatTurn) {
+    const family = turn.selection.family;
+    if (family !== 'anthropic' && family !== 'openai') return;
+    if (!turn.connectionId) return 'Account 1';
+    const connection = connections.find(
+      (row) => row.connectionId === turn.connectionId && row.family === family,
+    );
+    if (connection) return connection.billingMode === 'subscription' ? 'Account 2' : 'API';
+    return 'Other connection';
+  }
   const accepted = thread?.lastAcceptance;
   const groups = turnGroups(turns, messages);
   const replies = new Map(messages.map((message) => [message.id, message]));
@@ -581,6 +611,7 @@ function ThreadTab({
                   <ol className="th-turn-list">
                     {group.turns.map((turn) => (
                       <TurnRow
+                        account={accountFor(turn)}
                         key={turn.id}
                         turn={turn}
                         reply={
@@ -1293,6 +1324,8 @@ export function Inspector({
         )}
         {tab === 'thread' && (
           <ThreadTab
+            source={source}
+            header={header}
             taskId={taskId}
             thread={thread}
             turns={turns}

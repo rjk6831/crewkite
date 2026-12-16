@@ -520,3 +520,38 @@ test('a second account signed in to another identity counts no percent from the 
     'five-hour',
   ]);
 });
+
+test('a weekly preview pair needs two readings on the same sign-in', (t) => {
+  for (const mode of ['idle', 'prompt', 'sign-out']) {
+    const f = usageLog(t);
+    const update = (observedAt: string) =>
+      f.store.transaction(() =>
+        f.store.putXaiSetup({
+          ...f.store.xaiSetup(),
+          enabled: true,
+          acknowledged: true,
+          connected: true,
+          usage: { remainingPercent: 44, resetsAt: RESET, observedAt },
+        }),
+      );
+    update(at(-1));
+    const turn = f.turn(at(0), { selection: { family: 'xai', model: 'model', effort: 'default' } });
+    f.log.opened(turn, projectId, facts(turn.id));
+    f.clock.now = at(2);
+    if (mode === 'prompt')
+      f.log.afterPrompt(turn.id, { observedAt: at(1), remainingPercent: 43, resetsAt: RESET });
+    f.end(turn, at(2), { input: 100, output: 10, cacheRead: null, cacheWrite: null });
+    f.log.settled(turn.id);
+    if (mode === 'prompt') {
+      assert.equal(f.row(turn.id)?.pair, 'stands');
+      assert.equal(f.row(turn.id)?.after?.value, 43);
+      continue;
+    }
+    assert.equal(f.row(turn.id)?.pair, 'open');
+    if (mode === 'sign-out') f.store.transaction(() => f.store.signedOutUsage('xai', at(3)));
+    f.clock.now = at(5);
+    update(at(5));
+    f.log.sweep();
+    assert.equal(f.row(turn.id)?.pair, mode === 'sign-out' ? 'lost' : 'stands');
+  }
+});

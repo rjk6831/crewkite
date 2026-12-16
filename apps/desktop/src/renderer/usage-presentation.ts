@@ -877,8 +877,13 @@ function windowDetail(window: RailWindow, nowMs: number) {
 }
 
 function shortWindow(window: RailWindow) {
-  if (window.label === 'weekly') return barNames.weekly;
-  if (window.label === 'five-hour') return barNames['five-hour'];
+  if (
+    window.label === 'weekly' ||
+    window.windowId === 'weekly' ||
+    window.windowId === 'gemini-weekly'
+  )
+    return barNames.weekly;
+  if (window.label === 'five-hour' || window.windowId === 'five-hour') return barNames['five-hour'];
   // A slot without a reported period has only its position. A shared row has 19 px for it.
   const slot = bucketWindow.exec(window.windowId);
   if (slot) return slot[2].toLowerCase() === 'primary' ? '1st' : '2nd';
@@ -1499,7 +1504,9 @@ export function railWaiting(
   order: readonly ChatFamily[],
 ): ChatFamily[] {
   const drawn = new Set(groups.flatMap((group) => group.cells.map((cell) => cell.family)));
+  const occupied = groups.some((group) => group.key === 'google');
   return order.filter((family) => {
+    if (occupied && sharesRailLine(family)) return false;
     const row = rows.find((value) => value.family === family);
     return row !== undefined && !railConnected(row) && !drawn.has(family) && !row.unavailable;
   });

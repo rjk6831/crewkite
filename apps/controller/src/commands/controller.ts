@@ -92,7 +92,13 @@ import { readLaunchIdentity } from '../host/launch-identity.ts';
 import type { GitIdentitySource } from '../host/publication.ts';
 import { inspectSourceDetails, projectRoot } from '../host/source.ts';
 import { type GitState, gitProblem, gitState } from '../host/vcs-probe.ts';
-import { groupAbsent, type OwnedCommand, type OwnedWorker, type Schedule } from '../host/worker.ts';
+import {
+  defaultSchedule,
+  groupAbsent,
+  type OwnedCommand,
+  type OwnedWorker,
+  type Schedule,
+} from '../host/worker.ts';
 import { postThreadNotice, WebhookNotifier } from '../notices/webhook.ts';
 import { anthropicChatAdapter } from '../providers/anthropic/chat.ts';
 import {
@@ -680,6 +686,7 @@ export class Controller {
     } catch (error) {
       process.stderr.write(`Step records were not closed at startup: ${String(error)}\n`);
     }
+    this.armXaiPlan();
     // Schedules read the runs as the tracker left them. A start that came due while CrewKite was
     // closed waits for the first client to attach.
     try {
@@ -716,8 +723,8 @@ export class Controller {
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
-        // Grok hands CrewKite no usage, so a start at reset has nothing to read for it.
-        else if (family !== 'xai') await this.refreshGoogleUsage('interval');
+        else if (family === 'xai') await this.requestXaiPlan();
+        else await this.refreshGoogleUsage('interval');
       },
       launchRead: (family) => this.launchReads.get(family),
       attached: () => this.clients > 0,
@@ -1451,11 +1458,12 @@ export class Controller {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
         else if (family === 'google') await this.refreshGoogleUsage('interval');
+        else if (family === 'xai') await this.requestXaiPlan();
       },
       // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
       // before the next turn on the family, and asks again while it waits (ADR 0069).
       onTurnSettled: (family, taskId) => void this.readAndSweep(family, taskId),
-      readUsage: (family) => this.readAndSweep(family),
+      readUsage: (family) => (family === 'xai' ? this.requestXaiPlan() : this.readAndSweep(family)),
       turnUsage: this.turnUsage(),
       launchRead: (family) => this.launchReads.get(family),
       // The turn's thread tools token dies with the turn.
@@ -2578,11 +2586,11 @@ export class Controller {
       spawn: this.options.xaiSpawn,
       models: () => this.store.xaiSetup().models,
       usage: {
-        planWriter: () => {
+        planWriter: (turnId) => {
           const setup = this.store.xaiSetup();
           if (!setup.enabled || !setup.acknowledged || !setup.connected || !this.xaiPlanDue())
             return null;
-          return (reading) => this.saveXaiPlan(reading, setup.revision);
+          return (reading) => this.saveXaiPlan(reading, setup.revision, turnId);
         },
         metered: (turn) => this.saveXaiTurn(turn),
       },
@@ -2637,6 +2645,69 @@ export class Controller {
   /** When the plan was last asked for, so Connect, Check again and turns ask at most once a minute. */
   private xaiPlanTriedAt: number | null = null;
 
+  private cancelPlan?: () => void;
+  private planProbe?: Promise<void>;
+  private readonly planAbort = new AbortController();
+
+  private armXaiPlan(floor = 0) {
+    this.cancelPlan?.();
+    if (this.closed) return;
+    const setup = this.store.xaiSetup();
+    if (!setup.enabled || !setup.acknowledged || !setup.connected || !setup.client) return;
+    const now = Date.parse(this.now());
+    const due = setup.usage
+      ? Math.min(Date.parse(setup.usage.observedAt) + 300_000, Date.parse(setup.usage.resetsAt))
+      : now;
+    const earliest = (this.xaiPlanTriedAt ?? 0) + XAI_PLAN_INTERVAL_MS;
+    this.cancelPlan = (this.options.schedule ?? defaultSchedule)(
+      () => this.requestXaiPlan(true),
+      Math.max(floor, Math.max(due, earliest) - now),
+    );
+  }
+
+  private requestXaiPlan(idle = false) {
+    if (this.closed || this.planProbe) return this.planProbe;
+    const now = Date.parse(this.now());
+    if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS) {
+      if (idle) this.armXaiPlan();
+      return;
+    }
+    this.planProbe = this.refreshXaiPlan(idle).finally(() => {
+      this.planProbe = undefined;
+      this.armXaiPlan(XAI_PLAN_INTERVAL_MS);
+    });
+    return this.planProbe;
+  }
+
+  // An idle read can replace the weekly window. Only a manual check can change the connection.
+  private async refreshXaiPlan(idle: boolean) {
+    const setup = this.store.xaiSetup();
+    if (
+      !setup.enabled ||
+      !setup.acknowledged ||
+      !setup.connected ||
+      !setup.client ||
+      this.xaiConnecting ||
+      (idle && this.chatRuntime?.activeRoutes().includes('xai')) ||
+      !this.xaiProofMatches(setup)
+    )
+      return;
+    try {
+      const answer = await connectXai({
+        client: setup.client,
+        environment: process.env,
+        spawn: this.options.xaiSpawn,
+        signal: this.planAbort.signal,
+        planDue: () =>
+          !this.closed && this.store.xaiSetup().revision === setup.revision && this.xaiPlanDue(),
+        now: () => Date.parse(this.now()),
+      });
+      if (!this.closed && answer.planAsked) this.saveXaiPlan(answer.plan, setup.revision);
+    } catch {
+      // A failed launch says nothing about the allowance. Retry on the next idle tick.
+    }
+  }
+
   /** The one-minute rule for every plan read. Asking marks the time. */
   private xaiPlanDue() {
     const now = Date.parse(this.now());
@@ -2651,15 +2722,17 @@ export class Controller {
    * to token counts with no error line (ADR 0082).
    * Usage writes leave the revision alone, so a turn ending mid Connect does not void it.
    */
-  private saveXaiPlan(reading: XaiPlanReading | null, revision: number) {
+  private saveXaiPlan(reading: XaiPlanReading | null, revision: number, turnId?: string) {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
       // A reply that lands after a disconnect, a failed check or a new connection belongs to the
       // connection before it, so it is dropped.
       if (!current.connected || current.revision !== revision) return;
       this.store.putXaiSetup({ ...current, usage: reading });
+      if (turnId && reading) this.turnUsage().afterPrompt(turnId, reading);
       this.xaiCardChanged();
     });
+    this.sweepTurnUsage();
   }
 
   /** Keep each finished Grok turn for 7 days, for the counts on the rail and the card. */
@@ -2732,6 +2805,7 @@ export class Controller {
       const current = this.store.xaiSetup();
       // A failed check disconnects Grok, so the plan reading it held is no longer current. The
       // turn counts stay.
+      if (current.connected) this.store.signedOutUsage('xai', this.now());
       if (current.connected || current.usage !== null) {
         this.store.putXaiSetup({
           ...current,
@@ -2752,6 +2826,7 @@ export class Controller {
    * that changed the Grok setup.
    */
   xaiCardChanged() {
+    this.armXaiPlan();
     this.event('chat.catalog', null, 0, {
       family: 'xai',
       models: Math.min(this.store.xaiSetup().models.length, 64),
@@ -2763,7 +2838,18 @@ export class Controller {
   private xaiConnecting?: Promise<CommandResult>;
   private connectXai(): Promise<CommandResult> {
     if (this.xaiConnecting) return this.xaiConnecting;
-    const running = this.connectXaiOnce().finally(() => {
+    const revision = this.store.xaiSetup().revision;
+    const running = (
+      this.planProbe
+        ? this.planProbe.then(() =>
+            this.closed
+              ? { outcome: 'blocked' as const, reason: 'controller-closing' }
+              : this.store.xaiSetup().revision !== revision
+                ? { outcome: 'blocked' as const, reason: 'setup-changed' }
+                : this.connectXaiOnce(),
+          )
+        : this.connectXaiOnce()
+    ).finally(() => {
       if (this.xaiConnecting === running) this.xaiConnecting = undefined;
     });
     this.xaiConnecting = running;
@@ -2840,6 +2926,7 @@ export class Controller {
         });
         this.xaiCardChanged();
       });
+      this.sweepTurnUsage();
       return { outcome: 'applied' };
     } catch (error) {
       if (stale()) return changed;
@@ -3307,12 +3394,15 @@ export class Controller {
   close(): void | Promise<void> {
     if (this.closed) return this.closing;
     this.closed = true;
+    this.cancelPlan?.();
+    this.planAbort.abort();
     this.googleApi.close();
     this.webhook.close();
     this.schedulerRuntime?.close();
     for (const cancel of this.quotaRetries.values()) cancel();
     this.quotaRetries.clear();
     const native: Promise<unknown>[] = [];
+    if (this.planProbe) native.push(this.planProbe);
     const operationClosing = this.taskOperationRuntime?.close();
     if (operationClosing) native.push(operationClosing);
     const chatClosing = this.chatRuntime?.close();

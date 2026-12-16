@@ -142,6 +142,32 @@ export class TurnUsageLog {
     }
   }
 
+  // The client answers the billing request after the prompt, before the process exits.
+  // Only that prompt can use this reading before its recorded end.
+  afterPrompt(
+    turnId: string,
+    plan: { observedAt: string; remainingPercent: number; resetsAt: string },
+  ) {
+    try {
+      const row = this.row(turnId);
+      if (
+        row?.family !== 'xai' ||
+        row.account !== this.account('xai') ||
+        row.pair !== 'open' ||
+        row.endedAt ||
+        row.after ||
+        Date.parse(plan.observedAt) < Date.parse(row.startedAt)
+      )
+        return;
+      this.put({
+        ...row,
+        after: { at: plan.observedAt, value: plan.remainingPercent, resetsAt: plan.resetsAt },
+      });
+    } catch {
+      // A later reading can still close the pair.
+    }
+  }
+
   /**
    * The turn settled: record its end, how it ended and its tokens, then close what can be
    * closed. The row keeps how it ended, so the forecast still knows once the thread is deleted.
@@ -194,12 +220,19 @@ export class TurnUsageLog {
           });
           continue;
         }
+        if (row.family === 'xai' && row.account !== this.account(row.family)) {
+          this.put({ ...row, pair: 'lost' });
+          continue;
+        }
         const before = row.before as NonNullable<TurnUsage['before']>;
         const end = Date.parse(row.endedAt);
         const connection = connectionOf(row.account);
-        const after = connection
-          ? accountEndReading(store, connection, row.window ?? '', end)
-          : endReading(store, row.family, row.window ?? '', end);
+        const after =
+          row.family === 'xai' && row.after
+            ? { ...row.after, windowId: 'weekly', at: Date.parse(row.after.at) }
+            : connection
+              ? accountEndReading(store, connection, row.window ?? '', end)
+              : endReading(store, row.family, row.window ?? '', end);
         if (!after) {
           if (now - end > BRACKET_MS) this.put({ ...row, pair: 'lost' });
           continue;

@@ -56,7 +56,8 @@ async function start() {
       window?.show();
       window?.focus();
     });
-    app.on('before-quit', (event) => {
+    // Let the renderer finish sending commands before closing its controller.
+    app.on('will-quit', (event) => {
       if (closing) return;
       event.preventDefault();
       closing = true;

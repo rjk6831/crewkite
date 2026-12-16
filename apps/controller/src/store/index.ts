@@ -682,7 +682,7 @@ export class Store {
    * Start the provider's next sign-in epoch. The next sign-in may be another account, so a
    * percent per token fitted before never stands for it (ADR 0069). Every sign-out calls it.
    */
-  signedOutUsage(provider: 'openai' | 'anthropic' | 'google', at: string) {
+  signedOutUsage(provider: 'openai' | 'anthropic' | 'google' | 'xai', at: string) {
     if (!this.transactionEvents) throw new Error('Sign-out writes require a transaction.');
     this.db
       .prepare(

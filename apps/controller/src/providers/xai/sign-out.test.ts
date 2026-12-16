@@ -60,6 +60,7 @@ test('Sign out on Grok marks the preview not connected, keeps its client and mod
   assert.equal(result.outcome, 'applied');
   const after = controller.store.xaiSetup();
   assert.equal(after.connected, false);
+  assert.equal(controller.store.usageEpoch('xai'), 1);
   assert.deepEqual(after.client, client);
   assert.deepEqual(after.models, ['grok-4.7']);
   assert.equal(after.usage, null);
@@ -74,6 +75,7 @@ test('a Check again that fails reports why, leaves Grok not connected and tells 
   assert.equal(result.reason, 'client-missing');
   assert.equal(result.next, 'Grok Build is not installed on this Mac.');
   assert.equal(controller.store.xaiSetup().connected, false);
+  assert.equal(controller.store.usageEpoch('xai'), 1);
   assert.equal(heard.length, 1);
 });
 
@@ -341,8 +343,15 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
     sha256: createHash('sha256').update(readFileSync(executable)).digest('hex'),
     executable,
   };
+  const timers = new Map<() => void, number>();
+  const schedule = (work: () => void, ms: number) => {
+    timers.set(work, ms);
+    return () => {
+      timers.delete(work);
+    };
+  };
   const context = await setup(t, {
-    schedule: () => () => {},
+    schedule,
     xaiResolve: () => ({ client: found, line: 'Grok Build 1.0.112 found.' }),
   });
   const { controller, command, clock } = context;
@@ -371,6 +380,15 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
   assert.equal((await connect()).outcome, 'applied');
   assert.equal(asked(), 2);
   assert.equal((await grokEntry(context)).remaining[0]?.percent, 73);
+  assert.ok(controller.xaiProofMatches(controller.store.xaiSetup()));
+  const idle = [...timers].findLast(([, ms]) => ms === 300_000);
+  assert.ok(idle);
+  const revision = controller.store.xaiSetup().revision;
+  clock.advance(300_000);
+  await idle[0]();
+  assert.equal(asked(), 3);
+  assert.equal(controller.store.xaiSetup().usage?.observedAt, clock.now());
+  assert.equal(controller.store.xaiSetup().revision, revision);
   const disabled = await controller.execute(
     command(
       'SetXaiPreview',
@@ -383,5 +401,33 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
   assert.deepEqual((await grokEntry(context)).remaining, []);
   clock.advance(61_000);
   assert.equal((await connect()).outcome, 'blocked');
-  assert.equal(asked(), 2);
+  assert.equal(asked(), 3);
+  assert.ok(!timers.has(idle[0]));
+  await controller.execute(
+    command(
+      'SetXaiPreview',
+      { enabled: true, acknowledged: true },
+      controller.store.xaiSetup().revision,
+    ) as never,
+    'local-owner',
+  );
+  await controller.close();
+  clock.advance(300_000);
+  timers.clear();
+  const reopened = new Controller({
+    home: controller.home,
+    now: clock.now,
+    id: context.id,
+    schedule,
+    xaiResolve: () => ({ client: found, line: 'Test client' }),
+  });
+  try {
+    const overdue = [...timers].findLast(([, ms]) => ms === 0);
+    assert.ok(overdue);
+    await overdue[0]();
+    assert.equal(asked(), 4);
+    assert.equal(reopened.store.xaiSetup().usage?.observedAt, clock.now());
+  } finally {
+    await reopened.close();
+  }
 });

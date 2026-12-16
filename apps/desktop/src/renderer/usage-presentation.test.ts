@@ -1471,6 +1471,11 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   const lines = (families: ReturnType<typeof entry>[]) =>
     groupsOf(catalog(...families), null).map((group) => [group.key, shape(group.cells)]);
   const grokOnly = { ...entry('google', 70), connected: false, remaining: [], needsConnect: true };
+  const occupied = catalog(grokOnly, entry('xai', 55));
+  assert.deepEqual(
+    railWaiting(railFamilies(occupied, nowMs), groupsOf(occupied, null), ['google', 'xai']),
+    [],
+  );
   const local = { ...entry('google', 0), family: 'local', remaining: [] } as unknown as ReturnType<
     typeof entry
   >;
