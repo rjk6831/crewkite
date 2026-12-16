@@ -61,7 +61,9 @@ async function start() {
       if (closing) return;
       event.preventDefault();
       closing = true;
-      void controller.close().finally(() => app.quit());
+      // An attached controller closes immediately. Electron ignores a second quit while
+      // the first will-quit event is still unwinding.
+      void controller.close().finally(() => setImmediate(() => app.quit()));
     });
     app.on('window-all-closed', () => app.quit());
     await app.whenReady();
