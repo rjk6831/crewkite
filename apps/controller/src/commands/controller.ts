@@ -47,6 +47,7 @@ import {
   TaskSchema,
   TimestampSchema,
   webhookUrl,
+  XAI_TURNS_KEPT,
   type XaiSetup,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
@@ -78,6 +79,7 @@ import { DesignChecks, findingMutations, findingsCommand } from '../design/check
 import type { PreviewHost } from '../design/screenshots.ts';
 import { DesignSystems, designCommand, designMutations } from '../design/service.ts';
 import { ConnectLog, fetchLine } from '../diagnostics/connect-log.ts';
+import { appendControllerLog } from '../diagnostics/log.ts';
 import { readDiagnostics } from '../diagnostics/read.ts';
 import { logEvent } from '../diagnostics/timing.ts';
 import { CandidateEvidence } from '../evidence/index.ts';
@@ -91,7 +93,13 @@ import { readLaunchIdentity } from '../host/launch-identity.ts';
 import type { GitIdentitySource } from '../host/publication.ts';
 import { inspectSourceDetails, projectRoot } from '../host/source.ts';
 import { type GitState, gitProblem, gitState } from '../host/vcs-probe.ts';
-import { groupAbsent, type OwnedCommand, type OwnedWorker, type Schedule } from '../host/worker.ts';
+import {
+  defaultSchedule,
+  groupAbsent,
+  type OwnedCommand,
+  type OwnedWorker,
+  type Schedule,
+} from '../host/worker.ts';
 import { postThreadNotice, WebhookNotifier } from '../notices/webhook.ts';
 import { anthropicChatAdapter } from '../providers/anthropic/chat.ts';
 import {
@@ -150,6 +158,7 @@ import type {
   AcpQualifyRefusal,
   startGoogleAcpSetup,
 } from '../providers/google/acp/writer.ts';
+import { GoogleApi, type GoogleFetch, googleApiLogin } from '../providers/google/api.ts';
 import {
   type GoogleGate,
   type GooglePromptCapabilities,
@@ -164,6 +173,7 @@ import {
   type GoogleUsageClientResolution,
   resolveGoogleUsageClient,
 } from '../providers/google/profile.ts';
+import { type ProjectKeys, projectKeys } from '../providers/google/project-key.ts';
 import { localChatAdapter } from '../providers/local/chat.ts';
 import { connectLocalModel } from '../providers/local/chat-connect.ts';
 import { connectOpenAiModel } from '../providers/local/openai-compat.ts';
@@ -199,6 +209,7 @@ import {
 } from '../providers/openai/native-discovery.ts';
 import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { startReplacement } from '../providers/openai/replacement.ts';
+import type { XaiMeteredTurn, XaiPlanMiss, XaiPlanReading } from '../providers/xai/billing.ts';
 import { xaiChatAdapter } from '../providers/xai/chat.ts';
 import { connectXai } from '../providers/xai/connect.ts';
 import {
@@ -208,6 +219,7 @@ import {
   XaiProofBodySchema,
   xaiPreviewReady,
 } from '../providers/xai/profile.ts';
+import { XAI_WEEK_MS } from '../providers/xai/status.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
 import { fanOut } from '../recipes/events.ts';
@@ -325,6 +337,8 @@ export type ControllerOptions = {
   >[1];
   openAiUsageClient?: (options?: { cachedOnly?: boolean }) => NativeProfileResolution;
   openAiUsageSpawn?: Parameters<typeof startNativeSession>[1]['spawn'];
+  googleApiFetch?: GoogleFetch;
+  googleProjectKeys?: ProjectKeys;
   googleUsageClient?: () => GoogleUsageClientResolution;
   googleUsageSpawn?: Parameters<typeof startGoogleUsage>[0]['spawn'];
   googleAcp?: AcpDependencies & {
@@ -374,6 +388,9 @@ export type ControllerOptions = {
    */
   previews?: Omit<PreviewHost, 'declared'>;
 };
+
+/** The shortest gap between two plan reads after Grok turns (ADR 0082). */
+const XAI_PLAN_INTERVAL_MS = 60_000;
 
 export class Controller {
   readonly store!: Store;
@@ -532,6 +549,10 @@ export class Controller {
     assertSchemaCompatibility(join(options.home, 'state.sqlite'), migrations);
     this.options = options;
     this.anthropicModelRows = options.anthropicModels ?? null;
+    this.googleApi = new GoogleApi(
+      options.googleApiFetch,
+      options.googleProjectKeys ?? projectKeys(options.localInputHelper),
+    );
     this.usageResolution = options.googleUsageClient?.() ?? resolveGoogleUsageClient();
     this.profiles = [];
     this.home = options.home;
@@ -666,6 +687,7 @@ export class Controller {
     } catch (error) {
       process.stderr.write(`Step records were not closed at startup: ${String(error)}\n`);
     }
+    this.armXaiPlan();
     // Schedules read the runs as the tracker left them. A start that came due while CrewKite was
     // closed waits for the first client to attach.
     try {
@@ -702,8 +724,8 @@ export class Controller {
       refreshUsage: async (family) => {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
-        // Grok hands CrewKite no usage, so a start at reset has nothing to read for it.
-        else if (family !== 'xai') await this.refreshGoogleUsage('interval');
+        else if (family === 'xai') await this.requestXaiPlan();
+        else await this.refreshGoogleUsage('interval');
       },
       launchRead: (family) => this.launchReads.get(family),
       attached: () => this.clients > 0,
@@ -1029,6 +1051,7 @@ export class Controller {
     return this.dependenciesRuntime;
   }
 
+  private readonly googleApi: GoogleApi;
   private connectionsRuntime?: Connections;
   connections(): Connections {
     // A connection's profile folder sits under the state root its turns' environment names, so
@@ -1048,7 +1071,10 @@ export class Controller {
       // to IdPrefix and to the testkit ID helper.
       id: () => `con_${this.id('msg').slice(4)}`,
       client: {
+        projectKeysAvailable: () => this.googleApi.available(),
+        forgetProjectKey: (id) => this.googleApi.forget(id),
         prepare: (connection) => {
+          if (connection.backend === 'google-api') return;
           if (connection.family !== 'anthropic')
             return prepareCodexHome(nativeDiscoveryEnvironment(environment(connection)));
           // The API settings are in place before the line exists, so a refusal here stops the
@@ -1058,13 +1084,15 @@ export class Controller {
           prepareClaudeConfigDir(environment(connection));
         },
         loginLine: (connection) =>
-          connection.family === 'anthropic'
-            ? connection.billingMode === 'subscription'
-              ? anthropicSubscriptionLoginLine(environment(connection), connection.profileId)
-              : guardedApiLoginLine(environment(connection), connection.profileId)
-            : connection.billingMode === 'subscription'
-              ? openAiSubscriptionLoginLine(environment(connection), connection.profileId)
-              : openAiApiLoginLine(environment(connection), connection.profileId),
+          connection.backend === 'google-api'
+            ? googleApiLogin(connection.connectionId)
+            : connection.family === 'anthropic'
+              ? connection.billingMode === 'subscription'
+                ? anthropicSubscriptionLoginLine(environment(connection), connection.profileId)
+                : guardedApiLoginLine(environment(connection), connection.profileId)
+              : connection.billingMode === 'subscription'
+                ? openAiSubscriptionLoginLine(environment(connection), connection.profileId)
+                : openAiApiLoginLine(environment(connection), connection.profileId),
         readMode: (connection) => this.readConnectionMode(connection),
         secondAccount: (family) =>
           family === 'openai' ? OPENAI_SECOND_ACCOUNT : ANTHROPIC_SECOND_ACCOUNT,
@@ -1073,11 +1101,16 @@ export class Controller {
             ? this.openAiSameAsPrimary(connection)
             : this.anthropicSameAsPrimary(connection),
         signOut: (connection) =>
-          connection.family === 'anthropic'
-            ? this.signOutAnthropicConnection(connection)
-            : this.signOutOpenAiConnection(connection),
+          connection.backend === 'google-api'
+            ? Promise.resolve()
+            : connection.family === 'anthropic'
+              ? this.signOutAnthropicConnection(connection)
+              : this.signOutOpenAiConnection(connection),
       },
-      stopTurns: (connectionId) => this.chat().stopConnectionTurns(connectionId),
+      stopTurns: (connectionId) => {
+        this.googleApi.clear(connectionId);
+        this.chat().stopConnectionTurns(connectionId);
+      },
       dropGrants: (connectionId) => this.chat().dropGrants(connectionId),
     });
     return this.connectionsRuntime;
@@ -1092,6 +1125,7 @@ export class Controller {
   private async readConnectionMode(
     connection: Connection,
   ): Promise<BillingMode | null | undefined> {
+    if (connection.backend === 'google-api') return this.googleApi.restore(connection.connectionId);
     if (connection.family === 'anthropic' && connection.billingMode === 'subscription')
       return this.readAnthropicAccountMode(connection);
     if (connection.family === 'openai' && connection.billingMode === 'subscription')
@@ -1249,9 +1283,18 @@ export class Controller {
   private async anthropicSameAsPrimary(connection: Connection): Promise<boolean> {
     if (connection.family !== 'anthropic') return false;
     const own = this.store.connection(connection.connectionId)?.identity;
-    if (!own) return false;
-    const primary = (await this.anthropicAuthStatus(null, true))?.identity;
-    return primary !== undefined && primary.toLowerCase() === own.toLowerCase();
+    return this.connections().comparePrimary(
+      'anthropic',
+      connection.connectionId,
+      own,
+      async () => {
+        const status = await this.anthropicAuthStatus(null, true);
+        return {
+          identity: status?.identity,
+          subscription: !!status && authStatusMode(status) === 'subscription',
+        };
+      },
+    );
   }
 
   private connectionUsageRuntime?: AnthropicConnectionUsage;
@@ -1267,12 +1310,16 @@ export class Controller {
           ...this.chatEnvironment('anthropic'),
           CREWKITE_CLAUDE_PROFILE: connection.profileId,
         }) as string,
-      primaryBusy: () => this.anthropicUsage().busy(),
+      primaryRead: () => this.anthropicUsage().activeRead(),
+      primaryBlocked: () => !!this.anthropicUsage().blocker(),
       schedule: this.options.schedule,
       reader: this.options.anthropicUsageReader,
       // A second account's turn closes its usage pair on the first reading of that account after
       // it ends, which arrives here and not with the person's own read.
-      onRead: () => this.sweepTurnUsage(),
+      onRead: () => {
+        this.clientCardChanged('anthropic');
+        this.sweepTurnUsage();
+      },
     });
     // The person's own read is skipped or refused while an account read runs.
     this.anthropicUsage().skipWhile(() => this.connectionUsageRuntime?.busy() ?? false);
@@ -1412,11 +1459,12 @@ export class Controller {
         if (family === 'openai') await this.refreshOpenAiUsage('interval');
         else if (family === 'anthropic') await this.anthropicUsage().refreshWhenDue(this.id('cmd'));
         else if (family === 'google') await this.refreshGoogleUsage('interval');
+        else if (family === 'xai') await this.requestXaiPlan();
       },
       // A settled turn spent allowance, so the gauge reads again. A usage stop judges that reading
       // before the next turn on the family, and asks again while it waits (ADR 0069).
       onTurnSettled: (family, taskId) => void this.readAndSweep(family, taskId),
-      readUsage: (family) => this.readAndSweep(family),
+      readUsage: (family) => (family === 'xai' ? this.requestXaiPlan() : this.readAndSweep(family)),
       turnUsage: this.turnUsage(),
       launchRead: (family) => this.launchReads.get(family),
       // The turn's thread tools token dies with the turn.
@@ -1648,8 +1696,10 @@ export class Controller {
         anthropic: this.store.creditSpending('anthropic'),
       },
       xai: this.store.xaiSetup(),
+      // A client that passed a check but is no longer connected shows the latest look, so a copy
+      // that disappeared is never shown as accepted.
       xaiDetected:
-        mode === 'recorded' || this.store.xaiSetup().client ? null : this.xaiResolution(),
+        mode === 'recorded' || this.store.xaiSetup().connected ? null : this.xaiResolution(),
       windows: [
         ...this.store.list<Observation>('window').map((observation) => ({
           family: this.store.get<Route>('route', observation.routeId)?.family,
@@ -1864,7 +1914,7 @@ export class Controller {
    * started shows the copy it got or why it got none without a press. The OpenAI event carries
    * the last model read's line, which the card keeps.
    */
-  private clientCardChanged(family: 'openai' | 'anthropic') {
+  clientCardChanged(family: 'openai' | 'anthropic') {
     if (this.closed) return;
     try {
       const reason = family === 'openai' ? (this.chatModelReadRecord()?.reason ?? null) : null;
@@ -2141,6 +2191,7 @@ export class Controller {
    */
   connectedNow(family: 'openai' | 'anthropic' | 'google' | 'local') {
     if (this.closed) return;
+    if (family === 'openai' || family === 'anthropic') this.connections().forgetPrimary(family);
     if (family === 'openai') this.openAiConnects++;
     this.store.transaction(() => {
       this.store.markConnectedOnce(family);
@@ -2535,11 +2586,28 @@ export class Controller {
       },
       spawn: this.options.xaiSpawn,
       models: () => this.store.xaiSetup().models,
+      usage: {
+        signInEpoch: () => this.store.usageEpoch('xai'),
+        planWriter: (turnId) => {
+          const setup = this.store.xaiSetup();
+          if (!setup.enabled || !setup.acknowledged || !setup.connected || !this.xaiPlanDue())
+            return null;
+          return (reading) => this.saveXaiPlan(reading, setup.revision, turnId);
+        },
+        metered: (turn) => this.saveXaiTurn(turn),
+      },
     });
     return new Map<ChatFamily, ChatAdapter>([
       ['openai', openai],
       ['anthropic', anthropic],
-      ['google', google],
+      [
+        'google',
+        this.googleApi.adapter(
+          google,
+          (id) => this.store.connection(id),
+          (id) => this.connections().record(id, null),
+        ),
+      ],
       ['local', local],
       ['xai', xai],
     ]);
@@ -2576,6 +2644,129 @@ export class Controller {
     });
   }
 
+  /** When the plan was last asked for, so Connect, Check again and turns ask at most once a minute. */
+  private xaiPlanTriedAt: number | null = null;
+
+  private idleMissRevision?: number;
+  private cancelPlan?: () => void;
+  private planProbe?: Promise<void>;
+  private readonly planAbort = new AbortController();
+
+  private armXaiPlan(floor = 0) {
+    this.cancelPlan?.();
+    if (this.closed) return;
+    const setup = this.store.xaiSetup();
+    if (!setup.enabled || !setup.acknowledged || !setup.connected || !setup.client) return;
+    const now = Date.parse(this.now());
+    const due = setup.usage
+      ? Math.min(Date.parse(setup.usage.observedAt) + 300_000, Date.parse(setup.usage.resetsAt))
+      : now;
+    const earliest = (this.xaiPlanTriedAt ?? 0) + XAI_PLAN_INTERVAL_MS;
+    this.cancelPlan = (this.options.schedule ?? defaultSchedule)(
+      () => this.requestXaiPlan(true),
+      Math.max(floor, Math.max(due, earliest) - now),
+    );
+  }
+
+  private requestXaiPlan(idle = false) {
+    if (this.closed || this.planProbe) return this.planProbe;
+    const now = Date.parse(this.now());
+    if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS) {
+      if (idle) this.armXaiPlan();
+      return;
+    }
+    this.planProbe = this.refreshXaiPlan(idle).finally(() => {
+      this.planProbe = undefined;
+      this.armXaiPlan(XAI_PLAN_INTERVAL_MS);
+    });
+    return this.planProbe;
+  }
+
+  // An idle read can replace the weekly window. Only a manual check can change the connection.
+  private async refreshXaiPlan(idle: boolean) {
+    const setup = this.store.xaiSetup();
+    if (
+      !setup.enabled ||
+      !setup.acknowledged ||
+      !setup.connected ||
+      !setup.client ||
+      this.xaiConnecting ||
+      (idle && this.chatRuntime?.activeRoutes().includes('xai')) ||
+      !this.xaiProofMatches(setup)
+    )
+      return;
+    try {
+      let cause: XaiPlanMiss | undefined;
+      const answer = await connectXai({
+        onPlanMiss: (value) => {
+          cause = value;
+        },
+        client: setup.client,
+        environment: process.env,
+        spawn: this.options.xaiSpawn,
+        signal: this.planAbort.signal,
+        planDue: () =>
+          !this.closed && this.store.xaiSetup().revision === setup.revision && this.xaiPlanDue(),
+        now: () => Date.parse(this.now()),
+      });
+      if (this.closed || !answer.planAsked || this.store.xaiSetup().revision !== setup.revision)
+        return;
+      this.saveXaiPlan(answer.plan, setup.revision);
+      if (!idle) return;
+      // A client without billing can miss every minute. Log one line per outage and its recovery.
+      if (cause && this.idleMissRevision !== setup.revision) {
+        this.idleMissRevision = setup.revision;
+        appendControllerLog(this.home, `xai idle plan unavailable (${cause})`, this.now);
+      } else if (answer.plan && this.idleMissRevision === setup.revision) {
+        this.idleMissRevision = undefined;
+        appendControllerLog(this.home, 'xai idle plan recovered', this.now);
+      }
+    } catch {
+      // A failed launch says nothing about the allowance. Retry on the next idle tick.
+    }
+  }
+
+  /** The one-minute rule for every plan read. Asking marks the time. */
+  private xaiPlanDue() {
+    const now = Date.parse(this.now());
+    if (this.xaiPlanTriedAt !== null && now - this.xaiPlanTriedAt < XAI_PLAN_INTERVAL_MS)
+      return false;
+    this.xaiPlanTriedAt = now;
+    return true;
+  }
+
+  /**
+   * A reading replaces the last one. A failed or unparsed read clears it, so the card falls back
+   * to token counts with no error line (ADR 0082).
+   * Usage writes leave the revision alone, so a turn ending mid Connect does not void it.
+   */
+  private saveXaiPlan(reading: XaiPlanReading | null, revision: number, turnId?: string) {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      // A reply that lands after a disconnect, a failed check or a new connection belongs to the
+      // connection before it, so it is dropped.
+      if (!current.connected || current.revision !== revision) return;
+      this.store.putXaiSetup({ ...current, usage: reading });
+      if (turnId && reading) this.turnUsage().afterPrompt(turnId, reading);
+      this.xaiCardChanged();
+    });
+    this.sweepTurnUsage();
+  }
+
+  /** Keep each finished Grok turn for 7 days, for the counts on the rail and the card. */
+  private saveXaiTurn(turn: XaiMeteredTurn) {
+    this.store.transaction(() => {
+      const current = this.store.xaiSetup();
+      const since = Date.parse(turn.at) - XAI_WEEK_MS;
+      const turns = [
+        ...(current.turns ?? []).filter((each) => Date.parse(each.at) > since),
+        { ...turn, ms: Math.round(turn.ms) },
+      ].slice(-XAI_TURNS_KEPT);
+      this.store.putXaiSetup({ ...current, turns });
+      this.xaiCardChanged();
+    });
+  }
+
   /** Save the digest and proof id of a copy that passed, before that copy is launched. */
   saveXaiClient(client: XaiClientIdentity) {
     this.store.transaction(() => {
@@ -2606,14 +2797,19 @@ export class Controller {
   private lookForXai() {
     if (this.xaiLooking || this.closed) return;
     this.xaiLooking = true;
+    const previous = this.xaiSeen;
     setImmediate(() => {
       this.xaiLooking = false;
-      if (this.closed) return;
+      // Connect can replace the cached lookup while this one waits for the catalog read to end.
+      if (this.closed || this.xaiSeen !== previous) return;
+      const setup = this.store.xaiSetup();
+      if (!setup.enabled || setup.connected) return;
       try {
         this.xaiSeen = { at: Date.parse(this.now()), found: this.findXai() };
       } catch {
-        // The next catalog read after the interval looks again.
+        return;
       }
+      this.store.transaction(() => this.xaiCardChanged());
     });
   }
 
@@ -2625,8 +2821,18 @@ export class Controller {
   private xaiCheckFailed(result: CommandResult): CommandResult {
     this.store.transaction(() => {
       const current = this.store.xaiSetup();
-      if (!current.connected) return;
-      this.store.putXaiSetup({ ...current, connected: false, revision: current.revision + 1 });
+      // A failed check disconnects Grok, so the plan reading it held is no longer current. The
+      // turn counts stay.
+      if (current.connected) this.store.signedOutUsage('xai', this.now());
+      if (current.connected || current.usage !== null) {
+        this.store.putXaiSetup({
+          ...current,
+          connected: false,
+          usage: null,
+          revision: current.revision + 1,
+        });
+      }
+      // Even the first failed Connect can replace the client shown on the card.
       this.xaiCardChanged();
     });
     return result;
@@ -2638,6 +2844,7 @@ export class Controller {
    * that changed the Grok setup.
    */
   xaiCardChanged() {
+    this.armXaiPlan();
     this.event('chat.catalog', null, 0, {
       family: 'xai',
       models: Math.min(this.store.xaiSetup().models.length, 64),
@@ -2649,7 +2856,18 @@ export class Controller {
   private xaiConnecting?: Promise<CommandResult>;
   private connectXai(): Promise<CommandResult> {
     if (this.xaiConnecting) return this.xaiConnecting;
-    const running = this.connectXaiOnce().finally(() => {
+    const revision = this.store.xaiSetup().revision;
+    const running = (
+      this.planProbe
+        ? this.planProbe.then(() =>
+            this.closed
+              ? { outcome: 'blocked' as const, reason: 'controller-closing' }
+              : this.store.xaiSetup().revision !== revision
+                ? { outcome: 'blocked' as const, reason: 'setup-changed' }
+                : this.connectXaiOnce(),
+          )
+        : this.connectXaiOnce()
+    ).finally(() => {
       if (this.xaiConnecting === running) this.xaiConnecting = undefined;
     });
     this.xaiConnecting = running;
@@ -2657,6 +2875,19 @@ export class Controller {
   }
 
   private async connectXaiOnce(): Promise<CommandResult> {
+    const setup = this.store.xaiSetup();
+    const stale = () => this.closed || this.store.xaiSetup().revision !== setup.revision;
+    const changed = {
+      outcome: 'blocked',
+      reason: 'setup-changed',
+      next: 'Check the current connection and try again.',
+    } as const;
+    if (!setup.enabled || !setup.acknowledged)
+      return {
+        outcome: 'blocked',
+        reason: 'terms-pending',
+        next: 'Enable and acknowledge the Grok preview in Settings, then Connect Grok.',
+      };
     const found = this.findXai();
     this.xaiSeen = { at: Date.parse(this.now()), found };
     const client = found.client;
@@ -2675,24 +2906,13 @@ export class Controller {
         next: error instanceof Error ? error.message : found.line,
       });
     }
-    const setup = this.store.xaiSetup();
-    const stale = () => this.closed || this.store.xaiSetup().revision !== setup.revision;
-    const changed = {
-      outcome: 'blocked',
-      reason: 'setup-changed',
-      next: 'Check the current connection and try again.',
-    } as const;
-    if (!setup.acknowledged)
-      return {
-        outcome: 'blocked',
-        reason: 'terms-pending',
-        next: 'Acknowledge the Grok preview in Settings, then Connect Grok.',
-      };
     try {
       const connected = await connectXai({
         client,
         environment: process.env,
         spawn: this.options.xaiSpawn,
+        planDue: () => !stale() && this.xaiPlanDue(),
+        now: () => Date.parse(this.now()),
       });
       if (stale()) return changed;
       this.store.transaction(() => {
@@ -2704,6 +2924,17 @@ export class Controller {
           proofId: this.xaiProofArtifact(client).id,
           models: connected.models,
           capabilities: connected.capabilities,
+          // A new reading replaces the old one. A skipped lookup keeps the reading
+          // only when the same copy of the client is still connected. Another copy, or a new
+          // connection, starts with no reading.
+          ...(connected.plan !== null
+            ? { usage: connected.plan }
+            : connected.planAsked
+              ? // The client was asked and gave no reading, so the old one is cleared (ADR 0082).
+                { usage: null }
+              : current.connected && current.client?.sha256 === client.sha256
+                ? {}
+                : { usage: null }),
           probe:
             `Self-test of ${client.version}: initialize, sign-in with ${connected.method} and a new session answered, with no prompt.`.slice(
               0,
@@ -2713,6 +2944,7 @@ export class Controller {
         });
         this.xaiCardChanged();
       });
+      this.sweepTurnUsage();
       return { outcome: 'applied' };
     } catch (error) {
       if (stale()) return changed;
@@ -2764,6 +2996,24 @@ export class Controller {
       ].includes(command.command)
     )
       return this.taskOperations().execute(command as TaskOperationCommand);
+    // A key must never enter a receipt or a retry record.
+    if (command.command === 'SupplyGoogleApiKey') {
+      if (command.actor.kind !== 'cli') return { outcome: 'denied', reason: 'terminal-only' };
+      const { connectionId, apiKey } = command.payload;
+      if (this.store.connection(connectionId)?.backend !== 'google-api')
+        return {
+          outcome: 'blocked',
+          reason: 'connection-family',
+          next: 'Choose a Google API connection.',
+        };
+      return this.googleApi.authorize(
+        connectionId,
+        apiKey,
+        () =>
+          !this.closed &&
+          this.connections().record(connectionId, 'api', true)?.readiness === 'ready',
+      );
+    }
     // Before any receipt path: a server's secrets must not reach a journal row either.
     if (command.command === 'SupplyMcpServers') {
       if (command.actor.kind !== 'desktop')
@@ -2879,7 +3129,14 @@ export class Controller {
                 }
               : proof;
           }
-          if (this.store.connection(id)?.family !== 'openai') return result;
+          const checked = this.store.connection(id);
+          if (
+            checked?.family === 'anthropic' &&
+            checked.billingMode === 'subscription' &&
+            result.outcome === 'applied'
+          )
+            void this.anthropicConnectionUsage().afterSignIn();
+          if (checked?.family !== 'openai') return result;
           if (result.outcome === 'applied') void this.refreshOpenAiConnectionUsage('connect');
           // A sign-in the provider refused leaves the home signed out. The check says why in the
           // provider's words.
@@ -2895,8 +3152,11 @@ export class Controller {
     }
     if (command.command === 'SignOutOpenAi') return this.signOutOpenAi(command);
     if (command.command === 'SignOutProvider') return this.signOutProvider(command);
-    if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage')
-      return this.anthropicUsage().execute(command);
+    if (command.command === 'RefreshAnthropicUsage' || command.command === 'StopAnthropicUsage') {
+      return this.anthropicUsage().execute(command, () => {
+        void this.anthropicConnectionUsage().readAll();
+      });
+    }
     if (command.command === 'ObserveUsage') return this.observeUsageCommand(command, principal);
     // A model read changes no task and no authority. A retry with the same key reads again.
     if (command.command === 'RefreshChatModels')
@@ -3152,11 +3412,15 @@ export class Controller {
   close(): void | Promise<void> {
     if (this.closed) return this.closing;
     this.closed = true;
+    this.cancelPlan?.();
+    this.planAbort.abort();
+    this.googleApi.close();
     this.webhook.close();
     this.schedulerRuntime?.close();
     for (const cancel of this.quotaRetries.values()) cancel();
     this.quotaRetries.clear();
     const native: Promise<unknown>[] = [];
+    if (this.planProbe) native.push(this.planProbe);
     const operationClosing = this.taskOperationRuntime?.close();
     if (operationClosing) native.push(operationClosing);
     const chatClosing = this.chatRuntime?.close();
@@ -3700,12 +3964,15 @@ export class Controller {
       case 'AddConnection':
       case 'AssignConnection':
       case 'UnassignConnection':
+      case 'SetShowOnRail':
       case 'SetKeepConnected':
       case 'DisconnectConnection':
       case 'ForgetConnection':
       case 'SetApiBudget':
       case 'SetApiBudgetCap':
-        return connectionsCommand(this.connections(), command, effects);
+        return connectionsCommand(this.connections(), command, effects, () =>
+          this.chatRuntime?.activeRoutes(),
+        );
       case 'ReadWritingRules':
         return {
           outcome: 'applied',

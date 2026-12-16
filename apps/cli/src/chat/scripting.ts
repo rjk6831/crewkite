@@ -38,6 +38,7 @@ import {
   ProjectIdSchema,
   ProjectSchema,
   rankFamilies,
+  routeFor,
   TaskIdSchema,
   USAGE_STOP_OVERSHOOT,
   type UsageStop,
@@ -275,6 +276,30 @@ export function chooseSelection(
   if (!best || !model)
     throw new UsageError('No provider is connected. Connect one in the desktop Settings.');
   return { family: best.family, model: model.model, effort: model.defaultEffort };
+}
+
+// A paid assignment can run with the subscription signed out. Only an explicit Google
+// model on an existing thread can take this path. Defaults still read the catalog.
+async function assignedGoogle(
+  client: ChatClient,
+  taskId: string | undefined,
+  flag: string | undefined,
+): Promise<ChatModelSelection | null> {
+  if (!taskId || !flag) return null;
+  const parsed = parseModelFlag(flag);
+  if (parsed?.family !== 'google' || !parsed.model || !typedModel('google', parsed.model))
+    return null;
+  const read = await client.readConnections(taskId);
+  const route = routeFor(
+    read.assignments,
+    (id) => read.connections.find((c) => c.connectionId === id),
+    'assistant',
+    'google',
+  );
+  if (route?.backend !== 'google-api') return null;
+  if (connectionAttention(route))
+    throw new UsageError('Run crewkite connections and authorize the Google API connection.');
+  return { family: 'google', model: parsed.model, effort: parsed.effort ?? 'default' };
 }
 
 export class UsageError extends Error {}
@@ -941,13 +966,14 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
       case 'new':
       case 'send': {
         const text = need(second, 'message');
-        const catalog = await client.readCatalog();
-        const selection = chooseSelection(
-          catalog,
-          values.model,
-          settings.settings.selection,
-          Date.now(),
-        );
+        const selection =
+          (await assignedGoogle(client, action === 'send' ? first : undefined, values.model)) ??
+          chooseSelection(
+            await client.readCatalog(),
+            values.model,
+            settings.settings.selection,
+            Date.now(),
+          );
         const created = action === 'new';
         const taskId = created
           ? (await client.createThread(need(first, 'project ID'), text)).id
@@ -1159,6 +1185,8 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         const name = terminalText(connectionName(connection));
         if (!isApiConnection(connection)) throw new UsageError(`${name} is not an API connection.`);
         const attention = connectionAttention(connection);
+        if (attention && connection.backend === 'google-api')
+          throw new UsageError('Run crewkite connections and authorize the Google API connection.');
         if (attention)
           throw new UsageError(
             `${name} is not ready: ${attention.replace(/\.$/, '')}. Run crewkite connections check ${connectionId} first.`,
@@ -1422,13 +1450,14 @@ export async function runPrint(
     client = await connect(home);
     const settings = loadSettings(home);
     if (settings.problem) io.err(`${settings.problem}\n`);
-    const catalog = await client.readCatalog(values.thread);
-    const selection = chooseSelection(
-      catalog,
-      values.model,
-      settings.settings.selection,
-      Date.now(),
-    );
+    const selection =
+      (await assignedGoogle(client, values.thread, values.model)) ??
+      chooseSelection(
+        await client.readCatalog(values.thread),
+        values.model,
+        settings.settings.selection,
+        Date.now(),
+      );
     let taskId = values.thread;
     const created = !taskId;
     if (!taskId) {

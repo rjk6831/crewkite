@@ -1140,6 +1140,7 @@ export function App(props: AppProps) {
         if (!thread) return h(Text, null, 'Start a thread first.');
         const listed = crewList();
         return h(CrewView, {
+          catalog,
           thread,
           colors,
           choices: listed.map((choice) =>

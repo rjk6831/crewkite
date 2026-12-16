@@ -13,6 +13,7 @@ import {
   NativeTargetPathSchema,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
+import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
 import { withGitCeiling } from '../../../host/git-ceiling.ts';
 import { defaultSchedule } from '../../../host/worker.ts';
@@ -226,7 +227,7 @@ async function initialize(
   const reply = await connection.request('initialize', {
     protocolVersion: 1,
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    clientInfo: { name: 'crewkite', version: '0.1.0' },
+    clientInfo: { name: 'crewkite', version: CREWKITE_VERSION },
   });
   const result = isAcpBundle(client) ? initialized.parse(reply) : agentInitialized.parse(reply);
   if (!isAcpBundle(client)) {

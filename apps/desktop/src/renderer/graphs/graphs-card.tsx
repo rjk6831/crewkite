@@ -1,5 +1,6 @@
 import {
   type CatalogGraph,
+  type ChatCatalogRead,
   catalogGraphs,
   type GraphGap,
   type GraphPolicy,
@@ -97,7 +98,11 @@ const UNREAD = 'Could not be read.';
  * whose read fails stays in the list with the reason. A recipes event for this project reads them
  * again, and one for another project does not.
  */
-export function useRecipeGraphs(source: ThreadSource | null, projectId: string): RecipeGraphs {
+export function useRecipeGraphs(
+  source: ThreadSource | null,
+  projectId: string,
+  catalog?: ChatCatalogRead,
+): RecipeGraphs {
   const [read, setRead] = useState<{ projectId: string; value: RecipeGraphs } | null>(null);
   const [changed, setChanged] = useState(0);
   useEffect(
@@ -125,7 +130,7 @@ export function useRecipeGraphs(source: ThreadSource | null, projectId: string):
                     (one): Listed[] => {
                       const recipe = one.saved;
                       if (!recipe?.graph) return [];
-                      const policy = runPolicy(recipe);
+                      const policy = runPolicy(recipe, catalog);
                       return [
                         {
                           key: `recipe:${record.id}`,
@@ -167,7 +172,7 @@ export function useRecipeGraphs(source: ThreadSource | null, projectId: string):
     return () => {
       live = false;
     };
-  }, [source, projectId, changed]);
+  }, [source, projectId, changed, catalog]);
   return read?.projectId === projectId ? read.value : { state: 'reading' };
 }
 

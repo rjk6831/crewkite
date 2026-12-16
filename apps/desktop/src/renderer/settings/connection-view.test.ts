@@ -8,6 +8,7 @@ import {
   effectiveAccount,
   handAssigned,
   newThreadSet,
+  openAccountSignIn,
   readyApiConnections,
   turnRoutes,
 } from './connection-view.ts';
@@ -203,6 +204,18 @@ test('an account row offers the actions its state allows', () => {
       { signIn: true, copyLine: false, disconnect: false, forget: 'Sign out' },
     ],
     [
+      'OpenAI second account with a terminal fallback',
+      second(7, 'openai', { readiness: 'disconnected', observedMode: null, observedAt: null }),
+      true,
+      { signIn: true, copyLine: true, disconnect: false, forget: 'Sign out' },
+    ],
+    [
+      'OpenAI second account already connected',
+      second(7, 'openai'),
+      true,
+      { signIn: false, copyLine: false, disconnect: false, forget: 'Sign out' },
+    ],
+    [
       'Anthropic second account, signed out',
       second(8, 'anthropic', {
         readiness: 'needs-attention',
@@ -286,4 +299,53 @@ test('the chip and the Crew tab read hand assignments against the set', () => {
     ] as ConnectionsRead['assignments'],
   };
   assert.equal(effectiveAccount(api, 2, 'builder', 'openai'), null);
+});
+
+test('a second sign-in opens only the client authorization page and checks the browser result', async () => {
+  const opened: string[] = [];
+  const address = 'https://auth.openai.com/oauth/authorize?state=test';
+  const prefix = 'Open this page to sign in: ';
+  const open = async (url: string) => {
+    opened.push(url);
+    return 'opened' as const;
+  };
+  assert.equal(await openAccountSignIn(prefix + address, open), true);
+  for (const next of [
+    undefined,
+    'No browser',
+    `${prefix}http://auth.openai.com/oauth/authorize`,
+    `${prefix}https://auth.openai.com.example.test/oauth/authorize`,
+    `${prefix}https://user@auth.openai.com/oauth/authorize`,
+    `${prefix}https://auth.openai.com/other`,
+  ]) {
+    assert.equal(await openAccountSignIn(next, open), false);
+  }
+  assert.deepEqual(opened, [address]);
+  assert.equal(await openAccountSignIn(prefix + address, async () => 'refused'), false);
+  assert.equal(
+    await openAccountSignIn(prefix + address, async () => {
+      throw new Error('unavailable');
+    }),
+    false,
+  );
+});
+
+test('a plan window slot never doubles as an account name', () => {
+  const main = { ...window(100), windowId: 'plan:primary', label: 'plan:primary' };
+  const entry = { connectionId: id(7), windows: [main], readAt: at };
+  assert.deepEqual(accountUsage(entry), { kind: 'room', percent: 100, label: '', resetsAt: null });
+  const raw = { ...main, windowId: 'weekly_pool_42', label: 'weekly_pool_42' };
+  assert.deepEqual(accountUsage({ ...entry, windows: [raw] }), {
+    kind: 'room',
+    percent: 100,
+    label: 'Weekly pool 42',
+    resetsAt: null,
+  });
+  const other = { ...window(40), windowId: 'plan:secondary', label: 'plan:secondary' };
+  assert.deepEqual(accountUsage({ ...entry, windows: [main, other] }), {
+    kind: 'room',
+    percent: 40,
+    label: 'Second window',
+    resetsAt: null,
+  });
 });

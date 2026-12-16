@@ -1,4 +1,4 @@
-import { ProjectSchema, type TaskPage, type TaskSummary } from '@crewkite/contracts';
+import { ProjectSchema, type Task, type TaskPage, type TaskSummary } from '@crewkite/contracts';
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {
   Activity,
+  createRef,
   useCallback,
   useEffect,
   useId,
@@ -675,7 +676,7 @@ export function App() {
   );
   // The project a new thread will be created in. Null while a saved thread is open.
   const [newThread, setNewThread] = useState<string | null>(null);
-  const [draftNumber, setDraftNumber] = useState(0);
+  const [draft, setDraft] = useState(() => ({ key: 0, created: createRef<Task>() }));
   // The message a new thread was created with. The thread opens with it before its first read.
   const [firstSend, setFirstSend] = useState<FirstSend | null>(null);
   const [palette, setPalette] = useState(false);
@@ -794,7 +795,7 @@ export function App() {
     [],
   );
   function openNewThread(projectId?: string) {
-    setDraftNumber((current) => current + 1);
+    setDraft((current) => ({ key: current.key + 1, created: createRef<Task>() }));
     setNewThread(projectId ?? task?.projectId ?? projects[0]?.id ?? '');
     setPage('tasks');
   }
@@ -832,6 +833,9 @@ export function App() {
   // Selects a thread and leaves the page alone.
   function selectThread(id: string, first?: FirstSend) {
     setFind(null);
+    // The rail lists a task before its first send succeeds. Its draft still owns the text
+    // and attachments, so opening that row should bring the same composer back.
+    if (!first && newThread !== null && draft.created.current?.id === id) return;
     setFirstSend(first ?? null);
     setNewThread(null);
     setSelected(id);
@@ -1178,10 +1182,10 @@ export function App() {
           <RailUsage
             source={threadSource}
             header={header}
-            onOpenSettings={(family) =>
+            onOpenSettings={(family, account) =>
               away(() => {
                 setPage('settings');
-                focusSettingsCard(family);
+                focusSettingsCard(family, account);
               })
             }
             refresh={workspace.refresh}
@@ -1322,8 +1326,9 @@ export function App() {
           </p>
         )}
         {newThread !== null && threadSource && (
-          <Activity key={draftNumber} mode={header && page === 'tasks' ? 'visible' : 'hidden'}>
+          <Activity key={draft.key} mode={header && page === 'tasks' ? 'visible' : 'hidden'}>
             <NewThread
+              created={draft.created}
               source={threadSource}
               createTask={workspace.command}
               projects={projects}

@@ -141,9 +141,9 @@ export class AnthropicUsageRefresh {
     this.peerBusy = peerBusy;
   }
 
-  /** True while a read of the person's own account runs. */
-  busy(): boolean {
-    return this.active !== undefined;
+  /** A second account can wait for the first reader without starting another read. */
+  activeRead(): Promise<CommandResult> | undefined {
+    return this.active?.done;
   }
 
   private anthropicTurnRunning(): boolean {
@@ -359,7 +359,7 @@ export class AnthropicUsageRefresh {
       .run(canonicalJson(result), key);
   }
 
-  async execute(command: UsageCommand): Promise<CommandResult> {
+  async execute(command: UsageCommand, refreshSecond?: () => void): Promise<CommandResult> {
     const { store } = this.options;
     const requestHash = hashCanonical(command);
     const prior = store.receipt(command.key);
@@ -417,8 +417,13 @@ export class AnthropicUsageRefresh {
     }
     const previous = this.state();
     const attemptedAt = this.options.now();
-    if (previous && Date.parse(attemptedAt) - Date.parse(previous.attemptedAt) < 60000)
-      return refused('usage-reader-cooldown');
+    // The cooldown belongs to this sign-in. A new manual request can still read
+    // the other subscription after the shared ownership and client checks.
+    if (previous && Date.parse(attemptedAt) - Date.parse(previous.attemptedAt) < minimumRecheckMs) {
+      const result = refused('usage-reader-cooldown');
+      refreshSecond?.();
+      return result;
+    }
     // A trust payload from an earlier desktop still parses. The resolved client needs none, so the
     // payload changes nothing.
     const record: Record = {
@@ -567,7 +572,18 @@ export class AnthropicUsageRefresh {
       if (this.active === active) this.active = undefined;
       completion.resolve({ outcome: 'outcome-unknown', reason: 'anthropic-usage-storage-failed' });
     });
-    return active.done;
+    const result = await active.done;
+    if (
+      refreshSecond &&
+      !active.stopped &&
+      !this.closed &&
+      result.outcome !== 'outcome-unknown' &&
+      record.state === 'quiescent' &&
+      record.reason !== 'native-trust-scope-changed' &&
+      !this.options.blocked()
+    )
+      refreshSecond();
+    return result;
   }
 
   /**
@@ -733,6 +749,10 @@ export function connectionCredits(reading: UsageReading): ChatCredits | null {
  */
 export class AnthropicConnectionUsage {
   private running?: Promise<void>;
+  private readonly attempts = new Map<
+    string,
+    { identity: string | undefined; epoch: number; at: number }
+  >();
   private reading = false;
   private closed = false;
   private cancel?: () => void;
@@ -745,8 +765,8 @@ export class AnthropicConnectionUsage {
     resolve: () => NativeProfileResolution;
     /** The connection's own CLAUDE_CONFIG_DIR. */
     folder: (connection: Connection) => string;
-    /** True while the person's own account is being read. */
-    primaryBusy: () => boolean;
+    primaryRead: () => Promise<unknown> | undefined;
+    primaryBlocked: () => boolean;
     schedule?: Schedule;
     reader?: Parameters<typeof startAnthropicUsageReader>[1];
     /** Runs after a reading lands, so a turn's usage pair can close on it (ADR 0069). */
@@ -776,6 +796,12 @@ export class AnthropicConnectionUsage {
     arm();
   }
 
+  /** A sweep already in flight may belong to a profile that has since been removed. */
+  async afterSignIn() {
+    if (this.running) await this.running;
+    await this.readAll();
+  }
+
   /** Joins the read already running, so a caller never starts a second one beside it. */
   readAll(): Promise<void> {
     if (this.closed) return Promise.resolve();
@@ -790,25 +816,42 @@ export class AnthropicConnectionUsage {
 
   private async sweep() {
     const { store } = this.options;
-    for (const connection of store.connections()) {
-      if (this.closed || this.options.primaryBusy()) return;
+    // Both five-minute timers can fire together. Wait for the primary reader before
+    // selecting profiles, since a sign-in may change while it runs.
+    const primary = this.options.primaryRead();
+    if (primary) await primary;
+    if (this.closed) return;
+    const connections = store.connections();
+    for (const id of this.attempts.keys())
+      if (!connections.some((connection) => connection.connectionId === id))
+        this.attempts.delete(id);
+    for (const connection of connections) {
+      if (this.closed || this.options.primaryRead() || this.options.primaryBlocked()) return;
       if (
         connection.family !== 'anthropic' ||
         connection.billingMode !== 'subscription' ||
         connection.readiness !== 'ready'
       )
         continue;
+      const at = Date.parse(this.options.now());
+      const epoch = store.signInEpoch(connection.connectionId);
+      const identity = connection.identity?.toLowerCase();
+      const last = this.attempts.get(connection.connectionId);
+      if (last?.epoch === epoch && last.identity === identity && at - last.at < minimumRecheckMs)
+        continue;
+      this.attempts.set(connection.connectionId, { identity, epoch, at });
       // A turn running in this folder does not stop the read: /usage is a local command that
       // sends no prompt and keeps no session, so it shares nothing with the turn.
       this.reading = true;
       try {
         const reading = await this.read(connection);
-        // The connection may have been forgotten while the read ran.
+        const current = !this.closed ? store.connection(connection.connectionId) : undefined;
         if (
           reading?.status === 'reported' &&
           reading.windows.length &&
-          !this.closed &&
-          store.connection(connection.connectionId)
+          current?.readiness === 'ready' &&
+          store.usageOwner(current) === store.usageOwner(connection) &&
+          store.signInEpoch(connection.connectionId) === epoch
         ) {
           store.transaction(() =>
             store.putConnectionUsage(

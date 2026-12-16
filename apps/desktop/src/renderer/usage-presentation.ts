@@ -4,10 +4,12 @@ import {
   type ChatCatalogEntry,
   type ChatCatalogRead,
   type ChatFamily,
+  type ChatMetered,
   CONNECTION_COPY,
   type Connection,
   type ConnectionsRead,
   canonicalJson,
+  countedMicros,
   isOpenAiLocalEndpoint,
   type LocalHardwareStatus,
   type LocalSetup,
@@ -650,7 +652,7 @@ const SEP = ' \u00b7 ';
 
 /** The provider's own window name, as the usage record labels it. */
 export function windowPhrase(label: string) {
-  const lower = label.trim().toLowerCase();
+  const lower = (bucketWindow.test(label) ? windowLabel(label) : label).trim().toLowerCase();
   if (lower === 'five-hour') return '5-hour window';
   return lower.endsWith('window') ? lower : `${lower} window`;
 }
@@ -668,20 +670,58 @@ export function railDetail(
     return [name, target, 'no allowance'].join(SEP);
   }
   if (row.meter) return [name, ...row.meter.windows, row.credit].filter(Boolean).join(SEP);
+  if (row.unreported && row.family === 'xai' && row.metered)
+    return [
+      name,
+      `${tokensSaid(row.metered.today)} and ${turnText(row.metered.today.turns)} in CrewKite today`,
+      ...dollarParts(row.metered),
+      XAI_PLAN_MISSING_SHORT,
+    ].join(SEP);
   if (row.unreported)
     return (
-      row.family === 'xai'
-        ? [name, 'usage not reported by the client', 'see /usage in grok']
-        : [name, 'usage not reported']
+      row.family === 'xai' ? [name, XAI_PLAN_MISSING_SHORT] : [name, 'usage not reported']
     ).join(SEP);
   const left = tightest(row);
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
   const window = windowLabel ? windowPhrase(windowLabel) : null;
+  // The Grok gauge is the plan reading, a Preview. CrewKite's own counts follow it in dollars.
+  const grok =
+    row.family === 'xai'
+      ? [
+          'Preview',
+          ...(row.metered
+            ? [`${tokensSaid(row.metered.today)} today`, ...dollarParts(row.metered).slice(0, 1)]
+            : []),
+        ]
+      : [];
   if (left === 0)
-    return [name, 'nothing left', row.credit, reset, window].filter(Boolean).join(SEP);
+    return [name, 'nothing left', row.credit, reset, window, ...grok].filter(Boolean).join(SEP);
   const percent = left === null ? 'usage unknown' : `${Math.floor(left)}% left`;
-  return [name, percent, reset, window].filter(Boolean).join(SEP);
+  return [name, percent, reset, window, ...grok].filter(Boolean).join(SEP);
+}
+
+/** Tokens the way the rail fits them: 950, 41k, 1.2M. Rounded down so a count never grows. */
+export function tokenText(tokens: number) {
+  if (tokens < 1000) return `${Math.max(0, Math.floor(tokens))}`;
+  if (tokens < 1_000_000) return `${Math.floor(tokens / 1000)}k`;
+  return `${Math.floor(tokens / 100_000) / 10}M`;
+}
+
+/** The Grok client prices a turn in ticks, 1e10 to the dollar. */
+export function tickDollars(ticks: number) {
+  const dollars = ticks / 1e10;
+  return dollars > 0 && dollars < 0.005 ? 'under $0.01' : `$${dollars.toFixed(2)}`;
+}
+
+const turnText = (turns: number) => `${turns} ${turns === 1 ? 'turn' : 'turns'}`;
+
+function dollarParts(metered: ChatMetered) {
+  const today = dollarsSaid(metered.today);
+  return [
+    ...(today === null ? [] : [`${today} today`]),
+    ...(metered.lastTurnTicks === null ? [] : [`last turn ${tickDollars(metered.lastTurnTicks)}`]),
+  ];
 }
 
 export type RailBar = { text: string; percent: number | null };
@@ -689,6 +729,7 @@ export type RailFamily = {
   family: ChatFamily;
   /** A bar for each period the family reports and one for a window with no length that limits the model, else one. Empty for Local and for a family not connected that has read nothing. */
   bars: RailBar[];
+  singlePeriod?: string;
   /** All windows go on hover. Only the tightest one for the selected model sets the bar. */
   meter?: { label: string | null; percent: number | null; windows: string[] };
   server?: string;
@@ -710,14 +751,92 @@ export type RailFamily = {
   unreported: boolean;
   /** What the account's credits say once its included allowance is used up, else null. */
   credit: string | null;
+  /** CrewKite's own count of the family's turns. Grok only. */
+  metered?: ChatMetered;
+  /** What the row says in place of a percent when the plan goes unread, such as 41k tok today. */
+  consumption?: string;
+  /** The shorter forms of `consumption`, longest first, for a narrow rail. */
+  consumptionForms?: string[];
 };
 
+// The catalog exposes the same empty window before a read and after an unusable reply.
+export const XAI_PLAN_MISSING =
+  'No current Grok plan reading. When connected, use Check again in Settings. Reads are limited to once a minute.';
+
+const XAI_PLAN_MISSING_SHORT = 'no current plan reading, use Check again';
+
+type Tally = ChatMetered['today'];
+
+/** Tokens, marked when some turns reported none, so a partial sum never reads as the whole. */
+const tokensSaid = (tally: Tally) =>
+  tally.tokensPartial && tally.tokens === 0
+    ? 'token count unavailable'
+    : tally.tokensPartial
+      ? `at least ${tokenText(tally.tokens)} tokens`
+      : `${tokenText(tally.tokens)} tokens`;
+
+function tokenLabels(tally: Tally) {
+  if (tally.tokensPartial && tally.tokens === 0)
+    return { consumption: 'N/A', consumptionForms: ['N/A'] };
+  const figure = tokenText(tally.tokens) + (tally.tokensPartial ? '+' : '');
+  const consumption = `${figure} tok today`;
+  return { consumption, consumptionForms: [consumption, `${figure} tok`, figure] };
+}
+
+/** Dollars, marked when some turns reported no cost. */
+const dollarsSaid = (tally: Tally) =>
+  tally.costTicks === null
+    ? null
+    : `${tally.costPartial ? 'at least ' : ''}${tickDollars(tally.costTicks)}`;
+
 /**
- * Why Grok has no reading. On 1.0.106 `grok usage` reads the plan limit only through Grok's
- * background service, and on the route CrewKite starts it refuses and points to /usage.
+ * The Grok card for Settings and the Usage tab. A plan reading is one weekly dial, a Preview.
+ * Without one the card says what CrewKite counted in tokens and dollars, never as a percent.
  */
-export const XAI_USAGE_UNREPORTED =
-  'The Grok client does not hand its plan usage to CrewKite. Run /usage inside grok to see it.';
+export function xaiUsageCards(
+  entry: Pick<ChatCatalogEntry, 'remaining' | 'metered'> | null | undefined,
+): UsageCard[] {
+  const weekly = entry?.remaining.find(
+    (window) => window.windowId === 'weekly' && window.percent !== null,
+  );
+  const metered = entry?.metered;
+  const counted = metered
+    ? [
+        `${tokensSaid(metered.today)} and ${turnText(metered.today.turns)} in CrewKite today`,
+        ...(dollarsSaid(metered.today) === null ? [] : [dollarsSaid(metered.today) as string]),
+      ].join(', ')
+    : null;
+  const missing = XAI_PLAN_MISSING;
+  if (!weekly || weekly.percent === null)
+    return [
+      {
+        id: 'xai:usage',
+        title: 'Grok',
+        tags: ['Preview'],
+        primary: [],
+        emptyText: counted ? `${counted}. ${missing}` : missing,
+      },
+    ];
+  return [
+    {
+      id: 'xai:usage',
+      title: 'Grok',
+      tags: ['Preview'],
+      ...(counted ? { notice: `${counted}.` } : {}),
+      primary: [
+        {
+          id: 'weekly',
+          label: 'Weekly',
+          windowId: 'weekly',
+          remaining: { unit: 'percent', value: weekly.percent },
+          state: 'reported',
+          observedAt: weekly.observedAt,
+          resetsAt: weekly.resetsAt,
+        },
+      ],
+    },
+  ];
+}
 
 const barNames = { 'five-hour': '5 h', weekly: 'week' } as const;
 const percentText = (percent: number | null) =>
@@ -758,13 +877,19 @@ function windowDetail(window: RailWindow, nowMs: number) {
   return `${label} ${left}, ${reset}`;
 }
 
-function shortWindow(window: RailWindow) {
-  if (window.label === 'weekly') return barNames.weekly;
-  if (window.label === 'five-hour') return barNames['five-hour'];
+function shortWindow(window: RailWindow, single = false) {
+  if (
+    window.label.toLowerCase() === 'weekly' ||
+    window.windowId === 'weekly' ||
+    window.windowId === 'gemini-weekly'
+  )
+    return barNames.weekly;
+  if (window.label.toLowerCase() === 'five-hour' || window.windowId === 'five-hour')
+    return barNames['five-hour'];
   // A slot without a reported period has only its position. A shared row has 19 px for it.
   const slot = bucketWindow.exec(window.windowId);
   if (slot) return slot[2].toLowerCase() === 'primary' ? '1st' : '2nd';
-  return windowLabel(window.windowId);
+  return single ? null : windowLabel(window.windowId);
 }
 
 /**
@@ -914,9 +1039,12 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
   const shown = applies.find(
     (window) => window.percent !== null && window.percent === tightest.percent,
   );
+  // A single window keeps its own tooltip, including the Preview and turn counts.
+  const single = !showWindow && shown && bars.length ? shortWindow(shown, true) : null;
   return {
     family: entry.family,
     bars,
+    ...(single ? { singlePeriod: single } : {}),
     ...(endpoint ? { server: isOpenAiLocalEndpoint(endpoint) ? endpoint : 'LM Studio' } : {}),
     ...(showWindow
       ? {
@@ -934,6 +1062,12 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
     unavailable,
     setUp,
     unreported,
+    ...(entry.family === 'xai' && entry.metered
+      ? {
+          metered: entry.metered,
+          ...tokenLabels(entry.metered.today),
+        }
+      : {}),
     read: readAgo(entry.readAt, nowMs, true),
     detail:
       entry.family === 'local'
@@ -971,17 +1105,6 @@ export function spendText(spend: Spend | null): string {
   ]
     .filter(Boolean)
     .join(', ');
-}
-
-/**
- * What a spend counts against an API budget, in millionths of a dollar: reported and estimated US
- * dollars together. The controller refuses a turn by the same rule. A turn nobody priced counts
- * nothing, and neither does another currency.
- */
-export function countedMicros(spend: Spend | null): number {
-  const usd = (part: Money | null | undefined) =>
-    part?.currency === 'USD' ? part.amountMicros : 0;
-  return spend ? usd(spend.reported) + usd(spend.estimated) : 0;
 }
 
 /**
@@ -1100,6 +1223,7 @@ export function capBudgetState(read: ConnectionsRead | null): ApiBudgetState {
  */
 export function apiFigure(state: ApiBudgetState): {
   forms: string[];
+  compact: string[];
   long: string;
   fill: number | null;
   tone: ApiBudgetState['tone'];
@@ -1153,6 +1277,7 @@ export function apiFigure(state: ApiBudgetState): {
   ];
   return {
     forms,
+    compact: !priced && turns > 0 ? [...forms, `${turns}t`] : [...new Set([amount, short])],
     long: parts.filter(Boolean).join(SEP),
     fill: state.fill,
     tone: state.tone,
@@ -1202,6 +1327,18 @@ export type RailCell =
       detail: string;
     };
 
+export function apiAccountLabel(connection: Connection, read: ConnectionsRead | null) {
+  const duplicate = read?.connections.some(
+    (other) =>
+      other.connectionId !== connection.connectionId &&
+      other.family === connection.family &&
+      other.billingMode === 'api' &&
+      other.label === connection.label,
+  );
+  const label = connection.label ?? CONNECTION_COPY.apiLabel;
+  return duplicate ? `${label} · ${connection.connectionId.slice(-6)}` : label;
+}
+
 /** An API connection's cell: this month's spend against its budget, never an allowance. */
 export function apiCell(
   family: ChatFamily,
@@ -1209,7 +1346,7 @@ export function apiCell(
   read: ConnectionsRead | null,
 ): Extract<RailCell, { kind: 'api' }> {
   const figure = apiFigure(apiBudgetState(read, connection.connectionId));
-  const label = connection.label ?? CONNECTION_COPY.apiLabel;
+  const label = apiAccountLabel(connection, read);
   return {
     kind: 'api',
     key: connection.connectionId,
@@ -1220,7 +1357,7 @@ export function apiCell(
     // The hover and the accessible name say API billing even under the person's own label.
     detail: [
       familyName(family),
-      connection.label ? `${connection.label} (${CONNECTION_COPY.apiLabel})` : label,
+      connection.label ? `${label} (${CONNECTION_COPY.apiLabel})` : label,
       figure.long,
       'runs only where you assign it',
     ].join(SEP),
@@ -1232,25 +1369,17 @@ export type RailGroup = { key: 'google' | 'openai' | 'anthropic' | 'local'; cell
 
 const RAIL_CELLS_MAX = 2;
 
-/**
- * The cells of one account row, in the rail's order: the first sign-in, the second subscription
- * account, then API connections as they were added. A home with more than two draws the first two
- * unless Show on rail says otherwise: an account set to off is skipped and one set to on goes
- * first. With two accounts or fewer both draw, whatever the switch says. The order never follows
- * usage.
+/** Explicit choices win. Live turns take idle places, with subscriptions first on ties.
+ * Keep the original order within the chosen pair so an account never jumps ahead of its peer.
  */
-export function pickRailCells<T extends { showOnRail?: boolean }>(candidates: readonly T[]): T[] {
-  // Show on rail only decides between accounts when more than two compete for the two places.
+export function pickRailCells<T extends { showOnRail?: boolean; active?: boolean }>(
+  candidates: readonly T[],
+): T[] {
   if (candidates.length <= RAIL_CELLS_MAX) return [...candidates];
   const eligible = candidates.filter((candidate) => candidate.showOnRail !== false);
-  const preferred = eligible.filter((candidate) => candidate.showOnRail === true);
-  const chosen = new Set(
-    [...preferred, ...eligible.filter((candidate) => candidate.showOnRail !== true)].slice(
-      0,
-      RAIL_CELLS_MAX,
-    ),
-  );
-  return eligible.filter((candidate) => chosen.has(candidate));
+  const rank = (candidate: T) => (candidate.showOnRail ? 2 : candidate.active ? 1 : 0);
+  const chosen = eligible.toSorted((a, b) => rank(b) - rank(a)).slice(0, RAIL_CELLS_MAX);
+  return eligible.filter((candidate) => chosen.includes(candidate));
 }
 
 function shownWindow(entry: Pick<ChatCatalogEntry, 'remaining'>, row: RailFamily) {
@@ -1318,8 +1447,8 @@ export function railGroups(
   const push = (key: RailGroup['key'], cells: RailCell[]) => {
     if (cells.length > 0) groups.push({ key, cells });
   };
-  push('google', [...own('google'), ...own('xai')]);
-  for (const family of ['openai', 'anthropic'] as const) {
+  const active = new Set(read?.activeRoutes);
+  for (const family of ['google', 'openai', 'anthropic'] as const) {
     const primary = entryOf(family);
     const connections = (read?.connections ?? []).filter(
       (connection) => connection.family === family && connection.readiness === 'ready',
@@ -1331,6 +1460,7 @@ export function railGroups(
       second ? 1 : null,
       second ? name(1) : undefined,
     ).map((cell) => ({ cell }));
+    if (family === 'google') candidates.push(...own('xai').map((cell) => ({ cell })));
     if (second && primary) {
       const usage = read?.usage?.find((item) => item.connectionId === second.connectionId);
       const readAt = usage?.readAt ?? null;
@@ -1363,7 +1493,9 @@ export function railGroups(
       });
     push(
       family,
-      pickRailCells(candidates).map(({ cell }) => cell),
+      pickRailCells(
+        candidates.map((candidate) => ({ ...candidate, active: active.has(candidate.cell.key) })),
+      ).map(({ cell }) => cell),
     );
   }
   push('local', own('local'));
@@ -1377,10 +1509,28 @@ export function railWaiting(
   order: readonly ChatFamily[],
 ): ChatFamily[] {
   const drawn = new Set(groups.flatMap((group) => group.cells.map((cell) => cell.family)));
+  const occupied = groups.some((group) => group.key === 'google');
   return order.filter((family) => {
+    if (occupied && sharesRailLine(family)) return false;
     const row = rows.find((value) => value.family === family);
-    return row !== undefined && !drawn.has(family) && !row.unavailable;
+    return row !== undefined && !railConnected(row) && !drawn.has(family) && !row.unavailable;
   });
+}
+
+// A shared G belongs on Connect until one of its providers has a gauge. From then on
+// the empty place is a shortcut on that gauge, so Connect never repeats the letter.
+export function railConnect(rows: readonly RailFamily[], groups: readonly RailGroup[]) {
+  const tiles: (ChatFamily | 'shared-g')[] = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER).filter(
+    (family) => !sharesRailLine(family),
+  );
+  const waiting = railWaiting(rows, [], ['google', 'xai']);
+  const group = groups.find((row) => row.key === 'google');
+  const sibling =
+    waiting.length === 1 && group?.cells.length === 1 && group.cells[0].kind === 'allowance'
+      ? waiting[0]
+      : null;
+  if (!sibling && waiting.length) tiles.unshift(waiting.length === 2 ? 'shared-g' : waiting[0]);
+  return { tiles, sibling };
 }
 
 // A catalog that predates Local, or one read before it, still gets a Local row.

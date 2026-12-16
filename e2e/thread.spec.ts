@@ -309,6 +309,10 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       });
       await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
       await expect(message).toHaveValue(refused);
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(message).toBeHidden();
+      await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
+      await expect(message).toHaveValue(refused);
       expect(await storageProbes.evaluate((count) => count())).toBe(0);
       await storageProbes.dispose();
       await message.fill(title);

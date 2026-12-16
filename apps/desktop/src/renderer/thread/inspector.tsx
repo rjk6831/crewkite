@@ -56,14 +56,11 @@ import {
   permissionPolicies,
 } from '../settings/preferences.ts';
 import { useProviderActions } from '../settings/provider-actions.ts';
-import { useCatalog } from '../settings/use-catalog.ts';
+import { useCatalog, useConnections, useConnectionsFailed } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
-import {
-  projectUsagePresentation,
-  usageCardFamily,
-  XAI_USAGE_UNREPORTED,
-} from '../usage-presentation.ts';
+import { usageCardFamily } from '../usage-presentation.ts';
 import { AccountChoice, ApiBilling, useCrewBilling } from './api-billing.tsx';
+import { ApiTotal, ApiUsage } from './api-usage.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
 import { configureThread, runTests, type ThreadSource } from './commands.ts';
@@ -71,7 +68,7 @@ import type { DraftBillingControls } from './draft-billing.ts';
 import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
-import { usageCards, useUsageClock } from './usage-cards.ts';
+import { inspectorCards, useUsageClock } from './usage-cards.ts';
 import { xaiStopNotes } from './usage-stop-notes.ts';
 import { RoleStops, stopEditor, ThreadStops, useUsageForecast } from './usage-stops.tsx';
 import './crew.css';
@@ -289,28 +286,14 @@ function UsageTab({
   preview: boolean;
 }) {
   const { catalog } = useCatalog(source, header);
+  const connections = useConnections(source, header);
+  const failed = useConnectionsFailed(source);
   const now = useUsageClock(header?.usage ?? [], preview);
   // The same quota commands the Settings cards send. The workspace reads its snapshot again on
   // the reader events they cause, so the gauges below update without a reload here.
   const actions = useProviderActions({ metadataCommand: (input) => source.command(input) });
   if (!header) return <p className="th-muted">Usage is not available yet.</p>;
-  const scopes = projectUsagePresentation(header, null, now);
-  const grok = catalog?.families.find((entry) => entry.family === 'xai' && entry.enabled);
-  const cards = [
-    ...usageCards(scopes, header, now),
-    ...(grok
-      ? [
-          {
-            id: 'xai:usage',
-            title: 'Grok',
-            tags: ['Preview'],
-            primary: [],
-            emptyText: XAI_USAGE_UNREPORTED,
-          },
-        ]
-      : []),
-  ];
-  const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
+  const { groups, familyOf } = inspectorCards(header, catalog, connections, now);
   // Each provider's Refresh sits in its own card's header, as a small icon button.
   const refresh = (card: UsageCard) => {
     const found = usageCardFamily(card.id, familyOf);
@@ -350,17 +333,39 @@ function UsageTab({
   );
   return (
     <>
+      {failed && (
+        <p className="th-muted" role="status">
+          Account and API usage could not be read.
+        </p>
+      )}
       {notes.map((note) => (
         <p key={note} className="th-muted" role="status">
           {note}
         </p>
       ))}
-      {cards.length === 0 ? (
+      {groups.length === 0 ? (
         <p className="th-muted">
           No provider usage has been read yet. Connect a provider in Settings.
         </p>
       ) : (
-        <UsageGauges cards={cards} nowMs={now} action={refresh} />
+        <div className="th-provider-usage">
+          {groups.map(({ family, cards, apis }) => (
+            <section key={family} className="th-usage-group" aria-label={familyName(family)}>
+              {cards.length > 0 && (
+                <UsageGauges
+                  cards={cards}
+                  nowMs={now}
+                  action={refresh}
+                  label={`${familyName(family)} allowance`}
+                />
+              )}
+              {connections && apis.length > 0 && <ApiUsage read={connections} apis={apis} />}
+            </section>
+          ))}
+          {connections && groups.some((group) => group.apis.length > 0) && (
+            <ApiTotal read={connections} />
+          )}
+        </div>
       )}
     </>
   );
@@ -380,6 +385,12 @@ function turnState(turn: ChatTurn): { label: string; tone: string } {
   const limited = turn.stopReason
     ? turn.stopReason === 'limit'
     : turn.failure?.kind === 'usage-limit';
+  if (
+    turn.state === 'failed' &&
+    turn.failure?.kind === 'usage-limit' &&
+    turn.failure.stage === 'launch'
+  )
+    return { label: 'Held before send', tone: 'limit' };
   if (turn.state === 'failed' && limited) return { label: 'Limit reached', tone: 'limit' };
   if (turn.failure?.kind === 'stopped') return { label: 'Stopped', tone: 'stopped' };
   return { label: stateLabels[turn.state], tone: turn.state };
@@ -410,7 +421,15 @@ function turnGroups(turns: readonly ChatTurn[], messages: readonly ChatMessage[]
 }
 
 // The effort the client reported on the reply beats the one the thread asked for.
-function TurnRow({ turn, reply }: { turn: ChatTurn; reply: ChatMessage | undefined }) {
+function TurnRow({
+  turn,
+  reply,
+  account,
+}: {
+  account?: string;
+  turn: ChatTurn;
+  reply: ChatMessage | undefined;
+}) {
   const label = useModelLabel();
   const state = turnState(turn);
   const effort = reply?.author.kind === 'assistant' ? reply.author.effort : undefined;
@@ -425,6 +444,7 @@ function TurnRow({ turn, reply }: { turn: ChatTurn; reply: ChatMessage | undefin
       </div>
       <div className="th-turn-meta">
         <span>{roleNames[turn.role]}</span>
+        {account && <span>{account}</span>}
         {turn.handoffFrom && (
           <span>
             <ArrowRightLeft size={11} aria-hidden="true" />
@@ -447,7 +467,7 @@ function AutoHandoff({
   onConfigure,
 }: {
   thread: ChatThread | null;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
   return (
     <label className="th-toggle">
@@ -466,6 +486,8 @@ function AutoHandoff({
 // a failed reload leaves as it was. A read of its own would queue behind other controller reads,
 // and one that timed out would empty the list.
 function ThreadTab({
+  source,
+  header,
   taskId,
   thread,
   turns,
@@ -474,6 +496,8 @@ function ThreadTab({
   draft,
   onConfigure,
 }: {
+  source: ThreadSource;
+  header: WorkspaceState | null;
   taskId: string;
   thread: ChatThread | null;
   turns: readonly ChatTurn[];
@@ -481,8 +505,19 @@ function ThreadTab({
   loaded: boolean;
   /** A new thread before its first send. It has no record, sessions or turns yet. */
   draft: boolean;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
+  const connections = useConnections(source, header)?.connections ?? [];
+  function accountFor(turn: ChatTurn) {
+    const family = turn.selection.family;
+    if (family !== 'anthropic' && family !== 'openai') return;
+    if (!turn.connectionId) return 'Account 1';
+    const connection = connections.find(
+      (row) => row.connectionId === turn.connectionId && row.family === family,
+    );
+    if (connection) return connection.billingMode === 'subscription' ? 'Account 2' : 'API';
+    return 'Other connection';
+  }
   const accepted = thread?.lastAcceptance;
   const groups = turnGroups(turns, messages);
   const replies = new Map(messages.map((message) => [message.id, message]));
@@ -595,6 +630,7 @@ function ThreadTab({
                   <ol className="th-turn-list">
                     {group.turns.map((turn) => (
                       <TurnRow
+                        account={accountFor(turn)}
                         key={turn.id}
                         turn={turn}
                         reply={
@@ -645,7 +681,7 @@ function CrewTab({
   /** A new thread before its first send. Its checks are read once the thread exists. */
   draft: boolean;
   draftBilling?: DraftBillingControls;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
   /** Closes the panel. */
   onDone: () => void;
 }) {
@@ -721,14 +757,19 @@ function CrewTab({
   // The thread's crew moves when the controller answers. An edit made before then, such as a
   // rename and Add builder in one click, applies to the crew sent last, so neither edit is lost.
   // A crew that arrives from the controller is the one the next edit builds on.
+  const saved = useRef(crew);
   const sent = useRef(crew);
   useEffect(() => {
+    saved.current = crew;
     sent.current = crew;
   }, [crew]);
+  function restoreCrew() {
+    sent.current = saved.current;
+  }
   function send(edit: (current: ChatCrew) => ChatCrew, also: ThreadSettings = {}) {
     if (!sent.current) return;
     sent.current = edit(sent.current);
-    onConfigure({ crew: sent.current, ...also });
+    onConfigure({ crew: sent.current, ...also }, restoreCrew);
   }
   // Builder turns run on the thread's selection, which the composer follows. Moving it in the same
   // configure call keeps the builder row and the composer on one model.
@@ -784,15 +825,18 @@ function CrewTab({
         builder.effort !== thread.selection?.effort);
     const mode = flightMode ?? choice.flightMode;
     sent.current = next;
-    onConfigure({
-      crew: next,
-      ...(moved ? { selection: builder } : {}),
-      ...(mode ? { flightMode: mode } : {}),
-    });
+    onConfigure(
+      {
+        crew: next,
+        ...(moved ? { selection: builder } : {}),
+        ...(mode ? { flightMode: mode } : {}),
+      },
+      restoreCrew,
+    );
   }
   // Balanced or Glide on a thread with no crew starts Solo with that mode. See flightPreset.
   function fly(next: ChatFlightMode) {
-    const preset = flightPreset(crew !== null, next);
+    const preset = flightPreset(sent.current !== null, next);
     if (preset) start(`preset:${preset}`, next);
     else onConfigure({ flightMode: next });
   }
@@ -1117,7 +1161,7 @@ export function Inspector({
   onFocus?: (tab: InspectorTab, path: string, line: number | null) => void;
   /** Scrolls the thread to a turn and marks it, as a search result does. */
   onOpenTurn?: (turnId: string) => void;
-  onConfigure: (patch: ThreadSettings) => void;
+  onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
   /** The thread's own dependency copy and the Prepare dependencies the Work and Changes tabs share. */
   copy?: ThreadCopy;
   /**
@@ -1299,6 +1343,8 @@ export function Inspector({
         )}
         {tab === 'thread' && (
           <ThreadTab
+            source={source}
+            header={header}
             taskId={taskId}
             thread={thread}
             turns={turns}

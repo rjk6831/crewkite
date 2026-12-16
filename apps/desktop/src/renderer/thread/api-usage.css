@@ -1,0 +1,61 @@
+.th-provider-usage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-7);
+}
+.th-usage-group {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-7);
+}
+.th-usage-group .usage-gauges {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+.th-usage-group .usage-gauges-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.th-api-usage {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.th-usage-group .th-api-usage {
+  padding: var(--space-6);
+}
+.th-usage-group .usage-gauges-card + .usage-gauges-card,
+.th-usage-group .usage-gauges + .th-api-usage {
+  border-top: 1px solid var(--border);
+}
+.th-api-row {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.th-api-row + .th-api-row {
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--border);
+}
+.th-api-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  justify-content: space-between;
+}
+.th-api-row .usage-gauges-meter {
+  width: 100%;
+  height: 6px;
+}
+.th-api-row[data-tone="warning"] .usage-gauges-meter-fill {
+  background: var(--amber);
+}
+.th-api-row[data-tone="limit"] .usage-gauges-meter-fill {
+  background: var(--red);
+}
+.th-api-row small {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}

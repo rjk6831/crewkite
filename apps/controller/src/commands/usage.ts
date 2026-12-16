@@ -541,6 +541,7 @@ export class UsageCommands {
       this.store.transaction(() => {
         const current = this.store.xaiSetup();
         if (!current.connected) return;
+        this.store.signedOutUsage(family, this.now());
         this.store.putXaiSetup({
           ...current,
           connected: false,

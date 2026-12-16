@@ -81,6 +81,19 @@ export function journaled(store: Store, family: MeteredFamily, since: number): R
   return readings.sort((left, right) => left.at - right.at);
 }
 
+// The client reports one weekly window. It lives on the connection, outside the reader journal.
+function xaiReading(store: Store): Reading | undefined {
+  const setup = store.xaiSetup();
+  const usage = setup.usage;
+  if (!setup.enabled || !setup.acknowledged || !setup.connected || !usage) return;
+  return {
+    windowId: 'weekly',
+    value: usage.remainingPercent,
+    resetsAt: usage.resetsAt,
+    at: Date.parse(usage.observedAt),
+  };
+}
+
 /**
  * The tightest window that limits the model, from the newest reading of each window journaled
  * at most BRACKET_MS before the start. Local has no window. A read that fails is no reading.
@@ -94,6 +107,15 @@ export function startReading(
   const metered = MeteredFamilySchema.safeParse(family);
   if (!metered.success || Number.isNaN(at)) return null;
   try {
+    if (family === 'xai') {
+      const value = xaiReading(store);
+      return value &&
+        value.at <= at &&
+        at - value.at <= BRACKET_MS &&
+        Date.parse(value.resetsAt ?? '') > at
+        ? value
+        : null;
+    }
     const latest = new Map<string, Reading>();
     for (const reading of journaled(store, metered.data, at - BRACKET_MS))
       if (reading.at <= at && at - reading.at <= BRACKET_MS) latest.set(reading.windowId, reading);
@@ -120,6 +142,10 @@ export function endReading(
   windowId: string,
   end: number,
 ): Reading | undefined {
+  if (family === 'xai') {
+    const value = xaiReading(store);
+    return value?.windowId === windowId && value.at >= end ? value : undefined;
+  }
   return journaled(store, family, end).find(
     (reading) => reading.windowId === windowId && reading.at >= end,
   );
@@ -201,16 +227,17 @@ export function sharedBracket(
   from: number,
   to: number,
   connectionId?: string,
+  finishedByOpening?: (id: string) => boolean,
 ): boolean {
   return store.db
     .prepare(
-      `SELECT json_extract(body,'$.startedAt') AS started, json_extract(body,'$.endedAt') AS ended,
+      `SELECT id, json_extract(body,'$.startedAt') AS started, json_extract(body,'$.endedAt') AS ended,
          json_extract(body,'$.connectionId') AS connection
        FROM chat_turns
        WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt')>=?
          AND id<>?
        UNION ALL
-       SELECT json_extract(body,'$.startedAt') AS started, NULL AS ended,
+       SELECT id, json_extract(body,'$.startedAt') AS started, NULL AS ended,
          json_extract(body,'$.connectionId') AS connection
        FROM chat_turns
        WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt') IS NULL
@@ -221,7 +248,8 @@ export function sharedBracket(
     .some(
       (turn) =>
         !(Date.parse(turn.started as string) >= to) &&
-        (turn.ended === null || !(Date.parse(turn.ended as string) <= from)),
+        (turn.ended === null || !(Date.parse(turn.ended as string) <= from)) &&
+        !finishedByOpening?.(turn.id as string),
     );
 }
 

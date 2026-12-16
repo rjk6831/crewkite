@@ -492,22 +492,21 @@ test('a usage window is labelled by a length it reports, and an unlabelled one s
   }
 });
 
-// Claim: a saved Grok plan limit is one weekly window. A reset that has passed is not shown.
-test('Grok shows no usage window, even from a reading an earlier build saved', () => {
+test('a saved weekly reading lasts until reset even with an old Preview flag', () => {
   const nowMs = Date.parse('2026-12-07T00:00:00.000Z');
   const usage = {
     remainingPercent: 57.5,
     resetsAt: '2026-12-14T00:00:00.000Z',
     observedAt: '2026-12-07T00:00:00.000Z',
   };
-  const catalog = (reading: typeof usage | null) =>
+  const catalog = (reading: typeof usage | null, planReading?: boolean, at = nowMs) =>
     buildChatCatalog({
       profiles: [],
       openAiModels: null,
       windows: [],
       local: localSetup(false),
       connectedOnce: [...everyFamily],
-      nowMs,
+      nowMs: at,
       xai: {
         profileId: 'xai-grok-v1',
         revision: 1,
@@ -523,9 +522,21 @@ test('Grok shows no usage window, even from a reading an earlier build saved', (
         proofId: null,
         usage: reading,
         models: [],
+        ...(planReading === undefined ? {} : { planReading }),
       },
     });
-  // Grok hands CrewKite no plan usage. A reading an earlier build saved is not shown as current.
-  assert.deepEqual(catalog(usage).families.find((entry) => entry.family === 'xai')?.remaining, []);
-  assert.deepEqual(catalog(null).families.find((entry) => entry.family === 'xai')?.remaining, []);
+  const remaining = (...args: Parameters<typeof catalog>) =>
+    catalog(...args).families.find((entry) => entry.family === 'xai')?.remaining;
+  assert.deepEqual(remaining(usage), [
+    {
+      windowId: 'weekly',
+      label: 'weekly',
+      percent: 57.5,
+      resetsAt: usage.resetsAt,
+      observedAt: usage.observedAt,
+    },
+  ]);
+  assert.deepEqual(remaining(null), []);
+  assert.deepEqual(remaining(usage, false), remaining(usage));
+  assert.deepEqual(remaining(usage, true, Date.parse(usage.resetsAt)), []);
 });

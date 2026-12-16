@@ -11,6 +11,7 @@ import {
   type ConnectionFamily,
   type ConnectionRole,
   type ConnectionsRead,
+  countedMicros,
   MAX_CONNECTIONS,
   routeFor,
   type Spend,
@@ -21,8 +22,7 @@ import type { Store } from '../store/index.ts';
 // Billing connections (ADR 0056). Each family has its own route: its subscription sign-in, or
 // Local, which bills nothing. An API connection runs a turn only for the thread or the role the
 // person assigned it to. The catalog never counts one as connected, so no ranking, default or
-// preselect reaches it, and an automatic move never lands on one. The client keeps the
-// credential; nothing here holds a key.
+// preselect reaches it, and an automatic move never lands on one. The connection records hold no keys.
 
 type Refusal = Extract<ChatAdmission, { outcome: 'refused' }>;
 const NEXT = 'Reconnect it in Settings, or clear its assignment for this thread or role.';
@@ -42,7 +42,10 @@ export function connectionRefusal(
     outcome: 'refused',
     reason: 'provider-not-ready',
     message,
-    next: NEXT,
+    next:
+      connection.backend === 'google-api'
+        ? 'Run crewkite connections for the Google API sign-in block, or clear the assignment.'
+        : NEXT,
   });
   if (!modes.includes(connection.billingMode))
     return refused(
@@ -56,18 +59,6 @@ export function connectionRefusal(
       api ? CONNECTION_COPY.signInChanged : `${name} reports another billing mode. Reconnect it.`,
     );
   return null;
-}
-
-/**
- * What one spend counts against an API budget, in millionths of a US dollar: what the client
- * reported plus what it or a price table estimated. Stopping on a generous estimate is the safer
- * error, so an estimate counts in full. A turn nobody priced counts nothing, since nobody knows
- * its cost, and an amount in another currency counts nothing for the same reason.
- */
-export function countedMicros(spend: Spend | null): number {
-  const usd = (part: { amountMicros: number; currency: string } | null | undefined) =>
-    part?.currency === 'USD' ? part.amountMicros : 0;
-  return spend ? addMicros(usd(spend.reported), usd(spend.estimated)) : 0;
 }
 
 /** A spend with any amount in another currency turned into one more unreported turn. */
@@ -271,6 +262,8 @@ export class ConnectionsRefused extends Error {
  * connection's own profile folder and never touches a sign-in CrewKite does not own.
  */
 export type ConnectionClient = {
+  projectKeysAvailable?: () => boolean;
+  forgetProjectKey?: (id: string) => void;
   /** Makes the profile folder, private to the person, before anyone signs in there. */
   prepare: (connection: Connection) => void;
   /** The line the person runs in their own terminal to sign the profile in. No key passes here. */
@@ -289,6 +282,8 @@ export type ConnectionClient = {
    */
   sameAsPrimary?: (connection: Connection) => Promise<boolean>;
 };
+
+type PrimaryLabel = { connectionId: string; identity?: string; epoch: number };
 
 /**
  * The connection records and the person's assignments. Keeping a connection, assigning it and
@@ -325,11 +320,54 @@ export class Connections {
     this.dropGrants = deps.dropGrants ?? (() => {});
   }
 
+  // The first sign-in has no connection row. Its label lasts only for this controller session.
+  private readonly primary = new Map<ConnectionFamily, PrimaryLabel>();
+
+  forgetPrimary(family: ConnectionFamily) {
+    this.primary.delete(family);
+  }
+
+  async comparePrimary(
+    family: ConnectionFamily,
+    connectionId: string,
+    second: string | null | undefined,
+    read: () => Promise<{ identity?: string | null; subscription: boolean }>,
+  ): Promise<boolean> {
+    this.primary.delete(family);
+    if (!second) return false;
+    // A reconnect during the read drops this row. A late result can only fill the old row.
+    const row: PrimaryLabel = {
+      connectionId,
+      epoch: this.store.usageEpoch(family),
+    };
+    if (!this.store.signedOut(family)) this.primary.set(family, row);
+    const { identity, subscription } = await read();
+    if (!identity) return false;
+    const same = identity.toLowerCase() === second.toLowerCase();
+    if (!same && subscription && identity.length <= 320) row.identity = identity;
+    return same;
+  }
+
+  private primaryIdentities(connections: Connection[]) {
+    const labels: NonNullable<ConnectionsRead['primaryIdentities']> = {};
+    for (const [family, row] of this.primary) {
+      if (
+        !row.identity ||
+        row.epoch !== this.store.usageEpoch(family) ||
+        this.store.signedOut(family)
+      )
+        continue;
+      if (connections.some((c) => c.connectionId === row.connectionId && c.readiness === 'ready'))
+        labels[family] = row.identity;
+    }
+    return labels;
+  }
+
   /**
    * The connections, the given thread's assignments, the spend on each API connection and this
    * month's budgets. Spend comes from the turns that ran there, in every thread.
    */
-  read(taskId?: string): ConnectionsRead {
+  read(taskId?: string, desktop = false): ConnectionsRead {
     if (taskId !== undefined && !this.store.get('task', taskId))
       throw new ConnectionsRefused('task-not-found', 'Choose a registered thread.');
     const connections = this.store.connections();
@@ -365,7 +403,7 @@ export class Connections {
     // The person can run a connection's sign-in line again at any time. One that cannot be built
     // leaves only its own line out.
     const loginLines = connections.flatMap((connection) => {
-      if (connection.billingMode === 'local' || connection.backend !== 'native-client') return [];
+      if (connection.billingMode === 'local') return [];
       try {
         return [{ connectionId: connection.connectionId, line: this.client.loginLine(connection) }];
       } catch {
@@ -374,7 +412,15 @@ export class Connections {
     });
     const usage = this.store.connectionUsage();
     const budgets = readBudgets(this.store, connections, this.now(), this.timeZone);
-    return { connections, assignments, spend, loginLines, usage, budgets };
+    return {
+      connections,
+      assignments,
+      spend,
+      loginLines,
+      usage,
+      budgets,
+      ...(desktop && !taskId ? { primaryIdentities: this.primaryIdentities(connections) } : {}),
+    };
   }
 
   /**
@@ -402,7 +448,7 @@ export class Connections {
    * second account, as for the first sign-in (ADR 0051). Restoring never starts work.
    */
   add(
-    family: ConnectionFamily,
+    family: ConnectionFamily | 'google',
     label: string | undefined,
     billingMode: 'subscription' | 'api' = 'api',
   ) {
@@ -412,7 +458,10 @@ export class Connections {
         'connections-full',
         `CrewKite keeps at most ${MAX_CONNECTIONS} connections. Forget one first.`,
       );
-    if (billingMode === 'subscription' && !this.client.secondAccount?.(family))
+    if (
+      billingMode === 'subscription' &&
+      (family === 'google' || !this.client.secondAccount?.(family))
+    )
       throw new ConnectionsRefused(
         'second-account-unavailable',
         'A second account is not available for this provider in this build.',
@@ -422,16 +471,21 @@ export class Connections {
       all.some((value) => value.family === family && value.billingMode === 'subscription')
     )
       throw new ConnectionsRefused('second-account-taken', CONNECTION_COPY.secondAccountTaken);
+    if (family === 'google' && !this.client.projectKeysAvailable?.())
+      throw new ConnectionsRefused(
+        'profile-unavailable',
+        'Add a Google project key in the packaged Mac app with Keychain available.',
+      );
     const connectionId = this.id();
     const prefix = billingMode === 'api' ? 'api' : 'account';
     const connection: Connection = {
       connectionId,
       family,
-      backend: 'native-client',
+      backend: family === 'google' ? 'google-api' : 'native-client',
       billingMode,
       profileId: `${prefix}-${connectionId.slice(4).toLowerCase()}`,
       ...(label ? { label } : {}),
-      keepConnected: billingMode === 'subscription',
+      keepConnected: billingMode === 'subscription' || family === 'google',
       readiness: 'needs-attention',
       proofGeneration: 0,
       observedMode: null,
@@ -576,8 +630,16 @@ export class Connections {
     this.store.deleteConnectionAssignments(taskId, role, family);
   }
 
+  setShowOnRail(connectionId: string, choice: boolean | null) {
+    const connection = this.find(connectionId);
+    if (choice === null) delete connection.showOnRail;
+    else connection.showOnRail = choice;
+    this.put(connection);
+  }
+
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
-    return this.put({ ...this.find(connectionId), keepConnected });
+    const connection = this.find(connectionId);
+    return this.put({ ...connection, keepConnected });
   }
 
   /**
@@ -618,6 +680,17 @@ export class Connections {
    */
   forget(connectionId: string, effects: (() => void)[]) {
     const connection = this.find(connectionId);
+    if (connection.backend === 'google-api') {
+      try {
+        if (!this.client.forgetProjectKey) throw Error();
+        this.client.forgetProjectKey(connectionId);
+      } catch {
+        throw new ConnectionsRefused(
+          'profile-unavailable',
+          'Could not remove the Google key. Unlock Keychain and retry Forget in the packaged Mac app.',
+        );
+      }
+    }
     this.store.deleteConnection(connectionId);
     this.dropGrants(connectionId);
     effects.push(() => {
@@ -703,6 +776,7 @@ export type ConnectionsCommand = Extract<
       | 'AddConnection'
       | 'AssignConnection'
       | 'UnassignConnection'
+      | 'SetShowOnRail'
       | 'SetKeepConnected'
       | 'DisconnectConnection'
       | 'ForgetConnection'
@@ -719,6 +793,7 @@ export const connectionMutations = [
   'AddConnection',
   'AssignConnection',
   'UnassignConnection',
+  'SetShowOnRail',
   'SetKeepConnected',
   'DisconnectConnection',
   'ForgetConnection',
@@ -735,12 +810,19 @@ export function connectionsCommand(
   connections: Connections,
   command: ConnectionsCommand,
   effects: (() => void)[],
+  activeRoutes?: () => ConnectionsRead['activeRoutes'],
 ): CommandResult {
   try {
     if (command.command === 'ReadConnections')
       return {
         outcome: 'applied',
-        data: { kind: 'connections', ...connections.read(command.payload.taskId) },
+        data: {
+          kind: 'connections',
+          ...(command.actor?.kind === 'desktop' && !command.payload.taskId
+            ? { activeRoutes: activeRoutes?.() ?? [] }
+            : {}),
+          ...connections.read(command.payload.taskId, command.actor?.kind === 'desktop'),
+        },
       };
     if (command.command === 'AddConnection')
       return {
@@ -762,6 +844,8 @@ export function connectionsCommand(
       );
     else if (command.command === 'UnassignConnection')
       connections.unassign(command.payload.taskId, command.payload.role, command.payload.family);
+    else if (command.command === 'SetShowOnRail')
+      connections.setShowOnRail(command.payload.connectionId, command.payload.showOnRail);
     else if (command.command === 'SetKeepConnected')
       connections.setKeepConnected(command.payload.connectionId, command.payload.keepConnected);
     else if (command.command === 'DisconnectConnection')

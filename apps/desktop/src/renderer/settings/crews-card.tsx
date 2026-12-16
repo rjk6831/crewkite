@@ -11,6 +11,7 @@ import { Pencil, Plus, RotateCw, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '../components.tsx';
 import { run, type ThreadSource } from '../thread/commands.ts';
+import { defaultSelection } from '../thread/model-picker.tsx';
 import { InfoMark, RoleInfo } from '../thread/role-info.tsx';
 import { SubagentSwitch } from '../thread/subagent-switch.tsx';
 import {
@@ -33,6 +34,7 @@ import {
   type CrewPreset,
   changeBuilder,
   crewChoices,
+  crewFromPreset,
   crewNameProblem,
   crewPresetHints,
   crewRoleNames,
@@ -40,16 +42,19 @@ import {
   flightModes,
   type NamedBuilder,
   onCrewChoices,
+  preferredSelection,
   readCrewPresets,
   readDefaultCrew,
   readProjectCrews,
   readSavedCrews,
+  readThreadDefaults,
   removeBuilder,
   renameBuilder,
   type SavedCrew,
   type SelectionOf,
   savedCrewId,
   savedCrewsLoaded,
+  tieredSteps,
   writeCrewPresets,
   writeProjectCrew,
 } from './preferences.ts';
@@ -650,6 +655,26 @@ function SoloReviewSwitch({ source }: { source: ThreadSource }) {
   );
 }
 
+function TieredSteps({ preset, catalog }: { preset: CrewPreset; catalog: ChatCatalogRead | null }) {
+  const model = preferredSelection(catalog) ?? defaultSelection(catalog);
+  const crew = catalog && crewFromPreset(preset, catalog, model, readThreadDefaults().handoffMode);
+  return (
+    <div className="st-controls st-crew">
+      <small className="st-hint">
+        {crew
+          ? 'Efforts with the current defaults. Models are picked when the thread starts.'
+          : 'Target efforts. Connect a family to see which efforts its models support.'}
+      </small>
+      {tieredSteps(crew, catalog).map(([step, value]) => (
+        <div key={step} className="st-crew-role">
+          <span className="role-name">{step}</span>
+          <span>{value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Crews in Settings: the crew new threads start with, a project's own crew, the built-in presets
  * and the crews the person saved.
@@ -852,47 +877,51 @@ export function CrewsCard({
               <span className="st-name">Crew preset: {preset.name}</span>
               <small className="st-hint">{crewPresetHints[preset.name]}</small>
             </span>
-            <div className="st-controls st-crew">
-              {preset.members.map((member) => (
-                <div key={member.role} className="st-crew-role">
-                  <span className="role-name">
-                    <label htmlFor={`settings-${presetId(preset.name)}-${member.role}`}>
-                      {crewRoleNames[member.role]}
-                    </label>
-                    <RoleInfo of={member.role} />
-                  </span>
-                  <span className="st-crew-pick">
-                    <SelectionFields
-                      id={`settings-${presetId(preset.name)}-${member.role}`}
-                      effortLabel={`${preset.name} ${crewRoleNames[member.role]} effort`}
-                      choices={choicesOfModels}
-                      value={member.selection}
-                      autoText={autoLabel(member.role)}
-                      onChange={(selection) => pin(preset, member.role, { selection })}
-                    />
-                    <SubagentSwitch
-                      id={`settings-${presetId(preset.name)}-${member.role}-subagents`}
-                      role={`${preset.name} ${crewRoleNames[member.role]}`}
-                      family={member.selection?.family ?? null}
-                      checked={allowsSubagents(member, member.selection?.family)}
-                      onChange={(allowSubagents) => pin(preset, member.role, { allowSubagents })}
-                    />
-                  </span>
-                  {member.role === 'builder' && (
-                    <NamedBuilders
-                      id={`settings-${presetId(preset.name)}-builders`}
-                      crew={preset}
-                      choices={choicesOfModels}
-                      newSelection={null}
-                      autoText={namedAuto}
-                      addClass="button secondary"
-                      scope={preset.name}
-                      onChange={(edit) => put(edit(preset))}
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
+            {preset.tiered ? (
+              <TieredSteps preset={preset} catalog={catalog} />
+            ) : (
+              <div className="st-controls st-crew">
+                {preset.members.map((member) => (
+                  <div key={member.role} className="st-crew-role">
+                    <span className="role-name">
+                      <label htmlFor={`settings-${presetId(preset.name)}-${member.role}`}>
+                        {crewRoleNames[member.role]}
+                      </label>
+                      <RoleInfo of={member.role} />
+                    </span>
+                    <span className="st-crew-pick">
+                      <SelectionFields
+                        id={`settings-${presetId(preset.name)}-${member.role}`}
+                        effortLabel={`${preset.name} ${crewRoleNames[member.role]} effort`}
+                        choices={choicesOfModels}
+                        value={member.selection}
+                        autoText={autoLabel(member.role)}
+                        onChange={(selection) => pin(preset, member.role, { selection })}
+                      />
+                      <SubagentSwitch
+                        id={`settings-${presetId(preset.name)}-${member.role}-subagents`}
+                        role={`${preset.name} ${crewRoleNames[member.role]}`}
+                        family={member.selection?.family ?? null}
+                        checked={allowsSubagents(member, member.selection?.family)}
+                        onChange={(allowSubagents) => pin(preset, member.role, { allowSubagents })}
+                      />
+                    </span>
+                    {member.role === 'builder' && (
+                      <NamedBuilders
+                        id={`settings-${presetId(preset.name)}-builders`}
+                        crew={preset}
+                        choices={choicesOfModels}
+                        newSelection={null}
+                        autoText={namedAuto}
+                        addClass="button secondary"
+                        scope={preset.name}
+                        onChange={(edit) => put(edit(preset))}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ))}
         <div className="st-row">

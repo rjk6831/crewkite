@@ -1,8 +1,8 @@
 import { apiKeySignInBlock, type ChatFamily } from '@crewkite/contracts';
 
 /**
- * The sign-in line the controller returns for an API connection, as the browser preview shows it.
- * Each client signs in to the connection's own profile folder and takes the key in the terminal.
+ * The browser preview shows the sign-in command for each profile.
+ * Only an API connection asks for a key.
  */
 export function previewLoginLine(
   family: ChatFamily,
@@ -11,10 +11,8 @@ export function previewLoginLine(
 ): string {
   const root = '/Users/you/.crewkite/providers';
   // A second subscription account names no sign-in method, so the client offers its own choices.
-  return family === 'anthropic'
-    ? `CLAUDE_CONFIG_DIR='${root}/anthropic/claude-profiles/${profileId}' claude auth login${subscription ? '' : ' --console'}`
-    : apiKeySignInBlock(
-        'OpenAI API key',
-        `CODEX_HOME='${root}/openai/codex-profiles/${profileId}' codex login --with-api-key`,
-      );
+  if (family === 'anthropic')
+    return `CLAUDE_CONFIG_DIR='${root}/anthropic/claude-profiles/${profileId}' claude auth login${subscription ? '' : ' --console'}`;
+  const login = `CODEX_HOME='${root}/openai/codex-profiles/${profileId}' codex login`;
+  return subscription ? login : apiKeySignInBlock('OpenAI API key', `${login} --with-api-key`);
 }

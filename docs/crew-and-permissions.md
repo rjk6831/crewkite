@@ -14,6 +14,8 @@ The scratch copy is the thread's own working copy of the project. Nothing a turn
 
 In Balanced and Glide, a crew with an orchestrator sends my message to it first. The composer names the orchestrator and its model. Clicking the name takes me to Orchestrator in Crew. In Manual or with no orchestrator, the composer picks the builder's model. In an existing thread a change in either place updates both. It leaves the other roles and my saved crew alone. Before the first message, an automatic crew assigns its unpinned roles around my pick. If the first send fails, a retry uses the settings I see when I send again.
 
+The fixer gets my original request with the findings. If I asked it to leave tests alone and the reviewer suggests a new test, the brief tells the fixer to leave that finding open and say why. This instruction does not change which edits the scratch copy permits.
+
 A thread with no crew is Manual. Entering Glide turns automatic handoff on. If I turn it off, Glide stops on a usage limit like the other modes.
 
 The read-only set is `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find` and the git subcommands `status`, `diff`, `log` and `show`. A command the check cannot parse as read-only goes to me.

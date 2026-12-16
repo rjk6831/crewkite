@@ -80,8 +80,10 @@ import { ThreadToolsBroker } from '../../chat/thread-tools/broker.ts';
 import { fixtureReader } from '../../chat/thread-tools/fixture.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
+import { Store } from '../../store/index.ts';
 import { anthropicChatAdapter } from './chat.ts';
 import { readAnthropicModels } from './models.ts';
+import { usageNotice } from './usage-notice.ts';
 
 type Spawn = NonNullable<Parameters<typeof anthropicChatAdapter>[0]['spawn']>;
 type Step = 'read' | 'hold' | 'drain' | { out: unknown } | { err: string } | { exit: number };
@@ -204,6 +206,7 @@ function run(
     plant?: (path: string) => void;
     /** CrewKite's reading of the tightest window when the turn starts. */
     allowanceLeft?: number | null;
+    allowanceNotice?: ChatTurnRequest['allowanceNotice'];
     /** The API connection the turn was assigned. */
     connection?: ChatTurnRequest['connection'];
     /** The environment the controller resolved for the turn. */
@@ -270,6 +273,7 @@ function run(
     readOnly: extra.readOnly,
     threadTools: extra.turnTools,
     mcp: extra.mcp,
+    ...(extra.allowanceNotice ? { allowanceNotice: extra.allowanceNotice } : {}),
     ...(extra.allowanceLeft !== undefined ? { allowanceLeft: extra.allowanceLeft } : {}),
   };
   if (extra.plant) {
@@ -858,18 +862,8 @@ test('a file the API refuses or CrewKite cannot read fails the turn as attachmen
   }
 });
 
-test("the client's early usage warning shows in the thread only when CrewKite's reading is low or missing", async (t) => {
-  // The client warned with the weekly window about half left. Above the low line the warning
-  // goes to the turn trace; at or below it, or with no reading, it shows in the thread.
-  const rows = [
-    { left: 50, trace: true },
-    { left: 21, trace: true },
-    { left: 20, trace: false },
-    { left: 4, trace: false },
-    { left: null, trace: false },
-    { left: undefined, trace: false },
-  ];
-  for (const row of rows) {
+test('early client warnings stay in the trace even without an allowance reading', async (t) => {
+  for (const left of [50, 21, 20, 19, 15, 4, null, undefined]) {
     const turn = run(
       [
         'read',
@@ -889,22 +883,182 @@ test("the client's early usage warning shows in the thread only when CrewKite's 
       'default',
       [],
       prompt,
-      { allowanceLeft: row.left },
+      { allowanceLeft: left },
     );
     t.after(turn.cleanup);
-    assert.equal((await turn.handle.result).stopReason, 'done', String(row.left));
-    const warned = turn.events.filter(
-      (event) =>
-        event.type === 'provider.notice' &&
-        event.message === 'The Anthropic account is close to its usage limit.',
+    assert.equal((await turn.handle.result).stopReason, 'done');
+    const warnings = turn.events.filter(
+      (event) => event.type === 'provider.notice' && event.level === 'warning',
     );
-    assert.equal(warned.length, 1, String(row.left));
-    assert.equal(
-      warned[0]?.type === 'provider.notice' && warned[0].trace === true,
-      row.trace,
-      String(row.left),
-    );
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0]?.type === 'provider.notice' && warnings[0].trace, String(left));
   }
+});
+
+test('a paid overage and a real refusal stay visible on the account they affect', async (t) => {
+  const turn = run(
+    [
+      'read',
+      { out: { ...init(), apiKeySource: 'none' } },
+      {
+        out: {
+          type: 'rate_limit_event',
+          rate_limit_info: { status: 'allowed_warning', overageInUse: true },
+        },
+      },
+      {
+        out: {
+          type: 'rate_limit_event',
+          rate_limit_info: { status: 'rejected', resetsAt: 1792771200 },
+        },
+      },
+      'drain',
+    ],
+    null,
+    [],
+    'ask',
+    'default',
+    [],
+    prompt,
+    { connection: subscriptionConnection },
+  );
+  t.after(turn.cleanup);
+  const result = await turn.handle.result;
+  assert.equal(result.stopReason, 'limit');
+  assert.equal(result.failure?.resetsAt, '2026-10-23T16:00:00.000Z');
+  assert.deepEqual(
+    turn.events.flatMap((event) =>
+      event.type === 'provider.notice' && !event.trace ? [event.message] : [],
+    ),
+    [
+      'This turn is using paid extra usage on Anthropic account 2.',
+      'Anthropic account 2 reached its usage limit.',
+    ],
+  );
+});
+
+test('only the final allowance on a successful turn reaches the thread', async (t) => {
+  const rate = (used: number) => ({
+    out: {
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        status: 'allowed',
+        rateLimitType: 'seven_day',
+        utilization: used,
+        resetsAt: 1792771200,
+      },
+    },
+  });
+  const turn = run(
+    ['read', { out: init() }, rate(0.85), rate(0.95), { out: done() }, 'drain'],
+    null,
+    [],
+    'ask',
+    'default',
+    [],
+    prompt,
+    {
+      allowanceNotice: (actual, updates) => ({
+        level: 'warning',
+        message: [actual, updates.length, updates[0]?.windowId, updates[0]?.percent].join(' '),
+      }),
+    },
+  );
+  t.after(turn.cleanup);
+  assert.equal((await turn.handle.result).stopReason, 'done');
+  assert.deepEqual(
+    turn.events.flatMap((event) =>
+      event.type === 'provider.notice' && !event.trace ? [event.message] : [],
+    ),
+    [`${model} 1 weekly 5`],
+  );
+});
+
+test('low allowance is quiet until 15%, escalates once at 5% and follows the account and reset across restart', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-allowance-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const open = () => {
+    const store = new Store(join(directory, 'state.sqlite'));
+    store.applyMigrations(fileURLToPath(new URL('../../../migrations/', import.meta.url)));
+    return store;
+  };
+  let store = open();
+  t.after(() => store.close());
+  const observedAt = '2026-10-23T00:00:00.000Z';
+  const now = Date.parse(observedAt);
+  const reset = '2026-10-24T04:00:00.000Z';
+  const reading = (
+    percent: number | null,
+    windowId = 'weekly',
+    resetsAt: string | null = reset,
+  ) => ({ windowId, percent, resetsAt, observedAt });
+  const own = (percent: number | null) =>
+    usageNotice(store, undefined, model, [reading(percent)], [], now);
+  for (const left of [null, 19, 15.01]) assert.equal(own(left), null);
+  assert.equal(
+    usageNotice(
+      store,
+      undefined,
+      model,
+      [reading(3, 'weekly-fable'), reading(5, 'weekly', observedAt)],
+      [],
+      now,
+    ),
+    null,
+  );
+  assert.equal(usageNotice(store, undefined, model, [reading(2)], [], now + 300001), null);
+  assert.equal(usageNotice(store, undefined, model, [reading(4)], [reading(80)], now), null);
+  const earlier = { ...reading(4), observedAt: new Date(now - 1000).toISOString() };
+  assert.equal(usageNotice(store, undefined, model, [reading(80)], [earlier], now), null);
+  const low = own(15);
+  assert.equal(low?.level, 'info');
+  assert.match(
+    low?.message ?? '',
+    /^Anthropic account 1 has 15% left in the weekly window\. Resets /,
+  );
+  store.close();
+  store = open();
+  assert.equal(own(5.01), null);
+  const second = usageNotice(
+    store,
+    subscriptionConnection.connectionId,
+    model,
+    [],
+    [reading(12)],
+    now,
+  );
+  assert.match(second?.message ?? '', /^Anthropic account 2 has 12% left/);
+  const empty = () =>
+    usageNotice(
+      store,
+      subscriptionConnection.connectionId,
+      model,
+      [reading(19)],
+      [reading(0)],
+      now,
+    );
+  assert.match(empty()?.message ?? '', /^Anthropic account 2 has 0% left/);
+  assert.equal(empty(), null);
+  assert.equal(own(5)?.level, 'warning');
+  assert.equal(own(0.1), null);
+  assert.equal(own(10), null);
+  const short = (percent: number) =>
+    usageNotice(store, undefined, model, [reading(percent, 'five-hour', null)], [], now);
+  assert.equal(short(7)?.level, 'info');
+  assert.equal(short(6), null);
+  assert.equal(
+    usageNotice(store, undefined, model, [reading(65, 'five-hour', null), reading(40)], [], now),
+    null,
+  );
+  assert.equal(short(8)?.level, 'info');
+  assert.equal(usageNotice(store, undefined, model, [reading(7, 'five-hour')], [], now), null);
+  const reopened = { ...reading(7, 'five-hour', null), observedAt: reset };
+  assert.equal(
+    usageNotice(store, undefined, model, [reopened], [], Date.parse(reset))?.level,
+    'info',
+  );
+  const next = { ...reading(6, 'weekly', '2026-10-31T04:00:00.000Z'), observedAt: reset };
+  assert.equal(usageNotice(store, undefined, model, [next], [], Date.parse(reset))?.level, 'info');
 });
 
 test('a rate limit frame reports each window it can read, per-response readings first', async (t) => {

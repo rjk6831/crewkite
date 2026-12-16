@@ -10,6 +10,7 @@ import {
   CLI_EXIT,
   type Connection,
   type ConnectionsRead,
+  connectionRole,
   TaskIdSchema,
 } from '@crewkite/contracts';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
@@ -396,21 +397,37 @@ export const CHECKS: readonly Check[] = [
     judge(snapshots) {
       const last = snapshots.at(-1) as Snapshot;
       if (!last.thread) return noThread;
-      const turns = providerTurns(last).filter((turn) => turn.slice);
-      const slices = last.thread.thread.plan?.slices ?? [];
-      const chosen = (turn: ChatTurn) =>
-        slices.find((slice) => slice.id === turn.slice)?.accountSet;
+      const { plan, accountSet = 1, accountSetAt } = last.thread.thread;
+      // Slice numbers start over on each plan.
+      const planner = last.thread.turns.find((turn) => turn.id === plan?.orchestratorTurnId);
+      const turns = providerTurns(last).filter(
+        (turn) => planner && turn.slice && turn.sequence > planner.sequence,
+      );
+      const sliceOf = (turn: ChatTurn) => plan?.slices.find((slice) => slice.id === turn.slice);
+      const chosen = (turn: ChatTurn) => {
+        const slice = sliceOf(turn);
+        if (!slice) return;
+        // A role assignment takes precedence even on a lane with its own set (ADR 0077).
+        const family = turn.selection.family;
+        const slots = last.connections.assignments.filter((row) => row.family === family);
+        if (slots.some((row) => row.role === connectionRole(turn.role))) return;
+        if (slice.accountSet) return slice.accountSet;
+        // The current thread route cannot prove an earlier set or a hand assignment.
+        if (accountSetAt && Date.parse(accountSetAt) > Date.parse(turn.startedAt)) return;
+        const held = slots.find((row) => row.role === 'thread')?.connectionId;
+        const expected = accountSet === 2 ? accountTwo(last, family)?.connectionId : undefined;
+        return held === expected ? accountSet : undefined;
+      };
       const route = (turn: ChatTurn) => routeOf(turn, last.connections);
       const api = turns.filter((turn) => route(turn) === 'api');
       const unknown = turns.filter((turn) => route(turn) === 'unknown');
       const unset = turns.filter((turn) => chosen(turn) === undefined);
       const wrong = turns.filter((turn) => {
         const set = chosen(turn);
-        return (
-          set !== undefined &&
-          !['api', 'unknown'].includes(route(turn)) &&
-          route(turn) !== `account ${set}`
-        );
+        if (set === undefined || ['api', 'unknown'].includes(route(turn))) return false;
+        // A provider with one account lends it to both sets.
+        const account = set === 2 && accountTwo(last, turn.selection.family) ? 2 : 1;
+        return route(turn) !== `account ${account}`;
       });
       const both = FAMILIES.filter((family) => {
         const routes = new Set(turns.filter((turn) => turn.selection.family === family).map(route));
@@ -420,13 +437,20 @@ export const CHECKS: readonly Check[] = [
         suggest:
           wrong.length || api.length
             ? 'fail'
-            : turns.length && both.length && !unset.length && !unknown.length
+            : plan?.phase === 'finished' && both.length && !unset.length && !unknown.length
               ? 'pass'
               : null,
         lines: [
+          ...(plan?.phase === 'running' || plan?.phase === 'proposed'
+            ? ['Wait for the plan to finish, then read again.']
+            : []),
           ...turns.map((turn) => {
             const set = chosen(turn);
-            return `${turn.selection.family} slice ${turn.slice}: ${set === undefined ? 'no set chosen' : `set ${set} chosen`}, ran on ${route(turn)}.`;
+            const choice =
+              set === undefined
+                ? 'set unknown'
+                : `set ${set}${sliceOf(turn)?.accountSet ? ' chosen' : ' inherited'}`;
+            return `${turn.selection.family} slice ${turn.slice}: ${choice}, ran on ${route(turn)}.`;
           }),
           `Slice turns on the wrong account: ${wrong.length}. On an API key: ${api.length}. Providers with slice turns on both accounts: ${both.length ? both.join(', ') : 'none'}.`,
         ],
@@ -475,8 +499,8 @@ export const CHECKS: readonly Check[] = [
     id: 'sign-out-then-run',
     title: 'Account 1 runs after account 2 signs out',
     look: 'A turn on account 1 right after account 2 is forgotten. Run it on macOS and again on Linux. The record keeps the platform.',
-    pass: 'The turn ends done on account 1 with no failure.',
-    fail: 'The turn fails, stops, or runs on another route.',
+    pass: 'The second accounts disappear before the turn. It finishes on account 1 of a provider whose second account was removed.',
+    fail: 'A second account remains, or the turn fails, stops, or runs on another route.',
     thread: true,
     moves: [
       [
@@ -489,21 +513,26 @@ export const CHECKS: readonly Check[] = [
     judge(snapshots) {
       const last = snapshots.at(-1) as Snapshot;
       if (!last.thread) return noThread;
-      const known = new Set(providerTurns(snapshots.at(-2) as Snapshot).map((turn) => turn.id));
+      const [start, after] = snapshots as [Snapshot, Snapshot, Snapshot];
+      const present = FAMILIES.filter((family) => accountTwo(start, family));
+      const remaining = FAMILIES.filter((family) => accountTwo(after, family));
+      const known = new Set(providerTurns(after).map((turn) => turn.id));
       const added = providerTurns(last).filter((turn) => !known.has(turn.id));
       const ended = added.filter((turn) => turn.endedAt);
-      const fine =
-        ended.length > 0 &&
-        ended.every(
-          (turn) =>
-            turn.state === 'done' &&
-            !turn.failure &&
-            routeOf(turn, last.connections) === 'account 1',
-        );
+      const fine = ended.every(
+        (turn) =>
+          turn.state === 'done' && !turn.failure && routeOf(turn, last.connections) === 'account 1',
+      );
       const left = FAMILIES.filter((family) => accountTwo(last, family));
+      const recovered = present.some((family) =>
+        ended.some((turn) => turn.selection.family === family),
+      );
+      const failed = remaining.length > 0 || left.length > 0 || !fine;
       return {
-        suggest: !ended.length ? null : fine ? 'pass' : 'fail',
+        suggest: failed ? 'fail' : recovered && added.length === ended.length ? 'pass' : null,
         lines: [
+          `Second accounts before removal: ${present.join(', ') || 'none'}.`,
+          `Second accounts before the turn: ${remaining.join(', ') || 'none'}.`,
           `New turns that ended: ${ended.length}.`,
           ...ended.map(
             (turn) =>
@@ -637,7 +666,7 @@ export async function runAcceptanceCommand(
       const client = await connect(home);
       try {
         return {
-          connections: await client.readConnections(),
+          connections: await client.readConnections(taskId ?? undefined),
           catalog: await client.readCatalog(),
           thread: taskId ? await client.readThread(taskId) : null,
         };
@@ -774,19 +803,34 @@ export async function runAcceptanceCommand(
         continue;
       }
 
-      const reading = check.judge(snapshots);
-      await io.out(
-        `Evidence\n${reading.lines.map((line) => `  ${terminalText(line)}`).join('\n')}\n`,
-      );
+      let reading = check.judge(snapshots);
+      const evidence = () =>
+        io.out(`Evidence\n${reading.lines.map((line) => `  ${terminalText(line)}`).join('\n')}\n`);
+      await evidence();
       let verdict: Verdict | null = null;
       while (!verdict) {
+        const refresh = !reading.suggest && check.id === 'plan-lanes-both-accounts' && taskId;
         const answer = await ask(
           reading.suggest
             ? `Record p for pass, f for fail, s to skip. Enter takes ${reading.suggest}: `
-            : 'The reads cannot settle this one. Record p for pass, f for fail, s to skip: ',
+            : refresh
+              ? 'The reads cannot settle this one. Type r to read again, p for pass, f for fail, s to skip: '
+              : 'The reads cannot settle this one. Record p for pass, f for fail, s to skip: ',
         );
         if (answer === null) return await stopped();
         const letter = (answer || (reading.suggest ?? '')).charAt(0).toLowerCase();
+        if (letter === 'r' && refresh) {
+          const next = await snapshot(refresh);
+          if (next === 'stop') return await stopped();
+          if (next === 'skip') {
+            verdict = 'skipped';
+            break;
+          }
+          snapshots[snapshots.length - 1] = next;
+          reading = check.judge(snapshots);
+          await evidence();
+          continue;
+        }
         verdict =
           letter === 'p' ? 'pass' : letter === 'f' ? 'fail' : letter === 's' ? 'skipped' : null;
       }

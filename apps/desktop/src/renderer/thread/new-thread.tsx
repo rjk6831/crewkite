@@ -10,7 +10,7 @@ import {
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { Folder, PanelRight } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import {
   applyDraft,
@@ -124,6 +124,7 @@ function taskPayload(projectId: string, message: string, names: readonly string[
 export function NewThread({
   source,
   createTask,
+  created,
   projects,
   projectId,
   onProject,
@@ -138,6 +139,7 @@ export function NewThread({
   refresh,
 }: {
   source: ThreadSource;
+  created: RefObject<Task | null>;
   createTask: (
     input: DesktopCommand,
   ) => Promise<{ outcome: string; entity?: unknown; reason?: string; next?: string }>;
@@ -158,8 +160,6 @@ export function NewThread({
   localSetup?: LocalSetup | null;
   refresh?: () => Promise<WorkspaceState>;
 }) {
-  // A send that fails after the task exists keeps the task, so a retry does not create a second one.
-  const created = useRef<Task | null>(null);
   const composer = useRef<ComposerHandle>(null);
   const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
   // The side panel can edit the draft until the first message goes through.

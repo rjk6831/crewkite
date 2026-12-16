@@ -1,18 +1,14 @@
 import type { ChatCatalogRead, MeteredFamily } from '@crewkite/contracts';
-import { XAI_USAGE_UNREPORTED } from '../usage-presentation.ts';
+import { XAI_PLAN_MISSING } from '../usage-presentation.ts';
 
 /** What the Crew tab says beside a provider's usage stop, keyed by provider. */
 export type StopNotes = Partial<Record<MeteredFamily, string>>;
 
-/**
- * Grok's stop has no allowance to count down. When the enabled preview reports no window, the stop
- * says so and points to /usage. That is a different fact from the forecast having too little
- * history, so the forecast line stays as it is. A reported window or any other provider adds
- * nothing.
- */
+// A missing plan window explains the stop even when the forecast has enough history.
 export function xaiStopNotes(catalog: ChatCatalogRead | null): StopNotes {
   const grok = catalog?.families.find((entry) => entry.family === 'xai' && entry.enabled === true);
-  return grok && grok.remaining.length === 0 ? { xai: XAI_USAGE_UNREPORTED } : {};
+  if (!grok || grok.remaining.length > 0) return {};
+  return { xai: XAI_PLAN_MISSING };
 }
 
 /** The id a stop row names in aria-describedby, so a screen reader reads the note with it. */

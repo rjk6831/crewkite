@@ -12,7 +12,6 @@ import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import type { AcpSpawn } from '../google/acp/client.ts';
 import { xaiChatAdapter } from './chat.ts';
-import { XAI_BUILDER, XAI_BUILDER_NEXT } from './profile.ts';
 
 const sha = (value: Buffer) => createHash('sha256').update(value).digest('hex');
 const suffix = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -165,7 +164,7 @@ test('cached_token is chosen when the agent also offers an API key, and an API k
   assert.match(only.result.failure?.message ?? '', /failed at initialize/);
 });
 
-test('a file service request fails the turn and a read-only permission is declined', async () => {
+test('a file service request fails the turn and a read-only turn picks the reject option', async () => {
   const fs = await run('xai-fs');
   assert.equal(fs.result.stopReason, 'error');
   assert.match(fs.result.failure?.message ?? '', /file or terminal/);
@@ -173,8 +172,8 @@ test('a file service request fails the turn and a read-only permission is declin
   assert.equal(
     permission.frames.some(
       (frame) =>
-        (frame as { result?: { outcome?: { outcome?: string } } }).result?.outcome?.outcome ===
-        'cancelled',
+        (frame as { result?: { outcome?: { optionId?: string } } }).result?.outcome?.optionId ===
+        'deny',
     ),
     true,
   );
@@ -226,12 +225,10 @@ test('authentication, quota and rate-limit signals map to sign-in and usage stop
   assert.equal(rate.result.failure?.kind, 'usage-limit');
 });
 
-test('a builder turn stops before the prompt until a mode is verified, and a refused model never launches', async () => {
+test('a builder turn reaches the prompt, and a refused model never launches', async () => {
   const builder = await run('xai-turn', { readOnly: false });
-  assert.equal(methods(builder.frames).includes('session/prompt'), false);
-  assert.equal(builder.result.failure?.message, XAI_BUILDER);
-  assert.equal(builder.result.failure?.nextAction, XAI_BUILDER_NEXT);
-  assert.doesNotMatch(builder.result.failure?.nextAction ?? '', /Connect/);
+  assert.equal(methods(builder.frames).includes('session/prompt'), true);
+  assert.equal(builder.result.stopReason, 'done', builder.result.failure?.message);
   const refused = await run('xai-turn', {
     selection: { family: 'xai', model: 'other-model', effort: 'default' },
   });

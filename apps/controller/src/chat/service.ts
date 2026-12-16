@@ -18,6 +18,7 @@ import {
   type AccountSet,
   type AgentEvent,
   AgentEventSchema,
+  accountName,
   allowanceExhausted,
   type ChatAdmission,
   type ChatAttachment,
@@ -154,6 +155,7 @@ import {
   treeFromScratch,
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
+import { usageNotice } from '../providers/anthropic/usage-notice.ts';
 import { localEvidenceBytes, localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
@@ -284,6 +286,7 @@ import {
   planSummary,
   presentInstructions,
   quoted,
+  repairRequestBrief,
   replyCopy,
   reportChallengeContext,
   reportContext,
@@ -580,6 +583,7 @@ type LiveTurn = {
       callId: string | null;
       question: string;
       deletes: boolean;
+      kind?: ChatToolKind;
       editTarget?: () => string | null;
     }
   >;
@@ -602,8 +606,6 @@ type LiveTurn = {
   applied: PolicyLimit;
   /** The scratch copy the turn works in: the thread's, or its plan slice's own. */
   scratch: string;
-  /** This turn started the person's MCP servers. A policy change mid-turn never answers their calls. */
-  mcp: boolean;
   /** The secret values of the person's servers this turn started, scrubbed from its result. */
   secrets: readonly string[];
   /** A Google turn that carries the person's servers: no policy change answers any of its asks. */
@@ -668,6 +670,7 @@ const PACKET_TRANSCRIPT_BYTES = 24 * 1024;
 const EARLIER_FILES = 32;
 const EARLIER_FILE_LINE_BYTES = 8 * 1024;
 const PACKET_ENTRY_CHARACTERS = 8000;
+const isGoogleApi = (turn: ChatTurn) => turn.selection.family === 'google' && !!turn.connectionId;
 // Families whose client keeps a native session between turns. Local rebuilds each turn from the
 // thread's history, so it never falls behind the thread.
 const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google']);
@@ -830,6 +833,11 @@ export class ChatService {
   private readonly timeZone: string;
   private readonly soloBefore = new Map<string, string>();
   private readonly live = new Map<string, LiveTurn>();
+
+  activeRoutes(): ChatGrantRoute[] {
+    return [...new Set([...this.live.values()].map((turn) => turn.route))];
+  }
+
   /** Thread folders still being removed after their delete answered. */
   private readonly removing = new Set<Promise<void>>();
   /** The hash of the notes each open turn started with, for the session the turn leaves. */
@@ -1006,11 +1014,11 @@ export class ChatService {
     // on the same sign-in. A request with no known kind, or one filed under other, could be
     // anything, so the answer stays with this turn. So does one given to a reviewer or advisor,
     // which never edits. The grant is saved first, so a save that fails leaves the ask open.
-    const kind = live.kinds.get(open.callId ?? '');
+    const kind = permissionKind(live, open);
     let choice = payload.choice;
     // Once the turn's sign-in ended, the answer covers this one ask, whatever it was about. The
     // adapter hears allow once, so it does not answer the same ask again for the rest of the turn.
-    // An ask with no allow-once option keeps the person's choice. Every adapter offers one today.
+    // An ask with no allow-once option keeps the person's choice.
     if (option.kind === 'allow-thread' && live.revoked)
       choice = open.options.find((entry) => entry.kind === 'allow-once')?.id ?? choice;
     else if (option.kind === 'allow-thread' && kind && kind !== 'other' && writesScratch(live.role))
@@ -4406,7 +4414,6 @@ export class ChatService {
       grants: [],
       applied: { policy: 'ask', grants: [] },
       scratch: this.scratchDirectory(turn.taskId),
-      mcp: false,
       secrets: [],
       google: false,
       steered: false,
@@ -4517,9 +4524,8 @@ export class ChatService {
     live.grants = request.permissionGrants ?? [];
     live.applied = { policy: live.policy, grants: live.grants };
     live.scratch = request.scratch.directory;
-    live.mcp = (request.mcp?.servers.length ?? 0) > 0;
     live.secrets = request.mcp?.secrets ?? [];
-    live.google = live.mcp && turn.selection.family === 'google';
+    live.google = turn.selection.family === 'google' && (request.mcp?.servers.length ?? 0) > 0;
     // The first turn copies the project, which takes time. Stop may have arrived meanwhile.
     if (this.closed || live.stopRequested) return stoppedResult;
     this.record(turn, live, {
@@ -4530,7 +4536,7 @@ export class ChatService {
       effort: turn.selection.effort,
       role: turn.role,
     });
-    if (request.threadTools === false && turn.selection.family !== 'local')
+    if (request.threadTools === false && turn.selection.family !== 'local' && !isGoogleApi(turn))
       this.toolsDown(turn, live);
     for (const message of request.mcp?.notes ?? [])
       this.record(turn, live, {
@@ -4659,20 +4665,28 @@ export class ChatService {
     const copy = this.plans.laneScratch(task, turn);
     const directory = copy ?? this.scratchDirectory(task.id);
     const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
-    const original = lane && !retryCount ? this.planRequest(task.id, thread) : null;
+    const fixing = briefRole(message, turn) === 'fixer';
+    const chain = fixing && thread.crewChain?.step === 'fix' ? thread.crewChain : null;
+    // The closing builder points at a slice. The planner holds the person's request for the whole plan.
+    const origin =
+      lane || chain?.closing === 'plan' ? thread.plan?.orchestratorTurnId : chain?.builderTurnId;
+    const original = origin && !retryCount ? this.workRequest(task.id, origin) : null;
     // Check output can print the lane's physical directory even when the copy has an alias.
     const text =
       copy && turn.selection.family === 'local'
         ? message.text.replaceAll(realpathSync(copy), '.').replaceAll(copy, '.')
         : message.text;
-    const brief = original
-      ? sliceRequestBrief(
-          original,
-          text,
-          this.reportedWindow(turn.selection) ??
-            (turn.selection.family === 'local' ? 4096 : 16_384),
-        )
-      : text;
+    const brief = !original
+      ? text
+      : !lane
+        ? repairRequestBrief(original, text)
+        : sliceRequestBrief(
+            original,
+            text,
+            this.reportedWindow(turn.selection) ??
+              (turn.selection.family === 'local' ? 4096 : 16_384),
+            fixing,
+          );
     const prompt = withAttachments(brief, message.attachments ?? [], directory, root);
     const history = isolated ? [] : this.history(task.id, message.cursor);
     const writer = writesScratch(turn.role);
@@ -4689,19 +4703,23 @@ export class ChatService {
     const side = asked && !lane;
     const planning = turn.role === 'orchestrator' && !lane;
     const family = turn.selection.family;
+    const googleApi = isGoogleApi(turn);
     const localLane = lane && family === 'local';
     const coldLocal = family === 'local' && history.length === 0 && !turn.handoffFrom && !rerun;
     let carries =
       !!turn.handoffFrom || rerun || (!coldLocal && ((asked && !localLane) || planning));
     // One answer per turn. The packet, the client's MCP config and the notice all follow it.
     // Local reads the thread through functions, and its adapter drops the line when it has no reader.
-    const threadTools = family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.();
+    const threadTools =
+      !googleApi && (family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.());
     const pending = turn.handoffFrom ? this.pendingHandoff(task.id) : null;
     let reason: HandoffReason =
       pending?.reason ?? (asked ? 'ask' : planning ? 'plan' : rerun ? 'rerun' : 'manual');
     // A native session holds one model, so another model of the family starts a new session.
     const kept =
-      writer && !fresh && !lane ? thread.sessions.find((value) => value.family === family) : null;
+      !googleApi && writer && !fresh && !lane
+        ? thread.sessions.find((value) => value.family === family)
+        : null;
     let session =
       kept && this.sessionModel(task.id, kept, turn.sequence) === turn.selection.model
         ? kept
@@ -4920,32 +4938,46 @@ export class ChatService {
       readOnly: !writer,
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
       subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
-      allowanceLeft: connection?.billingMode === 'api' ? null : this.allowanceLeft(turn),
+      allowanceLeft:
+        connection?.billingMode === 'api' || !entry
+          ? null
+          : tightestAllowance(entry, turn.selection.model).percent,
+      ...(family === 'anthropic' &&
+      (!turn.connectionId || connection?.billingMode === 'subscription')
+        ? {
+            allowanceNotice: (model, updates) => {
+              // The handoff line below already covers a spent allowance with credits off.
+              if (turn.connectionId && !this.deps.store.connection(turn.connectionId)) return null;
+              const current = this.turnCatalog(turn).families.find(
+                (value) => value.family === family,
+              );
+              if (current && creditsPaused(current, turn.selection.model)) return null;
+              return usageNotice(
+                this.deps.store,
+                turn.connectionId,
+                model,
+                current?.remaining ?? [],
+                updates,
+                Date.parse(this.deps.now()),
+              );
+            },
+          }
+        : {}),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
-      mcp: this.deps.mcp?.compose({
-        family,
-        taskId: task.id,
-        permissionPolicy,
-        permissionGrants,
-        readOnly: !writer,
-      }),
+      mcp: googleApi
+        ? undefined
+        : this.deps.mcp?.compose({
+            family,
+            taskId: task.id,
+            permissionPolicy,
+            permissionGrants,
+            readOnly: !writer,
+          }),
       deadlineMs: TURN_DEADLINE_MS,
-      environment: this.deps.resolveEnvironment(turn.selection.family),
+      environment: googleApi ? {} : this.deps.resolveEnvironment(turn.selection.family),
       now: () => Date.parse(this.deps.now()),
     };
-  }
-
-  /** CrewKite's reading of the tightest window the turn's family and model run on, or null. */
-  private allowanceLeft(turn: ChatTurn): number | null {
-    try {
-      const entry = this.turnCatalog(turn).families.find(
-        (value) => value.family === turn.selection.family,
-      );
-      return entry ? tightestAllowance(entry, turn.selection.model).percent : null;
-    } catch {
-      return null;
-    }
   }
 
   private ensureScratch(task: Task, root: string): ChatThread {
@@ -5074,6 +5106,7 @@ export class ChatService {
         callId: event.callId,
         question: event.question,
         deletes: event.deletes === true,
+        kind: event.kind,
         editTarget,
       });
     if (event.type === 'permission.resolved') live.permissions.delete(event.requestId);
@@ -5155,7 +5188,7 @@ export class ChatService {
    * Otherwise a fresh ask the adapter's own policy covers is the adapter's to answer, so only a
    * thread policy that differs from it answers here. An ask still open after a change is
    * answered by the thread's policy alone: the adapter left it to the person. allow-edits covers
-   * edits inside the scratch copy, allow-all every ask with an allow option except an edit
+   * edits inside the scratch copy, allow-all known asks with a one-time option except an edit
    * outside the copy. Network access and asks during read-only turns always go to the person.
    */
   private covered(
@@ -5165,17 +5198,14 @@ export class ChatService {
     fresh: boolean,
   ): { choice: string; by: 'flight-mode' | 'policy' } | null {
     const open = live.permissions.get(requestId);
-    const allow =
-      open?.options.find((option) => option.kind === 'allow-once') ??
-      open?.options.find((option) => option.kind === 'allow-thread');
+    // A policy change can answer one ask. Only a person can grant future calls.
+    const allow = open?.options.find((option) => option.kind === 'allow-once');
     if (!open || !allow || !writesScratch(live.role)) return null;
     const balanced = thread.flightMode === 'balanced';
     const policy = thread.permissionPolicy;
     const call = live.calls.get(open.callId ?? '');
-    const kind = live.kinds.get(open.callId ?? '');
-    // A call the kinds do not name may be a server's. Its policy was cut at launch and a looser
-    // thread policy set since does not raise it.
-    if (live.google || (live.mcp && (kind === undefined || kind === 'other'))) return null;
+    const kind = permissionKind(live, open);
+    if (live.google || !kind || kind === 'other') return null;
     const words = `${open.question}\n${call?.title ?? ''}`;
     if (/\bnetwork\b/i.test(words)) return null;
     // An adapter that tracks edit targets through permission time supplies the live check.
@@ -5272,7 +5302,7 @@ export class ChatService {
     }
     if (turn) this.settleCopy(turnId, seen);
     if (turn) this.deps.turnUsage?.settled(turnId);
-    if (turn && !this.closed)
+    if (turn && !this.closed && !isGoogleApi(turn))
       try {
         this.deps.onTurnSettled?.(turn.selection.family, turn.taskId);
       } catch {
@@ -5431,14 +5461,15 @@ export class ChatService {
     this.plans.stoppedResolve(turn.id);
     // The provider's limit line is for a turn it received. A turn the schedule's limit kept back
     // was never sent, and its own line says why.
-    if (end.stopReason === 'limit' && end.spend !== null)
+    if (end.stopReason === 'limit' && end.spend !== null && !isGoogleApi(turn))
       this.appendLimitLine(task, turn, end.failure);
-    if (end.state === 'done' && this.allowanceSpent(turn))
+    if (end.state === 'done' && !isGoogleApi(turn) && this.allowanceSpent(turn)) {
       this.appendEntry(task, {
         kind: 'chat-system',
         author: { kind: 'system', turnId: turn.id },
-        text: `${familyName[turn.selection.family]} reached its included allowance during this turn. Credit spending is off, so the next turn moves to another provider.`,
+        text: `${this.allowanceName(turn)} reached its included allowance during this turn. Credit spending is off, so the next turn moves to another provider.`,
       });
+    }
     // Stop, Send now, the plan, a restart and the client all end a turn as stopped. The line says
     // which one, so a stop the person did not ask for never reads like one they did.
     if (end.stop)
@@ -5480,6 +5511,12 @@ export class ChatService {
     }
   }
 
+  private allowanceName(turn: ChatTurn): string {
+    if (turn.selection.family !== 'anthropic') return familyName[turn.selection.family];
+    if (this.onApi(turn)) return 'The Anthropic API connection';
+    return accountName('Anthropic', turn.connectionId ? 2 : 1);
+  }
+
   private appendLimitLine(task: Task, turn: ChatTurn, failure: ChatFailure | null) {
     const resets = failure?.resetsAt
       ? `at ${new Date(failure.resetsAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`
@@ -5487,7 +5524,7 @@ export class ChatService {
     this.appendEntry(task, {
       kind: 'chat-system',
       author: { kind: 'system', turnId: turn.id },
-      text: `${familyName[turn.selection.family]} reached its usage limit. Resets ${resets}.`,
+      text: `${this.allowanceName(turn)} reached its usage limit. Resets ${resets}.`,
     });
   }
 
@@ -6111,6 +6148,8 @@ export class ChatService {
         selection = { ...builder, effort: effort ?? 'default' };
       }
     }
+    if (selection && step !== 'fix' && (chain.closing === 'plan' || mark === 'end-challenge'))
+      selection = this.plans.closingSelection(thread, step, selection);
     if (!selection && step === 'challenge') return this.finishCrew(task, thread, chain, effects);
     if (!selection)
       return this.stopCrew(
@@ -7416,10 +7455,16 @@ export class ChatService {
     mode?: 'recorded',
     slice?: number,
   ): ChatModelSelection | CommandResult {
-    const selection = wanted
-      ? this.deps.resolveSelection(task.id, wanted, mode)
-      : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
-        this.deps.resolveSelection(task.id, undefined, mode));
+    // An ACP model with the same name can have a different default effort.
+    const chosen = wanted ?? thread.selection;
+    const selection =
+      chosen?.family === 'google' &&
+      this.route(task.id, role, 'google', slice)?.backend === 'google-api'
+        ? chosen
+        : wanted
+          ? this.deps.resolveSelection(task.id, wanted, mode)
+          : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
+            this.deps.resolveSelection(task.id, undefined, mode));
     if (!selection)
       return wanted
         ? blocked('selection-unavailable', 'Pick a provider and model in the composer.')
@@ -7781,7 +7826,11 @@ export class ChatService {
     // the path a family switch takes, and the thread says why. An effort change alone resumes.
     const session = thread.sessions.find((value) => value.family === selection.family);
     const before =
-      own && !handoffFrom && session && RESUMING.has(selection.family)
+      own &&
+      !handoffFrom &&
+      session &&
+      connection?.backend !== 'google-api' &&
+      RESUMING.has(selection.family)
         ? this.sessionModel(task.id, session, sequence)
         : null;
     if (before && before !== selection.model) {
@@ -8993,14 +9042,14 @@ export class ChatService {
     }
   }
 
-  /** Use the message that started the plan, including when validation opened a correction turn. */
-  private planRequest(taskId: string, thread: ChatThread): MessageEntry | null {
-    const planner = thread.plan && this.turn(thread.plan.orchestratorTurnId);
-    if (!planner) return null;
-    let message = this.findEntry(taskId, planner.userMessageId);
-    if (isPlanCorrection(message)) {
+  /** Follow a plan correction back to the request that opened the plan. */
+  private workRequest(taskId: string, turnId: string): MessageEntry | null {
+    const start = this.turn(turnId);
+    if (!start || start.taskId !== taskId) return null;
+    let message = this.findEntry(taskId, start.userMessageId);
+    if (start.role === 'orchestrator' && isPlanCorrection(message)) {
       const previous = this.turns(taskId).findLast(
-        (turn) => turn.role === 'orchestrator' && turn.sequence < planner.sequence,
+        (turn) => turn.role === 'orchestrator' && turn.sequence < start.sequence,
       );
       message = previous ? this.findEntry(taskId, previous.userMessageId) : undefined;
     }
@@ -10379,6 +10428,14 @@ const KIND_WORDS: Record<Exclude<ChatToolKind, 'other'>, string> = {
 /** The sign-in a turn runs under: its connection, or its family's own sign-in. */
 function grantRoute(turn: Pick<ChatTurn, 'connectionId' | 'selection'>): ChatGrantRoute {
   return turn.connectionId ?? turn.selection.family;
+}
+
+// A tool event and an ask can arrive in either order. A conflict or a missing call ID
+// leaves the decision with the person and cannot create a grant for later calls.
+function permissionKind(live: LiveTurn, ask: { callId: string | null; kind?: ChatToolKind }) {
+  if (!ask.callId) return;
+  const kind = live.kinds.get(ask.callId);
+  return ask.kind && ask.kind !== kind ? undefined : kind;
 }
 
 /** The kinds allowed on one route. What another route was allowed never reaches it. */

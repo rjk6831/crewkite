@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import {
   AddConnectionPayloadSchema,
   accountName,
+  apiKeySignInBlock,
   CLI_EXIT,
   CONNECTION_COPY,
   type CommandResult,
@@ -9,6 +10,7 @@ import {
   ConnectionAddedSchema,
   type ConnectionsRead,
   ConnectionsReadSchema,
+  GoogleApiKeySchema,
 } from '@crewkite/contracts';
 import { familyName } from '../../../desktop/src/renderer/family-name.ts';
 import {
@@ -39,12 +41,10 @@ import {
   UsageError,
 } from './scripting.ts';
 
-// `crewkite connections ...`. The controller keeps the connection records and the key stays with
-// the provider's client, so nothing here reads or prints a credential. A connection runs a turn
-// only where `crewkite thread use-api` or the desktop's Crew tab assigned it.
+// A connection runs a turn only where `crewkite thread use-api` or the desktop's Crew tab assigned it.
 
 export const connectionsHelp = `Usage: crewkite connections [--json] [--home path]
-       crewkite connections add <openai|anthropic> [--label text] [--json] [--home path]
+       crewkite connections add <openai|anthropic|google> [--label text] [--json] [--home path]
        crewkite connections add --subscription <openai|anthropic> [--label text] --confirm [--json] [--home path]
        crewkite connections check <connection-id> [--json] [--home path]
        crewkite connections keep <connection-id> on|off [--json] [--home path]
@@ -55,7 +55,11 @@ export const connectionsHelp = `Usage: crewkite connections [--json] [--home pat
 
 An API connection bills the provider's API rates to your own key. Each provider runs on your
 subscription unless you assign a connection to a thread or a role with crewkite thread use-api.
-add prints the sign-in line for the connection's own client profile. Run it in your terminal,
+For Google, run the printed block only with your own paid project key. Professional use, age
+18 or older, supported regions only. The packaged Mac app saves the key in Keychain. The block calls
+connections authorize <connection-id> --confirm with the key on stdin. It checks model access
+without a prompt. Google bills the project and sets its quota. Text only, default effort.
+For OpenAI and Anthropic, add prints the sign-in line for the connection's own client profile. Run it in your terminal,
 then run check. The OpenAI block asks for the API key there and does not show it. The
 Anthropic line opens the Console login. check asks the client which mode it is signed in
 with, which takes up to 30 seconds, and makes the connection ready when it reports API billing.
@@ -101,11 +105,16 @@ function secondAccountStatus(connection: Connection) {
 }
 
 /** Each API connection and second account in two lines, and its sign-in line while it needs one. */
-export function connectionsText(read: ConnectionsRead): string {
+export function connectionsText(read: ConnectionsRead, home?: string): string {
   return read.connections
     .filter((connection) => isApiConnection(connection) || isSecondAccount(connection))
     .map((connection) => {
-      const line = read.loginLines.find((row) => row.connectionId === connection.connectionId);
+      const line =
+        connection.backend === 'google-api' && home
+          ? connection.proofGeneration > 0
+            ? `crewkite connections check ${connection.connectionId} --home '${home.replaceAll("'", "'\\''")}'`
+            : googleBlock(connection.connectionId, home)
+          : read.loginLines.find((row) => row.connectionId === connection.connectionId)?.line;
       const second = isSecondAccount(connection);
       const spend = read.spend.find((row) => row.connectionId === connection.connectionId);
       const status = second
@@ -122,13 +131,34 @@ export function connectionsText(read: ConnectionsRead): string {
           ? [`  ${budgetLine(apiBudgetState(read, connection.connectionId))}`]
           : []),
         // The OpenAI sign-in is a block of several lines, so each one is indented under the label.
-        ...(connection.readiness === 'needs-attention' && line
-          ? ['  Sign in:', ...line.line.split('\n').map((row) => `    ${row}`)]
+        ...((connection.readiness === 'needs-attention' ||
+          (connection.backend === 'google-api' && connection.readiness === 'disconnected')) &&
+        line
+          ? ['  Sign in:', ...line.split('\n').map((row) => `    ${row}`)]
           : []),
       ].join('\n');
     })
     .map((text) => `${terminalText(text)}\n`)
     .join('');
+}
+
+// Invoke the exact CLI that printed the block, even when another version is on PATH.
+function googleBlock(id: string, home: string) {
+  const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+  const cli = [process.execPath, process.argv[1], home];
+  if (cli.some((path) => !path || /\p{Cc}/u.test(path)))
+    throw new UsageError('Use a CLI and home path without control characters.');
+  return apiKeySignInBlock(
+    'Google API key for a paid project (18+, professional use, charges apply)',
+    [
+      quote(process.execPath),
+      quote(process.argv[1] ?? ''),
+      'connections authorize',
+      id,
+      '--confirm --home',
+      quote(home),
+    ].join(' '),
+  );
 }
 
 export async function runConnectionsCommand(
@@ -167,7 +197,7 @@ export async function runConnectionsCommand(
       );
     // Arguments are checked here, so a mistake never reaches the controller.
     let added: {
-      family: 'openai' | 'anthropic';
+      family: 'openai' | 'anthropic' | 'google';
       label?: string;
       billingMode: 'subscription' | 'api';
     } | null = null;
@@ -182,14 +212,14 @@ export async function runConnectionsCommand(
       });
       if (!parsed.success)
         throw new UsageError(
-          'Give openai or anthropic, and a --label of up to 60 characters on one line.',
+          'Give openai or anthropic, or google for API billing only. A label takes up to 60 characters on one line.',
         );
       added = parsed.data;
       if (subscription && !values.confirm)
         throw new UsageError(
           `This adds a second ${added.family === 'openai' ? 'OpenAI' : 'Anthropic'} subscription account with its own sign-in folder. It is billed and capped on its own, Two paid accounts on one device carry the risk the provider's terms set. Run it again with --confirm to add it.`,
         );
-    } else if (['check', 'keep', 'disconnect', 'forget', 'budget'].includes(action))
+    } else if (['authorize', 'check', 'keep', 'disconnect', 'forget', 'budget'].includes(action))
       connectionIdArg(first);
     else if (action !== 'list' && action !== 'cap')
       throw new UsageError(`Unknown connections command: ${action}.`);
@@ -200,7 +230,12 @@ export async function runConnectionsCommand(
       throw new UsageError('Give an amount above zero in dollars, such as 50 or 12.50, or off.');
     if (action === 'keep' && second !== 'on' && second !== 'off')
       throw new UsageError('Give on or off after the connection ID.');
-    client = await connect(crewkiteHome(values.home));
+    if (action === 'authorize' && (!values.confirm || process.stdin.isTTY))
+      throw new UsageError(
+        'Use the printed Google API block with your paid project key. Provider charges apply.',
+      );
+    const home = crewkiteHome(values.home);
+    client = await connect(home);
     const report = async (command: string, result: CommandResult, done: string) => {
       if (json) await io.out(jsonLine(resultLine(command, result, null)));
       if (!applied(result)) {
@@ -232,7 +267,7 @@ export async function runConnectionsCommand(
         const result = await client.send('ReadConnections', {});
         if (json || !applied(result)) return await report('ReadConnections', result, '');
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
-        const text = connectionsText(ConnectionsReadSchema.parse(rest));
+        const text = connectionsText(ConnectionsReadSchema.parse(rest), home);
         if (text) await io.out(text);
         else
           io.err(
@@ -245,6 +280,13 @@ export async function runConnectionsCommand(
         if (json || !applied(result)) return await report('AddConnection', result, '');
         const { kind: _kind, ...rest } = (result.data ?? {}) as Record<string, unknown>;
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
+        if (connection.backend === 'google-api') {
+          io.err(
+            'Run this block only if you are 18 or older and using a paid project for professional work in a supported region. Google API charges and project quota apply. The packaged Mac app saves the key in Keychain. Forget removes it.\n',
+          );
+          await io.out(`${googleBlock(connection.connectionId, home)}\n`);
+          return 0;
+        }
         // The OpenAI block asks for the key in the terminal with echo off.
         const key =
           connection.family === 'openai' && connection.billingMode === 'api'
@@ -255,6 +297,28 @@ export async function runConnectionsCommand(
         );
         await io.out(`${terminalText(loginLine)}\n`);
         return 0;
+      }
+      case 'authorize': {
+        const { connection } = await findConnection(client, id);
+        if (connection.backend !== 'google-api')
+          throw new UsageError('Choose a Google API connection.');
+        let input = '';
+        for await (const chunk of process.stdin) {
+          input += chunk;
+          if (input.length > 258) throw new UsageError('Invalid key input.');
+        }
+        const parsed = GoogleApiKeySchema.safeParse(input.replace(/\r?\n$/, ''));
+        if (!parsed.success) throw new UsageError('Invalid key input.');
+        const result = await client.send('SupplyGoogleApiKey', {
+          connectionId: id,
+          apiKey: parsed.data,
+          consent: 'paid-project',
+        });
+        return await report(
+          'SupplyGoogleApiKey',
+          result,
+          result.next ?? 'Google API model access confirmed. Project billing and quota apply.',
+        );
       }
       case 'check': {
         if (!json)
@@ -314,7 +378,7 @@ export async function runConnectionsCommand(
         return await report(
           'DisconnectConnection',
           result,
-          `Disconnected. crewkite connections check ${id} connects it again.`,
+          `Disconnected. Run crewkite connections for sign-in instructions.`,
         );
       }
       default: {

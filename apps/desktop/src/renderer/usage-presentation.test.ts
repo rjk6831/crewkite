@@ -28,6 +28,7 @@ import {
   RAIL_LINES,
   type RailCell,
   type RailFamily,
+  railConnect,
   railDetail,
   railFamilies,
   railGroups,
@@ -38,6 +39,7 @@ import {
   tightest,
   usageCardFamily,
   windowLabel,
+  xaiUsageCards,
 } from './usage-presentation.ts';
 
 const id = createTestIds(DEMO_TIME, 9000n);
@@ -633,6 +635,17 @@ test('the rail shows five-hour and weekly bars, one bar for a single window and 
     assert.equal(item.kind, 'allowance');
     return item;
   };
+  for (const family of ['openai', 'anthropic', 'xai'] as const) {
+    const single = cell(entry(family, [window('weekly', 'weekly', 44, 60)], { enabled: true }));
+    assert.equal(single.row.singlePeriod, 'week');
+    assert.match(single.detail, /weekly window/);
+    if (family === 'xai') assert.match(single.detail, /Preview/);
+  }
+  const slot = cell(
+    entry('openai', [{ ...window('client:primary', 'client:primary', 55, 30), scope: 'provider' }]),
+  );
+  assert.equal(slot.row.singlePeriod, '1st');
+  assert.match(slot.detail, /main window/);
   for (const [family, label, percent, detail] of [
     [
       entry(
@@ -1142,6 +1155,85 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
   assert.deepEqual(shown[1]?.bars, []);
 });
 
+// Claim: with no plan reading, Grok's rail row and tooltip show CrewKite's own token and dollar
+// counts and never a percent. With a reading, the row is the Preview plan gauge.
+test('Grok shows tokens and dollars with no plan reading, and the Preview plan gauge with one', () => {
+  const now = Date.parse('2026-12-14T09:00:00.000Z');
+  const metered = {
+    today: { turns: 12, tokens: 41_234, ms: 30_000, costTicks: 4_800_000_000 },
+    week: { turns: 40, tokens: 150_000, ms: 90_000, costTicks: 16_000_000_000 },
+    lastTurnTicks: 384_240_000,
+  };
+  const grok = (remaining: unknown[]) =>
+    railFamilies(
+      {
+        families: [
+          {
+            family: 'xai',
+            connected: true,
+            reason: null,
+            models: [],
+            defaultModel: null,
+            remaining,
+            readAt: null,
+            accepts: null,
+            optional: true,
+            enabled: true,
+            metered,
+          },
+        ],
+      } as never,
+      now,
+    ).find((value) => value.family === 'xai');
+  const counted = grok([]);
+  assert.ok(counted);
+  assert.equal(counted.unreported, true);
+  assert.deepEqual(counted.bars, []);
+  assert.equal(counted.consumption, '41k tok today');
+  const sentence = railDetail(counted, null, null);
+  assert.equal(
+    sentence,
+    'Grok \u00b7 41k tokens and 12 turns in CrewKite today \u00b7 $0.48 today \u00b7 last turn $0.04 \u00b7 no current plan reading, use Check again',
+  );
+  assert.doesNotMatch(`${sentence} ${counted.consumption}`, /%/);
+  const resetsAt = new Date(now + 4 * 86_400_000).toISOString();
+  const gauge = grok([
+    {
+      windowId: 'weekly',
+      label: 'weekly',
+      percent: 73,
+      resetsAt,
+      observedAt: new Date(now).toISOString(),
+    },
+  ]);
+  assert.ok(gauge);
+  assert.equal(gauge.unreported, false);
+  assert.deepEqual(gauge.bars, [{ text: '73% left', percent: 73 }]);
+  assert.match(
+    railDetail(gauge, null, null),
+    /^Grok \u00b7 73% left \u00b7 resets in .+ \u00b7 Preview \u00b7 41k tokens today \u00b7 \$0\.48 today$/,
+  );
+  const [reading] = xaiUsageCards({
+    remaining: [
+      {
+        windowId: 'weekly',
+        label: 'weekly',
+        percent: 73,
+        resetsAt,
+        observedAt: new Date(now).toISOString(),
+      },
+    ],
+    metered,
+  });
+  assert.deepEqual(reading?.tags, ['Preview']);
+  assert.equal(reading?.primary[0]?.remaining?.value, 73);
+  assert.equal(reading?.primary[0]?.resetsAt, resetsAt);
+  const [fallback] = xaiUsageCards({ remaining: [], metered });
+  assert.deepEqual(fallback?.primary, []);
+  assert.match(fallback?.emptyText ?? '', /41k tokens and 12 turns in CrewKite today, \$0\.48/);
+  assert.doesNotMatch(fallback?.emptyText ?? '', /%/);
+});
+
 // Claim: the sentence a rail line speaks names the provider and says only what is known.
 test('the rail detail sentence says what is known for each state', () => {
   const row = (family: 'openai' | 'local', extra: Partial<RailFamily> = {}): RailFamily => ({
@@ -1188,7 +1280,7 @@ test('the rail detail sentence says what is known for each state', () => {
       'grok unreported',
       { ...row('openai', { unreported: true }), family: 'xai' },
       null,
-      'Grok \u00b7 usage not reported by the client \u00b7 see /usage in grok',
+      'Grok \u00b7 no current plan reading, use Check again',
     ],
     ['local', row('local'), 'qwen', 'Local \u00b7 qwen \u00b7 no allowance'],
   ];
@@ -1322,17 +1414,106 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
     groups.map((group) => [group.key, shape(group.cells)]),
     [['openai', ['api $0.42', 'api $0']]],
   );
+  assert.match(groups[0].cells[0].detail, /000001/);
+  assert.match(groups[0].cells[1].detail, /000002/);
   assert.deepEqual(railWaiting(railFamilies(only, nowMs), groups, ['openai']), []);
+
+  // Each line has the same two places. Only turns on the actual sign-ins break a tie.
+  for (const family of ['google', 'openai', 'anthropic'] as const) {
+    const google = family === 'google';
+    const families = catalog(entry(family, 80), ...(google ? [entry('xai', 55)] : []));
+    const api = conn(1, { family, backend: google ? 'google-api' : 'native-client' });
+    const other = google ? 'xai' : sub().connectionId;
+    const value = read(google ? [api] : [api, sub({ family })]);
+    const id = api.connectionId;
+    for (const [activeRoutes, expected] of [
+      [[], [family, other]],
+      [[id], [family, id]],
+      [
+        [family, id],
+        [family, id],
+      ],
+      [
+        [other, id],
+        [other, id],
+      ],
+      [
+        [family, other, id],
+        [family, other],
+      ],
+    ]) {
+      const result = groupsOf(families, { ...value, activeRoutes });
+      assert.deepEqual(
+        result[0].cells.map((cell) => cell.key),
+        expected,
+      );
+      assert.deepEqual(
+        railWaiting(railFamilies(families, nowMs), result, [
+          family,
+          ...(google ? ['xai' as const] : []),
+        ]),
+        [],
+      );
+    }
+    const pinned = groupsOf(families, {
+      ...value,
+      connections: value.connections.map((item) =>
+        item === api ? { ...api, showOnRail: true } : item,
+      ),
+      activeRoutes: [family, other],
+    });
+    assert.deepEqual(
+      pinned[0].cells.map((cell) => cell.key),
+      [family, id],
+    );
+    const hidden = groupsOf(families, {
+      ...value,
+      connections: value.connections.map((item) =>
+        item === api ? { ...api, showOnRail: false } : item,
+      ),
+      activeRoutes: [id],
+    });
+    assert.deepEqual(
+      hidden[0].cells.map((cell) => cell.key),
+      [family, other],
+    );
+  }
 
   // The G line pairs Google and Grok, a lone Grok fills it, and Local is one cell.
   const lines = (families: ReturnType<typeof entry>[]) =>
     groupsOf(catalog(...families), null).map((group) => [group.key, shape(group.cells)]);
   const grokOnly = { ...entry('google', 70), connected: false, remaining: [], needsConnect: true };
+  const xaiOff = { ...grokOnly, family: 'xai' as const };
+  const connect = (...entries: ReturnType<typeof entry>[]) => {
+    const data = catalog(...entries);
+    return railConnect(railFamilies(data, nowMs), groupsOf(data, null));
+  };
+  const anthropicOff = { ...grokOnly, family: 'anthropic' as const };
+  assert.deepEqual(connect(grokOnly, xaiOff, signedOut, anthropicOff), {
+    tiles: ['shared-g', 'openai', 'anthropic', 'local'],
+    sibling: null,
+  });
+  assert.deepEqual(connect(grokOnly), { tiles: ['google', 'local'], sibling: null });
+  assert.deepEqual(connect(grokOnly, entry('xai', 55)), { tiles: ['local'], sibling: 'google' });
+  assert.deepEqual(connect(entry('google', 70), xaiOff), { tiles: ['local'], sibling: 'xai' });
+  assert.deepEqual(connect(entry('google', 70), entry('xai', 55)), {
+    tiles: ['local'],
+    sibling: null,
+  });
+  const occupied = catalog(grokOnly, entry('xai', 55));
+  assert.deepEqual(
+    railWaiting(railFamilies(occupied, nowMs), groupsOf(occupied, null), ['google', 'xai']),
+    [],
+  );
   const local = { ...entry('google', 0), family: 'local', remaining: [] } as unknown as ReturnType<
     typeof entry
   >;
   assert.deepEqual(lines([entry('google', 70), entry('xai', 55)]), [['google', ['google', 'xai']]]);
   assert.deepEqual(lines([grokOnly, entry('xai', 55)]), [['google', ['xai']]]);
+  assert.deepEqual(
+    shape(groupsOf(catalog(grokOnly), read([conn(1, { family: 'google' })]))[0].cells),
+    ['api $0.42'],
+  );
   assert.deepEqual(lines([local]), [['local', ['local']]]);
 
   // A reading past its reset says it waits on a new one for an O or A account, and the G pair keeps
@@ -1403,4 +1584,119 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   );
   assert.deepEqual(FAMILY_DISPLAY_ORDER, ['google', 'xai', 'openai', 'anthropic', 'local']);
   assert.deepEqual(FAMILY_DISPLAY_ORDER.filter(sharesRailLine), ['google', 'xai']);
+});
+
+test('Grok marks partial token and dollar counts as lower bounds', () => {
+  const now = Date.parse('2026-12-14T09:00:00.000Z');
+  const entry = (extra: Record<string, unknown>) =>
+    railFamilies(
+      {
+        families: [
+          {
+            family: 'xai',
+            connected: true,
+            reason: null,
+            models: [],
+            defaultModel: null,
+            remaining: [],
+            readAt: null,
+            accepts: null,
+            optional: true,
+            enabled: true,
+            metered: {
+              today: { turns: 12, tokens: 41_234, ms: 30_000, costTicks: 4_800_000_000 },
+              week: { turns: 40, tokens: 150_000, ms: 90_000, costTicks: 16_000_000_000 },
+              lastTurnTicks: 384_240_000,
+            },
+            ...extra,
+          },
+        ],
+      } as never,
+      now,
+    ).find((value) => value.family === 'xai');
+  const missing = entry({});
+  assert.ok(missing);
+  assert.match(railDetail(missing, null, null), /no current plan reading/);
+  assert.deepEqual(missing.consumptionForms, ['41k tok today', '41k tok', '41k']);
+  const partial = entry({
+    metered: {
+      today: {
+        turns: 3,
+        tokens: 20_000,
+        ms: 3_000,
+        costTicks: 1_000_000_000,
+        tokensPartial: true,
+        costPartial: true,
+      },
+      week: { turns: 3, tokens: 20_000, ms: 3_000, costTicks: 1_000_000_000 },
+      lastTurnTicks: null,
+    },
+  });
+  assert.deepEqual(partial?.consumptionForms, ['20k+ tok today', '20k+ tok', '20k+']);
+  const absent = { turns: 1, tokens: 0, ms: 10, costTicks: null, tokensPartial: true };
+  const unknown = entry({ metered: { today: absent, week: absent, lastTurnTicks: null } });
+  assert.ok(unknown);
+  assert.deepEqual(unknown.consumptionForms, ['N/A']);
+  assert.match(railDetail(unknown, null, null), /token count unavailable/);
+  assert.ok(partial);
+  assert.match(railDetail(partial, null, null), /at least 20k tokens and 3 turns/);
+  assert.match(railDetail(partial, null, null), /at least \$0\.10 today/);
+});
+
+test('Grok shows counts and a retry when the weekly reading is missing', () => {
+  const now = Date.parse('2026-12-15T13:00:00.000Z');
+  const metered = {
+    today: { turns: 1, tokens: 21_300, ms: 9_000, costTicks: 400_000_000 },
+    week: { turns: 1, tokens: 21_300, ms: 9_000, costTicks: 400_000_000 },
+    lastTurnTicks: 400_000_000,
+  };
+  const row = (extra: Record<string, unknown>) =>
+    railFamilies(
+      {
+        families: [
+          {
+            family: 'xai',
+            connected: true,
+            reason: null,
+            models: [],
+            defaultModel: null,
+            remaining: [],
+            readAt: null,
+            accepts: null,
+            optional: true,
+            enabled: true,
+            ...extra,
+          },
+        ],
+      } as never,
+      now,
+    ).find((value) => value.family === 'xai');
+
+  const [card] = xaiUsageCards({ remaining: [], metered });
+  const text = card?.emptyText ?? '';
+  assert.match(text, /21k tokens and 1 turn in CrewKite today, \$0\.04/);
+  assert.match(text, /No current Grok plan reading/);
+  assert.match(text, /When connected, use Check again in Settings/);
+  assert.doesNotMatch(text, /pending|waiting|does not hand|not reported by the client/i);
+  assert.doesNotMatch(text, /%/);
+  const [bare] = xaiUsageCards({ remaining: [] });
+  assert.match(bare?.emptyText ?? '', /No current Grok plan reading/);
+  assert.doesNotMatch(bare?.emptyText ?? '', /does not hand/);
+
+  const counted = row({ metered });
+  assert.ok(counted);
+  assert.equal(counted.consumption, '21k tok today');
+  const sentence = railDetail(counted, null, null);
+  assert.match(sentence, /21k tokens and 1 turn in CrewKite today/);
+  assert.match(sentence, /no current plan reading/);
+  assert.match(sentence, /use Check again/);
+  assert.doesNotMatch(sentence, /pending|waiting|does not hand|not reported by the client/i);
+  assert.doesNotMatch(sentence, /%/);
+  const plain = row({});
+  assert.ok(plain);
+  assert.doesNotMatch(
+    railDetail(plain, null, null),
+    /pending|waiting|does not hand|not reported by the client/i,
+  );
+  assert.match(railDetail(plain, null, null), /no current plan reading/);
 });

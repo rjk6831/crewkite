@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const proofId = z.string().regex(/^art_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+/** The most turns the device keeps for the Grok counts. Older ones drop first. */
+export const XAI_TURNS_KEPT = 2000;
 
 /**
  * The Grok preview on this device. Missing row reads as off: not enabled, no acknowledgment,
@@ -25,8 +27,10 @@ export const XaiSetupSchema = z.strictObject({
     .nullable(),
   proofId: proofId.nullable().default(null),
   /**
-   * Not written. The Grok client hands CrewKite no plan usage. The field stays so a row saved by
-   * an earlier build still parses.
+   * The last plan reading from the client's undocumented `_x.ai/billing` method (ADR 0082).
+   * Percent left is 100 minus the reported credit use, and the reset is the end of the reported
+   * period. Null when the switch is off, the client answered nothing CrewKite can parse, or no
+   * reading was taken.
    */
   usage: z
     .strictObject({
@@ -41,5 +45,23 @@ export const XaiSetupSchema = z.strictObject({
   capabilities: z.array(z.string().min(1).max(80)).max(64).optional(),
   /** The last Connect's self-test line. Absent on older rows. */
   probe: z.string().min(1).max(400).optional(),
+  /** Older Preview builds saved this flag. Accept it when opening their settings. */
+  planReading: z.boolean().optional(),
+  /**
+   * Each finished Grok turn in the last 7 days, oldest first: the billed tokens, the time it
+   * ran and its cost in the client's ticks (1e10 ticks is one dollar). Null where the client
+   * reported nothing. Absent on older rows.
+   */
+  turns: z
+    .array(
+      z.strictObject({
+        at: z.iso.datetime(),
+        tokens: z.number().int().min(0).nullable(),
+        ms: z.number().int().min(0),
+        costTicks: z.number().int().min(0).nullable(),
+      }),
+    )
+    .max(XAI_TURNS_KEPT)
+    .optional(),
 });
 export type XaiSetup = z.infer<typeof XaiSetupSchema>;

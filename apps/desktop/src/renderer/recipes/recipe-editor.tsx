@@ -27,6 +27,7 @@ import {
   setRecipeSchedule,
 } from './commands.ts';
 import { DryRun } from './graph-form.tsx';
+import { runPolicy } from './graph-model.ts';
 import {
   type Available,
   askWords,
@@ -110,9 +111,16 @@ function Steps({
   readiness: Readiness;
 }) {
   const steps = recipeSteps(recipe);
+  const { final } = runPolicy(recipe, catalog ?? undefined);
   const label = catalogLabels(catalog);
   const row = (step: (typeof steps)[number]) => {
     const who = step.role && member(recipe, step.role);
+    const effort =
+      step.key === 'final-review'
+        ? final.review.effort
+        : step.key === 'challenge'
+          ? final.challenge.effort
+          : who?.selection.effort;
     const line = step.role ? readiness[step.role] : undefined;
     return (
       <li key={step.key}>
@@ -130,7 +138,7 @@ function Steps({
               {who.selection.model
                 ? label(who.selection.family, who.selection.model)
                 : 'No model picked'}
-              {who.selection.effort !== 'default' ? `, effort ${who.selection.effort}` : ''}
+              {effort && effort !== 'default' ? `, effort ${effort}` : ''}
             </span>
           )}
           {line && <span className="rc-note is-warn">{line}</span>}
@@ -1382,7 +1390,7 @@ export function RecipeEditor({
       <div className="rc-body">
         <div className="rc-left">
           <Steps recipe={shown} catalog={catalog} readiness={readiness} />
-          <DryRun recipe={shown} label={label} />
+          <DryRun catalog={catalog} recipe={shown} label={label} />
         </div>
         <div className="rc-right">
           {panel === 'review' && candidate ? (
