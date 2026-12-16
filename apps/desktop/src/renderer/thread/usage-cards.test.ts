@@ -19,9 +19,10 @@ test('Usage keeps hidden subscriptions separate from each other and from paid co
     resetsAt: null,
   });
   const catalog = ChatCatalogReadSchema.parse({
-    families: ['openai', 'anthropic', 'local'].map((family, i) => ({
+    families: ['openai', 'anthropic', 'local', 'xai', 'google'].map((family, i) => ({
       family,
       connected: true,
+      enabled: true,
       models: [],
       remaining: [window(80 + i)],
       readAt: now,
@@ -55,10 +56,23 @@ test('Usage keeps hidden subscriptions separate from each other and from paid co
   const read = ConnectionsReadSchema.parse({ connections, usage, assignments: [] });
   const header = { routes: [], usage: [], usageReaders: [], googleMetadataHolds: [] };
   const view = () => inspectorCards(header, catalog, read, Date.parse(now));
-  const { cards, familyOf } = view();
+  const { groups, familyOf } = view();
+  assert.deepEqual(
+    groups.map(({ family, apis }) => [family, apis.map((row) => row.connectionId)]),
+    [
+      ['google', []],
+      ['xai', []],
+      ['openai', [connections[2].connectionId]],
+      ['anthropic', []],
+      ['local', []],
+    ],
+  );
+  const cards = groups.flatMap((group) => group.cards);
   assert.deepEqual(
     cards.map((card) => [card.title, ...card.primary.map((row) => row.remaining?.value ?? null)]),
     [
+      ['Google', 84],
+      ['Grok', 83],
       ['OpenAI account 1', 80],
       ['OpenAI account 2', 0, null, null],
       ['Anthropic account 1', 81],
@@ -69,7 +83,9 @@ test('Usage keeps hidden subscriptions separate from each other and from paid co
   assert.equal(familyOf.has(connections[0].connectionId), false);
   read.connections[0].readiness = 'disconnected';
   assert.equal(
-    view().cards.find((card) => card.id === connections[0].connectionId)?.primary.length,
+    view()
+      .groups.flatMap((group) => group.cards)
+      .find((card) => card.id === connections[0].connectionId)?.primary.length,
     0,
   );
 });
@@ -127,7 +143,7 @@ test('an earlier sign-in with extra usage and no windows cannot supply current c
     ],
   });
   for (const live of [true, false]) {
-    const { cards } = inspectorCards(
+    const { groups } = inspectorCards(
       {
         routes: [{ ...route, fake: false }],
         usage: live ? [{ observation, state: 'fresh' }] : [],
@@ -137,6 +153,7 @@ test('an earlier sign-in with extra usage and no windows cannot supply current c
       null,
       Date.parse(DEMO_TIME),
     );
+    const cards = groups.flatMap((group) => group.cards);
     const current = cards.find((card) => card.primary.length);
     assert.ok(current);
     assert.equal(current.credits?.length ?? 0, 0);

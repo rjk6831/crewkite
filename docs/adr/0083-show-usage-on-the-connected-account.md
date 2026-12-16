@@ -22,4 +22,4 @@ Google and Grok count as the two sign-ins in the G row. OpenAI and Anthropic eac
 
 If I run account 2 and an API turn together I see those two. If all three run I see the two subscriptions. An assignment by itself moves nothing. A finished turn gives up its priority even if it spent the most this month.
 
-In a half cell I put the API label above the budget bar and the amount beside it. The Usage tab shows the monthly total even when both places hold subscriptions. The API spend card in Settings keeps each connection's monthly figure in view together with the shared cap. The rail can change what I see. It cannot change where a turn runs.
+In a half cell I put the API label above the budget bar and the amount beside it. I keep the Usage tab in the same provider order. Each group lists the first sign-in, the second subscription and any API connections together. I put the shared monthly API total and cap below the groups because they cover more than one provider. The API spend card in Settings keeps each connection's monthly figure in view together with the shared cap. The rail can change what I see. It cannot change where a turn runs.

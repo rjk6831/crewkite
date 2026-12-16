@@ -1,6 +1,5 @@
-import { CONNECTION_COPY, type ConnectionsRead } from '@crewkite/contracts';
+import { CONNECTION_COPY, type Connection, type ConnectionsRead } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
-import { isApiConnection } from '../settings/connection-view.ts';
 import {
   type ApiBudgetState,
   apiAccountLabel,
@@ -8,7 +7,6 @@ import {
   apiFigure,
   budgetDollars,
   capBudgetState,
-  inDisplayOrder,
 } from '../usage-presentation.ts';
 import './api-usage.css';
 
@@ -47,17 +45,19 @@ function SpendRow({
   );
 }
 
-// A disconnected API can still have spend against this month's shared cap.
-export function ApiUsage({ read }: { read: ConnectionsRead | null }) {
-  const apis = inDisplayOrder(read?.connections.filter(isApiConnection) ?? []);
-  if (!read || !apis.length) return null;
+export function ApiTotal({ read }: { read: ConnectionsRead }) {
+  if (!read.budgets) return null;
   return (
-    <section className="usage-gauges-card th-api-usage" aria-label="API spend">
-      {read.budgets ? (
-        <SpendRow name="API spend this month" state={capBudgetState(read)} total />
-      ) : (
-        <h3>API spend to date</h3>
-      )}
+    <section className="usage-gauges-card th-api-usage" aria-label="Shared API spend">
+      <SpendRow name="All APIs this month" state={capBudgetState(read)} total />
+    </section>
+  );
+}
+
+// A disconnected API can still have spend against this month's shared cap.
+export function ApiUsage({ read, apis }: { read: ConnectionsRead; apis: readonly Connection[] }) {
+  return (
+    <div className="th-api-usage">
       {apis.map((connection) => {
         const label = apiAccountLabel(connection, read);
         const status =
@@ -67,7 +67,7 @@ export function ApiUsage({ read }: { read: ConnectionsRead | null }) {
               ? 'Disconnected'
               : 'Check sign-in';
         const name = [
-          familyName(connection.family),
+          `${familyName(connection.family)} API`,
           label === CONNECTION_COPY.apiLabel ? null : label,
           status,
         ]
@@ -81,6 +81,6 @@ export function ApiUsage({ read }: { read: ConnectionsRead | null }) {
           />
         );
       })}
-    </section>
+    </div>
   );
 }

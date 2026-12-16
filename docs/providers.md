@@ -64,7 +64,9 @@ I set an OpenAI or Anthropic connection up in the Accounts section of the provid
 
 ### Accounts on the rail
 
-A row has two places. Google and Grok share one row. OpenAI and Anthropic each have their own. One account takes the full row. Two split it evenly. With more than two, Show on rail gives priority to Prefer and leaves out Hide. Auto favors accounts running turns. I set this on the second account's card or under API spend for a paid connection. Subscriptions win ties. When all three run, I see the subscriptions by default. Opening an API cell takes me to API spend in Settings > App > Providers. That card lists monthly spend for every API connection, including those off the rail. The Usage tab shows the monthly total. Expand it for the same breakdown.
+A row has two places. Google and Grok share one row. OpenAI and Anthropic each have their own. One account takes the full row. Two split it evenly. With more than two, Show on rail gives priority to Prefer and leaves out Hide. Auto favors accounts running turns. I set this on the second account's card or under API spend for a paid connection. Subscriptions win ties. When all three run, I see the subscriptions by default. Opening an API cell takes me to API spend in Settings > App > Providers. That card lists monthly spend for every API connection, including those off the rail. In the thread's Usage tab I see Google, Grok, OpenAI, Anthropic and Local in that order. Each provider keeps its first sign-in, second subscription and API spend together, including connections hidden from the rail. The shared API total and cap follow the provider groups. A missing reading stays unknown.
+
+When both Google and the enabled Grok Preview need a connection, one G in Connect opens a choice between them. Once one connects, the plus beside its gauge opens the other provider's settings.
 
 ### API budgets
 

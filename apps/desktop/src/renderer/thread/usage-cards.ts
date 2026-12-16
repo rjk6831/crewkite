@@ -8,7 +8,7 @@ import {
 } from '@crewkite/contracts';
 import { useEffect, useState } from 'react';
 import { familyName } from '../family-name.ts';
-import { secondAccount } from '../settings/connection-view.ts';
+import { isApiConnection, secondAccount } from '../settings/connection-view.ts';
 import type { UsageCard, UsageReading } from '../usage-gauges.tsx';
 import {
   ANTHROPIC_USAGE_CARD_ID,
@@ -128,8 +128,12 @@ export function inspectorCards(
   const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
   const primary = usageCards(scopes, header, nowMs);
   const fixtureIds = new Set(scopes.filter((scope) => scope.fixture).map((scope) => scope.id));
-  const cards: UsageCard[] = [];
-  for (const family of FAMILY_DISPLAY_ORDER) {
+  const groups = FAMILY_DISPLAY_ORDER.map((family) => ({
+    family,
+    cards: [] as UsageCard[],
+    apis: read?.connections.filter((row) => row.family === family && isApiConnection(row)) ?? [],
+  }));
+  for (const { family, cards } of groups) {
     const entry = catalog?.families.find((row) => row.family === family);
     if (family === 'xai') {
       if (entry?.enabled) cards.push(...xaiUsageCards(entry));
@@ -221,5 +225,5 @@ export function inspectorCards(
         second.readiness === 'disconnected' ? 'Not connected.' : 'Check sign-in in Settings.';
     cards.push(other);
   }
-  return { cards, familyOf };
+  return { groups: groups.filter((group) => group.cards.length || group.apis.length), familyOf };
 }
