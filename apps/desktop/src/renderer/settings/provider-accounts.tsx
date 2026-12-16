@@ -822,22 +822,6 @@ function ApiTotals({ read, source }: { read: ConnectionsRead; source?: ThreadSou
   });
 }
 
-export function ApiSpendSummary({ read }: { read: ConnectionsRead | null }) {
-  if (!read?.budgets || !read.connections.some(isApiConnection)) return null;
-  const state = capBudgetState(read);
-  return (
-    <details className="st-api-summary">
-      <summary>
-        API spend this month{' '}
-        <span className="st-api-amount" data-tone={state.tone}>
-          {apiFigure(state).forms[0]}
-        </span>
-      </summary>
-      <ApiTotals read={read} />
-    </details>
-  );
-}
-
 /**
  * The one monthly cap over every API connection together, beside the API connections it covers.
  * It shows once an API connection exists. Spend on a connection forgotten this month still counts.

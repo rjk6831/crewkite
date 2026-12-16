@@ -1,10 +1,27 @@
-import type { Snapshot } from '@crewkite/contracts';
+import {
+  accountName,
+  type ChatCatalogEntry,
+  type ChatCatalogRead,
+  type ConnectionsRead,
+  type Snapshot,
+  type WorkspaceState,
+} from '@crewkite/contracts';
 import { useEffect, useState } from 'react';
+import { familyName } from '../family-name.ts';
+import { secondAccount } from '../settings/connection-view.ts';
 import type { UsageCard, UsageReading } from '../usage-gauges.tsx';
 import {
+  ANTHROPIC_USAGE_CARD_ID,
   anthropicUsageCard,
+  FAMILY_DISPLAY_ORDER,
+  localFacts,
+  pastReset,
+  projectUsagePresentation,
   type UsageGaugeCard,
   type UsageGaugeReading,
+  usageCardFamily,
+  windowLabel,
+  xaiUsageCards,
 } from '../usage-presentation.ts';
 
 function usageReading(value: UsageGaugeReading, label = value.label): UsageReading {
@@ -64,4 +81,146 @@ export function useUsageClock(usage: Snapshot['usage'], preview: boolean) {
   return preview
     ? Math.max(0, ...usage.map(({ observation }) => Date.parse(observation.observedAt)))
     : now;
+}
+
+// A second subscription has its own windows. The provider reader and its Refresh button
+// belong to the first sign-in, even if the second one is the only account on the rail.
+function accountCard(
+  id: string,
+  title: string,
+  windows: ChatCatalogEntry['remaining'],
+  nowMs: number,
+): UsageCard {
+  const rows = windows.map((window, index): UsageReading => {
+    const { windowId, observedAt, resetsAt, percent, label } = window;
+    const period = label === 'weekly' ? 604800 : label === 'five-hour' ? 18000 : undefined;
+    return {
+      id: `${index}:${windowId}`,
+      windowId,
+      label: windowLabel(windowId, period),
+      observedAt,
+      resetsAt,
+      remaining:
+        percent === null || pastReset(resetsAt, nowMs) ? null : { unit: 'percent', value: percent },
+      state: percent === null ? 'unknown' : 'reported',
+    };
+  });
+  return { id, title, primary: rows.slice(0, DIAL_LIMIT), auxiliary: rows.slice(DIAL_LIMIT) };
+}
+
+const allReadings = (card: UsageCard) => [
+  ...card.primary,
+  ...(card.featured ? [card.featured] : []),
+  ...(card.auxiliary ?? []),
+];
+const hasReadings = (card: UsageCard) => allReadings(card).length > 0;
+
+export function inspectorCards(
+  header: Pick<
+    WorkspaceState,
+    'routes' | 'usage' | 'usageReaders' | 'googleMetadataHolds' | 'localHardware' | 'localSetup'
+  >,
+  catalog: ChatCatalogRead | null,
+  read: ConnectionsRead | null,
+  nowMs: number,
+) {
+  const scopes = projectUsagePresentation(header, null, nowMs);
+  const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
+  const primary = usageCards(scopes, header, nowMs);
+  const fixtureIds = new Set(scopes.filter((scope) => scope.fixture).map((scope) => scope.id));
+  const cards: UsageCard[] = [];
+  for (const family of FAMILY_DISPLAY_ORDER) {
+    const entry = catalog?.families.find((row) => row.family === family);
+    if (family === 'xai') {
+      if (entry?.enabled) cards.push(...xaiUsageCards(entry));
+      continue;
+    }
+    if (family === 'local') {
+      if (entry?.connected) {
+        const hardware = header.localHardware;
+        const facts = localFacts(hardware, header.localSetup, entry.lastTurnStats);
+        const total = hardware?.totalMemoryBytes;
+        const free = hardware?.availableMemoryBytes;
+        cards.push({
+          id: 'local',
+          title: 'Local',
+          scope: facts.model ?? entry.defaultModel ?? undefined,
+          primary: [],
+          emptyText: 'Runs on this computer without a subscription allowance.',
+          resources: [
+            {
+              id: 'memory',
+              label: 'Memory',
+              value: facts.memory ?? 'Unknown',
+              used: total != null && free != null ? total - free : undefined,
+              total: total ?? undefined,
+            },
+            ...(facts.speed ? [{ id: 'speed', label: 'Last turn', value: facts.speed }] : []),
+          ],
+        });
+      }
+      continue;
+    }
+    const second = secondAccount(read, family);
+    const name = familyName(family);
+    const first = primary.filter((card) => usageCardFamily(card.id, familyOf) === family);
+    const native = first.find((card) => card.id === ANTHROPIC_USAGE_CARD_ID);
+    const fixtures = first.filter((card) => fixtureIds.has(card.id));
+    const routes = first.filter((card) => card !== native && !fixtureIds.has(card.id));
+    const live = routes.filter(hasReadings);
+    const current = live.length ? live : routes.slice(0, 1);
+    if (native && hasReadings(native)) {
+      // A report from an earlier sign-in stays separate and keeps its warning.
+      if (native.tags?.length && live.length) current.push(native);
+      else if (!live.length) current.splice(0, current.length, native);
+      else {
+        const seen = new Set(live.flatMap(allReadings).map((row) => row.windowId));
+        const extra = allReadings(native).filter((row) => !seen.has(row.windowId));
+        const base = live[0];
+        current[0] = {
+          ...base,
+          credits: native.credits,
+          auxiliary: [...(base.auxiliary ?? []), ...extra],
+          notice: [base.notice, native.notice].filter(Boolean).join(' ') || undefined,
+        };
+      }
+    } else if (native) {
+      if (!live.length) current.splice(0, current.length, native);
+      else current[0] = { ...current[0], credits: native.credits };
+    }
+    if (
+      entry?.connected &&
+      !fixtures.length &&
+      !current.some(hasReadings) &&
+      (entry.remaining.length || !current.length)
+    ) {
+      const fallback = accountCard(family, name, entry.remaining, nowMs);
+      const base = current[0];
+      familyOf.set(family, family);
+      current[0] = {
+        ...base,
+        ...fallback,
+        notice: base?.notice === 'No usage observations.' ? undefined : base?.notice,
+      };
+    }
+    for (const card of current) {
+      cards.push(second ? { ...card, title: accountName(name, 1) } : card);
+    }
+    cards.push(...fixtures);
+    if (!second) continue;
+    const usage = read?.usage?.find((value) => value.connectionId === second.connectionId);
+    const ready = second.readiness === 'ready';
+    const other = accountCard(
+      second.connectionId,
+      accountName(name, 2),
+      ready ? (usage?.windows ?? []) : [],
+      nowMs,
+    );
+    other.scope = second.label;
+    if (!ready)
+      other.emptyText =
+        second.readiness === 'disconnected' ? 'Not connected.' : 'Check sign-in in Settings.';
+    cards.push(other);
+  }
+  return { cards, familyOf };
 }

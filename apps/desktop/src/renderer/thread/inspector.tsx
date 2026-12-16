@@ -55,12 +55,12 @@ import {
   permissionInfo,
   permissionPolicies,
 } from '../settings/preferences.ts';
-import { ApiSpendSummary } from '../settings/provider-accounts.tsx';
 import { useProviderActions } from '../settings/provider-actions.ts';
-import { useCatalog, useConnections } from '../settings/use-catalog.ts';
+import { useCatalog, useConnections, useConnectionsFailed } from '../settings/use-catalog.ts';
 import { type UsageCard, UsageGauges } from '../usage-gauges.tsx';
-import { projectUsagePresentation, usageCardFamily, xaiUsageCards } from '../usage-presentation.ts';
+import { usageCardFamily } from '../usage-presentation.ts';
 import { AccountChoice, ApiBilling, useCrewBilling } from './api-billing.tsx';
+import { ApiUsage } from './api-usage.tsx';
 import { ChangesPanel } from './changes-panel.tsx';
 import { ChecksSettings } from './checks-card.tsx';
 import { configureThread, runTests, type ThreadSource } from './commands.ts';
@@ -68,7 +68,7 @@ import type { DraftBillingControls } from './draft-billing.ts';
 import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
 import type { ThreadSettings } from './thread-state.ts';
-import { usageCards, useUsageClock } from './usage-cards.ts';
+import { inspectorCards, useUsageClock } from './usage-cards.ts';
 import { xaiStopNotes } from './usage-stop-notes.ts';
 import { RoleStops, stopEditor, ThreadStops, useUsageForecast } from './usage-stops.tsx';
 import './crew.css';
@@ -287,15 +287,13 @@ function UsageTab({
 }) {
   const { catalog } = useCatalog(source, header);
   const connections = useConnections(source, header);
+  const failed = useConnectionsFailed(source);
   const now = useUsageClock(header?.usage ?? [], preview);
   // The same quota commands the Settings cards send. The workspace reads its snapshot again on
   // the reader events they cause, so the gauges below update without a reload here.
   const actions = useProviderActions({ metadataCommand: (input) => source.command(input) });
   if (!header) return <p className="th-muted">Usage is not available yet.</p>;
-  const scopes = projectUsagePresentation(header, null, now);
-  const grok = catalog?.families.find((entry) => entry.family === 'xai' && entry.enabled);
-  const cards = [...usageCards(scopes, header, now), ...(grok ? xaiUsageCards(grok) : [])];
-  const familyOf = new Map(scopes.map((scope) => [scope.id, scope.family]));
+  const { cards, familyOf } = inspectorCards(header, catalog, connections, now);
   // Each provider's Refresh sits in its own card's header, as a small icon button.
   const refresh = (card: UsageCard) => {
     const found = usageCardFamily(card.id, familyOf);
@@ -335,18 +333,23 @@ function UsageTab({
   );
   return (
     <>
-      <ApiSpendSummary read={connections} />
+      {failed && (
+        <p className="th-muted" role="status">
+          Account and API usage could not be read.
+        </p>
+      )}
+      <ApiUsage read={connections} />
       {notes.map((note) => (
         <p key={note} className="th-muted" role="status">
           {note}
         </p>
       ))}
-      {cards.length === 0 ? (
+      {cards.length === 0 && !connections?.connections.some((row) => row.billingMode === 'api') ? (
         <p className="th-muted">
           No provider usage has been read yet. Connect a provider in Settings.
         </p>
       ) : (
-        <UsageGauges cards={cards} nowMs={now} action={refresh} />
+        cards.length > 0 && <UsageGauges cards={cards} nowMs={now} action={refresh} />
       )}
     </>
   );
