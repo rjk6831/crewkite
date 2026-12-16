@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
 import {
   AcpError,
@@ -100,7 +101,7 @@ export async function connectXai(options: {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
               },
-              clientInfo: { name: 'crewkite', version: '1.0.0' },
+              clientInfo: { name: 'crewkite', version: CREWKITE_VERSION },
             }),
           );
           const methods = handshake.authMethods?.map((method) => method.id) ?? [];

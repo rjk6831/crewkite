@@ -36,6 +36,14 @@ AppImages are optional and ship only as a pair. If the release includes them, ch
 
 Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
 
+## Upgrade from 1.0.0
+
+Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress) before opening 1.1.0. Keep the original backup if you need to return to 1.0.0.
+
+On first open, 1.1.0 upgrades schema 34 to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
+
+Scripts reading [CLI JSON lines](../apps/cli/README.md) need to handle version 26. Version 1.0.0 wrote version 21.
+
 ## Upgrade from 0.4.0
 
 Quit CrewKite 0.4.0 before installing 1.0.0. Back up the [platform state root](distribution.md#installed-distribution-in-progress) with the app closed. Install the package for your platform and open it on the same home.

@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { AgentEvent, ChatFailure, ChatSession, ChatToolKind } from '@crewkite/contracts';
+import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
 import {
   type ChatAdapter,
@@ -583,7 +584,7 @@ export function xaiChatAdapter(deps: {
                       fs: { readTextFile: false, writeTextFile: false },
                       terminal: false,
                     },
-                    clientInfo: { name: 'crewkite', version: '1.0.0' },
+                    clientInfo: { name: 'crewkite', version: CREWKITE_VERSION },
                   }),
                 );
                 const methods = opened.authMethods?.map((method) => method.id) ?? [];

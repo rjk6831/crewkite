@@ -74,7 +74,7 @@ These stay out of the first build. Each one gets its own gates when I enable it:
 - A CI helper for user projects: inspect workflows, explain cost and coverage, propose a candidate patch on request
 - Platforms beyond macOS, each with its own writer qualification. Linux runs a chat preview in 0.1.0; Windows waits on the port of process groups, the control socket and the file trust checks
 
-## After 1.0.0
+## After 1.1.0
 
 The README lists these in rough order. Each gets its own ADR or amendment before it ships.
 
