@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Controller } from '../../commands/controller.ts';
+import { readControllerLogTail } from '../../diagnostics/log.ts';
 import { setup } from '../../store/controller-fixture.ts';
 
 const client = {
@@ -330,12 +331,13 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const executable = join(directory, 'grok');
   const log = join(directory, 'billing.log');
+  const missing = join(directory, 'bad-reply');
   const script = fileURLToPath(
     new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
   );
   writeFileSync(
     executable,
-    `#!${process.execPath}\nimport {appendFileSync} from 'node:fs';import {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};process.stdin.on('data',(chunk)=>{{for(const line of String(chunk).split('\\n'))if(line.includes('"_x.ai/billing"'))appendFileSync(${JSON.stringify(log)},'billing\\n')}});runGrok106Peer('billing');\n`,
+    `#!${process.execPath}\nimport {appendFileSync,existsSync} from 'node:fs';import {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};process.stdin.on('data',(chunk)=>{{for(const line of String(chunk).split('\\n'))if(line.includes('"_x.ai/billing"'))appendFileSync(${JSON.stringify(log)},'billing\\n')}});runGrok106Peer(existsSync(${JSON.stringify(missing)})?'billing-changed':'billing');\n`,
     { mode: 0o755 },
   );
   const found = {
@@ -427,6 +429,29 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
     await overdue[0]();
     assert.equal(asked(), 4);
     assert.equal(reopened.store.xaiSetup().usage?.observedAt, clock.now());
+    const tick = async (ms: number) => {
+      const timer = [...timers].findLast(([, delay]) => delay === ms);
+      assert.ok(timer);
+      clock.advance(ms);
+      await timer[0]();
+    };
+    writeFileSync(missing, '');
+    await tick(300_000);
+    assert.equal(reopened.store.xaiSetup().usage, null);
+    const failedAt = clock.now();
+    await tick(60_000);
+    rmSync(missing);
+    await tick(60_000);
+    const recoveredAt = clock.now();
+    assert.equal(reopened.store.xaiSetup().usage?.observedAt, recoveredAt);
+    await tick(300_000);
+    assert.deepEqual(
+      readControllerLogTail(reopened.home, 4096)
+        ?.trim()
+        .split('\n')
+        .filter((line) => line.includes('idle plan')),
+      [`${failedAt} xai idle plan unavailable (shape)`, `${recoveredAt} xai idle plan recovered`],
+    );
   } finally {
     await reopened.close();
   }

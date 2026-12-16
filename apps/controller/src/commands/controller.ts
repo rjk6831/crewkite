@@ -79,6 +79,7 @@ import { DesignChecks, findingMutations, findingsCommand } from '../design/check
 import type { PreviewHost } from '../design/screenshots.ts';
 import { DesignSystems, designCommand, designMutations } from '../design/service.ts';
 import { ConnectLog, fetchLine } from '../diagnostics/connect-log.ts';
+import { appendControllerLog } from '../diagnostics/log.ts';
 import { readDiagnostics } from '../diagnostics/read.ts';
 import { logEvent } from '../diagnostics/timing.ts';
 import { CandidateEvidence } from '../evidence/index.ts';
@@ -208,7 +209,7 @@ import {
 } from '../providers/openai/native-discovery.ts';
 import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { startReplacement } from '../providers/openai/replacement.ts';
-import type { XaiMeteredTurn, XaiPlanReading } from '../providers/xai/billing.ts';
+import type { XaiMeteredTurn, XaiPlanMiss, XaiPlanReading } from '../providers/xai/billing.ts';
 import { xaiChatAdapter } from '../providers/xai/chat.ts';
 import { connectXai } from '../providers/xai/connect.ts';
 import {
@@ -2646,6 +2647,7 @@ export class Controller {
   /** When the plan was last asked for, so Connect, Check again and turns ask at most once a minute. */
   private xaiPlanTriedAt: number | null = null;
 
+  private idleMissRevision?: number;
   private cancelPlan?: () => void;
   private planProbe?: Promise<void>;
   private readonly planAbort = new AbortController();
@@ -2694,7 +2696,11 @@ export class Controller {
     )
       return;
     try {
+      let cause: XaiPlanMiss | undefined;
       const answer = await connectXai({
+        onPlanMiss: (value) => {
+          cause = value;
+        },
         client: setup.client,
         environment: process.env,
         spawn: this.options.xaiSpawn,
@@ -2703,7 +2709,18 @@ export class Controller {
           !this.closed && this.store.xaiSetup().revision === setup.revision && this.xaiPlanDue(),
         now: () => Date.parse(this.now()),
       });
-      if (!this.closed && answer.planAsked) this.saveXaiPlan(answer.plan, setup.revision);
+      if (this.closed || !answer.planAsked || this.store.xaiSetup().revision !== setup.revision)
+        return;
+      this.saveXaiPlan(answer.plan, setup.revision);
+      if (!idle) return;
+      // A client without billing can miss every minute. Log one line per outage and its recovery.
+      if (cause && this.idleMissRevision !== setup.revision) {
+        this.idleMissRevision = setup.revision;
+        appendControllerLog(this.home, `xai idle plan unavailable (${cause})`, this.now);
+      } else if (answer.plan && this.idleMissRevision === setup.revision) {
+        this.idleMissRevision = undefined;
+        appendControllerLog(this.home, 'xai idle plan recovered', this.now);
+      }
     } catch {
       // A failed launch says nothing about the allowance. Retry on the next idle tick.
     }

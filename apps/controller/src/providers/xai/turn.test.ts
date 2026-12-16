@@ -260,13 +260,16 @@ test('connect reads the plan when the client answers billing and reads none on -
     ['turn', null],
   ] as const) {
     const rig = peer(scenario);
+    const misses: string[] = [];
     try {
       const connected = await connectXai({
+        onPlanMiss: (cause) => misses.push(cause),
         client: rig.client,
         environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
         planDue: () => true,
       });
       assert.equal(connected.plan?.remainingPercent ?? null, percent, scenario);
+      assert.deepEqual(misses, percent === null ? ['unsupported'] : []);
     } finally {
       rig.dispose();
     }
@@ -410,8 +413,10 @@ test('a billing request the client never answers leaves the finished turn done, 
 
 test('connect succeeds with its models when the client never answers billing', async () => {
   const rig = peer('billing-silent');
+  const misses: string[] = [];
   try {
     const connected = await connectXai({
+      onPlanMiss: (cause) => misses.push(cause),
       client: rig.client,
       environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
       planDue: () => true,
@@ -419,6 +424,7 @@ test('connect succeeds with its models when the client never answers billing', a
     });
     assert.deepEqual(connected.models, ['grok-4.7', 'grok-4.6']);
     assert.equal(connected.plan, null);
+    assert.deepEqual(misses, ['timeout']);
   } finally {
     rig.dispose();
   }

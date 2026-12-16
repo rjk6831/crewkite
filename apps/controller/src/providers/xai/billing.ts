@@ -1,6 +1,6 @@
 import type { ChatTurnTokens, XaiSetup } from '@crewkite/contracts';
 import { z } from 'zod';
-import type { AcpConnection } from '../google/acp/client.ts';
+import { type AcpConnection, AcpError } from '../google/acp/client.ts';
 
 /** The plan reading the Grok card, the rail and a usage stop show. Null means no reading. */
 export type XaiPlanReading = NonNullable<XaiSetup['usage']>;
@@ -31,16 +31,22 @@ const billingReply = z.object({
   }),
 });
 
-/** The plan reading from a billing reply, or null when the reply is not the shape it knows. */
-export function parseXaiBilling(value: unknown, nowMs: number): XaiPlanReading | null {
+// Only these local categories can reach diagnostics. Client error messages can contain account data.
+export type XaiPlanMiss = 'timeout' | 'unsupported' | 'rpc' | 'transport' | 'shape' | 'period';
+
+export function parseXaiBilling(
+  value: unknown,
+  nowMs: number,
+  miss: (cause: XaiPlanMiss) => null = () => null,
+): XaiPlanReading | null {
   const parsed = billingReply.safeParse(value);
-  if (!parsed.success) return null;
+  if (!parsed.success) return miss('shape');
   const end = Date.parse(parsed.data.config.currentPeriod.end);
   const start = Date.parse(parsed.data.config.currentPeriod.start);
   // Only the weekly period in force counts: start <= now < end. A period that has not started,
   // one that already ended, or any other period type says nothing about the week in force.
   if (!Number.isFinite(end) || !Number.isFinite(start) || end <= nowMs || start > nowMs)
-    return null;
+    return miss('period');
   return {
     remainingPercent: 100 - parsed.data.config.creditUsagePercent,
     resetsAt: new Date(end).toISOString(),
@@ -69,8 +75,14 @@ export async function readXaiBilling(
   live: AcpConnection,
   now: () => number,
   waitMs = XAI_PLAN_WAIT_MS,
+  onMiss?: (cause: XaiPlanMiss) => void,
 ): Promise<XaiPlanReading | null> {
-  if (live.failed || waitMs < XAI_PLAN_MIN_WAIT_MS) return null;
+  const miss = (cause: XaiPlanMiss) => {
+    onMiss?.(cause);
+    return null;
+  };
+  if (waitMs < XAI_PLAN_MIN_WAIT_MS) return null;
+  if (live.failed) return miss('transport');
   let timer: ReturnType<typeof setTimeout> | undefined;
   const reply = live.request('_x.ai/billing', {});
   // A reply that arrives after the wait gave up must not surface as an unhandled rejection.
@@ -84,11 +96,13 @@ export async function readXaiBilling(
     ]);
     if (answer === timedOut) {
       live.abandonOpenRequests();
-      return null;
+      return miss('timeout');
     }
-    return parseXaiBilling(answer, now());
-  } catch {
-    return null;
+    return parseXaiBilling(answer, now(), miss);
+  } catch (error) {
+    if (error instanceof AcpError && error.diagnostic?.site === 'rpc-error')
+      return miss(error.diagnostic.rpcCode === -32601 ? 'unsupported' : 'rpc');
+    return miss('transport');
   } finally {
     clearTimeout(timer);
   }

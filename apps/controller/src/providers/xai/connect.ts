@@ -9,7 +9,7 @@ import {
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
-import { planWait, readXaiBilling, type XaiPlanReading } from './billing.ts';
+import { planWait, readXaiBilling, type XaiPlanMiss, type XaiPlanReading } from './billing.ts';
 import {
   assertXaiIdentity,
   XAI_LAUNCH_ARGS,
@@ -50,6 +50,7 @@ export async function connectXai(options: {
   planDue?: () => boolean;
   /** How long the optional plan lookup may take. Tests shorten it. */
   planWaitMs?: number;
+  onPlanMiss?: (cause: XaiPlanMiss) => void;
   monotonicNow?: () => number;
   now?: () => number;
 }): Promise<{
@@ -125,7 +126,9 @@ export async function connectXai(options: {
           const wait = planWait(timeoutMs, clock() - start, options.planWaitMs);
           // Reserve the minute only when the request can go out.
           const planAsked = wait > 0 && options.planDue?.() === true;
-          const plan = planAsked ? await readXaiBilling(live, options.now ?? Date.now, wait) : null;
+          const plan = planAsked
+            ? await readXaiBilling(live, options.now ?? Date.now, wait, options.onPlanMiss)
+            : null;
           return {
             models: listed.length ? listed : fromInit,
             capabilities: listedCapabilities(handshake.agentCapabilities),
