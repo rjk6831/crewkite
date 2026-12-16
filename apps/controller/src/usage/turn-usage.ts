@@ -143,7 +143,7 @@ export class TurnUsageLog {
   }
 
   // The client answers the billing request after the prompt, before the process exits.
-  // Only that prompt can use this reading before its recorded end.
+  // Even without an opening reading, this one can open the next turn.
   afterPrompt(
     turnId: string,
     plan: { observedAt: string; remainingPercent: number; resetsAt: string },
@@ -153,7 +153,6 @@ export class TurnUsageLog {
       if (
         row?.family !== 'xai' ||
         row.account !== this.account('xai') ||
-        row.pair !== 'open' ||
         row.endedAt ||
         row.after ||
         Date.parse(plan.observedAt) < Date.parse(row.startedAt)
@@ -249,8 +248,9 @@ export class TurnUsageLog {
           const previous = this.row(id);
           return (
             previous?.account === row.account &&
-            previous.pair === 'stands' &&
             previous.after?.at === before.at &&
+            previous.after.value === before.value &&
+            previous.after.resetsAt === before.resetsAt &&
             previous.endedAt !== null &&
             Date.parse(previous.endedAt) <= Date.parse(row.startedAt)
           );
