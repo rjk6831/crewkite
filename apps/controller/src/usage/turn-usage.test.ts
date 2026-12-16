@@ -555,3 +555,41 @@ test('a weekly preview pair needs two readings on the same sign-in', (t) => {
     assert.equal(f.row(turn.id)?.pair, mode === 'sign-out' ? 'lost' : 'stands');
   }
 });
+
+test('consecutive preview turns can share a billing reading while another prompt costs the pair', (t) => {
+  for (const overlap of [false, true]) {
+    const f = usageLog(t);
+    const selection = { family: 'xai', model: 'model', effort: 'default' } as const;
+    const tokens = { input: 100, output: 10, cacheRead: null, cacheWrite: null };
+    const report = (minute: number, remainingPercent: number) => {
+      const usage = { observedAt: at(minute), remainingPercent, resetsAt: RESET };
+      f.store.transaction(() =>
+        f.store.putXaiSetup({
+          ...f.store.xaiSetup(),
+          enabled: true,
+          acknowledged: true,
+          connected: true,
+          usage,
+        }),
+      );
+      return usage;
+    };
+    report(-1, 44);
+    const first = f.turn(at(0), { selection });
+    f.log.opened(first, projectId, facts(first.id));
+    f.log.afterPrompt(first.id, report(1, 43));
+    f.clock.now = at(1.01);
+    f.end(first, f.clock.now, tokens);
+    f.log.settled(first.id);
+    assert.equal(f.row(first.id)?.pair, 'stands');
+    f.clock.now = at(2);
+    const next = f.turn(at(2), { selection });
+    f.log.opened(next, projectId, facts(next.id));
+    if (overlap) f.end(f.turn(at(2.2), { selection }), at(2.8), tokens);
+    f.log.afterPrompt(next.id, report(3, 42));
+    f.clock.now = at(3.01);
+    f.end(next, f.clock.now, tokens);
+    f.log.settled(next.id);
+    assert.equal(f.row(next.id)?.pair, overlap ? 'lost' : 'stands');
+  }
+});

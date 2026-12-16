@@ -183,6 +183,7 @@ export function xaiChatAdapter(deps: {
   planWaitMs?: number;
   /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
   usage?: {
+    signInEpoch(): number;
     /** Connect and turns share the same one-minute interval. */
     planWriter(turnId: string): ((reading: XaiPlanReading | null) => void) | null;
     metered(turn: XaiMeteredTurn): void;
@@ -330,6 +331,7 @@ export function xaiChatAdapter(deps: {
               message: decision.line,
             });
           const scratch = resolve(request.scratch.directory);
+          const epoch = deps.usage?.signInEpoch();
           const running = startAcpProcess(
             {
               client,
@@ -685,7 +687,13 @@ export function xaiChatAdapter(deps: {
                   performance.now() - launchedAt,
                   deps.planWaitMs,
                 );
-                const savePlan = wait > 0 && deps.usage?.planWriter(request.turnId);
+                // The old client can finish after sign-out and reconnect. Its balance
+                // belongs to the sign-in that launched it.
+                const savePlan =
+                  wait > 0 &&
+                  deps.usage &&
+                  epoch === deps.usage.signInEpoch() &&
+                  deps.usage.planWriter(request.turnId);
                 if (savePlan)
                   savePlan(await readXaiBilling(live, () => request.now?.() ?? Date.now(), wait));
                 if (prompted.stopReason === 'cancelled') state.stop = 'stopped';

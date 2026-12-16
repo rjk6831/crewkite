@@ -67,6 +67,7 @@ async function turn(
   options: {
     saved?: string[];
     planDue?: boolean;
+    signedOutDuringPrompt?: boolean;
     planWaitMs?: number;
     answer?: (event: Extract<AgentEvent, { type: 'permission.requested' }>) => string | null;
   } = {},
@@ -84,6 +85,7 @@ async function turn(
       models: () => options.saved ?? ['grok-4.7', 'grok-4.6'],
       ...(options.planWaitMs === undefined ? {} : { planWaitMs: options.planWaitMs }),
       usage: {
+        signInEpoch: () => (options.signedOutDuringPrompt && metered.length ? 1 : 0),
         planWriter: () => (options.planDue === false ? null : (reading) => plans.push(reading)),
         metered: (value) => metered.push(value),
       },
@@ -198,6 +200,14 @@ test('a finished turn reports billed tokens, context and cost, and reads the pla
   assert.ok(
     methods(run.frames).indexOf('_x.ai/billing') > methods(run.frames).indexOf('session/prompt'),
   );
+});
+
+test('a prompt finishing after a new sign-in counts its tokens but cannot replace the new balance', async () => {
+  const run = await turn('billing', {}, { signedOutDuringPrompt: true });
+  assert.equal(run.result.stopReason, 'done');
+  assert.equal(run.metered.length, 1);
+  assert.equal(methods(run.frames).includes('_x.ai/billing'), false);
+  assert.deepEqual(run.plans, []);
 });
 
 test('a missing or changed billing reply and a plan reading that is not due leave no reading and no error', async () => {

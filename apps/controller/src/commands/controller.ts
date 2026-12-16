@@ -2586,6 +2586,7 @@ export class Controller {
       spawn: this.options.xaiSpawn,
       models: () => this.store.xaiSetup().models,
       usage: {
+        signInEpoch: () => this.store.usageEpoch('xai'),
         planWriter: (turnId) => {
           const setup = this.store.xaiSetup();
           if (!setup.enabled || !setup.acknowledged || !setup.connected || !this.xaiPlanDue())

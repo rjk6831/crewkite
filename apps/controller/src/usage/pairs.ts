@@ -227,16 +227,17 @@ export function sharedBracket(
   from: number,
   to: number,
   connectionId?: string,
+  finishedByOpening?: (id: string) => boolean,
 ): boolean {
   return store.db
     .prepare(
-      `SELECT json_extract(body,'$.startedAt') AS started, json_extract(body,'$.endedAt') AS ended,
+      `SELECT id, json_extract(body,'$.startedAt') AS started, json_extract(body,'$.endedAt') AS ended,
          json_extract(body,'$.connectionId') AS connection
        FROM chat_turns
        WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt')>=?
          AND id<>?
        UNION ALL
-       SELECT json_extract(body,'$.startedAt') AS started, NULL AS ended,
+       SELECT id, json_extract(body,'$.startedAt') AS started, NULL AS ended,
          json_extract(body,'$.connectionId') AS connection
        FROM chat_turns
        WHERE json_extract(body,'$.selection.family')=? AND json_extract(body,'$.endedAt') IS NULL
@@ -247,7 +248,8 @@ export function sharedBracket(
     .some(
       (turn) =>
         !(Date.parse(turn.started as string) >= to) &&
-        (turn.ended === null || !(Date.parse(turn.ended as string) <= from)),
+        (turn.ended === null || !(Date.parse(turn.ended as string) <= from)) &&
+        !finishedByOpening?.(turn.id as string),
     );
 }
 

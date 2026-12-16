@@ -243,9 +243,29 @@ export class TurnUsageLog {
           resetsAt: before.resetsAt,
           at: Date.parse(before.at),
         };
+        // A prompt can finish before its process exits. When its closing reading opens
+        // the next turn, only that process's teardown falls inside the new bracket.
+        const finishedByOpening = (id: string) => {
+          const previous = this.row(id);
+          return (
+            previous?.account === row.account &&
+            previous.pair === 'stands' &&
+            previous.after?.at === before.at &&
+            previous.endedAt !== null &&
+            Date.parse(previous.endedAt) <= Date.parse(row.startedAt)
+          );
+        };
         const stands =
           pairStands(opened, after, end) &&
-          !sharedBracket(store, row.family, row.turnId, opened.at, after.at, connection);
+          !sharedBracket(
+            store,
+            row.family,
+            row.turnId,
+            opened.at,
+            after.at,
+            connection,
+            row.family === 'xai' ? finishedByOpening : undefined,
+          );
         this.put({ ...row, after: reading(after), pair: stands ? 'stands' : 'lost' });
       }
     });
