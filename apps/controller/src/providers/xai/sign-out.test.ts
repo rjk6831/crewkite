@@ -51,7 +51,7 @@ async function connectedGrok(t: Parameters<typeof setup>[0]) {
   return context;
 }
 
-test('Sign out on Grok marks the preview not connected, keeps its client and models, and tells the card', async (t) => {
+test('Sign out on Grok marks Grok not connected, keeps its client and models, and tells the card', async (t) => {
   const { controller, command } = await connectedGrok(t);
   const heard = grokCatalogEvents(controller);
   const result = await controller.execute(
@@ -94,8 +94,9 @@ test('enabling Grok tells the card when the first client lookup finishes', async
   });
   const { controller, command } = context;
   const heard = grokCatalogEvents(controller);
+  // Enabling is enough. There is no preview acknowledgment to send.
   const result = await controller.execute(
-    command('SetXaiPreview', { enabled: true, acknowledged: true }, 0) as never,
+    command('SetXaiPreview', { enabled: true }, 0) as never,
     'local-owner',
   );
   assert.equal(result.outcome, 'applied');
@@ -207,7 +208,7 @@ test('after a Check again finds the client gone, the card never shows the last c
   assert.equal(looked.reason, 'client-missing');
 });
 
-test('a normal sign out offers Connect with the copy found now, and a connected preview shows it accepted', async (t) => {
+test('a normal sign out offers Connect with the copy found now, and a connected Grok shows it accepted', async (t) => {
   const context = await setup(t, {
     schedule: () => () => {},
     xaiResolve: () => ({ client, line: 'Grok Build 1.0.106 found.' }),

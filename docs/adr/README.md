@@ -71,7 +71,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0071](0071-turn-commands-keep-no-receipt-and-delete-clears-what-only-a-copy-held.md) | Turn commands keep no receipt, and delete clears what only a scratch copy held | Proposed |
 | [0072](0072-writers-run-the-client-copy-chat-runs.md) | Writers run the client copy chat runs, and the card can fetch one with no copy on the device | Proposed |
 | [0073](0073-verify-slice-syntax-before-replay.md) | Check slice syntax before replay | Proposed |
-| [0074](0074-a-second-provider-in-the-g-row.md) | Add Grok as a second provider in the G row, as a preview | Proposed |
+| [0074](0074-a-second-provider-in-the-g-row.md) | Add Grok as a second provider in the G row | Proposed |
 | [0075](0075-a-second-subscription-account-per-provider.md) | Allow a second subscription account for OpenAI and Anthropic, moved between only by my click | Accepted |
 | [0076](0076-an-api-budget-stops-spend-where-i-set-it.md) | An API budget stops spend where I set it | Accepted |
 | [0077](0077-a-plan-lane-can-run-on-its-own-account-set.md) | Let a plan lane run on its own account set, chosen on the plan card before Run | Accepted |
@@ -79,7 +79,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0079](0079-google-connection-notice.md) | Drop the Google opt-in now that the terms allow ACP | Accepted |
 | [0080](0080-google-api-session.md) | Keep each Google project key in the Mac Keychain | Proposed |
 | [0081](0081-review-the-merged-plan.md) | Review the merged plan before the crew finishes | Proposed |
-| [0082](0082-read-the-grok-plan-as-a-preview.md) | Read the Grok plan as a Preview, and count every Grok turn | Accepted |
+| [0082](0082-read-the-grok-plan-as-a-preview.md) | Read the Grok plan from the client, and count every Grok turn | Accepted |
 | [0083](0083-show-usage-on-the-connected-account.md) | Show usage on the connected account | Proposed |
 
 ## Writing a new record

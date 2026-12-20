@@ -217,7 +217,6 @@ import {
   resolveXaiClient,
   resolveXaiLaunch,
   XaiProofBodySchema,
-  xaiPreviewReady,
 } from '../providers/xai/profile.ts';
 import { XAI_WEEK_MS } from '../providers/xai/status.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
@@ -891,8 +890,6 @@ export class Controller {
             const family = families.find((entry) => entry.family === selection.family);
             if (!family?.connected) return 'not-connected';
             if (!this.chatSelection(selection, families)) return 'model-unknown';
-            if (selection.family === 'xai' && xaiPreviewReady(this.store.xaiSetup().acknowledged))
-              return 'terms-pending';
             return null;
           });
         }),
@@ -2590,8 +2587,7 @@ export class Controller {
         signInEpoch: () => this.store.usageEpoch('xai'),
         planWriter: (turnId) => {
           const setup = this.store.xaiSetup();
-          if (!setup.enabled || !setup.acknowledged || !setup.connected || !this.xaiPlanDue())
-            return null;
+          if (!setup.enabled || !setup.connected || !this.xaiPlanDue()) return null;
           return (reading) => this.saveXaiPlan(reading, setup.revision, turnId);
         },
         metered: (turn) => this.saveXaiTurn(turn),
@@ -2656,7 +2652,7 @@ export class Controller {
     this.cancelPlan?.();
     if (this.closed) return;
     const setup = this.store.xaiSetup();
-    if (!setup.enabled || !setup.acknowledged || !setup.connected || !setup.client) return;
+    if (!setup.enabled || !setup.connected || !setup.client) return;
     const now = Date.parse(this.now());
     const due = setup.usage
       ? Math.min(Date.parse(setup.usage.observedAt) + 300_000, Date.parse(setup.usage.resetsAt))
@@ -2687,7 +2683,6 @@ export class Controller {
     const setup = this.store.xaiSetup();
     if (
       !setup.enabled ||
-      !setup.acknowledged ||
       !setup.connected ||
       !setup.client ||
       this.xaiConnecting ||
@@ -2782,7 +2777,7 @@ export class Controller {
   }
 
   /**
-   * The last look for grok, for the card before the first Connect. Only an enabled preview looks.
+   * The last look for grok, for the card before the first Connect. Only an enabled Grok looks.
    * The catalog read never probes: a look older than 10 minutes, or none, is queued after the read,
    * and the card shows it on the next read. Connect looks again and replaces it.
    */
@@ -2882,11 +2877,11 @@ export class Controller {
       reason: 'setup-changed',
       next: 'Check the current connection and try again.',
     } as const;
-    if (!setup.enabled || !setup.acknowledged)
+    if (!setup.enabled)
       return {
         outcome: 'blocked',
         reason: 'terms-pending',
-        next: 'Enable and acknowledge the Grok preview in Settings, then Connect Grok.',
+        next: 'Enable Grok in Settings, then Connect Grok.',
       };
     const found = this.findXai();
     this.xaiSeen = { at: Date.parse(this.now()), found };
@@ -3036,10 +3031,11 @@ export class Controller {
     if (command.command === 'SetXaiPreview') {
       return this.store.transaction(() => {
         const current = this.store.xaiSetup();
+        // Enabling is enough. A preview acknowledgment saved by an older build is dropped.
+        const { acknowledged: _acknowledged, ...rest } = current;
         this.store.putXaiSetup({
-          ...current,
+          ...rest,
           enabled: command.payload.enabled,
-          acknowledged: command.payload.acknowledged,
           revision: current.revision + 1,
         });
         // Onboarding reads the catalog only on this event, so without it the switch stayed off.

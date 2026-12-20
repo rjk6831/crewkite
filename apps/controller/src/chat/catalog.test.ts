@@ -540,3 +540,38 @@ test('a saved weekly reading lasts until reset even with an old Preview flag', (
   assert.deepEqual(remaining(usage, false), remaining(usage));
   assert.deepEqual(remaining(usage, true, Date.parse(usage.resetsAt)), []);
 });
+
+// Claim: Grok is an ordinary provider. Enabling it is enough, with no preview acknowledgment.
+test('an enabled Grok connects without a preview acknowledgment', () => {
+  const xaiEntry = (acknowledged: boolean | undefined, connected: boolean) =>
+    buildChatCatalog({
+      profiles: [],
+      openAiModels: null,
+      windows: [],
+      local: localSetup(false),
+      connectedOnce: [...everyFamily],
+      nowMs: Date.parse('2026-12-07T00:00:00.000Z'),
+      xai: {
+        profileId: 'xai-grok-v1',
+        revision: 1,
+        enabled: true,
+        ...(acknowledged === undefined ? {} : { acknowledged }),
+        creditSpending: false,
+        connected,
+        client: {
+          version: '1.2.3',
+          sha256: 'ab'.repeat(32),
+          executable: '/usr/local/bin/grok',
+        },
+        proofId: null,
+        usage: null,
+        models: ['grok-code'],
+      },
+    }).families.find((entry) => entry.family === 'xai');
+  for (const acknowledged of [undefined, false, true]) {
+    const claim = `acknowledged ${String(acknowledged)}`;
+    assert.equal(xaiEntry(acknowledged, true)?.connected, true, claim);
+    assert.equal(xaiEntry(acknowledged, true)?.reason, null, claim);
+    assert.equal(xaiEntry(acknowledged, false)?.reason, 'connect-required', claim);
+  }
+});

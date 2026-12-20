@@ -8,8 +8,6 @@ const INCLUDED = 'With credit spending off, turns run on the models the Grok cli
 const SIGN_OUT =
   'Sign out disconnects CrewKite from Grok. It does not run `grok logout`, so the Grok client stays signed in.';
 
-const PREVIEW = 'Grok Build is a preview. It is not qualified, and xAI has not named CrewKite.';
-
 // No shared helper shortens a path in the renderer, so this card writes the home as ~.
 const shortHome = (text: string) => text.replace(/(^|\s)\/(?:Users|home)\/[^/\s]+(?=\/)/g, '$1~');
 
@@ -32,7 +30,6 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
           : {}),
       }
     : undefined;
-  const acknowledged = entry?.reason !== 'terms-pending' && (enabled || entry?.connected === true);
   const usage = xaiUsageCards(entry);
   const reading = (usage[0]?.primary.length ?? 0) > 0;
   async function enable(next: boolean) {
@@ -40,7 +37,7 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
     setSaving(true);
     setFailure(null);
     try {
-      await setXaiPreview(source, next, next || acknowledged);
+      await setXaiPreview(source, next);
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'The switch could not be saved.');
     } finally {
@@ -82,19 +79,17 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
     <ProviderCard
       family="xai"
       entry={entry}
-      badge="Preview"
       client={client}
       evidence={{
         signIn: entry?.connected ? 'Signed in on this device' : 'Not signed in',
         models: INCLUDED,
         usage: reading
-          ? 'Weekly plan use, read from the Grok client. Preview.'
+          ? 'Weekly plan use, read from the Grok client.'
           : 'Tokens and cost counted by CrewKite on each turn. Run /usage inside grok for the plan.',
         blocker: null,
       }}
       main={
         <>
-          <p className="st-note">{PREVIEW}</p>
           <div className="st-field">
             <label className="sa-switch" htmlFor={id}>
               <input
@@ -150,7 +145,7 @@ export function XaiCard({ workspace, entry, now }: CardProps) {
           )}
           <small className="st-hint">
             The Grok client checks the weekly balance on connect, after turns and every five minutes
-            while idle, at most once a minute. This Preview uses an undocumented client method.
+            while idle, at most once a minute. The reading uses an undocumented client method.
           </small>
           <CreditSwitch family="xai" entry={entry} workspace={workspace} offHint={INCLUDED} />
           {failure && <p role="status">{failure}</p>}

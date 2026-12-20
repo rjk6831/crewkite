@@ -25,13 +25,13 @@ const reported = {
 };
 const read = (...families: Entry[]) => ({ families }) as ChatCatalogRead;
 
-test('the Crew tab explains a Grok stop when the enabled preview reports no window', () => {
+test('the Crew tab explains a Grok stop when an enabled Grok reports no window', () => {
   const notes = xaiStopNotes(read(entry('xai', { enabled: true })));
   assert.equal(notes.xai, XAI_PLAN_MISSING);
   assert.deepEqual(Object.keys(notes), ['xai']);
 });
 
-test('a reported Grok window, a disabled preview and other families get no note', () => {
+test('a reported Grok window, a disabled Grok and other families get no note', () => {
   assert.deepEqual(xaiStopNotes(read(entry('xai', { enabled: true, remaining: [reported] }))), {});
   assert.deepEqual(xaiStopNotes(read(entry('xai', { enabled: false }))), {});
   assert.deepEqual(xaiStopNotes(read(entry('xai'))), {});

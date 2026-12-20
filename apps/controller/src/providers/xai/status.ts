@@ -53,7 +53,7 @@ export function xaiMetered(setup: XaiSetup | undefined, nowMs: number): ChatMete
 export const XAI_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * The client line on the card. Only a connected preview shows its copy as accepted. Otherwise the
+ * The client line on the card. Only a connected Grok shows its copy as accepted. Otherwise the
  * card shows what the latest look found on this device and names the last copy that passed a
  * check apart from it, so a client that disappeared is never shown as accepted.
  */
@@ -73,7 +73,7 @@ export function xaiClientStatus(
       version: last.version,
       tested: last.version,
       minimum: last.version,
-      message: `Grok Build ${last.version} at ${last.executable}. Preview.`,
+      message: `Grok Build ${last.version} at ${last.executable}.`,
       ...(setup?.probe ? { probe: setup.probe } : {}),
       ...(setup?.capabilities?.length ? { capabilities: setup.capabilities } : {}),
       copy: { place: 'search-path', path: last.executable, fetched: null, notUsed: null },

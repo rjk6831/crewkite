@@ -915,7 +915,7 @@ export class Store {
       .run(setup.revision, canonicalJson(setup));
   }
 
-  /** The Grok preview record. A home that never saved one reads as off. */
+  /** The Grok setup record. A home that never saved one reads as off. */
   xaiSetup(): XaiSetup {
     const row = this.db
       .prepare("SELECT body FROM xai_setup WHERE profile_id='xai-grok-v1'")
@@ -927,7 +927,6 @@ export class Store {
             profileId: 'xai-grok-v1',
             revision: 0,
             enabled: false,
-            acknowledged: false,
             creditSpending: false,
             connected: false,
             client: null,

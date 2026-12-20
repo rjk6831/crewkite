@@ -1,6 +1,6 @@
 # Provider routes
 
-Subscription routes use the provider's client and its sign-in. The [Google API connection](#google-api-connection) uses a separate project key. The chat thread has an adapter for each family, including the optional Grok Preview. This page names the transport of each, what you have to set up first and how far I have run it live. The file and repository writers that came before the chat thread keep their dated qualification notes under [Writers](#writers).
+Subscription routes use the provider's client and its sign-in. The [Google API connection](#google-api-connection) uses a separate project key. The chat thread has an adapter for each family, including the optional Grok route. This page names the transport of each, what you have to set up first and how far I have run it live. The file and repository writers that came before the chat thread keep their dated qualification notes under [Writers](#writers).
 
 ## Plans per family
 
@@ -66,7 +66,7 @@ I set an OpenAI or Anthropic connection up in the Accounts section of the provid
 
 A row has two places. Google and Grok share one row. OpenAI and Anthropic each have their own. One account takes the full row. Two split it evenly. With more than two, Show on rail gives priority to Prefer and leaves out Hide. Auto favors accounts running turns. I set this on the second account's card or under API spend for a paid connection. Subscriptions win ties. When all three run, I see the subscriptions by default. Opening an API cell takes me to API spend in Settings > App > Providers. That card lists monthly spend for every API connection, including those off the rail. In the thread's Usage tab I see Google, Grok, OpenAI, Anthropic and Local in that order. Each provider keeps its first sign-in, second subscription and API spend together, including connections hidden from the rail. The shared API total and cap follow the provider groups. A missing reading stays unknown.
 
-When both Google and the enabled Grok Preview need a connection, one G in Connect opens a choice between them. Once one connects, the plus beside its gauge opens the other provider's settings.
+When both Google and an enabled Grok need a connection, one G in Connect opens a choice between them. Once one connects, the plus beside its gauge opens the other provider's settings.
 
 ### API budgets
 
@@ -288,9 +288,9 @@ Each fact is recorded as supported, unsupported or unknown. Discovery spends no 
 - CrewKite never buys credits, tops up an account or changes a plan.
 - A code license on an open-source proxy or SDK never grants a right to reuse subscription credentials.
 
-## Grok Build (preview)
+## Grok Build
 
-Dated December 2026. This route is a preview. I reviewed the [terms](terms.md) on 13 December. Platform qualification is open. The route stays off until I enable it in Settings and acknowledge the Preview.
+Dated December 2026. Grok is an optional provider like the others ([ADR 0074](adr/0074-a-second-provider-in-the-g-row.md)). I reviewed the [terms](terms.md) on 13 December, and nothing in them forbids this kind of client. Live qualification on macOS and Linux is still open. The route stays off until I enable it in Settings.
 
 Grok runs through `grok agent stdio` on your own Grok sign-in. CrewKite looks for `grok` on PATH, then in `~/.grok/bin`, where the official installer puts it. Grok 1.0.106 rejects `--no-auto-update`, so the launch passes only those two words. The child environment carries your real `HOME` and the search PATH, so the client can find its sign-in. `XAI_API_KEY`, `GROK_*`, and the other provider keys do not cross. Your `~/.grok/config.toml` still applies to the client.
 
@@ -300,9 +300,9 @@ The client streams its own `_x.ai/*` notifications around every reply. Connect r
 
 With Allow credit spending off, turns run only on the models the Grok client lists. Unknown ids count as not included, and a refused model ends the turn before any prompt is sent. The switch defaults off. CrewKite cannot read a Grok credit balance. No model version is pinned.
 
-Sign in with `grok login` in a terminal. CrewKite never asks for the password. In Settings, enable Grok, acknowledge the preview, and choose Connect Grok.
+Sign in with `grok login` in a terminal. CrewKite never asks for the password. In Settings, enable Grok and choose Connect Grok.
 
-Plan usage is a Preview ([ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md)). `grok usage` on the `grok agent stdio` route exits 1 and points to `/usage` inside grok, so CrewKite asks the client itself. Connect, Check again and the end of a turn share one attempt a minute with idle checks. CrewKite asks for `_x.ai/billing` over ACP. When the reading reaches five minutes, including at startup, the controller starts the verified client without a prompt. A missing reading gets another attempt after a minute. On grok 1.0.112 the reply carries `creditUsagePercent` and the current weekly period. Percent left is 100 minus that figure, and the reset is the end of the period. The rail, the card, a usage stop and the forecast use it as one weekly window. The card discloses the undocumented method. The read is automatic, even if an earlier build saved the plan switch as off ([ADR 0083](adr/0083-show-usage-on-the-connected-account.md)). When the client gives no reply CrewKite can parse, the reading is cleared with no error line. CrewKite never calls an xAI endpoint for this and never touches the credential. With no reading, a usage stop on Grok has nothing to judge, so it pauses.
+Plan usage comes from the client ([ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md)). `grok usage` on the `grok agent stdio` route exits 1 and points to `/usage` inside grok, so CrewKite asks the client itself. Connect, Check again and the end of a turn share one attempt a minute with idle checks. CrewKite asks for `_x.ai/billing` over ACP. When the reading reaches five minutes, including at startup, the controller starts the verified client without a prompt. A missing reading gets another attempt after a minute. On grok 1.0.112 the reply carries `creditUsagePercent` and the current weekly period. Percent left is 100 minus that figure, and the reset is the end of the period. The rail, the card, a usage stop and the forecast use it as one weekly window. The card discloses the undocumented method. The read is automatic, even if an earlier build saved the plan switch as off ([ADR 0083](adr/0083-show-usage-on-the-connected-account.md)). When the client gives no reply CrewKite can parse, the reading is cleared with no error line. CrewKite never calls an xAI endpoint for this and never touches the credential. With no reading, a usage stop on Grok has nothing to judge, so it pauses.
 
 CrewKite counts every Grok turn itself. The billed tokens come from `_meta.usage.totalTokens` on the `session/prompt` result, and the cost from `costUsdTicks`, where 1e10 ticks is one dollar. The top-level `_meta.totalTokens` is the context size, and the thread's context meter shows it. The rail row says the tokens for today, such as `41k tok today`, and its tip adds the turns in CrewKite today, the cost today and the cost of the last turn. If the weekly reading is missing, use Check again in Settings while connected. A partial count carries a plus sign. When turns ran and none gave a usable count, the rail shows `N/A`. A missing price leaves the token count intact. Percent appears only on the plan reading. The counts stay on the device for 7 days.
 
@@ -312,7 +312,7 @@ Builder turns run in the scratch copy. Allow edits covers edits and deletions in
 
 A failed sign-in or a plan limit keeps the client's own words on the turn's failure. The Grok adapter asks the shared ACP client to keep the message of a JSON-RPC error, cut at 500 characters, and to record a notification no handler takes. Google does not ask, so its diagnostics keep only the code and an unknown notification still fails it. Words that name a limit end the turn as a usage limit.
 
-Connect checks the sign-in and opens a session without a prompt. It saves the capabilities the client lists on initialize and a self-test line, and the card shows them in the same Self-test and Capabilities rows as the other cards. When Grok is connected, the card offers Check again, which runs the same probe, and Sign out. A check that fails shows why and leaves Grok not connected. Sign out disconnects CrewKite only: it does not run `grok logout`, and the client stays signed in. Before the first Connect, the card looks for grok only while the preview is enabled, and at most every 10 minutes.
+Connect checks the sign-in and opens a session without a prompt. It saves the capabilities the client lists on initialize and a self-test line, and the card shows them in the same Self-test and Capabilities rows as the other cards. When Grok is connected, the card offers Check again, which runs the same probe, and Sign out. A check that fails shows why and leaves Grok not connected. Sign out disconnects CrewKite only: it does not run `grok logout`, and the client stays signed in. Before the first Connect, the card looks for grok only while Grok is enabled, and at most every 10 minutes.
 
 What I checked on a signed-in Mac with grok 1.0.106 on 12 December: Connect lists four models, a read-only turn on Grok 4.7 answers, a model off the list is refused at launch, and Stop leaves no grok process. On 13 December, on grok 1.0.112, I recorded a `_x.ai/billing` reply and a `session/prompt` result with its `_meta.usage`. What I have not checked live yet: a permission card and the limit wording the client sends. The tests run a turn, a refused model, a failed sign-in, a limit after a recovered session load, a billing reply, a -32601 billing answer, a changed billing shape and edit and command asks on a scripted peer that replays the frames I recorded.
 

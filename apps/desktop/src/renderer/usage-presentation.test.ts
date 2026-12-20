@@ -639,7 +639,7 @@ test('the rail shows five-hour and weekly bars, one bar for a single window and 
     const single = cell(entry(family, [window('weekly', 'weekly', 44, 60)], { enabled: true }));
     assert.equal(single.row.singlePeriod, 'week');
     assert.match(single.detail, /weekly window/);
-    if (family === 'xai') assert.match(single.detail, /Preview/);
+    if (family === 'xai') assert.doesNotMatch(single.detail, /Preview/);
   }
   const slot = cell(
     entry('openai', [{ ...window('client:primary', 'client:primary', 55, 30), scope: 'provider' }]),
@@ -1157,7 +1157,7 @@ test('the rail drops Grok until it is enabled and shows no bar when usage is not
 
 // Claim: with no plan reading, Grok's rail row and tooltip show CrewKite's own token and dollar
 // counts and never a percent. With a reading, the row is the Preview plan gauge.
-test('Grok shows tokens and dollars with no plan reading, and the Preview plan gauge with one', () => {
+test('Grok shows tokens and dollars with no plan reading, and the plan gauge with one', () => {
   const now = Date.parse('2026-12-14T09:00:00.000Z');
   const metered = {
     today: { turns: 12, tokens: 41_234, ms: 30_000, costTicks: 4_800_000_000 },
@@ -1211,7 +1211,7 @@ test('Grok shows tokens and dollars with no plan reading, and the Preview plan g
   assert.deepEqual(gauge.bars, [{ text: '73% left', percent: 73 }]);
   assert.match(
     railDetail(gauge, null, null),
-    /^Grok \u00b7 73% left \u00b7 resets in .+ \u00b7 Preview \u00b7 41k tokens today \u00b7 \$0\.48 today$/,
+    /^Grok \u00b7 73% left \u00b7 resets in .+ \u00b7 41k tokens today \u00b7 \$0\.48 today$/,
   );
   const [reading] = xaiUsageCards({
     remaining: [
@@ -1225,7 +1225,7 @@ test('Grok shows tokens and dollars with no plan reading, and the Preview plan g
     ],
     metered,
   });
-  assert.deepEqual(reading?.tags, ['Preview']);
+  assert.equal(reading?.tags, undefined);
   assert.equal(reading?.primary[0]?.remaining?.value, 73);
   assert.equal(reading?.primary[0]?.resetsAt, resetsAt);
   const [fallback] = xaiUsageCards({ remaining: [], metered });

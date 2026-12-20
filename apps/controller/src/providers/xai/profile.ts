@@ -46,10 +46,6 @@ export const XAI_SIGN_IN_NEXT = 'Run `grok login` in a terminal, then Connect Gr
 export const XAI_EXPIRED = 'Grok is not signed in. Tokens last 7 days.';
 export const XAI_HOME = 'The native home is unavailable, so Grok cannot find its sign-in.';
 export const XAI_UNTRUSTED = 'Grok Build is installed, but this copy is not one CrewKite can run.';
-/** A recipe may name Grok only after the preview acknowledgment. Until then it is pending. */
-export function xaiPreviewReady(acknowledged: boolean): 'terms-pending' | null {
-  return acknowledged ? null : 'terms-pending';
-}
 
 const MAXIMUM_BYTES = 512 * 1024 * 1024;
 
@@ -162,7 +158,7 @@ export function xaiStatusLine(facts: {
   if (!facts.installed) return XAI_MISSING;
   const where = facts.platform === 'darwin' ? 'on this Mac' : 'on this computer';
   const version = facts.version ? ` ${facts.version}` : '';
-  return `Grok Build${version} is installed ${where}. Preview.`;
+  return `Grok Build${version} is installed ${where}.`;
 }
 
 export type XaiResolution = {

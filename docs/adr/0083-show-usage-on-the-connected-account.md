@@ -12,7 +12,7 @@ The rail has a second problem. Two subscriptions and a paid connection fit in Se
 
 ## Decision
 
-I make the plan read part of the Grok Preview. Connect, Check again, idle checks and the end of a turn share one attempt a minute per controller. I check a connected account after five idle minutes and at startup if the reading is overdue. That costs a client launch without a prompt. A missing reading gets another attempt after a minute. I keep the disclosure on the card because the method is undocumented. An older saved switch has no effect. Turning off credit spending still limits the choice of model.
+I make the plan read part of the Grok route. Connect, Check again, idle checks and the end of a turn share one attempt a minute per controller. I check a connected account after five idle minutes and at startup if the reading is overdue. That costs a client launch without a prompt. A missing reading gets another attempt after a minute. I keep the disclosure on the card because the method is undocumented. An older saved switch has no effect. Turning off credit spending still limits the choice of model.
 
 I keep the two places in [ADR 0075](0075-a-second-subscription-account-per-provider.md). With more accounts I honor Show on rail first. Hide takes an account out of contention. Prefer gives it priority. Auto leaves the choice to the rail. For the remaining places I take accounts running a turn first. A tie goes to the subscriptions in order, then to API connections in the order I added them. I draw the chosen pair in that same account order.
 

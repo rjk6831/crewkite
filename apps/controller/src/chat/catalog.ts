@@ -87,7 +87,7 @@ export type ChatCatalogInput = {
   };
   /** The person's Allow credit spending switch per family. Off when left out. */
   creditSpending?: Partial<Record<'openai' | 'anthropic', boolean>>;
-  /** The Grok preview record. Absent reads as off. */
+  /** The Grok setup record. Absent reads as off. */
   xai?: XaiSetup;
   /**
    * The latest look for the grok binary while Grok is not connected. The card shows its line.
@@ -271,9 +271,8 @@ function google(input: ChatCatalogInput): Entry {
 function xai(input: ChatCatalogInput): Entry {
   const setup = input.xai;
   const enabled = setup?.enabled === true;
-  const acknowledged = setup?.acknowledged === true;
   const hasClient = setup?.client !== null && setup?.client !== undefined;
-  const connected = enabled && acknowledged && setup?.connected === true && hasClient;
+  const connected = enabled && setup?.connected === true && hasClient;
   const models = (setup?.models ?? []).map((model) =>
     chatModel(model, ['default'], 'default', { source: 'live' }),
   );
@@ -295,15 +294,12 @@ function xai(input: ChatCatalogInput): Entry {
     defaultModel: connected ? (models[0]?.model ?? null) : null,
     ...withClient(xaiClientStatus(setup, connected, input.xaiDetected)),
     metered: xaiMetered(setup, input.nowMs),
-    reason: !enabled
-      ? null
-      : !acknowledged
-        ? 'terms-pending'
-        : connected
-          ? null
-          : (input.xaiDetected ? input.xaiDetected.client : hasClient)
-            ? 'connect-required'
-            : 'client-missing',
+    reason:
+      !enabled || connected
+        ? null
+        : (input.xaiDetected ? input.xaiDetected.client : hasClient)
+          ? 'connect-required'
+          : 'client-missing',
     // The client reports one weekly window (ADR 0082).
     remaining: connected ? xaiRemaining(setup, input.nowMs) : [],
   };

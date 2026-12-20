@@ -8,7 +8,7 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 I am preparing 1.1.0. There are no published 1.1.0 installers or checksums yet. The [changelog](../CHANGELOG.md) lists the changes. [Upgrade from 1.0.0](preview.md#upgrade-from-100) covers schema 39 and CLI JSON version 26.
 
-Second accounts and Grok remain in Preview. The [Google project route](providers.md#google-api-connection) has offline coverage only. [Live acceptance](live-acceptance.md) describes the checks. I have no live [benchmark comparison](bench.md) to report for this build.
+Second accounts remain in Preview. Grok is an ordinary optional provider. The [Google project route](providers.md#google-api-connection) has offline coverage only. [Live acceptance](live-acceptance.md) describes the checks. I have no live [benchmark comparison](bench.md) to report for this build.
 
 ## Version 0.4.0
 

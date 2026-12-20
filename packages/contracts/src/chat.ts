@@ -1794,10 +1794,13 @@ export const SetCreditSpendingPayloadSchema = z.strictObject({
   allowed: z.boolean(),
   connectionId: id('con').optional(),
 });
-/** Turns the Grok preview on or off and records the one-time acknowledgment. */
+/**
+ * Turns Grok on or off. Enabling is enough: there is no separate acknowledgment. Older clients
+ * still send `acknowledged`, which is accepted and ignored.
+ */
 export const SetXaiPreviewPayloadSchema = z.strictObject({
   enabled: z.boolean(),
-  acknowledged: z.boolean(),
+  acknowledged: z.boolean().optional(),
 });
 /** Connect runs initialize, cached_token and session/new. It sends no prompt. */
 export const ConnectXaiPayloadSchema = z.strictObject({});

@@ -47,7 +47,7 @@ A crew can work a large request in slices. In the Full crew preset an orchestrat
 
 I can keep two subscription accounts for each of OpenAI and Anthropic in Preview. A thread starts on Set 1 by default. On a plan I can pick a different set for each lane before it runs. Usage groups the accounts and API budgets by provider. A [monthly budget](docs/providers.md#api-budgets) stops the next send once recorded spend reaches the limit. A running turn can still take the total over it.
 
-Grok stays in Preview. Enabling it includes automatic weekly allowance reads through the client, even if the old usage switch was off. [Provider setup](docs/providers.md) describes the fallback when the client has no reading.
+Grok is an optional provider with no Preview label. Enabling it includes automatic weekly allowance reads through the client, even if the old usage switch was off. [Provider setup](docs/providers.md) describes the fallback when the client has no reading.
 
 ## Install
 
@@ -77,7 +77,7 @@ OpenAI compatibility follows its protocol checks and replies; version 0.133.0 in
 
 ## Platforms
 
-- macOS on Apple silicon runs OpenAI, Anthropic, Google and Local. [Grok Build](docs/providers.md#grok-build-preview) is an optional Preview.
+- macOS on Apple silicon runs OpenAI, Anthropic, Google and Local. [Grok Build](docs/providers.md#grok-build) is an optional provider.
 - Linux x64 and arm64 run OpenAI, Anthropic and Local in a preview. Google, task writers, formatting and verification stay on macOS for now.
 - Windows does not run CrewKite yet.
 
@@ -105,7 +105,7 @@ Google permits third-party interfaces to its unmodified agent over ACP. Connect 
 The [roadmap](docs/roadmap.md) tracks work after 1.1.0. Checklist work for loops and report runs are in the build and switched off.
 
 - Live qualification of the [Google API connection](docs/providers.md#google-api-connection) and the full model list for Anthropic.
-- Qualify Grok Build on macOS and Linux before lifting the Preview label.
+- Qualify Grok Build live on macOS and Linux.
 - Windows, once the port above is done.
 - Google on Linux, plus Linux task writers, formatting and verification.
 - Large repository work off the controller's main thread, and per-hunk review for large files.

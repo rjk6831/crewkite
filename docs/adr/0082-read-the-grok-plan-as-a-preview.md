@@ -1,8 +1,9 @@
-# 0082. Read the Grok plan as a Preview, and count every Grok turn
+# 0082. Read the Grok plan from the client, and count every Grok turn
 
 - Status: Accepted
 - Date: 2026-12-14
 - Amends: [ADR 0069](0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) for Grok
+- Updated: 2026-12-20, the Preview label is dropped. Grok is an ordinary provider ([ADR 0074](0074-a-second-provider-in-the-g-row.md)), and the card keeps the note that the method is undocumented.
 
 ## Context
 
@@ -32,7 +33,7 @@ I considered shipping token counts alone until xAI documents the method. That le
 
 ## Consequences
 
-The method is undocumented, so a client update can rename or drop it. The strict parse and the silent fallback keep that from breaking a turn, and the Preview label and the switch keep it honest in the app. A reading is at most a minute old after a turn, and a usage stop can judge on a reading that old.
+The method is undocumented, so a client update can rename or drop it. The strict parse and the silent fallback keep that from breaking a turn, and the note on the card keeps it honest in the app. A reading is at most a minute old after a turn, and a usage stop can judge on a reading that old.
 
 A cost per turn is what the client reports. CrewKite does not price tokens itself.
 

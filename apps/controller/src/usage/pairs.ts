@@ -85,7 +85,7 @@ export function journaled(store: Store, family: MeteredFamily, since: number): R
 function xaiReading(store: Store): Reading | undefined {
   const setup = store.xaiSetup();
   const usage = setup.usage;
-  if (!setup.enabled || !setup.acknowledged || !setup.connected || !usage) return;
+  if (!setup.enabled || !setup.connected || !usage) return;
   return {
     windowId: 'weekly',
     value: usage.remainingPercent,

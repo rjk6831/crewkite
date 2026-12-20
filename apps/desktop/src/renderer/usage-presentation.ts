@@ -685,15 +685,10 @@ export function railDetail(
   const reset =
     row.resetsIn === null ? 'reset time unknown' : `resets in ${formatSpan(row.resetsIn)}`;
   const window = windowLabel ? windowPhrase(windowLabel) : null;
-  // The Grok gauge is the plan reading, a Preview. CrewKite's own counts follow it in dollars.
+  // The Grok gauge is the plan reading. CrewKite's own counts follow it in dollars.
   const grok =
-    row.family === 'xai'
-      ? [
-          'Preview',
-          ...(row.metered
-            ? [`${tokensSaid(row.metered.today)} today`, ...dollarParts(row.metered).slice(0, 1)]
-            : []),
-        ]
+    row.family === 'xai' && row.metered
+      ? [`${tokensSaid(row.metered.today)} today`, ...dollarParts(row.metered).slice(0, 1)]
       : [];
   if (left === 0)
     return [name, 'nothing left', row.credit, reset, window, ...grok].filter(Boolean).join(SEP);
@@ -790,7 +785,7 @@ const dollarsSaid = (tally: Tally) =>
     : `${tally.costPartial ? 'at least ' : ''}${tickDollars(tally.costTicks)}`;
 
 /**
- * The Grok card for Settings and the Usage tab. A plan reading is one weekly dial, a Preview.
+ * The Grok card for Settings and the Usage tab. A plan reading is one weekly dial.
  * Without one the card says what CrewKite counted in tokens and dollars, never as a percent.
  */
 export function xaiUsageCards(
@@ -812,7 +807,6 @@ export function xaiUsageCards(
       {
         id: 'xai:usage',
         title: 'Grok',
-        tags: ['Preview'],
         primary: [],
         emptyText: counted ? `${counted}. ${missing}` : missing,
       },
@@ -821,7 +815,6 @@ export function xaiUsageCards(
     {
       id: 'xai:usage',
       title: 'Grok',
-      tags: ['Preview'],
       ...(counted ? { notice: `${counted}.` } : {}),
       primary: [
         {
@@ -1039,7 +1032,7 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
   const shown = applies.find(
     (window) => window.percent !== null && window.percent === tightest.percent,
   );
-  // A single window keeps its own tooltip, including the Preview and turn counts.
+  // A single window keeps its own tooltip, including Grok's turn counts.
   const single = !showWindow && shown && bars.length ? shortWindow(shown, true) : null;
   return {
     family: entry.family,

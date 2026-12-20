@@ -6,8 +6,8 @@ const proofId = z.string().regex(/^art_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 export const XAI_TURNS_KEPT = 2000;
 
 /**
- * The Grok preview on this device. Missing row reads as off: not enabled, no acknowledgment,
- * credit spending off, and no client. Connect writes the client it checked and the proof id of
+ * The Grok setup on this device. Missing row reads as off: not enabled, credit spending off,
+ * and no client. Connect writes the client it checked and the proof id of
  * that copy. A row saved before proofs existed has no proof id. Sign out sets connected to false
  * and leaves the client's own sign-in alone.
  */
@@ -15,7 +15,8 @@ export const XaiSetupSchema = z.strictObject({
   profileId: z.literal('xai-grok-v1'),
   revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   enabled: z.boolean(),
-  acknowledged: z.boolean(),
+  /** Builds before 1.1.0 saved a one-time preview acknowledgment. Accepted and ignored. */
+  acknowledged: z.boolean().optional(),
   creditSpending: z.boolean(),
   connected: z.boolean(),
   client: z
@@ -45,7 +46,7 @@ export const XaiSetupSchema = z.strictObject({
   capabilities: z.array(z.string().min(1).max(80)).max(64).optional(),
   /** The last Connect's self-test line. Absent on older rows. */
   probe: z.string().min(1).max(400).optional(),
-  /** Older Preview builds saved this flag. Accept it when opening their settings. */
+  /** Older builds saved this flag. Accept it when opening their settings. */
   planReading: z.boolean().optional(),
   /**
    * Each finished Grok turn in the last 7 days, oldest first: the billed tokens, the time it

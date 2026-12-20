@@ -352,7 +352,7 @@ function SharedG({ open }: { open: (family: ChatFamily) => void }) {
             type="button"
             className="rail-option"
             role="menuitem"
-            aria-label={family === 'xai' ? 'Grok Preview' : familyName(family)}
+            aria-label={familyName(family)}
             key={family}
             onClick={() => {
               menu.current?.hidePopover();
@@ -361,7 +361,6 @@ function SharedG({ open }: { open: (family: ChatFamily) => void }) {
           >
             <FamilyMark family={family} connect />
             {familyName(family)}
-            {family === 'xai' && <small>Preview</small>}
           </button>
         ))}
       </div>

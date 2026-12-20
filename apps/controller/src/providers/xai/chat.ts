@@ -469,7 +469,7 @@ export function xaiChatAdapter(deps: {
                       stage: 'tool',
                       kind: 'protocol',
                       message:
-                        'The Grok client asked for a file or terminal service this preview does not allow.',
+                        'The Grok client asked for a file or terminal service CrewKite does not allow.',
                     });
                     live.fail(new AcpError('protocol'));
                     return;
@@ -704,8 +704,7 @@ export function xaiChatAdapter(deps: {
                     chatFailure({
                       stage: 'finish',
                       kind: 'protocol',
-                      message:
-                        'The Grok client ended the turn without a result this preview accepts.',
+                      message: 'The Grok client ended the turn without a result CrewKite accepts.',
                     }),
                   );
               } catch (error) {

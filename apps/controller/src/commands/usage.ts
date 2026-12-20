@@ -528,7 +528,7 @@ export class UsageCommands {
    * own home, so no client file and no sign-in is touched. The family drops out of the catalog,
    * its launch, periodic and post-turn reads stop, and a send on it is refused until Connect
    * runs. A turn already running is not stopped. A Google step that still runs holds the setup,
-   * so Sign out waits for it. Grok's Sign out marks the preview not connected, so sends on it are
+   * so Sign out waits for it. Grok's Sign out marks it not connected, so sends on it are
    * refused until Connect. It does not run `grok logout`, and the client stays signed in.
    */
   signOutProvider(

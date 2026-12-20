@@ -325,15 +325,8 @@ export const setCreditSpending = (
     }),
   );
 
-export const setXaiPreview = (source: ThreadSource, enabled: boolean, acknowledged: boolean) =>
-  run(
-    source,
-    'SetXaiPreview',
-    SetXaiPreviewPayloadSchema.parse({
-      enabled,
-      acknowledged,
-    }),
-  );
+export const setXaiPreview = (source: ThreadSource, enabled: boolean) =>
+  run(source, 'SetXaiPreview', SetXaiPreviewPayloadSchema.parse({ enabled }));
 
 export const connectXaiPreview = (source: ThreadSource) =>
   run(source, 'ConnectXai', ConnectXaiPayloadSchema.parse({}));
