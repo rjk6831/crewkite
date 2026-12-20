@@ -142,6 +142,31 @@ export class TurnUsageLog {
     }
   }
 
+  // The client answers the billing request after the prompt, before the process exits.
+  // Even without an opening reading, this one can open the next turn.
+  afterPrompt(
+    turnId: string,
+    plan: { observedAt: string; remainingPercent: number; resetsAt: string },
+  ) {
+    try {
+      const row = this.row(turnId);
+      if (
+        row?.family !== 'xai' ||
+        row.account !== this.account('xai') ||
+        row.endedAt ||
+        row.after ||
+        Date.parse(plan.observedAt) < Date.parse(row.startedAt)
+      )
+        return;
+      this.put({
+        ...row,
+        after: { at: plan.observedAt, value: plan.remainingPercent, resetsAt: plan.resetsAt },
+      });
+    } catch {
+      // A later reading can still close the pair.
+    }
+  }
+
   /**
    * The turn settled: record its end, how it ended and its tokens, then close what can be
    * closed. The row keeps how it ended, so the forecast still knows once the thread is deleted.
@@ -194,12 +219,19 @@ export class TurnUsageLog {
           });
           continue;
         }
+        if (row.family === 'xai' && row.account !== this.account(row.family)) {
+          this.put({ ...row, pair: 'lost' });
+          continue;
+        }
         const before = row.before as NonNullable<TurnUsage['before']>;
         const end = Date.parse(row.endedAt);
         const connection = connectionOf(row.account);
-        const after = connection
-          ? accountEndReading(store, connection, row.window ?? '', end)
-          : endReading(store, row.family, row.window ?? '', end);
+        const after =
+          row.family === 'xai' && row.after
+            ? { ...row.after, windowId: 'weekly', at: Date.parse(row.after.at) }
+            : connection
+              ? accountEndReading(store, connection, row.window ?? '', end)
+              : endReading(store, row.family, row.window ?? '', end);
         if (!after) {
           if (now - end > BRACKET_MS) this.put({ ...row, pair: 'lost' });
           continue;
@@ -210,9 +242,30 @@ export class TurnUsageLog {
           resetsAt: before.resetsAt,
           at: Date.parse(before.at),
         };
+        // A prompt can finish before its process exits. When its closing reading opens
+        // the next turn, only that process's teardown falls inside the new bracket.
+        const finishedByOpening = (id: string) => {
+          const previous = this.row(id);
+          return (
+            previous?.account === row.account &&
+            previous.after?.at === before.at &&
+            previous.after.value === before.value &&
+            previous.after.resetsAt === before.resetsAt &&
+            previous.endedAt !== null &&
+            Date.parse(previous.endedAt) <= Date.parse(row.startedAt)
+          );
+        };
         const stands =
           pairStands(opened, after, end) &&
-          !sharedBracket(store, row.family, row.turnId, opened.at, after.at, connection);
+          !sharedBracket(
+            store,
+            row.family,
+            row.turnId,
+            opened.at,
+            after.at,
+            connection,
+            row.family === 'xai' ? finishedByOpening : undefined,
+          );
         this.put({ ...row, after: reading(after), pair: stands ? 'stands' : 'lost' });
       }
     });

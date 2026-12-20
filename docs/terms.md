@@ -4,13 +4,13 @@ This page says how CrewKite stands with each provider: how you sign in, what Cre
 
 ## What CrewKite never does
 
-These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) records the rule.
+[ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) covers subscription routes. [Proposed ADR 0080](adr/0080-google-api-session.md) covers the Google API connection.
 
-- It handles no provider token. CrewKite starts the provider's own client and the client keeps its sign-in. No code in the controller reads a client's credential file or stores a provider token. The token of a Local model server on your own machine is the one secret CrewKite can keep, and only if you ask, as the Local section says.
-- It runs no proxy. The controller sends no request to a hosted provider's API. Its only requests toward a provider's hosts download the clients' published builds, and they carry no credentials. The clients make their own requests, to their own provider.
+- It never reads a provider client's credential files. Subscription sign-ins stay with the clients. The Google API connection uses a dedicated project key saved in the Mac Keychain. Local can save a token with permission.
+- It runs no proxy. The Google API connection sends a model lookup and assigned text requests directly to Google. Subscription clients make their own requests.
 - It modifies no client. It starts the client you installed, or a copy it fetched itself whose macOS signature names the vendor. Before each launch it checks that the file is the one whose version it read and that no other user can write to it ([ADR 0009](adr/0009-native-client-trust-profile.md)).
 - It never moves work to a second account of the same provider on its own. A limit, a credit pause, a usage stop or a handoff rule never lands on the sibling of an account a thread has run on, directly or through another provider. Only you move a running thread to the other set, with Continue on set 2 or by choosing the set yourself. A recipe you wrote can name set 2 for its runs. A plan lane runs on the thread's set unless you pick another on the plan card before Run.
-- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one. A monthly budget you set on a connection, or one cap over all of them, stops new turns before they are sent. The budget counts the cost each turn reports. A turn already running finishes, and a turn that reports no cost adds nothing, so spend can pass the budget. CrewKite never reads or sets a budget at the provider.
+- It never falls back to paid API usage. A subscription route stops before it sends when the client reports an API key. An API connection spends only where you assign it, and no automatic move reaches one. A monthly budget you set on a connection, or one cap over all of them, stops new turns before they are sent. The budget counts reported costs and estimates, including Google API prices applied to token counts. A turn already running finishes, and a turn that reports no cost adds nothing, so spend can pass the budget. CrewKite never reads or sets a budget at the provider.
 - It never buys credits, tops up an account or changes a plan. Spending existing credits is a switch per account, and it is off until you turn it on.
 
 ## OpenAI
@@ -32,7 +32,8 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 ## Google
 
 - I read Google's [Additional Terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) on 12 December 2026. The permission for the unmodified agent includes “wrapping it with a third-party user interface (e.g., via agent client protocol)”. I read that as covering CrewKite's ACP connection. Google has not approved CrewKite.
-- Press Connect Google to download and check the official agent. Google handles sign-in in your browser. CrewKite keeps no Google credentials.
+- Press Connect Google to download and check the official agent. Google handles sign-in in your browser. CrewKite keeps no subscription credential.
+- The [Google API connection](providers.md#google-api-connection) uses a separate project key you supply at the terminal. Read the [API terms](https://aistudio.google.com/docs/terms) before using it. Only use a paid project for professional work in a supported region if you are at least 18. You confirm the billing tier. Project charges and limits apply.
 - Use your own account. Do not share or resell access, use the agent's credentials outside it, bypass the runtime or turn it into a model proxy. Your plan limits apply. Check the permissions you give unattended work. See [Google and your account](providers.md#google-and-your-account).
 
 ## Local
@@ -44,10 +45,11 @@ These hold for every provider. [ADR 0005](adr/0005-official-clients-on-user-subs
 
 ## Grok
 
-- Grok is a preview, off until you enable it in Settings and acknowledge the preview. You sign in to the Grok client yourself with `grok login` in a terminal. CrewKite starts the client you installed and never runs that sign-in.
+- Grok is an optional provider, off until you enable it in Settings. You sign in to the Grok client yourself with `grok login` in a terminal. CrewKite starts the client you installed and never runs that sign-in.
 - CrewKite authenticates with a method the client lists, `grok.com` or `cached_token`, and never with an API key. It does not read `~/.grok/auth.json`, and `XAI_API_KEY` and `GROK_*` stay out of the client's environment.
 - With Allow credit spending off, which is the default, a model the client does not list is refused before a prompt is sent. CrewKite cannot read a Grok credit balance.
-- My review of xAI's terms for a third-party client is still pending, and xAI has not named CrewKite. Using the Grok route is your own choice and your own risk. Sign-in and model notes are in [Provider routes](providers.md#grok-build-preview).
+- The weekly plan reading is part of the Grok route. CrewKite asks the grok client for it over the ACP session with the undocumented `_x.ai/billing` method. CrewKite never calls an xAI endpoint and never touches the credential. Token and dollar counts come from what the client reports on each turn and stay on this device.
+- I read xAI's terms on 13 December 2026. Section 3 allows third-party software that has its own terms. The Acceptable Use Policy forbids access "through unauthorized automated or non-human means, through a bot, script, or otherwise." The client's agent mode guide names custom apps, custom tools and ACP SDKs as its clients. No clause names `_x.ai/billing`, and xAI has not named CrewKite. Nothing in the terms forbids a third-party client that drives the official grok client on your own sign-in, so CrewKite treats Grok as an ordinary provider ([ADR 0074](adr/0074-a-second-provider-in-the-g-row.md)). [ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md) records this review. Using the Grok route is your own choice and your own risk. Sign-in and model notes are in [Provider routes](providers.md#grok-build).
 
 ## Setup words
 

@@ -54,6 +54,7 @@ import {
   renameBuilder,
   setSavedCrews,
   startCrew,
+  tieredSteps,
   writeCrewPresets,
   writeFamilyDefault,
   writeProjectCrew,
@@ -259,6 +260,44 @@ test('a preset carries each pinned effort into the crew and drops an effort the 
   assert.deepEqual(efforts(), ['builder:high', 'reviewer:low']);
 });
 
+test('the tiered preset follows the picked model and raises effort for a third family', () => {
+  const choice = crewChoices(null).find(({ id }) => id === 'preset:Full crew tiered');
+  assert.ok(choice);
+  assert.ok(choice.template.members.every(({ selection }) => selection === null));
+  const catalog: ChatCatalogRead = {
+    families: [entry('openai', true, []), entry('anthropic', true, []), entry('google', true, [])],
+  };
+  for (const family of catalog.families) {
+    family.models[0].efforts = ['low', 'medium', 'high', 'xhigh'];
+  }
+  for (const count of [3, 2]) {
+    const connected = { families: catalog.families.slice(0, count) };
+    const initial = startCrew(draftSettings(null), choice, connected, null, false);
+    const picked = { family: 'anthropic', model: 'large-1', effort: 'low' } as const;
+    const draft = composerPick(initial, picked, { choice, catalog: connected });
+    const crew = ChatCrewSchema.parse(draft.crew);
+    assert.equal(crew.tiered, true);
+    assert.deepEqual(draft.selection, { ...picked, effort: 'medium' });
+    assert.deepEqual(crewBuilders(crew), [
+      { name: 'Regular', selection: draft.selection },
+      { name: 'Heavy', selection: { ...picked, effort: 'high' } },
+    ]);
+    if (count === 2) {
+      const challenger = crew.members.find((member) => member.role === 'challenger');
+      assert.equal(challenger?.selection.family, 'openai');
+    }
+    const steps = Object.fromEntries(tieredSteps(crew, connected));
+    assert.equal(steps['Slice review'], 'medium');
+    assert.equal(steps['Final review'], 'xhigh');
+    assert.equal(steps.Challenge, count === 3 ? 'xhigh' : 'high');
+  }
+  for (const family of catalog.families) family.models[0].efforts = ['medium', 'high', 'max'];
+  const next = startCrew(draftSettings(null), choice, catalog, null, false);
+  const resolved = Object.fromEntries(tieredSteps(ChatCrewSchema.parse(next.crew), catalog));
+  assert.equal(resolved['Final review'], 'max');
+  assert.equal(resolved.Challenge, 'max');
+});
+
 test('Balanced and Glide start the Solo crew on a thread with none, and keep a crew the thread has', () => {
   assert.equal(flightPreset(false, 'balanced'), 'Solo');
   assert.equal(flightPreset(false, 'glide'), 'Solo');
@@ -433,7 +472,7 @@ test('saved crews join the presets, one is the default, and a missing one falls 
   setSavedCrews(null);
   assert.deepEqual(
     crewChoices(store).map((choice) => choice.id),
-    ['preset:Solo', 'preset:Tandem', 'preset:Full crew'],
+    ['preset:Solo', 'preset:Tandem', 'preset:Full crew', 'preset:Full crew tiered'],
   );
   assert.equal(readDefaultCrew(store), 'preset:Solo');
   const pinned = { family: 'openai', model: 'large-1', effort: 'high' } as const;
@@ -452,7 +491,7 @@ test('saved crews join the presets, one is the default, and a missing one falls 
     defaultCrew: 'saved:crew-a',
     imported: true,
   });
-  const [, , , saved] = crewChoices(store);
+  const saved = crewChoices(store)[4];
   assert.equal(saved.id, 'saved:crew-a');
   assert.equal(saved.flightMode, 'glide');
   assert.equal(saved.hint, 'Builder, Challenger. Glide.');

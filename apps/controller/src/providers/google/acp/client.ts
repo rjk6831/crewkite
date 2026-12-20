@@ -515,6 +515,8 @@ export class AcpConnection {
   private received = 0;
   private frames = 0;
   private ignoring = false;
+  /** Requests the owner stopped waiting for. Their late replies are dropped. */
+  private abandoned = new Set<RpcId>();
   private failure: AcpError | null = null;
   private firstDiagnostic: AcpDiagnostic | null = null;
   get diagnostic() {
@@ -586,6 +588,15 @@ export class AcpConnection {
   }
   notify(method: string, params: object) {
     this.write({ jsonrpc: '2.0', method, params });
+  }
+  /**
+   * Stops waiting for the requests still open, such as an optional lookup that did not answer in
+   * time. A later reply to one of them is dropped, and end of output does not count it as
+   * unanswered. The caller stops waiting on its own.
+   */
+  abandonOpenRequests() {
+    for (const id of this.requests.keys()) this.abandoned.add(id);
+    this.requests.clear();
   }
   respond(id: RpcId, result: object) {
     if (!this.incoming.delete(id)) throw new AcpError('protocol', { site: 'correlation' });
@@ -665,6 +676,7 @@ export class AcpConnection {
           if (value.id === undefined || hasResult === !!value.error || value.params)
             throw new AcpError('protocol');
           const pending = this.requests.get(value.id);
+          if (!pending && this.abandoned.delete(value.id)) continue;
           if (!pending) throw new AcpError('protocol');
           this.requests.delete(value.id);
           if (value.error) {

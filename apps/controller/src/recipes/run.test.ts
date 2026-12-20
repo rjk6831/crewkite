@@ -357,16 +357,7 @@ test('a run refuses a file that is not the saved version, a crew member that is 
   const text = readFileSync(file, 'utf8');
   const withCrew = (members: ChatCrew['members']) => ({ crew: { name: 'Crew', members } });
   const [orchestrator, builder] = crew.members;
-  const preview: ChatModelSelection = {
-    family: 'xai',
-    model: 'fixture-model',
-    effort: 'default',
-  };
   const high: ChatModelSelection = { ...pick, effort: 'high' };
-  const previewBuilder = await save(
-    body(withCrew([orchestrator, { ...builder, selection: preview }])),
-    '.crewkite/recipes/preview.json',
-  );
   const unlisted = await save(
     body(withCrew([{ ...orchestrator, selection: high }, builder])),
     '.crewkite/recipes/high.json',
@@ -468,13 +459,6 @@ test('a run refuses a file that is not the saved version, a crew member that is 
       arrange: () => families.push(family('openai', 40)),
       reason: 'recipe-model-unknown',
       next: 'OpenAI does not list fixture-model. Pick another model for the orchestrator.',
-    },
-    {
-      name: 'terms are pending',
-      recipeId: previewBuilder.id,
-      arrange: () => families.push(family('xai', 40)),
-      reason: 'recipe-terms-pending',
-      next: 'Accept the Grok terms in Settings, then run again.',
     },
     {
       name: 'the checks do not fit in one thread',

@@ -294,6 +294,7 @@ test('the usage owner bounds output and refuses metadata before physical closure
     { directory: '/another/directory' },
     { home: '/another/home' },
     { temporary: '/another/temporary' },
+    { configDir: '/another/profile' },
   ]) {
     assert.notEqual(
       anthropicUsageReaderScope({ ...context, ...changed }).scopeHash,
@@ -432,7 +433,7 @@ test('the usage owner bounds output and refuses metadata before physical closure
   }
 });
 
-test('a client installed as a node script reads usage with the person PATH and fails without it', async () => {
+test('a usage script sees the selected account folder and needs the client PATH', async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'ck-usage-script-'));
   try {
     const directory = join(root, 'run');
@@ -443,15 +444,18 @@ test('a client installed as a node script reads usage with the person PATH and f
     const client = join(root, 'cli.js');
     writeFileSync(
       client,
-      `#!/usr/bin/env node\nprocess.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
+      `#!/usr/bin/env node
+require('node:fs').writeFileSync('profile', process.env.CLAUDE_CONFIG_DIR ?? '');
+process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
         new URL('./usage-fixture.jsonl', import.meta.url).pathname,
       )}));\n`,
     );
     chmodSync(client, 0o755);
     const digest = createHash('sha256').update(readFileSync(client)).digest('hex');
-    const read = async (path: string | undefined) => {
+    const read = async (path: string | undefined, configDir?: string) => {
       const context = {
-        operationId: 'usage_script',
+        operationId: configDir ? 'account-usage-fixture-1' : 'usage_script',
+        configDir,
         executable: client,
         executableSha256: digest,
         clientVersion,
@@ -469,9 +473,45 @@ test('a client installed as a node script reads usage with the person PATH and f
       });
       return handle.result;
     };
-    const withPath = await read(`${dirname(process.execPath)}:/usr/bin:/bin`);
+    const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
+    const profile = join(directory, 'profile');
+    const withPath = await read(path);
     assert.equal(withPath.reason, null, withPath.detail ?? undefined);
     assert.equal(withPath.reading?.status, 'reported');
+    assert.equal(readFileSync(profile, 'utf8'), '');
+    const second = join(root, 'second');
+    mkdirSync(second, { mode: 0o700 });
+    const approved = { directory: second, clientVersion, sessionId };
+    const { argv: planned } = anthropicUsageReaderPlan({
+      clientSha256: digest,
+      clientVersion,
+      sessionId,
+    });
+    for (const [usageProfile, argv] of [
+      [undefined, planned],
+      [{ ...approved, directory: home }, planned],
+      [approved, ['--version']],
+      [approved, ['--print', 'other', '/usage']],
+    ] as const)
+      assert.throws(
+        () =>
+          new OwnedCommand({
+            streaming: true,
+            operationId: 'account-usage-fixture-1',
+            usageProfile,
+            executable: client,
+            executableIdentity: 'verified-prelaunch-sha256',
+            executableSha256: digest,
+            argv,
+            directory,
+            environment: { CLAUDE_CONFIG_DIR: second },
+            lifecycle: { intent() {}, owned() {}, quiescent() {} },
+          }),
+        /Command environment is invalid/,
+      );
+    const scoped = await read(path, second);
+    assert.equal(scoped.reading?.status, 'reported');
+    assert.equal(readFileSync(profile, 'utf8'), second);
     // The same client under the fixed system PATH cannot find node, which the old launch did.
     const without = await read(undefined);
     assert.equal(without.reading, null);

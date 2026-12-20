@@ -18,7 +18,7 @@ export function FamilyMark({
   numeral?: 2 | null;
 }) {
   const tile = familyTile(family);
-  const small = tile.superscript ?? (numeral === null ? null : String(numeral));
+  const small = connect ? null : (tile.superscript ?? (numeral === null ? null : String(numeral)));
   return (
     <span
       className={`family-mark family-${family}${connect ? ' is-connect' : ''}${numeral === null ? '' : ' has-numeral'}`}

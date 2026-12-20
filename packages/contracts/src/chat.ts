@@ -187,6 +187,8 @@ export const crewBuilderSchema = <S extends z.ZodType>(selection: S) =>
  */
 export const ChatCrewSchema = z
   .strictObject({
+    /** A built-in template. A saved crew with the same display name keeps its own routing. */
+    tiered: z.literal(true).optional(),
     name: z.string().min(1).max(60),
     members: z
       .array(
@@ -1792,13 +1794,37 @@ export const SetCreditSpendingPayloadSchema = z.strictObject({
   allowed: z.boolean(),
   connectionId: id('con').optional(),
 });
-/** Turns the Grok preview on or off and records the one-time acknowledgment. */
+/**
+ * Turns Grok on or off. Enabling is enough: there is no separate acknowledgment. Older clients
+ * still send `acknowledged`, which is accepted and ignored.
+ */
 export const SetXaiPreviewPayloadSchema = z.strictObject({
   enabled: z.boolean(),
-  acknowledged: z.boolean(),
+  acknowledged: z.boolean().optional(),
 });
 /** Connect runs initialize, cached_token and session/new. It sends no prompt. */
 export const ConnectXaiPayloadSchema = z.strictObject({});
+
+const meteredTally = z.strictObject({
+  turns: z.number().int().min(0),
+  tokens: z.number().int().min(0),
+  ms: z.number().int().min(0),
+  /** Cost in the client's ticks, 1e10 to the dollar. Null when no turn reported a cost. */
+  costTicks: z.number().int().min(0).nullable(),
+  /** Some turns in the tally reported no token count, so `tokens` leaves them out. */
+  tokensPartial: z.boolean().optional(),
+  /** Some turns in the tally reported no cost, so `costTicks` leaves them out. */
+  costPartial: z.boolean().optional(),
+});
+/** Turns, billed tokens, time and cost CrewKite counted itself on a family's own turns. */
+export const ChatMeteredSchema = z.strictObject({
+  /** Since local midnight. */
+  today: meteredTally,
+  /** The last 7 days. */
+  week: meteredTally,
+  lastTurnTicks: z.number().int().min(0).nullable(),
+});
+export type ChatMetered = z.infer<typeof ChatMeteredSchema>;
 
 export const ChatCatalogEntrySchema = z.strictObject({
   family: ChatFamilySchema,
@@ -1849,6 +1875,8 @@ export const ChatCatalogEntrySchema = z.strictObject({
   needsConnect: z.boolean().optional(),
   /** The last turn's stats on this family, for the rail and the Local card. */
   lastTurnStats: ChatTurnStatsSchema.nullable().optional(),
+  /** CrewKite's own count of this family's turns. Grok only, where the plan may go unread. */
+  metered: ChatMeteredSchema.optional(),
   /**
    * MIME patterns such as `image/*` or `application/pdf` the client reports it takes natively.
    * Null when the client reports nothing.

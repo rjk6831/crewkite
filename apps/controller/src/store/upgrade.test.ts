@@ -391,7 +391,7 @@ test('an upgrade keeps refuse and the stored version as written, and a first sav
 });
 
 // Claim: migration 035 adds the Grok setup record, and a saved record round-trips enabled,
-// the preview acknowledgment, the credit switch and the client identity.
+// an older build's preview acknowledgment, the credit switch and the client identity.
 test('an upgrade from schema 34 gains the xai setup record and a saved record round-trips', (t) => {
   const { database, before } = releasedHome(t, 34, '');
   assert.equal(before.version, 34);
@@ -405,7 +405,6 @@ test('an upgrade from schema 34 gains the xai setup record and a saved record ro
       profileId: 'xai-grok-v1',
       revision: 0,
       enabled: false,
-      acknowledged: false,
       creditSpending: false,
       connected: false,
       client: null,

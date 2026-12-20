@@ -6,14 +6,16 @@ import {
   ChatCrewRoleSchema,
   type ChatFamily,
   ChatFamilySchema,
+  ChatGrantRouteSchema,
   type ChatRole,
+  type Spend,
   SpendSchema,
 } from './chat.ts';
 
 // Billing connections. A subscription stays the default. An API connection spends only for the
 // exact thread or role the person assigned it to, and a subscription limit never moves work onto
-// one. The native client keeps the credential, so no record here holds a secret. Keeping a
-// connection, assigning it and permission to run are three separate facts.
+// one. No record here holds a secret. Keeping a connection, assigning it and permission to run
+// are three separate facts.
 //
 // A subscription connection is a provider's second account (ADR 0075). The first sign-in stays the
 // family's own route with no record. Only OpenAI and Anthropic take one, one each, and no automatic
@@ -24,14 +26,14 @@ const id = (prefix: string) =>
 const timestamp = z.iso.datetime();
 
 export const ConnectionIdSchema = id('con');
-export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime']);
+export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime', 'google-api']);
 export const BillingModeSchema = z.enum(['subscription', 'api', 'local']);
 export type BillingMode = z.infer<typeof BillingModeSchema>;
 export const ConnectionReadinessSchema = z.enum(['ready', 'needs-attention', 'disconnected']);
-/** The families that take an API connection or a second subscription account. */
+/** The families that take a second subscription account. */
 export const ConnectionFamilySchema = z.enum(['openai', 'anthropic']);
 export type ConnectionFamily = z.infer<typeof ConnectionFamilySchema>;
-/** A sign-in command for the person's own terminal. The key goes to the client, never here. */
+/** A sign-in command for the person's own terminal. The line itself carries no key. */
 const LoginLineSchema = z.string().min(1).max(1000);
 const ConnectionLabelSchema = z
   .string()
@@ -62,8 +64,8 @@ export const ConnectionSchema = z
     observedMode: BillingModeSchema.nullable(),
     observedAt: timestamp.nullable(),
     /**
-     * Whether the rail draws this account when its provider holds more than two. Missing follows
-     * the rail's order: subscription first, then API connections in the order they were added.
+     * Whether the rail draws this account when its provider holds more than two. Missing lets
+     * running turns take idle places, with subscriptions first on ties.
      */
     showOnRail: z.boolean().optional(),
     /**
@@ -89,6 +91,13 @@ export const ConnectionSchema = z
       connection.billingMode !== 'subscription' ||
       ConnectionFamilySchema.safeParse(connection.family).success,
     'Only OpenAI and Anthropic take a second subscription account.',
+  )
+  .refine(
+    (c) =>
+      c.backend === 'google-api'
+        ? c.family === 'google' && c.billingMode === 'api'
+        : c.family !== 'google',
+    'A Google project key requires a Google API connection.',
   );
 export type Connection = z.infer<typeof ConnectionSchema>;
 
@@ -187,7 +196,8 @@ export const ContinueOnAccountPayloadSchema = z.strictObject({
 });
 export const SetShowOnRailPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
-  showOnRail: z.boolean(),
+  /** Null restores automatic selection. */
+  showOnRail: z.boolean().nullable(),
 });
 export const SetKeepConnectedPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
@@ -266,7 +276,22 @@ export const ApiBudgetsSchema = z.strictObject({
 });
 export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
 
+/** Estimates count in full against a budget. An unpriced turn or another currency adds no USD. */
+export function countedMicros(spend: Spend | null): number {
+  const usd = (part: Spend['reported']) => (part?.currency === 'USD' ? part.amountMicros : 0);
+  return spend ? Math.min(usd(spend.reported) + usd(spend.estimated), Number.MAX_SAFE_INTEGER) : 0;
+}
+
 export const ConnectionsReadSchema = z.strictObject({
+  /** Sign-ins with live turns, for the workspace rail. No thread or assignment details. */
+  activeRoutes: z.array(ChatGrantRouteSchema).optional(),
+  /** The first sign-ins seen during the last duplicate check, for the desktop account list. */
+  primaryIdentities: z
+    .strictObject({
+      openai: z.string().min(1).max(320).optional(),
+      anthropic: z.string().min(1).max(320).optional(),
+    })
+    .optional(),
   connections: z
     .array(ConnectionSchema)
     .max(MAX_CONNECTIONS)
@@ -318,10 +343,19 @@ export type ConnectionsRead = z.infer<typeof ConnectionsReadSchema>;
  * own profile and the client proves the mode. Keep connected starts off for an API connection and
  * on for a second account.
  */
-export const AddConnectionPayloadSchema = z.strictObject({
-  family: ConnectionFamilySchema,
-  label: ConnectionLabelSchema.optional(),
-  billingMode: z.enum(['subscription', 'api']).default('api'),
+export const AddConnectionPayloadSchema = z
+  .strictObject({
+    family: ConnectionFamilySchema.or(z.literal('google')),
+    label: ConnectionLabelSchema.optional(),
+    billingMode: z.enum(['subscription', 'api']).default('api'),
+  })
+  .refine((c) => c.family !== 'google' || c.billingMode === 'api');
+
+export const GoogleApiKeySchema = z.string().regex(/^[A-Za-z0-9._-]{16,256}$/);
+export const SupplyGoogleApiKeyPayloadSchema = z.strictObject({
+  connectionId: ConnectionIdSchema,
+  apiKey: GoogleApiKeySchema,
+  consent: z.literal('paid-project'),
 });
 export const ConnectionAddedSchema = z.strictObject({
   connection: ConnectionSchema,
@@ -408,7 +442,7 @@ export const CONNECTION_COPY = {
   secondAccountTaken: 'This provider already has a second account. Remove it to add another.',
   duplicateAccount: 'This account is already connected.',
   preview: 'Preview',
-  previewDetail: 'Not yet qualified with a live sign-in.',
+  previewDetail: 'Second account support is in Preview.',
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
   balanceSets: 'Balance new threads across sets',

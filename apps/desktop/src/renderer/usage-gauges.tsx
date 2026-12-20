@@ -238,6 +238,7 @@ function Missing({ reading, before }: { reading: UsageReading; before: boolean }
       <button
         type="button"
         className="usage-missing-word"
+        aria-label={unavailable ? 'Unavailable' : 'Unknown'}
         aria-describedby={tipId}
         onPointerEnter={() => setDismissed(false)}
         onFocus={() => setDismissed(false)}
@@ -444,6 +445,7 @@ export function UsageGauge({
                   : 'No usable report'
               : `${remaining.unit === 'percent' ? '' : `${remaining.unit} `}${reading.state === 'reported' ? 'remaining' : view.dated ? 'left when observed' : 'remaining'}`}
           </span>
+          {view.percent !== null && <span className="usage-gauge-short">left</span>}
         </p>
       </Face>
       <ul className="usage-gauge-lines">

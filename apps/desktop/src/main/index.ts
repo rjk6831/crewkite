@@ -56,11 +56,14 @@ async function start() {
       window?.show();
       window?.focus();
     });
-    app.on('before-quit', (event) => {
+    // Let the renderer finish sending commands before closing its controller.
+    app.on('will-quit', (event) => {
       if (closing) return;
       event.preventDefault();
       closing = true;
-      void controller.close().finally(() => app.quit());
+      // An attached controller closes immediately. Electron ignores a second quit while
+      // the first will-quit event is still unwinding.
+      void controller.close().finally(() => setImmediate(() => app.quit()));
     });
     app.on('window-all-closed', () => app.quit());
     await app.whenReady();

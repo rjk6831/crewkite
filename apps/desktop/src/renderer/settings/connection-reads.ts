@@ -13,6 +13,7 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
   let failed = false;
   let generation = 0;
   let lastChange: { value: unknown } | undefined;
+  const running = new Set<string>();
   let lastEndedTurn: string | undefined;
   let unsubscribeEvents: (() => void) | undefined;
   const listeners = new Set<() => void>();
@@ -47,13 +48,24 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
       if (listeners.size === 1) {
         connectionReads.add(refresh);
         unsubscribeEvents = source?.subscribe((event) => {
-          if (
-            event.type !== 'chat.turn' ||
-            !event.payload.endedAt ||
-            event.payload.id === lastEndedTurn
-          )
-            return;
-          lastEndedTurn = event.payload.id;
+          if (event.type !== 'chat.turn') return;
+          const turn = event.payload;
+          if (turn.endedAt) {
+            if (turn.id === lastEndedTurn) return;
+            lastEndedTurn = turn.id;
+            running.delete(turn.id);
+          } else {
+            // Only the workspace rail needs a read on launch. A permission reply can
+            // return the same turn to running many times.
+            if (
+              taskId ||
+              turn.state !== 'running' ||
+              running.has(turn.id) ||
+              !snapshot?.connections.some((connection) => connection.billingMode === 'api')
+            )
+              return;
+            running.add(turn.id);
+          }
           void refresh();
         });
       }
@@ -67,6 +79,7 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
         snapshot = null;
         failed = false;
         lastChange = undefined;
+        running.clear();
         lastEndedTurn = undefined;
       };
     },

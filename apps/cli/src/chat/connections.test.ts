@@ -29,7 +29,7 @@ const connection: Connection = {
 };
 
 // A controller that answers the two reads use-api makes and records every command it receives.
-function controller(listed: Connection[] = [connection]) {
+function controller(listed: Connection[] = [connection], assigned = false) {
   const sent: Command[] = [];
   const answer = (command: Command): CommandResult => {
     if (command.command === 'ReadConnections')
@@ -38,7 +38,7 @@ function controller(listed: Connection[] = [connection]) {
         data: {
           kind: 'connections',
           connections: listed,
-          assignments: [],
+          assignments: assigned ? [{ taskId, role: 'thread', family: 'google', connectionId }] : [],
           spend: [],
           loginLines: [],
         },
@@ -261,4 +261,39 @@ test('connections budget and cap send dollars as millionths, and off clears them
       { command: 'SetApiBudgetCap', payload: { usdMicros: null } },
     ],
   );
+});
+
+test('Google authorization needs explicit billing consent before reading any input', async () => {
+  const { sent, connect } = controller();
+  const { output, io } = capture();
+  assert.equal(await runConnectionsCommand(['authorize', connectionId], output, connect), 2);
+  assert.match(io.err, /paid project key/);
+  assert.deepEqual(sent, []);
+});
+
+test('a named Google model on an assigned thread needs no subscription sign-in', async () => {
+  const { sent, connect } = controller(
+    [{ ...connection, family: 'google', backend: 'google-api' }],
+    true,
+  );
+  const { output, io } = capture();
+  assert.equal(
+    await runThreadCommand(
+      ['send', taskId, 'Explain the total', '--model', 'google/fixture-model'],
+      output,
+      connect,
+    ),
+    0,
+    io.err,
+  );
+  assert.equal(
+    sent.some((c) => c.command === 'ReadChatCatalog'),
+    false,
+  );
+  const send = sent.find((c) => c.command === 'SendChatMessage');
+  assert.deepEqual(send?.payload.selection, {
+    family: 'google',
+    model: 'fixture-model',
+    effort: 'default',
+  });
 });

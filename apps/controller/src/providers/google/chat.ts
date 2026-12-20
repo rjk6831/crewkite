@@ -9,6 +9,7 @@ import type {
   ChatSession,
   ChatToolKind,
 } from '@crewkite/contracts';
+import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
 import {
   type ChatAdapter,
@@ -1410,7 +1411,7 @@ export function googleChatAdapter(deps: {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
               },
-              clientInfo: { name: 'crewkite', version: '0.1.0' },
+              clientInfo: { name: 'crewkite', version: CREWKITE_VERSION },
             }),
           );
           if (handshake.protocolVersion !== undefined && handshake.protocolVersion !== 1)

@@ -18,7 +18,9 @@ import { performance } from 'node:perf_hooks';
 import {
   type AgentEvent,
   type AnthropicUsageReadingSchema,
+  accountName,
   type BillingMode,
+  type ChatCatalogEntry,
   type ChatFailure,
   type ChatPermissionOption,
   type ChatPermissionPolicy,
@@ -33,7 +35,6 @@ import {
   type ChatTurnRequest,
   type ChatTurnResult,
   chatFailure,
-  usageWarningShows,
 } from '../../chat/adapter.ts';
 import { ChatClientRefused } from '../../chat/clients.ts';
 import { scratchPath } from '../../chat/local-tools.ts';
@@ -1370,6 +1371,11 @@ function startTurn(
       choice: 'cancelled',
     });
   };
+  const account =
+    request.connection?.billingMode === 'api'
+      ? 'The Anthropic API connection'
+      : accountName('Anthropic', request.connection ? 2 : 1);
+  const latest = new Map<string, ChatCatalogEntry['remaining'][number]>();
   const onRateLimit = (name: string, value: unknown) => {
     const parsed = rateLimit.safeParse(value);
     const info = parsed.success
@@ -1377,14 +1383,25 @@ function startTurn(
       : undefined;
     if (!info) return unreadable(name);
     const windows = turnWindows(info);
-    if (windows.length && deps.onUsage) {
+    if (windows.length) {
       const at = now();
+      const receivedAt = new Date(Number.isFinite(at) ? at : Date.now()).toISOString();
+      for (const w of windows) {
+        if (latest.size >= 64 && !latest.has(w.windowId)) continue;
+        latest.set(w.windowId, {
+          windowId: w.windowId,
+          label: w.windowId,
+          percent: w.remaining.value,
+          resetsAt: w.resetsAt,
+          observedAt: receivedAt,
+        });
+      }
       try {
-        deps.onUsage(
+        deps.onUsage?.(
           {
             source: 'turn-rate-limit',
             status: 'reported',
-            receivedAt: new Date(Number.isFinite(at) ? at : Date.now()).toISOString(),
+            receivedAt,
             observedAt: null,
             freshness: 'unknown',
             windows,
@@ -1400,24 +1417,17 @@ function startTurn(
       }
     }
     if (info.isUsingOverage === true || info.overageInUse === true)
-      notice('overage', 'This turn is using paid extra usage on the Anthropic account.', 'warning');
-    // The client warns well before the allowance is low. Its warning shows in the thread only
-    // when CrewKite's own reading is low or missing; otherwise it waits in the turn trace.
+      notice('overage', `This turn is using paid extra usage on ${account}.`, 'warning');
     if (info.status === 'allowed_warning')
-      notice(
-        'limit-warning',
-        'The Anthropic account is close to its usage limit.',
-        'warning',
-        !usageWarningShows(request),
-      );
+      notice('limit-warning', `${account} reported an early usage warning.`, 'warning', true);
     if (info.status !== 'rejected') return;
-    notice('limit-reached', 'The Anthropic account reached its usage limit.', 'warning');
+    notice('limit-reached', `${account} reached its usage limit.`, 'warning');
     decide(
       'limit',
       chatFailure({
         stage: 'stream',
         kind: 'usage-limit',
-        message: 'The Anthropic account reached its usage limit.',
+        message: `${account} reached its usage limit.`,
         method: name,
         resetsAt: unixTime(info.resetsAt),
       }),
@@ -1462,8 +1472,18 @@ function startTurn(
         if (capacity !== null)
           send({ type: 'usage.context', turnId, usedTokens: used, capacityTokens: capacity });
       }
-      if (data.subtype === 'success' && data.is_error !== true) decide('done');
-      else {
+      if (data.subtype === 'success' && data.is_error !== true) {
+        // A single reply can cross both thresholds. Show only the final balance.
+        if (!noticed.has('overage') && request.allowanceNotice) {
+          try {
+            const low = request.allowanceNotice(model, [...latest.values()]);
+            if (low) notice('allowance', low.message, low.level);
+          } catch {
+            // An unavailable reading or notice receipt cannot undo a completed turn.
+          }
+        }
+        decide('done');
+      } else {
         const errors = (data.errors ?? []).filter((entry) => typeof entry === 'string');
         const text = [data.result, ...errors].filter(Boolean).join('\n');
         const base = {
@@ -1493,7 +1513,7 @@ function startTurn(
             chatFailure({
               ...base,
               kind: 'usage-limit',
-              message: 'The Anthropic account reached its usage limit.',
+              message: `${account} reached its usage limit.`,
               // An older client message ends with `|<unix seconds>` for the reset.
               resetsAt: apiError?.resetsAt ?? unixTime(Number(/\|(\d{9,12})\b/.exec(text)?.[1])),
             }),

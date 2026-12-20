@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatCrew, ChatFamily } from './chat.ts';
-import { dryRunGraph, type GraphSlice, pickByRules, resolveGraphPolicy } from './graph-policy.ts';
+import {
+  dryRunGraph,
+  type GraphSlice,
+  pickByRules,
+  resolveGraphPolicy,
+  tieredCrew,
+} from './graph-policy.ts';
 import type { PlanAssignRule } from './recipes.ts';
 
 const on = (family: ChatFamily, model = `${family}-model`) => ({
@@ -24,6 +30,9 @@ test('with no graph the policy keeps the runner as it was', () => {
   const runner = {
     builders: [{ name: null, selection: on('openai') }],
     fixer: on('anthropic'),
+    reviewer: on('google'),
+    challenger: on('anthropic'),
+    final: { review: { effort: 'default' }, challenge: { effort: 'default' } },
     reviewRounds: 3,
     fixBy: 'fixer',
     fixLimit: 2,
@@ -42,7 +51,16 @@ test('with no graph the policy keeps the runner as it was', () => {
       'a crew of an orchestrator and a builder',
       null,
       solo,
-      { ...runner, fixer: null, reviewRounds: 0, fixBy: 'builder', challenge: 'never' },
+      {
+        ...runner,
+        fixer: null,
+        reviewer: null,
+        challenger: null,
+        final: { ...runner.final, review: { effort: 'default', useBuilder: true } },
+        reviewRounds: 0,
+        fixBy: 'builder',
+        challenge: 'never',
+      },
     ],
   ] as const)
     assert.deepEqual(resolveGraphPolicy(recipe, crew), expected, name);
@@ -123,26 +141,55 @@ test('the dry run of a mixed plan says who builds each slice and counts the most
       row.turns,
     ]),
     [
-      // Build, one review, two fixes and the slice's challenge.
-      ['Main', null, false, null, 5],
-      ['fixer', 1, false, null, 5],
+      // An empty write gets a fresh build. Each reader can retry a missing count.
+      ['Main', null, false, null, 8],
+      ['fixer', 1, false, null, 8],
       // A Local build that outgrows the window is one more turn before Main builds it again.
       ['On device', 0, true, 'Main', 2],
       // The fit check passes the rule's Local pick over, so Main builds it.
       ['Main', 0, false, null, 1],
-      ['Main', null, false, null, 5],
+      ['Main', null, false, null, 8],
     ],
   );
   assert.deepEqual(run.slices[0]?.checks, { slice: ['pnpm lint'], merge: null });
   assert.deepEqual(run.slices[2]?.checks, { slice: [], merge: [] });
   assert.deepEqual(run.accept, ['pnpm test']);
-  assert.equal(run.turns, 18);
-  // With no graph a hard slice goes to the fixer, each writing slice takes a build, three reviews
+  assert.equal(run.turns, 3 * 8 + 3 + 3);
+  // With no graph a hard slice goes to the fixer, each writing slice takes two builds, three reviews
   // and two fixes, and the challenger runs once at the end.
   const before = dryRunGraph(resolveGraphPolicy(null, full), sample);
   assert.deepEqual(
     before.slices.map((row) => row.to?.role),
     ['builder', 'fixer', 'builder', 'builder', 'builder'],
   );
-  assert.equal(before.turns, 3 * 6 + 2 + 1);
+  assert.equal(before.turns, 3 * 10 + 2 + 5);
+});
+
+test('tiered efforts follow the chosen models and a graph can override the closing readers', () => {
+  const crew = tieredCrew(full, { families: [] });
+  const hard = { difficulty: 'hard', readOnly: false, fitsLocal: true } as const;
+  const run = dryRunGraph(resolveGraphPolicy(null, crew), [hard]);
+  assert.equal(run.slices[0].to?.name, 'Heavy');
+  assert.deepEqual(run.slices[0].to?.selection, { ...on('openai'), effort: 'high' });
+  assert.deepEqual(
+    run.closing.map((s) => [s.step, s.selection.effort]),
+    [
+      ['review', 'xhigh'],
+      ['challenge', 'xhigh'],
+      ['fix', 'high'],
+    ],
+  );
+  assert.equal(run.turns, 15);
+  const read = dryRunGraph(resolveGraphPolicy(null, crew), [{ ...hard, readOnly: true }]);
+  assert.equal(read.slices[0].to?.name, 'Heavy');
+  assert.equal(read.turns, 1);
+  assert.deepEqual(read.closing, []);
+  const policy = resolveGraphPolicy(
+    { graph: { final: { review: { effort: 'medium' }, challenge: { effort: 'low' } } } },
+    crew,
+  );
+  assert.deepEqual(
+    dryRunGraph(policy, [hard]).closing.map((s) => s.selection.effort),
+    ['medium', 'low', 'high'],
+  );
 });

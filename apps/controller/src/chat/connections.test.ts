@@ -275,6 +275,14 @@ test('a restart, Disconnect and Forget each keep only what they promise', async 
   assert.equal(state(OPENAI_KEPT).readiness, 'disconnected');
   assert.deepEqual(calls.read, [OPENAI_KEPT]);
 
+  const before = store.connection(OPENAI_API);
+  for (const showOnRail of [false, true, null]) {
+    assert.equal(run('SetShowOnRail', { connectionId: OPENAI_API, showOnRail }).outcome, 'applied');
+    assert.deepEqual(
+      store.connection(OPENAI_API),
+      showOnRail === null ? before : { ...before, showOnRail },
+    );
+  }
   run('SetKeepConnected', { connectionId: OPENAI_API, keepConnected: true });
   assert.equal(state(OPENAI_API).keepConnected, true);
   assert.deepEqual(calls.signedOut, []);

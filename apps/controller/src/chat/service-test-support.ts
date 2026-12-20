@@ -840,6 +840,7 @@ export async function lanePlan(
   t: TestContext,
   row: {
     slices: 1 | 2 | 3;
+    request?: string;
     gate: (home: string) => string;
     openai: ChatScriptStep[][];
     local?: ChatScriptStep[][];
@@ -982,7 +983,7 @@ export async function lanePlan(
         /^(Crew finished|Plan stopped)/.test((event.payload as { text: string }).text),
     ).then((event) => (event.payload as { text: string }).text);
   const ended = closing();
-  thread.send('Split the work.', pick('openai'));
+  thread.send(row.request ?? 'Split the work.', pick('openai'));
   const scratch = realpathSync(chatScratchDirectory(home, taskId));
   const copy = (id: number) =>
     realpathSync(join(home, 'chat', taskId, 'slices', String(id), 'copy'));

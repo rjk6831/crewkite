@@ -74,14 +74,14 @@ These stay out of the first build. Each one gets its own gates when I enable it:
 - A CI helper for user projects: inspect workflows, explain cost and coverage, propose a candidate patch on request
 - Platforms beyond macOS, each with its own writer qualification. Linux runs a chat preview in 0.1.0; Windows waits on the port of process groups, the control socket and the file trust checks
 
-## After 1.0.0
+## After 1.1.0
 
 The README lists these in rough order. Each gets its own ADR or amendment before it ships.
 
 Pipeline and Fan-out review remain catalog previews. Pipeline needs fixed stages with their own gates. Fan-out review needs parallel reviewers and a way to combine their reports. Long run is available through a saved feature loop. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
 
-- A Google API route inside Google's terms, and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
-- Grok Build is a preview in the G row, beside Google. Both can be enabled. It stays off until I enable it. It runs through `grok agent stdio` on my own sign-in, with `cached_token` only, and provider keys stay out of the child environment. A dated xAI terms review and qualification on macOS and Linux are still open. [Proposed ADR 0074](adr/0074-a-second-provider-in-the-g-row.md)
+- Live qualification of the [Google API connection](providers.md#google-api-connection) and the full Anthropic model list. API connections for OpenAI and Anthropic, spent only where I assign them, are in 0.3.0
+- Grok Build is an optional provider beside Google. I use the client's own sign-in. CrewKite prefers `grok.com` and accepts `cached_token` when an older client offers it. Provider keys stay out of the child environment. Platform qualification remains open. [Grok setup](providers.md#grok-build) and [ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md) cover the plan reading.
 - The Windows port
 - Google, task writers, formatting and verification on Linux, with packaged installers
 - Large repository copy, comparison and acceptance off the controller's main thread; per-hunk review for large files through git's own diff

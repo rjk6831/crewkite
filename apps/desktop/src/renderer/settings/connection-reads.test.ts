@@ -146,3 +146,36 @@ test('a second connection view retries a failed read for the same workspace head
     unsubscribeRail();
   }
 });
+
+test('the rail reads once on launch and once on settlement, even through approval', async () => {
+  let calls = 0;
+  let emit!: Parameters<ThreadSource['subscribe']>[0];
+  const source: ThreadSource = {
+    command: async () => {
+      calls++;
+      return reply(ready);
+    },
+    subscribe: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+  };
+  const read = connectionRead(source);
+  const stop = read.subscribe(() => {});
+  try {
+    await read.refresh(null);
+    for (const state of ['queued', 'running', 'waiting-permission', 'running', 'done', 'done']) {
+      emit({
+        type: 'chat.turn',
+        payload: {
+          id: 'one',
+          state,
+          endedAt: state === 'done' ? '2026-12-15T00:00:00.000Z' : null,
+        },
+      } as never);
+    }
+    assert.equal(calls, 3);
+  } finally {
+    stop();
+  }
+});

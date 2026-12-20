@@ -20,6 +20,7 @@ import type { GooglePromptCapabilities } from '../providers/google/chat.ts';
 import { LOCAL_TEXT_TYPES } from '../providers/local/chat.ts';
 import type { ChatClientResolution, NativeProfileResolution } from '../providers/openai/profile.ts';
 import type { XaiResolution } from '../providers/xai/profile.ts';
+import { xaiClientStatus, xaiMetered, xaiRemaining } from '../providers/xai/status.ts';
 import { windowState } from '../usage/index.ts';
 import { chatClientReason } from './clients.ts';
 
@@ -86,11 +87,11 @@ export type ChatCatalogInput = {
   };
   /** The person's Allow credit spending switch per family. Off when left out. */
   creditSpending?: Partial<Record<'openai' | 'anthropic', boolean>>;
-  /** The Grok preview record. Absent reads as off. */
+  /** The Grok setup record. Absent reads as off. */
   xai?: XaiSetup;
   /**
-   * A live look for the grok binary when none is saved yet. The card shows its line.
-   * Null once a client is stored, and absent when the catalog is recorded.
+   * The latest look for the grok binary while Grok is not connected. The card shows its line.
+   * Null while connected or before the first look, and absent when the catalog is recorded.
    */
   xaiDetected?: XaiResolution | null;
   /** The database that holds the chat turns, for each family's last turn stats. Null stats without it. */
@@ -270,9 +271,8 @@ function google(input: ChatCatalogInput): Entry {
 function xai(input: ChatCatalogInput): Entry {
   const setup = input.xai;
   const enabled = setup?.enabled === true;
-  const acknowledged = setup?.acknowledged === true;
   const hasClient = setup?.client !== null && setup?.client !== undefined;
-  const connected = enabled && acknowledged && setup?.connected === true && hasClient;
+  const connected = enabled && setup?.connected === true && hasClient;
   const models = (setup?.models ?? []).map((model) =>
     chatModel(model, ['default'], 'default', { source: 'live' }),
   );
@@ -284,7 +284,6 @@ function xai(input: ChatCatalogInput): Entry {
     models,
     models[0]?.model,
   );
-  const found = setup?.client;
   return {
     ...base,
     optional: true,
@@ -293,60 +292,21 @@ function xai(input: ChatCatalogInput): Entry {
     needsConnect: enabled && !connected,
     creditSpending: setup?.creditSpending === true,
     defaultModel: connected ? (models[0]?.model ?? null) : null,
-    ...(found
-      ? {
-          client: {
-            state: 'supported' as const,
-            accepted: true,
-            version: found.version,
-            tested: found.version,
-            minimum: found.version,
-            message: `Grok Build ${found.version} at ${found.executable}. Preview.`,
-            ...(setup?.probe ? { probe: setup.probe } : {}),
-            ...(setup?.capabilities?.length ? { capabilities: setup.capabilities } : {}),
-            copy: {
-              place: 'search-path' as const,
-              path: found.executable,
-              fetched: null,
-              notUsed: null,
-            },
-          },
-        }
-      : input.xaiDetected
-        ? {
-            client: {
-              state: input.xaiDetected.client ? ('supported' as const) : ('missing' as const),
-              accepted: false,
-              version: input.xaiDetected.client?.version ?? null,
-              // Found on this device, not yet checked by Connect, so no version is claimed as tested.
-              tested: 'unknown',
-              minimum: 'unknown',
-              message: input.xaiDetected.line,
-              ...(input.xaiDetected.client
-                ? {
-                    copy: {
-                      place: 'search-path' as const,
-                      path: input.xaiDetected.client.executable,
-                      fetched: null,
-                      notUsed: null,
-                    },
-                  }
-                : {}),
-            },
-          }
-        : {}),
-    reason: !enabled
-      ? null
-      : !acknowledged
-        ? 'terms-pending'
-        : connected
-          ? null
-          : hasClient || input.xaiDetected?.client
-            ? 'connect-required'
-            : 'client-missing',
-    // The Grok client hands CrewKite no plan usage, so Grok has no window to show.
-    remaining: [],
+    ...withClient(xaiClientStatus(setup, connected, input.xaiDetected)),
+    metered: xaiMetered(setup, input.nowMs),
+    reason:
+      !enabled || connected
+        ? null
+        : (input.xaiDetected ? input.xaiDetected.client : hasClient)
+          ? 'connect-required'
+          : 'client-missing',
+    // The client reports one weekly window (ADR 0082).
+    remaining: connected ? xaiRemaining(setup, input.nowMs) : [],
   };
+}
+
+function withClient(client: ReturnType<typeof xaiClientStatus>) {
+  return client ? { client } : {};
 }
 
 function local(input: ChatCatalogInput): Entry {
