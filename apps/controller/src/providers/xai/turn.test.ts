@@ -267,6 +267,9 @@ test('connect reads the plan when the client answers billing and reads none on -
         client: rig.client,
         environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
         planDue: () => true,
+        // The recorded period runs 11 to 18 December 2026. A fixed clock inside it keeps the
+        // reading current whatever day the test runs.
+        now: () => Date.parse('2026-12-14T00:00:00.000Z'),
       });
       assert.equal(connected.plan?.remainingPercent ?? null, percent, scenario);
       assert.deepEqual(misses, percent === null ? ['unsupported'] : []);
