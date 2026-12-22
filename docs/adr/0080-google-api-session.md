@@ -5,11 +5,11 @@
 
 ## Context
 
-I can restart the controller several times while working on one thread. Asking for a paid project key each time puts it back on the clipboard. The decision that can cost me money is assigning the project to a thread or a role.
+I can restart the controller several times while working on one thread. Asking for a project key each time puts it back on the clipboard. The decision that can cost me money is assigning the project to a thread or a role.
 
 ## Decision
 
-I propose one exception to [ADR 0005](0005-official-clients-on-user-subscriptions.md). I enter a dedicated key once in a private terminal and confirm the paid project. The controller checks model access without a prompt. That check says nothing about the billing tier.
+I propose one exception to [ADR 0005](0005-official-clients-on-user-subscriptions.md). I enter a dedicated key once in a private terminal after reviewing the project terms. I allow free and paid projects where Google permits them. I count each metered turn at paid rates against my local budget, even if free quota covers it. The controller checks model access without a prompt. That check says nothing about the billing tier.
 
 I use the packaged helper on Apple Silicon macOS under [ADR 0013](0013-macos-first-local-optional.md). It stores one Keychain item per connection. No file or database row holds the key. I leave this route unavailable when the helper is missing.
 

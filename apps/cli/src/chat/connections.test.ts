@@ -116,7 +116,7 @@ test('use-api names the connection and the charge, and assigns it only with --co
   assert.equal(dry.io.out, '');
   assert.equal(
     dry.io.err,
-    "This runs the builder's turns on Client work (Anthropic). Provider charges apply. Run it again with --confirm to use it.\n",
+    "This runs the builder's turns on Client work (Anthropic). Provider charges may apply. Run it again with --confirm to use it.\n",
   );
   assert.deepEqual(
     sent.map(({ command }) => command).sort(),
@@ -129,7 +129,7 @@ test('use-api names the connection and the charge, and assigns it only with --co
   assert.equal(await runThreadCommand([...args, '--confirm'], confirmed.output, connect), 0);
   assert.equal(
     confirmed.io.out,
-    "Client work (Anthropic) now runs the builder's turns. Provider charges apply.\n",
+    "Client work (Anthropic) now runs the builder's turns. Provider charges may apply.\n",
   );
   const assigned = sent.filter(({ command }) => command === 'AssignConnection');
   assert.deepEqual(
@@ -263,12 +263,47 @@ test('connections budget and cap send dollars as millionths, and off clears them
   );
 });
 
-test('Google authorization needs explicit billing consent before reading any input', async () => {
+test('Google authorization needs explicit consent before reading any input', async () => {
   const { sent, connect } = controller();
   const { output, io } = capture();
   assert.equal(await runConnectionsCommand(['authorize', connectionId], output, connect), 2);
-  assert.match(io.err, /paid project key/);
+  assert.match(io.err, /Google API terms/);
   assert.deepEqual(sent, []);
+});
+
+test('Google shows the data and billing terms before hidden key entry on add and resume', async () => {
+  const { connect } = controller([
+    {
+      ...connection,
+      family: 'google',
+      backend: 'google-api',
+      proofGeneration: 0,
+      observedMode: null,
+      observedAt: null,
+      readiness: 'needs-attention',
+    },
+  ]);
+  for (const args of [['add', 'google'], ['list']]) {
+    const { output, io } = capture();
+    assert.equal(await runConnectionsCommand(args, output, connect), 0);
+    const [notice, send] = io.out.split('read -rs crewkite_key');
+    assert.match(notice ?? '', /Free or paid.*EEA, Switzerland and UK/);
+    assert.match(
+      notice ?? '',
+      /thread context[\s\S]*unpaid requests[\s\S]*estimates at paid rates/,
+    );
+    assert.match(send ?? '', /connections authorize .* --confirm/);
+  }
+});
+
+test('checking a Google key establishes model access only', async () => {
+  const { connect } = controller([{ ...connection, family: 'google', backend: 'google-api' }]);
+  for (const args of [['check', connectionId], ['list']]) {
+    const { output, io } = capture();
+    assert.equal(await runConnectionsCommand(args, output, connect), 0);
+    assert.match(io.out, /billing tier unknown/i);
+    assert.doesNotMatch(io.out + io.err, /client reports|API billing|signed in/i);
+  }
 });
 
 test('a named Google model on an assigned thread needs no subscription sign-in', async () => {

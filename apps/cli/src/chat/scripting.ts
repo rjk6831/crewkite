@@ -99,7 +99,7 @@ fetched from the remote the thread pushed to. A conflict moves the merge into th
 and starts the fixer, and Accept then takes the result. prepare copies the project's installed
 dependencies into the thread's copy so its checks can run. It installs nothing and answers when
 the copy is done. use-api picks an API connection from crewkite connections for the thread's turns
-on its provider, or with --role for one role's turns. Provider charges apply. Without --confirm it
+on its provider, or with --role for one role's turns. Provider charges may apply. Without --confirm it
 only says what it would do, and --off removes the choice. use-account puts the thread on account
 set 1 or 2: the OpenAI account and the Anthropic account of that set. Without --confirm it only
 says what it would do. usage-stop says what happens once a provider reads at or below a percent

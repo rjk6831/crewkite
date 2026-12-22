@@ -2,6 +2,12 @@
 
 This page says how CrewKite stands with each provider: how you sign in, what CrewKite never does, what stays with you, and when I last read the provider's terms. The details and the links to each provider's own pages are in [Provider routes](providers.md). I am not a lawyer, and a provider can change its terms after the date I give. Read the terms of your own account.
 
+## Third-party services
+
+When you connect a provider, you agree to follow its applicable terms and policies. You are responsible for what you send, the actions you authorize and the charges you incur. Check that you have permission to share the thread history and project context a turn includes.
+
+Each provider sets its own rules for processing, retaining and using your data. To the extent permitted by law, Roots No Limits LLC is not responsible for consequences arising from your violation of a provider's terms.
+
 ## What CrewKite never does
 
 [ADR 0005](adr/0005-official-clients-on-user-subscriptions.md) covers subscription routes. [Proposed ADR 0080](adr/0080-google-api-session.md) covers the Google API connection.
@@ -33,7 +39,7 @@ This page says how CrewKite stands with each provider: how you sign in, what Cre
 
 - I read Google's [Additional Terms](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) on 12 December 2026. The permission for the unmodified agent includes “wrapping it with a third-party user interface (e.g., via agent client protocol)”. I read that as covering CrewKite's ACP connection. Google has not approved CrewKite.
 - Press Connect Google to download and check the official agent. Google handles sign-in in your browser. CrewKite keeps no subscription credential.
-- The [Google API connection](providers.md#google-api-connection) uses a separate project key you supply at the terminal. Read the [API terms](https://aistudio.google.com/docs/terms) before using it. Only use a paid project for professional work in a supported region if you are at least 18. You confirm the billing tier. Project charges and limits apply.
+- The [Google API connection](providers.md#google-api-connection) uses a separate project key you supply at the terminal. Read the [API terms](https://aistudio.google.com/docs/terms) before using it. Use a free or paid project where permitted. Check the project tier yourself. Google requires paid service for API clients made available to people in the EEA, Switzerland or the UK. The linked setup instructions cover eligibility and what you can send.
 - Use your own account. Do not share or resell access, use the agent's credentials outside it, bypass the runtime or turn it into a model proxy. Your plan limits apply. Check the permissions you give unattended work. See [Google and your account](providers.md#google-and-your-account).
 
 ## Local

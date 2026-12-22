@@ -118,7 +118,7 @@ const runsOn = new Intl.ListFormat('en', { type: 'conjunction' });
 /**
  * Use API billing for one crew role, or for the whole thread. It offers the ready API connections
  * on the role's families, or on any family for the whole thread, and assigns the one the person
- * picks. While one is assigned it names it, says provider charges apply and offers Remove, which
+ * picks. While one is assigned it names it, says provider charges may apply and offers Remove, which
  * goes back to the subscription. With nothing to offer and nothing assigned it shows nothing.
  */
 export function ApiBilling({

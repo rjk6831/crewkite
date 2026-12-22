@@ -54,7 +54,7 @@ test('main sends an import by path only for a path it gave the window', () => {
       token('SupplyGoogleApiKey', {
         connectionId: 'con_01KA0000000000000000000002',
         apiKey: 'fixture-only-google-key',
-        consent: 'paid-project',
+        consent: 'project-terms',
       }),
       false,
     ],

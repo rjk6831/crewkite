@@ -355,7 +355,7 @@ export const GoogleApiKeySchema = z.string().regex(/^[A-Za-z0-9._-]{16,256}$/);
 export const SupplyGoogleApiKeyPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
   apiKey: GoogleApiKeySchema,
-  consent: z.literal('paid-project'),
+  consent: z.literal('project-terms'),
 });
 export const ConnectionAddedSchema = z.strictObject({
   connection: ConnectionSchema,
@@ -431,7 +431,7 @@ export const CONNECTION_COPY = {
   subscriptionDetail: 'Uses your connected subscription.',
   apiLabel: 'API billing',
   apiDetail:
-    'Provider charges apply. CrewKite uses this connection only when you select it for a thread or role.',
+    'Provider charges may apply. CrewKite uses this connection only when you select it for a thread or role.',
   keepConnectedLabel: 'Keep connected on this device',
   keepConnectedDetail: 'Restore this connection after restart. This does not start work.',
   useApiBilling: 'Use API billing',

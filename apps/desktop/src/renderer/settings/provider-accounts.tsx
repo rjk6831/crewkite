@@ -60,7 +60,7 @@ const SIGN_IN_STEP = 'Run this in your terminal, then choose Check sign-in.';
 const OPENAI_SIGN_IN_STEP =
   'Run this in your terminal and enter your API key when it asks, then choose Check sign-in.';
 const SECOND_ACCOUNT_NOTE =
-  'A second account signs in through a profile of its own, and a limit on one account never moves work to the other on its own. An API connection runs only where you assign it in the Crew tab, and provider charges apply there.';
+  'A second account signs in through a profile of its own, and a limit on one account never moves work to the other on its own. An API connection runs only where you assign it in the Crew tab, and provider charges may apply there.';
 type Note = { text: string; failed: boolean; untilReady?: boolean };
 const failed = (failure: unknown, fallback: string): Note => ({
   text: failure instanceof Error && failure.message ? failure.message : fallback,

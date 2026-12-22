@@ -1277,7 +1277,7 @@ const touched = [
     async (page) => {
       await roleChoices(page);
       await page.getByRole('option', { name: 'Client work (Anthropic)' }).click();
-      await page.getByText('Provider charges apply.').first().waitFor();
+      await page.getByText('Provider charges may apply.').first().waitFor();
     },
   ],
   // Usage stops: the Crew tab's roles and its stop section, the crew pill with the next send's

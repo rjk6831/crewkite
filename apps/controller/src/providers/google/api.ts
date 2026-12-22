@@ -194,7 +194,7 @@ export class GoogleApi {
       this.keys.set(id, key);
       return {
         outcome: 'applied',
-        next: `Google API access confirmed. Assign this connection, then send with --model google/${model}. Project billing and quota apply.`,
+        next: `Google API access confirmed. Assign this connection, then send with --model google/${model}. Billing tier unknown. Estimates use paid rates even on free quota.`,
       };
     } catch (error) {
       if (error instanceof Error && signal.aborted)

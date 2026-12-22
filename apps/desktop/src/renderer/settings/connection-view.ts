@@ -24,7 +24,7 @@ import { windowLabel } from '../usage-presentation.ts';
 // the same words, so a connection reads the same wherever it shows.
 
 /** What a thread or role on an API connection says while it is assigned. */
-export const CHARGES_APPLY = 'Provider charges apply.';
+export const CHARGES_APPLY = 'Provider charges may apply.';
 
 /** An API connection the person set up. A subscription or Local route is never one. */
 export const isApiConnection = (connection: Connection) => connection.billingMode === 'api';

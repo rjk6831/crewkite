@@ -79,7 +79,7 @@ test('only an explicitly assigned Google API turn spends on its own connection',
   const supply = command('SupplyGoogleApiKey', {
     connectionId,
     apiKey: key,
-    consent: 'paid-project',
+    consent: 'project-terms',
   });
   assert.equal(
     (

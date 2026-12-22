@@ -53,12 +53,12 @@ export const connectionsHelp = `Usage: crewkite connections [--json] [--home pat
        crewkite connections budget <connection-id> [<dollars>|off] [--json] [--home path]
        crewkite connections cap [<dollars>|off] [--json] [--home path]
 
-An API connection bills the provider's API rates to your own key. Each provider runs on your
+API rates and quotas depend on your project. Each provider runs on your
 subscription unless you assign a connection to a thread or a role with crewkite thread use-api.
-For Google, run the printed block only with your own paid project key. Professional use, age
+For Google, use your own free or paid project where permitted. Professional use, age
 18 or older, supported regions only. The packaged Mac app saves the key in Keychain. The block calls
 connections authorize <connection-id> --confirm with the key on stdin. It checks model access
-without a prompt. Google bills the project and sets its quota. Text only, default effort.
+without a prompt. Google sets the project rates and quota. Text only, default effort.
 For OpenAI and Anthropic, add prints the sign-in line for the connection's own client profile. Run it in your terminal,
 then run check. The OpenAI block asks for the API key there and does not show it. The
 Anthropic line opens the Console login. check asks the client which mode it is signed in
@@ -119,7 +119,10 @@ export function connectionsText(read: ConnectionsRead, home?: string): string {
       const spend = read.spend.find((row) => row.connectionId === connection.connectionId);
       const status = second
         ? secondAccountStatus(connection)
-        : (connectionAttention(connection) ?? `Ready, ${observedModeText('api')}`);
+        : (connectionAttention(connection) ??
+          (connection.backend === 'google-api'
+            ? 'Ready, Google API, billing tier unknown'
+            : `Ready, ${observedModeText('api')}`));
       return [
         `${connection.connectionId}  ${accountLabel(connection)}`,
         `  ${sentences([
@@ -149,7 +152,16 @@ function googleBlock(id: string, home: string) {
   if (cli.some((path) => !path || /\p{Cc}/u.test(path)))
     throw new UsageError('Use a CLI and home path without control characters.');
   return apiKeySignInBlock(
-    'Google API key for a paid project (18+, professional use, charges apply)',
+    [
+      'Use your own Google project for professional work in a supported region. Age 18+.',
+      'Free or paid where permitted. Paid service required in the EEA, Switzerland and UK.',
+      'Assigned turns send instructions, messages and thread context to Google.',
+      'Google may review unpaid requests and replies to improve its models.',
+      'Keep personal, sensitive and confidential data out of unpaid requests.',
+      'Check your project tier. Rates and quotas apply. CrewKite estimates at paid rates.',
+      'By continuing you agree to https://aistudio.google.com/docs/terms',
+      'Google API key (hidden, saved in Mac Keychain)',
+    ].join('\n'),
     [
       quote(process.execPath),
       quote(process.argv[1] ?? ''),
@@ -232,7 +244,7 @@ export async function runConnectionsCommand(
       throw new UsageError('Give on or off after the connection ID.');
     if (action === 'authorize' && (!values.confirm || process.stdin.isTTY))
       throw new UsageError(
-        'Use the printed Google API block with your paid project key. Provider charges apply.',
+        'Review the Google API terms and use the printed block with your own project key.',
       );
     const home = crewkiteHome(values.home);
     client = await connect(home);
@@ -282,7 +294,7 @@ export async function runConnectionsCommand(
         const { connection, loginLine } = ConnectionAddedSchema.parse(rest);
         if (connection.backend === 'google-api') {
           io.err(
-            'Run this block only if you are 18 or older and using a paid project for professional work in a supported region. Google API charges and project quota apply. The packaged Mac app saves the key in Keychain. Forget removes it.\n',
+            'Run this block in a private terminal with shell tracing off. Forget removes the key from Keychain.\n',
           );
           await io.out(`${googleBlock(connection.connectionId, home)}\n`);
           return 0;
@@ -312,25 +324,32 @@ export async function runConnectionsCommand(
         const result = await client.send('SupplyGoogleApiKey', {
           connectionId: id,
           apiKey: parsed.data,
-          consent: 'paid-project',
+          consent: 'project-terms',
         });
         return await report(
           'SupplyGoogleApiKey',
           result,
-          result.next ?? 'Google API model access confirmed. Project billing and quota apply.',
+          result.next ?? 'Google API model access confirmed. Billing tier unknown.',
         );
       }
       case 'check': {
-        if (!json)
-          io.err('Asking the client which mode it is signed in with. This takes up to 30 s.\n');
         const { connection } = await findConnection(client, id);
+        const google = connection.backend === 'google-api';
+        if (!json)
+          io.err(
+            google
+              ? 'Checking Google model access.\n'
+              : 'Asking the client which mode it is signed in with. This takes up to 30 s.\n',
+          );
         const result = await client.send('ProveConnection', { connectionId: id });
         return await report(
           'ProveConnection',
           result,
-          isSecondAccount(connection)
-            ? 'Ready.'
-            : `Ready. The client reports ${observedModeText('api')}.`,
+          google
+            ? 'Google API model access confirmed. Billing tier unknown.'
+            : isSecondAccount(connection)
+              ? 'Ready.'
+              : `Ready. The client reports ${observedModeText('api')}.`,
         );
       }
       case 'keep': {

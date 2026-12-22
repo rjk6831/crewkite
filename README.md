@@ -87,7 +87,7 @@ CrewKite's safety rests on POSIX behavior. Each provider client runs in its own 
 
 ## Plans per family
 
-CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite never falls back to paid API billing. The subscription routes for OpenAI and Anthropic stop a turn with a message when their client is signed in with an API key, because that bills per token. API billing runs only through an API connection you add and assign to a thread or a crew role, and [billing connections](docs/providers.md#billing-connections) says how. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
+CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite never falls back to paid API billing. The subscription routes for OpenAI and Anthropic stop a turn with a message when their client is signed in with an API key, because that bills per token. API billing runs only through an API connection you add and assign to a thread or a crew role, and [billing connections](docs/providers.md#billing-connections) says how. The [Google API connection](docs/providers.md#google-api-connection) accepts free and paid projects where permitted. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
 
 | Family | Account | Plan facts |
 |--------|---------|------------|
