@@ -877,6 +877,21 @@ test('a Codex turn is done only on a completed status, and a new, missing or unr
   }
 });
 
+test('a refusal of the selected model points to another model before a retry', async () => {
+  for (const model of ['gpt-6.1-sol', 'other']) {
+    const message = `The '${model}' model is not supported when using Codex with a ChatGPT account.`;
+    const run = turn('limit', {
+      effort: 'persistent',
+      detail: { error: { message, codexErrorInfo: null } },
+    });
+    const { failure, stopReason } = await run.settled();
+    assert.equal(stopReason, 'error');
+    assert.equal(failure?.providerMessage, message);
+    assert.equal(failure?.kind, model === 'other' ? 'protocol' : 'model-unavailable');
+    if (model !== 'other') assert.match(failure?.nextAction ?? '', /another model/);
+  }
+});
+
 test('only a used-up plan ends the turn as a limit with the reset time, and only a turn that sent an image names it in a bad request', async () => {
   // The client's error code decides. The text decides only when the code is missing, and a
   // transient rate limit stays an ordinary error that a resend can finish.

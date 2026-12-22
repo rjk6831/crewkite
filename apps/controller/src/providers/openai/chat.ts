@@ -1956,6 +1956,15 @@ class OpenAiChatTurn {
       });
     if (error?.codexErrorInfo === 'unauthorized')
       return chatFailure({ ...common, kind: 'signed-out', message: 'Codex is not signed in.' });
+    if (
+      error?.message ===
+      `The '${this.request.selection.model}' model is not supported when using Codex with a ChatGPT account.`
+    )
+      return chatFailure({
+        ...common,
+        kind: 'model-unavailable',
+        message: 'This OpenAI account cannot use the selected model.',
+      });
     // A text-only turn gets badRequest for other reasons, so only a turn that sent images or
     // audio names the files.
     if (error?.codexErrorInfo === 'badRequest' && this.media.length)
