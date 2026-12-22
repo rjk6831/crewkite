@@ -79,7 +79,7 @@ export function stepEffort(row: ModelRow, step: 1 | -1): ChatEffort {
 
 /**
  * `/model id` or `/model id:effort`: the listed model of that ID in any connected family, the
- * current family first, with the effort when the model offers it. Null when no family lists it.
+ * current family first. An explicit effort must be available. Null when no family lists the ID.
  */
 export function modelById(
   catalog: ChatCatalogRead | null,
@@ -92,12 +92,14 @@ export function modelById(
     .sort((a, b) => Number(b.family === current?.family) - Number(a.family === current?.family));
   for (const entry of families) {
     const found = entry.models.find((value) => value.model === model);
-    if (found)
-      return {
-        family: entry.family,
-        model: found.model,
-        effort: found.efforts.find((value) => value === effort) ?? found.defaultEffort,
-      };
+    if (!found) continue;
+    if (effort && effort !== 'default' && !found.efforts.includes(effort))
+      throw new Error('This model does not offer that effort here. Pick a level in /model.');
+    return {
+      family: entry.family,
+      model: found.model,
+      effort: !effort || effort === 'default' ? found.defaultEffort : effort,
+    };
   }
   return null;
 }

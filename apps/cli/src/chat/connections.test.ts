@@ -43,6 +43,29 @@ function controller(listed: Connection[] = [connection], assigned = false) {
           loginLines: [],
         },
       };
+    if (command.command === 'ReadChatCatalog') {
+      const model =
+        command.payload.taskId === taskId && command.payload.role === 'builder'
+          ? 'assigned'
+          : 'primary';
+      return {
+        outcome: 'applied',
+        data: {
+          kind: 'chat-catalog',
+          families: [
+            {
+              family: 'openai',
+              connected: true,
+              reason: null,
+              defaultModel: model,
+              models: [{ model, label: model, efforts: ['low'], defaultEffort: 'low' }],
+              remaining: [],
+              accepts: null,
+            },
+          ],
+        },
+      };
+    }
     if (command.command === 'ReadChatThread')
       return {
         outcome: 'applied',
@@ -304,6 +327,22 @@ test('checking a Google key establishes model access only', async () => {
     assert.match(io.out, /billing tier unknown/i);
     assert.doesNotMatch(io.out + io.err, /client reports|API billing|signed in/i);
   }
+});
+
+test('thread send takes the model default from the account assigned to the thread', async () => {
+  const { sent, connect } = controller([]);
+  const { output, io } = capture();
+  assert.equal(
+    await runThreadCommand(
+      ['send', taskId, 'Explain the total', '--model', 'openai'],
+      output,
+      connect,
+    ),
+    0,
+    io.err,
+  );
+  const send = sent.find((c) => c.command === 'SendChatMessage');
+  assert.deepEqual(send?.payload.selection, { family: 'openai', model: 'assigned', effort: 'low' });
 });
 
 test('a named Google model on an assigned thread needs no subscription sign-in', async () => {

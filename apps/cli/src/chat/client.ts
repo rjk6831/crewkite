@@ -196,7 +196,7 @@ export function chatClient(
       return read('ReadProjectNotes', { projectId }, ProjectNotesReadSchema);
     },
     readCatalog: (taskId?: string): Promise<ChatCatalogRead> =>
-      read('ReadChatCatalog', taskId ? { taskId } : {}, ChatCatalogReadSchema),
+      read('ReadChatCatalog', taskId ? { taskId, role: 'builder' } : {}, ChatCatalogReadSchema),
     /**
      * The next send's forecast per provider, on `selection` when given, or with `plan` the
      * forecast of the unrun slices.

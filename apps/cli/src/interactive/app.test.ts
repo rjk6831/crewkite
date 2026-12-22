@@ -210,6 +210,10 @@ test('the interactive app lets /provider, the /model list and /model id set the 
   if (levels.length > 0) await screen.shows(`[${effort}]`);
   screen.type('\r');
   await screen.shows(`First message: Anthropic ${target.model}`);
+  screen.type('/model model-a:persistent');
+  await screen.shows('│ /model model-a:persistent');
+  screen.type('\r');
+  await screen.shows('This model does not offer that effort here.');
   // An ID typed after /model, with an effort after a colon, still applies at once.
   const direct = models?.find((model) => model.efforts.includes('high'));
   assert.ok(direct);
@@ -230,6 +234,77 @@ test('the interactive app lets /provider, the /model list and /model id set the 
   });
   screen.type('\u0003');
   await app.waitUntilExit();
+});
+
+test('the terminal model list follows a reopened thread and returns to the first account on /new', {
+  timeout: 60_000,
+}, async (t) => {
+  const { home, repository } = await startScriptedController(t, []);
+  const client = await connectChat(home);
+  t.after(() => client.transport.close());
+  await client.run('RegisterProject', { path: repository });
+  const [project] = await client.listProjects();
+  const task = await client.createThread(project.id, 'Other account');
+  await client.configure({
+    taskId: task.id,
+    selection: { family: 'anthropic', model: 'model-a', effort: 'low' },
+  });
+  const { data } = await client.run('AddConnection', {
+    family: 'anthropic',
+    billingMode: 'subscription',
+  });
+  assert(data?.kind === 'connection-added');
+  await client.run('AssignConnection', {
+    taskId: task.id,
+    role: 'thread',
+    connectionId: data.connection.connectionId,
+    consent: 'explicit',
+  });
+  const screen = terminal();
+  const app = render(
+    h(App, {
+      client,
+      settings: defaultSettings(),
+      settingsProblem: null,
+      saveSettings: (next) => next,
+      animation: 'off',
+      env: { NO_COLOR: '1', PATH: process.env.PATH, INIT_CWD: repository },
+    }),
+    {
+      stdin: screen.stdin as never,
+      stdout: screen.stdout as never,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    },
+  );
+  t.after(() => app.unmount());
+  await screen.shows('project shop');
+  screen.type('\u0014');
+  await screen.shows('Other account');
+  screen.type('\r');
+  await screen.shows('manual · Ask each time');
+  await screen.shows('G connect');
+  const models = async () => {
+    screen.type('/model model');
+    await screen.shows('│ /model model');
+    screen.type('\r');
+    await screen.shows('matching model');
+    return screen.stdout.screen;
+  };
+  assert.doesNotMatch(await models(), /A Anthropic/);
+  screen.type('\u001b');
+  await screen.hides('matching model');
+  await client.run('UnassignConnection', { taskId: task.id, role: 'thread', family: 'anthropic' });
+  assert.match(await models(), /A Anthropic/);
+  screen.type('\u001b');
+  await screen.hides('matching model');
+  screen.type('/new ');
+  await screen.shows('│ /new');
+  screen.type('\r');
+  await screen.shows('New thread.');
+  await screen.shows('G connect');
+  assert.match(await models(), /A Anthropic/);
 });
 
 test('the interactive /crew list offers the presets and the crews saved in the desktop and applies one', {

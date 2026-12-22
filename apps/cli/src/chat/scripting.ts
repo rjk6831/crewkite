@@ -969,7 +969,7 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         const selection =
           (await assignedGoogle(client, action === 'send' ? first : undefined, values.model)) ??
           chooseSelection(
-            await client.readCatalog(),
+            await client.readCatalog(action === 'send' ? need(first, 'thread ID') : undefined),
             values.model,
             settings.settings.selection,
             Date.now(),

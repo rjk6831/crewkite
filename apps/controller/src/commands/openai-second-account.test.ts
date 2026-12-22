@@ -288,6 +288,22 @@ test('the same model follows the selected subscription for its default and allow
   const pick = (effort: string) =>
     change('ConfigureChatThread', { selection: { family: 'openai', model: fixtureModel, effort } });
   assert.equal((await pick('persistent')).reason, 'selection-unavailable');
+  const bind = { role: 'builder', connectionId: id, consent: 'explicit' };
+  assert.equal((await change('AssignConnection', bind)).outcome, 'applied');
+  const plain = await run('ReadChatCatalog', { taskId });
+  assert(plain.data?.kind === 'chat-catalog');
+  assert.deepEqual(
+    plain.data.families.find((entry) => entry.family === 'openai')?.models[0].efforts,
+    ['low'],
+  );
+  const view = await run('ReadChatCatalog', { taskId, role: 'builder' });
+  assert(view.data?.kind === 'chat-catalog');
+  const builder = view.data.families.find((entry) => entry.family === 'openai');
+  assert.deepEqual(builder?.models[0].efforts, ['persistent']);
+  assert.equal(
+    (await change('UnassignConnection', { role: 'builder', family: 'openai' })).outcome,
+    'applied',
+  );
   assert.equal(
     (await change('AssignAccountSet', { set: 2, consent: 'explicit' })).outcome,
     'applied',

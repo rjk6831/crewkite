@@ -1937,7 +1937,13 @@ export const ReadChatTurnEventsPayloadSchema = z.strictObject({
     .regex(/^(0|[1-9][0-9]{0,19})$/)
     .optional(),
 });
-export const ReadChatCatalogPayloadSchema = z.strictObject({ taskId: id('tsk').optional() });
+// The graph reads the thread's account. A send or handoff follows a builder override.
+export const ReadChatCatalogPayloadSchema = z
+  .strictObject({
+    taskId: id('tsk').optional(),
+    role: z.literal('builder').optional(),
+  })
+  .refine((query) => !query.role || !!query.taskId, 'A builder has to belong to a thread.');
 
 export type ChatCatalogEntry = z.infer<typeof ChatCatalogEntrySchema>;
 

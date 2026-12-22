@@ -238,7 +238,12 @@ export function App(props: AppProps) {
   taskRef.current = taskId;
   const [state, dispatch] = useReducer(threadReducer, initialThreadState(''));
   const [ready, setReady] = useState(false);
-  const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
+  const [defaults, setDefaults] = useState<ChatCatalogRead | null>(null);
+  const [assigned, setAssigned] = useState<{
+    taskId: string;
+    set: number;
+    catalog: ChatCatalogRead;
+  } | null>(null);
   const [composer, setComposer] = useState<Composer>(emptyComposer());
   const [notice, setNotice] = useState<string | null>(props.settingsProblem);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -260,6 +265,34 @@ export function App(props: AppProps) {
   const items = useMemo(() => (taskId && ready ? threadItems(state) : []), [state, taskId, ready]);
   const running = taskId ? activeTurnId(state) : null;
 
+  // The settings apply to new threads. A builder can have its own assignment on either set.
+  const set = thread?.accountSet ?? 1;
+  const catalog = taskId
+    ? assigned?.taskId === taskId && assigned.set === set
+      ? assigned.catalog
+      : null
+    : defaults;
+  const catalogRead = useRef(0);
+  const readChoices = useCallback(async () => {
+    if (!taskId) return defaults;
+    const serial = ++catalogRead.current;
+    const next = await client.readCatalog(taskId);
+    if (serial !== catalogRead.current || taskRef.current !== taskId) return null;
+    setAssigned({ taskId, set, catalog: next });
+    return next;
+  }, [client, defaults, taskId, set]);
+  useEffect(() => {
+    if (!ready || !taskId) return;
+    let active = true;
+    readChoices().catch((failure) => {
+      if (active) say(failure);
+    });
+    return () => {
+      active = false;
+      catalogRead.current++;
+    };
+  }, [readChoices, ready, say, taskId]);
+
   // The first read: providers, threads and projects, then the event stream from that point.
   useEffect(() => {
     let stop: (() => void) | null = null;
@@ -267,7 +300,7 @@ export function App(props: AppProps) {
     void (async () => {
       try {
         const header = await client.transport.workspaceState();
-        setCatalog(await client.readCatalog());
+        setDefaults(await client.readCatalog());
         const known = await client.listThreads();
         setThreads({ list: known.threads, complete: known.complete });
         const listed = await client.listProjects();
@@ -288,7 +321,7 @@ export function App(props: AppProps) {
             ['agent.event', 'chat.turn', 'chat.thread', 'conversation.entry'].includes(event.type)
           )
             dispatch({ type: 'events', events: [event] });
-          if (event.type === 'chat.catalog') void client.readCatalog().then(setCatalog, () => {});
+          if (event.type === 'chat.catalog') void client.readCatalog().then(setDefaults, () => {});
           if (['task.created', 'task.updated', 'task.removed', 'chat.thread'].includes(event.type))
             void client.listThreads().then(
               (listed) => setThreads({ list: listed.threads, complete: listed.complete }),
@@ -316,6 +349,7 @@ export function App(props: AppProps) {
   const openThread = useCallback(
     async (id: string) => {
       setTaskId(id);
+      setAssigned(null);
       setFirstChoice(null);
       taskRef.current = id;
       setReady(false);
@@ -371,10 +405,10 @@ export function App(props: AppProps) {
     };
   }, [client, mentionText, taskId]);
 
-  const selectionFor = (family?: ChatFamily): ChatModelSelection => {
-    if (!catalog) throw new Error('Providers are still being read.');
+  const selectionFor = (family?: ChatFamily, choices = catalog): ChatModelSelection => {
+    if (!choices) throw new Error('Providers are still being read.');
     if (family) {
-      const entry = catalog.families.find((value) => value.family === family);
+      const entry = choices.families.find((value) => value.family === family);
       if (!entry?.connected) throw new Error(`${familyNames[family]} is not connected.`);
       const chosen = familyModel(entry, store);
       const model = entry.models.find((value) => value.model === chosen) ?? entry.models[0];
@@ -384,7 +418,7 @@ export function App(props: AppProps) {
     return (
       thread?.selection ??
       (taskId ? null : firstChoice) ??
-      chooseSelection(catalog, undefined, settings.selection, now())
+      chooseSelection(choices, undefined, settings.selection, now())
     );
   };
 
@@ -481,27 +515,30 @@ export function App(props: AppProps) {
         setView('plan');
         break;
       case 'provider': {
+        const choices = await readChoices();
         const family = ChatFamilySchema.safeParse(argument);
         if (!family.success) {
-          const connected = (catalog?.families ?? []).filter((entry) => entry.connected);
+          const connected = (choices?.families ?? []).filter((entry) => entry.connected);
           setNotice(
             `Connected: ${connected.map((entry) => entry.family).join(', ')}. Use /provider family.`,
           );
           return true;
         }
-        await chooseModel(selectionFor(family.data));
+        await chooseModel(selectionFor(family.data, choices));
         break;
       }
       case 'model': {
         // A known ID applies at once. Nothing typed, or an ID no family lists, opens the list.
-        const current = selectionFor();
-        const found = argument ? modelById(catalog, current, argument) : null;
+        // Another window can reassign the builder without changing the thread's set.
+        const choices = await readChoices();
+        const current = selectionFor(undefined, choices);
+        const found = argument ? modelById(choices, current, argument) : null;
         if (found) {
           await chooseModel(found);
           break;
         }
         const filter = argument.split(':')[0];
-        const rows = flatRows(modelList(catalog, current, filter));
+        const rows = flatRows(modelList(choices, current, filter));
         const at = rows.findIndex(
           (row) => row.family === current.family && row.model === current.model,
         );
@@ -514,7 +551,7 @@ export function App(props: AppProps) {
         const id = needThread();
         const family = ChatFamilySchema.safeParse(argument);
         if (!family.success) throw new Error('Use /handoff family, such as /handoff local.');
-        await client.handoff(id, selectionFor(family.data));
+        await client.handoff(id, selectionFor(family.data, await readChoices()));
         setNotice(`The next message goes to ${familyNames[family.data]} with the handoff packet.`);
         break;
       }
@@ -604,12 +641,10 @@ export function App(props: AppProps) {
   const modelGroupsShown = (pick: ModelPick) =>
     modelList(catalog, currentSelection(), pick.filter).map((group) => ({
       ...group,
-      rows: group.rows.map(
-        (row): ModelRow => ({
-          ...row,
-          effort: pick.efforts[`${row.family}:${row.model}`] ?? row.effort,
-        }),
-      ),
+      rows: group.rows.map((row): ModelRow => {
+        const effort = pick.efforts[`${row.family}:${row.model}`];
+        return effort && row.efforts.includes(effort) ? { ...row, effort } : row;
+      }),
     }));
 
   // Keys can arrive faster than the list redraws, so each one reads and writes the latest state.
@@ -952,7 +987,7 @@ export function App(props: AppProps) {
             ),
           });
         if (field === 'selection') {
-          const options = (catalog?.families ?? [])
+          const options = (defaults?.families ?? [])
             .filter((entry) => entry.connected)
             .flatMap((entry) =>
               entry.models.map((model) => ({
@@ -993,7 +1028,7 @@ export function App(props: AppProps) {
           ? `${familyNames[family]} check finished.`
           : (result.next ?? result.reason ?? 'The check did not run.');
         setNotice(family === 'google' ? `${line} ${GOOGLE_NOTICE}` : line);
-        setCatalog(await client.readCatalog());
+        setDefaults(await client.readCatalog());
       });
     }
   }
@@ -1171,7 +1206,7 @@ export function App(props: AppProps) {
           : h(Text, null, 'No plan.');
       case 'settings':
         return h(SettingsView, {
-          catalog,
+          catalog: defaults,
           settings,
           field: settingsField,
           status: null,

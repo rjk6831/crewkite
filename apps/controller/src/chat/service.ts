@@ -4113,7 +4113,9 @@ export class ChatService {
   }
 
   readCatalog(payload: Payload<'ReadChatCatalog'>): ChatCatalogRead {
-    return ChatCatalogReadSchema.parse(this.catalog(payload.taskId));
+    return ChatCatalogReadSchema.parse(
+      this.catalog(payload.taskId, payload.role === 'builder' ? 'assistant' : 'ask'),
+    );
   }
 
   private thread(taskId: string): ChatThread {

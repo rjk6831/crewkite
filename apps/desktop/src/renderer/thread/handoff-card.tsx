@@ -60,7 +60,7 @@ export function LimitOfferCard({
 
   useEffect(() => {
     let active = true;
-    readCatalog(source, taskId).then(
+    readCatalog(source, taskId, 'builder').then(
       (value) => active && setCatalog(value),
       (failure: unknown) =>
         active && setProblem(reason(failure, 'The provider list could not be read.')),
@@ -210,7 +210,7 @@ export function SetPauseCard({
   useEffect(() => {
     if (!byHand || catalog) return;
     let active = true;
-    readCatalog(source, taskId).then(
+    readCatalog(source, taskId, 'builder').then(
       (value) => active && setCatalog(value),
       (failure: unknown) =>
         active && setProblem(reason(failure, 'The provider list could not be read.')),
@@ -445,7 +445,7 @@ export function BudgetStopCard({
   useEffect(() => {
     if (open !== 'hand' || catalog) return;
     let active = true;
-    readCatalog(source, taskId).then(
+    readCatalog(source, taskId, 'builder').then(
       (value) => active && setCatalog(value),
       (failure: unknown) =>
         active && setProblem(reason(failure, 'The provider list could not be read.')),

@@ -298,11 +298,12 @@ export const readAnalytics = (
 export const readCatalog = async (
   source: ThreadSource,
   taskId?: string,
+  role?: 'builder',
 ): Promise<ChatCatalogRead> => {
   const catalog = await read(
     source,
     'ReadChatCatalog',
-    ReadChatCatalogPayloadSchema.parse({ taskId }),
+    ReadChatCatalogPayloadSchema.parse({ taskId, role }),
     ChatCatalogReadSchema,
   );
   return { ...catalog, families: inDisplayOrder(catalog.families) };
