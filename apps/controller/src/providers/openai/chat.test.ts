@@ -289,8 +289,8 @@ input.on('line', (line) => {
   if (value.method === 'thread/start') result = { thread: { id: threadId, preview: '' }, model: value.params.model, reasoningEffort: 'medium', ...applied, ...(scenario === 'ignored-policy' ? { approvalPolicy: 'never' } : {}) };
   if (value.method === 'thread/start' && scenario === 'another-model') result.model = 'other';
   if (value.method === 'thread/resume') {
-    threadId = value.params.threadId;
-    result = { thread: { id: threadId }, ...applied };
+    threadId = scenario === 'another-thread' ? 'thread-2' : value.params.threadId;
+    result = { thread: { id: threadId }, model: value.params.model, ...applied };
   }
   if (value.method === 'turn/start') result = { turn: running };
   if (value.method === 'model/list') result = { data: [{ id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', hidden: false, inputModalities: given.modalities ?? ['text', 'image'] }], nextCursor: null };
@@ -1352,6 +1352,22 @@ test('a thread that opens under another profile runs the read-only turn on the p
       ],
     );
   }
+});
+
+test('a resume that returns another thread stops before naming it or sending the prompt', async () => {
+  const { session } = await turn('reply', { effort: 'persistent' }).settled();
+  assert(session);
+  const run = turn('another-thread', { session, effort: 'persistent' });
+  const result = await run.settled();
+  assert.deepEqual(
+    run
+      .frames()
+      .filter((frame) => frame.method?.startsWith('thread/') || frame.method === 'turn/start')
+      .map((frame) => frame.method),
+    ['thread/resume'],
+  );
+  assert.equal(result.failure?.method, 'thread/resume');
+  assert.equal(result.session?.sessionId, session.sessionId);
 });
 
 test('Persistent stops if the client changes the model or refuses the effort', async () => {

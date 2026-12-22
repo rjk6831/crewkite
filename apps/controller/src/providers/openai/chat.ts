@@ -1088,6 +1088,15 @@ class OpenAiChatTurn {
     this.tolerant('thread/resume', resume, (reply) => {
       const thread = 'result' in reply ? threadReply.safeParse(reply.result) : null;
       if (thread?.success) {
+        if (thread.data.thread.id !== session.sessionId)
+          return this.fail(
+            chatFailure({
+              stage: 'session',
+              kind: 'protocol',
+              method: 'thread/resume',
+              message: 'The client resumed a different thread. CrewKite held the message.',
+            }),
+          );
         if (!this.threadSettingsApplied(thread.data, 'thread/resume')) return;
         this.observe(thread.data, profile);
         this.threadId = thread.data.thread.id;
