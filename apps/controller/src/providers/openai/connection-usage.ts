@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import type { ChatCredits, ConnectionUsageWindow } from '@crewkite/contracts';
 import { windowLabel } from '../../chat/catalog.ts';
 import { OpenAiDiscovery, type OpenAiUsageWindow, openAiCreditReading } from './discovery.ts';
+import { openAiModelRows } from './model-catalog.ts';
 import { type NativeLaunch, startNativeSession } from './native-discovery.ts';
 
 /**
@@ -26,11 +27,9 @@ export function connectionUsageWindows(
 }
 
 /**
- * One home's quota read through the client's app-server. It runs the client's metadata read in
- * the home the launch names, which also lists models, and keeps the usage windows and the newest
- * credit reading, read the way the first sign-in's are. A home signed in with an API key fails
- * the account check, so it reads nothing. Null when the read ended before it finished. It sends
- * no prompt. `onHandle` gets the running read so the caller can stop it.
+ * One client read supplies the models, allowance and credits for the same sign-in. It sends
+ * no prompt. An API key in that home fails the account check. An incomplete read returns null.
+ * The caller can stop the read through `onHandle`.
  */
 export async function readHomeUsage(
   launch: NativeLaunch,
@@ -38,6 +37,7 @@ export async function readHomeUsage(
     onHandle?: (handle: { stop: () => void; result: Promise<unknown> }) => void;
   },
 ): Promise<{
+  models: ReturnType<typeof openAiModelRows>;
   windows: OpenAiUsageWindow[];
   credits: Omit<ChatCredits, 'observedAt'> | null;
 } | null> {
@@ -54,6 +54,7 @@ export async function readHomeUsage(
         now,
         timeoutMs: remaining,
         readConfiguration: true,
+        includeHidden: true,
         configurationDirectory: launch.directory,
         onUsage: (usage) => {
           reports.push([...usage.windows]);
@@ -68,6 +69,7 @@ export async function readHomeUsage(
   for (const report of reports) for (const window of report) windows.set(window.windowId, window);
   // A reached limit's reset is not kept: the catalog lifts it from the zero windows stored with it.
   return {
+    models: openAiModelRows(outcome.metadata),
     windows: [...windows.values()],
     credits: credits && {
       state: credits.state,

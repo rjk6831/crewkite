@@ -5,6 +5,7 @@ import {
   accountActions,
   accountUsage,
   billingSummary,
+  catalogForRole,
   effectiveAccount,
   handAssigned,
   newThreadSet,
@@ -147,6 +148,73 @@ const window = (percent: number | null) => ({
   resetsAt: null,
   observedAt: at,
 });
+test('the OpenAI picker follows a draft set and a saved role without borrowing another login', () => {
+  const primary = {
+    family: 'openai' as const,
+    connected: true,
+    models: [
+      { model: 'one', label: 'One', efforts: ['low' as const], defaultEffort: 'low' as const },
+    ],
+    defaultModel: 'one',
+    reason: null,
+    remaining: [],
+    accepts: null,
+  };
+  const catalog: ChatCatalogRead = {
+    families: [primary],
+    openAiAccount2: {
+      connectionId: id(6),
+      models: [
+        { model: 'two', label: 'Two', efforts: ['persistent'], defaultEffort: 'persistent' },
+      ],
+      defaultModel: 'two',
+      accepts: ['image/*'],
+    },
+  };
+  const role: ConnectionsRead = {
+    ...read,
+    assignments: [
+      {
+        taskId: 'tsk_01KA0000000000000000000001',
+        role: 'reviewer',
+        family: 'openai',
+        connectionId: id(6),
+      },
+    ],
+  };
+  const models = (view: ChatCatalogRead | null) => view?.families[0]?.models;
+  assert.deepEqual(
+    models(catalogForRole(catalog, read, 2, 'builder')),
+    catalog.openAiAccount2?.models,
+  );
+  assert.deepEqual(models(catalogForRole(catalog, read, 1, 'builder')), primary.models);
+  assert.deepEqual(
+    models(catalogForRole(catalog, role, 1, 'reviewer')),
+    catalog.openAiAccount2?.models,
+  );
+  assert.deepEqual(models(catalogForRole(catalog, role, 1, 'builder')), primary.models);
+  const taskId = role.assignments[0].taskId;
+  const thread: ConnectionsRead = {
+    ...read,
+    assignments: [
+      { taskId, role: 'thread', family: 'openai', connectionId: id(6) },
+      { taskId, role: 'builder', family: 'openai', connectionId: id(1) },
+    ],
+  };
+  assert.deepEqual(models(catalogForRole(catalog, thread, 1, 'builder')), primary.models);
+  assert.deepEqual(
+    models(catalogForRole(catalog, thread, 1, 'thread')),
+    catalog.openAiAccount2?.models,
+  );
+  assert.deepEqual(
+    models(catalogForRole(catalog, read, 2, 'builder', new Map([['thread', id(1)]]))),
+    primary.models,
+  );
+  const other = { ...read, connections: [second(7, 'openai')] };
+  assert.deepEqual(models(catalogForRole(catalog, other, 2, 'builder')), []);
+  assert.deepEqual(models(catalogForRole({ families: [primary] }, read, 2, 'builder')), []);
+});
+
 const catalogAt = (openai: number, anthropic: number) =>
   ({
     families: [

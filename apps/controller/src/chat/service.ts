@@ -94,6 +94,7 @@ import {
   suggestedSubject,
   type Task,
   TaskSchema,
+  threadCatalog,
   tightestAllowance,
   type UsageForecast,
   type UsageForecastEntry,
@@ -189,7 +190,6 @@ import {
   type RanOn,
   reachesSibling,
   routeKey,
-  threadCatalog,
   turnRoute,
 } from './account-routes.ts';
 import {
@@ -391,15 +391,15 @@ export type ChatServiceDeps = {
    */
   resolveSelection: (
     taskId: string,
-    selection?: ChatModelSelection,
-    mode?: 'recorded',
+    selection: ChatModelSelection | undefined,
+    families: ChatCatalogRead['families'],
   ) => ChatModelSelection | null;
   /**
    * One entry per family. `connected` reports what CrewKite observed about the client or
    * connection. `models` holds observed or profile-fixed models only; empty means unknown.
    * `remaining` holds the latest observed usage windows with null for anything not observed.
    */
-  catalog: (taskId?: string) => ChatCatalogRead;
+  catalog: (taskId?: string, mode?: 'recorded') => ChatCatalogRead;
   /**
    * Runs once a turn of any role has settled, so the controller can read usage the turn spent.
    * It runs outside the turn's transaction, and a throw never reaches the turn.
@@ -1070,7 +1070,11 @@ export class ChatService {
     if (!task) return blocked('task-not-found');
     const thread = this.thread(task.id);
     const selection = payload.selection
-      ? this.deps.resolveSelection(task.id, payload.selection)
+      ? this.deps.resolveSelection(
+          task.id,
+          payload.selection,
+          this.catalog(task.id, 'assistant').families,
+        )
       : thread.selection;
     if (payload.selection && !selection)
       return blocked('selection-unavailable', 'Pick a model the provider lists.');
@@ -1693,7 +1697,11 @@ export class ChatService {
     const from = held ?? this.answeredOn(task.id) ?? thread.selection?.family;
     if (!from || from === payload.selection.family)
       return blocked('handoff-needs-another-provider', 'Pick a different provider to continue on.');
-    const selection = this.deps.resolveSelection(task.id, payload.selection);
+    const selection = this.deps.resolveSelection(
+      task.id,
+      payload.selection,
+      this.catalog(task.id, 'assistant').families,
+    );
     if (!selection) return blocked('selection-unavailable', 'Pick a model the provider lists.');
     // The thread's own turns run there next. One assigned to a connection answers to the
     // connection's own state, and the launch checks it again.
@@ -3458,15 +3466,23 @@ export class ChatService {
     const asked = retried && this.findEntry(task.id, retried.userMessageId);
     if (retried && asked?.kind !== 'user-message')
       return blocked('message-missing', 'Ask the question again.');
-    const entry = this.catalog(task.id).families.find((value) => value.family === payload.family);
+    const { families } = this.catalog(task.id);
+    const entry = families.find((value) => value.family === payload.family);
     const model = payload.model ?? entry?.defaultModel ?? entry?.models[0]?.model;
     if (!model) return blocked('selection-unavailable', 'Pick a model for this provider first.');
-    const effort = entry?.models.find((value) => value.model === model)?.defaultEffort ?? 'default';
-    const selection = this.deps.resolveSelection(task.id, {
-      family: payload.family,
-      model,
-      effort,
-    });
+    const effort =
+      payload.effort ??
+      entry?.models.find((value) => value.model === model)?.defaultEffort ??
+      'default';
+    const selection = this.deps.resolveSelection(
+      task.id,
+      {
+        family: payload.family,
+        model,
+        effort,
+      },
+      families,
+    );
     if (!selection) return blocked('selection-unavailable', 'Pick a model the provider lists.');
     const open = this.deps.store.db
       .prepare(
@@ -7457,16 +7473,19 @@ export class ChatService {
   ): ChatModelSelection | CommandResult {
     // An ACP model with the same name can have a different default effort.
     const chosen = wanted ?? thread.selection;
-    const selection =
+    const direct =
       chosen?.family === 'google' &&
-      this.route(task.id, role, 'google', slice)?.backend === 'google-api'
-        ? chosen
-        : wanted
-          ? this.deps.resolveSelection(task.id, wanted, mode)
-          : ((thread.selection && this.deps.resolveSelection(task.id, thread.selection, mode)) ??
-            this.deps.resolveSelection(task.id, undefined, mode));
+      this.route(task.id, role, 'google', slice)?.backend === 'google-api';
+    const resolve = () => {
+      const { families } = this.catalog(task.id, role, slice, mode);
+      const match = this.deps.resolveSelection(task.id, chosen ?? undefined, families);
+      // A saved Persistent turn must never fall through to another effort or provider.
+      if (match || wanted || !chosen || chosen.effort === 'persistent') return match;
+      return this.deps.resolveSelection(task.id, undefined, families);
+    };
+    const selection = direct ? chosen : resolve();
     if (!selection)
-      return wanted
+      return wanted || chosen?.effort === 'persistent'
         ? blocked('selection-unavailable', 'Pick a provider and model in the composer.')
         : blocked('no-eligible-provider', 'Connect a provider in Settings, then send again.');
     // A role assigned to a connection answers to the connection's own state, which the launch reads.
@@ -7987,8 +8006,9 @@ export class ChatService {
     };
     // Rank on the model that will run. Another model's window must not drop or reorder a family.
     // A slice on its own set ranks that set's accounts.
+    const { families } = this.catalog(taskId, roles[0], facts.slice);
     const ranked = rankFamilies(
-      this.catalog(taskId, 'ask', facts.slice).families,
+      families,
       [stopped],
       (entry) => pick(entry).model ?? null,
       this.thread(taskId).handoffMode,
@@ -8016,11 +8036,15 @@ export class ChatService {
           : model === chosen?.model && chosen.effort
             ? chosen.effort
             : entry.models.find((value) => value.model === model)?.defaultEffort;
-      const selection = this.deps.resolveSelection(taskId, {
-        family: entry.family,
-        model,
-        effort: effort ?? 'default',
-      });
+      const selection = this.deps.resolveSelection(
+        taskId,
+        {
+          family: entry.family,
+          model,
+          effort: effort ?? 'default',
+        },
+        families,
+      );
       if (selection) return selection;
     }
     return null;
@@ -8534,8 +8558,13 @@ export class ChatService {
    * a second account reads that account's windows and credit switch, so the ranking, the credit
    * gate, a usage stop, Start at reset and the forecast never see two accounts of one provider.
    */
-  private catalog(taskId?: string, role: ChatRole = 'ask', slice?: number): ChatCatalogRead {
-    const base = this.deps.catalog(taskId);
+  private catalog(
+    taskId?: string,
+    role: ChatRole = 'ask',
+    slice?: number,
+    mode?: 'recorded',
+  ): ChatCatalogRead {
+    const base = this.deps.catalog(taskId, mode);
     if (taskId === undefined) return base;
     return threadCatalog(
       base,

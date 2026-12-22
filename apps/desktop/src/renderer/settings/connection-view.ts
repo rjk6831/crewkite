@@ -15,6 +15,7 @@ import {
   crewBuilders,
   routeFor,
   suggestedSet,
+  threadCatalog,
   tightestAllowance,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
@@ -310,6 +311,31 @@ export function effectiveAccount(
     if (found) return isSecondAccount(found) ? 2 : null;
   }
   return set === 2 && secondAccount(read, family) ? 2 : 1;
+}
+
+/** A draft has no task yet. A saved crew can also put one role on its own sign-in. */
+export function catalogForRole(
+  catalog: ChatCatalogRead | null,
+  read: ConnectionsRead | null,
+  set: AccountSet,
+  role: ConnectionRole,
+  draft?: ReadonlyMap<ConnectionRole, string | null> | null,
+): ChatCatalogRead | null {
+  if (!catalog || (!read && catalog.openAiAccount2)) return null;
+  return threadCatalog(
+    catalog,
+    (family) => {
+      if (effectiveAccount(read, set, role, family) !== 2) return null;
+      const api = read?.connections.some(
+        (item) =>
+          item.family === family &&
+          (item.connectionId === draft?.get(role) || item.connectionId === draft?.get('thread')),
+      );
+      return api ? null : secondAccount(read, family);
+    },
+    read?.usage ?? [],
+    Date.now(),
+  );
 }
 
 /** The accounts of one provider a role can run on now: its first sign-in and a ready second. */

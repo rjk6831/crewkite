@@ -3,6 +3,7 @@ import type { DraftAccountSet } from './account-set.tsx';
 import {
   assignAccountSet,
   assignConnection,
+  configureThread,
   readConnections,
   sendMessage,
   type ThreadSource,
@@ -24,22 +25,32 @@ export async function sendDraftMessage(
   source: ThreadSource,
   input: Parameters<typeof sendMessage>[1],
   billing: DraftBilling | null,
-  /** The set the chip showed. Set 1 is what a thread starts on, so only set 2 is sent. */
+  /** A new task starts on set 1. A retry can switch back to it. */
   set: AccountSet | null = null,
+  patches: readonly Omit<Parameters<typeof configureThread>[1], 'taskId'>[] = [],
 ) {
-  if (set === 2) await assignAccountSet(source, input.taskId, 2);
+  const { taskId } = input;
   if (billing) {
-    const { taskId } = input;
     // A previous send may have saved some choices before it failed. Apply edits on the same task.
-    const { assignments } = await readConnections(source, taskId);
-    const saved = new Map(assignments.map(({ role, connectionId }) => [role, connectionId]));
+    const { assignments, connections } = await readConnections(source, taskId);
     for (const [role, connectionId] of billing) {
-      const previous = saved.get(role) ?? null;
-      if (previous === connectionId) continue;
-      if (connectionId) await assignConnection(source, { taskId, role, connectionId });
-      else await unassignConnection(source, taskId, role);
+      const previous = assignments.filter(
+        (row) =>
+          row.role === role &&
+          !connections.some(
+            (item) => item.connectionId === row.connectionId && item.billingMode === 'subscription',
+          ),
+      );
+      for (const row of previous)
+        if (row.connectionId !== connectionId)
+          await unassignConnection(source, taskId, role, row.family);
+      if (connectionId && !previous.some((row) => row.connectionId === connectionId))
+        await assignConnection(source, { taskId, role, connectionId });
     }
   }
+  // The set preserves explicit API choices. The model check needs the resulting account.
+  if (set) await assignAccountSet(source, taskId, set);
+  for (const patch of patches) await configureThread(source, { taskId, ...patch });
   return sendMessage(source, input);
 }
 

@@ -32,6 +32,7 @@ type Home = {
   /** The client never answers account/login/start. */
   loginSilent?: boolean;
   limits?: unknown;
+  persistent?: boolean;
 };
 const chatgpt = (email: string | null) => ({
   account: { type: 'chatgpt', planType: 'plus', ...(email ? { email } : {}) },
@@ -59,6 +60,11 @@ const peer = (homes: Record<string, Home>, log: string) =>
   const own = homes[home] || {};
   require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({ home, method: message.method }) + '\\n');
   const send = (body) => { process.stdout.write(JSON.stringify({ id: message.id, ...body }) + '\\n'); };
+  if (message.method === 'model/list' && own.persistent) {
+    const model = replies[message.method].data[0];
+    send({ result: { data: [{ ...model, supportedReasoningEfforts: [{ reasoningEffort: 'persistent' }], defaultReasoningEffort: 'persistent' }], nextCursor: null } });
+    return;
+  }
   if (message.method === 'account/read' && own.account) { send({ result: own.account }); return; }
   if (message.method === 'account/rateLimits/read' && own.limits) { send({ result: own.limits }); return; }
   if (message.method === 'account/login/start') {
@@ -87,6 +93,12 @@ async function withHomes(
   const context = await setup(t, {
     home,
     nativeProfiles: () => [ownProfile],
+    nativeSpawn: (executable, args, options) => {
+      const phase = args.at(-1) === 'list' ? 'features' : 'app-server';
+      const child = spawn(executable, ['-e', script, 'success', phase], options);
+      children.push(child);
+      return child;
+    },
     openAiUsageClient: () => ownProfile,
     googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
     schedule: (work, milliseconds) => {
@@ -112,7 +124,10 @@ async function withHomes(
     .connection;
   script = peer(homes(connectionId.profileId), log);
   const run = (name: string, payload: object) =>
-    context.controller.execute(context.command(name, payload, 0) as never, 'local-owner');
+    context.controller.execute(
+      context.command(name, payload, name === 'ReadChatCatalog' ? undefined : 0) as never,
+      'local-owner',
+    );
   const requests = () =>
     readFileSync(log, 'utf8')
       .split('\n')
@@ -226,6 +241,14 @@ test('a second account reads its own usage and credits, and a connection with no
   await run('ProveConnection', { connectionId: id });
   await controller.refreshOpenAiConnectionUsage('connect');
   assert.deepEqual(updated, ['openai']);
+  const catalog = await run('ReadChatCatalog', {});
+  assert(catalog.data?.kind === 'chat-catalog');
+  assert.equal(catalog.data.openAiAccount2?.connectionId, id);
+  assert.deepEqual(
+    catalog.data.openAiAccount2.models.map((model) => [model.model, model.efforts]),
+    [[fixtureModel, ['low']]],
+  );
+  assert.deepEqual(catalog.data.families.find((entry) => entry.family === 'openai')?.models, []);
   const [row] = controller.store.connectionUsage();
   assert.equal(row?.connectionId, id);
   assert.deepEqual(
@@ -239,6 +262,52 @@ test('a second account reads its own usage and credits, and a connection with no
     limitReached: false,
     observedAt: row?.readAt,
   });
+});
+
+test('the same model follows the selected subscription for its default and allowed effort', async (t) => {
+  const { controller, id, run, draft, command } = await withHomes(t, (own) => ({
+    'codex-home': { account: chatgpt('one@example.test'), limits: limits(10) },
+    [own]: { account: chatgpt('two@example.test'), limits: limits(25), persistent: true },
+  }));
+  controller.store.transaction(() => controller.store.markConnectedOnce('openai'));
+  assert.equal((await run('RefreshChatModels', { family: 'openai' })).outcome, 'applied');
+  assert.equal((await run('ProveConnection', { connectionId: id })).outcome, 'applied');
+  await controller.refreshOpenAiConnectionUsage('connect');
+  const { id: taskId } = (await controller.execute(draft as never, 'local-owner')).entity as {
+    id: string;
+  };
+  const change = (name: string, payload: object) =>
+    controller.execute(
+      command(
+        name,
+        { taskId, ...payload },
+        controller.store.get<{ revision: number }>('task', taskId)?.revision,
+      ) as never,
+      'local-owner',
+    );
+  const pick = (effort: string) =>
+    change('ConfigureChatThread', { selection: { family: 'openai', model: fixtureModel, effort } });
+  assert.equal((await pick('persistent')).reason, 'selection-unavailable');
+  assert.equal(
+    (await change('AssignAccountSet', { set: 2, consent: 'explicit' })).outcome,
+    'applied',
+  );
+  assert.equal((await pick('low')).reason, 'selection-unavailable');
+  assert.equal((await pick('persistent')).outcome, 'applied');
+  assert.equal((await pick('default')).outcome, 'applied');
+  const saved = await controller.execute(
+    command('ReadChatThread', { taskId }) as never,
+    'local-owner',
+  );
+  assert(saved.data?.kind === 'chat-thread');
+  assert.equal(saved.data.thread.selection?.effort, 'persistent');
+  assert.equal(
+    (await change('AssignAccountSet', { set: 1, consent: 'explicit' })).outcome,
+    'applied',
+  );
+  const held = await change('SendChatMessage', { text: 'Keep this draft.' });
+  assert.equal(held.reason, 'selection-unavailable');
+  assert.equal((await pick('low')).outcome, 'applied');
 });
 
 test('a subscription that no longer reports an identity drops the old email', async (t) => {
@@ -276,6 +345,9 @@ test('without a reported identity a new proof drops both saved and pending usage
   const saved = controller.store.connectionUsage().length;
   await pending;
   assert.deepEqual([saved, controller.store.connectionUsage().length], [0, 0]);
+  const catalog = await run('ReadChatCatalog', {});
+  assert(catalog.data?.kind === 'chat-catalog');
+  assert.equal(catalog.data.openAiAccount2, undefined);
 });
 
 test('an in-flight usage read cannot update another sign-in in the same home', async (t) => {

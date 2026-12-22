@@ -87,6 +87,31 @@ test('draft billing reaches the thread before its first message and follows edit
   ]);
 });
 
+test('a new thread assigns the set before checking the model and can return to set 1 on retry', async () => {
+  const seen: string[] = [];
+  const source = {
+    command: async ({ command, payload }) => {
+      seen.push(command === 'AssignAccountSet' ? `set ${payload.set}` : command);
+      return { outcome: 'applied' };
+    },
+    subscribe: () => () => {},
+  } satisfies ThreadSource;
+  for (const set of [2, 1] as const)
+    await sendDraftMessage(source, message, null, set, [
+      {
+        selection: { family: 'openai', model: 'shared', effort: set === 2 ? 'persistent' : 'low' },
+      },
+    ]);
+  assert.deepEqual(seen, [
+    'set 2',
+    'ConfigureChatThread',
+    'SendChatMessage',
+    'set 1',
+    'ConfigureChatThread',
+    'SendChatMessage',
+  ]);
+});
+
 test('a draft can send again only after the first attempt settles', async () => {
   const gate = draftSendGate();
   const attempt = Promise.withResolvers<void>();

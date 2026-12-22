@@ -18,6 +18,7 @@ import type {
   Project,
   Task,
 } from '@crewkite/contracts';
+import { threadCatalog } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import {
   type ChatScriptStep,
@@ -29,7 +30,7 @@ import { ArtifactFiles } from '../artifacts/index.ts';
 import { RemoteEffects } from '../github/effects.ts';
 import { setup as controllerSetup, installedTools } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
-import { accountsRan, reachesSibling, threadCatalog } from './account-routes.ts';
+import { accountsRan, reachesSibling } from './account-routes.ts';
 import { type ChatAdapter, type ChatTurnRequest, chatFailure } from './adapter.ts';
 import { ChatService } from './service.ts';
 
@@ -191,7 +192,18 @@ function home(t: TestContext, setup: Setup) {
     resolveEnvironment: () => ({}),
     projectPath: () => root,
     resolveSelection: (_taskId, value) => value ?? null,
-    catalog: () => ({ families }),
+    catalog: () => ({
+      families,
+      // The scripted second client lists the same model in its own home.
+      openAiAccount2: setup.accounts?.some(([account]) => account.connectionId === OPENAI_2)
+        ? {
+            connectionId: OPENAI_2,
+            models: entry('openai', null).models,
+            defaultModel: 'openai-model',
+            accepts: null,
+          }
+        : undefined,
+    }),
     ...(setup.timers
       ? {
           schedule: (work: () => void, ms: number) => {
@@ -340,7 +352,16 @@ test('a thread sees one account per provider, and an API connection reaches no e
       { ...entry('openai', 90), connected: false, reason: 'connect-required', defaultModel: null },
     ],
   };
+  const unread = threadCatalog(signedOut, () => two, [], now).families[0];
+  assert.deepEqual([unread.models, unread.defaultModel, unread.accepts], [[], null, null]);
+  signedOut.openAiAccount2 = {
+    connectionId: OPENAI_2,
+    models: entry('openai', 25).models,
+    defaultModel: 'openai-model',
+    accepts: ['image/*'],
+  };
   const readyTwo = threadCatalog(signedOut, () => two, [], now).families[0];
+  assert.deepEqual(readyTwo.accepts, ['image/*']);
   assert.deepEqual(
     [readyTwo.connected, readyTwo.reason, readyTwo.defaultModel],
     [true, null, 'openai-model'],

@@ -744,7 +744,14 @@ export const cancelPlan = (source: ThreadSource, input: { taskId: string; planId
  */
 export const askFamily = (
   source: ThreadSource,
-  input: { taskId: string; family: string; model?: string; question: string; retryOf?: string },
+  input: {
+    taskId: string;
+    family: string;
+    model?: string;
+    effort?: ChatModelSelection['effort'];
+    question: string;
+    retryOf?: string;
+  },
 ) =>
   run(source, 'AskChatFamily', {
     ...input,

@@ -234,7 +234,22 @@ export function connectionsPreview(
   const spend = initial?.spend ?? [];
   let budgets = initial?.budgets;
   let added = connections.length;
+  let seedSecond = named === 'accounts-set-two';
+  const setAccounts = (taskId: string, set: AccountSet) => {
+    for (const { family, connectionId } of connections.filter(isSecond)) {
+      const held = assignments.find(
+        (row) => row.taskId === taskId && row.family === family && row.role === 'thread',
+      );
+      if (held && held.connectionId !== connectionId) continue;
+      if (held) assignments = assignments.filter((row) => row !== held);
+      if (set === 2) assignments.push({ taskId, role: 'thread', family, connectionId });
+    }
+  };
   const read = (taskId: unknown): ConnectionsRead => {
+    if (seedSecond && typeof taskId === 'string') {
+      seedSecond = false;
+      setAccounts(taskId, 2);
+    }
     // accounts-hand: the reviewer runs on the second OpenAI account while the thread is on set 1.
     const second = connections.find((value) => value.family === 'openai' && isSecond(value));
     if (named === 'accounts-hand' && typeof taskId === 'string' && second && !assignments.length)
@@ -404,6 +419,7 @@ export function connectionsPreview(
             : null;
         case 'AssignAccountSet':
         case 'ContinueOnAccount':
+          setAccounts(String(payload.taskId), payload.set as AccountSet);
           return applied({ set: payload.set as AccountSet });
         case 'SetApiBudget':
           if (!budgets?.connections.some((row) => row.connectionId === id)) return gone;

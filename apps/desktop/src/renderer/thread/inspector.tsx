@@ -39,7 +39,7 @@ import {
 } from '../extension-slots.tsx';
 import { shortTime } from '../format-time.ts';
 import { clientFor } from '../settings/client-status.tsx';
-import { roleFamilies } from '../settings/connection-view.ts';
+import { catalogForRole, roleFamilies } from '../settings/connection-view.ts';
 import { CrewSelect, NamedBuilders, useCrewChoices } from '../settings/crews-card.tsx';
 import { modelChoices, SelectionFields } from '../settings/general-card.tsx';
 import { McpThreadMenu } from '../settings/mcp-card.tsx';
@@ -691,12 +691,13 @@ function CrewTab({
 }) {
   // Read once when the tab opens and again when a model read ends. A preset only needs to know
   // which families are connected, and every extra catalog read waits in the controller's queue.
-  const { catalog } = useCatalog(source, null);
+  const { catalog: base } = useCatalog(source, null);
+  const billing = useCrewBilling(source, thread, draft, draftBilling);
+  const catalog = catalogForRole(base, billing.read, billing.set, 'builder', draftBilling?.choices);
   const label = useModelLabel();
   const [note, setNote] = useState<string | null>(null);
   const crew = thread?.crew ?? null;
   const mode = flightModes.find(({ id }) => id === thread?.flightMode) ?? flightModes[0];
-  const models = modelChoices(catalog);
   // A builder added here starts on a family no builder holds yet, so the two can work at once.
   const newBuilder = crew && builderSelection(crew, catalog, thread?.handoffMode);
   // While a plan runs, each role and each builder says what it does now. The builder member
@@ -716,7 +717,6 @@ function CrewTab({
       document.getElementById(`${idBase}-orchestrator`)?.focus();
     }
   });
-  const billing = useCrewBilling(source, thread, draft, draftBilling);
   // A stop needs the thread's record, so a new thread sets its stops after the first message. The
   // forecast is read again when a turn ends, a stop changes or the thread's model or effort
   // changes, since each moves its lines.
@@ -895,6 +895,9 @@ function CrewTab({
           // The fixer is the builder again unless the crew names its own.
           const fallback = role === 'fixer' && crew ? 'The builder, with the findings' : null;
           // A role stays read only until the catalog arrives, so its select never shows a gap.
+          const models = modelChoices(
+            catalogForRole(base, billing.read, billing.set, role, draftBilling?.choices),
+          );
           const editable = member && models.length > 0;
           const doing = member && activity?.find((value) => value.role === role);
           return (

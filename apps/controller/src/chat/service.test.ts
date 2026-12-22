@@ -1498,11 +1498,17 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
   // Ask: a read-only side question with the thread brief, posted as a turn with the ask role.
   // The thread keeps its own pick and its builder session.
   const asked = turnReaches(controller, 'done');
-  const question = { family: 'openai', model: 'fixture-model', question: 'How does it round?' };
+  const question = {
+    family: 'openai',
+    model: 'fixture-model',
+    effort: 'high',
+    question: 'How does it round?',
+  };
   assert.equal((await run('AskChatFamily', question, task.revision)).outcome, 'applied');
   await asked;
   const side = requests[2];
   assert.equal(side.role, 'ask');
+  assert.equal(side.selection.effort, 'high');
   assert.equal(side.readOnly, true);
   assert.equal(side.permissionPolicy, 'ask');
   assert.equal(side.session, null);
@@ -1530,7 +1536,7 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
     family: 'openai',
     model: 'fixture-model',
     role: 'ask',
-    effort: 'default',
+    effort: question.effort,
   });
   assert.deepEqual(after.thread.selection, selection);
   assert.deepEqual(after.thread.sessions, thread.thread.sessions);

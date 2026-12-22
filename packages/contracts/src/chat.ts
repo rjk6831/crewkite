@@ -1526,6 +1526,7 @@ export const AskChatFamilyPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   family: ChatFamilySchema,
   model: short.optional(),
+  effort: ChatEffortSchema.optional(),
   question: z.string().trim().min(1).max(65_536),
   /**
    * A side question that was refused, failed or stopped. The new attempt answers the same stored
@@ -1909,6 +1910,14 @@ export const ChatCatalogEntrySchema = z.strictObject({
 });
 export const ChatCatalogReadSchema = z.strictObject({
   families: z.array(ChatCatalogEntrySchema).max(5),
+  /** The second sign-in's own list, so a draft can switch sets before it has a task. */
+  openAiAccount2: ChatCatalogEntrySchema.pick({
+    models: true,
+    defaultModel: true,
+    accepts: true,
+  })
+    .extend({ connectionId: id('con') })
+    .optional(),
 });
 export type ChatCatalogRead = z.infer<typeof ChatCatalogReadSchema>;
 

@@ -3,13 +3,11 @@ import {
   accountName,
   allowanceExhausted,
   type ChatCatalogRead,
-  type ChatCredits,
   type ChatFamily,
   type ChatRole,
   type ChatTurn,
   type Connection,
   type ConnectionAssignment,
-  type ConnectionUsageWindow,
   routeFor,
   tightestAllowance,
 } from '@crewkite/contracts';
@@ -56,78 +54,6 @@ export function laneRoute(
 /** The account a turn ran on, as the busy guard and the sibling record name it. */
 export const turnRoute = (turn: Pick<ChatTurn, 'connectionId' | 'selection'>) =>
   routeKey(turn.connectionId ? { connectionId: turn.connectionId } : null, turn.selection.family);
-
-export type AccountReading = {
-  connectionId: string;
-  windows: readonly ConnectionUsageWindow[];
-  readAt: string | null;
-  credits?: ChatCredits;
-};
-
-/**
- * An account's credit reading as of now, read the way the first sign-in's is. Credits belong to
- * one bucket of the reading: `codex` when a window names it, else the first bucket stored. A
- * reached limit lifts at the latest reset among that bucket's windows that read zero, ignoring a
- * window with no reset. With no such reset it stands until the next reading.
- */
-function currentCredits(reading: AccountReading | undefined, nowMs: number): ChatCredits | null {
-  const credits = reading?.credits;
-  if (!reading || !credits?.limitReached) return credits ?? null;
-  const buckets = reading.windows.map((window) => window.windowId.split(':')[0]);
-  const bucket = buckets.includes('codex') ? 'codex' : buckets[0];
-  const resets = reading.windows
-    .filter((window) => window.windowId.startsWith(`${bucket}:`) && window.percent === 0)
-    .flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
-    .sort();
-  const reset = resets.at(-1);
-  return reset !== undefined && Date.parse(reset) <= nowMs
-    ? { ...credits, limitReached: false }
-    : credits;
-}
-
-/**
- * The catalog as one thread sees it. For OpenAI and Anthropic, a family whose resolved route is a
- * second subscription account carries that account's own windows, credit reading and credit
- * switch and nothing from the first sign-in, so a ranking, the credit gate and a usage stop see
- * one account per provider. An account with no reading has no windows and no credits, which read
- * as unknown and never as full. An API connection never reaches the entries.
- */
-export function threadCatalog(
-  catalog: ChatCatalogRead,
-  route: (family: ChatFamily) => Connection | null,
-  readings: readonly AccountReading[],
-  nowMs: number,
-): ChatCatalogRead {
-  return {
-    ...catalog,
-    families: catalog.families.map((entry) => {
-      if (entry.family !== 'openai' && entry.family !== 'anthropic') return entry;
-      const connection = route(entry.family);
-      if (connection?.billingMode !== 'subscription') return entry;
-      const reading = readings.find((value) => value.connectionId === connection.connectionId);
-      // The route's own readiness decides, so a thread on set 2 still ranks a ready account 2 when
-      // the first sign-in is signed out, and never ranks one that cannot run.
-      const connected = connection.readiness === 'ready';
-      return {
-        ...entry,
-        connected,
-        reason: connected ? null : 'account-not-ready',
-        defaultModel: connected ? (entry.defaultModel ?? entry.models[0]?.model ?? null) : null,
-        remaining: (reading?.windows ?? []).map((window) => {
-          // A reading from the future or from before a reset says nothing about now.
-          const current =
-            window.observedAt !== null &&
-            Date.parse(window.observedAt) <= nowMs &&
-            (window.resetsAt === null || Date.parse(window.resetsAt) > nowMs);
-          return { ...window, percent: current ? window.percent : null };
-        }),
-        readAt: reading?.readAt ?? null,
-        credits: currentCredits(reading, nowMs),
-        creditSpending: connection.creditSpending === true,
-      };
-    }),
-  };
-}
 
 /** One account a thread ran a turn on. `subscription` is false for an API connection. */
 export type RanOn = { family: ChatFamily; account: string; subscription: boolean };

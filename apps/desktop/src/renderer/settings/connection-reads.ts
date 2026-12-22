@@ -50,6 +50,17 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
         // The CLI can change the key or its assignment while the terminal has focus.
         globalThis.window?.addEventListener('focus', refresh);
         unsubscribeEvents = source?.subscribe((event) => {
+          if (
+            event.type === 'chat.catalog' &&
+            snapshot?.connections.some(
+              (connection) =>
+                connection.billingMode === 'subscription' &&
+                connection.family === event.payload.family,
+            )
+          ) {
+            void refresh();
+            return;
+          }
           if (event.type !== 'chat.turn') return;
           const turn = event.payload;
           if (turn.endedAt) {

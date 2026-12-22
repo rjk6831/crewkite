@@ -35,6 +35,13 @@ type UsageAttempt = {
   running?: Promise<void>;
 };
 type Held = {
+  models?: {
+    connectionId: string;
+    epoch: number;
+    owner: string | number;
+    sha256: string;
+    rows: NonNullable<Awaited<ReturnType<typeof readHomeUsage>>>['models'];
+  };
   signIns: Map<string, SignIn>;
   reads: Map<string, UsageAttempt>;
   /** The identity each connection's home last reported, for the duplicate check. */
@@ -363,6 +370,20 @@ export class OpenAiConnectionCommands {
     return Promise.all(reads).then(() => {});
   }
 
+  /** A different account or client must finish its own read before the picker offers models. */
+  secondOpenAiList(this: Controller, sha256: string | undefined) {
+    const found = held.get(this)?.models;
+    if (!found || found.sha256 !== sha256) return;
+    const current = this.store.connection(found.connectionId);
+    if (
+      current?.readiness !== 'ready' ||
+      this.store.signInEpoch(found.connectionId) !== found.epoch ||
+      this.store.usageOwner(current) !== found.owner
+    )
+      return;
+    return { connectionId: found.connectionId, models: found.rows };
+  }
+
   async readOpenAiConnectionUsage(this: Controller, connection: Connection) {
     const epoch = this.store.signInEpoch(connection.connectionId);
     const directory = mkdtempSync(join(this.home, 'openai-usage-'));
@@ -391,6 +412,13 @@ export class OpenAiConnectionCommands {
           read.credits && { ...read.credits, observedAt: readAt },
         );
       });
+      heldFor(this).models = {
+        connectionId: connection.connectionId,
+        epoch,
+        owner: this.store.usageOwner(current),
+        sha256: launch.sha256,
+        rows: read.models,
+      };
       this.clientCardChanged('openai');
       // A turn on this account closes its usage pair on this reading, whatever read asked for it.
       this.sweepTurnUsage();

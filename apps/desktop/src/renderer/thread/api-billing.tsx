@@ -67,8 +67,9 @@ export function useCrewBilling(
       connectionsChanged();
     }
   }
-  // An account choice is a saved thread's. A new thread names its set on the composer's chip.
-  const set: AccountSet = thread?.accountSet ?? 1;
+  // The chip is a draft's only route. A saved thread has actual assignments. A missing slot
+  // runs on the first sign-in, even if account 2 was added after the person chose set 2.
+  const set: AccountSet = draftBilling?.accountSet?.value ?? 1;
   async function changeAccount(role: ConnectionRole, family: ChatFamily, account: AccountSet) {
     if (!billingTask) return;
     const second = secondAccount(read, family);

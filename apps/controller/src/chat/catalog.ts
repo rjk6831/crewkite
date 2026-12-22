@@ -46,6 +46,7 @@ export type ChatCatalogInput = {
   clients?: Partial<Record<'openai' | 'anthropic', ChatClientResolution>>;
   /** The newest OpenAI model list observed with the client resolved now, or null. */
   openAiModels: readonly ObservedModel[] | null;
+  openAiAccount2?: { connectionId: string; models: readonly ObservedModel[] };
   /** When that list was read. */
   openAiListedAt?: string | null;
   /** The newest OpenAI model read, which a failure leaves without a list of its own. */
@@ -108,7 +109,11 @@ export type CatalogObservation = Pick<
  * CrewKite has not observed stays null or empty. Nothing here starts a provider process.
  */
 export function buildChatCatalog(input: ChatCatalogInput): ChatCatalogRead {
+  const second = input.openAiAccount2;
   return ChatCatalogReadSchema.parse({
+    ...(second
+      ? { openAiAccount2: { connectionId: second.connectionId, ...openAiList(second.models) } }
+      : {}),
     families: [openai(input), anthropic(input), google(input), local(input), xai(input)].map(
       (value) => ({
         ...value,
@@ -142,9 +147,8 @@ function chatFacts(input: ChatCatalogInput, family: 'openai' | 'anthropic') {
   return { writers, ready, reason: chatClientReason(chat) ?? undefined, client: chat.status };
 }
 
-function openai(input: ChatCatalogInput): Entry {
-  const { ready, reason, client } = chatFacts(input, 'openai');
-  const models = (input.openAiModels ?? []).map((value) =>
+function openAiList(rows: readonly ObservedModel[], pinned?: string) {
+  const models = rows.map((value) =>
     chatModel(value.model, value.efforts, value.defaultEffort, {
       hidden: value.hidden,
       label: value.retirementAt
@@ -154,14 +158,26 @@ function openai(input: ChatCatalogInput): Entry {
   );
   // The profile pins a model the client may no longer list. Default to one it does list, and to
   // one it shows in its own picker before a hidden one.
-  const listed =
-    !models.length || models.some((value) => value.model === ready?.model && !value.hidden);
-  const fallback = listed
-    ? ready?.model
-    : (models.find((value) => !value.hidden) ?? models[0]).model;
+  const listed = !models.length || models.some((value) => value.model === pinned && !value.hidden);
+  const fallback = listed ? pinned : (models.find((value) => !value.hidden) ?? models[0]).model;
   // The default model's own report decides, since a thread starts on it. An observation from
   // before the read kept modalities reports nothing.
-  const modalities = input.openAiModels?.find((value) => value.model === fallback)?.inputModalities;
+  const modalities = rows.find((value) => value.model === fallback)?.inputModalities;
+  return {
+    models,
+    defaultModel: fallback ?? null,
+    accepts: modalities
+      ? [
+          ...(modalities.includes('image') ? ['image/*'] : []),
+          ...(modalities.includes('audio') ? ['audio/*'] : []),
+        ]
+      : null,
+  };
+}
+
+function openai(input: ChatCatalogInput): Entry {
+  const { ready, reason, client } = chatFacts(input, 'openai');
+  const { models, defaultModel, accepts } = openAiList(input.openAiModels ?? [], ready?.model);
   // A failed read keeps the last good list. The card says so, or the count would pass an old list
   // off as the answer to the read that just failed.
   const read = input.openAiModelRead;
@@ -172,16 +188,11 @@ function openai(input: ChatCatalogInput): Entry {
     !!read?.reason &&
     Date.parse(read.attemptedAt) > Date.parse(listedAt);
   return {
-    ...entry(input, 'openai', !!ready, reason, models, fallback),
+    ...entry(input, 'openai', !!ready, reason, models, defaultModel ?? undefined),
     ...(client ? { client } : {}),
     ...(kept ? { keptListAt: listedAt } : {}),
     ...credits(input, 'openai'),
-    accepts: modalities
-      ? [
-          ...(modalities.includes('image') ? ['image/*'] : []),
-          ...(modalities.includes('audio') ? ['audio/*'] : []),
-        ]
-      : null,
+    accepts,
   };
 }
 

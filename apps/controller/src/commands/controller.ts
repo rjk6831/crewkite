@@ -1444,12 +1444,8 @@ export class Controller {
       projectPath: (projectId) => this.projectPath(projectId),
       projectNotes: (projectId) => this.projectNotes().texts(projectId),
       writingRules: () => this.store.writingRules(),
-      resolveSelection: (_taskId, selection, mode) =>
-        this.chatSelection(
-          selection,
-          mode === 'recorded' ? this.chatCatalog('recorded').families : undefined,
-        ),
-      catalog: () => this.chatCatalog(),
+      resolveSelection: (_taskId, selection, families) => this.chatSelection(selection, families),
+      catalog: (_taskId, mode) => this.chatCatalog(mode),
       localContext: (model) => this.localContext(model),
       // A start at reset reads the window again before it runs anything. Local has no window.
       refreshUsage: async (family) => {
@@ -1671,6 +1667,7 @@ export class Controller {
     return buildChatCatalog({
       profiles: profiles.map((profile) => profile.facts),
       openAiModels: openAiList?.models ?? null,
+      openAiAccount2: this.secondOpenAiList(openAi?.client?.sha256),
       openAiListedAt: openAiList?.observedAt ?? null,
       openAiModelRead,
       // A controller built with fixed profiles and no chat resolver lets those profiles decide.
@@ -2388,6 +2385,7 @@ export class Controller {
       // cloud family also takes an ID the list does not hold, since the person can type one and
       // the client rejects it on the first turn. A Local model has to be on this computer.
       if (models.length && !model && selection.family === 'local') return null;
+      if (selection.family === 'openai' && selection.effort === 'persistent' && !model) return null;
       if (model && selection.effort !== 'default' && !model.efforts.includes(selection.effort))
         return null;
       // A thread saved with Default on a model that lists levels runs at the preselected level,
