@@ -1365,14 +1365,16 @@ export function App() {
             >
               Threads appear after the desktop connects to its controller.
             </Empty>
-            <button
-              type="button"
-              className="button secondary"
-              onClick={() => void workspace.reconnect()}
-            >
-              <RefreshCw size={14} />
-              Retry connection
-            </button>
+            {(connection === 'offline' || (connection === 'connected' && workspaceError)) && (
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => void workspace.reconnect()}
+              >
+                <RefreshCw size={14} />
+                Retry connection
+              </button>
+            )}
           </div>
         ) : page === 'recipes' && workspace.source ? (
           <RecipesPage

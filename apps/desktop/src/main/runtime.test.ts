@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { ChildProcess, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -17,6 +17,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { encodeFrame, FrameDecoder } from '@crewkite/client';
@@ -27,10 +28,47 @@ import {
   offlineNotice,
   resolveRuntime,
   secondLaunchMessage,
+  waitForController,
 } from './runtime.ts';
 
 const app = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 const node = realpathSync(process.execPath);
+
+test('a slow controller can finish opening once, including after the retry button appears', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const delay of [16_000, 60_000]) {
+    const child = new ChildProcess();
+    const output = new PassThrough();
+    child.stdout = output;
+    let retries = 0;
+    const opening = waitForController(child, 'workspace', () => retries++);
+    t.mock.timers.tick(delay);
+    if (delay === 60_000) await assert.rejects(opening, /did not become ready/);
+    output.write('Controller rea');
+    assert.equal(retries, 0);
+    output.write('dy at fixture\n');
+    output.end('Controller ready at fixture\n');
+    if (delay === 16_000) await opening;
+    assert.equal(retries, delay === 60_000 ? 1 : 0);
+  }
+});
+
+test('quitting during the first endpoint check cancels the launch', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'crewkite-quit-opening-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const desktop = new DesktopController({
+    root: home,
+    home,
+    profile: join(home, 'profile'),
+    node,
+    mode: 'workspace',
+    controller: join(home, 'unused.mjs'),
+  });
+  const opening = desktop.connect();
+  await desktop.close();
+  await assert.rejects(opening, /desktop is closing/);
+  assert.equal(desktop.client, null);
+});
 
 test('installed runtime refuses each changed executable or helper source before creating state', (t) => {
   const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-runtime-hashes-')));

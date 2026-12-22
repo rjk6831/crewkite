@@ -74,7 +74,7 @@ const validVerificationId = (value: unknown): value is string =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const applied = (result: CommandResult) =>
   result.outcome === 'applied' || result.outcome === 'already-applied';
-export async function installBridge(
+export function installBridge(
   window: BrowserWindow,
   controller: DesktopController,
   storage: SecretStorage = safeStorage,
@@ -874,7 +874,8 @@ export async function installBridge(
   });
   ipcMain.handle('crewkite:reconnect', async (event) => {
     assertSender(event, window);
-    if (!client) await connect();
+    if (opening) await opening;
+    else if (!client) await attach();
     else await client.connect();
     assertSender(event, window);
   });
@@ -882,16 +883,29 @@ export async function installBridge(
     listening = false;
   });
   window.once('closed', () => {
+    controller.onLateReady = undefined;
     verifications.get(window)?.abort.abort();
     capture.close();
     files.close();
     for (const channel of handlers) ipcMain.removeHandler(`crewkite:${channel}`);
   });
+  // Retry and a late ready line can arrive together. Only one caller installs the subscription.
+  let opening: Promise<void> | undefined;
+  function attach() {
+    opening ??= connect().finally(() => {
+      opening = undefined;
+    });
+    return opening;
+  }
   async function connect() {
     try {
+      connection = { kind: 'connection', state: 'connecting', reconnectAvailable: false };
+      notice(connection);
       receipts.load();
       client = await controller.connect();
+      if (window.isDestroyed()) return;
       await handOver().catch(() => {});
+      if (window.isDestroyed()) return;
       client.onConnection((state) => {
         connection = { kind: 'connection', state, reconnectAvailable: state === 'offline' };
         notice(connection);
@@ -935,5 +949,8 @@ export async function installBridge(
       notice(connection);
     }
   }
-  await connect();
+  controller.onLateReady = () => {
+    if (!client && !window.isDestroyed()) void attach();
+  };
+  void attach();
 }

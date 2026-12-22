@@ -142,7 +142,7 @@ async function start() {
       clearTimeout(settle);
       if (window && !window.isDestroyed()) bounds.save(window.getNormalBounds());
     });
-    await installBridge(window, controller);
+    installBridge(window, controller);
     installThreadAttention(window);
     installOnboarding(window, new OnboardingStore(paths.profile));
     checkForUpdates = installUpdateChecks(window, paths.profile).check;

@@ -275,15 +275,65 @@ export async function secondLaunchMessage(paths: Pick<RuntimePaths, 'home' | 'ro
   return ALREADY_OPEN;
 }
 
+/** Only a ready line from the child we started can reopen a timed out connection. */
+export function waitForController(
+  child: ChildProcess,
+  mode: RuntimePaths['mode'],
+  onLateReady?: () => void,
+) {
+  return new Promise<void>((resolveReady, reject) => {
+    const readyLine = mode === 'demo' ? 'CREWKITE_CONTROLLER_READY' : 'Controller ready at ';
+    let output = '';
+    let finished = false;
+    let timedOut = false;
+    const finish = (error?: Error) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else if (timedOut) onLateReady?.();
+      else resolveReady();
+    };
+    // Give the window a way out if startup stalls. A busy machine can still finish the same
+    // launch later, so keep listening for its ready line until it exits or exceeds the bound.
+    const timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error('The controller did not become ready. Check its owner and home.'));
+    }, 60_000);
+    child.stdout?.on('data', (bytes: Buffer) => {
+      if (finished) return;
+      output += bytes.toString('utf8');
+      if (output.length > 4096)
+        finish(new Error('The controller startup output exceeded its bound.'));
+      else if (
+        output
+          .split('\n')
+          .some(
+            (line) => line === readyLine || (readyLine.endsWith(' ') && line.startsWith(readyLine)),
+          )
+      )
+        finish();
+    });
+    child.stderr?.on('data', () => {});
+    child.once('error', () => finish(new Error('The standalone controller could not start.')));
+    child.once('exit', () =>
+      finish(new Error('The controller refused startup. Another process may own this home.')),
+    );
+  });
+}
+
 export class DesktopController {
+  onLateReady?: () => void;
   readonly paths: RuntimePaths;
   client: ControllerClient | null = null;
   private child: ChildProcess | null = null;
+  private closed = false;
   private starting: Promise<ControllerClient> | null = null;
   constructor(paths: RuntimePaths) {
     this.paths = paths;
   }
   connect(): Promise<ControllerClient> {
+    if (this.closed) return Promise.reject(new Error('The desktop is closing.'));
     if (this.starting) return this.starting;
     if (this.client) return this.client.connect().then(() => this.client as ControllerClient);
     this.starting = this.open().finally(() => {
@@ -304,77 +354,50 @@ export class DesktopController {
     }
   }
   private async open() {
+    let client: ControllerClient;
     try {
-      this.client = await this.endpoint();
-      return this.client;
+      client = await this.endpoint();
     } catch (error) {
       if (error instanceof IncompatibleController) throw error;
+      if (this.closed) throw new Error('The desktop is closing.');
+      await this.start();
+      if (this.closed) throw new Error('The desktop is closing.');
+      client = await this.endpoint();
     }
-    await this.start();
-    this.client = await this.endpoint();
-    return this.client;
+    if (this.closed) {
+      client.close();
+      throw new Error('The desktop is closing.');
+    }
+    this.client = client;
+    return client;
   }
   private start(): Promise<void> {
     if (this.child && this.child.exitCode === null && this.child.signalCode === null)
       return Promise.reject(new Error('The owned controller is still starting.'));
-    return new Promise((resolveReady, reject) => {
-      const child = spawn(this.paths.node, [this.paths.controller], {
-        cwd: this.paths.root,
-        env: {
-          ...checkEnvironment(),
-          PATH: controllerPath(process.env.PATH, process.platform),
-          HOME: process.env.HOME,
-          TMPDIR: process.env.TMPDIR,
-          CODEX_HOME: process.env.CODEX_HOME,
-          CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
-          LANG: 'en_US.UTF-8',
-          CREWKITE_HOME: this.paths.home,
-          CREWKITE_PROFILE: this.paths.profile,
-          CREWKITE_INSTALLED_STATE_ROOT: this.paths.installedStateRoot,
-          CREWKITE_FIXTURE_IDENTITY:
-            this.paths.mode === 'demo' && process.env.CREWKITE_FIXTURE_IDENTITY === '1'
-              ? '1'
-              : undefined,
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      this.child = child;
-      console.log(`Controller PID: ${child.pid ?? 'starting'}`);
-      const readyLine =
-        this.paths.mode === 'demo' ? 'CREWKITE_CONTROLLER_READY' : 'Controller ready at ';
-      let output = '';
-      let finished = false;
-      const finish = (error?: Error) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolveReady();
-      };
-      const timer = setTimeout(
-        () => finish(new Error('The controller did not become ready. Check its owner and home.')),
-        10000,
-      );
-      child.stdout?.on('data', (bytes: Buffer) => {
-        if (finished) return;
-        output += bytes.toString('utf8');
-        if (output.length > 4096)
-          finish(new Error('The controller startup output exceeded its bound.'));
-        else if (
-          output
-            .split('\n')
-            .some(
-              (line) =>
-                line === readyLine || (readyLine.endsWith(' ') && line.startsWith(readyLine)),
-            )
-        )
-          finish();
-      });
-      child.stderr?.on('data', () => {});
-      child.once('error', () => finish(new Error('The standalone controller could not start.')));
-      child.once('exit', () =>
-        finish(new Error('The controller refused startup. Another process may own this home.')),
-      );
+    const child = spawn(this.paths.node, [this.paths.controller], {
+      cwd: this.paths.root,
+      env: {
+        ...checkEnvironment(),
+        PATH: controllerPath(process.env.PATH, process.platform),
+        HOME: process.env.HOME,
+        TMPDIR: process.env.TMPDIR,
+        CODEX_HOME: process.env.CODEX_HOME,
+        CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+        LANG: 'en_US.UTF-8',
+        CREWKITE_HOME: this.paths.home,
+        CREWKITE_PROFILE: this.paths.profile,
+        CREWKITE_INSTALLED_STATE_ROOT: this.paths.installedStateRoot,
+        CREWKITE_FIXTURE_IDENTITY:
+          this.paths.mode === 'demo' && process.env.CREWKITE_FIXTURE_IDENTITY === '1'
+            ? '1'
+            : undefined,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    this.child = child;
+    console.log(`Controller PID: ${child.pid ?? 'starting'}`);
+    return waitForController(child, this.paths.mode, () => {
+      if (this.child === child) this.onLateReady?.();
     });
   }
   resetClient() {
@@ -382,6 +405,8 @@ export class DesktopController {
     this.client = null;
   }
   async close() {
+    this.closed = true;
+    this.onLateReady = undefined;
     this.client?.close();
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
