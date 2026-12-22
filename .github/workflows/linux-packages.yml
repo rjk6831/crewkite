@@ -16,26 +16,32 @@ permissions:
   contents: read
 
 jobs:
-  package:
-    name: linux package (${{ matrix.arch }})
+  # Run the same three shards as CI on each architecture. Both package jobs wait for every shard.
+  source:
+    name: linux tests (${{ matrix.arch }}, shard ${{ matrix.shard }} of 3)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
+        arch: [x64, arm64]
+        shard: [1, 2, 3]
+        include: &runners
           - arch: x64
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
-      - name: Check reviewed prerequisites
+      - &inputs
+        name: Check reviewed prerequisites
         env:
           INPUTS_URL: ${{ inputs.inputs_url }}
           INPUTS_SHA256: ${{ inputs.inputs_sha256 }}
@@ -50,7 +56,8 @@ jobs:
           test -f "internal/tools/linux-${{ matrix.arch }}.json"
       # The input archive pins the Node archive digest. The archive comes from the Node project
       # and is refused unless it matches that pin. Staging checks the binary pin as well.
-      - name: Fetch the pinned Node runtime
+      - &runtime
+        name: Fetch the pinned Node runtime
         run: |
           set -euo pipefail
           name="node-v24.22.0-linux-${{ matrix.arch }}"
@@ -62,21 +69,48 @@ jobs:
           printf '%s  %s\n' "$want" "internal/tools/$name.tar.xz" | sha256sum --check
           if [ ! -d "internal/tools/$name" ]; then tar -xJf "internal/tools/$name.tar.xz" -C internal/tools; fi
           test -f scripts/package-linux-smoke.mjs || { echo 'Native renderer, sandbox and Fedora install qualification runner is required.' >&2; exit 1; }
-      - name: Install package tools
+      - &tools
+        name: Install package tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes rpm xvfb binutils libgtk-3-0t64 libnss3 libasound2t64 libgbm1
           { cat /etc/os-release; uname -a; dpkg-deb --version; rpm --version; readelf --version; } > internal/evidence/tool-versions.txt
-      - name: Install frozen dependencies
+      - &dependencies
+        name: Install frozen dependencies
         run: |
           npm install --prefix "$RUNNER_TEMP/crewkite-tools" --no-package-lock pnpm@12.11.2
           echo "$RUNNER_TEMP/crewkite-tools/node_modules/.bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/crewkite-tools/node_modules/.bin/pnpm" install --frozen-lockfile --ignore-scripts
-      - name: Install pinned desktop runtime
+      - &desktop
+        name: Install pinned desktop runtime
         run: pnpm desktop:install
+      - name: Run test shard
+        timeout-minutes: 12
+        run: pnpm test
+        env:
+          CREWKITE_TEST_SHARD: ${{ matrix.shard }}/3
+          PROVENANCE_PATTERN: ${{ vars.PROVENANCE_PATTERN }}
+
+  package:
+    name: linux package (${{ matrix.arch }})
+    needs: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *runners
+    steps:
+      - *checkout
+      - *node
+      - *inputs
+      - *runtime
+      - *tools
+      - *dependencies
+      - *desktop
       - name: Check source
         timeout-minutes: 12
-        run: pnpm lint && pnpm types && pnpm policy && pnpm test && pnpm build
+        run: pnpm lint && pnpm types && pnpm policy && pnpm build
         env:
           PROVENANCE_PATTERN: ${{ vars.PROVENANCE_PATTERN }}
       - name: Build and inspect native packages
@@ -101,11 +135,12 @@ jobs:
 
   required:
     if: always()
-    needs: [package]
+    needs: [source, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Both native architectures passed
         env:
-          RESULT: ${{ needs.package.result }}
-        run: test "$RESULT" = success
+          TESTS: ${{ needs.source.result }}
+          PACKAGES: ${{ needs.package.result }}
+        run: test "$TESTS" = success && test "$PACKAGES" = success
