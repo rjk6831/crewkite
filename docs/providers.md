@@ -175,7 +175,7 @@ I use a separate [Gemini API key](https://aistudio.google.com/docs/api-key) for 
 
 I estimate spend at [standard paid rates](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite) checked on 12 December 2026. Per million tokens I count $0.30 for input, $0.03 for cached input and $2.50 for output including thinking. Missing or inconsistent counts leave the turn unreported. An unreported turn adds nothing to the local budget. Free quota can cover a turn that shows a dollar estimate. The estimate still counts toward local budgets. Check actual charges in your Google project.
 
-Keep connected starts on. Restart checks the saved key again. Disconnect keeps the assignment and Keychain item. Run `crewkite connections check <connection-id>` to reconnect. Forget removes both. [Proposed ADR 0080](adr/0080-google-api-session.md) explains the tradeoff. I have checked the route with offline replies only.
+Keep connected starts on. Restart checks the saved key again. Disconnect keeps the assignment and Keychain item. Run `crewkite connections check <connection-id>` to reconnect. Forget removes both. [Proposed ADR 0080](adr/0080-google-api-session.md) explains the tradeoff. My [signed Mac check](releases.md#version-110-candidate) covered one Free Tier text reply, restart and removal.
 
 #### Google and your account
 
@@ -355,7 +355,7 @@ I checked the following primary-source guidance on 17 October 2026 and reviewed 
 |--------|-----------------------|----------|
 | OpenAI | Bounded local native file and repository work | The [app-server authentication guidance](https://learn.chatgpt.com/docs/app-server#auth-endpoints) permits continued use by local or open-source applications. It recommends migration to Sign in with ChatGPT and excludes commercial or hosted services from app-server authentication. |
 | Anthropic | Bounded local native single-file work | The [native-binary policy](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products) permits end users to sign in with their own subscription under its product conditions. The [7 October update](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) preserves subscription-limit use of the Agent SDK, `claude -p` and third-party apps. |
-| Google API | Text replies on one explicitly assigned project key | [API terms and setup](#google-api-connection). Tested offline only. |
+| Google API | Text replies on one explicitly assigned project key | [Setup](#google-api-connection). One Free Tier turn on Apple Silicon. Paid use remains untested. |
 | Google | Chat and bounded file edits through the published ACP agent, with a separate quota reader | The [Additional Terms](https://antigravity.google/terms/) allow a third-party ACP interface to the unmodified agent. See [Google and your account](#google-and-your-account). |
 | Local | Explicit loopback setup, observed model selection and bounded file proposals | The dated evidence below covers useful file work by one exact runtime and model. Discovery installs or loads no model; other models, roles and cancellation behavior retain their own measurements. |
 

@@ -104,7 +104,7 @@ Google permits third-party interfaces to its unmodified agent over ACP. Connect 
 
 The [roadmap](docs/roadmap.md) tracks work after 1.1.0. Checklist work for loops and report runs are in the build and switched off.
 
-- Live qualification of the [Google API connection](docs/providers.md#google-api-connection) and the full model list for Anthropic.
+- Check the [Google API connection](docs/providers.md#google-api-connection) on a paid project and qualify the full model list for Anthropic.
 - Qualify Grok Build live on macOS and Linux.
 - Windows, once the port above is done.
 - Google on Linux, plus Linux task writers, formatting and verification.

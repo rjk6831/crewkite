@@ -21,4 +21,4 @@ The subscription agent has no use for a project key. I send it in a header to on
 
 Keep connected starts on. Restart checks the saved key again before the connection can run. Disconnect drops the working copy and leaves the assignment in place. Forget removes the Keychain item and the assignment. If Keychain refuses removal, I keep the connection record so I can retry.
 
-The terminal and controller handle the key in memory. I cannot protect it from another process running as me. I have checked the [Google API connection](../providers.md#google-api-connection) with synthetic keys. The signed package still needs a live check.
+The terminal and controller handle the key in memory. I cannot protect it from another process running as me. My [signed Mac check](../releases.md#version-110-candidate) covered one Free Tier reply and the saved key through restart, Disconnect and Forget. Paid use remains untested.
