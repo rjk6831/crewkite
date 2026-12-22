@@ -39,7 +39,7 @@ const DIAL_LIMIT = 3;
 /** The gauge cards the Usage page and the thread inspector both show. */
 export function usageCards(
   scopes: readonly UsageGaugeCard[],
-  snapshot: Pick<Snapshot, 'usageReaders'>,
+  snapshot: Pick<WorkspaceState, 'usageReaders' | 'providerConnections'>,
   nowMs: number,
 ): UsageCard[] {
   const cards: UsageCard[] = scopes.map((scope) => {
@@ -64,8 +64,11 @@ export function usageCards(
       emptyText: 'No usage observations.',
     };
   });
-  const nativeQuota = anthropicUsageCard(snapshot, nowMs);
-  if (nativeQuota) cards.push(nativeQuota);
+  // A previous build could save a reading before this workspace connected the client.
+  if (snapshot.providerConnections?.connectedOnce.includes('anthropic') !== false) {
+    const nativeQuota = anthropicUsageCard(snapshot, nowMs);
+    if (nativeQuota) cards.push(nativeQuota);
+  }
   return cards;
 }
 
@@ -118,7 +121,13 @@ const hasReadings = (card: UsageCard) => allReadings(card).length > 0;
 export function inspectorCards(
   header: Pick<
     WorkspaceState,
-    'routes' | 'usage' | 'usageReaders' | 'googleMetadataHolds' | 'localHardware' | 'localSetup'
+    | 'routes'
+    | 'usage'
+    | 'usageReaders'
+    | 'providerConnections'
+    | 'googleMetadataHolds'
+    | 'localHardware'
+    | 'localSetup'
   >,
   catalog: ChatCatalogRead | null,
   read: ConnectionsRead | null,

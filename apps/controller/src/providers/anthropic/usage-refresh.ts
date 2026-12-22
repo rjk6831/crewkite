@@ -601,6 +601,8 @@ export class AnthropicUsageRefresh {
           () => undefined,
           () => undefined,
         );
+      // An installed client can already be signed in before this workspace ever connects it.
+      if (!this.options.store.hasConnectedOnce('anthropic')) return;
       if (this.blocker() || this.options.blocked() || this.peerBusy()) return;
       const binding = this.binding();
       if (!binding) return;

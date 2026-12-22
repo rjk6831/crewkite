@@ -434,8 +434,10 @@ for (const primary of ['reported', 'unavailable', 'cooldown']) {
     await controller.anthropicConnectionUsage().readAll();
     assert.deepEqual(controller.store.connectionUsage(), []);
     clock.advance(30_000);
-    if (primary === 'cooldown')
+    if (primary === 'cooldown') {
+      controller.store.transaction(() => controller.store.markConnectedOnce('anthropic'));
       await controller.anthropicUsage().refreshWhenDue('cmd_01KA0000000000000000000081');
+    }
     clock.advance(30_000);
     const refreshed = await run('RefreshAnthropicUsage', {});
     assert.equal(

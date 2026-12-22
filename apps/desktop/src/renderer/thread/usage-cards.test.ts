@@ -142,6 +142,18 @@ test('an earlier sign-in with extra usage and no windows cannot supply current c
       },
     ],
   });
+  const disconnected = inspectorCards(
+    {
+      routes: [],
+      usage: [],
+      usageReaders: [reader],
+      providerConnections: { connectedOnce: [], openAiSignIn: { state: 'idle', url: null } },
+    },
+    null,
+    null,
+    Date.parse(DEMO_TIME),
+  );
+  assert.deepEqual(disconnected.groups, [], 'an unconnected client can have an old reading');
   for (const live of [true, false]) {
     const { groups } = inspectorCards(
       {

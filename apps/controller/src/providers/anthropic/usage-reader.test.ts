@@ -680,6 +680,7 @@ function refreshFixture(
 
 test('a usage read needs no consent and survives retries and reopen, and a turn replaces only its windows', async (t) => {
   const f = refreshFixture(t);
+  f.controller.store.transaction(() => f.controller.store.markConnectedOnce('anthropic'));
   const whenDue = () => f.controller.anthropicUsage().refreshWhenDue(f.command().key);
   const turn = (windows: ReturnType<typeof usageWindow>[]) =>
     f.controller.anthropicUsage().recordTurnReading({
@@ -1108,6 +1109,7 @@ function updateFixture(t: TestContext) {
     },
   };
   const controller = new Controller(options);
+  controller.store.transaction(() => controller.store.markConnectedOnce('anthropic'));
   t.after(async () => {
     await controller.close();
     rmSync(root, { recursive: true, force: true });
@@ -1194,8 +1196,26 @@ test('a quota read that started no process ends quiescent and the next read runs
   assert.equal((await f.refresh()).outcome, 'applied');
 });
 
+test('automatic allowance reads start at Connect and end at Disconnect', async (t) => {
+  const f = refreshFixture(t);
+  const { store } = f.controller;
+  for (const state of ['new', 'connected', 'disconnected']) {
+    if (state === 'connected') store.transaction(() => store.markConnectedOnce('anthropic'));
+    if (state === 'disconnected') store.transaction(() => store.forgetConnectedOnce('anthropic'));
+    f.clock.advance(300_000);
+    f.timers
+      .filter((timer) => timer.milliseconds >= 60_000)
+      .at(-1)
+      ?.work();
+    while (f.status()?.readState === 'intent' || f.status()?.readState === 'owned')
+      await new Promise(setImmediate);
+    assert.equal(f.calls(), state === 'new' ? 0 : 1, state);
+  }
+});
+
 test('the gauge reads every five minutes while no Anthropic turn runs', async (t) => {
   const f = refreshFixture(t);
+  f.controller.store.transaction(() => f.controller.store.markConnectedOnce('anthropic'));
   // The reader's own timers stay under a minute. The periodic read is the one at a minute or more.
   const periodic = () => f.timers.filter((timer) => timer.milliseconds >= 60_000);
   const read = async () => {
