@@ -286,11 +286,15 @@ export class GoogleApi {
         'The Google API connection takes text only.',
         'Remove the attachments to send.',
       );
+    // Scratch and attachment paths can include the Mac login. The text route cannot open them.
+    const part = (text: string) => ({
+      text: request.work.home ? text.replaceAll(`${request.work.home}/`, '[CrewKite]/') : text,
+    });
     const contents = request.history.map((entry) => ({
       role: entry.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: entry.text }],
+      parts: [part(entry.text)],
     }));
-    contents.push({ role: 'user', parts: [{ text: request.prompt }] });
+    contents.push({ role: 'user', parts: [part(request.prompt)] });
     const response = await this.fetch(`${endpoint}:generateContent`, {
       method: 'POST',
       signal,
@@ -300,7 +304,7 @@ export class GoogleApi {
         contents,
         systemInstruction: {
           parts: [
-            { text: request.systemContext },
+            part(request.systemContext),
             { text: 'Answer in text only. You have no tools or file access.' },
           ],
         },

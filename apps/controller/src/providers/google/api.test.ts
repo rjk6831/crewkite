@@ -32,8 +32,9 @@ const metadata = () =>
 
 test('only an explicitly assigned Google API turn spends on its own connection', async (t) => {
   const calls: string[] = [];
+  let body = '';
   const vault = fixtureKeys();
-  const { controller, command, draft } = await setup(t, {
+  const { controller, command, draft, directory } = await setup(t, {
     googleProjectKeys: vault,
     googleApiFetch: async (url, init) => {
       assert.equal(new Headers(init.headers).get('x-goog-api-key'), key);
@@ -41,7 +42,7 @@ test('only an explicitly assigned Google API turn spends on its own connection',
       assert.equal(String(init.body).includes(key), false);
       calls.push(String(url));
       if (init.method === 'GET') return metadata();
-      assert.match(String(init.body), /Explain the total/);
+      body = String(init.body);
       return Response.json({
         candidates: [
           {
@@ -116,6 +117,8 @@ test('only an explicitly assigned Google API turn spends on its own connection',
   assert.equal((await send()).outcome, 'applied');
   const turn = await ended;
   assert.equal(turn.connectionId, connectionId);
+  assert.match(body, /Explain the total/);
+  assert.equal(body.includes(directory), false, 'the text API has no use for the controller path');
   const events = JSON.stringify(controller.store.eventsAfter('0'));
   assert.deepEqual(
     agentEvents(controller).flatMap((e) =>
