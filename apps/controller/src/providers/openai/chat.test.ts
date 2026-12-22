@@ -42,7 +42,7 @@
 //
 // A request refused with -32600 or -32602 over a field CrewKite can drop (thread/start ephemeral
 // and serviceTier, thread/resume excludeTurns and serviceTier, turn/start effort) goes again once
-// without it.
+// without it. Persistent requires both the requested model and the effort.
 //
 // Server to client:
 //   {"id":n,"result":...} or {"id":n,"error":{"code":C,"message":S}}
@@ -287,6 +287,7 @@ input.on('line', (line) => {
   const profile = value.params?.config?.default_permissions;
   const applied = profile ? { activePermissionProfile: given.profile === null ? undefined : { id: given.profile ?? profile, extends: null }, sandbox: { type: 'readOnly', networkAccess: false } } : { sandbox: { type: 'futureSandbox' } };
   if (value.method === 'thread/start') result = { thread: { id: threadId, preview: '' }, model: value.params.model, reasoningEffort: 'medium', ...applied, ...(scenario === 'ignored-policy' ? { approvalPolicy: 'never' } : {}) };
+  if (value.method === 'thread/start' && scenario === 'another-model') result.model = 'other';
   if (value.method === 'thread/resume') {
     threadId = value.params.threadId;
     result = { thread: { id: threadId }, ...applied };
@@ -1349,6 +1350,29 @@ test('a thread that opens under another profile runs the read-only turn on the p
       [
         `Codex opened the thread under ${profile ? `the ${profile} profile` : 'no named profile'}, so this read-only turn reads through the plain read-only sandbox and CrewKite checks each command first.`,
       ],
+    );
+  }
+});
+
+test('Persistent stops if the client changes the model or refuses the effort', async () => {
+  const error = { code: -32602, message: 'effort is not supported' };
+  for (const scenario of ['reply', 'no-effort', 'another-model']) {
+    const run = turn(scenario === 'no-effort' ? 'reply' : scenario, {
+      effort: 'persistent',
+      detail:
+        scenario === 'no-effort'
+          ? { refuse: { method: 'turn/start', field: 'effort', error } }
+          : {},
+    });
+    const result = await run.settled();
+    assert.equal(result.stopReason, scenario === 'reply' ? 'done' : 'error', scenario);
+    assert.deepEqual(
+      run
+        .frames()
+        .filter((frame) => frame.method === 'turn/start')
+        .map((frame) => frame.params.effort),
+      scenario === 'another-model' ? [] : ['persistent'],
+      scenario,
     );
   }
 });
