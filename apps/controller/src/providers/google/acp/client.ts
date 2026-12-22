@@ -487,6 +487,10 @@ function boundedJson(value: unknown) {
     if (!item || ++count > 8192 || item.depth > 24) throw new AcpError('output-limit');
     if (typeof item.value === 'string' && !item.value.isWellFormed())
       throw new AcpError('protocol');
+    // Grok sends a command's output as one number per byte. Plain numbers hold no keys or nesting
+    // to check, and the 1 MiB read cap bounds how many fit, so the array counts as one value.
+    if (Array.isArray(item.value) && item.value.every((child) => typeof child === 'number'))
+      continue;
     if (item.value && typeof item.value === 'object') {
       for (const [key, child] of Object.entries(item.value)) {
         if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new AcpError('protocol');
