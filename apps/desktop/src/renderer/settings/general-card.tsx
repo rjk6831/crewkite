@@ -76,7 +76,7 @@ function ModelSelect({
       {autoText !== undefined && <option value={auto}>{autoText}</option>}
       {value && listed < 0 && (
         <option value={saved_}>
-          {familyName(value.family)} · {value.model} (not available now)
+          {familyName(value.family)} · {value.model} (not listed)
         </option>
       )}
       {families.map((entry) => (
