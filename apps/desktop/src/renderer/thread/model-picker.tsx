@@ -196,7 +196,7 @@ export function ModelPicker({
     if (!open) return;
     const close = (event: Event) => {
       if (event instanceof KeyboardEvent) {
-        if (event.key !== 'Escape') return;
+        if (event.key !== 'Escape' || event.isComposing) return;
         // Claimed here so the inspector, which listens after this, stays open for this press.
         event.preventDefault();
         setOpen(false);
@@ -338,6 +338,13 @@ export function ModelPicker({
             // Local models must be on this computer, so only the cloud clients take a typed ID.
             const typable = family.family !== 'local';
             const id = draft.trim();
+            const validId = MODEL_ID.test(id);
+            const selectId = () => {
+              if (!validId) return;
+              onSelect({ family: family.family, model: id, effort: 'default' });
+              setOpen(false);
+              trigger.current?.focus();
+            };
             // A legacy model the thread already runs on stays in view with the group folded.
             const kept = older.filter(
               (model) => selection?.family === family.family && selection.model === model.model,
@@ -406,15 +413,7 @@ export function ModelPicker({
                       {groups.typed && <Check size={14} aria-hidden="true" />}
                     </button>
                     {typing === family.family && family.connected && (
-                      <form
-                        className="th-menu-id"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          if (!MODEL_ID.test(id)) return;
-                          onSelect({ family: family.family, model: id, effort: 'default' });
-                          setOpen(false);
-                        }}
-                      >
+                      <div className="th-menu-id">
                         <input
                           aria-label={`${familyName(family.family)} model ID`}
                           value={draft}
@@ -424,13 +423,18 @@ export function ModelPicker({
                           // biome-ignore lint/a11y/noAutofocus: the row was opened to type here
                           autoFocus
                           onChange={(event) => setDraft(event.target.value)}
-                          // Arrow, Home and End move the caret here, not the menu focus.
-                          onKeyDown={(event) => event.stopPropagation()}
+                          // The composer owns the form. Enter here must leave its draft alone.
+                          onKeyDown={(event) => {
+                            event.stopPropagation();
+                            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                            event.preventDefault();
+                            selectId();
+                          }}
                         />
-                        <button type="submit" disabled={!MODEL_ID.test(id)}>
+                        <button type="button" disabled={!validId} onClick={selectId}>
                           Use
                         </button>
-                      </form>
+                      </div>
                     )}
                   </>
                 )}
