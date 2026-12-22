@@ -1093,7 +1093,7 @@ export function spendText(spend: Spend | null): string {
   return [
     spend.reported && `${money(spend.reported)} reported`,
     spend.estimated &&
-      `${money(spend.estimated)} estimated${spend.estimated.basis === 'price-table' ? ` from ${day(spend.estimated.at)} prices` : ''}`,
+      `${estimateText(spend.estimated)} estimated${spend.estimated.basis === 'price-table' ? ` from ${day(spend.estimated.at)} prices` : ''}`,
     turns > 0 && `${CONNECTION_COPY.spendNotReported} for ${turns} turn${turns === 1 ? '' : 's'}`,
   ]
     .filter(Boolean)
@@ -1128,6 +1128,24 @@ const wholeDollars = (micros: number) =>
   micros > 0 && micros < 1_000_000
     ? '<$1'
     : `$${Math.floor(micros / 1_000_000).toLocaleString('en-US')}`;
+
+// A one-cent budget needs a smaller unit than a whole dollar. Keep the same round-down rule.
+function estimateText(value: Money) {
+  const { amountMicros, currency } = value;
+  return currency === 'USD' && amountMicros >= 10_000 && amountMicros < 1_000_000
+    ? budgetDollars(Math.floor(amountMicros / 10_000) * 10_000)
+    : money(value);
+}
+
+function estimatedDollars(micros: number) {
+  if (micros > 0 && micros < 10_000)
+    return { short: '<$0.01', long: 'Under $0.01', amount: 'Under $0.01' };
+  const amount =
+    micros > 0 && micros < 1_000_000
+      ? estimateText({ amountMicros: micros, currency: 'USD' })
+      : wholeDollars(micros);
+  return { short: `~${amount}`, long: `About ${amount}`, amount };
+}
 
 /** The day the month after `month` (YYYY-MM) starts, such as "1 January". */
 export function nextMonthStart(month: string): string {
@@ -1211,8 +1229,7 @@ export function capBudgetState(read: ConnectionsRead | null): ApiBudgetState {
 /**
  * One API cell's figure. `forms` runs from the fullest to the shortest, and a cell draws the first
  * that fits before it truncates. `long` is the hover sentence. A budget shows as spend over budget
- * with a fill. An estimate reads in whole dollars with a tilde, and turns nobody priced read as a
- * count, never as $0. Nothing here is a percent of an allowance or joins a subscription.
+ * with a fill. Estimates below a dollar keep the cents. Turns nobody priced read as a count.
  */
 export function apiFigure(state: ApiBudgetState): {
   forms: string[];
@@ -1224,9 +1241,9 @@ export function apiFigure(state: ApiBudgetState): {
   const { spend, counted, budget, cap, capCounted, month } = state;
   const turns = spend?.unreportedTurns ?? 0;
   const priced = !!spend && (spend.reported !== null || spend.estimated !== null);
-  const estimated = !!spend?.estimated;
+  const estimated = spend?.estimated && estimatedDollars(counted);
   const amount = estimated
-    ? `~${wholeDollars(counted)}`
+    ? estimated.short
     : priced
       ? money({ amountMicros: counted, currency: 'USD' })
       : '$0';
@@ -1250,9 +1267,9 @@ export function apiFigure(state: ApiBudgetState): {
       : !priced
         ? `${turns} turn${turns === 1 ? '' : 's'} ${when}`
         : spend.reported && spend.estimated
-          ? `${money({ amountMicros: countedMicros({ ...spend, estimated: null }), currency: 'USD' })} reported and about ${wholeDollars(countedMicros({ ...spend, reported: null }))} ${basis} ${when}`
+          ? `${money(spend.reported)} reported and ${estimateText(spend.estimated)} ${basis} ${when}`
           : estimated
-            ? `About ${wholeDollars(counted)} ${when}, ${basis}`
+            ? `${estimated.long} ${when}, ${basis}`
             : `${amount} ${when}`,
     turns > 0 &&
       `${CONNECTION_COPY.spendNotReported} by the client${priced ? ` for ${turns} turn${turns === 1 ? '' : 's'}` : ''}`,
@@ -1287,7 +1304,11 @@ export function budgetLine(state: ApiBudgetState, what: 'budget' | 'cap' = 'budg
   const unpriced = state.spend !== null && state.counted === 0 && state.spend.unreportedTurns > 0;
   const head = unpriced
     ? `${spent} this month, spend not reported by the client.`
-    : `${spent} spent this month.`;
+    : state.spend?.estimated && state.spend.reported
+      ? `${spent} this month, including estimates.`
+      : state.spend?.estimated
+        ? `${estimatedDollars(state.counted).amount} estimated this month.`
+        : `${spent} spent this month.`;
   const where = what === 'cap' ? 'on API connections' : 'here';
   if (state.reached === 'budget' && state.budget !== null)
     return `${head} The ${budgetDollars(state.budget)} ${what} is reached. New turns ${where} are refused until ${after} or a higher ${what}.`;

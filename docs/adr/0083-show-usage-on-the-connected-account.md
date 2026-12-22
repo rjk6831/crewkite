@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-16
-- Amends: [ADR 0082](0082-read-the-grok-plan-as-a-preview.md) for the separate plan switch and [ADR 0076](0076-an-api-budget-stops-spend-where-i-set-it.md) for the half-width budget bar
+- Amends: [ADR 0082](0082-read-the-grok-plan-as-a-preview.md) for the separate plan switch and [ADR 0076](0076-an-api-budget-stops-spend-where-i-set-it.md) for the half-width budget bar and estimates below a dollar
 
 ## Context
 
@@ -17,6 +17,8 @@ I make the plan read part of the Grok route. Connect, Check again, idle checks a
 I keep the two places in [ADR 0075](0075-a-second-subscription-account-per-provider.md). With more accounts I honor Show on rail first. Hide takes an account out of contention. Prefer gives it priority. Auto leaves the choice to the rail. For the remaining places I take accounts running a turn first. A tie goes to the subscriptions in order, then to API connections in the order I added them. I draw the chosen pair in that same account order.
 
 Google and Grok count as the two sign-ins in the G row. OpenAI and Anthropic each have their own row. A single account takes the full width. A pair splits it evenly.
+
+I can set a budget as low as one cent. Below a dollar I show estimates in cents, rounded down. A positive estimate below one cent reads `<$0.01`. The controller still counts the full estimate, even when free quota covers the turn.
 
 ## Consequences
 

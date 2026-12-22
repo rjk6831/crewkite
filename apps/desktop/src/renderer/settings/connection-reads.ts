@@ -47,6 +47,8 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
       listeners.add(listener);
       if (listeners.size === 1) {
         connectionReads.add(refresh);
+        // The CLI can change the key or its assignment while the terminal has focus.
+        globalThis.window?.addEventListener('focus', refresh);
         unsubscribeEvents = source?.subscribe((event) => {
           if (event.type !== 'chat.turn') return;
           const turn = event.payload;
@@ -73,6 +75,7 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
         listeners.delete(listener);
         if (listeners.size > 0) return;
         connectionReads.delete(refresh);
+        globalThis.window?.removeEventListener('focus', refresh);
         unsubscribeEvents?.();
         unsubscribeEvents = undefined;
         generation += 1;

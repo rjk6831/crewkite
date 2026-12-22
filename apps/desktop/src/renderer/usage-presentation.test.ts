@@ -17,6 +17,7 @@ import {
   anthropicUsageCard,
   apiBudgetState,
   apiFigure,
+  budgetLine,
   FAMILY_DISPLAY_ORDER,
   gaugeAge,
   gaugeColor,
@@ -893,10 +894,10 @@ test('API spend never reads as zero when nothing reported it, and never joins th
       'under $0.01 reported',
     ],
     [
-      'a dated price-table estimate',
+      'a dated price-table estimate stays below the next cent',
       {
         reported: null,
-        estimated: { ...usd(400_000), basis: 'price-table', at: '2026-11-13T00:00:00.000Z' },
+        estimated: { ...usd(409_500), basis: 'price-table', at: '2026-11-13T00:00:00.000Z' },
         unreportedTurns: 0,
       },
       '$0.40 estimated from 13 Nov prices',
@@ -906,7 +907,7 @@ test('API spend never reads as zero when nothing reported it, and never joins th
 });
 
 // Claim: an API cell shows this month's dollars and never an allowance. A budget draws spend over
-// budget with a fill, no budget the spend alone, an estimate whole dollars with a tilde, and turns
+// budget with a fill, no budget the spend alone, an estimate with its own label, and turns
 // nobody priced a count of turns. From 80 percent of the budget or the cap it warns, and at 100 it
 // is at its limit. Each form shortens to whole dollars before it truncates in a half cell.
 test('an API cell draws the month against its budget in dollars', () => {
@@ -935,7 +936,33 @@ test('an API cell draws the month against its budget in dollars', () => {
       total,
     },
   });
+  const estimate = (dollars: number): Spend => ({
+    reported: null,
+    estimated: { ...usd(dollars), basis: 'price-table', at: '2026-12-01T00:00:00.000Z' },
+    unreportedTurns: 0,
+  });
+  const small = month(estimate(0.00023), 0.01);
+  assert.equal(
+    budgetLine(apiBudgetState(small, id)),
+    'Under $0.01 estimated this month. 2% of the $0.01 budget.',
+  );
   const rows: [string, ConnectionsRead, string[], string, number | null, RegExp][] = [
+    [
+      'a sub-cent estimate fits a one-cent budget',
+      small,
+      ['<$0.01 / $0.01', '<$0.01/$0.01', '<$0.01'],
+      'normal',
+      0.023,
+      /^Under \$0\.01 this month, estimated from 1 Dec prices/,
+    ],
+    [
+      'the cents shown stay below the budget until the estimate reaches it',
+      month(estimate(0.4995), 0.5),
+      ['~$0.49 / $0.50', '~$0.49/$0.50', '~$0.49'],
+      'warning',
+      0.999,
+      /^About \$0\.49 this month, estimated from 1 Dec prices/,
+    ],
     [
       'a budget draws spend over budget and a fill',
       month(paid(12.4), 50),
@@ -953,15 +980,16 @@ test('an API cell draws the month against its budget in dollars', () => {
       /no budget$/,
     ],
     [
+      'a reported amount stays separate from an estimate below the next cent',
+      month({ ...estimate(0.4995), reported: usd(1.2) }, null),
+      ['~$1'],
+      'normal',
+      null,
+      /^\$1\.20 reported and \$0\.49 estimated from 1 Dec prices/,
+    ],
+    [
       'an estimate reads in whole dollars with a tilde',
-      month(
-        {
-          reported: null,
-          estimated: { ...usd(12.83), basis: 'price-table', at: '2026-12-01T00:00:00.000Z' },
-          unreportedTurns: 0,
-        },
-        null,
-      ),
+      month(estimate(12.83), null),
       ['~$12'],
       'normal',
       null,
