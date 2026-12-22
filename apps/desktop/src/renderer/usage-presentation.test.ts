@@ -1444,7 +1444,7 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
   );
   assert.match(groups[0].cells[0].detail, /000001/);
   assert.match(groups[0].cells[1].detail, /000002/);
-  assert.deepEqual(railWaiting(railFamilies(only, nowMs), groups, ['openai']), []);
+  assert.deepEqual(railWaiting(railFamilies(only, nowMs), [conn(1), conn(2)], ['openai']), []);
 
   // Each line has the same two places. Only turns on the actual sign-ins break a tie.
   for (const family of ['google', 'openai', 'anthropic'] as const) {
@@ -1476,7 +1476,7 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
         expected,
       );
       assert.deepEqual(
-        railWaiting(railFamilies(families, nowMs), result, [
+        railWaiting(railFamilies(families, nowMs), value.connections, [
           family,
           ...(google ? ['xai' as const] : []),
         ]),
@@ -1512,27 +1512,40 @@ test('the rail groups a provider into one or two cells in a fixed order', () => 
     groupsOf(catalog(...families), null).map((group) => [group.key, shape(group.cells)]);
   const grokOnly = { ...entry('google', 70), connected: false, remaining: [], needsConnect: true };
   const xaiOff = { ...grokOnly, family: 'xai' as const };
-  const connect = (...entries: ReturnType<typeof entry>[]) => {
-    const data = catalog(...entries);
-    return railConnect(railFamilies(data, nowMs), groupsOf(data, null));
-  };
+  const connect = (...entries: ReturnType<typeof entry>[]) =>
+    railConnect(railFamilies(catalog(...entries), nowMs), [], false);
   const anthropicOff = { ...grokOnly, family: 'anthropic' as const };
   assert.deepEqual(connect(grokOnly, xaiOff, signedOut, anthropicOff), {
     tiles: ['shared-g', 'openai', 'anthropic', 'local'],
-    sibling: null,
+    visibility: 'fixed',
   });
-  assert.deepEqual(connect(grokOnly), { tiles: ['google', 'local'], sibling: null });
-  assert.deepEqual(connect(grokOnly, entry('xai', 55)), { tiles: ['local'], sibling: 'google' });
-  assert.deepEqual(connect(entry('google', 70), xaiOff), { tiles: ['local'], sibling: 'xai' });
-  assert.deepEqual(connect(entry('google', 70), entry('xai', 55)), {
-    tiles: ['local'],
-    sibling: null,
+  assert.deepEqual(connect(grokOnly).tiles, ['google', 'local']);
+  assert.deepEqual(connect(grokOnly, entry('xai', 55)).tiles, ['google', 'local']);
+  assert.deepEqual(connect(entry('google', 70), xaiOff), {
+    tiles: ['xai', 'local'],
+    visibility: 'shown',
   });
-  const occupied = catalog(grokOnly, entry('xai', 55));
+  assert.deepEqual(connect(entry('google', 70), entry('xai', 55)).tiles, ['local']);
+  const waiting = railFamilies(catalog(grokOnly, xaiOff, signedOut, anthropicOff), nowMs);
+  const googleApi = conn(4, { family: 'google', backend: 'google-api', showOnRail: false });
+  // Hiding a gauge does not disconnect the account. Losing the last route brings Connect back.
+  assert.deepEqual(railConnect(waiting, [{ ...googleApi, showOnRail: true }], false), {
+    tiles: ['xai', 'openai', 'anthropic', 'local'],
+    visibility: 'shown',
+  });
+  assert.deepEqual(railConnect(waiting, [googleApi], true), {
+    tiles: ['xai', 'openai', 'anthropic', 'local'],
+    visibility: 'hidden',
+  });
   assert.deepEqual(
-    railWaiting(railFamilies(occupied, nowMs), groupsOf(occupied, null), ['google', 'xai']),
-    [],
+    railConnect(waiting, [], true),
+    connect(grokOnly, xaiOff, signedOut, anthropicOff),
   );
+  assert.deepEqual(
+    railConnect(waiting, [{ ...googleApi, readiness: 'needs-attention' }], true),
+    connect(grokOnly, xaiOff, signedOut, anthropicOff),
+  );
+  assert.deepEqual(railConnect(waiting, [sub()], false).tiles, ['shared-g', 'anthropic', 'local']);
   const local = { ...entry('google', 0), family: 'local', remaining: [] } as unknown as ReturnType<
     typeof entry
   >;

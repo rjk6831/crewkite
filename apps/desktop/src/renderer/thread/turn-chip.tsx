@@ -1,6 +1,6 @@
 import { FamilyMark } from './family-mark.tsx';
 import { useModelLabel } from './model-labels.ts';
-import { effortLabel } from './model-picker.tsx';
+import { effortLabel, effortMark } from './model-picker.tsx';
 import {
   type SubagentBadge as Badge,
   subagentBadge,
@@ -43,7 +43,12 @@ export function TurnChip({ turn }: { turn: TurnView }) {
         </span>
         {chip.slice && <span className="sa-seg sa-slice">{chip.slice}</span>}
         <span className="sa-seg sa-model">{chip.model}</span>
-        {chip.effort && <span className="sa-seg sa-effort">{effortLabel(chip.effort)}</span>}
+        {chip.effort && (
+          <span className="sa-seg sa-effort">
+            {effortMark(chip.effort, !turn.ended && turn.status === 'running')}
+            {effortLabel(chip.effort)}
+          </span>
+        )}
       </span>
       {badge && <SubagentBadge badge={badge} />}
     </header>

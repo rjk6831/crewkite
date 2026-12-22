@@ -1516,35 +1516,36 @@ export function railGroups(
   return groups;
 }
 
-/** The families whose rail line is Connect: a row exists, nothing connected, and it can run here. */
+/** A family with a ready account stays off Connect even when its gauge is hidden. */
 export function railWaiting(
   rows: readonly RailFamily[],
-  groups: readonly RailGroup[],
+  connections: readonly Connection[],
   order: readonly ChatFamily[],
 ): ChatFamily[] {
-  const drawn = new Set(groups.flatMap((group) => group.cells.map((cell) => cell.family)));
-  const occupied = groups.some((group) => group.key === 'google');
   return order.filter((family) => {
-    if (occupied && sharesRailLine(family)) return false;
     const row = rows.find((value) => value.family === family);
-    return row !== undefined && !railConnected(row) && !drawn.has(family) && !row.unavailable;
+    return (
+      row &&
+      !railConnected(row) &&
+      !row.unavailable &&
+      !connections.some((value) => value.family === family && value.readiness === 'ready')
+    );
   });
 }
 
-// A shared G belongs on Connect until one of its providers has a gauge. From then on
-// the empty place is a shortcut on that gauge, so Connect never repeats the letter.
-export function railConnect(rows: readonly RailFamily[], groups: readonly RailGroup[]) {
-  const tiles: (ChatFamily | 'shared-g')[] = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER).filter(
-    (family) => !sharesRailLine(family),
-  );
-  const waiting = railWaiting(rows, [], ['google', 'xai']);
-  const group = groups.find((row) => row.key === 'google');
-  const sibling =
-    waiting.length === 1 && group?.cells.length === 1 && group.cells[0].kind === 'allowance'
-      ? waiting[0]
-      : null;
-  if (!sibling && waiting.length) tiles.unshift(waiting.length === 2 ? 'shared-g' : waiting[0]);
-  return { tiles, sibling };
+export function railConnect(
+  rows: readonly RailFamily[],
+  connections: readonly Connection[],
+  hide: boolean,
+) {
+  const waiting = railWaiting(rows, connections, FAMILY_DISPLAY_ORDER);
+  const tiles: (ChatFamily | 'shared-g')[] =
+    waiting.includes('google') && waiting.includes('xai')
+      ? ['shared-g', ...waiting.filter((family) => !sharesRailLine(family))]
+      : waiting;
+  const connected =
+    rows.some(railConnected) || connections.some((value) => value.readiness === 'ready');
+  return { tiles, visibility: !connected ? 'fixed' : hide ? 'hidden' : 'shown' };
 }
 
 // A catalog that predates Local, or one read before it, still gets a Local row.

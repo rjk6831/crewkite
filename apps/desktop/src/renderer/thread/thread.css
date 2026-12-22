@@ -1160,6 +1160,26 @@ div.th-decision {
   align-items: center;
   gap: var(--space-1);
 }
+.persistent-mark {
+  display: inline-block;
+  flex: none;
+  stroke: var(--persistent);
+  vertical-align: -0.1em;
+}
+.ck-select-value .persistent-mark,
+.ck-select-option .persistent-mark {
+  margin-right: var(--space-2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .persistent-mark.is-running path:last-child {
+    animation: persistent-loop 1.8s linear infinite;
+  }
+}
+@keyframes persistent-loop {
+  to {
+    stroke-dashoffset: -100;
+  }
+}
 .th-effort .ck-select {
   width: auto;
   height: 30px;
@@ -1808,6 +1828,17 @@ div.th-decision {
   font-size: 10px;
   line-height: 11px;
 }
+.rail-shortcuts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.rail-shortcuts .icon-button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
 /* The tiles step on a fixed pitch counted from the row tile column: a tile column wide and 4px
    apart, so four tiles fit the full rail. The word takes the first two steps. The narrower
    sidebars let the steps close up. */
@@ -1868,8 +1899,7 @@ div.th-decision {
   box-shadow: var(--shadow-overlay);
   color: var(--text);
 }
-.rail-option,
-.rail-add {
+.rail-option {
   display: flex;
   align-items: center;
   gap: var(--space-4);
@@ -1886,24 +1916,9 @@ div.th-decision {
   margin-left: auto;
   color: var(--text-muted);
 }
-.rail-with-add {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 20px;
-  gap: var(--space-2);
-}
-.rail-add {
-  justify-content: center;
-  color: var(--text-muted);
-  padding: 0;
-}
-.rail-option:is(:hover, :focus-visible),
-.rail-add:is(:hover, :focus-visible) {
+.rail-option:is(:hover, :focus-visible) {
   background: var(--surface-hover);
   color: var(--text);
-}
-.rail-connect-tile .family-mark.family-xai,
-.rail-options .family-mark.family-xai {
-  grid-template-columns: 1fr;
 }
 .rail-tip {
   position: fixed;

@@ -12,7 +12,7 @@ import { useId, useLayoutEffect, useRef } from 'react';
 import { Select } from '../select.tsx';
 import { FamilyMark } from '../thread/family-mark.tsx';
 import { effortLabel } from '../thread/model-groups.ts';
-import { findModel } from '../thread/model-picker.tsx';
+import { effortMark, findModel } from '../thread/model-picker.tsx';
 import '../thread/subagents.css';
 import {
   challengeWords,
@@ -225,6 +225,7 @@ export function GraphFields({
                 <Select
                   id={id}
                   value={saved ?? ''}
+                  optionIcon={effortMark}
                   onChange={({ target }) =>
                     change((next) => setFinalEffort(next, step, target.value || null))
                   }

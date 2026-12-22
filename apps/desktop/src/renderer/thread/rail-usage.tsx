@@ -1,6 +1,7 @@
 import type { ChatFamily, WorkspaceState } from '@crewkite/contracts';
-import { ChevronDown, Clock, Plus } from 'lucide-react';
+import { ChevronDown, Clock, Minus, Plus } from 'lucide-react';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
@@ -77,11 +78,17 @@ function RailFigure({ forms, className }: { forms: readonly string[]; className:
 export function RailUsage({
   source,
   header,
+  settingsRow,
+  hideConnect,
+  onHideConnect,
   onOpenSettings,
   refresh,
 }: {
   source: ThreadSource | undefined;
   header: WorkspaceState;
+  settingsRow: HTMLDivElement | null;
+  hideConnect: boolean;
+  onHideConnect: (hide: boolean) => void;
   onOpenSettings?: (family: ChatFamily | 'api-cap', account?: 1 | 2 | null) => void;
   refresh?: () => Promise<WorkspaceState>;
 }) {
@@ -100,6 +107,7 @@ export function RailUsage({
   };
   const [connecting, setConnecting] = useState(false);
   const attempt = useRef(0);
+  const moveFocus = useRef(false);
   const rows = railFamilies(catalog, now, {
     modelFor: (entry) => familyModel(entry),
     hardware: header.localHardware,
@@ -144,7 +152,7 @@ export function RailUsage({
     localSetup: header.localSetup,
     localModel,
   });
-  const { tiles, sibling } = railConnect(rows, groups);
+  const { tiles, visibility } = railConnect(rows, connections?.connections ?? [], hideConnect);
 
   const cell = (item: RailCell, split = false) => {
     const open = (
@@ -246,62 +254,76 @@ export function RailUsage({
     );
   };
 
-  const add = sibling && (
+  const hidden = visibility === 'hidden';
+  const action = hidden ? 'Show Connect' : 'Hide Connect';
+  const control = tiles.length > 0 && visibility !== 'fixed' && (
     <button
       type="button"
-      className="rail-add"
-      title={`Connect ${familyName(sibling)}`}
-      aria-label={`Connect ${familyName(sibling)}`}
-      onClick={() => settings(sibling)}
+      ref={(button) => {
+        if (button && moveFocus.current) {
+          moveFocus.current = false;
+          button.focus();
+        }
+      }}
+      className="icon-button"
+      title={action}
+      aria-label={action}
+      onClick={() => {
+        moveFocus.current = true;
+        onHideConnect(!hidden);
+      }}
     >
-      <Plus size={13} aria-hidden="true" />
+      {hidden ? <Plus size={16} aria-hidden="true" /> : <Minus size={14} aria-hidden="true" />}
     </button>
   );
   return (
-    <section className="rail-usage" aria-label="Provider allowance">
-      <div className="rail-toast" role="status" aria-live="polite" hidden={!toast}>
-        {toast}
-      </div>
-      {groups.map((group) =>
-        group.cells.length === 2 ? (
-          <div key={group.key} className="rail-split">
-            {cell(group.cells[0], true)}
-            <span className="rail-split-gap" />
-            {cell(group.cells[1], true)}
+    <>
+      {hidden && settingsRow && createPortal(control, settingsRow)}
+      {(groups.length > 0 || (tiles.length > 0 && !hidden) || toast) && (
+        <section className="rail-usage" aria-label="Provider allowance">
+          <div className="rail-toast" role="status" aria-live="polite" hidden={!toast}>
+            {toast}
           </div>
-        ) : group.key === 'google' && add ? (
-          <div className="rail-with-add" key={group.key}>
-            {cell(group.cells[0])}
-            {add}
-          </div>
-        ) : (
-          <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>
-        ),
+          {groups.map((group) =>
+            group.cells.length === 2 ? (
+              <div key={group.key} className="rail-split">
+                {cell(group.cells[0], true)}
+                <span className="rail-split-gap" />
+                {cell(group.cells[1], true)}
+              </div>
+            ) : (
+              <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>
+            ),
+          )}
+          {!hidden && tiles.length > 0 && (
+            <div className="rail-shortcuts">
+              <div className="rail-connect">
+                <span>Connect</span>
+                {tiles.map((family) => {
+                  if (family === 'shared-g') return <SharedG key={family} open={settings} />;
+                  const row = byFamily.get(family);
+                  const detail = row ? railDetail(row, localModel, null) : familyName(family);
+                  return (
+                    <button
+                      key={family}
+                      type="button"
+                      className="rail-connect-tile"
+                      aria-label={detail}
+                      title={detail}
+                      disabled={family === 'local' && connecting}
+                      onClick={() => connect(family)}
+                    >
+                      <FamilyMark family={family} connect />
+                    </button>
+                  );
+                })}
+              </div>
+              {control}
+            </div>
+          )}
+        </section>
       )}
-      {tiles.length > 0 && (
-        <div className="rail-connect">
-          <span>Connect</span>
-          {tiles.map((family) => {
-            if (family === 'shared-g') return <SharedG key={family} open={settings} />;
-            const row = byFamily.get(family);
-            const detail = row ? railDetail(row, localModel, null) : familyName(family);
-            return (
-              <button
-                key={family}
-                type="button"
-                className="rail-connect-tile"
-                aria-label={detail}
-                title={detail}
-                disabled={family === 'local' && connecting}
-                onClick={() => connect(family)}
-              >
-                <FamilyMark family={family} connect />
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </section>
+    </>
   );
 }
 

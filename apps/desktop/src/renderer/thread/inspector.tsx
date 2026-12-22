@@ -67,6 +67,7 @@ import { configureThread, runTests, type ThreadSource } from './commands.ts';
 import type { DraftBillingControls } from './draft-billing.ts';
 import { FamilyMark } from './family-mark.tsx';
 import { modelLine } from './message-list.tsx';
+import { effortMark } from './model-picker.tsx';
 import type { ThreadSettings } from './thread-state.ts';
 import { inspectorCards, useUsageClock } from './usage-cards.ts';
 import { xaiStopNotes } from './usage-stop-notes.ts';
@@ -432,14 +433,17 @@ function TurnRow({
 }) {
   const label = useModelLabel();
   const state = turnState(turn);
-  const effort = reply?.author.kind === 'assistant' ? reply.author.effort : undefined;
+  const reported = reply?.author.kind === 'assistant' ? reply.author.effort : undefined;
+  const effort = reported ?? turn.selection.effort;
+  const model = modelLine({ ...turn.selection, effort }, label);
   return (
     <li className="th-turn">
       <div className="th-turn-line">
         <FamilyMark family={turn.selection.family} />
-        <span className="th-turn-model" title={turn.selection.model}>
-          {modelLine({ ...turn.selection, effort: effort ?? turn.selection.effort }, label)}
+        <span className="th-turn-model" title={model}>
+          {model}
         </span>
+        {effortMark(effort, turn.state === 'running')}
         <span className={`th-turn-state is-${state.tone}`}>{state.label}</span>
       </div>
       <div className="th-turn-meta">

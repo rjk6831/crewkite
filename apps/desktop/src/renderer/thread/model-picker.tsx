@@ -29,6 +29,29 @@ type Entry = ChatCatalogRead['families'][number];
 
 export { effortLabel };
 
+const loop =
+  'M12 7C9 3.5 7.6 2.5 5.6 2.5a4.5 4.5 0 0 0 0 9C10 11.5 14 2.5 18.4 2.5a4.5 4.5 0 0 1 0 9C16.4 11.5 15 10.5 12 7Z';
+
+export function effortMark(level: string, running = false) {
+  if (level !== 'persistent') return null;
+  return (
+    <svg
+      className={running ? 'persistent-mark is-running' : 'persistent-mark'}
+      viewBox="0 0 24 14"
+      width="17"
+      height="11"
+      fill="none"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={loop} opacity="0.72" />
+      <path d={loop} pathLength="100" strokeDasharray="22 78" />
+    </svg>
+  );
+}
+
 /**
  * The efforts one model offers. Every place that edits a selection uses it, so labels match. A
  * saved effort the model no longer offers stays visible so the person can see it and change it.
@@ -47,6 +70,7 @@ export function EffortSelect({
   return (
     <Select
       className="effort-select"
+      optionIcon={effortMark}
       aria-label={label}
       value={value}
       onChange={(event) => onChange(event.target.value as ChatEffort)}

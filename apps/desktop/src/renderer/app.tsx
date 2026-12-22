@@ -98,6 +98,7 @@ function writePreference(key: string, value: string) {
 }
 
 const LAST_THREAD_KEY = 'crewkite-last-thread-v1';
+const HIDE_CONNECT_KEY = 'crewkite-hide-connect-v1';
 
 // The projects whose thread lists the person folded away in the rail. A value that does not read
 // as a list of IDs counts as none folded.
@@ -674,6 +675,8 @@ export function App() {
   const [collapsed, setCollapsed] = useState(
     () => readPreference('crewkite-sidebar-collapsed-v1') === '1',
   );
+  const [hideConnect, setHideConnect] = useState(() => readPreference(HIDE_CONNECT_KEY) === '1');
+  const [settingsRow, setSettingsRow] = useState<HTMLDivElement | null>(null);
   // The project a new thread will be created in. Null while a saved thread is open.
   const [newThread, setNewThread] = useState<string | null>(null);
   const [draft, setDraft] = useState(() => ({ key: 0, created: createRef<Task>() }));
@@ -1182,6 +1185,12 @@ export function App() {
           <RailUsage
             source={threadSource}
             header={header}
+            settingsRow={settingsRow}
+            hideConnect={hideConnect}
+            onHideConnect={(hide) => {
+              setHideConnect(hide);
+              writePreference(HIDE_CONNECT_KEY, hide ? '1' : '0');
+            }}
             onOpenSettings={(family, account) =>
               away(() => {
                 setPage('settings');
@@ -1217,17 +1226,19 @@ export function App() {
             <span className="nav-text">Design</span>
             <ChevronRight size={12} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className={`nav-item ${page === 'settings' ? 'active' : ''}`}
-            aria-current={page === 'settings' ? 'page' : undefined}
-            onClick={() => away(() => setPage('settings'))}
-            data-tooltip="Settings"
-          >
-            <Settings size={16} aria-hidden="true" />
-            <span className="nav-text">Settings</span>
-            <ChevronRight size={12} aria-hidden="true" />
-          </button>
+          <div className="nav-settings" ref={setSettingsRow}>
+            <button
+              type="button"
+              className={`nav-item ${page === 'settings' ? 'active' : ''}`}
+              aria-current={page === 'settings' ? 'page' : undefined}
+              onClick={() => away(() => setPage('settings'))}
+              data-tooltip="Settings"
+            >
+              <Settings size={16} aria-hidden="true" />
+              <span className="nav-text">Settings</span>
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          </div>
           <div className="connection-line">
             <span className="connection-status" data-tooltip={connectionLabel}>
               <span className={`connection-dot ${connection}`} />
