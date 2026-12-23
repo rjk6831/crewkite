@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, resolve } from 'node:path';
 
 /**
  * The folder Git must not search from a scratch copy: the copy's parent. A scratch copy has no
@@ -8,7 +8,8 @@ import { dirname, resolve } from 'node:path';
  * working directory, so the parent comes from the copy's real path when the copy exists, and
  * from the real path of its parent folder when it does not exist yet.
  *
- * Git splits the variable at colons, so a folder with a colon in its name cannot be named in it.
+ * Git splits the variable at colons, and at semicolons on Windows, so a folder with one in its
+ * name cannot be named in it.
  * That case throws a plain line instead of leaving Git without a ceiling.
  */
 export class GitCeilingError extends Error {}
@@ -25,9 +26,9 @@ export function gitCeiling(copy: string): string {
       parent = dirname(full);
     }
   }
-  if (parent.includes(':'))
+  if (parent.includes(delimiter))
     throw new GitCeilingError(
-      `CrewKite cannot hold Git to the folder ${parent} because its name has a colon. Move the CrewKite home and the project folders to a path without one.`,
+      `CrewKite cannot hold Git to the folder ${parent} because its name has a ${delimiter === ';' ? 'semicolon' : 'colon'}. Move the CrewKite home and the project folders to a path without one.`,
     );
   return parent;
 }

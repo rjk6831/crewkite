@@ -50,20 +50,24 @@ import {
 
 /**
  * A folder for PATH that holds links to these installed tools and nothing else, so a test that
- * runs git through the process owner can never reach an installed gh.
+ * runs git through the process owner can never reach an installed gh. Git for Windows finds its
+ * own parts beside the program it was started as, so there the tools' own folders are the PATH.
  */
 function installedTools(directory: string, ...tools: string[]) {
   const folder = join(directory, 'installed-tools');
-  mkdirSync(folder, { recursive: true });
+  const windows = process.platform === 'win32';
+  const folders = new Set<string>();
+  if (!windows) mkdirSync(folder, { recursive: true });
   for (const tool of tools) {
     const found = (process.env.PATH ?? '')
       .split(delimiter)
       .map((entry) => join(entry, programFile(tool)))
       .find((path) => existsSync(path));
     assert(found, `${tool} is installed`);
-    symlinkSync(found, join(folder, programFile(tool)));
+    if (windows) folders.add(dirname(found));
+    else symlinkSync(found, join(folder, tool));
   }
-  return folder;
+  return windows ? [...folders].join(delimiter) : folder;
 }
 
 // A fake gh for GitHub tests. It logs each call with the JSON it was handed, then answers from
