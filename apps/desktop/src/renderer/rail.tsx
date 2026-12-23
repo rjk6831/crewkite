@@ -253,12 +253,26 @@ export function RailMenu({
   const own = useRef<HTMLButtonElement>(null);
   const trigger = given ?? own;
   const list = useRef<HTMLDivElement>(null);
+  const shown = useRef(false);
+  shown.current = menu;
+  useEffect(() => {
+    const size = () => console.log(`[trace] ${performance.now() | 0} resize`);
+    window.addEventListener('resize', size);
+    return () => {
+      window.removeEventListener('resize', size);
+      if (shown.current)
+        console.log(`[trace] ${performance.now() | 0} row removed with its menu open: ${label}`);
+    };
+  }, []);
   useEffect(() => {
     if (!menu) return;
+    console.log(`[trace] ${performance.now() | 0} menu open: ${label}`);
     list.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
     const away = (event: MouseEvent) => {
-      if (!list.current?.contains(event.target as Node) && event.target !== trigger.current)
+      if (!list.current?.contains(event.target as Node) && event.target !== trigger.current) {
+        console.log(`[trace] ${performance.now() | 0} menu closed by a press elsewhere`);
         setMenu(false);
+      }
     };
     document.addEventListener('mousedown', away);
     return () => document.removeEventListener('mousedown', away);

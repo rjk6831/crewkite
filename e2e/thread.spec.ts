@@ -159,7 +159,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       executablePath:
         checkOwner()?.electronExecutable ??
         createRequire(join(root, 'apps/desktop/package.json'))('electron'),
-      chromiumSandbox: true,
+      chromiumSandbox: process.platform === 'win32',
       args: [join(root, 'apps/desktop')],
       env: {
         ...environment,
@@ -167,6 +167,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         ...(process.env.DISPLAY ? { DISPLAY: process.env.DISPLAY } : {}),
         ...(process.env.XAUTHORITY ? { XAUTHORITY: process.env.XAUTHORITY } : {}),
         CREWKITE_PROFILE: join(home, 'profile'),
+        TRACE_MENU: process.env.TRACE_MENU ?? '',
         CREWKITE_SOURCE_NODE: node,
         CREWKITE_SOURCE_NODE_HASH: createHash('sha256').update(readFileSync(node)).digest('hex'),
       },
@@ -190,6 +191,15 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       return () => probes;
     });
     const page = await application.firstWindow();
+    page.on('console', (line) => {
+      if (line.text().startsWith('[trace]')) console.log(line.text());
+    });
+    console.log(
+      '[trace] menu bar',
+      await application.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.isMenuBarVisible(),
+      ),
+    );
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
     // A project folder with one commit, as a person would add one.
@@ -670,10 +680,21 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       const actions = page.getByRole('button', { name: /^Actions for (Clamp netMinor|Hold me)/ });
       const name = ((await actions.getAttribute('aria-label')) ?? '').slice('Actions for '.length);
       const folders = threadFolders();
+      await page.evaluate(
+        (ms) => {
+          Object.assign(window, { traceDelay: ms });
+        },
+        Number(process.env.TRACE_DELAY ?? 0),
+      );
+      console.log('[trace] step delete');
       await lateRename(name, 'Hold me');
       const retry = banner.getByRole('button', { name: 'Retry exact command', exact: true });
       await expect(retry).toBeVisible();
+      await page.evaluate(() =>
+        console.log(`[trace] ${performance.now() | 0} test opens the menu`),
+      );
       await actions.click();
+      await page.waitForTimeout(Number(process.env.TRACE_PAUSE ?? 0));
       await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
       const confirm = page.getByRole('dialog', { name: 'Delete thread' });
       await confirm.getByRole('button', { name: 'Delete thread', exact: true }).click();

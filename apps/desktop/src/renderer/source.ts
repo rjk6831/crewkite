@@ -249,7 +249,13 @@ export function useWorkspace() {
           setNavigationStale(true);
           throw failure;
         }
+        await new Promise((done) =>
+          setTimeout(done, (window as unknown as { traceDelay?: number }).traceDelay ?? 0),
+        );
         if (headerRef.current !== next) return undefined;
+        console.log(
+          `[trace] ${performance.now() | 0} rows cleared, connection ${connectionState.current}`,
+        );
         setProjects(page.projects);
         setProjectPage(page);
         navigationStamp.current = stampKey;
@@ -400,6 +406,7 @@ export function useWorkspace() {
     });
     const changedConnection = (state: string) => {
       if (!active) return;
+      console.log(`[trace] ${performance.now() | 0} connection ${state}`);
       connectionState.current = state;
       setConnection(state);
       if (state === 'connected') {

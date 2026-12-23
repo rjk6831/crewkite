@@ -116,7 +116,7 @@ async function start() {
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#151718' : '#f7f8f5',
       show: false,
       // Windows keeps the menu in sight, so Help and Check for Updates are found without Alt.
-      autoHideMenuBar: process.platform !== 'win32',
+      autoHideMenuBar: process.env.TRACE_MENU !== 'shown',
       webPreferences: {
         preload: join(app.getAppPath(), 'out/preload/index.cjs'),
         sandbox: true,
