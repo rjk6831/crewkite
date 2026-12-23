@@ -7,6 +7,7 @@ import {
   type CommandResult,
   type Connection,
 } from '@crewkite/contracts';
+import { createDemoFixtures } from '../../../../packages/testkit/src/index.ts';
 import { type ChatTransport, chatClient } from './client.ts';
 import { terminalActor } from './connect.ts';
 import { connectionsText, runConnectionsCommand } from './connections.ts';
@@ -96,6 +97,10 @@ function controller(listed: Connection[] = [connection], assigned = false) {
           cursor: '0',
         },
       };
+    if (command.command === 'CreateTask') {
+      const { task } = createDemoFixtures(connection.observedAt as string);
+      return { outcome: 'applied', entity: { ...task, id: taskId } };
+    }
     if (command.command === 'AddConnection')
       return {
         outcome: 'applied',
@@ -194,11 +199,38 @@ test('use-account names the set and assigns it only with --confirm', async () =>
 
   const confirmed = capture();
   assert.equal(await runThreadCommand([...args, '--confirm'], confirmed.output, connect), 0);
-  assert.equal(confirmed.io.out, 'This thread now runs on set 2.\n');
+  assert.equal(
+    confirmed.io.out,
+    'This thread is on set 2. A provider it has used keeps its account.\n',
+  );
   assert.deepEqual(
     sent.map(({ command, payload }) => ({ command, payload })),
     [{ command: 'AssignAccountSet', payload: { taskId, set: 2, consent: 'explicit' } }],
   );
+});
+
+// Claim: a new thread can start on set 2. The set is chosen before the first message, and the model
+// comes from that set's catalog.
+test('thread new --account 2 puts the thread on set 2 before its first message', async () => {
+  const { sent, connect } = controller();
+  const project = 'prj_01KA0000000000000000000001';
+  const run = capture();
+  const args = ['new', project, 'Fix the totals', '--account', '2'];
+  assert.equal(await runThreadCommand(args, run.output, connect), 0, run.io.err);
+  const steps = sent.filter(({ command }) => /Create|Assign|Send|ChatCatalog/.test(command));
+  assert.deepEqual(
+    steps.map(({ command }) => command),
+    ['CreateTask', 'AssignAccountSet', 'ReadChatCatalog', 'SendChatMessage'],
+  );
+  assert.deepEqual(steps[1]?.payload, { taskId, set: 2, consent: 'explicit' });
+  const message = steps[3];
+  assert(message?.command === 'SendChatMessage');
+  assert.equal(message.payload.selection?.model, 'assigned');
+
+  const late = capture();
+  const send = ['send', taskId, 'More', '--account', '2'];
+  assert.equal(await runThreadCommand(send, late.output, connect), 2);
+  assert.match(late.io.err, /thread use-account/);
 });
 
 test('connections lists a second account as the app names it, with Preview, beside API connections', () => {

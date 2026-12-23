@@ -90,7 +90,7 @@ The package carries the interactive mode. [scripts/cli-runtime.ts](../../scripts
 ## Thread commands and print mode
 
 ```sh
-pnpm crewkite thread new <project-id> "Clamp the discount" [--permission-policy policy] --watch
+pnpm crewkite thread new <project-id> "Clamp the discount" [--account 1|2] [--permission-policy policy] --watch
 pnpm crewkite thread send <task-id> "Add a test" --model openai --watch --json
 pnpm crewkite thread watch <task-id> [--follow]
 pnpm crewkite thread permit <task-id> <request-id> [--thread]
@@ -184,7 +184,7 @@ OpenAI and Anthropic default to the subscription. An API connection bills the pr
 
 `connections add --subscription openai` or `anthropic` adds a second subscription account for that provider, with its own client profile. A provider takes one. Without `--confirm` it says what it would add and sends nothing. With it, the command prints the sign-in line for the profile. Run the line in your terminal, then run `connections check`. The account is ready only when its client reports a subscription sign-in. [ADR 0075](../../docs/adr/0075-a-second-subscription-account-per-provider.md) records the rules.
 
-`thread use-account <task-id> 1|2` puts a thread on account set 1 or 2. Set 1 is the two first sign-ins and set 2 is the two second accounts. Without `--confirm` it names the set and sends nothing. The CLI never moves a thread to the other set after a limit. That takes the Continue click in the desktop.
+`thread new --account 2` starts a thread on account set 2. Set 1 is the two first sign-ins and the default. Set 2 is the two second accounts. `thread use-account <task-id> 1|2` changes the set of an existing thread, and without `--confirm` it names the set and sends nothing. A provider the thread has used keeps its account, so the command moves only the others and is refused when none is left to move ([ADR 0084](../../docs/adr/0084-a-thread-keeps-the-account-it-has-used.md)).
 
 ### Exit status
 

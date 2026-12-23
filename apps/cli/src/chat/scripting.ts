@@ -66,7 +66,7 @@ import { applied, type ChatClient, CommandRefused, threadMessage } from './clien
 export type Io = { out: (text: string) => void | Promise<void>; err: (text: string) => void };
 export type Connect = (home: string) => Promise<ChatClient>;
 
-export const threadHelp = `Usage: crewkite thread new <project-id> <message> [--model family[/model[:effort]]] [--permission-policy ask|allow-edits|allow-all] [--file path ...] [--watch] [--json]
+export const threadHelp = `Usage: crewkite thread new <project-id> <message> [--account 1|2] [--model family[/model[:effort]]] [--permission-policy ask|allow-edits|allow-all] [--file path ...] [--watch] [--json]
        crewkite thread send <task-id> <message> [--model ...] [--permission-policy ...] [--file path ...] [--watch] [--json]
        crewkite thread watch <task-id> [--follow] [--json]
        crewkite thread permit <task-id> <request-id> [--thread] [--json]
@@ -100,9 +100,10 @@ and starts the fixer, and Accept then takes the result. prepare copies the proje
 dependencies into the thread's copy so its checks can run. It installs nothing and answers when
 the copy is done. use-api picks an API connection from crewkite connections for the thread's turns
 on its provider, or with --role for one role's turns. Provider charges may apply. Without --confirm it
-only says what it would do, and --off removes the choice. use-account puts the thread on account
-set 1 or 2: the OpenAI account and the Anthropic account of that set. Without --confirm it only
-says what it would do. usage-stop says what happens once a provider reads at or below a percent
+only says what it would do, and --off removes the choice. new starts on account set 1, or on set 2
+with --account 2: the OpenAI account and the Anthropic account of that set. use-account changes the
+set later, but a provider the thread has used keeps its account. Without --confirm it only says what
+it would do. usage-stop says what happens once a provider reads at or below a percent
 left: --pause holds new turns on it, --handoff moves the step to the next provider, --stop holds
 every new turn in the thread. With --role or --builder the stop covers that role's or named
 builder's turns and replaces the thread's for that provider. --off clears it. forecast prints how
@@ -687,14 +688,14 @@ async function dropThread(client: ChatClient, taskId: string): Promise<boolean> 
 }
 
 /** Runs a step before the first message and drops the thread this command made when it throws. */
-async function withThreadDropped(
+async function withThreadDropped<T>(
   client: ChatClient,
   taskId: string,
   created: boolean,
-  step: () => Promise<unknown>,
-) {
+  step: () => Promise<T>,
+): Promise<T> {
   try {
-    await step();
+    return await step();
   } catch (error) {
     if (created) await dropThread(client, taskId);
     throw error;
@@ -903,6 +904,7 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
       options: {
         json: { type: 'boolean' },
         home: { type: 'string' },
+        account: { type: 'string' },
         model: { type: 'string' },
         file: { type: 'string', multiple: true },
         watch: { type: 'boolean' },
@@ -966,18 +968,38 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
       case 'new':
       case 'send': {
         const text = need(second, 'message');
-        const selection =
-          (await assignedGoogle(client, action === 'send' ? first : undefined, values.model)) ??
+        const chat = client;
+        const created = action === 'new';
+        const set = AccountSetSchema.safeParse(Number(values.account ?? 1));
+        if (!set.success) throw new UsageError('Give --account 1 or 2.');
+        if (!created && values.account !== undefined)
+          throw new UsageError('--account is for thread new. Use crewkite thread use-account.');
+        const choose = async (thread?: string) =>
+          (await assignedGoogle(chat, thread, values.model)) ??
           chooseSelection(
-            await client.readCatalog(action === 'send' ? need(first, 'thread ID') : undefined),
+            await chat.readCatalog(thread),
             values.model,
             settings.settings.selection,
             Date.now(),
           );
-        const created = action === 'new';
+        const early =
+          set.data === 1 ? await choose(created ? undefined : need(first, 'thread ID')) : null;
         const taskId = created
           ? (await client.createThread(need(first, 'project ID'), text)).id
           : need(first, 'thread ID');
+        // Set 2 has its own models and usage, so the choice waits until the thread is on it.
+        const selection =
+          early ??
+          (await withThreadDropped(client, taskId, created, async () => {
+            const result = await chat.send('AssignAccountSet', {
+              taskId,
+              set: 2,
+              consent: 'explicit',
+            });
+            if (!applied(result))
+              throw new UsageError(result.next ?? result.reason ?? 'The controller refused.');
+            return choose(taskId);
+          }));
         if (created || values['permission-policy'] !== undefined)
           await withThreadDropped(client, taskId, created, () =>
             applyPolicy(client as ChatClient, io, taskId, policyFlag(values['permission-policy'])),
@@ -1229,7 +1251,7 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
         if (!set.success) throw new UsageError('Give set 1 or 2.');
         if (!values.confirm)
           throw new UsageError(
-            `This runs the thread's OpenAI and Anthropic turns on the accounts of set ${set.data}. Each account is billed and capped on its own. Run it again with --confirm to use it.`,
+            `This runs the thread's OpenAI and Anthropic turns on the accounts of set ${set.data}. Each account is billed and capped on its own. A provider the thread has used keeps its account. Run it again with --confirm to use it.`,
           );
         const result = await client.send('AssignAccountSet', {
           taskId,
@@ -1237,7 +1259,10 @@ export async function runThreadCommand(args: string[], io: Io, connect: Connect)
           consent: 'explicit',
         });
         const code = await report('AssignAccountSet', result, taskId);
-        if (!json && code === 0) await io.out(`This thread now runs on set ${set.data}.\n`);
+        if (!json && code === 0)
+          await io.out(
+            `This thread is on set ${set.data}. A provider it has used keeps its account.\n`,
+          );
         return code;
       }
       case 'usage-stop': {

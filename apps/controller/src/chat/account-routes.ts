@@ -6,6 +6,7 @@ import {
   type ChatFamily,
   type ChatRole,
   type ChatTurn,
+  CONNECTION_COPY,
   type Connection,
   type ConnectionAssignment,
   routeFor,
@@ -25,6 +26,9 @@ export const NO_SECOND_ACCOUNT = [
   'no-second-account',
   'Add a second account in Settings, then choose set 2.',
 ] as const;
+
+/** The refusal for moving a provider the thread has used to its other account (ADR 0084). */
+export const ACCOUNT_KEPT = ['account-kept', CONNECTION_COPY.accountKept] as const;
 
 /**
  * The connection a turn of this role on this family runs on, or null for the family's own route.
@@ -59,19 +63,15 @@ export const turnRoute = (turn: Pick<ChatTurn, 'connectionId' | 'selection'>) =>
 export type RanOn = { family: ChatFamily; account: string; subscription: boolean };
 
 /**
- * The accounts a thread ran on since the person last chose its set: every turn that started at
- * or after `chosenAt`, or every turn when the set was never chosen. A tie counts, so a turn never
- * slips out of the record. A connection that is gone does not count as a subscription account.
+ * The accounts a thread ran on, over every turn. A connection that is gone does not count as a
+ * subscription account.
  */
 export function accountsRan(
   turns: readonly ChatTurn[],
-  chosenAt: string | undefined,
   connection: (connectionId: string) => Pick<Connection, 'billingMode'> | undefined,
 ): RanOn[] {
-  const since = chosenAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(chosenAt);
   const ran = new Map<string, RanOn>();
   for (const turn of turns) {
-    if (Date.parse(turn.startedAt) < since) continue;
     const found = turn.connectionId ? connection(turn.connectionId) : undefined;
     const account = turn.connectionId ?? 'primary';
     // A forgotten connection is no account of a set: nothing can route to it any more, and an API
@@ -90,7 +90,7 @@ export function accountsRan(
  * Whether landing on `target` would put the thread on the sibling of an account it already ran
  * on: another subscription account of the same provider. Every automatic move asks this before it
  * picks a provider, so a cap never reaches the second account of a provider directly or through
- * a third one. Only the person's own command moves the set, and that stamps a new time.
+ * a third one. A change by hand answers to otherUsedAccount in connections.ts.
  */
 export function reachesSibling(ran: readonly RanOn[], target: RanOn): boolean {
   return (

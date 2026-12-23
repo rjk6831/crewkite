@@ -50,7 +50,7 @@ const copyLocation = (family: ChatFamily, directory: string) =>
 // never received it and no usage limit was reached there.
 // stop: the usage stop for `from` held a step back before `from` received it (ADR 0069).
 // compact: the person dropped the thread's sessions with /i-compact.
-// chosen-set: the person moved the thread to the other account set after its set reached its limits.
+// chosen-set: in an older build, the person moved the thread to the other account set at a limit.
 export type HandoffReason =
   | 'manual'
   | 'limit'

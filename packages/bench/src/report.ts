@@ -67,8 +67,7 @@ const CrewTurnSchema = z.strictObject({
 });
 
 /**
- * What a crew run did on one task: every turn with its account, every move to another account
- * and every choice the runner made for the person.
+ * What a crew run did on one task: every turn with its account and every move to another account.
  */
 export const CrewTaskSchema = z.strictObject({
   turns: z.array(CrewTurnSchema),
@@ -82,8 +81,8 @@ export const CrewTaskSchema = z.strictObject({
     }),
   ),
   /**
-   * Each Continue on set 2 the run sent. `person` is a live yes at the terminal prompt. A scripted
-   * run has nobody to ask, and its fixtures answer with `scripted-click`.
+   * Empty now that a limit never moves a thread to the other set (ADR 0084). A run file from an
+   * earlier runner can hold the move it sent and who answered, `person` or `scripted-click`.
    */
   choices: z.array(
     z.strictObject({
@@ -111,7 +110,7 @@ export const RunCrewSchema = z.strictObject({
   graph: PlanRecipeGraphSchema.optional(),
   /** True when set 2 holds a second OpenAI and a second Anthropic account. */
   secondAccounts: z.boolean(),
-  /** How the runner chooses for the person, in words. Null when it chooses nothing. */
+  /** How an earlier runner chose for the person, in words. Null now, since it chooses nothing. */
   choiceRule: z.string().nullable(),
 });
 export type RunCrew = z.infer<typeof RunCrewSchema>;
@@ -535,7 +534,7 @@ export function compare(reports: readonly RunReport[]) {
         inputAccounting,
         rules,
         scripted: mode === 'scripted',
-        /** Set 2 moves a scripted run answered for the person. Zero in a live run. */
+        /** Set 2 moves an earlier scripted run answered for the person. */
         scriptedClicks: results.reduce(
           (total, result) =>
             total +

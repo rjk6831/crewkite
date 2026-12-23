@@ -177,21 +177,12 @@ export const UnassignConnectionPayloadSchema = z.strictObject({
   family: ChatFamilySchema.optional(),
 });
 /**
- * Puts a thread on an account set. The person's choice in the composer or the Crew tab, or a
- * send with the set the composer suggested. It replaces the thread's account on each provider in
- * one consent and leaves hand assignments to API connections as they are.
+ * Puts a thread on an account set. The person's choice in the composer or the CLI, or a send with
+ * the set the composer suggested. It replaces the thread's account on each provider in one consent
+ * and leaves hand assignments to API connections as they are. A provider the thread has used keeps
+ * its account (ADR 0084).
  */
 export const AssignAccountSetPayloadSchema = z.strictObject({
-  taskId: id('tsk'),
-  set: AccountSetSchema,
-  consent: z.literal('explicit'),
-});
-/**
- * Continue on the other set after every provider in the thread's set reached a limit. Only the
- * person's click on the limit card sends it. The thread starts a fresh session on that set from
- * the tagged brief and never resumes the capped account's session.
- */
-export const ContinueOnAccountPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   set: AccountSetSchema,
   consent: z.literal('explicit'),
@@ -497,9 +488,10 @@ export function suggestedSet(
   return two !== null && (one === null || two > one) ? 2 : 1;
 }
 
-/** The limit card's action that moves a thread to the other set. */
-export const continueOnSetLabel = (set: AccountSet) => `Continue on set ${set}`;
-/** The handoff line after the person moved a thread to the other set. */
+/**
+ * The line an older build left when the person moved a thread to the other set at a limit. Nothing
+ * writes it now. A later turn reads it to know the thread's older sessions were dropped.
+ */
 export const chosenSetLine = (set: AccountSet) =>
   `You chose set ${set} after set ${set === 1 ? 2 : 1} reached its limits.`;
 /** How the rail, the cards, the chip, the limit card and the CLI name one account. */
@@ -534,6 +526,8 @@ export const CONNECTION_COPY = {
   previewDetail: 'Second account support is in Preview.',
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
+  accountKept:
+    'A thread keeps the account it has used on each provider. Start a new thread to use the other one.',
   balanceSets: 'Balance new threads across sets',
   waitForReset: 'Wait for reset',
   chooseByHand: 'Choose a provider by hand',

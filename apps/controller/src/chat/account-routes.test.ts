@@ -36,7 +36,8 @@ import { ChatService } from './service.ts';
 
 // The rules of ADR 0075 that live in the controller: one account per provider in a thread's view,
 // one turn per route, no automatic move onto the sibling of an account the thread ran on, and
-// the set pause with its two commands. Every thread here runs scripted clients on a real store.
+// the set pause. With them, the rule of ADR 0084: a set choice moves only the providers the thread
+// has not used. Every thread here runs scripted clients on a real store.
 
 const OPENAI_2 = 'con_01KA0000000000000000000001';
 const ANTHROPIC_2 = 'con_01KA0000000000000000000002';
@@ -439,46 +440,35 @@ test('a second account reads its own credits, and a reached limit lifts at its b
 
 // Claim: the credit gate reads the account the thread resolves. Account 2's stored credit reading
 // says its allowance is used up and its own switch is off. A thread on set 1 runs on the first
-// sign-in as if account 2 had no reading, and the same thread on set 2 is moved off OpenAI by the
-// gate, onto the provider the ranking picks next.
+// sign-in as if account 2 had no reading, and a thread on set 2 is moved off OpenAI by the gate,
+// onto the provider the ranking picks next.
 test('the credit gate reads account 2 credits for a thread on set 2 and not on set 1', {
   timeout: 30000,
 }, async (t) => {
-  const run = home(t, {
-    families: [entry('openai', 99, null, false), entry('anthropic', 80, null, false)],
-    clients: { openai: [reply('On account 1.')], anthropic: [reply('On Anthropic.')] },
-    accounts: [[connection(OPENAI_2, 'openai', 'subscription', { creditSpending: false }), []]],
-  });
-  run.store.transaction(() =>
-    run.store.putConnectionUsage(OPENAI_2, weekly(60), NOW, {
-      state: 'none',
-      balance: '0',
-      limitReached: true,
-      observedAt: NOW,
-    }),
-  );
-  const first = run.settled(1);
-  run.send('First.', on('openai'));
-  await first;
-  run.clock.advance(1000);
-  assert.equal(run.assign(2).outcome, 'applied');
-  run.clock.advance(1000);
-  const second = run.settled(2);
-  run.send('Second.', on('openai'));
-  await second;
-  assert.deepEqual(run.turns(), [
-    ['done', 'openai', null],
-    ['done', 'anthropic', null],
-  ]);
-  assert.ok(
-    run
-      .read()
-      .messages.some((message) => message.text.startsWith('Continued on Anthropic from OpenAI.')),
-  );
+  for (const set of [1, 2] as const) {
+    const run = home(t, {
+      families: [entry('openai', 99, null, false), entry('anthropic', 80, null, false)],
+      clients: { openai: [reply('On account 1.')], anthropic: [reply('On Anthropic.')] },
+      accounts: [[connection(OPENAI_2, 'openai', 'subscription', { creditSpending: false }), []]],
+    });
+    run.store.transaction(() =>
+      run.store.putConnectionUsage(OPENAI_2, weekly(60), NOW, {
+        state: 'none',
+        balance: '0',
+        limitReached: true,
+        observedAt: NOW,
+      }),
+    );
+    assert.equal(run.assign(set).outcome, 'applied');
+    const done = run.settled(1);
+    run.send('First.', on('openai'));
+    await done;
+    assert.deepEqual(run.turns(), [['done', set === 2 ? 'anthropic' : 'openai', null]], `${set}`);
+  }
 });
 
-// Claim: the record of accounts a thread ran on holds each subscription account once, counts
-// only turns since the person chose the set, and never counts an API connection. A move onto
+// Claim: the record of accounts a thread ran on holds each subscription account once and never
+// counts an API connection. A move onto
 // another subscription account of the same provider reaches a sibling, and nothing else does.
 test('the sibling guard compares subscription accounts of one provider and nothing else', () => {
   const turn = (family: ChatFamily, startedAt: string, connectionId?: string, api = false) =>
@@ -502,7 +492,7 @@ test('the sibling guard compares subscription accounts of one provider and nothi
     turn('anthropic', later, API_ANTHROPIC, true),
     turn('google', first, 'con_gone'),
   ];
-  const ran = accountsRan(turns, undefined, lookup);
+  const ran = accountsRan(turns, lookup);
   const rows: [string, Parameters<typeof reachesSibling>[1], boolean][] = [
     ['the same account', { family: 'openai', account: 'primary', subscription: true }, false],
     [
@@ -532,10 +522,6 @@ test('the sibling guard compares subscription accounts of one provider and nothi
     ],
   ];
   for (const [name, target, want] of rows) assert.equal(reachesSibling(ran, target), want, name);
-  // Choosing the set at the later time forgets what ran before it.
-  assert.deepEqual(accountsRan(turns, later, lookup), [
-    { family: 'anthropic', account: API_ANTHROPIC, subscription: false },
-  ]);
 });
 
 // Claim: the ranking reads the account the thread resolves. With Anthropic's first sign-in out of
@@ -567,68 +553,54 @@ test('a limit hands on to the account the thread resolves, so the ranking sees o
   }
 });
 
-// Claim: a chain through another provider never ends on the sibling account with no click. A
-// thread ran on OpenAI 1, moved to Anthropic 1, and then Anthropic 1 hits its cap. An OpenAI
-// account 2 that the thread resolves with nobody choosing it is skipped, though it ranks first.
-// After the person's AssignAccountSet the same chain is allowed, since the set was chosen after
-// the turns on account 1.
-test('OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked with no click and allowed after one', {
-  timeout: 30000,
-}, async (t) => {
-  for (const click of [false, true]) {
-    const run = home(t, {
-      families: [entry('openai', 99), entry('anthropic', 80), entry('google', 20)],
-      clients: {
-        openai: [
-          [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }],
-          reply('On OpenAI account 2.'),
-        ],
-        anthropic: [
-          reply('Carried on.'),
-          [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }],
-        ],
-        google: [reply('On Google.')],
-      },
-      autoHandoff: true,
-      accounts: [[connection(OPENAI_2, 'openai', 'subscription'), weekly(90)]],
-    });
-    const first = run.settled(2);
-    run.send('First.', on('openai'));
-    await first;
-    assert.deepEqual(run.turns(), [
-      ['failed', 'openai', null],
-      ['done', 'anthropic', null],
-    ]);
-    run.clock.advance(1000);
-    // The thread now resolves OpenAI account 2. Without a click, only the store says so.
-    if (click) assert.equal(run.assign(2).outcome, 'applied');
-    else run.assignment('openai', OPENAI_2);
-    run.clock.advance(1000);
-    const second = run.settled(4);
-    run.send('Second.');
-    await second;
-    assert.deepEqual(
-      run.turns().slice(2),
-      [
-        ['failed', 'anthropic', null],
-        click ? ['done', 'openai', OPENAI_2] : ['done', 'google', null],
+// Claim: a chain through another provider never ends on the sibling account. A thread ran on OpenAI
+// 1, moved to Anthropic 1, and then Anthropic 1 hits its cap. An OpenAI account 2 that the store
+// says the thread resolves is skipped, though it ranks first.
+test('OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked', { timeout: 30000 }, async (t) => {
+  const run = home(t, {
+    families: [entry('openai', 99), entry('anthropic', 80), entry('google', 20)],
+    clients: {
+      openai: [
+        [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }],
+        reply('On OpenAI account 2.'),
       ],
-      click ? 'after the click' : 'with no click',
-    );
-  }
+      anthropic: [
+        reply('Carried on.'),
+        [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }],
+      ],
+      google: [reply('On Google.')],
+    },
+    autoHandoff: true,
+    accounts: [[connection(OPENAI_2, 'openai', 'subscription'), weekly(90)]],
+  });
+  const first = run.settled(2);
+  run.send('First.', on('openai'));
+  await first;
+  assert.deepEqual(run.turns(), [
+    ['failed', 'openai', null],
+    ['done', 'anthropic', null],
+  ]);
+  run.clock.advance(1000);
+  run.assignment('openai', OPENAI_2);
+  const second = run.settled(4);
+  run.send('Second.');
+  await second;
+  assert.deepEqual(run.turns().slice(2), [
+    ['failed', 'anthropic', null],
+    ['done', 'google', null],
+  ]);
 });
 
 // Claim: the credit gate never moves a turn onto the sibling account either. Anthropic is out of
-// allowance with credit spending off, and the thread resolves OpenAI account 2 with nobody
-// choosing it after it ran on OpenAI 1. The answer is a set pause that names the capped account,
-// and no turn starts. The person's choice of set 2 lets the gate move the turn there.
+// allowance with credit spending off, and the store says the thread resolves OpenAI account 2 after
+// it ran on OpenAI 1. The answer is a set pause that names the capped account, and no turn starts.
 test('the credit gate refuses the sibling, and the refusal is a set pause that names the capped account', {
   timeout: 30000,
 }, async (t) => {
   const run = home(t, {
     families: [entry('openai', 99, null, false), entry('anthropic', 0, inHours(4), false)],
     clients: {
-      openai: [reply('On account 1.'), reply('On account 2.')],
+      openai: [reply('On account 1.'), reply('No.')],
       anthropic: [reply('No.')],
     },
     accounts: [[connection(OPENAI_2, 'openai', 'subscription'), weekly(80)]],
@@ -650,15 +622,6 @@ test('the credit gate refuses the sibling, and the refusal is a set pause that n
     paused.messages.at(-1)?.text,
     `Every provider in set 1 is out of allowance: Anthropic account 1 (resets ${utc(inHours(4))} UTC). Wait for reset or choose a provider by hand.`,
   );
-
-  run.clock.advance(1000);
-  assert.equal(run.assign(2).outcome, 'applied');
-  assert.equal(run.read().thread.setPause, undefined);
-  run.clock.advance(1000);
-  const moved = run.settled(2);
-  run.send('Third.', on('anthropic'));
-  await moved;
-  assert.deepEqual(run.turns().slice(1), [['done', 'openai', OPENAI_2]]);
 });
 
 // Claim: two accounts of one provider answer side by side, and a second thread on one route waits
@@ -707,10 +670,10 @@ test('turns on two routes of one provider run together and a second thread on on
   }
 });
 
-// Claim: AssignAccountSet moves a thread's accounts in one command. Set 2 assigns each provider's
-// second account to the thread and leaves a hand assignment to an API connection, set 1 removes
-// the subscription assignments, and a provider whose account changed drops its saved session.
-// Set 2 with no second account on the home is refused.
+// Claim: AssignAccountSet moves a new thread's accounts in one command. Set 2 assigns each
+// provider's second account to the thread and leaves a hand assignment to an API connection, set 1
+// removes the subscription assignments, and a provider that moves drops the session an API
+// connection left. Set 2 with no second account on the home is refused.
 test('AssignAccountSet writes the thread slot per provider and keeps an API connection', {
   timeout: 30000,
 }, async (t) => {
@@ -720,48 +683,102 @@ test('AssignAccountSet writes the thread slot per provider and keeps an API conn
 
   const run = home(t, {
     families: [entry('openai', 80), entry('anthropic', 80)],
-    clients: { openai: [reply('Done on 1.')] },
+    clients: { anthropic: [reply('Done on the API connection.')] },
     accounts: [
       [connection(OPENAI_2, 'openai', 'subscription'), weekly(80)],
       [connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(80)],
       [connection(API_ANTHROPIC, 'anthropic', 'api'), []],
     ],
   });
-  const done = run.settled(1);
-  run.send('First.', on('openai'));
-  await done;
-  assert.equal(run.read().thread.sessions.length, 1);
   run.assignment('anthropic', API_ANTHROPIC);
   const slots = () =>
     run.store.connectionAssignments(run.taskId).map((value) => [value.family, value.connectionId]);
 
-  run.clock.advance(1000);
   assert.equal(run.assign(2).outcome, 'applied');
-  const chosen = run.read();
   assert.deepEqual(slots(), [
     ['anthropic', API_ANTHROPIC],
     ['openai', OPENAI_2],
   ]);
-  assert.equal(chosen.thread.accountSet, 2);
+  assert.equal(run.read().thread.accountSet, 2);
+  assert.equal(run.assign(1).outcome, 'applied');
+  assert.deepEqual(slots(), [['anthropic', API_ANTHROPIC]]);
+  assert.equal(run.read().thread.accountSet, 1);
+
+  // An API connection is no account of a set, so a turn on it keeps neither Anthropic account.
+  const done = run.settled(1);
+  run.send('First.', on('anthropic'));
+  await done;
+  assert.equal(run.read().thread.sessions.length, 1);
+  run.store.transaction(() => run.store.deleteConnectionAssignments(run.taskId, 'thread'));
+  run.clock.advance(1000);
+  assert.equal(run.assign(2).outcome, 'applied');
+  const chosen = run.read();
   assert.equal(chosen.thread.accountSetAt, run.clock.now());
-  // OpenAI's saved session lives in account 1's home, so the new account starts from a brief.
+  assert.deepEqual(slots(), [
+    ['anthropic', ANTHROPIC_2],
+    ['openai', OPENAI_2],
+  ]);
+  // The saved session lives in the API connection's home, so the new account starts from a brief.
   assert.deepEqual(chosen.thread.sessions, []);
   assert.equal(
     chosen.messages.at(-1)?.text,
     "Moved to set 2. Each provider's next turn starts a fresh session from a brief.",
   );
-
-  assert.equal(run.assign(1).outcome, 'applied');
-  assert.deepEqual(slots(), [['anthropic', API_ANTHROPIC]]);
-  assert.equal(run.read().thread.accountSet, 1);
 });
 
-// Claim: only a subscription cap offers the other set. A cap with a reset time, or one the
-// account's own reading backs, writes a set pause that names each capped account and offers the
-// set whose account has room. Every other stop leaves the provider's own words and no pause: a
+// Claim: a thread keeps the account it has used on each provider, and a provider it has not used
+// still moves by hand (ADR 0084). A thread that hit a limit on OpenAI account 1 goes to set 2 and
+// runs on Anthropic account 2 with OpenAI left where it was. After that no set choice moves it.
+test('a set choice moves OpenAI 1 to Anthropic 2 and never to OpenAI 2', {
+  timeout: 30000,
+}, async (t) => {
+  const run = home(t, {
+    families: [entry('openai', 80), entry('anthropic', 80)],
+    clients: {
+      openai: [[{ kind: 'fail', stopReason: 'limit', failure: limit(inHours(3)) }]],
+      anthropic: [reply('Carried on.')],
+    },
+    accounts: [
+      [connection(OPENAI_2, 'openai', 'subscription'), weekly(80)],
+      [connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(80)],
+    ],
+  });
+  const stopped = run.settled(1);
+  run.send('First.', on('openai'));
+  await stopped;
+  run.clock.advance(1000);
+  assert.equal(run.assign(2).outcome, 'applied');
+  const kept =
+    'A thread keeps the account it has used on each provider. Start a new thread to use the other one.';
+  assert.equal(
+    run.read().messages.at(-1)?.text,
+    `Moved to set 2, except OpenAI account 1. ${kept}`,
+  );
+  const moved = run.settled(2);
+  run.send('Second.', on('anthropic'));
+  await moved;
+  assert.deepEqual(run.turns(), [
+    ['failed', 'openai', null],
+    ['done', 'anthropic', ANTHROPIC_2],
+  ]);
+
+  const before = run.store.connectionAssignments(run.taskId);
+  assert.deepEqual(
+    before.map((value) => value.connectionId),
+    [ANTHROPIC_2],
+  );
+  for (const set of [1, 2] as const)
+    assert.deepEqual(run.assign(set), { outcome: 'blocked', reason: 'account-kept', next: kept });
+  assert.deepEqual(run.store.connectionAssignments(run.taskId), before);
+  assert.equal(run.read().thread.accountSet, 2);
+});
+
+// Claim: only a subscription cap pauses the set. A cap with a reset time, or one the account's own
+// reading backs, writes a set pause that names each capped account and never offers the other set,
+// whatever room is there. Every other stop leaves the provider's own words and no pause: a
 // bare rate-limit answer, a safety refusal, an organization restriction, a suspension, a sign-in
 // error and "Device limit reached". A home with no second account keeps the 1.0.0 behavior.
-test('only a subscription cap with evidence offers the other set', {
+test('only a subscription cap with evidence pauses the set, and the pause offers no other set', {
   timeout: 30000,
 }, async (t) => {
   const reset = inHours(3);
@@ -786,64 +803,58 @@ test('only a subscription cap with evidence offers the other set', {
   const rows: {
     name: string;
     script: ChatScriptStep[];
-    /** The set pause the thread holds afterwards, or null for none. */
-    want: { other: AccountSet | null } | null;
-    second?: number | null | 'none';
+    /** Whether the thread holds a set pause afterwards. */
+    want: boolean;
+    second?: 'none';
     openai?: number;
   }[] = [
     {
       name: 'a cap with a reset time and room in set 2',
       script: [{ kind: 'fail', stopReason: 'limit', failure: limit(reset) }],
-      want: { other: 2 },
-    },
-    {
-      name: 'a cap while set 2 is used up too',
-      script: [{ kind: 'fail', stopReason: 'limit', failure: limit(reset) }],
-      second: 0,
-      want: { other: null },
+      want: true,
     },
     {
       name: 'a cap the account reading backs, with no reset time',
       script: [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }],
       openai: 0,
-      want: { other: 2 },
+      want: true,
     },
     {
       name: 'a rate-limit answer with no reset time and a reading that shows room',
       script: [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }],
-      want: null,
+      want: false,
     },
     {
       name: 'a 429 the adapter did not read as a limit',
       script: error('protocol', 'Too many requests.', 429),
-      want: null,
+      want: false,
     },
     {
       name: 'a safety refusal',
       script: error('protocol', 'The request was refused for safety reasons.'),
-      want: null,
+      want: false,
     },
     {
       name: 'an organization restriction',
       script: error('signed-out', 'Your organization does not allow this client.'),
-      want: null,
+      want: false,
     },
     {
       name: 'a suspension',
       script: error('signed-out', 'This account has been suspended.'),
-      want: null,
+      want: false,
     },
-    { name: 'a sign-in error', script: error('signed-out', 'Sign in again.'), want: null },
+    { name: 'a sign-in error', script: error('signed-out', 'Sign in again.'), want: false },
     {
       name: 'Device limit reached',
       script: error('signed-out', 'Device limit reached'),
-      want: null,
+      want: false,
     },
     {
       name: 'a cap on a home with no second account',
       script: [{ kind: 'fail', stopReason: 'limit', failure: limit(reset) }],
       second: 'none',
-      want: null,
+      want: false,
     },
   ];
   for (const row of rows) {
@@ -854,7 +865,7 @@ test('only a subscription cap with evidence offers the other set', {
       accounts:
         row.second === 'none'
           ? []
-          : [[connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(row.second ?? 70)]],
+          : [[connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(70)]],
     });
     const stopped = run.settled(1);
     run.send('Fix the rounding.', on('openai'));
@@ -867,7 +878,7 @@ test('only a subscription cap with evidence offers the other set', {
       continue;
     }
     assert.equal(thread.thread.setPause?.turnId, thread.turns[0].id, row.name);
-    assert.equal(thread.thread.setPause?.other, row.want.other, row.name);
+    assert.equal(thread.thread.setPause?.other, null, row.name);
     assert.deepEqual(
       thread.thread.setPause?.capped.map((value) => [value.family, value.account]),
       [
@@ -877,84 +888,6 @@ test('only a subscription cap with evidence offers the other set', {
       row.name,
     );
   }
-});
-
-// Claim: Continue on set 2 needs a pause that offers it, then moves the thread to the set, drops
-// the saved sessions and runs the stopped message again as a new session on the second account,
-// from the tagged brief. The capped account's session is never resumed, the pause ends when the
-// turn starts, and the thread says what the person chose.
-test('ContinueOnAccount starts a fresh session on the other set from the tagged brief', {
-  timeout: 30000,
-}, async (t) => {
-  const reset = inHours(3);
-  const run = home(t, {
-    families: [entry('openai', 99, reset), entry('anthropic', 0, reset)],
-    clients: {
-      openai: [
-        reply('Built on account 1.'),
-        [{ kind: 'fail', stopReason: 'limit', failure: limit(reset) }],
-        reply('Carried on at account 2.'),
-      ],
-    },
-    autoHandoff: true,
-    accounts: [
-      [connection(OPENAI_2, 'openai', 'subscription'), weekly(80)],
-      [connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(80)],
-    ],
-  });
-  const continueOn = (set: AccountSet) =>
-    run.act((effects) =>
-      run.service.continueOnAccount({ taskId: run.taskId, set, consent: 'explicit' }, effects),
-    );
-  // No pause yet, so nothing offers a set.
-  assert.equal((continueOn(2) as { reason?: string }).reason, 'set-not-offered');
-
-  const first = run.settled(1);
-  run.send('Build it.', on('openai'));
-  await first;
-  run.clock.advance(1000);
-  const second = run.settled(2);
-  run.send('Now the totals.');
-  await second;
-  const paused = run.read();
-  assert.equal(paused.thread.setPause?.other, 2);
-  assert.equal(paused.thread.sessions.length, 1);
-  // Only the set the card offers can be chosen.
-  assert.equal((continueOn(1) as { reason?: string }).reason, 'set-not-offered');
-
-  run.clock.advance(1000);
-  const resumed = run.settled(3);
-  assert.equal(continueOn(2).outcome, 'applied');
-  await resumed;
-  const after = run.read();
-  assert.equal(after.thread.accountSet, 2);
-  assert.equal(after.thread.setPause, undefined);
-  assert.deepEqual(
-    after.thread.sessions.map((value) => value.family),
-    ['openai'],
-  );
-  assert.ok(
-    after.messages.some(
-      (message) => message.text === 'You chose set 2 after set 1 reached its limits.',
-    ),
-  );
-  // The same message ran again on account 2, once, in the thread.
-  assert.deepEqual(run.turns().slice(1), [
-    ['failed', 'openai', null],
-    ['done', 'openai', OPENAI_2],
-  ]);
-  assert.equal(after.messages.filter((message) => message.text === 'Now the totals.').length, 1);
-  const [, , rerun] = run.clients.get('openai')?.seen ?? [];
-  assert.equal(rerun.connection?.connectionId, OPENAI_2);
-  assert.equal(rerun.connection?.billingMode, 'subscription');
-  assert.equal(rerun.session, null);
-  assert.match(
-    rerun.prompt,
-    /This thread continues on OpenAI in a new session\. Reason: the person moved the thread to the other account set after a limit\./,
-  );
-  assert.match(rerun.prompt, /Tags say where each earlier claim/);
-  assert.match(rerun.prompt, /\[instruction\]/);
-  assert.equal(rerun.history.length, 0);
 });
 
 // Claim: a usage stop's handoff never moves a step onto the sibling account either. Anthropic

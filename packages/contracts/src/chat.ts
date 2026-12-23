@@ -1030,15 +1030,13 @@ export const ChatThreadSchema = z.strictObject({
   handoffMode: ChatSavedHandoffModeSchema.default('most-left'),
   /** The account set the thread runs on. Missing reads as set 1, as on every 1.0.0 thread. */
   accountSet: AccountSetSchema.optional(),
-  /**
-   * When the person last chose the thread's set. An automatic move never lands on the sibling of
-   * an account a turn ran on after this time. Missing counts every turn.
-   */
+  /** When the person last chose the thread's set. Missing on a thread that never left set 1. */
   accountSetAt: timestamp.optional(),
   /**
    * Every provider in the thread's set reached a limit, so the thread paused with its checkpoint.
-   * The limit card names each capped account and its reset. `other` is the set the card offers,
-   * null when no account there has room. It clears when a turn starts.
+   * The limit card names each capped account and its reset. It clears when a turn starts. `other`
+   * is null, since a limit never offers the other set (ADR 0084). An older build wrote the set its
+   * card offered, so a saved pause can still name one.
    */
   setPause: z
     .strictObject({
@@ -1434,8 +1432,8 @@ export const ChatBranchStatusSchema = z.strictObject({
 });
 export type ChatBranchStatus = z.infer<typeof ChatBranchStatusSchema>;
 /**
- * Why a thread moved. `chosen-set` is the person's Continue on the other account set after every
- * provider in the thread's set reached a limit. Only that command records it.
+ * Why a thread moved. `chosen-set` is a move to the other account set at a limit, which an older
+ * build offered. Nothing records it now, and a saved thread can still hold it.
  */
 export const ChatHandoffReasonSchema = z.enum(['manual', 'limit', 'chosen-set']);
 export type ChatHandoffReason = z.infer<typeof ChatHandoffReasonSchema>;

@@ -1,12 +1,22 @@
 import {
   type AccountSet,
+  accountName,
   type ChatCatalogRead,
   type ChatThread,
   CONNECTION_COPY,
   type ConnectionsRead,
 } from '@crewkite/contracts';
 import { useEffect, useState } from 'react';
-import { handAssigned, hasSecondAccount, newThreadSet } from '../settings/connection-view.ts';
+import { familyName } from '../family-name.ts';
+import {
+  connectionName,
+  handAssigned,
+  hasSecondAccount,
+  isSecondAccount,
+  type KeptAccount,
+  newThreadSet,
+  secondAccount,
+} from '../settings/connection-view.ts';
 import { familyModel, onBalanceSets, readBalanceSets } from '../settings/preferences.ts';
 import { connectionsChanged, useConnections } from '../settings/use-catalog.ts';
 import { assignAccountSet, type ThreadSource } from './commands.ts';
@@ -44,13 +54,15 @@ export function useDraftAccountSet(
  * What the composer's set chip shows. A saved thread shows its own set and sends
  * AssignAccountSet on a pick, with the pick on screen at once. A new thread shows the draft's.
  * The chip appears once any second account is connected, and stays on a thread that already runs
- * on set 2.
+ * on set 2. It names the accounts that differ from the set, and once every provider with a second
+ * account keeps the one it used, no pick can change anything and the chip is `fixed`.
  */
 export function useSetChip(
   source: ThreadSource,
   thread: Pick<ChatThread, 'accountSet'> | null,
   taskId: string | null,
   draft: DraftAccountSet | undefined,
+  kept: readonly KeptAccount[],
 ) {
   const read: ConnectionsRead | null = useConnections(source, null, taskId);
   const saved = thread?.accountSet ?? 1;
@@ -65,52 +77,71 @@ export function useSetChip(
     setPicked(set);
     connectionsChanged();
   }
+  const names = kept
+    .filter(({ account }) => account !== value)
+    .map(({ family, account }) => {
+      const second = account === 2 && secondAccount(read, family);
+      return second ? connectionName(second) : accountName(familyName(family), account);
+    });
+  const seconds = (read?.connections ?? []).filter(isSecondAccount);
   return {
     shown: hasSecondAccount(read) || (!!taskId && saved === 2),
     value,
-    hand: handAssigned(read, value),
+    hand: [...new Set([...handAssigned(read, value), ...names])],
+    fixed:
+      seconds.length > 0 &&
+      seconds.every(({ family }) => kept.some((account) => account.family === family)),
     choose,
   };
 }
 
 /**
- * The set chip: 1 or 2. It names the account when a hand assignment differs from the set. The
- * Crew tab changes one provider or role. A plan lane names its own group with `label`.
+ * The set chip: 1 or 2. It names each account that differs from the set. The Crew tab changes one
+ * provider or role. A plan lane names its own group with `label`. A `fixed` chip only says the set
+ * and why it stays.
  */
 export function SetChip({
   value,
   hand,
   disabled,
+  fixed = false,
   onChoose,
   label = CONNECTION_COPY.accountSet,
 }: {
   value: AccountSet;
   hand: readonly string[];
   disabled: boolean;
+  fixed?: boolean;
   onChoose: (set: AccountSet) => void;
   label?: string;
 }) {
   const names = hand.join(', ');
+  const title = [
+    ...(names ? [`${CONNECTION_COPY.accountSet} ${value}, except ${names}.`] : []),
+    ...(fixed ? [CONNECTION_COPY.accountKept] : []),
+  ].join(' ');
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset would draw a frame inside the bar
-    <div
-      className="th-set"
-      role="group"
-      aria-label={label}
-      title={names ? `${CONNECTION_COPY.accountSet} ${value}. Set by hand: ${names}.` : undefined}
-    >
-      {([1, 2] as const).map((set) => (
-        <button
-          key={set}
-          type="button"
-          className="th-set-option"
-          aria-pressed={value === set}
-          disabled={disabled}
-          onClick={() => onChoose(set)}
-        >
-          Set {set}
-        </button>
-      ))}
+    <div className="th-set" role="group" aria-label={label} title={title || undefined}>
+      {fixed ? (
+        <span className="th-set-fixed">
+          Set {value}
+          <span className="th-sr">. {CONNECTION_COPY.accountKept}</span>
+        </span>
+      ) : (
+        ([1, 2] as const).map((set) => (
+          <button
+            key={set}
+            type="button"
+            className="th-set-option"
+            aria-pressed={value === set}
+            disabled={disabled}
+            onClick={() => onChoose(set)}
+          >
+            Set {set}
+          </button>
+        ))
+      )}
       {names && (
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard user reads the cut name from the title
         <span className="th-set-hand" tabIndex={0} title={names}>

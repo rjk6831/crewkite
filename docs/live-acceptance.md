@@ -111,7 +111,7 @@ Id `roles-across-restart`.
 I create a thread on the disposable repository first and give the command its ID when it asks.
 
 1. Run `crewkite thread use-account <task-id> 1 --confirm`, then send a message so a builder turn runs.
-2. Run `crewkite thread use-account <task-id> 2 --confirm`, then run a reviewer turn from the thread in the desktop.
+2. Run `crewkite thread use-account <task-id> 2 --confirm`, then run a reviewer turn from the thread in the desktop. The reviewer runs on the other provider, since the builder keeps its account.
 3. Quit CrewKite and its controller, start it again and press Enter.
 
 Look for the route of each turn, read from the thread: the first sign-in, the second account or an API key.

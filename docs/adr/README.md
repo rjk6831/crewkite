@@ -81,6 +81,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0081](0081-review-the-merged-plan.md) | Review the merged plan before the crew finishes | Proposed |
 | [0082](0082-read-the-grok-plan-as-a-preview.md) | Read the Grok plan from the client, and count every Grok turn | Accepted |
 | [0083](0083-show-usage-on-the-connected-account.md) | Show usage on the connected account | Proposed |
+| [0084](0084-a-thread-keeps-the-account-it-has-used.md) | Keep the account a thread has used on each provider | Proposed |
 
 ## Writing a new record
 

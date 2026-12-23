@@ -20,7 +20,12 @@ import { ExtensionThreadActions } from '../extension-slots.tsx';
 import { PlanGraph } from '../graphs/graph-chart.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
-import { effectiveAccount, handAssigned, isSecondAccount } from '../settings/connection-view.ts';
+import {
+  effectiveAccount,
+  handAssigned,
+  isSecondAccount,
+  keptAccounts,
+} from '../settings/connection-view.ts';
 import { composerPick } from '../settings/preferences.ts';
 import { useConnections } from '../settings/use-catalog.ts';
 import { OutputLimitControl, RerunControl, TryWith } from './cards.tsx';
@@ -258,13 +263,8 @@ function ThreadBody({
   const offer = useMemo(() => limitOffer(state), [state]);
   // The thread's API connection is out of budget, so its next message would be refused unsent.
   const budgetStop = useBudgetStop(source, task.id, thread?.selection?.family ?? null);
-  // Every provider in the set is capped. The card stays after Continue to say which set I chose.
+  // Every provider in the set is capped.
   const pause = thread?.setPause ?? null;
-  const [continued, setContinued] = useState<{ turnId: string | null; set: AccountSet } | null>(
-    null,
-  );
-  const chosenSet =
-    continued && (!pause || pause.turnId === continued.turnId) ? continued.set : null;
 
   // One polite live region says a reply finished or a permission request arrived. The first view
   // of a thread is the baseline and says nothing.
@@ -425,6 +425,10 @@ function ThreadBody({
   // Each lane shows its account set once its provider has a second account (ADR 0077).
   const accounts = useConnections(source, null, task.id);
   const threadSet = thread?.accountSet ?? 1;
+  const kept = useMemo(
+    () => keptAccounts(accounts, Object.values(state.turnMeta)),
+    [accounts, state.turnMeta],
+  );
   const planSets = useMemo(() => {
     const families = (accounts?.connections ?? [])
       .filter(isSecondAccount)
@@ -805,28 +809,20 @@ function ThreadBody({
             items={items}
             empty={empty}
             footer={
-              (starting ||
-                (planned && !planInline) ||
-                checked ||
-                offer ||
-                pause ||
-                chosenSet ||
-                budgetStop) && (
+              (starting || (planned && !planInline) || checked || offer || pause || budgetStop) && (
                 <>
                   {starting}
                   {!planInline && planned}
                   {checked}
-                  {(pause || chosenSet) && (
+                  {pause && (
                     <SetPauseCard
-                      key={pause?.turnId ?? 'chosen'}
+                      key={pause.turnId}
                       source={source}
                       taskId={task.id}
                       set={thread?.accountSet ?? 1}
                       pause={pause}
-                      chosen={chosenSet}
                       startAt={thread?.startAt}
                       handoffMode={thread?.handoffMode}
-                      onContinued={(set) => setContinued({ turnId: pause?.turnId ?? null, set })}
                     />
                   )}
                   {budgetStop && (
@@ -875,6 +871,7 @@ function ThreadBody({
             source={source}
             taskId={task.id}
             thread={thread}
+            kept={kept}
             running={activeTurn !== null}
             meter={{
               history: storedHistory(state),
@@ -918,6 +915,7 @@ function ThreadBody({
             title={task.title}
             thread={thread}
             turns={turns}
+            kept={kept}
             messages={state.messages}
             loaded={state.loaded}
             header={header}

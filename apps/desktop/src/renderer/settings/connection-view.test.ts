@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ChatCatalogRead, ChatCrew, Connection, ConnectionsRead } from '@crewkite/contracts';
+import type {
+  ChatCatalogRead,
+  ChatCrew,
+  ChatFamily,
+  Connection,
+  ConnectionsRead,
+} from '@crewkite/contracts';
 import {
   accountActions,
   accountUsage,
@@ -8,6 +14,7 @@ import {
   catalogForRole,
   effectiveAccount,
   handAssigned,
+  keptAccounts,
   newThreadSet,
   openAccountSignIn,
   readyApiConnections,
@@ -367,6 +374,22 @@ test('the chip and the Crew tab read hand assignments against the set', () => {
     ] as ConnectionsRead['assignments'],
   };
   assert.equal(effectiveAccount(api, 2, 'builder', 'openai'), null);
+});
+
+// Claim: a thread keeps each account it ran on for a provider with a second account. An API turn
+// and a provider with one account keep nothing, so the chip and the Crew tab still offer those.
+test('the accounts a thread keeps come from its turns', () => {
+  const read = withSecond(70, 60);
+  const turn = (family: ChatFamily, connectionId?: string) => ({
+    selection: { family, model: 'm', effort: 'default' as const },
+    ...(connectionId ? { connectionId } : {}),
+  });
+  assert.deepEqual(keptAccounts(read, []), []);
+  assert.deepEqual(keptAccounts(read, [turn('openai', id(1)), turn('google')]), []);
+  assert.deepEqual(keptAccounts(read, [turn('openai'), turn('openai')]), [
+    { family: 'openai', account: 1 },
+  ]);
+  assert.deepEqual(keptAccounts(read, [turn('openai', id(7))]), [{ family: 'openai', account: 2 }]);
 });
 
 test('a second sign-in opens only the client authorization page and checks the browser result', async () => {

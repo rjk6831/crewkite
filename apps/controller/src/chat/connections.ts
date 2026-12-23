@@ -4,10 +4,12 @@ import {
   type ChatAdmission,
   type ChatFamily,
   type ChatRole,
+  ChatTurnSchema,
   CONNECTION_COPY,
   type Command,
   type CommandResult,
   type Connection,
+  type ConnectionAssignment,
   type ConnectionFamily,
   type ConnectionRole,
   type ConnectionsRead,
@@ -18,6 +20,7 @@ import {
   SpendSchema,
 } from '@crewkite/contracts';
 import type { Store } from '../store/index.ts';
+import { ACCOUNT_KEPT, accountsRan } from './account-routes.ts';
 
 // Billing connections (ADR 0056). Each family has its own route: its subscription sign-in, or
 // Local, which bills nothing. An API connection runs a turn only for the thread or the role the
@@ -26,6 +29,8 @@ import type { Store } from '../store/index.ts';
 
 type Refusal = Extract<ChatAdmission, { outcome: 'refused' }>;
 const NEXT = 'Reconnect it in Settings, or clear its assignment for this thread or role.';
+// A second account the thread has used cannot be cleared (ADR 0084).
+const NEXT_ACCOUNT = 'Reconnect it in Settings, or choose another provider.';
 
 /**
  * Why a turn may not start on this connection, or null when it may. The mode the client last
@@ -45,7 +50,9 @@ export function connectionRefusal(
     next:
       connection.backend === 'google-api'
         ? 'Run crewkite connections for the Google API sign-in block, or clear the assignment.'
-        : NEXT,
+        : api
+          ? NEXT
+          : NEXT_ACCOUNT,
   });
   if (!modes.includes(connection.billingMode))
     return refused(
@@ -60,6 +67,35 @@ export function connectionRefusal(
     );
   return null;
 }
+
+/**
+ * The subscription accounts a thread has used on a provider, null for the first sign-in. Its own
+ * turns come before a plan's lanes, the newest first.
+ */
+function usedAccounts(store: Store, taskId: string, family: ChatFamily): (string | null)[] {
+  const turns = store.db
+    .prepare(
+      "SELECT body FROM chat_turns WHERE task_id=? AND json_extract(body,'$.selection.family')=? ORDER BY json_extract(body,'$.slice') IS NULL DESC, sequence DESC",
+    )
+    .all(taskId, family)
+    .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)));
+  return accountsRan(turns, (id) => store.connection(id))
+    .filter((value) => value.subscription)
+    .map((value) => (value.account === 'primary' ? null : value.account));
+}
+
+/**
+ * The account that keeps a thread from moving a provider to `target` by hand, or undefined when
+ * the move is free. Once a thread has used a provider it keeps that provider's account (ADR 0084),
+ * so a limit there never turns into more of the same provider. A provider the thread has not used
+ * takes either account.
+ */
+export const otherUsedAccount = (
+  store: Store,
+  taskId: string,
+  family: ChatFamily,
+  target: string | null,
+) => usedAccounts(store, taskId, family).find((account) => account !== target);
 
 /** A spend with any amount in another currency turned into one more unreported turn. */
 function inUsd(spend: Spend): Spend {
@@ -248,6 +284,7 @@ export class ConnectionsRefused extends Error {
     | 'connection-family'
     | 'second-account-unavailable'
     | 'second-account-taken'
+    | 'account-kept'
     | 'not-api-connection';
   next: string;
   constructor(reason: ConnectionsRefused['reason'], next: string) {
@@ -621,13 +658,46 @@ export class Connections {
   /** Only the person's explicit choice reaches here. The contract refuses any other consent. */
   assign(taskId: string, role: ConnectionRole, connectionId: string) {
     this.thread(taskId);
-    const { family } = this.find(connectionId);
+    const { family, billingMode } = this.find(connectionId);
+    if (
+      billingMode === 'subscription' &&
+      otherUsedAccount(this.store, taskId, family, connectionId) !== undefined
+    )
+      throw new ConnectionsRefused(...ACCOUNT_KEPT);
     this.store.putConnectionAssignment({ taskId, role, family, connectionId }, this.now());
   }
 
+  /** Takes the person's assignments off, and refuses when every one of them stays. */
   unassign(taskId: string, role: ConnectionRole, family?: ChatFamily) {
     this.thread(taskId);
+    const held = this.store
+      .connectionAssignments(taskId)
+      .filter((row) => row.role === role && (!family || row.family === family));
+    if (held.length && !held.filter((row) => this.release(row)).length)
+      throw new ConnectionsRefused(...ACCOUNT_KEPT);
+  }
+
+  /**
+   * Takes one assignment off. With none on the thread below it, the next turn would run on the
+   * first sign-in, so a second account the thread has used stays, and an API connection gives its
+   * place back to that account. Returns false when the assignment stays.
+   */
+  private release(row: ConnectionAssignment): boolean {
+    const { taskId, role, family } = row;
+    const below =
+      role !== 'thread' &&
+      this.store
+        .connectionAssignments(taskId)
+        .some((other) => other.role === 'thread' && other.family === family);
+    const used = below ? [] : usedAccounts(this.store, taskId, family);
+    if (used.includes(row.connectionId)) return false;
     this.store.deleteConnectionAssignments(taskId, role, family);
+    if (used[0])
+      this.store.putConnectionAssignment(
+        { taskId, role, family, connectionId: used[0] },
+        this.now(),
+      );
+    return true;
   }
 
   setShowOnRail(connectionId: string, choice: boolean | null) {
@@ -691,6 +761,13 @@ export class Connections {
         );
       }
     }
+    // A thread that used a second account under this API connection goes back to that account.
+    if (connection.billingMode === 'api')
+      for (const { task_id } of this.store.db
+        .prepare('SELECT DISTINCT task_id FROM connection_assignments WHERE connection_id=?')
+        .all(connectionId))
+        for (const row of this.store.connectionAssignments(task_id as string))
+          if (row.connectionId === connectionId) this.release(row);
     this.store.deleteConnection(connectionId);
     this.dropGrants(connectionId);
     effects.push(() => {

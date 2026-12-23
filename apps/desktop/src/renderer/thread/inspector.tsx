@@ -39,7 +39,7 @@ import {
 } from '../extension-slots.tsx';
 import { shortTime } from '../format-time.ts';
 import { clientFor } from '../settings/client-status.tsx';
-import { catalogForRole, roleFamilies } from '../settings/connection-view.ts';
+import { catalogForRole, type KeptAccount, roleFamilies } from '../settings/connection-view.ts';
 import { CrewSelect, NamedBuilders, useCrewChoices } from '../settings/crews-card.tsx';
 import { modelChoices, SelectionFields } from '../settings/general-card.tsx';
 import { McpThreadMenu } from '../settings/mcp-card.tsx';
@@ -675,6 +675,7 @@ function chainLine(chain: ChatCrewChain | null): string {
 function CrewTab({
   source,
   thread,
+  kept,
   draft,
   draftBilling,
   onConfigure,
@@ -682,6 +683,7 @@ function CrewTab({
 }: {
   source: ThreadSource;
   thread: ChatThread | null;
+  kept: readonly KeptAccount[];
   /** A new thread before its first send. Its checks are read once the thread exists. */
   draft: boolean;
   draftBilling?: DraftBillingControls;
@@ -882,6 +884,7 @@ function CrewTab({
           set={billing.set}
           slot="thread"
           disabled={billing.disabled}
+          kept={kept}
           onChange={(family, account) => billing.changeAccount('thread', family, account)}
           families={null}
           label="Whole thread"
@@ -969,6 +972,7 @@ function CrewTab({
                   set={billing.set}
                   slot={role}
                   disabled={billing.disabled}
+                  kept={kept}
                   onChange={(family, account) => billing.changeAccount(role, family, account)}
                   families={roleFamilies({ crew: crew ?? null, selection: null }, role)}
                   label={crewRoleNames[role]}
@@ -1128,6 +1132,7 @@ export function Inspector({
   title,
   thread,
   turns,
+  kept = [],
   messages,
   loaded,
   header,
@@ -1152,6 +1157,8 @@ export function Inspector({
   title: string;
   thread: ChatThread | null;
   turns: readonly ChatTurn[];
+  /** The accounts the thread has used and keeps. */
+  kept?: readonly KeptAccount[];
   messages: readonly ChatMessage[];
   loaded: boolean;
   header: WorkspaceState | null;
@@ -1342,6 +1349,7 @@ export function Inspector({
           <CrewTab
             source={source}
             thread={thread}
+            kept={kept}
             draft={draft}
             draftBilling={draftBilling}
             onConfigure={onConfigure}

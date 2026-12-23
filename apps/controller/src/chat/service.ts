@@ -73,7 +73,6 @@ import {
   canonicalJson,
   chosenSetLine,
   compactLine,
-  continueOnSetLabel,
   creditsPaused,
   DEPENDENCIES_NEED_PREPARATION,
   type DependencyPreparation,
@@ -181,6 +180,7 @@ import {
   verdict,
 } from './acceptance.ts';
 import {
+  ACCOUNT_KEPT,
   accountsRan,
   capEvidence,
   cappedAccounts,
@@ -231,7 +231,7 @@ import {
   watchCopy,
   withRun,
 } from './checks.ts';
-import { budgetRefusal, connectionRefusal, UNREPORTED } from './connections.ts';
+import { budgetRefusal, connectionRefusal, otherUsedAccount, UNREPORTED } from './connections.ts';
 import {
   dropStaged,
   FileRefused,
@@ -635,7 +635,7 @@ const HandoffSchema = z.strictObject({
   // model: another model of the same family was picked in the composer.
   // schedule: the loop's limit for `from` held a step back before `from` received it.
   // stop: the usage stop for `from` held a step back, at `left` percent left (ADR 0069).
-  // chosen-set: the person moved the thread to the other account set from the limit card.
+  // chosen-set: an older build moved the thread to the other account set from the limit card.
   reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'chosen-set']),
   left: z.number().int().min(1).max(99).optional(),
   // The writes with no settled result when a stop moved the thread. The packet names them so the
@@ -1406,7 +1406,7 @@ export class ChatService {
           return;
         }
         // The reset that woke this start belongs to the account the message stopped on. A start
-        // never runs it on another account of the provider: only the person's own choice does.
+        // never runs it on another account of the provider.
         if (
           (route?.connectionId ?? null) !== (stopped.connectionId ?? null) ||
           this.siblingBlocked(taskId, [stopped.role], start.family)
@@ -1573,13 +1573,13 @@ export class ChatService {
    * Put a thread on an account set in one transaction (ADR 0075). Set 1 is the first sign-ins and
    * has no record, so any subscription connection the thread's slot holds goes. Set 2 assigns
    * each family's second account to the thread's slot. A slot that holds an API connection stays,
-   * since that is a hand assignment. The saved session of a provider whose account changed goes
-   * too: a native session lives in one account's home and never resumes in another's. The time
-   * moves, so only turns after it count as accounts the thread ran on.
+   * since that is a hand assignment. A provider the thread has used keeps its account (ADR 0084),
+   * and when that leaves nothing to move, nothing is written.
    */
   private applySet(task: Task, set: AccountSet) {
     const store = this.deps.store;
-    const moved: ChatFamily[] = [];
+    const moves: { family: ChatFamily; second: Connection | undefined }[] = [];
+    const kept: string[] = [];
     for (const family of ConnectionFamilySchema.options) {
       const slot = store
         .connectionAssignments(task.id)
@@ -1592,25 +1592,33 @@ export class ChatService {
               .connections()
               .find((value) => value.family === family && value.billingMode === 'subscription')
           : undefined;
-      if ((held?.connectionId ?? null) === (second?.connectionId ?? null)) continue;
+      const target = second?.connectionId ?? null;
+      if ((held?.connectionId ?? null) === target) continue;
+      const other = otherUsedAccount(store, task.id, family, target);
+      if (other === undefined) moves.push({ family, second });
+      else kept.push(accountName(familyName[family], other === null ? 1 : 2));
+    }
+    const moved = moves.map(({ family }) => family);
+    if (kept.length && !moved.length) return { moved, kept };
+    for (const { family, second } of moves) {
       store.deleteConnectionAssignments(task.id, 'thread', family);
       if (second)
         store.putConnectionAssignment(
           { taskId: task.id, role: 'thread', family, connectionId: second.connectionId },
           this.deps.now(),
         );
-      moved.push(family);
     }
-    // A start waiting for the old account's reset, and a set pause, end with the person's choice.
-    const { setPause: _paused, startAt: _waiting, ...rest } = this.thread(task.id);
+    // A set pause ends with the person's choice. A start at reset waits on an account the thread
+    // has used and keeps, so it stands.
+    const { setPause: _paused, ...rest } = this.thread(task.id);
     this.putThread(task, { ...rest, accountSet: set, accountSetAt: this.deps.now() });
-    this.cancelStart(task.id);
-    return moved;
+    return { moved, kept };
   }
 
   /**
-   * AssignAccountSet: the person's choice of set in the composer or the Crew tab. Only this
-   * command, ContinueOnAccount and a hand assignment change the account a thread runs on.
+   * AssignAccountSet: the person's choice of set in the composer or the CLI. Only this command and
+   * a hand assignment change the account a thread runs on, and neither moves a provider the thread
+   * has used to its other account.
    */
   assignSet(payload: Payload<'AssignAccountSet'>): CommandResult {
     const task = this.task(payload.taskId);
@@ -1623,51 +1631,19 @@ export class ChatService {
     if (left.length) return ownershipUnknown(left);
     if (this.accepting(task.id)) return acceptanceRunning();
     if (payload.set === 2 && !this.hasSecondAccount()) return blocked(...NO_SECOND_ACCOUNT);
-    const moved = this.applySet(task, payload.set);
-    const gone = this.dropSessions(task, this.thread(task.id), moved);
-    if (gone.length)
+    const { moved, kept } = this.applySet(task, payload.set);
+    if (kept.length && !moved.length) return blocked(...ACCOUNT_KEPT);
+    const say = (text: string) =>
       this.appendEntry(task, {
         kind: 'chat-system',
         author: { kind: 'system', turnId: null },
-        text: movedToSetLine(payload.set),
+        text,
       });
+    // Only an API connection's session can be left on a provider that moved.
+    if (this.dropSessions(task, this.thread(task.id), moved).length)
+      say(movedToSetLine(payload.set));
+    if (kept.length) say(partSetLine(payload.set, kept));
     return { outcome: 'applied' };
-  }
-
-  /**
-   * ContinueOnAccount: the person's click on the limit card. It needs a set pause that offers this
-   * set. The thread moves to the set, its saved sessions go, and the stopped message runs again in
-   * a new native session from the tagged brief. The capped account's session is never resumed
-   * and no session file is copied. A pause the credit gate wrote has no stopped message, so the
-   * next send starts the fresh session.
-   */
-  continueOnAccount(payload: Payload<'ContinueOnAccount'>, effects: Effects): CommandResult {
-    const task = this.task(payload.taskId);
-    if (!task) return blocked('task-not-found');
-    const { thread, left } = this.checkedThread(task);
-    if (thread.setPause?.other !== payload.set)
-      return blocked(
-        'set-not-offered',
-        'Only the limit card offers the other set, and only when an account there has room.',
-      );
-    if (thread.activeTurnId) return blocked('turn-running', 'Stop the reply, then continue.');
-    if (this.plans.holds(thread))
-      return blocked('thread-busy', 'Wait for the plan to finish or stop it, then continue.');
-    if (left.length) return ownershipUnknown(left);
-    if (this.accepting(task.id)) return acceptanceRunning();
-    const stopped = this.stoppedOnLimit(task.id);
-    const from = this.answeredOn(task.id) ?? thread.selection?.family;
-    this.applySet(task, payload.set);
-    // The chosen-set line stands for the dropped sessions: later turns read it to start from a brief.
-    this.dropSessions(task, this.thread(task.id));
-    this.appendEntry(task, {
-      kind: 'chat-system',
-      author: { kind: 'system', turnId: null },
-      text: chosenSetLine(payload.set),
-    });
-    if (from) this.setHandoff(task.id, { from, reason: 'chosen-set' });
-    const resent = stopped ? this.resend(task, stopped, effects) : undefined;
-    return resent ? admitted(resent) : { outcome: 'applied' };
   }
 
   /**
@@ -5618,8 +5594,8 @@ export class ChatService {
 
   /**
    * A turn ended on a subscription cap and no provider in the thread's set can take its message.
-   * When another set has an account with room, the thread holds a set pause that names each capped
-   * account, and only the person's click on the limit card moves it. Any other stop, such as a
+   * On a home with a second account the thread holds a set pause that names each capped account,
+   * and it waits for a reset or a provider the person picks by hand. Any other stop, such as a
    * safety refusal, a sign-in error or a rate-limit answer with no limit evidence, leaves the
    * provider's own words and offers nothing. The checkpoint the thread already holds stays.
    */
@@ -7671,9 +7647,9 @@ export class ChatService {
   /**
    * The set pause for a thread whose set has no provider left to take the turn, or null when it
    * is not one: no second account on the home, a turn on an API connection, a Local turn, or no
-   * earlier turn to name. It names every capped account of the set with its reset, and the other
-   * set when an account there is ready and not used up. `stopped` is the turn that ended on the
-   * limit, and the gate passes none. With `write` the pause goes on the thread.
+   * earlier turn to name. It names every capped account of the set with its reset. `stopped` is
+   * the turn that ended on the limit, and the gate passes none. With `write` the pause goes on the
+   * thread.
    */
   private setPaused(
     task: Task,
@@ -7703,54 +7679,14 @@ export class ChatService {
       model: selection.model,
       resetsAt: stopped?.failure?.resetsAt ?? null,
     });
-    const other = this.otherSetWithRoom(task.id, set);
-    const pause = {
-      turnId: last.id,
-      capped: capped.slice(0, 8),
-      other,
-    };
+    // The pause never offers the other set: a limit is no reason to change account (ADR 0084).
+    const pause = { turnId: last.id, capped: capped.slice(0, 8), other: null };
     if (write) this.putThread(task, { ...thread, setPause: pause });
     return {
       pause,
       message: cappedLine(familyName, set, pause.capped),
-      next: other
-        ? `${continueOnSetLabel(other)}, ${CONNECTION_COPY.waitForReset.toLowerCase()} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`
-        : `${CONNECTION_COPY.waitForReset} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`,
+      next: `${CONNECTION_COPY.waitForReset} or ${CONNECTION_COPY.chooseByHand.toLowerCase()}.`,
     };
-  }
-
-  /**
-   * The other account set, when one of its OpenAI or Anthropic accounts is ready and not known to
-   * be used up. A provider with one account lends it to both sets, so only an account that the
-   * thread is not on counts. An unknown reading counts as room: the person's click starts a turn
-   * that the launch checks judge.
-   */
-  private otherSetWithRoom(taskId: string, set: AccountSet): AccountSet | null {
-    const other: AccountSet = set === 1 ? 2 : 1;
-    const base = this.deps.catalog(taskId);
-    const usage = this.deps.store.connectionUsage();
-    const now = Date.parse(this.deps.now());
-    const seconds = this.deps.store
-      .connections()
-      .filter((value) => value.billingMode === 'subscription');
-    const room = ConnectionFamilySchema.options.some((family) => {
-      const current = this.route(taskId, 'ask', family);
-      if (current?.billingMode === 'api') return false;
-      if (other === 2) {
-        const second = seconds.find((value) => value.family === family);
-        if (!second || current?.connectionId === second.connectionId || this.unready(second))
-          return false;
-        const view = threadCatalog(base, (value) => (value === family ? second : null), usage, now);
-        const entry = view.families.find((value) => value.family === family);
-        return !!entry && !allowanceExhausted(entry);
-      }
-      // Back to the first sign-ins: only a family the thread reads on its second account has one
-      // that is not already in use.
-      if (!current) return false;
-      const entry = base.families.find((value) => value.family === family);
-      return !!entry?.connected && !this.deps.signedOut?.(family) && !allowanceExhausted(entry);
-    });
-    return room ? other : null;
   }
 
   /** Open a running turn on a saved user message. The launch waits for the command to commit. */
@@ -8052,11 +7988,9 @@ export class ChatService {
     return null;
   }
 
-  /** The accounts this thread ran on since the person last chose its set. */
+  /** The accounts this thread ran on. */
   private accountsRan(taskId: string, turns: readonly ChatTurn[] = this.turns(taskId)) {
-    return accountsRan(turns, this.thread(taskId).accountSetAt, (connectionId) =>
-      this.deps.store.connection(connectionId),
-    );
+    return accountsRan(turns, (connectionId) => this.deps.store.connection(connectionId));
   }
 
   /**
@@ -9945,8 +9879,8 @@ export class ChatService {
 
   /**
    * True when the thread dropped this family's session at the packet cap, for new rules or for
-   * another design system, or when the person moved the thread to another account set, which
-   * drops the sessions of the accounts it left.
+   * another design system, or when an older build moved the thread to another account set, which
+   * dropped the sessions of the accounts it left.
    */
   private droppedSession(taskId: string, family: ChatFamily): boolean {
     return !!this.deps.store.db
@@ -10513,6 +10447,9 @@ const designLine = (family: ChatFamily) =>
 
 const movedToSetLine = (set: AccountSet) =>
   `Moved to set ${set}. Each provider's next turn starts a fresh session from a brief.`;
+/** The line for a set that left the accounts this thread has used where they were (ADR 0084). */
+const partSetLine = (set: AccountSet, kept: string[]) =>
+  `Moved to set ${set}, except ${kept.join(' and ')}. ${CONNECTION_COPY.accountKept}`;
 
 const droppedLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The thread moved past what the old session could carry.`;

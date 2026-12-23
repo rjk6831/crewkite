@@ -23,9 +23,9 @@ import type { Account, CrewTask, RunCrew, Stall } from './report.ts';
 import { type ScriptedPlan, type ScriptedRoute, scriptedAdapter } from './scripted.ts';
 
 // The crew configurations of docs/bench.md. A crew run builds the crew and its flight mode on each
-// thread and then drives the controller's own behavior: automatic handoff on a limit, the set
-// pause and the person's Continue on set 2. Nothing here decides how work moves between accounts
-// or stops at a budget.
+// thread and then drives the controller's own behavior: automatic handoff on a limit and the set
+// pause, which ends the task. Nothing here decides how work moves between accounts or stops at a
+// budget.
 
 export type CrewSetup = {
   crew: ChatCrew;
@@ -33,16 +33,6 @@ export type CrewSetup = {
   /** True for `crew-two-accounts`: set 2 holds a second OpenAI and a second Anthropic account. */
   secondAccounts: boolean;
 };
-
-/**
- * ADR 0075 leaves the move to set 2 to the person's click, so a live run asks the person and sends
- * Continue only on a yes. A scripted run has nobody to ask, and its fixtures answer yes. Either way
- * the answer is recorded with who gave it.
- */
-export const choiceRule = (scripted: boolean) =>
-  scripted
-    ? 'When every provider in set 1 is at a limit and set 2 has room, the scripted run answers yes for the person once per task and sends Continue on set 2. The record says scripted-click.'
-    : 'When every provider in set 1 is at a limit and set 2 has room, the runner asks you in the terminal and sends Continue on set 2 only when you answer yes. The record says person.';
 
 const SECOND_ACCOUNT_FAMILIES: readonly ChatFamily[] = ['openai', 'anthropic'];
 
@@ -118,7 +108,7 @@ export const crewFamilies = (crew: ChatCrew): ChatFamily[] => [
 ];
 
 /** The crew as the run file records it. */
-export function runCrew(setup: CrewSetup, scripted: boolean): RunCrew {
+export function runCrew(setup: CrewSetup): RunCrew {
   return {
     name: setup.crew.name,
     ...(setup.graph ? { graph: setup.graph } : {}),
@@ -130,7 +120,7 @@ export function runCrew(setup: CrewSetup, scripted: boolean): RunCrew {
       effort: member.selection.effort,
     })),
     secondAccounts: setup.secondAccounts,
-    choiceRule: setup.secondAccounts ? choiceRule(scripted) : null,
+    choiceRule: null,
   };
 }
 
@@ -173,11 +163,9 @@ export function describeLaunch(input: {
     `Crew ${setup.crew.name}, flight mode glide, automatic handoff on a limit:`,
     ...membersOf(setup.crew).map(role),
     setup.secondAccounts
-      ? 'Account set 2 is OpenAI account 2 and Anthropic account 2. The run checks that each one the crew uses is ready in the home when it starts, and refuses to start when one is not.'
+      ? 'Account set 2 is OpenAI account 2 and Anthropic account 2. The run checks that each one the crew uses is ready in the home when it starts, and refuses to start when one is not. Every thread runs on set 1 and pauses when its providers reach a limit, so set 2 takes no turn.'
       : 'There is no account set 2. A limit on every provider ends the task at the limit.',
-    setup.secondAccounts
-      ? `Choice: ${choiceRule(input.scripted)}`
-      : 'Choice: none. The runner sends nothing for the person.',
+    'Choice: none. The runner sends nothing for the person.',
     `Home: ${input.home ?? 'a new folder under the system temporary directory, removed when the run ends'}`,
     `Permission policy: ${input.permissionPolicy}`,
     `Launches: ${input.tasks.length * (input.repeat ?? 1)}, each a new thread on set 1. Attempts per task: ${input.repeat ?? 1}. Finish each task before starting the next.`,
@@ -280,13 +268,12 @@ export function tokenTotals(turns: readonly ChatTurn[]) {
 /**
  * Reads a crew task's thread. Each turn keeps its account, each limit starts a stall that ends
  * when the next turn starts or, with none, when the run stops waiting, and each change of account
- * after a limit is a handoff. A choice names the turn it followed. A task's tokens are the sum
+ * after a limit is an automatic handoff. A task's tokens are the sum
  * of its turns and read unknown when any turn reported none. A turn with no end yet counts to
  * `endedAt`, the time of this record.
  */
 export function crewRecord(
   turns: readonly ChatTurn[],
-  choices: CrewTask['choices'],
   endedAt: string,
   connections: readonly Pick<Connection, 'connectionId' | 'billingMode'>[],
   messages: readonly ChatMessage[] = [],
@@ -313,7 +300,7 @@ export function crewRecord(
       ...usage(turn),
     })),
     handoffs: [],
-    choices: [...choices],
+    choices: [],
   };
   const stalls: Stall[] = [];
   main.forEach((turn, at) => {
@@ -326,8 +313,7 @@ export function crewRecord(
         afterSequence: turn.sequence,
         from,
         to,
-        how:
-          choices.find((choice) => choice.afterSequence === turn.sequence)?.source ?? 'automatic',
+        how: 'automatic',
       });
     stalls.push({
       startedAt: turn.endedAt ?? endedAt,
@@ -375,7 +361,7 @@ const RESETS_AT = '2099-01-01T00:00:00.000Z';
 /**
  * Which scripted accounts are at a limit, by task order in the run, in a cycle of four. The first
  * task has no limit. The second has OpenAI account 1 capped, so its builder turn moves to
- * Anthropic. The third has both first sign-ins capped, which only a click on set 2 gets past. The
+ * Anthropic. The third has both first sign-ins capped, so the thread pauses. The
  * fourth lets the builder finish and caps every first sign-in for the reviewer. A made-up pattern:
  * it shows the mechanics and measures nothing.
  */

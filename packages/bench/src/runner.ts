@@ -41,7 +41,7 @@ import { directTurn } from './direct.ts';
 import { isVerified, namesHidden, type Task, visibleTests } from './manifest.ts';
 import { DIRECT_CONFIGURATION, DirectSelectionSchema } from './providers/anthropic.ts';
 import { measure } from './quality.ts';
-import type { Configuration, CrewTask, Exclusion, RunReport, TaskResult } from './report.ts';
+import type { Configuration, Exclusion, RunReport, TaskResult } from './report.ts';
 import { type ScriptedPlan, scriptedAdapter } from './scripted.ts';
 import {
   assertWorkOutsideRepositories,
@@ -76,8 +76,8 @@ export type RunOptions = {
   permissionPolicy?: 'allow-edits' | 'allow-all';
   selection: ChatModelSelection;
   /**
-   * Builds this crew on every thread, with automatic handoff on a limit. With second accounts the
-   * runner also sends the person's Continue on set 2, once per task, and records it.
+   * Builds this crew on every thread, with automatic handoff on a limit. A thread whose whole set
+   * is at a limit pauses, and the task ends there.
    */
   crew?: CrewSetup;
   /**
@@ -85,12 +85,6 @@ export type RunOptions = {
    * it the run makes a new home inside the work folder, which holds none of them.
    */
   home?: string;
-  /**
-   * Asks the person a yes or no question and answers it. A live crew run with second accounts asks
-   * before it sends Continue on set 2, since ADR 0075 leaves that move to the person's click. A
-   * scripted run with none answers yes for the person and records it as a scripted click.
-   */
-  confirm?: (question: string) => Promise<boolean>;
   tasks: readonly Task[];
   rules?: 'off' | 'v1' | 'v2';
   repeat?: number;
@@ -234,7 +228,7 @@ export async function runBench(options: RunOptions): Promise<RunReport> {
     ...(options.configuration ? { configuration: options.configuration } : {}),
     selection: options.selection,
     reviewStep: options.review === true,
-    ...(options.crew ? { crew: runCrew(options.crew, options.scripted !== undefined) } : {}),
+    ...(options.crew ? { crew: runCrew(options.crew) } : {}),
     permissionPolicy,
     host: { node: process.version, platform: process.platform, arch: process.arch },
     results: [],
@@ -553,7 +547,6 @@ async function runTask(
     });
     const detected = (await api.thread(created.id)).thread.checks?.items ?? [];
     const commands = await visibleCommands(api, registered.id, project, task, detected);
-    const choices: CrewTask['choices'] = [];
     let taskId = created.id;
     let turn: Awaited<ReturnType<typeof sendAndWait>>;
     if (options.crew?.graph) {
@@ -602,39 +595,10 @@ async function runTask(
         }),
       );
     }
-    let final = turn;
-    // ADR 0075 leaves the move to the other set to the person's click, so the run asks. It asks
-    // once, and only about set 2.
-    if (options.crew?.secondAccounts && turn.state === 'failed') {
-      const read = await api.thread(taskId);
-      if (read.thread.setPause?.other === 2) {
-        const asked = options.confirm
-          ? await options.confirm(
-              `${task.id}: every provider in set 1 is at a limit. Continue on set 2? [y/N] `,
-            )
-          : options.scripted !== undefined;
-        if (asked) {
-          choices.push({
-            kind: 'continue-on-set',
-            set: 2,
-            // The turn the record's handoffs and stalls name, so the answer lines up with them.
-            afterSequence: Math.max(
-              ...read.turns
-                .filter((value) => value.role !== 'ask' && value.slice === undefined)
-                .map((value) => value.sequence),
-            ),
-            source: options.confirm ? 'person' : 'scripted-click',
-          });
-          final = await sendAndWait(api, transport, taskId, 'assistant', options, () =>
-            api.send('ContinueOnAccount', { taskId, set: 2, consent: 'explicit' }),
-          );
-        }
-      }
-    }
-    result.wallMs = final.wallMs;
-    result.turn = { state: final.state, failure: final.failure };
-    result.tokensIn = final.tokensIn;
-    result.tokensOut = final.tokensOut;
+    result.wallMs = turn.wallMs;
+    result.turn = { state: turn.state, failure: turn.failure };
+    result.tokensIn = turn.tokensIn;
+    result.tokensOut = turn.tokensOut;
     const read = await api.thread(taskId);
     const turns = api.turns(taskId);
     const wrote = turns.some(
@@ -644,7 +608,7 @@ async function runTask(
     const last = turns.at(-1);
     const checks = read.thread.checks;
     const cappedReview =
-      final.state === 'failed' &&
+      turn.state === 'failed' &&
       !read.thread.plan &&
       wrote &&
       last?.stopReason === 'limit' &&
@@ -654,7 +618,7 @@ async function runTask(
         .every(
           (item) => checks.runs.findLast((run) => run.checkId === item.id)?.status === 'passed',
         ) !== false;
-    const gradable = final.state === 'done' || cappedReview;
+    const gradable = turn.state === 'done' || cappedReview;
     if (options.crew) {
       // Long replies can push the first lane's findings out of the latest page.
       const messages = [...read.messages];
@@ -665,7 +629,6 @@ async function runTask(
       }
       const record = crewRecord(
         turns,
-        choices,
         new Date(options.now()).toISOString(),
         (await api.connections()).connections,
         messages,
@@ -677,7 +640,7 @@ async function runTask(
       result.tokensOut = record.tokensOut;
       result.spendUsd = record.spendUsd;
     }
-    if (final.state === 'timed-out') {
+    if (turn.state === 'timed-out') {
       result.outcome = 'timed-out';
       return result;
     }
@@ -724,7 +687,7 @@ async function runTask(
 }
 
 /**
- * Starts work with `start`, a send or the person's Continue, and follows the thread until its
+ * Starts work with `start`, a send, and follows the thread until its
  * whole workflow ends: the turn and anything it starts. The limit covers the whole workflow. A
  * thread that waits for an answer nobody gives, or runs past the limit, has its open turn stopped.
  */

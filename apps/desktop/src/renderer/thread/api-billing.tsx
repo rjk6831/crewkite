@@ -16,6 +16,7 @@ import {
   connectionAttention,
   connectionName,
   effectiveAccount,
+  type KeptAccount,
   readyAccounts,
   readyApiConnections,
   secondAccount,
@@ -235,7 +236,8 @@ export function ApiBilling({
  * Account for one crew role, or for the whole thread: which of a provider's accounts its turns
  * run on. It lists the ready accounts by name, one choice for each provider the role runs on that
  * has a second account. The thread's set picks the account until a choice here says otherwise. A
- * role on an API connection shows nothing, since that connection carries its turns.
+ * provider in `kept` only names its account, since the thread has used it (ADR 0084). A role on an
+ * API connection shows nothing, since that connection carries its turns.
  */
 export function AccountChoice({
   read,
@@ -245,6 +247,7 @@ export function AccountChoice({
   label,
   heading,
   disabled = false,
+  kept,
   onNote,
   onChange,
 }: {
@@ -258,6 +261,8 @@ export function AccountChoice({
   label: string;
   heading?: string;
   disabled?: boolean;
+  /** The accounts the thread has used and keeps. */
+  kept: readonly KeptAccount[];
   onNote: (note: string | null) => void;
   onChange: (family: ChatFamily, account: AccountSet) => Promise<void>;
 }) {
@@ -281,36 +286,46 @@ export function AccountChoice({
       setBusy(false);
     }
   }
+  const stays = (family: ChatFamily) => kept.some((value) => value.family === family);
   const body = controls.map(({ family, account }) => (
     <span className="th-crew-billing" key={family}>
-      <Select
-        aria-label={`${label}, ${familyName(family)}: Account`}
-        value={String(account)}
-        disabled={busy || disabled}
-        onChange={(event) => void change(family, event.target.value === '2' ? 2 : 1)}
-      >
-        {readyAccounts(read, family)
-          // The set puts the thread on account 2 and no hand assignment can undo that, so
-          // account 1 is left out rather than offered and refused.
-          .filter(
-            (value) =>
-              value === account ||
-              value === 2 ||
-              account !== 2 ||
-              read?.assignments.some((row) => row.role === slot && row.family === family),
-          )
-          .map((value) => (
-            <option key={value} value={value}>
-              {accountName(familyName(family), value)}
-            </option>
-          ))}
-      </Select>
+      {stays(family) ? (
+        <span className="th-crew-billing-name" title={CONNECTION_COPY.accountKept}>
+          {accountName(familyName(family), account)}
+        </span>
+      ) : (
+        <Select
+          aria-label={`${label}, ${familyName(family)}: Account`}
+          value={String(account)}
+          disabled={busy || disabled}
+          onChange={(event) => void change(family, event.target.value === '2' ? 2 : 1)}
+        >
+          {readyAccounts(read, family)
+            // The set puts the thread on account 2 and no hand assignment can undo that, so
+            // account 1 is left out rather than offered and refused.
+            .filter(
+              (value) =>
+                value === account ||
+                value === 2 ||
+                account !== 2 ||
+                read?.assignments.some((row) => row.role === slot && row.family === family),
+            )
+            .map((value) => (
+              <option key={value} value={value}>
+                {accountName(familyName(family), value)}
+              </option>
+            ))}
+        </Select>
+      )}
     </span>
   ));
   return heading ? (
     <div className="th-billing">
       <span className="role-name">{heading}</span>
       {body}
+      {controls.some(({ family }) => stays(family)) && (
+        <span className="th-muted">{CONNECTION_COPY.accountKept}</span>
+      )}
     </div>
   ) : (
     body

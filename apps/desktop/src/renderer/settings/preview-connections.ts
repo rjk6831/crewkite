@@ -25,8 +25,9 @@ import { previewLoginLine } from './providers/preview-sign-in.ts';
 // none with a reading, accounts-mismatch an Anthropic one whose client reports an API key,
 // accounts-duplicate an OpenAI one that Check sign-in refuses as the first account again,
 // accounts-hand a reviewer set to account 2 on a thread that runs on set 1, accounts-set-two a
-// thread on set 2, and accounts-paused and accounts-paused-wait the limit card with and without a
-// set to continue on. Nothing leaves the window.
+// thread that ran on OpenAI account 1 and went to Anthropic account 2, and accounts-paused and
+// accounts-paused-wait the limit card with both resets known and with one missing. Nothing leaves
+// the window.
 
 const connectionId = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
 const profileOf = (id: string, subscription = false) =>
@@ -202,7 +203,7 @@ const ACCOUNT_THREADS: Record<string, Partial<ChatThread>> = {
         { family: 'openai', account: 1, resetsAt: in_(100) },
         { family: 'anthropic', account: 1, resetsAt: in_(130) },
       ],
-      other: 2,
+      other: null,
     },
   },
   'accounts-paused-wait': {
@@ -248,7 +249,12 @@ export function connectionsPreview(
   const read = (taskId: unknown): ConnectionsRead => {
     if (seedSecond && typeof taskId === 'string') {
       seedSecond = false;
-      setAccounts(taskId, 2);
+      assignments.push({
+        taskId,
+        role: 'thread',
+        family: 'anthropic',
+        connectionId: connectionId(12),
+      });
     }
     // accounts-hand: the reviewer runs on the second OpenAI account while the thread is on set 1.
     const second = connections.find((value) => value.family === 'openai' && isSecond(value));
@@ -294,6 +300,8 @@ export function connectionsPreview(
     return applied();
   };
   return {
+    /** The account the demo thread's Anthropic turn runs on, undefined for the first sign-in. */
+    turnConnection: named === 'accounts-set-two' ? connectionId(12) : undefined,
     // A builder on Anthropic and a reviewer on OpenAI, so each role offers its own family's.
     thread: tandem
       ? ({
@@ -418,7 +426,6 @@ export function connectionsPreview(
             ? change(id, { creditSpending: payload.allowed === true })
             : null;
         case 'AssignAccountSet':
-        case 'ContinueOnAccount':
           setAccounts(String(payload.taskId), payload.set as AccountSet);
           return applied({ set: payload.set as AccountSet });
         case 'SetApiBudget':

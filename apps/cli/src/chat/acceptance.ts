@@ -339,7 +339,7 @@ export const CHECKS: readonly Check[] = [
         'Run: crewkite thread use-account <task-id> 1 --confirm, then send a message so a builder turn runs.',
       ],
       [
-        'Run: crewkite thread use-account <task-id> 2 --confirm, then run a reviewer turn from the thread in the desktop.',
+        'Run: crewkite thread use-account <task-id> 2 --confirm, then run a reviewer turn from the thread in the desktop. The reviewer runs on the other provider, since the builder keeps its account.',
       ],
       ['Quit CrewKite and its controller, start it again and press Enter.'],
     ],

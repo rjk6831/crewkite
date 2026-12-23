@@ -82,7 +82,7 @@ function repository(t: Cleanup) {
 async function crewRun(
   t: Cleanup,
   configuration: 'crew' | 'crew-two-accounts',
-  options: { only?: string; confirm?: (question: string) => Promise<boolean> } = {},
+  options: { only?: string } = {},
 ): Promise<ReturnType<typeof RunReportSchema.parse>> {
   const { project, tasks } = repository(t);
   const work = createWorkDirectory();
@@ -93,7 +93,6 @@ async function crewRun(
     selection: SCRIPTED_CREW.members[0]?.selection ?? assert.fail('the crew has a builder'),
     crew: crewSetup(SCRIPTED_CREW, configuration),
     tasks: options.only ? tasks.filter((task) => task.id === options.only) : tasks,
-    ...(options.confirm ? { confirm: options.confirm } : {}),
     scripted: oraclePlan(project),
     scriptedCapped: scriptedLimits((task) => tasks.indexOf(task)),
     timeoutMs: 120_000,
@@ -168,66 +167,39 @@ describe('a crew with one account per provider', () => {
   });
 });
 
-test('a live run asks before Continue on set 2 and sends it only on a yes, recorded as the person', async (t) => {
-  const questions: string[] = [];
-  const asked = (answer: boolean) => async (question: string) => {
-    questions.push(question);
-    return answer;
-  };
-  const yes = await crewRun(t, 'crew-two-accounts', { only: 'both-capped', confirm: asked(true) });
-  const no = await crewRun(t, 'crew-two-accounts', { only: 'both-capped', confirm: asked(false) });
-  assert.equal(questions.length, 2);
-  assert.match(
-    questions[0] ?? '',
-    /both-capped: every provider in set 1 is at a limit\. Continue on set 2\?/,
-  );
-  assert.match(yes.crew?.choiceRule ?? '', /Continue on set 2/);
-
-  const sent = yes.results[0];
-  assert.equal(sent?.outcome, 'passed');
-  assert.deepEqual(sent?.crew?.choices, [
-    { kind: 'continue-on-set', set: 2, afterSequence: 1, source: 'person' },
-  ]);
-  assert.equal(sent?.crew?.handoffs.at(-1)?.how, 'person');
-
-  // No answer moves nothing: the task ends at the limit and the stall stays open.
-  const held = no.results[0];
-  assert.equal(held?.outcome, 'failed');
-  assert.deepEqual(held?.crew?.choices, []);
-  assert.equal(held?.stalls?.at(-1)?.end, 'run-ended');
-});
-
-test('a scripted run answers set 2 for the person once and says so in the file, the table and the comparison', async (t) => {
-  const report = await crewRun(t, 'crew-two-accounts');
-  assert.match(report.crew?.choiceRule ?? '', /scripted run answers yes/);
-  const task = report.results.find((result) => result.taskId === 'both-capped');
+// Claim: with a second account on the home, a task whose set 1 providers are both at a limit still
+// ends there. The run chooses nothing, and account 2 takes no turn.
+test('a run with second accounts stops at the pause and never moves to set 2', async (t) => {
+  const report = await crewRun(t, 'crew-two-accounts', { only: 'both-capped' });
+  assert.equal(report.crew?.secondAccounts, true);
+  assert.equal(report.crew?.choiceRule, null);
+  const [task] = report.results;
   assert.deepEqual(accounts(report, 'both-capped'), [
     'assistant openai 1 limit',
     'assistant anthropic 1 limit',
-    'assistant anthropic 2 done',
-    'reviewer anthropic 2 done',
   ]);
-  assert.equal(task?.outcome, 'passed');
-  assert.deepEqual(task?.crew?.choices, [
-    { kind: 'continue-on-set', set: 2, afterSequence: 1, source: 'scripted-click' },
-  ]);
-  assert.deepEqual(
-    task?.crew?.handoffs.map((move) => [move.from.account, move.to.account, move.how]),
-    [
-      [1, 1, 'automatic'],
-      [1, 2, 'scripted-click'],
+  assert.equal(task?.outcome, 'failed');
+  assert.deepEqual(task?.crew?.choices, []);
+  assert.equal(task?.stalls?.at(-1)?.end, 'run-ended');
+
+  // A run file from before that rule still reads, with the move it sent named as its own.
+  assert(task?.crew);
+  const earlier = RunReportSchema.parse({
+    ...report,
+    results: [
+      {
+        ...task,
+        crew: {
+          ...task.crew,
+          choices: [
+            { kind: 'continue-on-set', set: 2, afterSequence: 1, source: 'scripted-click' },
+          ],
+        },
+      },
     ],
-  );
-  const clicked = report.results.flatMap((result) =>
-    result.crew?.choices.length ? [result.taskId] : [],
-  );
-  assert.ok(clicked.includes('both-capped'));
-  assert.match(renderMarkdown(report), /Crew scripted crew\. Mode scripted/);
-  assert.match(renderMarkdown(report), /answered by the scripted run/);
-  assert.match(
-    renderComparison([report]),
-    new RegExp(`\\(scripted\\) \\(${clicked.length} scripted set 2 clicks\\)`),
-  );
+  });
+  assert.match(renderMarkdown(earlier), /continue on set 2 after turn 1, answered by the scripted/);
+  assert.match(renderComparison([earlier]), /\(1 scripted set 2 clicks\)/);
 });
 
 test('a dry run lists each launch with its accounts and starts nothing', async (t) => {
@@ -494,7 +466,6 @@ test('read-only lanes contribute tokens and overlapping turns count once toward 
     });
   const result = crewRecord(
     [lane(0, 'assistant', 0, 100), lane(1, 'ask', 50, 125), lane(2, 'assistant', 250, 300)],
-    [],
     new Date(300).toISOString(),
     [],
   );
@@ -503,7 +474,6 @@ test('read-only lanes contribute tokens and overlapping turns count once toward 
   assert.equal(result.wallMs, 175);
   const skew = crewRecord(
     [lane(0, 'assistant', 100, 200), lane(1, 'ask', 0, 150)],
-    [],
     new Date(200).toISOString(),
     [],
   );

@@ -42,7 +42,7 @@ import { ContextGauge } from '../context-gauge.tsx';
 import { lastSeen, observeOpenConnection } from '../local-setup-flow.ts';
 import { provide } from '../palette/actions.ts';
 import { useChatSize } from '../settings/chat-size.ts';
-import { CHARGES_APPLY, catalogForRole } from '../settings/connection-view.ts';
+import { CHARGES_APPLY, catalogForRole, type KeptAccount } from '../settings/connection-view.ts';
 import { firstAnswer, flightModes, preferredSelection } from '../settings/preferences.ts';
 import { useCatalog } from '../settings/use-catalog.ts';
 import { SetChip, useSetChip } from './account-set.tsx';
@@ -134,6 +134,7 @@ export function Composer({
   source,
   taskId,
   thread,
+  kept = [],
   running,
   meter = null,
   currentFamily,
@@ -157,6 +158,8 @@ export function Composer({
   source: ThreadSource;
   taskId: string | null;
   thread: ChatThread | null;
+  /** The accounts the thread has used and keeps. */
+  kept?: readonly KeptAccount[];
   running: boolean;
   /**
    * What the meter counts for the next message: the stored turns, and the window a turn on a
@@ -203,7 +206,7 @@ export function Composer({
     set,
     summary: billed,
   } = useCrewBilling(source, thread, taskId === null, draftBilling);
-  const setChip = useSetChip(source, thread, taskId, draftBilling?.accountSet);
+  const setChip = useSetChip(source, thread, taskId, draftBilling?.accountSet, kept);
   const planner = thread && firstAnswer(thread, null);
   const role = planner ? 'orchestrator' : 'builder';
   const catalog = useMemo(
@@ -847,6 +850,7 @@ export function Composer({
               value={setChip.value}
               hand={setChip.hand}
               disabled={running || (draftBilling?.disabled ?? false)}
+              fixed={setChip.fixed}
               onChoose={(set) =>
                 void setChip
                   .choose(set)

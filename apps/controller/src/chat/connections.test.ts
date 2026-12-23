@@ -8,6 +8,7 @@ import {
   type BillingMode,
   type ChatFamily,
   type ChatRole,
+  type ChatTurn,
   CONNECTION_COPY,
   type Connection,
   MAX_CONNECTIONS,
@@ -554,6 +555,81 @@ test('a second account is one per provider and never the first sign-in again', a
   other.second.sameAsPrimary = true;
   assert.equal((await other.connections.prove(id, true)).reason, 'duplicate-account');
   assert.equal(other.store.connection(id)?.readiness, 'needs-attention');
+});
+
+// Claim: once a thread has used a provider, no hand assignment moves it to that provider's other
+// account (ADR 0084). An assignment and a removal are refused, an API connection still comes and
+// goes, and its removal or Forget returns to the account the thread used. A provider the thread has
+// not used stays free.
+test('a hand assignment never moves a used provider to its other account', (t) => {
+  const { store, connections, put, run, taskId } = home(t, { families: ['openai', 'anthropic'] });
+  put(OPENAI_API, 'openai');
+  const second = (family: ChatFamily) => {
+    const added = run('AddConnection', { family, billingMode: 'subscription' });
+    assert(added.data?.kind === 'connection-added');
+    return added.data.connection.connectionId;
+  };
+  const [openai2, anthropic2] = [second('openai'), second('anthropic')];
+  let count = 0;
+  const used = (family: ChatFamily, connectionId?: string) => {
+    const digits = String(++count).padStart(22, '0');
+    const turn: ChatTurn = {
+      id: `trn_01KA${digits}`,
+      taskId,
+      sequence: count,
+      role: 'assistant',
+      selection: { family, model: 'm', effort: 'default' },
+      userMessageId: `msg_01KA${digits}`,
+      assistantMessageId: null,
+      state: 'done',
+      startedAt: '2026-12-23T09:00:00.000Z',
+      endedAt: null,
+      failure: null,
+      handoffFrom: null,
+      rules: null,
+      designSystem: null,
+      spend: null,
+      ...(connectionId ? { connectionId } : {}),
+    };
+    store.db
+      .prepare('INSERT INTO chat_turns(id,task_id,sequence,body) VALUES (?,?,?,?)')
+      .run(turn.id, taskId, count, JSON.stringify(turn));
+  };
+  const assign = (role: string, connectionId: string) =>
+    run('AssignConnection', { taskId, role, connectionId, consent: 'explicit' }).reason ?? null;
+  const unassign = (role: string) =>
+    run('UnassignConnection', { taskId, role, family: 'openai' }).reason ?? null;
+  const builder = (family: ChatFamily) =>
+    connections.route(taskId, 'assistant', family)?.connectionId ?? null;
+
+  // The thread ran on OpenAI account 1. Neither the whole thread nor one role moves to account 2.
+  used('openai');
+  assert.deepEqual(
+    [assign('thread', openai2), assign('reviewer', openai2)],
+    ['account-kept', 'account-kept'],
+  );
+  assert.equal(assign('thread', OPENAI_API), null);
+  used('openai', OPENAI_API);
+  assert.equal(assign('thread', openai2), 'account-kept');
+  assert.equal(unassign('thread'), null);
+  assert.equal(builder('openai'), null);
+
+  // Anthropic was not used, so it takes account 2 and then keeps it.
+  assert.equal(assign('thread', anthropic2), null);
+  used('anthropic', anthropic2);
+  const off = run('UnassignConnection', { taskId, role: 'thread', family: 'anthropic' });
+  assert.deepEqual([off.reason, off.next], ['account-kept', CONNECTION_COPY.accountKept]);
+  put(ANTHROPIC_API, 'anthropic');
+  for (const end of ['UnassignConnection', 'ForgetConnection']) {
+    assert.equal(assign('thread', ANTHROPIC_API), null);
+    assert.equal(builder('anthropic'), ANTHROPIC_API);
+    const payload =
+      end === 'ForgetConnection'
+        ? { connectionId: ANTHROPIC_API }
+        : { taskId, role: 'thread', family: 'anthropic' };
+    assert.equal(run(end, payload).outcome, 'applied');
+    assert.equal(builder('anthropic'), anthropic2, end);
+  }
 });
 
 // Claim: a budget month is the calendar month in the controller's own zone, from local midnight on

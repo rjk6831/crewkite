@@ -44,7 +44,6 @@ import {
   type ConnectionsRead,
   ConnectionsReadSchema,
   ConnectXaiPayloadSchema,
-  ContinueOnAccountPayloadSchema,
   type CrewChoiceId,
   DecideChatHunkPayloadSchema,
   DeleteChatPromptPayloadSchema,
@@ -374,13 +373,6 @@ export const assignAccountSet = (source: ThreadSource, taskId: string, set: Acco
     source,
     'AssignAccountSet',
     AssignAccountSetPayloadSchema.parse({ taskId, set, consent: 'explicit' }),
-  );
-/** Only the person's click on the limit card sends this. */
-export const continueOnAccount = (source: ThreadSource, taskId: string, set: AccountSet) =>
-  run(
-    source,
-    'ContinueOnAccount',
-    ContinueOnAccountPayloadSchema.parse({ taskId, set, consent: 'explicit' }),
   );
 export const setShowOnRail = (
   source: ThreadSource,

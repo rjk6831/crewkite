@@ -778,19 +778,28 @@ The multi-file test proves the pin and nothing stronger. The acceptance check is
 
 ## Bench crew runner (2026-12-12)
 
-Nine tests in `packages/bench/src/crew.test.ts` protect the crew and two-account configurations. They run on scripted peers from `packages/testkit` with real SQLite. They start no provider and use no network. A scripted run proves the runner. It produces no number I would publish.
+Eight tests in `packages/bench/src/crew.test.ts` protect the crew and two-account configurations. They run on scripted peers from `packages/testkit` with real SQLite. They start no provider and use no network. A scripted run proves the runner. It produces no number I would publish.
 
 - "hands a capped builder to the next provider and records the account of every turn" runs a crew whose builder hits a limit. The run records the handoff, the account each turn ran on, the stall that ended with a resume, and zero spend.
 - "leaves a task unsolved when every provider is at its limit, and its stall stays open" checks that the plain crew fails the task and that the stall ends as run ended.
 - "checks the work when the builder finished and a later step stopped at a limit" checks that the checks still run and the task counts as solved.
-- "a live run asks before Continue on set 2 and sends it only on a yes, recorded as the person" checks that a yes sends Continue once and the file says the person chose it, and that a no sends nothing and leaves the task failed.
-- "a scripted run answers set 2 for the person once and says so in the file, the table and the comparison" protects ADR 0075's rule that the move to set 2 is a person's click. A scripted run says it answered for me, in three places.
+- "a run with second accounts stops at the pause and never moves to set 2" checks that a task with both first sign-ins at a limit fails there with no turn on account 2, and that a run file from before ADR 0084 still reads with the move it sent.
 - "a dry run lists each launch with its accounts and starts nothing" checks the list and that no thread starts.
 - "a crew file with an orchestrator or a crew no second account can serve is refused" is one table. An orchestrator's lanes would go unrecorded, and a two-account run needs a provider that takes a second account.
 - "a home without a ready second account, or with credit spending on, is refused before the run" is one table over a home with no ready second account, a second account signed in as API and credit spending on.
 - "a live run refuses a home the environment does not name, before it starts anything" checks that `--home` must match `CREWKITE_HOME`.
 
 The results table in `docs/bench.md` stays empty. The live pass is mine to run.
+
+## A thread keeps the account it has used (2026-12-23)
+
+These tests protect [ADR 0084](adr/0084-a-thread-keeps-the-account-it-has-used.md) on scripted peers and a real SQLite file.
+
+- "a set choice moves OpenAI 1 to Anthropic 2 and never to OpenAI 2" in `apps/controller/src/chat/account-routes.test.ts` stops a thread on an OpenAI limit, puts it on set 2 and runs it on Anthropic account 2. The thread names the OpenAI account that stayed. After that either set is refused and nothing is written.
+- "OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked" in the same file checks the automatic chain. "only a subscription cap with evidence pauses the set, and the pause offers no other set" is a table of stops.
+- "a hand assignment never moves a used provider to its other account" in `apps/controller/src/chat/connections.test.ts` covers the Crew tab's commands. A thread and a role are refused, taking the second account off is refused, and removing or forgetting an API connection returns to the account the thread used.
+- "the accounts a thread keeps come from its turns" in `apps/desktop/src/renderer/settings/connection-view.test.ts` checks what the chip and the Crew tab show as fixed.
+- "thread new --account 2 puts the thread on set 2 before its first message" in `apps/cli/src/chat/connections.test.ts` checks the order of the commands and that the model comes from that set.
 
 ## Live acceptance walk (2026-12-12)
 

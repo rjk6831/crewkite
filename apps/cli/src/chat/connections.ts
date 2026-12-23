@@ -70,7 +70,7 @@ status: 0 done, 1 failed, 2 nothing was done.
 add --subscription adds a second subscription account for that provider, with its own client
 profile. It is billed, capped and metered on its own, and a limit on one account never moves work
 to the other. Without --confirm it only says what it would do. Run the sign-in line it prints in
-your terminal, then run check. Assign the account to a thread with crewkite thread use-account.
+your terminal, then run check. Start a thread on it with crewkite thread new --account 2.
 
 budget prints an API connection's monthly budget and what it spent this month, or sets the
 budget in US dollars, such as 50 or 12.50. off clears it. cap does the same for one cap over

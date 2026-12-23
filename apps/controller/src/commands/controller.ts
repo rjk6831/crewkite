@@ -3641,7 +3641,6 @@ export class Controller {
         'HandoffChatThread',
         'CompactChatThread',
         'AssignAccountSet',
-        'ContinueOnAccount',
         'AcceptChatChanges',
         'SteerChatMessage',
         'ImportChatAttachment',
@@ -3846,8 +3845,6 @@ export class Controller {
         return this.chat().compact(command.payload);
       case 'AssignAccountSet':
         return this.chat().assignSet(command.payload);
-      case 'ContinueOnAccount':
-        return this.chat().continueOnAccount(command.payload, effects);
       case 'SteerChatMessage':
         return this.chat().steer(command.payload, effects);
       case 'ImportChatAttachment':

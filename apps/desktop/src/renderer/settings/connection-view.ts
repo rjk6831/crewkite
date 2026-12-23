@@ -7,6 +7,7 @@ import {
   type ChatFamily,
   type ChatRole,
   type ChatThread,
+  type ChatTurn,
   CONNECTION_COPY,
   type Connection,
   type ConnectionAssignment,
@@ -291,6 +292,28 @@ export function handAssigned(read: ConnectionsRead | null, set: AccountSet): str
     return found && isSecondAccount(found) ? [connectionName(found)] : [];
   });
   return [...new Set(names)];
+}
+
+/** An account of a provider that a thread has used, so the provider stays on it. */
+export type KeptAccount = { family: ChatFamily; account: AccountSet };
+
+/**
+ * The accounts a thread keeps, for each provider it has used that has a second account (ADR 0084).
+ * The controller holds the same rule and refuses a move.
+ */
+export function keptAccounts(
+  read: ConnectionsRead | null,
+  turns: readonly Pick<ChatTurn, 'selection' | 'connectionId'>[],
+): KeptAccount[] {
+  return (read?.connections ?? []).filter(isSecondAccount).flatMap(({ family, connectionId }) => {
+    const used = turns.filter((turn) => turn.selection.family === family);
+    return [
+      ...(used.some((turn) => !turn.connectionId) ? [{ family, account: 1 as const }] : []),
+      ...(used.some((turn) => turn.connectionId === connectionId)
+        ? [{ family, account: 2 as const }]
+        : []),
+    ];
+  });
 }
 
 /**
