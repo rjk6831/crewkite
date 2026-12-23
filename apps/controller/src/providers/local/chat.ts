@@ -6,10 +6,10 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import {
   type AgentEvent,
   type ChatFailure,
@@ -369,7 +369,7 @@ function saveSummary(
   if (!persist) return value;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(`${file}.tmp`, JSON.stringify(value), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  moveOver(`${file}.tmp`, file);
   return value;
 }
 

@@ -631,7 +631,7 @@ test('an API connection turn runs in its own configuration folder and its report
   assert.equal(result.failure, null);
   assert(
     turn.launched.env.CLAUDE_CONFIG_DIR?.endsWith(
-      '/providers/anthropic/claude-profiles/anthropic-api-1',
+      join('/providers/anthropic/claude-profiles/anthropic-api-1'),
     ),
   );
   assert.deepEqual(turn.proofs, [
@@ -1337,7 +1337,7 @@ test('a new session gets the framing, a saved one is resumed with the prompt alo
   // its path and no secret value, and the file is gone when the turn settles.
   const written = joined.launched.config;
   assert.ok(written);
-  assert.equal(written.mode, 0o600);
+  if (process.platform !== 'win32') assert.equal(written.mode, 0o600);
   assert.ok(!joined.launched.argv.some((arg) => arg.includes('value-one')));
   assert.equal(existsSync(written.path), false);
   const config = written.text;

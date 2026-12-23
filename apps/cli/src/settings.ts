@@ -5,14 +5,13 @@ import {
   fstatSync,
   fsyncSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { prepareInstalledState, resolveInstalledState } from '@crewkite/client/node';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { type CliSettings, CliSettingsSchema } from '@crewkite/contracts';
 import { assertSchemaCompatibility } from '../../controller/src/store/schema-compatibility.ts';
 
@@ -88,7 +87,7 @@ export function saveSettings(home: string, next: CliSettings): CliSettings {
     closeSync(file);
   }
   try {
-    renameSync(temporary, join(home, SETTINGS_FILE));
+    moveOver(temporary, join(home, SETTINGS_FILE));
   } catch (error) {
     unlinkSync(temporary);
     throw error;

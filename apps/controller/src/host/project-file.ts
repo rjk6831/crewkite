@@ -1,14 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 
 // Files a person keeps in the project and CrewKite writes after they confirm a change, such as a
 // design system or a recipe. Each feature words its own refusals, so the caller turns a problem
@@ -72,7 +65,7 @@ export function writeAtomically(file: string, text: string, refuse: ProjectFileR
   const temporary = join(dirname(file), `.${basename(file)}.${randomBytes(6).toString('hex')}`);
   try {
     writeFileSync(temporary, text, { flag: 'wx', mode: 0o644 });
-    renameSync(temporary, file);
+    moveOver(temporary, file);
   } catch (failure) {
     rmSync(temporary, { force: true });
     throw refuse({

@@ -12,7 +12,12 @@ import {
 import { lstat, unlink } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
-import { openNoFollow, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
+import {
+  openNoFollow,
+  openSyncNoFollow,
+  privateToUser,
+  syncFolder,
+} from '@crewkite/client/private-path';
 import {
   GoogleAcpCapabilitiesSchema,
   GoogleAcpConfigurationSchema,
@@ -529,12 +534,7 @@ export async function copyAcpPrivateFile(
   } finally {
     await input.close();
   }
-  const directory = await openNoFollow(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
+  syncFolder(dirname(path));
 }
 
 /** The pinned identity, checked against its receipts and layout. The files are not hashed yet. */

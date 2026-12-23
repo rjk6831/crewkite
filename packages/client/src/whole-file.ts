@@ -5,12 +5,11 @@ import {
   fchmodSync,
   fstatSync,
   fsyncSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
-import { openSyncNoFollow, syncFolder } from './private-path.ts';
+import { moveOver, openSyncNoFollow, syncFolder } from './private-path.ts';
 
 /**
  * Puts `text` at `path` so the file there is either the old one or the new one, whole. The text
@@ -51,7 +50,7 @@ export function replaceFile(path: string, text: string): void {
     } finally {
       closeSync(file);
     }
-    renameSync(beside, path);
+    moveOver(beside, path);
   } catch (error) {
     try {
       unlinkSync(beside);

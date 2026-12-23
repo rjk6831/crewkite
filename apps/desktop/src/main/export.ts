@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fsyncSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import type { ChatExport, ExportFormat } from '@crewkite/contracts';
 
 // Saving an export. The controller renders the text and main holds it, so the window never
@@ -37,7 +37,7 @@ export function writeAtomically(path: string, content: string): void {
     } finally {
       closeSync(file);
     }
-    renameSync(temporary, path);
+    moveOver(temporary, path);
   } catch (failure) {
     try {
       unlinkSync(temporary);

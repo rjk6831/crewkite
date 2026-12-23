@@ -4,14 +4,14 @@ import {
   constants,
   fsyncSync,
   linkSync,
-  openSync,
+  realpathSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { allowanceText, analyticsToCsv, countText, tokensText, wallText } from '@crewkite/client';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { openSyncNoFollow, syncFolder } from '@crewkite/client/private-path';
 import {
   type ChatAnalyticsRead,
   ChatAnalyticsReadSchema,
@@ -156,12 +156,7 @@ export function writeNewFile(path: string, text: string) {
         throw new UsageError('That file exists. Name a new file.');
       throw error;
     }
-    const directory = openSync(dirname(destination), constants.O_RDONLY);
-    try {
-      fsyncSync(directory);
-    } finally {
-      closeSync(directory);
-    }
+    syncFolder(realpathSync(dirname(destination)));
   } finally {
     if (open) closeSync(file);
     unlinkSync(temporary);

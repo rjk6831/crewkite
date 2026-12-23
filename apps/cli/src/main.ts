@@ -9,6 +9,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -23,7 +24,7 @@ import {
   readControllerEndpoint,
   transferArtifact,
 } from '@crewkite/client/node';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { openSyncNoFollow, syncFolder } from '@crewkite/client/private-path';
 import {
   ArtifactSchema,
   CLI_EXIT,
@@ -780,12 +781,7 @@ export async function runCli(
           linkSync(temporary, destination);
           unlinkSync(temporary);
           temporary = undefined;
-          const directory = openSync(dirname(destination), constants.O_RDONLY);
-          try {
-            fsyncSync(directory);
-          } finally {
-            closeSync(directory);
-          }
+          syncFolder(realpathSync(dirname(destination)));
         }
         if (values.json) await streamWrite(`${JSON.stringify(proof)}\n`);
         else output.err(`Verified ${proof.bytes} bytes, SHA256 ${proof.hash}.\n`);

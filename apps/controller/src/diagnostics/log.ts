@@ -4,12 +4,11 @@ import {
   fstatSync,
   fsyncSync,
   readSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { redactDiagnosticText } from './redact.ts';
 
 // The controller's own log: a few plain lines for start, stop and a crash. It lives in the
@@ -92,7 +91,7 @@ export function appendControllerLog(
         } finally {
           closeSync(out);
         }
-        renameSync(temporary, path);
+        moveOver(temporary, path);
       } catch (failure) {
         try {
           unlinkSync(temporary);

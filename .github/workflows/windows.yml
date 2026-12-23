@@ -71,6 +71,18 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force internal | Out-Null
           icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+      # An installer gives Node and Python a folder other users cannot change. The runner's tool
+      # folder is open to them, and CrewKite refuses a program others can change.
+      - name: Close the tool folders to other users
+        shell: pwsh
+        run: |
+          foreach ($tool in 'node', 'python', 'python3') {
+            $found = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { continue }
+            $folder = Split-Path $found.Source
+            Write-Output "$tool $folder"
+            icacls $folder /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Select-Object -Last 1
+          }
       - name: Lint and types
         if: matrix.shard == 1 && !cancelled()
         shell: bash
@@ -165,6 +177,13 @@ jobs:
           /c/Windows/System32/tar.exe -xf internal/tools/node.zip -C internal/tools
           /c/Windows/System32/tar.exe -xf internal/tools/nsis.zip -C internal/tools
           cygpath -w "$PWD/internal/tools/nsis-3.11/makensis.exe" | sed 's/^/CREWKITE_MAKENSIS=/' >> "$GITHUB_ENV"
+      # The build drive is open to every signed-in user, and CrewKite refuses to run from a folder
+      # others can change. An installed copy sits in the home folder, which is closed.
+      - name: Close the build folder to other users
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force internal | Out-Null
+          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
       - name: Build the installer
         run: node scripts/package.mjs --id windows-x64 --installed
       - name: Install, open, update and remove

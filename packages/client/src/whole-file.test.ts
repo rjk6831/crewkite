@@ -33,7 +33,9 @@ test('a file is replaced whole or left as it was, and never through a link', (t)
   chmodSync(at('shared.json'), 0o644);
   // A reader that already holds the old file keeps reading it whole: the new text arrives as a
   // new file under the same name, never as a write into the old one.
-  const held = openSync(at('shared.json'), 'r');
+  // Windows gives the name to no new file while the old one is open, so there none is held.
+  const holds = process.platform !== 'win32';
+  const held = holds ? openSync(at('shared.json'), 'r') : null;
   const before = statSync(at('shared.json')).ino;
   const mask = process.umask(0o077);
   try {
@@ -41,8 +43,10 @@ test('a file is replaced whole or left as it was, and never through a link', (t)
   } finally {
     process.umask(mask);
   }
-  assert.equal(readFileSync(held, 'utf8'), 'old');
-  closeSync(held);
+  if (held !== null) {
+    assert.equal(readFileSync(held, 'utf8'), 'old');
+    closeSync(held);
+  }
   assert.notEqual(statSync(at('shared.json')).ino, before);
   assert.equal(readFileSync(at('shared.json'), 'utf8'), 'two');
   assertMode(at('shared.json'), 0o644);

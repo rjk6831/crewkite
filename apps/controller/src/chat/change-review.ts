@@ -6,13 +6,12 @@ import {
   fstatSync,
   lstatSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import type {
   ChatChangesRead,
   CommentChatChangePayloadSchema,
@@ -218,7 +217,7 @@ export function writeScratchFile(
   try {
     writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
     chmodSync(temporary, mode);
-    renameSync(temporary, target);
+    moveOver(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;

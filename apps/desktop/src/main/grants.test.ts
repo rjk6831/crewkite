@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { type Command, CommandSchema } from '@crewkite/contracts';
 import { attachRequest, droppedPaths } from '../shared/attach.ts';
@@ -95,7 +95,7 @@ test('main sends an import by path only for a path it gave the window', () => {
     return target && storedAttachmentPath(home, target);
   };
   const opens: [string, unknown, string | null][] = [
-    ['a stored file resolves under its thread', open({}), join(stored, 'plan.pdf')],
+    ['a stored file resolves under its thread', open({}), resolve(stored, 'plan.pdf')],
     ['a name that climbs out is refused', open({ name: '../../x' }), null],
     ['a parent name is refused', open({ name: '..' }), null],
     ['a folder part in the name is refused', open({ name: 'a/b.pdf' }), null],

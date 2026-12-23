@@ -25,6 +25,12 @@ export type NativeLaunch = {
   repositoryRoot: string;
   environment: NodeJS.ProcessEnv;
 };
+/**
+ * How long a group that has gone waits for its streams to close. The next turn of the loop is enough
+ * on macOS and Linux. Windows reports the end of a process from another thread.
+ */
+export const CLOSE_GRACE_MS = process.platform === 'win32' ? 100 : 0;
+
 export type NativePhase = Readonly<{
   sequence: number;
   kind: 'effective-features' | 'metadata-preparation' | 'app-server-task';
@@ -360,7 +366,7 @@ function startTranscript<T>(
   const settleAtCutoff = () => {
     // An exited group can precede delivery of its final stream-close event.
     if (group > 0 && !closed && absent())
-      cancellations.push(schedule(() => settle(closed && absent()), 0));
+      cancellations.push(schedule(() => settle(closed && absent()), CLOSE_GRACE_MS));
     else settle(closed && absent());
   };
   const cutoff = () => {

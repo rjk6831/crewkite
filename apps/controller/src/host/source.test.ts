@@ -21,6 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -38,6 +39,7 @@ import {
   type FileContent,
   type FileEntry,
   git,
+  heldLink,
   inspectSource,
   inspectSourceDetails,
   materialize,
@@ -45,6 +47,7 @@ import {
   readFiles,
   scratchPlan,
   treeFromFiles,
+  writeLink,
 } from './source.ts';
 import {
   type CopyBudget,
@@ -175,7 +178,11 @@ test('source inspection bounds file metadata without running filters or reading 
       'tracked.log',
     ],
   );
-  assert.equal(selected.find((file) => file.path === 'tracked.log')?.mode, '100755');
+  // Windows has no execute bit, so there the file keeps the mode its base has.
+  assert.equal(
+    selected.find((file) => file.path === 'tracked.log')?.mode,
+    process.platform === 'win32' ? '100644' : '100755',
+  );
   assert.equal(
     selected.find((file) => file.path === 'node_modules/tracked.txt')?.content.toString(),
     'changed tracked dependency\n',
@@ -1193,7 +1200,7 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
   materialize(scratch, source.files, source.links);
   const root = realpathSync.native(scratch);
   for (const entry of source.links) {
-    assert.equal(readlinkSync(join(scratch, entry.path)), entry.target);
+    assert.equal(readlinkSync(join(scratch, entry.path)).split(sep).join('/'), entry.target);
     const resolved = realpathSync.native(join(scratch, entry.path));
     assert.ok(resolved === root || resolved.startsWith(`${root}${sep}`), entry.path);
   }
@@ -1272,4 +1279,23 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
     .trim();
   const large = git(repository, ['commit-tree', many], 'large\n', identity).toString().trim();
   assert.equal(scratchPlan(repository, large).files.length, 250_001);
+});
+
+test('a computer that refuses links holds the target in a file, and an edit to it shows', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'held-link-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const refuse = () => {
+    throw Object.assign(new Error('no right to make links'), { code: 'EPERM' });
+  };
+  const path = join(directory, 'link');
+  if (process.platform !== 'win32') {
+    assert.throws(() => writeLink('src/a.txt', path, refuse), { code: 'EPERM' });
+    writeFileSync(path, 'src/a.txt');
+    assert.equal(heldLink(path, 'src/a.txt'), 'replaced');
+    return;
+  }
+  writeLink('src/a.txt', path, refuse);
+  assert.equal(heldLink(path, 'src/a.txt'), 'intact');
+  writeFileSync(path, 'src/b.txt');
+  assert.equal(heldLink(path, 'src/a.txt'), 'replaced');
 });

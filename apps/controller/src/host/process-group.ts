@@ -99,6 +99,8 @@ export function signalGroup(group: number, signal: NodeJS.Signals): void {
   process.kill(group, 0);
   const control = controls.get(group);
   if (control?.writable) control.write(signal === 'SIGKILL' ? 'K' : 'T');
+  // A process no helper holds has no way to hear a stop request, so either signal ends it.
+  else if (!control) process.kill(group, 'SIGKILL');
   // Without its pipe the group can only be ended. Ending the helper closes the job.
   else if (signal === 'SIGKILL') process.kill(group, 'SIGKILL');
 }

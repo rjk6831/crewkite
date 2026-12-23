@@ -21,6 +21,7 @@ import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { OpenAiDiscovery } from './discovery.ts';
 import {
+  CLOSE_GRACE_MS,
   type NativePhase,
   nativeDiscoveryArguments,
   nativeDiscoveryEnvironment,
@@ -572,7 +573,7 @@ test('native discovery returns metadata only after its owned process and descend
         assert.equal(groupAbsent(child.pid as number), false);
         fire(2000);
         assert.equal(
-          schedules.some((row) => row.live && row.milliseconds === 0),
+          schedules.some((row) => row.live && row.milliseconds === CLOSE_GRACE_MS),
           false,
         );
       } else if (mode.startsWith('late-kill')) {
@@ -594,8 +595,11 @@ test('native discovery returns metadata only after its owned process and descend
             fire(1000);
             fire(2000);
             if (mode === 'unobserved-close') {
-              assert.equal(schedules.filter((row) => row.live && row.milliseconds === 0).length, 1);
-              fire(0);
+              assert.equal(
+                schedules.filter((row) => row.live && row.milliseconds === CLOSE_GRACE_MS).length,
+                1,
+              );
+              fire(CLOSE_GRACE_MS);
             }
           } catch (error) {
             callbackError = error;

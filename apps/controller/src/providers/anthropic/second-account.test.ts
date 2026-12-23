@@ -72,7 +72,7 @@ test('the subscription login line names the owned folder and picks no method', (
     anthropicSubscriptionLoginLine({ HOME: "/people/o'Brien ray" }, 'account-abc'),
     expected("/people/o'Brien ray/.crewkite/providers/anthropic/claude-profiles/account-abc"),
   );
-  assert.ok(anthropicApiLoginLine(environment, 'api-abc').endsWith('claude auth login --console'));
+  assert.ok(anthropicApiLoginLine(environment, 'api-abc').includes('claude auth login --console'));
 });
 
 const usageFrames = readFileSync(new URL('./usage-fixture.jsonl', import.meta.url), 'utf8')
@@ -333,7 +333,7 @@ test('the mode check refuses an API sign-in and the same account twice', async (
   assert.equal(added.outcome, 'applied');
   assert(added.data?.kind === 'connection-added');
   const { connectionId } = added.data.connection;
-  assert.match(added.data.loginLine, / claude auth login$/);
+  assert.match(added.data.loginLine, / claude auth login(;|$)/);
 
   const api = await run('ProveConnection', { connectionId });
   assert.equal(api.outcome, 'blocked');

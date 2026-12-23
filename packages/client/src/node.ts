@@ -8,7 +8,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -168,7 +167,7 @@ export function publishControllerSocket(home: string, socketPath: string, schema
   const next = `${file}.${process.pid}`;
   const record = JSON.stringify({ socketPath, schema });
   writeFileSync(next, record, { mode: 0o600, flag: 'w' });
-  renameSync(next, file);
+  moveOver(next, file);
 }
 
 // A controller from before the schema check wrote the bare socket path, so its record has no
@@ -783,7 +782,7 @@ export {
   resolveInstalledState,
 } from './installed-state.ts';
 
-import { openSyncNoFollow, privateToUser } from './private-path.ts';
+import { moveOver, openSyncNoFollow, privateToUser } from './private-path.ts';
 
 export { transferArtifact } from './output.ts';
 export { verifyRuntimeIntegrity } from './runtime-integrity.ts';

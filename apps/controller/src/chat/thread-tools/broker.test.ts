@@ -63,8 +63,11 @@ test('a turn token opens one connection to one thread, and every read comes back
     assert(lstatSync(broker.socketPath).isSocket());
   }
   await broker.start();
-  assertMode(broker.socketPath, 0o600);
-  assertMode(dirname(broker.socketPath), 0o700);
+  // A pipe has no file mode. Its proof is what keeps other users out (Proposed ADR 0085).
+  if (!pipes) {
+    assertMode(broker.socketPath, 0o600);
+    assertMode(dirname(broker.socketPath), 0o700);
+  }
   t.after(async () => {
     await broker.close();
     rmSync(root, { recursive: true, force: true });

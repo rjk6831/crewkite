@@ -8,12 +8,11 @@ import {
   mkdirSync,
   readdirSync,
   readSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { appendControllerLog } from './log.ts';
 import { redactDiagnosticText } from './redact.ts';
 
@@ -204,7 +203,7 @@ export function dismissCrash(home: string, name: string): boolean {
     } finally {
       closeSync(file);
     }
-    renameSync(temporary, join(directory, DISMISSED));
+    moveOver(temporary, join(directory, DISMISSED));
     return true;
   } catch {
     if (temporary) removeQuietly(temporary);

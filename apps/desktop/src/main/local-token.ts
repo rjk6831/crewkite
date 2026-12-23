@@ -1,14 +1,7 @@
-import {
-  closeSync,
-  constants,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeSync,
-} from 'node:fs';
+import { closeSync, constants, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCommandKey } from '@crewkite/client/node';
+import { moveOver } from '@crewkite/client/private-path';
 import { type Command, CommandResultSchema, CommandSchema } from '@crewkite/contracts';
 
 /** The part of Electron's safeStorage that the vault uses, so a test can supply its own. */
@@ -117,7 +110,7 @@ export class LocalTokenVault {
     } finally {
       closeSync(file);
     }
-    renameSync(next, this.path);
+    moveOver(next, this.path);
   }
 
   /** The token for this endpoint, or null. A blob that no longer decrypts is deleted. */

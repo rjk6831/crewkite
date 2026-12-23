@@ -1,14 +1,8 @@
 import { createHash } from 'node:crypto';
-import {
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import {
   type ChatThreadRead,
   type Command,
@@ -181,7 +175,7 @@ export class ExtensionHost {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const path = join(this.directory, ENABLED_FILE);
     writeFileSync(`${path}.next`, `${JSON.stringify(choices, null, 2)}\n`, { mode: 0o600 });
-    renameSync(`${path}.next`, path);
+    moveOver(`${path}.next`, path);
   }
 
   /** The folder's hash, from the cache while every file's stat is unchanged. */

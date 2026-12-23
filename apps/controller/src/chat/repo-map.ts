@@ -1,5 +1,6 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import type { ChatPlanSlice } from '@crewkite/contracts';
 import { z } from 'zod';
 import {
@@ -375,7 +376,7 @@ export function cachedRepoMap(directory: string, input: RepoMapInput): RepoMap {
           mode: 0o600,
         },
       );
-      renameSync(temporary, file);
+      moveOver(temporary, file);
     } catch {}
   }
   return cutRepoMap(input.base, outline, input.budgetTokens);

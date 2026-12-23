@@ -9,8 +9,8 @@ import {
   readSync,
   realpathSync,
 } from 'node:fs';
-import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { devNull, userInfo } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { systemPath } from '@crewkite/client/windows-host';
@@ -373,6 +373,9 @@ export function projectGoogleCreditSetting(value: unknown): 'disabled' | 'enable
   return parsed.success ? (parsed.data.useG1Credits ? 'enabled' : 'disabled') : 'unknown';
 }
 
+// The device that keeps nothing: /dev/null, or its name on Windows.
+const NOWHERE = devNull;
+
 function ownedDirectory(value: string, root?: string, privateLeaf = false): string {
   if (!isAbsolute(value) || resolve(value) !== value) throw new Error();
   const base = root ?? value;
@@ -522,17 +525,18 @@ function nativeLaunch(options: NativeLaunch, logFile: string) {
     if (
       readdirSync(directory).length ||
       temporary === directory ||
-      temporary.startsWith(`${directory}/`)
+      temporary.startsWith(`${directory}${sep}`)
     )
       throw new Error();
-    if (logFile === '/dev/null') {
-      if (!lstatSync(logFile).isCharacterDevice()) throw new Error();
+    if (logFile === NOWHERE) {
+      if (process.platform !== 'win32' && !lstatSync(logFile).isCharacterDevice())
+        throw new Error();
     } else {
       const logDirectory = ownedDirectory(dirname(logFile), root, true);
       if (
         logDirectory === directory ||
-        logDirectory.startsWith(`${directory}/`) ||
-        logFile !== `${logDirectory}/${logFile.split('/').at(-1)}`
+        logDirectory.startsWith(`${directory}${sep}`) ||
+        logFile !== join(logDirectory, basename(logFile))
       )
         throw new Error();
       try {
@@ -844,7 +848,7 @@ export function startGoogleWriter(
     model: allowed.model,
     effort: allowed.effort,
   });
-  const logFile = options.logFile ?? '/dev/null';
+  const logFile = options.logFile ?? NOWHERE;
   const launch = nativeLaunch(options, logFile);
   const reader = new GoogleWriterOutput({
     attemptId: options.attemptId,
@@ -976,7 +980,7 @@ function startGoogleMetadata<T>(
   project: (stdout: Uint8Array) => T,
 ) {
   const clock = nativeClock(options, 20000);
-  const launch = nativeLaunch(options, '/dev/null');
+  const launch = nativeLaunch(options, NOWHERE);
   const chunks: Buffer[] = [];
   let bytes = 0;
   const handle = ownedNativeCommand(
@@ -992,7 +996,7 @@ function startGoogleMetadata<T>(
       '--print-timeout',
       `${workMs}ms`,
       '--log-file',
-      '/dev/null',
+      NOWHERE,
     ],
     (chunk) => {
       bytes += chunk.length;

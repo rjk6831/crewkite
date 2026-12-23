@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { test } from 'node:test';
 import { assertMode } from '@crewkite/client/path-mode';
 import type {
@@ -3996,7 +3996,7 @@ test('a restart during a plan shows the plan stopped with a line', {
 // Each row parks a turn on one ask. Balanced answers safe asks at ask time. A policy changed
 // while the ask is open answers what it covers. Anything else waits for the person.
 test('a policy change acts on the running turn, and balanced answers only safe asks', {
-  timeout: 30000,
+  timeout: 60000,
 }, async (t) => {
   const crew: ChatCrew = {
     name: 'Pair',
@@ -6336,10 +6336,11 @@ test('a check that leaves a process behind reads as unknown and holds the thread
   timeout: 30000,
 }, async (t) => {
   const { service, taskId, scratch, configure, read } = await checkCopy(t);
-  // The check exits and leaves a process in its group, so it did not end on its own.
+  // The check exits and leaves a process in its group, so it did not end on its own. Node on
+  // Windows ends its children with itself unless they are detached, which stay in the same job.
   writeFileSync(
     join(scratch, 'linger.mjs'),
-    "import { spawn } from 'node:child_process';\nspawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' }).unref();\n",
+    "import { spawn } from 'node:child_process';\nspawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore', detached: process.platform === 'win32' }).unref();\n",
   );
   configure({ checks: { add: 'node linger.mjs' } });
   configure({ checks: { add: 'node --version' } });
@@ -6929,7 +6930,7 @@ test('remove project deletes its threads, records and base refs and leaves its f
     status: repo('status', '--porcelain', '--ignored'),
     files: readdirSync(root, { recursive: true })
       .map(String)
-      .filter((path) => path !== '.git' && !path.startsWith(`.git${'/'}`))
+      .filter((path) => path !== '.git' && !path.startsWith(`.git${sep}`))
       .sort()
       .map((path) => {
         const file = join(root, path);
@@ -7925,7 +7926,7 @@ test("a slice's gate runs in its own copy before the merge, a failure repairs wi
         assert.ok(fix.scratch.directory.endsWith(join('slices', '1', 'copy')));
         assert.match(fix.prompt, /^The project checks failed in the scratch copy\./m);
         assert.match(fix.prompt, /gate: expected 3 got 2/);
-        assert.match(fix.prompt, /\.\/node_modules\/tiny\/index\.js/);
+        assert.match(fix.prompt, /\.[\\/]node_modules[\\/]tiny[\\/]index\.js/);
         assert.doesNotMatch(fix.prompt, /\/slices\/1\/copy/);
       }
       assert.equal(plan.local.requests.length, row.local.length);

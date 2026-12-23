@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -126,9 +127,26 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     CREWKITE_HOME: home,
     CREWKITE_FIXTURE_IDENTITY: '1',
   };
+  // Windows cannot pause a process with a signal, so there the demo controller stands still for as
+  // long as this file exists.
+  const held = join(home, 'hold');
+  const hold = async () => {
+    if (process.platform !== 'win32') return void controller.kill('SIGSTOP');
+    writeFileSync(held, '');
+    // The demo controller looks for the file every 20 ms.
+    await new Promise((done) => setTimeout(done, 200));
+  };
+  const release = () => {
+    if (process.platform === 'win32') rmSync(held, { force: true });
+    else controller.kill('SIGCONT');
+  };
   const controller = spawn(node, [join(root, 'scripts/demo-controller.ts')], {
     cwd: root,
-    env: { ...environment, CREWKITE_DEMO_CHAT_SCRIPT: JSON.stringify(script) },
+    env: {
+      ...environment,
+      CREWKITE_DEMO_CHAT_SCRIPT: JSON.stringify(script),
+      CREWKITE_DEMO_HOLD: held,
+    },
     stdio: [controllerInput, 'pipe', 'pipe'],
   });
   let application: Awaited<ReturnType<typeof _electron.launch>> | undefined;
@@ -565,14 +583,14 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
       const field = page.locator('.rail-title-field');
       await field.fill(to);
-      controller.kill('SIGSTOP');
+      await hold();
       try {
         await field.press('Enter');
         await expect(banner).toContainText(
           'Renaming the thread got no answer from the controller.',
         );
       } finally {
-        controller.kill('SIGCONT');
+        release();
       }
       await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
     }
@@ -681,7 +699,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     });
   } finally {
     await application?.close();
-    if (controller.exitCode === null && controller.signalCode === null) controller.kill('SIGCONT');
+    if (controller.exitCode === null && controller.signalCode === null) release();
     await stop(controller);
   }
 });

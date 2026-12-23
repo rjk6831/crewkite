@@ -3367,7 +3367,9 @@ test('CLI actions preserve controller bindings and validate exported bytes', asy
       continue;
     }
     if (scenario.startsWith('pending-')) {
-      assert.equal(result.code, 0, result.errors);
+      // A stop signal ends a Windows process at once, with no exit code of its own.
+      const stopped = scenario === 'pending-watch' && process.platform === 'win32' ? null : 0;
+      assert.equal(result.code, stopped, result.errors);
       const rows = result.output
         .trim()
         .split('\n')
@@ -3376,7 +3378,7 @@ test('CLI actions preserve controller bindings and validate exported bytes', asy
       assert.equal(rows[0].task.next, task.next);
       if (scenario === 'pending-watch') assert.deepEqual(rows[1].payload, approval);
       const plain = await execute(args, false);
-      assert.equal(plain.code, 0, plain.errors);
+      assert.equal(plain.code, stopped, plain.errors);
       for (const value of [
         approval.approvalId,
         approval.action,

@@ -13,6 +13,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   rmSync,
@@ -1146,8 +1147,40 @@ export function materialize(
   }
   for (const link of links) {
     mkdirSync(dirname(join(root, link.path)), { recursive: true, mode: 0o700 });
-    symlinkSync(link.target, join(root, link.path));
+    writeLink(link.target, join(root, link.path));
   }
+}
+
+/**
+ * Windows lets an ordinary user make links only in developer mode. Without it Git writes a file
+ * that holds the target, and so does this.
+ */
+export function writeLink(target: string, path: string, link = symlinkSync) {
+  try {
+    link(target, path);
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
+      throw error;
+    writeFileSync(path, target, { flag: 'wx' });
+  }
+}
+
+/** What `writeLink` left at a path: a link to `target`, or on Windows the file standing in for it. */
+export function heldLink(path: string, target: string): 'intact' | 'changed' | 'replaced' {
+  const state = lstatSync(path);
+  if (state.isSymbolicLink()) {
+    const found = readlinkSync(path);
+    // Windows gives a target back with its own slashes.
+    return (process.platform === 'win32' ? found.replaceAll('\\', '/') : found) === target
+      ? 'intact'
+      : 'changed';
+  }
+  const stands =
+    process.platform === 'win32' &&
+    state.isFile() &&
+    state.size === Buffer.byteLength(target) &&
+    readFileSync(path, 'utf8') === target;
+  return stands ? 'intact' : 'replaced';
 }
 
 function writeScratchFile(file: FileEntry | FileContent, target: string) {
@@ -1175,7 +1208,7 @@ export function restoreLink(root: string, links: readonly LinkEntry[], path: str
   for (const name of readdirSync(directory))
     if (linkKey(folder === '.' ? name : `${folder}/${name}`) === key)
       rmSync(join(directory, name), { recursive: true, force: true });
-  symlinkSync(link.target, join(root, link.path));
+  writeLink(link.target, join(root, link.path));
 }
 
 /**

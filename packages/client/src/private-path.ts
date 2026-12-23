@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  renameSync,
 } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -122,6 +123,23 @@ export function syncFolder(path: string): void {
   } finally {
     closeSync(folder);
   }
+}
+
+/**
+ * Move a file or folder to a name that may be taken. Windows refuses while another program has
+ * either one open, and a virus scanner opens each new file for a moment, so there the move is tried
+ * again for about a second.
+ */
+export function moveOver(from: string, to: string): void {
+  for (let wait = 10; ; wait *= 2)
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (!windows || wait > 640 || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
 }
 
 /** `openSync` that refuses a link at the last name of the path, on every platform. */

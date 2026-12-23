@@ -8,7 +8,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -18,7 +17,7 @@ import { isAbsolute, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInflateRaw } from 'node:zlib';
-import { openNoFollow, privateToUser } from '@crewkite/client/private-path';
+import { moveOver, openNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { type AcpImportDependencies, type AcpImportResult, importGoogleAcp } from './import.ts';
 import { readGoogleAcpPinAsync, validateAcpDirectory } from './profile.ts';
 
@@ -171,7 +170,7 @@ function toCache(cache: string, expected: Release, archive: string) {
     const partial = join(cache, `${name}.partial-${randomBytes(6).toString('hex')}`);
     try {
       copyFileSync(archive, partial, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-      renameSync(partial, join(cache, name));
+      moveOver(partial, join(cache, name));
     } finally {
       rmSync(partial, { force: true });
     }

@@ -146,7 +146,7 @@ test('on the grok 1.0.106 peer a turn runs, and a refused model, a failed sign-i
   assert.match(signedOut.result.failure?.nextAction ?? '', /grok login/);
 
   const limit = await turn('limit');
-  assert.equal(limit.result.stopReason, 'limit');
+  assert.equal(limit.result.stopReason, 'limit', JSON.stringify(limit.result.failure));
   assert.equal(limit.result.failure?.kind, 'usage-limit');
   assert.equal(limit.result.failure?.providerMessage, 'rate limit exceeded');
   assert.ok(limit.result.failure?.nextAction);

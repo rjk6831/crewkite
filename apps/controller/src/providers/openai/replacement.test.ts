@@ -2485,7 +2485,13 @@ test('native task submission and interruption share one deadline through owned c
     assert.equal(spawned, 1, 'reader construction cannot restart the original deadline');
   } finally {
     for (const { child } of owned)
-      if (child.pid && !groupAbsent(child.pid)) signalGroup(child.pid, 'SIGKILL');
+      if (child.pid && !groupAbsent(child.pid))
+        try {
+          signalGroup(child.pid, 'SIGKILL');
+        } catch (error) {
+          // It can end between the question and the signal.
+          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
+        }
     await Promise.all(owned.map(({ closed }) => closed));
     assert(owned.every(({ child }) => !child.pid || groupAbsent(child.pid)));
     rmSync(root, { recursive: true, force: true });

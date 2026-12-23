@@ -8,17 +8,15 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   readSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { type ChatChangeEntry, MAX_FILE_HUNKS } from '@crewkite/contracts';
 import {
   blobToFile,
@@ -27,6 +25,7 @@ import {
   fileMode,
   git,
   hashCandidateFiles,
+  heldLink,
   type LinkEntry,
   type PlannedFile,
   readPlannedBlobs,
@@ -460,9 +459,8 @@ function linkChange(scratch: string, link: LinkEntry): LinkChange | null {
   );
   if (!names.length) return 'removed';
   if (names.length > 1 || names[0] !== parts.at(-1)) return 'replaced';
-  const at = join(scratch, link.path);
-  if (!lstatSync(at).isSymbolicLink()) return 'replaced';
-  return readlinkSync(at) === link.target ? null : 'changed';
+  const held = heldLink(join(scratch, link.path), link.target);
+  return held === 'intact' ? null : held;
 }
 
 function linkDiff(link: LinkEntry, change: LinkChange): FileDiff {
@@ -544,7 +542,7 @@ export function discardScratchPath(
   try {
     blobToFile(repository, original.oid, temporary);
     chmodSync(temporary, mode);
-    renameSync(temporary, target);
+    moveOver(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
@@ -559,7 +557,7 @@ export function writeDiscardMark(file: string, mark: DiscardMark) {
   const temporary = `${file}.${randomBytes(6).toString('hex')}`;
   try {
     writeFileSync(temporary, JSON.stringify(mark), { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, file);
+    moveOver(temporary, file);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;

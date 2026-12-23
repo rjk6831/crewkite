@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import {
   MAX_SAVED_PROMPTS,
   type SavedPrompt,
@@ -56,7 +57,7 @@ function write(home: string, prompts: SavedPrompt[]) {
     JSON.stringify({ prompts: prompts.sort((a, b) => (a.name < b.name ? -1 : 1)) }),
     { mode: 0o600 },
   );
-  renameSync(temporary, file(home));
+  moveOver(temporary, file(home));
 }
 
 /** Saving a name that exists replaces its body. */

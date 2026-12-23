@@ -82,8 +82,9 @@ export function anthropicUsageReaderScope(input: AnthropicUsageReaderContext) {
   });
   if (
     !/^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}$/.test(input.operationId) ||
-    [input.executable, input.directory, input.home, input.temporary, input.configDir ?? '/'].some(
-      (path) => !isAbsolute(path) || resolve(path) !== path || path.includes('\0'),
+    [input.executable, input.directory, input.home, input.temporary, input.configDir].some(
+      (path) =>
+        path !== undefined && (!isAbsolute(path) || resolve(path) !== path || path.includes('\0')),
     )
   )
     throw new UsageReaderError('client');

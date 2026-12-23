@@ -12,14 +12,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { runnable } from '@crewkite/client/windows-host';
 import { HashSchema, NativeTargetPathSchema } from '@crewkite/contracts';
 import { z } from 'zod';
@@ -289,7 +288,7 @@ function overwrite(path: string, original: FileContent, bytes: Buffer) {
     } finally {
       closeSync(target);
     }
-    renameSync(temporary, path);
+    moveOver(temporary, path);
   } catch (error) {
     try {
       unlinkSync(temporary);

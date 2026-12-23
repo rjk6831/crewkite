@@ -82,7 +82,11 @@ function stateInventory(root) {
 // These rows run the real activity check, which the package pins to the macOS lsof path.
 const liveActivityRows = new Set(['installed', 'installed-initialized-owner']);
 
-test('package upgrade preserves fixed-path state and refuses unsafe swaps', async (t) => {
+test('package upgrade preserves fixed-path state and refuses unsafe swaps', {
+  skip:
+    process.platform === 'win32' &&
+    'the Windows installer upgrades in place and ships no swap script',
+}, async (t) => {
   for (const scenario of [
     'installed',
     'installed-initialized-owner',

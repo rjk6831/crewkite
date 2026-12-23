@@ -6,11 +6,11 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  renameSync,
   rmSync,
 } from 'node:fs';
 import { type FileHandle, open, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import { type ChatAttachment, ChatAttachmentSchema } from '@crewkite/contracts';
 
 // Files the person attaches to a thread live under the controller home, never in the scratch copy,
@@ -193,7 +193,7 @@ function place(folder: string, attachment: ChatAttachment, temporary: string) {
       return stat.isFile() && stat.size === attachment.bytes;
     });
   if (!stored) {
-    renameSync(temporary, target);
+    moveOver(temporary, target);
     return;
   }
   try {

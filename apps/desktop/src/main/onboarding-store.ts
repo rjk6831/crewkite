@@ -4,12 +4,11 @@ import {
   fstatSync,
   fsyncSync,
   readSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 
 const LIMIT = 256;
 
@@ -69,6 +68,6 @@ export class OnboardingStore {
     } finally {
       closeSync(file);
     }
-    renameSync(next, this.path);
+    moveOver(next, this.path);
   }
 }

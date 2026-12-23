@@ -578,7 +578,7 @@ test('a Codex build newer than the tested one, found by version range, launches 
   assert(found.client);
   const run = turn('reply', { client: found.client });
   const result = await run.settled();
-  assert.equal(result.stopReason, 'done');
+  assert.equal(result.stopReason, 'done', JSON.stringify(result));
   assert.equal(result.assistantText, 'Hello.');
 });
 

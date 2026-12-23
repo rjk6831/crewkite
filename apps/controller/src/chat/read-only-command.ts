@@ -24,6 +24,8 @@ const NAMES_PATH = windows ? /[\\/]|^[a-z]:/i : /\//;
 const VARIABLE = windows ? /\$|%[^%]+%/ : /\$/;
 // The Windows shell reads `a,b` as two paths, and `env:NAME` or `HKCU:` as places that hold no files.
 const SHELL_PLACE = /,|%|^[^:]{2,}:|^[^a-z]:/i;
+// `C:file` starts from the folder that drive was last left in, which nothing here can see.
+const DRIVE_FOLDER = /^[a-z]:(?![\\/])/i;
 // A piece of a word the read-only commands accept: plain characters, or a quoted part the shell
 // passes on as it stands. No globs, variables, substitutions or escapes outside quotes.
 const WORD_PIECE = /^(?:[A-Za-z0-9._/=:,+@%-]+|'[^'\n]*'|"[^"$`\\!\n]*")/;
@@ -100,7 +102,7 @@ function wordInside(word: string, scratch: string, folder: string): boolean {
   return pathParts(word).every(
     (part) =>
       !part.startsWith('~') &&
-      !(windows && SHELL_PLACE.test(part)) &&
+      !(windows && (SHELL_PLACE.test(part) || DRIVE_FOLDER.test(part))) &&
       inScratch(scratch, resolve(folder, part)),
   );
 }

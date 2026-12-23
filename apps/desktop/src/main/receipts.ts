@@ -6,7 +6,6 @@ import {
   fsyncSync,
   readdirSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -23,7 +22,7 @@ import { desktopActor } from './runtime.ts';
 
 export { syncDirectory } from '../../../../scripts/demo-state.ts';
 
-import { openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
+import { moveOver, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { syncDirectory } from '../../../../scripts/demo-state.ts';
 
 // Provider setup commands are safe to send again with a new key: the controller refuses a second
@@ -193,7 +192,7 @@ export class CommandReceipts {
       } finally {
         closeSync(file);
       }
-      renameSync(temporary, this.path);
+      moveOver(temporary, this.path);
     } else {
       try {
         unlinkSync(this.path);

@@ -190,6 +190,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.env.CREWKITE_HOME,
       script ? { chatScript: JSON.parse(script) as ChatScriptStep[][] } : {},
     );
+    const held = process.env.CREWKITE_DEMO_HOLD;
+    if (held && process.platform === 'win32') {
+      const still = new Int32Array(new SharedArrayBuffer(4));
+      setInterval(() => {
+        while (existsSync(held)) Atomics.wait(still, 0, 0, 20);
+      }, 20).unref();
+    }
     console.log('CREWKITE_CONTROLLER_READY');
     let closing = false;
     const close = async () => {
