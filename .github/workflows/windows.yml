@@ -87,3 +87,49 @@ jobs:
           path: ${{ runner.temp }}/windows-output.log
           if-no-files-found: warn
           retention-days: 14
+
+  package:
+    name: windows installer (unsigned)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile && pnpm desktop:install
+      # Both archives are refused unless they match the digest written here.
+      - name: Fetch the pinned Node runtime and installer compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p internal/tools
+          curl --fail --location --proto '=https' --tlsv1.2 https://nodejs.org/dist/v24.22.0/node-v24.22.0-win-x64.zip -o internal/tools/node.zip
+          curl --fail --location --proto '=https' --tlsv1.2 https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip -o internal/tools/nsis.zip
+          printf '%s  %s\n' f9683a19877e12a9b167305c8db71040d812876359de21f0d2e97c3f321f80c3 internal/tools/node.zip c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1 internal/tools/nsis.zip | sha256sum --check
+          unzip -q internal/tools/node.zip -d internal/tools
+          unzip -q internal/tools/nsis.zip -d internal/tools
+          cygpath -w "$PWD/internal/tools/nsis-3.11/makensis.exe" | sed 's/^/CREWKITE_MAKENSIS=/' >> "$GITHUB_ENV"
+      - name: Build the installer
+        run: node scripts/package.mjs --id windows-x64 --installed
+      - name: Install, open, update and remove
+        timeout-minutes: 10
+        run: node scripts/package-windows-smoke.mjs --directory internal/packages/d0/windows-x64-installers
+      - name: Keep the installer and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-installer
+          path: |
+            internal/packages/d0/windows-x64-installers
+            internal/evidence/windows
+          if-no-files-found: warn
+          retention-days: 14

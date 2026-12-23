@@ -246,7 +246,8 @@ test('the Biome platform package follows the computer and refuses musl and unkno
     [hosts['Linux arm64'], false, null],
     [hosts['Linux riscv64'], true, null],
     [hosts['macOS x64'], true, null],
-    [hosts['Windows x64'], true, null],
+    [hosts['Windows x64'], true, '@biomejs/cli-win32-x64'],
+    [{ platform: 'win32', arch: 'arm64' }, true, null],
     [{ platform: 'constructor', arch: 'x64' }, true, null],
   ] as const)
     assert.equal(biomePackageName(host, glibc), expected, `${host.platform} ${host.arch} ${glibc}`);

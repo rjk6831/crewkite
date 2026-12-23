@@ -13,6 +13,8 @@ const programs = [
   ['packages/client/src/windows/host-helper.c', 'crewkite-host.exe'],
   // Tests only. Packaging copies the helper by name and never this.
   ['packages/testkit/src/windows/script-shim.c', 'crewkite-test-shim.exe'],
+  // Packaging only. It names the app's own program.
+  ...(process.argv.includes('--package') ? [['packaging/windows/brand.c', 'brand.exe']] : []),
 ].map(([source, output]) => ({ source: join(root, source), output: join(root, 'out', output) }));
 const programFiles = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
 const found = spawnSync(

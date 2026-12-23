@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { toolchainWorkspaces } from '../apps/controller/src/evidence/toolchain-definition.ts';
@@ -27,6 +27,7 @@ import {
   copyInstalledDependencies,
   inspectInstalledDependencies,
 } from '../apps/controller/src/host/toolchain.ts';
+import { programFile } from '../packages/client/src/windows-host.ts';
 import { stageCliRuntime } from './cli-runtime.ts';
 import { assembleInstalledPackage, brandMacPackage } from './package-installed.mjs';
 import {
@@ -36,6 +37,13 @@ import {
   inspectLinuxPackages,
   verifyLinuxNode,
 } from './package-linux.mjs';
+import {
+  assembleWindowsPackage,
+  buildWindowsHost,
+  buildWindowsInstaller,
+  installWindowsDependencies,
+  windowsNodeSha256,
+} from './package-windows.mjs';
 import { copyRuntimePackages } from './runtime-packages.ts';
 
 const helperSourcePath = 'apps/controller/src/providers/local/secure-input.m';
@@ -284,12 +292,15 @@ export async function packageDesktop() {
   if (!values.id || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(values.id))
     throw new Error('Supply --id with a new lowercase build name.');
   const linux = process.platform === 'linux';
+  const mac = process.platform === 'darwin';
+  const windows = process.platform === 'win32';
   if (
     !(process.platform === 'darwin' && process.arch === 'arm64') &&
-    !(linux && ['x64', 'arm64'].includes(process.arch))
+    !(linux && ['x64', 'arm64'].includes(process.arch)) &&
+    !(windows && process.arch === 'x64')
   )
-    throw new Error('Packages support macOS arm64 and native Linux x64 or arm64.');
-  if (linux && !values.installed) throw new Error('Linux packages require --installed.');
+    throw new Error('Packages support macOS arm64, native Linux x64 or arm64, and Windows x64.');
+  if (!mac && !values.installed) throw new Error('Linux and Windows packages require --installed.');
   if (linux && !process.env.CREWKITE_LINUX_INPUTS)
     throw new Error(
       'CREWKITE_LINUX_INPUTS must name reviewed native runtime pins and package inputs.',
@@ -303,10 +314,16 @@ export async function packageDesktop() {
   const nodeVersion = '24.22.0';
   const nodeHash = linux
     ? linuxInputs.nodeSha256
-    : 'b468fb9c67427c9d3aec07ee1105e63020923a631a9a2a00beb71a7ba3768bfd';
+    : windows
+      ? windowsNodeSha256
+      : 'b468fb9c67427c9d3aec07ee1105e63020923a631a9a2a00beb71a7ba3768bfd';
   const tools = join(primary, 'internal/tools');
-  const nodeRoot = join(tools, `node-v${nodeVersion}-${process.platform}-${process.arch}`);
-  const node = join(nodeRoot, 'bin/node');
+  const nodeRoot = join(
+    tools,
+    `node-v${nodeVersion}-${windows ? 'win' : process.platform}-${process.arch}`,
+  );
+  const nodeEntry = `bin/${programFile('node')}`;
+  const node = join(nodeRoot, windows ? 'node.exe' : 'bin/node');
   const hash = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
   if (linux)
     verifyLinuxNode({
@@ -389,15 +406,19 @@ export async function packageDesktop() {
   // The copy inspects the donor, copies, inspects the donor again and inspects the destination,
   // four passes over about 19,000 files, so it gets the largest allowance.
   const inspection = phase('dependency inspection', 5);
-  const dependencies = await inspectInstalledDependencies(source, workspaces, inspection);
+  // pnpm links packages on Windows by absolute junctions, which a copy would point back at this
+  // installation, so there the checkout gets its own from the same lockfile.
+  if (windows) installWindowsDependencies(checkout);
+  const dependencies = await inspectInstalledDependencies(
+    windows ? checkout : source,
+    workspaces,
+    inspection,
+  );
   inspection.done();
   const dependencyCopy = phase('dependency copy', 15);
-  const { buildDependencies } = await copyInstalledDependencies(
-    source,
-    checkout,
-    dependencies,
-    dependencyCopy,
-  );
+  const { buildDependencies } = windows
+    ? dependencies
+    : await copyInstalledDependencies(source, checkout, dependencies, dependencyCopy);
   dependencyCopy.done();
   function validateLinks(directory) {
     for (const name of readdirSync(directory)) {
@@ -430,7 +451,7 @@ export async function packageDesktop() {
     }
   }
   const environment = {
-    PATH: `${join(nodeRoot, 'bin')}:${process.env.PATH ?? ''}`,
+    PATH: `${dirname(node)}${delimiter}${process.env.PATH ?? ''}`,
     HOME: join(build, 'environment'),
     LANG: 'C',
     ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
@@ -447,7 +468,8 @@ export async function packageDesktop() {
   });
   if (built.error) throw built.error;
   if (built.status !== 0) throw new Error('The isolated package build failed.');
-  const localInput = linux ? undefined : buildLocalInputHelper(checkout, build);
+  const localInput = mac ? buildLocalInputHelper(checkout, build) : undefined;
+  const windowsHost = windows ? buildWindowsHost(checkout, node) : undefined;
   const preload = join(checkout, 'apps/desktop/out/preload/index.cjs');
   if (!existsSync(preload) || !lstatSync(preload).isFile() || lstatSync(preload).size === 0)
     throw new Error('The desktop build must produce the sandboxed CommonJS preload.');
@@ -476,6 +498,9 @@ export async function packageDesktop() {
     );
     for (const name of readdirSync(join(electron, 'dist')))
       copy(join(electron, 'dist', name), join(stage, name));
+  } else if (windows) {
+    for (const name of readdirSync(join(electron, 'dist')))
+      copy(join(electron, 'dist', name), join(stage, name));
   } else copy(join(electron, 'dist/Electron.app'), join(stage, 'Electron.app'));
   copy(join(checkout, 'apps/desktop/out'), join(stage, 'app/out'));
   const desktop = json(join(checkout, 'apps/desktop/package.json'));
@@ -493,9 +518,10 @@ export async function packageDesktop() {
     )
       throw new Error('The staged native helper checksum changed.');
   }
-  copy(node, join(runtime, 'bin/node'));
-  chmodSync(join(runtime, 'bin/node'), 0o755);
-  if (hash(join(runtime, 'bin/node')) !== nodeHash)
+  if (windowsHost) copy(windowsHost.path, join(runtime, 'bin/crewkite-host.exe'));
+  copy(node, join(runtime, nodeEntry));
+  chmodSync(join(runtime, nodeEntry), 0o755);
+  if (hash(join(runtime, nodeEntry)) !== nodeHash)
     throw new Error('The staged Node binary checksum changed.');
   const { RuntimeManifestSchema } = await import(
     pathToFileURL(join(checkout, 'packages/contracts/src/index.ts')).href
@@ -518,13 +544,14 @@ export async function packageDesktop() {
         },
         mode,
         ...(localInput ? { localInput: localInput.identity } : {}),
+        ...(windowsHost ? { windowsHost: windowsHost.identity } : {}),
       }),
       null,
       2,
     )}\n`,
   );
   for (const path of bootstrapFiles) copy(join(checkout, path), join(runtime, path));
-  if (!linux) {
+  if (mac) {
     mkdirSync(join(stage, 'bin'));
     const launcherRoot = '#!/bin/sh\nset -eu\nroot=$(CDPATH= cd "$(dirname "$0")/.." && pwd -P)\n';
     writeFileSync(
@@ -688,7 +715,7 @@ export async function packageDesktop() {
     );
   for (const filename of ['LICENSE', 'NOTICE'])
     notice('CrewKite', desktop.version, join(checkout, filename), filename);
-  for (const filename of [...(!linux ? ['LICENSE'] : []), 'NOTICE', 'README.md', 'docs'])
+  for (const filename of [...(mac ? ['LICENSE'] : []), 'NOTICE', 'README.md', 'docs'])
     copy(join(checkout, filename), join(stage, filename));
   notice('CrewKite source credits', revision, join(checkout, 'docs/credits.md'), 'credits.md');
   notice('Node', nodeVersion, join(nodeRoot, 'LICENSE'), 'node-LICENSE');
@@ -759,11 +786,14 @@ export async function packageDesktop() {
       inside(path);
       const state = lstatSync(path);
       if (state.isSymbolicLink())
-        files.push({ path: relative(stage, path), target: relative(stage, realpathSync(path)) });
+        files.push({
+          path: relative(stage, path).split(sep).join('/'),
+          target: relative(stage, realpathSync(path)),
+        });
       else if (state.isDirectory()) inspect(path);
       else if (state.isFile())
         files.push({
-          path: relative(stage, path),
+          path: relative(stage, path).split(sep).join('/'),
           bytes: state.size,
           sha256: hash(path),
           mode: state.mode & 0o777,
@@ -772,7 +802,7 @@ export async function packageDesktop() {
     }
   }
   for (const entry of [
-    ...(!linux
+    ...(mac
       ? [
           'CrewKite.command',
           'Upgrade Existing.command',
@@ -782,10 +812,12 @@ export async function packageDesktop() {
           'bin/crewkite',
           'bin/desktop',
         ]
-      : ['electron']),
+      : windows
+        ? ['electron.exe', 'app/runtime/bin/crewkite-host.exe']
+        : ['electron']),
     `app/${desktop.main}`,
     'app/out/preload/index.cjs',
-    'app/runtime/bin/node',
+    `app/runtime/${nodeEntry}`,
     'app/runtime/apps/controller/src/providers/local/sdk-child.ts',
     'app/runtime/apps/controller/src/providers/local/secure-input.ts',
     'app/runtime/apps/controller/src/providers/google/acp/writer.ts',
@@ -808,17 +840,24 @@ export async function packageDesktop() {
         icon: join(checkout, 'apps/desktop/resources/crewkite-256.png'),
         budget: phase('Linux assembly', 5),
       })
-    : values.installed
-      ? assembleInstalledPackage({
+    : windows
+      ? await assembleWindowsPackage({
           stage,
           version: CREWKITE_VERSION,
-          icon: join(checkout, 'apps/desktop/resources/CrewKite.icns'),
+          icon: join(checkout, 'apps/desktop/resources/crewkite-256.png'),
+          brand: windowsHost.brand,
         })
-      : undefined;
+      : values.installed
+        ? assembleInstalledPackage({
+            stage,
+            version: CREWKITE_VERSION,
+            icon: join(checkout, 'apps/desktop/resources/CrewKite.icns'),
+          })
+        : undefined;
   if (installed) {
     for (const entry of installed.requiredEntries ?? []) inside(join(stage, entry));
     for (const item of notices)
-      item.license = `${linux ? 'resources/distribution' : 'CrewKite.app/Contents/Resources/distribution'}/${item.license}`;
+      item.license = `${!mac ? 'resources/distribution' : 'CrewKite.app/Contents/Resources/distribution'}/${item.license}`;
   }
   const app =
     installed?.app ??
@@ -827,19 +866,17 @@ export async function packageDesktop() {
       version: CREWKITE_VERSION,
       icon: join(checkout, 'apps/desktop/resources/CrewKite.icns'),
     });
-  if (!linux) sealElectronBundle(app);
+  if (mac) sealElectronBundle(app);
   const finalRuntime = installed?.runtime ?? runtime;
   const finalManifest = RuntimeManifestSchema.parse(json(join(finalRuntime, 'manifest.json')));
-  if (!linux && !finalManifest.localInput)
+  if (mac && !finalManifest.localInput)
     throw new Error('The staged Local input identity is missing.');
-  finalManifest.node.sha256 = hash(join(finalRuntime, 'bin/node'));
+  finalManifest.node.sha256 = hash(join(finalRuntime, nodeEntry));
   if (localInput)
     finalManifest.localInput.sha256 = hash(join(finalRuntime, 'bin/local-secure-input'));
   writeFileSync(join(finalRuntime, 'manifest.json'), `${JSON.stringify(finalManifest, null, 2)}\n`);
   // The nested seal fixes executable bytes. Only the outer resource seal changes after hashing.
-  const electronSignature = linux
-    ? undefined
-    : sealElectronBundle(app, spawnSync, { nested: false });
+  const electronSignature = mac ? sealElectronBundle(app, spawnSync, { nested: false }) : undefined;
   const { verifyRuntimeIntegrity } = await import(
     pathToFileURL(join(checkout, 'packages/client/src/runtime-integrity.ts')).href
   );
@@ -863,11 +900,13 @@ export async function packageDesktop() {
                 nodeArchiveSha256: linuxInputs.nodeArchiveSha256,
                 iconSha256: hash(join(checkout, 'apps/desktop/resources/crewkite-256.png')),
               }
-            : { localInputSha256: localInput.identity.sha256 }),
+            : windows
+              ? { hostHelperSha256: finalManifest.windowsHost.sha256 }
+              : { localInputSha256: localInput.identity.sha256 }),
         },
         platform: process.platform,
         architecture: process.arch,
-        ...(!linux
+        ...(mac
           ? {
               minimumOS: helperMinimumOS,
               localInput: { ...finalManifest.localInput, compiler: localInput.compiler },
@@ -878,14 +917,16 @@ export async function packageDesktop() {
         runtime: {
           path: linux
             ? 'resources/app/runtime/bin/node'
-            : installed
-              ? 'CrewKite.app/Contents/Resources/app/runtime/bin/node'
-              : 'app/runtime/bin/node',
+            : windows
+              ? 'resources/app/runtime/bin/node.exe'
+              : installed
+                ? 'CrewKite.app/Contents/Resources/app/runtime/bin/node'
+                : 'app/runtime/bin/node',
           version: nodeVersion,
           sha256: finalManifest.node.sha256,
         },
         electron: {
-          bundle: linux ? '.' : 'CrewKite.app',
+          bundle: mac ? 'CrewKite.app' : '.',
           version: electronVersion,
           signature: electronSignature,
         },
@@ -896,6 +937,14 @@ export async function packageDesktop() {
       2,
     )}\n`,
   );
+  if (windows) {
+    const { installer, signed } = buildWindowsInstaller({
+      stage,
+      output: `${stage}-installers`,
+      version: CREWKITE_VERSION,
+    });
+    console.log(`${signed ? 'Signed' : 'Unsigned'} installer at ${installer}`);
+  }
   if (linux) {
     const packages = buildLinuxPackages({
       stage,
