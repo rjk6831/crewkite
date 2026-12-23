@@ -19,6 +19,7 @@ import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { type ApprovalBinding, type CommandResult, CommandSchema } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createTestClock, createTestIds } from '../../../../../../packages/testkit/src/fixtures.ts';
 import type { AcpPeerCase } from '../../../../../../packages/testkit/src/providers/acp-peer.ts';
 import { Controller } from '../../../commands/controller.ts';
@@ -93,7 +94,7 @@ const environment = {
 function fixture(scenario: AcpPeerCase, optionMetadata = false) {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = mkdtempSync(resolve('internal/acp-peer-'));
-  const executable = join(home, 'peer');
+  const executable = join(home, programName('peer'));
   const peer = fileURLToPath(
     new URL('../../../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url),
   );
@@ -115,10 +116,10 @@ process.stdout.write = function(chunk) {
 };
 `
     : '';
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpPeer} from ${JSON.stringify(new URL(`file://${peer}`).href)};${metadata}runAcpPeer(${JSON.stringify(scenario)});\n`,
-    { mode: 0o500 },
+    0o500,
   );
   writeFileSync(join(home, 'localharness_external'), harness, { mode: 0o500 });
   const client = {
@@ -1946,7 +1947,7 @@ process.stdout.write = function(chunk) {
     const f = fixture('complete');
     try {
       chmodSync(f.client.executable, 0o700);
-      writeFileSync(
+      writeProgram(
         f.client.executable,
         `#!${process.execPath}
 const cleanup = ${JSON.stringify(cleanup)};
@@ -1961,8 +1962,8 @@ process.stdin.on('end', () => {
 });
 setInterval(() => {}, 1000);
 `,
+        0o500,
       );
-      chmodSync(f.client.executable, 0o500);
       f.client.sha256 = hash(readFileSync(f.client.executable));
       const outcome = await startGoogleAcpSetup({
         client: f.client,
@@ -1996,7 +1997,7 @@ setInterval(() => {}, 1000);
     const f = fixture('complete');
     try {
       chmodSync(f.client.executable, 0o700);
-      writeFileSync(
+      writeProgram(
         f.client.executable,
         `#!${process.execPath}
 process.stderr.write(${name === 'ordinary-stderr' ? JSON.stringify('HTTP status 503\nretrying in 3s\n') : '""'});
@@ -2007,8 +2008,8 @@ process.stdin.on('data', bytes => {
 });
 setInterval(() => {}, 1000);
 `,
+        0o500,
       );
-      chmodSync(f.client.executable, 0o500);
       f.client.sha256 = hash(readFileSync(f.client.executable));
       const outcome = await startGoogleAcpSetup({
         client: f.client,
@@ -2384,7 +2385,7 @@ test('a Google agent that answered and then left late, exited 143 or asked for p
       const f = fixture('complete');
       try {
         chmodSync(f.client.executable, 0o700);
-        writeFileSync(
+        writeProgram(
           f.client.executable,
           `#!${process.execPath}
 const row = ${JSON.stringify(row)};
@@ -2402,8 +2403,8 @@ process.stdin.on('end', () => {
 });
 setInterval(() => {}, 1000);
 `,
+          0o500,
         );
-        chmodSync(f.client.executable, 0o500);
         f.client.sha256 = hash(readFileSync(f.client.executable));
         const outcome = await startGoogleAcpSetup({
           client: f.client,

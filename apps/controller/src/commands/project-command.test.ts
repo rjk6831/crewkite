@@ -9,11 +9,11 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createOwnedProjectCommandRunner } from './owned-runner.ts';
 import {
   type OwnedProjectCommandExecution,
@@ -33,11 +33,10 @@ function fixture(t: test.TestContext) {
   const repositoryRoot = join(root, 'source');
   const scratchRoot = join(root, 'scratch');
   const cwd = join(scratchRoot, 'package');
-  const executable = join(root, 'tool');
+  const executable = join(root, programName('tool'));
   mkdirSync(repositoryRoot);
   mkdirSync(cwd, { recursive: true });
-  writeFileSync(executable, '#!/bin/false\n');
-  chmodSync(executable, 0o755);
+  writeProgram(executable, '#!/bin/false\n');
   const executableSha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
   const definition: ProjectCommandDefinition = {
     version: 1,

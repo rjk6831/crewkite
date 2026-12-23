@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { AnthropicNativeProfileSchema } from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { ArtifactFiles } from '../../artifacts/index.ts';
 import { Controller } from '../../commands/controller.ts';
 import { OwnedCommand, type StreamingCommandOptions } from '../../host/worker.ts';
@@ -441,8 +434,8 @@ test('a usage script sees the selected account folder and needs the client PATH'
     mkdirSync(directory, { mode: 0o700 });
     mkdirSync(home, { mode: 0o700 });
     // The npm global install and ~/.claude/local both start the client this way.
-    const client = join(root, 'cli.js');
-    writeFileSync(
+    const client = join(root, programName('cli.js'));
+    writeProgram(
       client,
       `#!/usr/bin/env node
 require('node:fs').writeFileSync('profile', process.env.CLAUDE_CONFIG_DIR ?? '');
@@ -450,7 +443,6 @@ process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
         new URL('./usage-fixture.jsonl', import.meta.url).pathname,
       )}));\n`,
     );
-    chmodSync(client, 0o755);
     const digest = createHash('sha256').update(readFileSync(client)).digest('hex');
     const read = async (path: string | undefined, configDir?: string) => {
       const context = {
@@ -1020,18 +1012,16 @@ function updateFixture(t: TestContext) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'ck-usage-update-'));
   const bin = join(root, 'bin');
   mkdirSync(bin, { mode: 0o700 });
-  const executable = join(bin, 'claude');
+  const executable = join(bin, programName('claude'));
   const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
   const fixture = new URL('./usage-fixture.jsonl', import.meta.url).pathname;
   // The build prints its version for --version and otherwise the fixture, under the session the
   // launch selected.
   const install = (version: string) => {
-    writeFileSync(
+    writeProgram(
       executable,
       `#!/usr/bin/env node\n// build ${version}\nconst argv = process.argv;\nif (argv.includes('--version')) { process.stdout.write('${version} (Claude Code)\\n'); process.exit(0); }\nconst session = argv[argv.indexOf('--session-id') + 1];\nconst lines = require('node:fs').readFileSync(${JSON.stringify(fixture)}, 'utf8').trim().split('\\n');\nprocess.stdout.write(lines.map((line) => JSON.stringify({ ...JSON.parse(line), session_id: session })).join('\\n') + '\\n');\n`,
-      { mode: 0o755 },
     );
-    chmodSync(executable, 0o755);
   };
   install('2.1.302');
   const cache = new Map();

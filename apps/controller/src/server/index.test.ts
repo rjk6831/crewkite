@@ -22,6 +22,7 @@ import {
   TaskSchema,
 } from '@crewkite/contracts';
 import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import type { ControllerOptions } from '../commands/controller.ts';
 import { checkOwner, spawnCheckChild } from '../host/check-ownership.ts';
@@ -227,13 +228,13 @@ test('a stop for a run is answered while its Google start still waits', {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // PATH holds no tool at all, so no provider client or gh can be found.
   const bare = installedTools(root);
-  const executable = join(root, 'peer');
+  const executable = join(root, programName('peer'));
   const peer = new URL('../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url)
     .href;
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpPeer} from ${JSON.stringify(peer)};runAcpPeer('permission',true);\n`,
-    { mode: 0o500 },
+    0o500,
   );
   const harness = '#!/bin/sh\nexit 99\n';
   writeFileSync(join(root, 'localharness_external'), harness, { mode: 0o500 });

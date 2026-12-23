@@ -10,6 +10,7 @@ import {
   CommandSchema,
   type GoogleMetadataRecovery,
 } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
 import { spawnCheckChild } from '../host/check-ownership.ts';
 import { groupAbsent } from '../host/worker.ts';
@@ -56,11 +57,11 @@ function googleHome(t: TestContext) {
   const directory = mkdtempSync(resolve('internal/google-recovery-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const peer = new URL('../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url);
-  const executable = join(directory, 'peer');
-  writeFileSync(
+  const executable = join(directory, programName('peer'));
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpPeer} from ${JSON.stringify(peer.href)};runAcpPeer('complete');\n`,
-    { mode: 0o500 },
+    0o500,
   );
   writeFileSync(join(directory, 'localharness_external'), harness, { mode: 0o500 });
   const client = {

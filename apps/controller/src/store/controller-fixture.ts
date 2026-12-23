@@ -24,7 +24,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
-import { writeProgram } from '@crewkite/testkit/program';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createSyntheticRepository, writeChallengeSolution } from '@crewkite/testkit/repository';
 import {
   Controller,
@@ -101,7 +101,7 @@ type FakeGhAnswer = {
 function fakeGh(directory: string) {
   const bin = join(directory, 'gh-bin');
   mkdirSync(bin, { recursive: true });
-  writeProgram(join(bin, 'gh'), fakeGhScript, 0o700);
+  writeProgram(join(bin, programName('gh')), fakeGhScript, 0o700);
   return {
     bin,
     answer: (answers: Record<string, FakeGhAnswer>) =>

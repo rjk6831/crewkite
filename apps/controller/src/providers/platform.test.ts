@@ -7,12 +7,12 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { writeProgram } from '@crewkite/testkit/program';
 import { biomePackageName } from '../host/biome-package.ts';
 import {
   clientDirectories,
@@ -207,8 +207,7 @@ test('a Linux npm layout resolves to the native build through the shared trust c
     mkdirSync(join(lib, 'bin'), { recursive: true });
     mkdirSync(native, { recursive: true });
     const script = (path: string, output: string, mode = 0o755) => {
-      writeFileSync(path, `#!/bin/sh\n[ "$1" = --version ] || exit 2\necho '${output}'\n`);
-      chmodSync(path, mode);
+      writeProgram(path, `#!/bin/sh\n[ "$1" = --version ] || exit 2\necho '${output}'\n`, mode);
     };
     // The native build beside the script entry comes first, and its version is the one reported.
     script(join(lib, 'bin/codex.js'), 'codex-cli 0.100.0');

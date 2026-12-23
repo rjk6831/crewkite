@@ -1,16 +1,9 @@
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { forgetClientRecord } from '../client-record.ts';
 import { controllerClientRoot, findClient, readManagedRecord } from '../client-versions.ts';
 import { clearDeviceRefusals } from '../managed-client.ts';
@@ -74,7 +67,7 @@ test('each writer profile runs the copy its chat search finds, on macOS on Apple
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-writer-profile-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const put = (name: string, line: string) =>
-    writeFileSync(join(root, name), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
+    writeProgram(join(root, name), `#!/bin/sh\necho '${line}'\n`);
   put('codex', 'codex-cli 0.170.0');
   put('claude', '2.1.330 (Claude Code)');
   // The temporary folder stands in for the account's home, so nothing reads the real one.
@@ -117,9 +110,7 @@ test('the OpenAI writer names a qualification only for the tested build and wait
     // for another.
     const folder = join(root, version);
     mkdirSync(folder, { mode: 0o700 });
-    writeFileSync(join(folder, 'codex'), `#!/bin/sh\necho 'codex-cli ${version}'\n`, {
-      mode: 0o755,
-    });
+    writeProgram(join(folder, programName('codex')), `#!/bin/sh\necho 'codex-cli ${version}'\n`);
     const chat = resolveOpenAiChatClient(environment, {
       id: 'openai-file-v1',
       directories: [folder],
@@ -141,9 +132,8 @@ test('the Anthropic status keeps the newer copy that failed a check beside the c
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const put = (folder: string, line: string, mode: number) => {
     mkdirSync(folder, { recursive: true, mode: 0o755 });
-    writeFileSync(join(folder, 'claude'), `#!/bin/sh\necho '${line}'\n`);
-    chmodSync(join(folder, 'claude'), mode);
-    return join(folder, 'claude');
+    writeProgram(join(folder, programName('claude')), `#!/bin/sh\necho '${line}'\n`, mode);
+    return join(folder, programName('claude'));
   };
   put(join(root, 'bin'), '2.1.316 (Claude Code)', 0o755);
   const newer = put(
@@ -187,10 +177,9 @@ function flagCopies(t: { after(work: () => void): void }) {
       .map((flag) => `  ${flag}  described`)
       .join('\n');
     mkdirSync(join(root, folder), { mode: 0o755 });
-    writeFileSync(
-      join(root, folder, 'claude'),
+    writeProgram(
+      join(root, folder, programName('claude')),
       `#!/bin/sh\nif [ "$1" = "--help" ]; then\ncat <<'HELP'\n${help}\nHELP\nelse\necho '${version} (Claude Code)'\nfi\n`,
-      { mode: 0o755 },
     );
     return join(root, folder);
   };

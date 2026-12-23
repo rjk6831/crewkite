@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { anthropicClientResolution, anthropicWriterProfile } from './anthropic/profile.ts';
 import {
   CLIENT_VERSIONS,
@@ -308,15 +309,14 @@ function scratch() {
   const log = join(root, 'runs.log');
   // A script stands in for the client. It records each run, then runs the body it is given.
   const client = (name: string, body: string, mode = 0o755) => {
-    const path = join(store, name);
-    writeFileSync(path, `#!/bin/sh\necho "$0 $1" >> '${log}'\n${body}\n`);
-    chmodSync(path, mode);
+    const path = join(store, programName(name));
+    writeProgram(path, `#!/bin/sh\necho "$0 $1" >> '${log}'\n${body}\n`, mode);
     return path;
   };
   const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0);
   const link = (path: string) => {
-    rmSync(join(bin, 'codex'), { force: true });
-    symlinkSync(path, join(bin, 'codex'));
+    rmSync(join(bin, programName('codex')), { force: true });
+    symlinkSync(path, join(bin, programName('codex')));
   };
   return { root, bin, store, client, runs, link };
 }
@@ -350,7 +350,7 @@ test('a client found through a folder other users can write is refused unless th
     assert.equal(refused.status.state, 'untrusted');
     assert.equal(
       refused.status.message,
-      `Codex at ${join(bin, 'codex')} failed the folder check: other users can change its folder, so CrewKite will not run it. Remove their write access with chmod o-w '${bin}', then press Check again.`,
+      `Codex at ${join(bin, programName('codex'))} failed the folder check: other users can change its folder, so CrewKite will not run it. Remove their write access with chmod o-w '${bin}', then press Check again.`,
     );
     assert.equal(runs(), 0);
     // The same folder with the sticky bit and a link I own is safe to search.
@@ -419,9 +419,8 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
     link(client('codex-path', "echo 'codex-cli 0.163.0'"));
     const bundle = join(store, 'ChatGPT.app/Contents/MacOS');
     mkdirSync(bundle, { recursive: true, mode: 0o755 });
-    const app = join(bundle, 'codex');
-    writeFileSync(app, "#!/bin/sh\necho 'codex-cli 0.169.0-alpha.11.1'\n");
-    chmodSync(app, 0o755);
+    const app = join(bundle, programName('codex'));
+    writeProgram(app, "#!/bin/sh\necho 'codex-cli 0.169.0-alpha.11.1'\n");
     const own = client('codex-own', "echo 'codex-cli 0.165.0'");
     const unsafe = client('codex-unsafe', "echo 'codex-cli 0.180.0'", 0o775);
     const find = () =>
@@ -448,7 +447,7 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
         now: () => 0,
       }).map((found) => [found.executable, found.version]),
       [
-        [realpathSync(join(bin, 'codex')), '0.163.0'],
+        [realpathSync(join(bin, programName('codex'))), '0.163.0'],
         [own, '0.165.0'],
         [app, '0.169.0-alpha.11.1'],
       ],
@@ -552,8 +551,7 @@ test('a fresh home whose only client is a newer desktop app copy runs that copy 
     for (const [family, inside, reply, runs, refused] of cases) {
       const path = join(root, inside);
       mkdirSync(join(path, '..'), { recursive: true, mode: 0o755 });
-      writeFileSync(path, `#!/bin/sh\necho '${reply}'\n`);
-      chmodSync(path, 0o755);
+      writeProgram(path, `#!/bin/sh\necho '${reply}'\n`);
       const find = () =>
         findClient(family, {
           directories: [],
@@ -597,8 +595,7 @@ test('a copy that fails a check is named beside the copy that runs', () => {
     link(client('codex', "echo 'codex-cli 0.163.0'"));
     const app = join(store, 'ChatGPT.app/Contents/MacOS/codex');
     mkdirSync(join(app, '..'), { recursive: true, mode: 0o755 });
-    writeFileSync(app, "#!/bin/sh\necho 'codex-cli 0.173.0-alpha.4.1'\n");
-    chmodSync(app, 0o775);
+    writeProgram(app, "#!/bin/sh\necho 'codex-cli 0.173.0-alpha.4.1'\n", 0o775);
     const found = findClient('openai', {
       directories: [bin],
       copies: [app],
@@ -722,12 +719,11 @@ test('the version read is bounded, kills its whole process group and passes a mi
 
     // A client that reports its own environment. Nothing of the controller's reaches it.
     const seen = join(root, 'env.json');
-    const script = join(store, 'codex-env');
-    writeFileSync(
+    const script = join(store, programName('codex-env'));
+    writeProgram(
       script,
       `#!${process.execPath}\nconst fs = require('node:fs');\nconst home = process.env.CODEX_HOME;\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ names: Object.keys(process.env).sort(), home, mode: fs.statSync(home).mode & 0o777, entries: fs.readdirSync(home) }));\nconsole.log('0.170.2');\n`,
     );
-    chmodSync(script, 0o755);
     link(script);
     process.env.CREWKITE_FIXTURE_SECRET = 'canary';
     try {

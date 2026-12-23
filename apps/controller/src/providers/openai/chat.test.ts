@@ -99,6 +99,7 @@ import {
   type ChatSession,
   type ChatToolKind,
 } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { turnNotesBlock } from '../../chat/prompt.ts';
 import { ThreadToolsBroker } from '../../chat/thread-tools/broker.ts';
@@ -557,11 +558,10 @@ test('a Codex build newer than the tested one, found by version range, launches 
   // One file answers --version as the client would and plays the app-server peer otherwise.
   const bin = join(root, 'newer-bin');
   mkdirSync(bin);
-  const script = join(root, 'codex-newer.cjs');
-  writeFileSync(
+  const script = join(root, programName('codex-newer.cjs'));
+  writeProgram(
     script,
     `#!/usr/bin/env node\nif (process.argv[2] === '--version') { console.log('codex-cli 0.170.2'); process.exit(0); }\n${peer}`,
-    { mode: 0o755 },
   );
   symlinkSync(script, join(bin, 'codex'));
   const found = findClient('openai', {

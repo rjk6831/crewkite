@@ -40,6 +40,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { writeChallengeSolution } from '@crewkite/testkit/repository';
 import { fakeWorkerPath } from '@crewkite/testkit/worker';
 import { ArtifactFiles } from '../artifacts/index.ts';
@@ -2930,13 +2931,13 @@ test('an acp scratch permission binds one live action and crash recovery cannot 
                 : 'permission';
     const fixtureHome = mkdtempSync(resolve('internal/acp-controller-'));
     t.after(() => rmSync(fixtureHome, { recursive: true, force: true }));
-    const executable = join(fixtureHome, 'peer');
+    const executable = join(fixtureHome, programName('peer'));
     const peer = new URL('../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url)
       .href;
-    writeFileSync(
+    writeProgram(
       executable,
       `#!${process.execPath}\nimport {runAcpPeer} from ${JSON.stringify(peer)};runAcpPeer(${JSON.stringify(scenario)},true);\n`,
-      { mode: 0o500 },
+      0o500,
     );
     const harness = '#!/bin/sh\nexit 99\n';
     writeFileSync(join(fixtureHome, 'localharness_external'), harness, { mode: 0o500 });

@@ -1,14 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
@@ -24,6 +16,7 @@ import {
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import type { ChatAdapter } from '../chat/adapter.ts';
@@ -111,11 +104,11 @@ function world(t: TestContext, chat = false) {
   const dying = (crash: 'before' | 'after') => {
     const folder = join(directory, `git-${crash}`);
     mkdirSync(folder, { recursive: true });
-    writeFileSync(
-      join(folder, 'git'),
-      `#!/bin/sh\nif [ "$1" = push ]; then\n  ${crash === 'after' ? `"${join(tools, 'git')}" "$@"` : ':'}\n  kill -9 $$\nfi\nexec "${join(tools, 'git')}" "$@"\n`,
+    writeProgram(
+      join(folder, programName('git')),
+      `#!/bin/sh\nif [ "$1" = push ]; then\n  ${crash === 'after' ? `"${join(tools, programName('git'))}" "$@"` : ':'}\n  kill -9 $$\nfi\nexec "${join(tools, programName('git'))}" "$@"\n`,
+      0o700,
     );
-    chmodSync(join(folder, 'git'), 0o700);
     return folder;
   };
   // A restart is a new journal over the same store, with nothing of the old one running.
@@ -464,8 +457,8 @@ const lateLine = (text: string) => `(/bin/sleep 0.4; printf "${text}\\n" >&2) &\
 /** Writes a git hook that runs `body`. */
 const hookScript = (path: string, body: string) => {
   mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `#!/bin/sh\n${body}\n`);
-  chmodSync(path, 0o755);
+  // Git for Windows starts a hook by its first line too.
+  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 };
 
 /** The ID of the first ledger row, the only one in most rows. */
@@ -1805,11 +1798,11 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
       const folder = join(w.root, '..', 'loud');
       mkdirSync(folder);
       // 70 000 bytes on one line, then git's own last line.
-      writeFileSync(
-        join(folder, 'git'),
+      writeProgram(
+        join(folder, programName('git')),
         `#!/bin/sh\n/usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\\0' x >&2\necho >&2\necho 'fatal: the last line' >&2\nexit 128\n`,
+        0o700,
       );
-      chmodSync(join(folder, 'git'), 0o700);
       const ran = await toolRunner({ PATH: folder })('git', [], w.root);
       assert.equal(ran?.stderr, 'fatal: the last line\n');
       return { ledger: w.states(), sent: 0 };
