@@ -282,7 +282,7 @@ export function ProviderCard({
           {!entry
             ? 'Unknown'
             : unavailable
-              ? 'Not on Linux'
+              ? 'Not on this computer'
               : entry.connected
                 ? 'Connected'
                 : entry.reason === 'client-checking'
