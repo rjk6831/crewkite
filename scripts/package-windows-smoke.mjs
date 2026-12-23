@@ -137,6 +137,55 @@ for (const pass of ['first', 'after update']) {
         shortcut,
       );
       assert.equal(link.appUserModelId, 'com.rootsnolimits.crewkite');
+      step('check for updates');
+      // The replies are made here, so the check does not depend on GitHub or on what is released.
+      const updates = await application.evaluate(
+        async ({ BrowserWindow, Menu, app, dialog, session, shell }) => {
+          const page = 'https://github.com/rjk6831/crewkite/releases/tag/';
+          const network = session.fromPartition('crewkite-updates').protocol;
+          const help = Menu.getApplicationMenu()?.items.find((item) => item.role === 'help');
+          const item = help?.submenu?.items.find(({ label }) => label === 'Check for Updates…');
+          const { showMessageBox } = dialog;
+          const { openExternal } = shell;
+          const press = async (tag) => {
+            network.handle('https', () =>
+              Response.json({ tag_name: tag, html_url: `${page}${tag}` }),
+            );
+            const opened = [];
+            shell.openExternal = async (url) => void opened.push(url);
+            try {
+              const message = await new Promise((resolve, reject) => {
+                setTimeout(() => reject(new Error('No update message.')), 20_000);
+                dialog.showMessageBox = async (_window, options) => {
+                  resolve(options.message);
+                  return { response: 0, checkboxChecked: false };
+                };
+                item.click();
+              });
+              await new Promise((resolve) => setTimeout(resolve, 500));
+              return { message, opened };
+            } finally {
+              network.unhandle('https');
+              dialog.showMessageBox = showMessageBox;
+              shell.openExternal = openExternal;
+            }
+          };
+          if (!item) return null;
+          return {
+            visible: BrowserWindow.getAllWindows()[0].isMenuBarVisible(),
+            same: await press(`v${app.getVersion()}`),
+            newer: await press('v999.0.0'),
+          };
+        },
+      );
+      assert.deepEqual(updates, {
+        visible: true,
+        same: { message: 'CrewKite is up to date', opened: [] },
+        newer: {
+          message: 'CrewKite 999.0.0 is available',
+          opened: ['https://github.com/rjk6831/crewkite/releases/tag/v999.0.0'],
+        },
+      });
       writeFileSync(marker, 'kept');
       step('update refused while open');
       assert.equal(install(), 3);

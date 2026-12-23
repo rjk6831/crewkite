@@ -115,7 +115,8 @@ async function start() {
       // The page paints its own theme after load. This color keeps the first frame from flashing.
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#151718' : '#f7f8f5',
       show: false,
-      autoHideMenuBar: true,
+      // Windows keeps the menu in sight, so Help and Check for Updates are found without Alt.
+      autoHideMenuBar: process.platform !== 'win32',
       webPreferences: {
         preload: join(app.getAppPath(), 'out/preload/index.cjs'),
         sandbox: true,
