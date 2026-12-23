@@ -22,12 +22,19 @@ const LINUX_FAMILIES: ReadonlySet<PlatformFamily> = new Set([
   'xai',
 ]);
 
+const WINDOWS_TEST_FAMILIES: ReadonlySet<PlatformFamily> = new Set(['openai', 'anthropic']);
+
 export function platformGate(family: PlatformFamily, host: Host = process): PlatformGate {
   if (host.platform === 'darwin' && host.arch === 'arm64') return { allowed: true };
   if (host.platform === 'linux' && (host.arch === 'x64' || host.arch === 'arm64'))
     return LINUX_FAMILIES.has(family)
       ? { allowed: true }
       : { allowed: false, line: 'Google is not available on Linux in this preview.' };
+  // The private test build only. The released gate still refuses Windows.
+  if (host.platform === 'win32' && host.arch === 'x64')
+    return WINDOWS_TEST_FAMILIES.has(family)
+      ? { allowed: true }
+      : { allowed: false, line: `${NAMES[family]} is not part of this Windows test.` };
   if (host.platform === 'win32')
     return { allowed: false, line: 'CrewKite does not run on Windows.' };
   return {

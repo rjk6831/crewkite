@@ -41,7 +41,7 @@ const unsupported = (name: string) =>
   `${name} runs from CrewKite on macOS with Apple silicon, or on Linux x64 or arm64 in this preview.`;
 const googleMacOnly = 'Antigravity CLI runs from CrewKite on macOS with Apple silicon only.';
 const googleOnLinux = 'Google is not available on Linux in this preview.';
-const windows = 'CrewKite does not run on Windows.';
+const notTested = (name: string) => `${name} is not part of this Windows test.`;
 
 // Claim: Linux x64 and arm64 run the OpenAI, Anthropic, Local and Grok families in the preview,
 // Google is held, Windows is refused, and every refusal is one plain sentence.
@@ -58,7 +58,11 @@ const shared = (family: keyof typeof names): Row[] => [
   [family, 'Linux arm64', true],
   [family, 'macOS x64', unsupported(names[family])],
   [family, 'Linux riscv64', unsupported(names[family])],
-  [family, 'Windows x64', windows],
+  [
+    family,
+    'Windows x64',
+    family === 'openai' || family === 'anthropic' || notTested(names[family]),
+  ],
 ];
 const table: Row[] = [
   ...shared('openai'),
@@ -70,7 +74,7 @@ const table: Row[] = [
   ['google', 'Linux arm64', googleOnLinux],
   ['google', 'macOS x64', googleMacOnly],
   ['google', 'Linux riscv64', googleMacOnly],
-  ['google', 'Windows x64', windows],
+  ['google', 'Windows x64', notTested('Antigravity CLI')],
 ];
 
 test('the platform gate allows or refuses each family on each computer with one plain line', () => {

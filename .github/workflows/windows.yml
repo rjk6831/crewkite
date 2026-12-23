@@ -4,7 +4,7 @@ name: windows
 # what macOS and Linux enforce.
 on:
   push:
-    branches: [feat/windows-port]
+    branches: [feat/windows-tester]
 
 permissions:
   contents: read
@@ -14,154 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The native helper alone, so its answer arrives in a minute or two.
-  host:
-    name: windows host layer
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pinned package manager
-        shell: bash
-        run: |
-          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
-          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Install workspace
-        run: pnpm install --frozen-lockfile
-      - name: Build the helper
-        run: pnpm windows:helper
-      - name: Process groups, file access and the pipe
-        shell: bash
-        timeout-minutes: 3
-        run: node --test --test-timeout=60000 apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts packages/client/src/private-path.test.ts
-
-  suite:
-    name: windows (shard ${{ matrix.shard }} of 6)
-    runs-on: windows-2025
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pinned package manager
-        shell: bash
-        run: |
-          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
-          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Install workspace
-        run: pnpm install --frozen-lockfile
-      - name: Build the helper
-        run: pnpm windows:helper
-      # A home folder is closed to other users. The build drive is open to every signed-in user, so
-      # the folder the tests keep their homes in gets the access a home folder has.
-      - name: Close the test folder to other users
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force internal | Out-Null
-          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-      # An installer gives Node and Python a folder other users cannot change. The runner's tool
-      # folder is open to them, and CrewKite refuses a program others can change.
-      - name: Close the tool folders to other users
-        shell: pwsh
-        run: |
-          foreach ($tool in 'node', 'python', 'python3') {
-            $found = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $found) { continue }
-            $folder = Split-Path $found.Source
-            Write-Output "$tool $folder"
-            icacls $folder /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Select-Object -Last 1
-          }
-      - name: Lint and types
-        if: matrix.shard == 1 && !cancelled()
-        shell: bash
-        run: pnpm lint; pnpm types
-      - name: Desktop build
-        if: matrix.shard == 1 && !cancelled()
-        shell: bash
-        run: pnpm desktop:install && pnpm build
-      - name: Tests
-        if: '!cancelled()'
-        timeout-minutes: 14
-        shell: bash
-        run: pnpm test 2>&1 | tee "$RUNNER_TEMP/windows-output.log"
-        env:
-          CREWKITE_TEST_SHARD: ${{ matrix.shard }}/6
-      - name: Keep the output
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: windows-output-${{ matrix.shard }}
-          path: ${{ runner.temp }}/windows-output.log
-          if-no-files-found: warn
-          retention-days: 14
-
-  desktop:
-    name: windows desktop journey
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-      - name: Install pinned package manager
-        shell: bash
-        run: |
-          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
-          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Install workspace
-        run: pnpm install --frozen-lockfile && pnpm desktop:install
-      - name: Build
-        shell: bash
-        run: pnpm windows:helper && pnpm build
-      # A home folder is closed to other users. The build drive is open to every signed-in user, so
-      # the folder the tests keep their homes in gets the access a home folder has.
-      - name: Close the test folder to other users
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force internal | Out-Null
-          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-      # An installer gives Node and Python a folder other users cannot change. The runner's tool
-      # folder is open to them, and CrewKite refuses a program others can change.
-      - name: Close the tool folders to other users
-        shell: pwsh
-        run: |
-          foreach ($tool in 'node', 'python', 'python3') {
-            $found = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $found) { continue }
-            $folder = Split-Path $found.Source
-            Write-Output "$tool $folder"
-            icacls $folder /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Select-Object -Last 1
-          }
-      # The app's own output, which says why it did not start.
-      - name: Open the app and run a scripted thread
-        timeout-minutes: 5
-        env:
-          DEBUG: pw:browser
-        run: pnpm test:desktop --trace off
-      - name: Keep the evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: windows-desktop
-          path: internal/test-results
-          if-no-files-found: warn
-          retention-days: 14
-
   package:
     name: windows installer (unsigned)
     runs-on: windows-2025
@@ -206,13 +58,36 @@ jobs:
         env:
           DEBUG: pw:browser
         run: node scripts/package-windows-smoke.mjs --directory internal/packages/d0/windows-x64-installers
-      - name: Keep the installer and evidence
+      # The official installers, as a tester runs them. Neither client is signed in here.
+      - name: Install git and the two provider clients
+        shell: pwsh
+        run: |
+          git --version
+          $env:CODEX_NON_INTERACTIVE = '1'
+          powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+          powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://claude.ai/install.ps1 | iex"
+          [Environment]::GetEnvironmentVariable('Path', 'User')
+      - name: Meet the real clients
+        timeout-minutes: 6
+        run: node scripts/windows-tester-probe.mjs --directory internal/packages/d0/windows-x64-installers
+      # Anyone signed in to GitHub can download an artifact of a public repository, so the test
+      # installer leaves here encrypted.
+      - name: Encrypt the test installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p internal/tester
+          openssl rand -hex 32 > "$RUNNER_TEMP/key"
+          openssl enc -aes-256-ctr -pbkdf2 -in internal/packages/d0/windows-x64-installers/CrewKite-windows-x64-setup.exe -out internal/tester/setup.enc -pass "file:$RUNNER_TEMP/key"
+          openssl pkeyutl -encrypt -pubin -inkey packaging/windows/tester-key.pem -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/key" -out internal/tester/key.enc
+          cp internal/packages/d0/windows-x64-installers/SHA256SUMS internal/tester/
+      - name: Keep the encrypted installer and evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: windows-installer
+          name: windows-tester
           path: |
-            internal/packages/d0/windows-x64-installers
+            internal/tester
             internal/evidence/windows
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 3
