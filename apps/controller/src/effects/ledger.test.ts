@@ -885,7 +885,14 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
         "echo 'ssh: connect to host fakehost port 22: Connection refused' >&2; exit 255",
       );
       git(w.root, 'config', 'core.sshCommand', ssh);
-      git(w.root, 'remote', 'set-url', '--push', 'origin', `ssh://fakehost${w.github}`);
+      git(
+        w.root,
+        'remote',
+        'set-url',
+        '--push',
+        'origin',
+        `ssh://fakehost${w.github.replace(/^(?=[A-Z]:)/, '/').replaceAll('\\', '/')}`,
+      );
       const effects = w.journal();
       await w.push(effects, 'origin');
       const [write] = effects.list(w.taskId);

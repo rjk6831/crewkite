@@ -63,11 +63,11 @@ test('runtime package aliases stay contained after copying and relocation', asyn
     symlinkSync(target, alias);
     if (kind === 'escape' || kind === 'excluded target') {
       assert.throws(() => copyPackagePayload(source, destination, ['src']), Error, kind);
-      assert.equal(link(alias), target);
+      assert.equal(link(alias), target.split(sep).join('/'));
       continue;
     }
     copyPackagePayload(source, destination, ['src']);
-    assert.equal(link(alias), target);
+    assert.equal(link(alias), target.split(sep).join('/'));
     const copied = join(destination, relative(source, alias));
     assert(lstatSync(copied).isSymbolicLink());
     assert(!isAbsolute(readlinkSync(copied)));

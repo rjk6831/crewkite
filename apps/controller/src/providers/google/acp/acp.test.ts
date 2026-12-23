@@ -1947,6 +1947,8 @@ process.stdout.write = function(chunk) {
     }
   }
   for (const cleanup of ['owned-term', 'unexpected-term', 'hard-kill', 'nonzero'] as const) {
+    // A program on Windows cannot end by a signal, so that end reads as 'nonzero'.
+    if (cleanup === 'unexpected-term' && process.platform === 'win32') continue;
     const f = fixture('complete');
     try {
       chmodSync(f.client.executable, 0o700);

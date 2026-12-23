@@ -203,6 +203,8 @@ jobs:
         run: node scripts/package.mjs --id windows-x64 --installed
       - name: Install, open, update and remove
         timeout-minutes: 10
+        env:
+          DEBUG: pw:browser
         run: node scripts/package-windows-smoke.mjs --directory internal/packages/d0/windows-x64-installers
       - name: Keep the installer and evidence
         if: always()
