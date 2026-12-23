@@ -960,7 +960,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
       assert.equal(read.reason, 'remote-unreadable');
       assert.match(
         read.next ?? '',
-        new RegExp(`git reads ${literal(mirror)} in place of ${w.github}`),
+        new RegExp(`git reads ${literal(mirror)} in place of ${literal(w.github)}`),
       );
       const writes = restarted.list(w.taskId).map((effect: RemoteEffect) => effect.state);
       assert.deepEqual(writes, ['unknown']);

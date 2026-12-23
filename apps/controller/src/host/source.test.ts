@@ -27,6 +27,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate } from 'node:timers';
 import { assertMode } from '@crewkite/client/path-mode';
+import { programFile } from '@crewkite/client/windows-host';
 import { canonicalJson, ReadDataSchema } from '@crewkite/contracts';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { copyRuntimePackages } from '../../../../scripts/runtime-packages.ts';
@@ -523,7 +524,7 @@ test('source inspection bounds file metadata without running filters or reading 
       recursive: true,
     },
   );
-  const bundledNode = join(runtimeRoot, 'bin/node');
+  const bundledNode = join(runtimeRoot, 'bin', programFile('node'));
   copyFileSync(process.execPath, bundledNode);
   chmodSync(bundledNode, 0o700);
   const environment = {
