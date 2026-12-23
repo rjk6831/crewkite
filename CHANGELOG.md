@@ -2,7 +2,7 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
-## 1.1.0 (candidate)
+## 1.1.0
 
 - The database moves from schema 34 to 39. The CLI writes JSON lines at version 26. [Upgrade from 1.0.0](docs/preview.md#upgrade-from-100) covers the backup and existing threads.
 - A writing plan can review its merged changes and send findings to the last builder for one repair. The repair gets the original request. The built-in tiered crew varies effort by step. [ADR 0081](docs/adr/0081-review-the-merged-plan.md)
