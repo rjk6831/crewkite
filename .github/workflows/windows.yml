@@ -63,8 +63,8 @@ jobs:
         shell: pwsh
         run: |
           git --version
-          $env:CODEX_NON_INTERACTIVE = '1'
-          powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+          # The same lines the tester pastes into PowerShell.
+          powershell -NoProfile -ExecutionPolicy ByPass -File scripts/windows-tester-setup.ps1
           powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://claude.ai/install.ps1 | iex"
           [Environment]::GetEnvironmentVariable('Path', 'User')
       - name: Meet the real clients

@@ -24,7 +24,7 @@ const { controller, close } = await startController({ home: process.env.CREWKITE
 let count = 0;
 const run = (command, payload) =>
   controller.execute(
-    { protocol: 1, key: 'cmd_' + String(++count).padStart(26, '0'), command, expectedRevision: 0, payload },
+    { protocol: 1, actor: 'local-owner', key: 'cmd_' + String(++count).padStart(26, '0'), command, expectedRevision: 0, payload },
     'local-owner',
   );
 const report = { clients: {}, signIn: null, anthropic: null };
@@ -38,6 +38,7 @@ for (let wait = 0; wait < 120; wait++) {
   await new Promise((done) => setTimeout(done, 500));
 }
 report.anthropic = await run('CheckNativeConnection', { family: 'anthropic', consent: 'explicit' });
+report.project = await run('RegisterProject', { path: process.env.TESTER_PROJECT });
 report.end = await run('SignOutOpenAi', {});
 console.log('REPORT ' + JSON.stringify(report));
 await close();
@@ -63,6 +64,7 @@ const result = spawnSync(join(runtime, 'bin/node.exe'), ['--input-type=module', 
     ...environment,
     PATH: `${saved('Machine')};${saved('User')}`,
     HOME: homedir(),
+    TESTER_PROJECT: join(homedir(), 'CrewKite Test'),
     CREWKITE_HOME: join(state, 'home'),
   },
 });
@@ -71,6 +73,7 @@ const line = result.stdout.split(/\r?\n/).find((text) => text.startsWith('REPORT
 assert(line, 'The installed controller gave no report.');
 const report = JSON.parse(line.slice(7));
 for (const family of ['openai', 'anthropic']) assert(report.clients[family].version, family);
+assert.equal(report.project.outcome, 'applied');
 assert.equal(report.signIn.state, 'waiting');
 assert(report.signIn.page?.startsWith('https://'));
 console.log('The test build found both clients and opened a sign-in.');
