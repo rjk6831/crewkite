@@ -13,6 +13,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { preparePrivateStateDirectory } from '@crewkite/client/node';
 import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
 import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
 import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
@@ -202,7 +203,7 @@ export function nativeAuthEnvironment(
     USER: userInfo().username,
     // A client installed as a script (`#!/usr/bin/env node`) finds node on the person's PATH, as
     // in chatEnvironment. The digest check still binds the client file itself.
-    PATH: source.PATH || '/usr/bin:/bin',
+    PATH: source.PATH || systemPath(),
     LANG: 'C',
     TMPDIR: temporary,
     DISABLE_UPDATES: '1',

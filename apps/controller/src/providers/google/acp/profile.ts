@@ -21,7 +21,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { clientFileTrust, newestByVersion, parseClientVersion } from '../../client-versions.ts';
+import { clientPathTrust, newestByVersion, parseClientVersion } from '../../client-versions.ts';
 import { DIGEST_PIECE_BYTES, fileDigest, fileDigestSync } from '../../file-digest.ts';
 
 const identifier = z
@@ -249,12 +249,7 @@ export function acpExecutableCheck(
   reuse = false,
 ): AcpExecutableCheck | null {
   if (realpathSync(path) !== path) return 'path';
-  const trust = clientFileTrust(
-    lstatSync(path),
-    maximumBytes,
-    process.getuid?.(),
-    lstatSync(dirname(path)),
-  );
+  const trust = clientPathTrust(path, maximumBytes);
   if (trust !== 'trusted') return trust;
   if (fileDigestSync(path, { reuse }) !== sha256) return 'digest';
   return null;

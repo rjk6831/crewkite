@@ -10,7 +10,7 @@ import {
   enrollCheckRoot,
   inspectCheckRoots,
 } from '../host/check-ownership.ts';
-import { type FileContent, materialize } from '../host/source.ts';
+import { type FileContent, fileMode, materialize } from '../host/source.ts';
 import {
   type CopyBudget,
   copyInstalledDependencies,
@@ -428,7 +428,7 @@ export class ToolchainVerification {
         observed?.kind !== 'file' ||
         observed.hash !== file.hash ||
         observed.bytes !== file.bytes ||
-        (observed.mode & 0o111 ? '100755' : '100644') !== file.mode
+        fileMode(observed, file.mode) !== file.mode
       )
         throw Error('Checked source changed.');
       let path = file.path;

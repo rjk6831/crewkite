@@ -1,6 +1,7 @@
 import type { SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { neutralFolder, systemPath } from '@crewkite/client/windows-host';
 import { z } from 'zod';
 import { spawnGroupSync } from '../../host/process-group.ts';
 import { clientRecord, recordClient } from '../client-record.ts';
@@ -201,10 +202,10 @@ function review(home: string, sha256: string, version: string) {
 
 function readHelp(executable: string, environment: NodeJS.ProcessEnv): string | null {
   const options: SpawnSyncOptionsWithStringEncoding = {
-    cwd: '/',
+    cwd: neutralFolder(),
     env: {
       HOME: environment.HOME,
-      PATH: environment.PATH || '/usr/bin:/bin',
+      PATH: environment.PATH || systemPath(),
       LANG: 'C',
       NO_COLOR: '1',
       ...CLIENT_VERSIONS.anthropic.environment,

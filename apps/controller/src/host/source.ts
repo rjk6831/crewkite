@@ -37,6 +37,16 @@ export type SourceFacts = {
   dirtyCount: number;
   untrackedCount: number;
 };
+/**
+ * A file's Git mode from its execute bit. Windows has none, so there a file keeps the mode the
+ * base gives its path and a new file is plain, the rule Git itself follows on Windows.
+ */
+export const fileMode = (
+  state: { mode: number },
+  known: FileEntry['mode'] = '100644',
+): FileEntry['mode'] =>
+  process.platform === 'win32' ? known : state.mode & 0o111 ? '100755' : '100644';
+
 export type FileEntry = { path: string; mode: '100644' | '100755'; hash: string; bytes: number };
 export type FileContent = FileEntry & { content: Buffer };
 export type SkippedEntry = {
@@ -362,7 +372,7 @@ function scanSource(projectId: string, path: string) {
       if (
         read !== state.size ||
         hash.digest('hex') !== oid ||
-        (state.mode & 0o111 ? '100755' : '100644') !== mode
+        fileMode(state, mode as FileEntry['mode']) !== mode
       )
         changed(name, 'modified', false, true);
     } finally {
@@ -776,7 +786,7 @@ export function readCandidateFiles(
   const original = source?.files ?? committedFiles(repository, base);
   return walkCandidates(
     root,
-    original.map((file) => file.path),
+    original,
     original.filter((file) => file.path.split('/').at(-1) === '.gitignore'),
     source && scratchScope(source),
     ({ path, mode, fd, total }) => {
@@ -812,7 +822,7 @@ export function hashCandidateFiles(
   const chunk = Buffer.allocUnsafe(1024 * 1024);
   return walkCandidates(
     root,
-    plan.files.map((file) => file.path),
+    plan.files,
     rules.map((file, index) => ({ path: file.path, content: blobs[index] })),
     scratchScope(plan),
     ({ path, mode, fd, size }) => {
@@ -843,16 +853,16 @@ type Taken = {
 
 function walkCandidates<T>(
   root: string,
-  originalPaths: readonly string[],
+  original: readonly Known[],
   rules: readonly { path: string; content: Buffer }[],
   scope: ScratchScope | undefined,
   take: (file: Taken) => T,
   byteLimit: number | null,
 ): T[] {
-  if (!rules.length) return walkScratch(root, undefined, scope, take, byteLimit);
+  if (!rules.length) return walkScratch(root, undefined, scope, take, byteLimit, original);
   const tracked = new Set<string>();
   for (const path of [
-    ...originalPaths,
+    ...original.map((file) => file.path),
     ...[...(scope?.values() ?? [])].map((entry) => entry.path),
   ]) {
     const parts = path.split('/');
@@ -899,13 +909,17 @@ function walkCandidates<T>(
       scope,
       take,
       byteLimit,
+      original,
     );
   } finally {
     rmSync(context, { recursive: true, force: true });
   }
 }
 
-export function readFiles(root: string): FileContent[] {
+type Known = Pick<FileEntry, 'path' | 'mode'>;
+
+/** `known` gives the base's files. Only Windows asks, because its files carry no mode. */
+export function readFiles(root: string, known?: () => readonly Known[]): FileContent[] {
   return walkScratch(
     root,
     undefined,
@@ -916,6 +930,7 @@ export function readFiles(root: string): FileContent[] {
       return content(path, mode, bytes);
     },
     MAX_SOURCE_BYTES,
+    process.platform === 'win32' ? known?.() : undefined,
   );
 }
 
@@ -925,7 +940,9 @@ function walkScratch<T>(
   scope: ScratchScope | undefined,
   take: (file: Taken) => T,
   byteLimit: number | null,
+  known: readonly Known[] = [],
 ): T[] {
+  const modes = new Map(known.map((file) => [file.path, file.mode]));
   const rootState = lstatSync(root);
   if (!rootState.isDirectory() || rootState.isSymbolicLink())
     throw new Error('Scratch root is not an independent directory.');
@@ -974,7 +991,7 @@ function walkScratch<T>(
         files.push(
           take({
             path,
-            mode: opened.mode & 0o111 ? '100755' : '100644',
+            mode: fileMode(opened, modes.get(path)),
             fd,
             size: opened.size,
             total: (bytes) => {
@@ -1027,7 +1044,7 @@ export function captureSingleFileEdit(input: {
   const original = input.manifest.find((file) => file.path === input.target.path);
   if (!original || original.hash !== input.target.baseHash || original.bytes > 65_536)
     throw Error('Capture target identity changed.');
-  const files = readFiles(input.directory);
+  const files = readFiles(input.directory, () => input.manifest);
   const target = files.find((file) => file.path === original.path);
   if (!target || target.mode !== original.mode || target.bytes > 65_536)
     throw Error('Capture target metadata changed.');
@@ -1058,7 +1075,7 @@ export function applyReplacement(
   )
     throw new Error('Replacement must be bounded UTF-8 text.');
   const expectedManifest = sourceManifest(expected);
-  if (sourceManifest(readFiles(root)) !== expectedManifest)
+  if (sourceManifest(readFiles(root, () => expected)) !== expectedManifest)
     throw new Error('Replacement source manifest changed.');
   const target = expected.find((file) => file.path === replacement.path);
   if (!target || target.hash !== replacement.baseHash)
@@ -1072,7 +1089,7 @@ export function applyReplacement(
       state.nlink !== 1 ||
       state.mode & 0o6000 ||
       state.size !== target.bytes ||
-      (state.mode & 0o111 ? '100755' : '100644') !== target.mode
+      fileMode(state, target.mode) !== target.mode
     )
       throw new Error('Replacement target metadata changed.');
     const original = readFileSync(fd);

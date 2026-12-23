@@ -1,5 +1,6 @@
 import { accessSync, constants } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
+import { programFile } from '@crewkite/client/windows-host';
 import {
   type ChatBranchStatus,
   ChatBranchStatusSchema,
@@ -105,8 +106,8 @@ export function toolRunner(environment: NodeJS.ProcessEnv = process.env): ToolRu
   const find = (tool: string) => {
     for (const directory of directories)
       try {
-        accessSync(join(directory, tool), constants.X_OK);
-        return join(directory, tool);
+        accessSync(join(directory, programFile(tool)), constants.X_OK);
+        return join(directory, programFile(tool));
       } catch {}
     return null;
   };
@@ -190,7 +191,7 @@ function runTool(
         if (child.pid) signalGroup(child.pid, 'SIGKILL');
       } catch {}
       code = null;
-      finish(`${executable.split('/').at(-1)} did not finish within two minutes.`);
+      finish(`${basename(executable)} did not finish within two minutes.`);
     }, RUN_MS);
     limit.unref();
     child.stdout.on('data', (chunk: Buffer) => stdout.add(chunk.toString('utf8')));

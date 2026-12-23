@@ -877,7 +877,7 @@ export class CandidateEvidence {
           definition,
           source: input.sourceFiles,
           candidate: this.read(candidate).files,
-          checkedCandidate: readFiles(plan.directory),
+          checkedCandidate: readFiles(plan.directory, () => this.read(candidate).files),
           exitCode: input.passed ? 0 : 1,
           output: input.output,
           budget: {
@@ -895,7 +895,10 @@ export class CandidateEvidence {
         if (definition(plan) !== plan.definitionHash) throw Error('Check definition changed.');
         // Exit zero cannot bless a test that rewrites the code it just evaluated.
         unchanged =
-          this.hash(base, readFiles(plan.directory)) === candidate.hash &&
+          this.hash(
+            base,
+            readFiles(plan.directory, () => this.read(candidate).files),
+          ) === candidate.hash &&
           evaluator() === plan.evaluator &&
           digest(readFileSync(reporterPath)) === plan.reporterHash &&
           (plan.recipeId !== 'project-node-tests-v1' ||

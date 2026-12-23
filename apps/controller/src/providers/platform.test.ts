@@ -159,19 +159,38 @@ test('client discovery on Linux searches PATH and fixed install locations only',
   ]);
 });
 
+test('client discovery on Windows searches PATH, the native installers and the npm folder', () => {
+  const windows = { platform: 'win32' };
+  const environment = {
+    HOME: 'C:\\Users\\person',
+    APPDATA: 'C:\\Users\\person\\AppData\\Roaming',
+    PATH: 'C:\\Tools;relative\\bin;D:\\Node',
+  };
+  assert.deepEqual(clientDirectories('openai', environment, windows), [
+    'C:\\Tools',
+    'D:\\Node',
+    'C:\\Users\\person\\.local\\bin',
+    'C:\\Users\\person\\AppData\\Roaming\\npm',
+  ]);
+  assert.deepEqual(clientDirectories('openai', { PATH: '' }, windows), []);
+});
+
 test('the Codex native build sits beside the npm script for each supported computer', () => {
   const entry = '/usr/local/lib/node_modules/@openai/codex/bin/codex.js';
   const package_ = '/usr/local/lib/node_modules/@openai/codex/node_modules/@openai';
   assert.deepEqual(openAiNativeSibling(entry, hosts['macOS arm64']), [
-    `${package_}/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex`,
+    join(`${package_}/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex`),
   ]);
   assert.deepEqual(openAiNativeSibling(entry, hosts['Linux x64']), [
-    `${package_}/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex`,
+    join(`${package_}/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex`),
   ]);
   assert.deepEqual(openAiNativeSibling(entry, hosts['Linux arm64']), [
-    `${package_}/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex`,
+    join(`${package_}/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex`),
   ]);
   assert.deepEqual(openAiNativeSibling(entry, hosts['Linux riscv64']), []);
+  assert.deepEqual(openAiNativeSibling(entry, hosts['Windows x64']), [
+    join(`${package_}/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe`),
+  ]);
 });
 
 test('a Linux npm layout resolves to the native build through the shared trust checks', () => {

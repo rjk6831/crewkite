@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,6 +13,7 @@ import {
 import { userInfo } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
+import { programFile } from '@crewkite/client/windows-host';
 import {
   AnthropicNativeProfileSchema,
   type Approval,
@@ -24,6 +24,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
+import { writeProgram } from '@crewkite/testkit/program';
 import { createSyntheticRepository, writeChallengeSolution } from '@crewkite/testkit/repository';
 import {
   Controller,
@@ -57,10 +58,10 @@ function installedTools(directory: string, ...tools: string[]) {
   for (const tool of tools) {
     const found = (process.env.PATH ?? '')
       .split(delimiter)
-      .map((entry) => join(entry, tool))
+      .map((entry) => join(entry, programFile(tool)))
       .find((path) => existsSync(path));
     assert(found, `${tool} is installed`);
-    symlinkSync(found, join(folder, tool));
+    symlinkSync(found, join(folder, programFile(tool)));
   }
   return folder;
 }
@@ -100,8 +101,7 @@ type FakeGhAnswer = {
 function fakeGh(directory: string) {
   const bin = join(directory, 'gh-bin');
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'gh'), fakeGhScript);
-  chmodSync(join(bin, 'gh'), 0o700);
+  writeProgram(join(bin, 'gh'), fakeGhScript, 0o700);
   return {
     bin,
     answer: (answers: Record<string, FakeGhAnswer>) =>

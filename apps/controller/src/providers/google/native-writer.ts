@@ -13,6 +13,7 @@ import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
 import {
   AttemptIdSchema,
   NativeTargetPathSchema,
@@ -556,7 +557,7 @@ function nativeLaunch(options: NativeLaunch, logFile: string) {
         HOME: source.HOME,
         USER: userInfo().username,
         LOGNAME: userInfo().username,
-        PATH: '/usr/bin:/bin',
+        PATH: systemPath(),
         LANG: 'en_US.UTF-8',
         TERM: 'dumb',
         NO_COLOR: '1',

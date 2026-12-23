@@ -41,13 +41,13 @@ jobs:
         run: node --test --test-timeout=60000 apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts packages/client/src/private-path.test.ts
 
   suite:
-    name: windows (shard ${{ matrix.shard }} of 3)
+    name: windows (shard ${{ matrix.shard }} of 6)
     runs-on: windows-2025
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,11 +74,11 @@ jobs:
         run: pnpm desktop:install && pnpm build
       - name: Tests
         if: '!cancelled()'
-        timeout-minutes: 12
+        timeout-minutes: 14
         shell: bash
         run: pnpm test 2>&1 | tee "$RUNNER_TEMP/windows-output.log"
         env:
-          CREWKITE_TEST_SHARD: ${{ matrix.shard }}/3
+          CREWKITE_TEST_SHARD: ${{ matrix.shard }}/6
       - name: Keep the output
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

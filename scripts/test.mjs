@@ -8,7 +8,8 @@ import { byWeight, shardFiles } from './test-shards.mjs';
 const found = globSync(
   ['apps/**/*.test.{ts,mjs}', 'packages/**/*.test.{ts,mjs}', 'scripts/**/*.test.{ts,mjs}'],
   { exclude: ['**/node_modules/**', '**/out/**', '**/dist/**'] },
-);
+  // The weights are kept by forward slashes, which Windows also opens.
+).map((file) => file.replaceAll('\\', '/'));
 if (found.length === 0) throw new Error('No repository tests were found.');
 let files = byWeight(found);
 // CI splits the files across jobs so each fits its window. test-shards.mjs deals the files out by
@@ -23,13 +24,25 @@ if (shardSetting !== undefined) {
   files = shardFiles(found, shard.index, shard.total);
   process.stderr.write(`Test shard ${shard.index} of ${shard.total}: ${files.length} files.\n`);
 }
-const tests = run({ files, concurrency: 3 });
+const execArgv =
+  process.platform === 'win32'
+    ? ['--import', new URL('./windows-test-setup.mjs', import.meta.url).href]
+    : [];
+const tests = run({ files, concurrency: 3, execArgv });
 const label = (value, limit) =>
   typeof value === 'string'
     ? Array.from(value.replace(/\p{Cc}/gu, ' ').toWellFormed())
         .slice(0, limit)
         .join('')
     : 'unknown';
+// The report comes last, so a run that hits its time limit would otherwise lose every cause.
+const reason = ({ details }) => {
+  const error = details?.passed === false ? (details.error?.cause ?? details.error) : null;
+  const at = /\((?:file:\/\/)?([^()]+\.(?:ts|mjs):\d+):\d+\)/.exec(error?.stack ?? '')?.[1];
+  return error
+    ? ` ${label(String(error.message ?? error), 400)}${at ? ` at ${at.split(/[\\/]/).slice(-2).join('/')}` : ''}`
+    : '';
+};
 const progress = (phase, data) => {
   const path = typeof data.file === 'string' ? relative(process.cwd(), data.file) : '';
   const file =
@@ -38,7 +51,7 @@ const progress = (phase, data) => {
       : 'unknown';
   const outcome =
     phase === 'complete'
-      ? ` (${data.details?.passed === true ? 'passed' : data.details?.passed === false ? 'failed' : 'unknown'})`
+      ? ` (${data.details?.passed === true ? 'passed' : data.details?.passed === false ? 'failed' : 'unknown'})${reason(data)}`
       : '';
   process.stderr.write(`Verification ${phase}: ${file} :: ${label(data.name, 160)}${outcome}\n`);
 };

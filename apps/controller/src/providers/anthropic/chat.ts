@@ -16,6 +16,7 @@ import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
 import {
   type AgentEvent,
   type AnthropicUsageReadingSchema,
@@ -359,7 +360,7 @@ export function chatEnvironment(source: NodeJS.ProcessEnv, temporary: string): N
     HOME: source.HOME,
     ...(owned ? { CLAUDE_CONFIG_DIR: owned } : {}),
     USER: userInfo().username,
-    PATH: source.PATH || '/usr/bin:/bin',
+    PATH: source.PATH || systemPath(),
     LANG: source.LANG || 'C',
     TMPDIR: temporary,
     NO_COLOR: '1',

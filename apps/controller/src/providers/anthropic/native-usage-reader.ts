@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { systemPath } from '@crewkite/client/windows-host';
 import { z } from 'zod';
 import {
   defaultSchedule,
@@ -170,7 +171,7 @@ export function startAnthropicUsageReader(
       USER: userInfo().username,
       LOGNAME: userInfo().username,
       TMPDIR: context.temporary,
-      PATH: context.path || '/usr/bin:/bin',
+      PATH: context.path || systemPath(),
       LANG: 'C',
       NO_COLOR: '1',
     },

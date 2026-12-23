@@ -9,11 +9,12 @@ import {
   readSync,
   realpathSync,
 } from 'node:fs';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { programName, runnable } from '@crewkite/client/windows-host';
 import {
   type FakeWorkerEvent,
   FakeWorkerEventSchema,
@@ -72,7 +73,6 @@ const commandEnvironmentNames = new Set([
 const commandShellNames = new Set([
   'bash',
   'cmd',
-  'cmd.exe',
   'dash',
   'fish',
   'ksh',
@@ -123,10 +123,10 @@ export function verifyOwnedCommandExecutable(executable: string, sha256: string)
     !/^[a-f0-9]{64}$/.test(sha256)
   )
     throw Error('Command executable identity is invalid.');
-  if (commandShellNames.has(basename(executable).toLowerCase()))
+  if (commandShellNames.has(programName(executable)))
     throw Error('Owned commands do not grant shell authority.');
   const path = lstatSync(executable);
-  if (!path.isFile() || path.isSymbolicLink() || (path.mode & 0o111) === 0)
+  if (!path.isFile() || path.isSymbolicLink() || !runnable(executable, path))
     throw Error('Command executable identity is invalid.');
   const descriptor = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
   try {

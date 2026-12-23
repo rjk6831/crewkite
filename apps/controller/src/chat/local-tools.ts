@@ -29,6 +29,7 @@ import {
   sep,
 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { systemPath } from '@crewkite/client/windows-host';
 import {
   type ChatFileDiffSchema,
   type ChatPlanFileRange,
@@ -662,7 +663,7 @@ function ignoreRules(): string {
   const folder = mkdtempSync(join(tmpdir(), 'crewkite-list-'));
   execFileSync('git', ['init', '--bare', '--quiet', folder], {
     stdio: 'ignore',
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { PATH: process.env.PATH ?? systemPath(), GIT_CONFIG_NOSYSTEM: '1' },
   });
   emptyRepository = folder;
   return folder;

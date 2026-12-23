@@ -7,7 +7,7 @@ import {
   spawnSync,
 } from 'node:child_process';
 import type { Writable } from 'node:stream';
-import { windowsHostHelper, windowsSystemEnvironment } from '@crewkite/client/windows-host';
+import { windowsEnvironment, windowsHostHelper } from '@crewkite/client/windows-host';
 
 // One owned group for each client. On macOS and Linux it is a process group named by its leader.
 // On Windows it is a job object held by a helper process, and the helper's ID names the group: the
@@ -28,7 +28,7 @@ export const spawn = ((executable: string, argv: readonly string[], options: Spa
     throw new Error('An owned Windows process needs three explicit streams and no shell.');
   const child = spawnProcess(windowsHostHelper(), ['run', '3', executable, ...argv], {
     ...rest,
-    env: { ...windowsSystemEnvironment(), ...(options.env ?? process.env) },
+    env: windowsEnvironment(options.env ?? process.env),
     stdio: [...stdio, 'pipe'],
     windowsHide: true,
   }) as ChildProcess;
@@ -58,7 +58,7 @@ export function spawnGroupSync(
   if (windows)
     return spawnSync(windowsHostHelper(), ['run', '-', executable, ...argv], {
       ...options,
-      env: { ...windowsSystemEnvironment(), ...(options.env ?? process.env) },
+      env: windowsEnvironment(options.env ?? process.env),
       windowsHide: true,
     });
   // Node honors detached for spawnSync, which puts the program in its own group; the types omit it.

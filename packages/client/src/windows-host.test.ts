@@ -4,7 +4,14 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createWindowsPrivateDirectory, windowsAccess } from './windows-host.ts';
+import {
+  createWindowsPrivateDirectory,
+  neutralFolder,
+  programFile,
+  systemPath,
+  windowsAccess,
+  windowsEnvironment,
+} from './windows-host.ts';
 
 const windowsOnly = { skip: process.platform !== 'win32' };
 // Well-known IDs, since the names change with the Windows language.
@@ -12,6 +19,44 @@ const EVERYONE = '*S-1-1-0';
 const USERS = '*S-1-5-32-545';
 const grant = (path: string, entry: string) =>
   execFileSync('icacls', [path, '/grant', entry], { stdio: 'ignore' });
+
+test('a program gets the system names and only the profile of the home it was given', () => {
+  const own = {
+    SystemRoot: 'C:\\Windows',
+    TEMP: 'C:\\Temp',
+    USERPROFILE: 'C:\\Users\\person',
+    APPDATA: 'D:\\Roaming',
+    LOCALAPPDATA: 'D:\\Local',
+    SECRET_TOKEN: 'x',
+  };
+  const account = 'C:\\Users\\person';
+  assert.deepEqual(windowsEnvironment({ HOME: 'C:\\scratch', Temp: 'C:\\mine' }, own, account), {
+    SystemRoot: 'C:\\Windows',
+    USERPROFILE: 'C:\\scratch',
+    APPDATA: 'C:\\scratch\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\scratch\\AppData\\Local',
+    HOME: 'C:\\scratch',
+    Temp: 'C:\\mine',
+  });
+  const real = windowsEnvironment({ HOME: account }, own, account);
+  assert.equal(real.APPDATA, 'D:\\Roaming');
+  assert.equal(real.LOCALAPPDATA, 'D:\\Local');
+  assert.deepEqual(windowsEnvironment({}, own, account), {
+    SystemRoot: 'C:\\Windows',
+    TEMP: 'C:\\Temp',
+  });
+});
+
+test('system folders and program names follow the platform', () => {
+  const own = { SystemRoot: 'D:\\Win' };
+  assert.equal(systemPath('win32', own), 'D:\\Win\\System32;D:\\Win');
+  assert.equal(systemPath('linux', own), '/usr/bin:/bin');
+  assert.equal(neutralFolder('win32', own), 'D:\\Win');
+  assert.equal(neutralFolder('darwin', own), '/');
+  assert.equal(programFile('git', 'win32'), 'git.exe');
+  assert.equal(programFile('git.EXE', 'win32'), 'git.EXE');
+  assert.equal(programFile('git', 'linux'), 'git');
+});
 
 test(
   'a private Windows folder and what is created in it are closed to other people',

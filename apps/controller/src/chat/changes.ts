@@ -24,6 +24,7 @@ import {
   blobToFile,
   type CandidateHash,
   type FileContent,
+  fileMode,
   git,
   hashCandidateFiles,
   type LinkEntry,
@@ -281,7 +282,7 @@ export function readSides(
     old: entry.old
       ? { content: readPlannedBlobs(repository, [entry.old])[0], mode: entry.old.mode }
       : undefined,
-    next: entry.next ? readScratchFile(scratch, entry.next.path) : undefined,
+    next: entry.next ? readScratchFile(scratch, entry.next.path, entry.next.mode) : undefined,
   };
 }
 
@@ -417,14 +418,14 @@ function notCompared(entry: ListedChange, size: number, read: number): string {
   );
 }
 
-function readScratchFile(scratch: string, path: string): FileContent {
+function readScratchFile(scratch: string, path: string, known: FileContent['mode']): FileContent {
   const fd = openSyncNoFollow(join(scratch, path), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
     const content = readFileSync(fd);
     return {
       path,
-      mode: state.mode & 0o111 ? '100755' : '100644',
+      mode: fileMode(state, known),
       hash: '',
       bytes: content.length,
       content,
@@ -583,7 +584,7 @@ function sameFile(file: string, original: PlannedFile) {
   const fd = openSyncNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
-    if ((state.mode & 0o111 ? '100755' : '100644') !== original.mode) return false;
+    if (fileMode(state, original.mode) !== original.mode) return false;
     if (state.size !== original.bytes) return false;
     const hash = createHash(original.oid.length === 64 ? 'sha256' : 'sha1').update(
       `blob ${state.size}\0`,

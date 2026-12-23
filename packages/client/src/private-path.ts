@@ -27,7 +27,8 @@ type Owned = { uid: number | bigint; mode: number | bigint };
 // An access list change moves the change time, so a cached answer never outlives its list.
 const known = new Map<string, { identity: string; access: WindowsAccess }>();
 const KNOWN_LIMIT = 4096;
-function access(path: string): WindowsAccess | null {
+/** Who can reach a path on Windows, or null when that could not be read. */
+export function pathAccess(path: string): WindowsAccess | null {
   try {
     const { dev, ino, ctimeNs } = lstatSync(path, { bigint: true });
     const identity = `${dev}:${ino}:${ctimeNs}`;
@@ -53,7 +54,7 @@ export function privateToUser(
   mode?: number,
 ): boolean {
   if (windows) {
-    const read = access(path);
+    const read = pathAccess(path);
     return trusted(read) && !read.sharedRead && !read.sharedWrite;
   }
   const found = Number(state.mode);
@@ -68,14 +69,14 @@ const trusted = (read: WindowsAccess | null): read is WindowsAccess =>
 
 /** The path belongs to this user, whoever else its mode or access list lets in. */
 export function ownedByUser(path: string, state: Owned, uid = process.getuid?.()): boolean {
-  if (windows) return trusted(access(path));
+  if (windows) return trusted(pathAccess(path));
   return Number(state.uid) === uid;
 }
 
 /** The path belongs to this user, and nobody but the system can change it. */
 export function changedOnlyByUser(path: string, state: Owned, uid = process.getuid?.()): boolean {
   if (windows) {
-    const read = access(path);
+    const read = pathAccess(path);
     return trusted(read) && !read.sharedWrite;
   }
   return Number(state.uid) === uid && (Number(state.mode) & 0o022) === 0;

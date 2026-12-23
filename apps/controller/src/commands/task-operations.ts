@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, mkdirSync, readSync, realpathSync } fr
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { programFile } from '@crewkite/client/windows-host';
 import {
   type Artifact,
   ArtifactSchema,
@@ -54,7 +55,7 @@ export function executablePin(input: string) {
     : (process.env.PATH ?? '')
         .split(delimiter)
         .filter(isAbsolute)
-        .map((directory) => join(directory, input));
+        .map((directory) => join(directory, programFile(input)));
   for (const candidate of candidates) {
     let fd: number | undefined;
     try {

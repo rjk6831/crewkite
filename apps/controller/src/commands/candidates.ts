@@ -95,7 +95,10 @@ export class CandidateCommands {
   }
 
   candidateFiles(this: Controller, run: Run, directory: string): FileContent[] {
-    if (this.singleFileWriter(run)) return readFiles(directory);
+    if (this.singleFileWriter(run))
+      return readFiles(directory, () =>
+        committedFiles(this.projectPath(run.source.projectId) as string, run.source.base),
+      );
     return readCandidateFiles(
       directory,
       this.projectPath(run.source.projectId) as string,
@@ -1163,7 +1166,10 @@ export class CandidateCommands {
           return;
         }
         const unchanged =
-          this.evidence.hash(run.source.base, readFiles(directory)) === candidate.hash;
+          this.evidence.hash(
+            run.source.base,
+            readFiles(directory, () => this.evidence.read(candidate).files),
+          ) === candidate.hash;
         const valid =
           exit.code === 0 &&
           !failed &&

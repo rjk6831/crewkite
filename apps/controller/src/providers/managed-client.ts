@@ -23,6 +23,7 @@ import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
+import { systemPath } from '@crewkite/client/windows-host';
 import type { ClientVersionStatus } from '@crewkite/contracts';
 import {
   CLIENT_VERSIONS,
@@ -307,7 +308,7 @@ export function machOFiles(folder: string, root = realpathSync(folder)): string[
 }
 
 const execute = promisify(execFile);
-const TOOL = { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, timeout: 120_000 };
+const TOOL = { env: { PATH: systemPath(), LANG: 'C' }, timeout: 120_000 };
 
 /** Throws once a gzip file inflates past the bound, before tar writes a byte of it. */
 async function gunzipWithin(file: string, signal: AbortSignal) {
