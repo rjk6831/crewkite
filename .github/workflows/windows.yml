@@ -65,10 +65,12 @@ jobs:
       - name: Build the helper
         run: pnpm windows:helper
       # A home folder is closed to other users. The build drive is open to every signed-in user, so
-      # the folder the tests keep their homes in gets the access a home folder has.
-      - name: Close the test folder to other users
+      # the folder the tests keep their homes in gets the access a home folder has. Some machines
+      # let every signed-in user change the checkout too, and CrewKite refuses its own files then.
+      - name: Close the checkout and the test folder to other users
         shell: pwsh
         run: |
+          icacls . /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
           New-Item -ItemType Directory -Force internal | Out-Null
           icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
       # An installer gives Node and Python a folder other users cannot change. The runner's tool
