@@ -41,6 +41,7 @@ import {
 import { ToolchainVerification } from '../evidence/toolchain-verify.ts';
 import { type CheckOwner, parseCheckOwner } from '../host/check-ownership.ts';
 import { committedFiles, inspectSource } from '../host/source.ts';
+import { systemProgram } from '../host/system-program.ts';
 import type { DependencyInventory } from '../host/toolchain.ts';
 import { localConfiguredConnectionHash } from '../providers/local/connection.ts';
 import {
@@ -445,7 +446,7 @@ export class EvaluationCommands {
             candidate: this.evidence.read(inputs.candidate).files,
             criteria: inputs.task.criteria,
             provenancePattern,
-            git: '/usr/bin/git',
+            git: systemProgram('git'),
             budget: {
               deadline: performance.now() + 60000,
               now: () => performance.now(),

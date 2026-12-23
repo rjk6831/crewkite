@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { neutralFolder } from '@crewkite/client/windows-host';
 import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createOwnedProjectCommandRunner } from './owned-runner.ts';
 import {
@@ -88,8 +89,9 @@ test('project command definitions stay bound to their source, scratch, executabl
   const dotted = join(definition.scratchRoot, '..cache');
   // The shell row needs a regular file named like a shell. /bin/sh is a link on Linux, which the
   // identity check refuses before the shell check runs.
-  const shell = join(root, 'sh');
-  copyFileSync('/bin/sh', shell);
+  const windows = process.platform === 'win32';
+  const shell = join(root, windows ? 'cmd.exe' : 'sh');
+  copyFileSync(windows ? join(neutralFolder(), 'System32', 'cmd.exe') : '/bin/sh', shell);
   chmodSync(shell, 0o755);
   symlinkSync(definition.cwd, linked);
   mkdirSync(dotted);

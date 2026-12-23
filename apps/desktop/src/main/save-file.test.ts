@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import { saveTextFile } from './save-file.ts';
 
 // Claim: saving a file the person chose writes a new file with owner-only access and renames it
@@ -22,7 +23,7 @@ test('saveTextFile replaces a file whole and leaves nothing else behind', (t) =>
   const target = join(directory, 'usage.csv');
   saveTextFile(target, 'first\r\n');
   assert.equal(readFileSync(target, 'utf8'), 'first\r\n');
-  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assertMode(target, 0o600);
   saveTextFile(target, 'second\r\n');
   assert.equal(readFileSync(target, 'utf8'), 'second\r\n');
   assert.deepEqual(readdirSync(directory), ['usage.csv']);

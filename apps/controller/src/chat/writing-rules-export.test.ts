@@ -6,7 +6,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -14,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { assertMode } from '@crewkite/client/path-mode';
 import { WRITING_RULES } from '@crewkite/contracts';
 import { Store } from '../store/index.ts';
 import { END_MARKER, START_MARKER, writingRulesExportCommand } from './writing-rules-export.ts';
@@ -170,6 +170,6 @@ test('an export into an existing file keeps its mode', (t) => {
       'applied',
     );
     assert.equal(readFileSync(file, 'utf8'), patch.preview);
-    assert.equal(statSync(file).mode & 0o777, mode, mode.toString(8));
+    assertMode(file, mode, mode.toString(8));
   }
 });

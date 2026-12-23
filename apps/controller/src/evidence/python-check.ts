@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { runnable } from '@crewkite/client/windows-host';
 import {
   CandidateSchema,
   canonicalJson,
@@ -179,7 +180,7 @@ export function validPythonCheckDefinition(value: unknown): value is PythonCheck
 function inspectExecutable(path: string) {
   const executablePath = realpathSync(path);
   const state = statSync(executablePath);
-  if (!state.isFile() || !(state.mode & 0o111) || state.size > 512 * 1024 * 1024)
+  if (!state.isFile() || !runnable(executablePath, state) || state.size > 512 * 1024 * 1024)
     throw Error('The executable is not a bounded regular file.');
   return { path: executablePath, sha256: hash(readFileSync(executablePath)) };
 }

@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { programName } from '@crewkite/client/windows-host';
 import { scratchPath } from './local-tools.ts';
 
 // The read-only command rule (F12, H11). Balanced and Glide run a command from this set without
@@ -17,6 +18,12 @@ const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show']);
 // --ext-diff and --textconv.
 const WRITING_FLAGS =
   /^(-exec|-execdir|-ok|-okdir|-delete|-fprint0?|-fprintf|-fls|--pre|--pre-glob|--hostname-bin|-z|--search-zip|--output|--ext-diff|--textconv)(=|$)/;
+// Windows writes a path with either slash, or from a drive, and a variable between percent signs.
+const windows = process.platform === 'win32';
+const NAMES_PATH = windows ? /[\\/]|^[a-z]:/i : /\//;
+const VARIABLE = windows ? /\$|%[^%]+%/ : /\$/;
+// The Windows shell reads `a,b` as two paths, and `env:NAME` or `HKCU:` as places that hold no files.
+const SHELL_PLACE = /,|%|^[^:]{2,}:|^[^a-z]:/i;
 // A piece of a word the read-only commands accept: plain characters, or a quoted part the shell
 // passes on as it stands. No globs, variables, substitutions or escapes outside quotes.
 const WORD_PIECE = /^(?:[A-Za-z0-9._/=:,+@%-]+|'[^'\n]*'|"[^"$`\\!\n]*")/;
@@ -91,7 +98,10 @@ const FOLLOWS: Record<string, RegExp> = {
  */
 function wordInside(word: string, scratch: string, folder: string): boolean {
   return pathParts(word).every(
-    (part) => !part.startsWith('~') && inScratch(scratch, resolve(folder, part)),
+    (part) =>
+      !part.startsWith('~') &&
+      !(windows && SHELL_PLACE.test(part)) &&
+      inScratch(scratch, resolve(folder, part)),
   );
 }
 
@@ -103,7 +113,7 @@ function readOnlyWords(
 ): boolean {
   if (!words?.length) return false;
   const [program, ...rest] = words;
-  const name = program.split('/').at(-1) ?? '';
+  const name = programName(program);
   if (outer && SHELLS.has(name) && rest.length === 2 && (rest[0] === '-c' || rest[0] === '-lc'))
     return readOnlyWords(shellWords(rest[1]), scratch, folder, false);
   const inside = (word: string) => wordInside(word, scratch, folder);
@@ -135,11 +145,7 @@ export function outsidePaths(input: unknown, scratch: string): string[] {
       const words = segment.replace(/[<>]/g, ' ').match(/"[^"]*"|'[^']*'|[^\s"']+/g);
       if (!words) continue;
       const [, ...rest] = words.map((word) => word.replace(/^["']|["']$/g, ''));
-      const name =
-        (words[0] ?? '')
-          .replace(/^["']|["']$/g, '')
-          .split('/')
-          .at(-1) ?? '';
+      const name = programName((words[0] ?? '').replace(/^["']|["']$/g, ''));
       if (SHELLS.has(name) && (rest[0] === '-c' || rest[0] === '-lc') && rest[1] !== undefined) {
         visit(rest.slice(1).join(' '));
         continue;
@@ -149,9 +155,9 @@ export function outsidePaths(input: unknown, scratch: string): string[] {
           visit(word);
           continue;
         }
-        const path = /\//.test(word) || word.startsWith('~') || word === '..';
+        const path = NAMES_PATH.test(word) || word.startsWith('~') || word === '..';
         // A variable can name any folder, so a path through one counts as outside.
-        if (path && (word.includes('$') || !wordInside(word, scratch, folder))) found.add(word);
+        if (path && (VARIABLE.test(word) || !wordInside(word, scratch, folder))) found.add(word);
       }
     }
   };
@@ -257,7 +263,7 @@ export function scratchCommand(input: unknown, scratch: string): boolean {
     .split(/[\s;&|()<>]+/)
     .map((word) => word.replace(/["']/g, ''))
     .filter(Boolean);
-  if (words.some((word) => RUNNERS.has(word.split('/').at(-1) ?? ''))) return false;
+  if (words.some((word) => RUNNERS.has(programName(word)))) return false;
   // `2>&1` joins two outputs and starts no command, so only an `&` after no redirect splits.
   for (const segment of script.split(/(?<![<>])[;&|]+|[()\n]+/)) {
     const [program, ...rest] = segment

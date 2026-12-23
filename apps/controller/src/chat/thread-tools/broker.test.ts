@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import { THREAD_TOOLS, type ThreadToolName, ThreadToolsBroker } from './broker.ts';
 import { fixtureReader, fixtureSecrets, fixtureThread, fixtureTurn } from './fixture.ts';
 
@@ -55,11 +56,15 @@ test('a turn token opens one connection to one thread, and every read comes back
     "require('node:net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))",
     broker.socketPath,
   ]);
-  assert.equal(crashed.signal, 'SIGKILL');
-  assert(lstatSync(broker.socketPath).isSocket());
+  // Windows reports an exit code for a killed process, and its pipe ends with it.
+  const pipes = process.platform === 'win32';
+  if (!pipes) {
+    assert.equal(crashed.signal, 'SIGKILL');
+    assert(lstatSync(broker.socketPath).isSocket());
+  }
   await broker.start();
-  assert.equal(lstatSync(broker.socketPath).mode & 0o777, 0o600);
-  assert.equal(lstatSync(dirname(broker.socketPath)).mode & 0o777, 0o700);
+  assertMode(broker.socketPath, 0o600);
+  assertMode(dirname(broker.socketPath), 0o700);
   t.after(async () => {
     await broker.close();
     rmSync(root, { recursive: true, force: true });

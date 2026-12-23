@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { programName, runnable } from '@crewkite/client/windows-host';
 import { gitCeiling } from '../host/git-ceiling.ts';
@@ -127,7 +127,7 @@ function canonicalDirectory(path: string, label: string): string {
 
 function inside(root: string, path: string): boolean {
   const child = relative(root, path);
-  return child === '' || (child !== '..' && !child.startsWith('../') && !isAbsolute(child));
+  return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child));
 }
 
 function boundedText(value: unknown, label: string, maximum: number): asserts value is string {

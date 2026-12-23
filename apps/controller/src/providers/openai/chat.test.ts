@@ -84,13 +84,13 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import {
   type AgentEvent,
   AgentEventSchema,
@@ -1246,7 +1246,7 @@ test("every Codex chat turn runs in CrewKite's own Codex home and leaves the per
   const codexHome = join(run.home, '.crewkite', 'providers', 'openai', 'codex-home');
   assert.equal(run.launchEnvironment().CODEX_HOME, codexHome);
   assert.equal(run.launchEnvironment().OPENAI_API_KEY, undefined);
-  assert.equal(statSync(codexHome).mode & 0o777, 0o700);
+  assertMode(codexHome, 0o700);
   assert.equal(existsSync('/nonexistent/person-codex'), false);
   assert.equal(existsSync(join(run.home, '.codex')), false);
   let before: Buffer | undefined;

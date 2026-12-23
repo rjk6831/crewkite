@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, mkdirSync, readSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { programFile } from '@crewkite/client/windows-host';
 import {
@@ -49,7 +58,33 @@ type Dependencies = {
   launchIdentity?: LaunchIdentity;
 };
 
-export function executablePin(input: string) {
+/**
+ * What a `.cmd` file of a package manager would run on Windows: node, and the script the package
+ * names for this command. CrewKite never starts a `.cmd` file, because a shell reads its words.
+ */
+function packageCommand(directory: string, name: string): { node: string; script: string } | null {
+  if (!/^[a-z0-9._-]+$/i.test(name) || !existsSync(join(directory, `${name}.cmd`))) return null;
+  // npm holds npx, and corepack holds the pnpm and yarn it fetches.
+  for (const owner of [name, 'npm', 'corepack']) {
+    const folder = join(directory, 'node_modules', owner);
+    try {
+      const { bin } = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+      const script = typeof bin === 'string' && owner === name ? bin : bin?.[name];
+      if (typeof script !== 'string') continue;
+      const beside = join(directory, 'node.exe');
+      return {
+        node: existsSync(beside) ? beside : 'node',
+        script: realpathSync(join(folder, script)),
+      };
+    } catch {}
+  }
+  return null;
+}
+
+/** `before` holds the words that go ahead of the command's own: a script, when node runs it. */
+export type ExecutablePin = { path: string; sha256: string; before: readonly string[] };
+
+export function executablePin(input: string): ExecutablePin {
   const candidates = isAbsolute(input)
     ? [input]
     : (process.env.PATH ?? '')
@@ -57,6 +92,10 @@ export function executablePin(input: string) {
         .filter(isAbsolute)
         .map((directory) => join(directory, programFile(input)));
   for (const candidate of candidates) {
+    if (process.platform === 'win32' && !isAbsolute(input) && !existsSync(candidate)) {
+      const command = packageCommand(dirname(candidate), input);
+      if (command) return { ...executablePin(command.node), before: [command.script] };
+    }
     let fd: number | undefined;
     try {
       const path = realpathSync(candidate);
@@ -83,7 +122,7 @@ export function executablePin(input: string) {
         throw Error('Tool identity changed.');
       const sha256 = hash.digest('hex');
       verifyOwnedCommandExecutable(path, sha256);
-      return { path, sha256 };
+      return { path, sha256, before: [] };
     } catch {
       /* Try only the explicit executable or ordinary PATH candidates. */
     } finally {
@@ -333,7 +372,7 @@ export class TaskOperations {
         const scratchRoot = join(this.options.home, 'operations', operationId, 'scratch');
         const cwd = resolve(scratchRoot, command.payload.cwdRelative);
         const inside = relative(scratchRoot, cwd);
-        if (inside === '..' || inside.startsWith('../') || isAbsolute(inside))
+        if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside))
           throw Error('Working directory must stay inside the scratch copy.');
         const definition = ProjectCommandPreviewSchema.parse({
           version: 1,
@@ -349,7 +388,7 @@ export class TaskOperations {
           executable: pin.path,
           executableSha256: pin.sha256,
           executableIdentity: 'verified-prelaunch-sha256',
-          argv: command.payload.argv,
+          argv: [...pin.before, ...command.payload.argv],
           environment: command.payload.environment ?? {
             CI: '1',
             LANG: 'C',

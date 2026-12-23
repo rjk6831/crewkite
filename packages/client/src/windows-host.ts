@@ -90,8 +90,8 @@ export const programName = (path: string): string =>
     .replace(/\.exe$/, '');
 
 /** The file can be started. Windows has no execute bit and goes by the name. */
-export const runnable = (path: string, state: { mode: number }): boolean =>
-  process.platform === 'win32' ? /\.exe$/i.test(path) : (state.mode & 0o111) !== 0;
+export const runnable = (path: string, state: { mode: number | bigint }): boolean =>
+  process.platform === 'win32' ? /\.exe$/i.test(path) : (Number(state.mode) & 0o111) !== 0;
 
 /** The file name of a program. Windows starts only a real `.exe`, never an npm `.cmd` wrapper. */
 export const programFile = (name: string, platform: string = process.platform): string =>

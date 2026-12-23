@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import type {
   AcceptanceAttempt,
   AgentEvent,
@@ -2316,7 +2317,7 @@ test('discard restores, removes or recovers one path and refuses links and entri
           readFileSync(join(scratch, 'sentinels/executable.sh')),
           committed('sentinels/executable.sh'),
         );
-        assert.equal(statSync(join(scratch, 'sentinels/executable.sh')).mode & 0o777, 0o755);
+        assertMode(join(scratch, 'sentinels/executable.sh'), 0o755);
       },
     },
     {

@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { programName } from '@crewkite/testkit/program';
 import {
   OwnedCommand,
   type OwnedCommandLaunch,
@@ -379,8 +380,12 @@ test('an owned command that never started reports unlaunched and never owned', a
       : []),
     { fixture: 'missing interpreter', text: `#!${join(directory, 'absent')}\n`, thrown: null },
   ];
+  // On Windows the group exists before the program: its helper starts, cannot start the program and
+  // ends, so the record is of an empty group that is gone.
+  const launched =
+    process.platform === 'win32' ? ['intent', 'owned', 'quiescent'] : ['intent', 'unlaunched'];
   for (const row of rows) {
-    const executable = join(directory, row.fixture.replaceAll(' ', '-'));
+    const executable = join(directory, programName(row.fixture.replaceAll(' ', '-')));
     writeFileSync(executable, row.text, { mode: 0o755 });
     const events: string[] = [];
     let command: OwnedCommand | undefined;
@@ -411,7 +416,7 @@ test('an owned command that never started reports unlaunched and never owned', a
       assert.equal(await command.quiescent(), true, row.fixture);
       assert.equal(command.ownershipUnknown, false, row.fixture);
     }
-    assert.deepEqual([thrown, events], [row.thrown, ['intent', 'unlaunched']], row.fixture);
+    assert.deepEqual([thrown, events], [row.thrown, launched], row.fixture);
   }
 });
 
@@ -419,7 +424,7 @@ test('an owned command accepts a client build up to 512 MiB and refuses a larger
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-worker-size-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const sized = (name: string, bytes: number) => {
-    const path = join(directory, name);
+    const path = join(directory, programName(name));
     const file = openSync(path, 'w');
     ftruncateSync(file, bytes);
     closeSync(file);

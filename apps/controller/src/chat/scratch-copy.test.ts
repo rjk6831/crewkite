@@ -9,8 +9,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,8 +55,8 @@ function repository() {
   writeFileSync(join(root, 'src/deep/a.txt'), 'alpha\n');
   writeFileSync(join(root, 'big.bin'), randomBytes(BIG));
   writeFileSync(join(root, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 });
-  execFileSync('ln', ['-s', 'src/deep/a.txt', join(root, 'inside')]);
-  execFileSync('ln', ['-s', '../outside', join(root, 'outside')]);
+  symlinkSync('src/deep/a.txt', join(root, 'inside'));
+  symlinkSync('../outside', join(root, 'outside'));
   git(root, 'add', '-A');
   git(root, 'commit', '-qm', 'fixture');
   return { root, base: git(root, 'rev-parse', 'HEAD') };
@@ -69,7 +71,7 @@ function treeHash(directory: string, skip: readonly string[] = []): string {
       if (skip.includes(path)) continue;
       if (entry.isDirectory()) walk(path);
       else if (entry.isSymbolicLink())
-        lines.push(`${path} link ${execFileSync('readlink', [join(directory, path)])}`);
+        lines.push(`${path} link ${readlinkSync(join(directory, path)).replaceAll('\\', '/')}`);
       else {
         const mode = statSync(join(directory, path)).mode & 0o111 ? 'x' : '-';
         lines.push(

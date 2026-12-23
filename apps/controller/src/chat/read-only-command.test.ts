@@ -21,9 +21,12 @@ test('a read-only command runs without a question only when every path stays in 
   // A link inside the copy that leads out of it, at the root and in a folder.
   symlinkSync(join(outside, 'secret.txt'), join(scratch, 'leak.txt'));
   symlinkSync(outside, join(scratch, 'src', 'out'));
+  // The Windows path has backslashes, which only quotes carry through a shell.
+  const inside = join(scratch, 'src', 'app.ts');
+  const absolute = process.platform === 'win32' ? `'${inside}'` : inside;
   const rows: [string, Record<string, string>, boolean][] = [
     ['inside, relative', { command: "rg -n 'x' src/app.ts" }, true],
-    ['inside, absolute', { command: `sed -n '1,2p' ${join(scratch, 'src', 'app.ts')}` }, true],
+    ['inside, absolute', { command: `sed -n '1,2p' ${absolute}` }, true],
     ['inside, from a folder', { command: 'cat app.ts', cwd: join(scratch, 'src') }, true],
     ['the memory file', { command: `rg -n 'x' ${MEMORY}` }, false],
     ['the memory file through sed', { command: `sed -n '46,51p' ${MEMORY}` }, false],

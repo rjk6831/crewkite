@@ -8,7 +8,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resultsFileText } from '@crewkite/client';
+import { assertMode } from '@crewkite/client/path-mode';
 import type { PlanRecipe, ResultsRead, SliceResult } from '@crewkite/contracts';
 import { createTestIds } from '../../../../packages/testkit/src/index.ts';
 import type { ControllerOptions } from '../../../controller/src/commands/controller.ts';
@@ -220,7 +220,7 @@ test('results prints both tables and the export writes one file', {
     [written.code, written.out, written.err],
     [0, 'Wrote 4 records to out.json.\n', ''],
   );
-  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assertMode(target, 0o600);
   const file = JSON.parse(readFileSync(target, 'utf8'));
   // The desktop's Export JSON writes through the same function, so the two files match byte for byte.
   assert.equal(readFileSync(target, 'utf8'), resultsFileText(file));
@@ -278,7 +278,7 @@ test('results prints both tables and the export writes one file', {
   const replaced = await run('results', '--export', old, '--project', project);
   assert.deepEqual([replaced.code, replaced.err], [0, '']);
   assert.equal(JSON.parse(readFileSync(old, 'utf8')).records.length, 4);
-  assert.equal(statSync(old).mode & 0o777, 0o640);
+  assertMode(old, 0o640);
 
   // --export writes a file and takes no --json. A project ID no project holds is refused before
   // anything is read or written, for the counts and for the export.

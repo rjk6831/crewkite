@@ -115,8 +115,8 @@ jobs:
           curl --fail --location --proto '=https' --tlsv1.2 https://nodejs.org/dist/v24.22.0/node-v24.22.0-win-x64.zip -o internal/tools/node.zip
           curl --fail --location --proto '=https' --tlsv1.2 https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip -o internal/tools/nsis.zip
           printf '%s  %s\n' f9683a19877e12a9b167305c8db71040d812876359de21f0d2e97c3f321f80c3 internal/tools/node.zip c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1 internal/tools/nsis.zip | sha256sum --check
-          unzip -q internal/tools/node.zip -d internal/tools
-          unzip -q internal/tools/nsis.zip -d internal/tools
+          /c/Windows/System32/tar.exe -xf internal/tools/node.zip -C internal/tools
+          /c/Windows/System32/tar.exe -xf internal/tools/nsis.zip -C internal/tools
           cygpath -w "$PWD/internal/tools/nsis-3.11/makensis.exe" | sed 's/^/CREWKITE_MAKENSIS=/' >> "$GITHUB_ENV"
       - name: Build the installer
         run: node scripts/package.mjs --id windows-x64 --installed

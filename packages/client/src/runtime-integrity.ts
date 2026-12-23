@@ -18,13 +18,10 @@ function runtimeBytes(root: string, path: string, maximum: number) {
   const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(file, { bigint: true });
-    if (
-      !before.isFile() ||
-      before.nlink !== 1n ||
-      before.size > BigInt(maximum) ||
-      changedByOthers(path, before)
-    )
+    if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(maximum))
       throw new Error('The runtime entry must be a bounded regular file.');
+    if (changedByOthers(path, before))
+      throw new Error(`Other users of this computer can change ${path}.`);
     const bytes = Buffer.alloc(Number(before.size) + 1);
     let count = 0;
     while (count < bytes.length) {

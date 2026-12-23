@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type TestContext, test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import { Controller } from '../commands/controller.ts';
 import { Store } from './index.ts';
 import { assertSchemaCompatibility } from './schema-compatibility.ts';
@@ -161,7 +162,7 @@ test('a pending migration leaves a private copy at the old version, a fresh data
       if (previous > 0) {
         const copy = join(directory, `state.sqlite.before-v${previous}.sqlite`);
         assert.deepEqual(contents(copy), { version: previous, ids: [...rows].sort() });
-        assert.equal(statSync(copy).mode & 0o777, 0o600);
+        assertMode(copy, 0o600);
       }
       rows.push(`row-v${step.to}`);
       addRow(store, `row-v${step.to}`);

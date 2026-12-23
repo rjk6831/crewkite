@@ -1,12 +1,25 @@
 import { createHash } from 'node:crypto';
 import { constants, readFileSync, realpathSync } from 'node:fs';
-import { chmod, lstat, mkdir, open, opendir, readlink, realpath, symlink } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  opendir,
+  readlink,
+  realpath,
+  stat,
+  symlink,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { openNoFollow } from '@crewkite/client/private-path';
+import { programFile } from '@crewkite/client/windows-host';
 import { biomePackageName } from './biome-package.ts';
+
+const windows = process.platform === 'win32';
 
 export type CopyBudget = {
   deadline: number;
@@ -117,7 +130,8 @@ function inside(root: string, path: string) {
   const result = relative(root, path);
   if (result === '..' || result.startsWith(`..${sep}`) || isAbsolute(result))
     throw new Error('Toolchain path escapes its root.');
-  return result || '.';
+  // Inventories name paths with `/` on every platform.
+  return result.split(sep).join('/') || '.';
 }
 function roots(workspaces: readonly string[]) {
   if (
@@ -201,9 +215,12 @@ async function scan(
     if (workspaces && path === 'node_modules/.pnpm-task-run-state-v1' && state.isDirectory())
       return;
     if (state.isSymbolicLink()) {
-      const target = await readlink(absolute);
-      if (isAbsolute(target)) throw new Error('Toolchain links must be relative.');
+      const written = await readlink(absolute);
+      // Windows package managers link folders through junctions, which hold a full path. The record
+      // names the place relative to the link, so the copy can point at its own folder.
+      if (!windows && isAbsolute(written)) throw new Error('Toolchain links must be relative.');
       const destination = inside(root, await realpath(absolute));
+      const target = windows ? posix.relative(posix.dirname(path), destination) || '.' : written;
       if (
         workspaces &&
         !paths.some((base) => destination === base || destination.startsWith(`${base}/`)) &&
@@ -249,9 +266,9 @@ export function trustedBiome(root: string): { entrypoint: string; version: strin
   const version = JSON.parse(readFileSync(manifest, 'utf8')).version;
   if (typeof version !== 'string' || JSON.parse(readFileSync(binary, 'utf8')).version !== version)
     throw new Error('Installed Biome packages disagree.');
-  const entrypoint = inside(real, realpathSync(join(dirname(binary), 'biome')));
+  const entrypoint = inside(real, realpathSync(join(dirname(binary), programFile('biome'))));
   if (entrypoint === '.') throw new Error('Toolchain path escapes its root.');
-  return { entrypoint: entrypoint.split(sep).join('/'), version };
+  return { entrypoint, version };
 }
 
 export async function inventoryTree(root: string, budget: CopyBudget): Promise<TreeInventory> {
@@ -420,7 +437,10 @@ export async function copyInstalledDependencies(
     if (entry.kind === 'directory') {
       if (!paths.includes(entry.path)) await mkdir(destination);
     } else if (entry.kind === 'link') {
-      await symlink(entry.target, destination);
+      // A junction needs no special right on Windows. A linked file has only the symbolic kind.
+      if (windows && (await stat(join(donor, entry.resolved))).isDirectory())
+        await symlink(join(candidate, entry.resolved), destination, 'junction');
+      else await symlink(entry.target, destination);
     } else {
       const input = await openNoFollow(
         join(donor, entry.path),

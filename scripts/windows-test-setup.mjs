@@ -3,6 +3,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 
+// A build machine gives its temporary folder by a short name such as RUNNER~1. Git answers with the
+// long one, so tests start from that.
+process.env.TEMP = process.env.TMP = fs.realpathSync.native(tmpdir());
+
 // Loaded before each test file on Windows, by test.mjs. A test removes its own folder, in the
 // temporary folder or `internal`, while
 // its database can still be open. macOS and Linux allow that and Windows answers EBUSY or EPERM.

@@ -25,6 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate } from 'node:timers';
+import { assertMode } from '@crewkite/client/path-mode';
 import { canonicalJson, ReadDataSchema } from '@crewkite/contracts';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { copyRuntimePackages } from '../../../../scripts/runtime-packages.ts';
@@ -63,7 +64,9 @@ test('source inspection bounds file metadata without running filters or reading 
   git(source.directory, ['config', 'filter.canary.clean', `touch '${canary}'`]);
   const index = readFileSync(join(source.directory, '.git', 'index'));
   unlinkSync(join(source.directory, 'cli.mjs'));
-  execFileSync('mkfifo', [join(source.directory, 'cli.mjs')]);
+  // Windows has no named pipe in a folder. A link is a changed type there too.
+  if (process.platform === 'win32') symlinkSync('absent', join(source.directory, 'cli.mjs'));
+  else execFileSync('mkfifo', [join(source.directory, 'cli.mjs')]);
   const inspected = inspectSourceDetails(projectId, source.directory);
   assert.deepEqual(inspected.source, inspectSource(projectId, source.directory));
   assert.ok(
@@ -442,7 +445,7 @@ test('source inspection bounds file metadata without running filters or reading 
     }
     assert.deepEqual(await copyInstalledDependencies(donor, candidate, supplied, limits), expected);
     assert.deepEqual(await inspectInstalledDependencies(donor, [workspace], budget()), expected);
-    assert.equal(lstatSync(join(candidate, executable)).mode & 0o777, 0o751);
+    assertMode(join(candidate, executable), 0o751);
     assert.notEqual(
       lstatSync(join(candidate, executable)).ino,
       lstatSync(join(donor, executable)).ino,
@@ -992,7 +995,7 @@ test('replacement checks the full source before writing and preserves mode with 
     if (example.accept) {
       applyReplacement(root, expected, replacement);
       assert.equal(readFileSync(join(root, 'net.mjs'), 'utf8'), replacement.content, example.name);
-      assert.equal(lstatSync(join(root, 'net.mjs')).mode & 0o777, 0o751, example.name);
+      assertMode(join(root, 'net.mjs'), 0o751, example.name);
       assert.deepEqual(snapshot(root)[1], before[1], example.name);
     } else {
       assert.throws(() => applyReplacement(root, expected, replacement), Error, example.name);
@@ -1079,8 +1082,10 @@ test('single-file capture retains only the exact bounded target edit', (t) => {
     );
     assert.deepEqual(result.files[1].content, Buffer.from([255, 0]), example.name);
     assert.equal(result.target.baseHash, target.baseHash, example.name);
-    assert.equal(result.target.mode, '100755', example.name);
-    assert.equal(lstatSync(join(root, 'net.mjs')).mode & 0o777, 0o751, example.name);
+    // A Windows file has no execute bit, so the mode stays the one the manifest gives.
+    const mode = process.platform === 'win32' ? manifest[0].mode : '100755';
+    assert.equal(result.target.mode, mode, example.name);
+    assertMode(join(root, 'net.mjs'), 0o751, example.name);
   }
 });
 
@@ -1157,7 +1162,9 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
   mkdirSync(join(probe, 'a/b'), { recursive: true });
   symlinkSync('../..', join(probe, 'a/b/root'));
   symlinkSync('a/b/root/..', join(probe, 'escape'));
-  assert.equal(realpathSync.native(join(probe, 'escape')), realpathSync.native(directory));
+  // Windows reads the `..` as text first, so the same target stays inside there.
+  if (process.platform !== 'win32')
+    assert.equal(realpathSync.native(join(probe, 'escape')), realpathSync.native(directory));
 
   const empty = join(directory, 'refused');
   assert.throws(

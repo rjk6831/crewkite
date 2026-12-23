@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { assertMode } from './path-mode.ts';
 import { replaceFile } from './whole-file.ts';
 
 test('a file is replaced whole or left as it was, and never through a link', (t) => {
@@ -25,7 +26,7 @@ test('a file is replaced whole or left as it was, and never through a link', (t)
 
   replaceFile(at('new.json'), 'one');
   assert.equal(readFileSync(at('new.json'), 'utf8'), 'one');
-  assert.equal(statSync(at('new.json')).mode & 0o777, 0o600);
+  assertMode(at('new.json'), 0o600);
 
   writeFileSync(at('shared.json'), 'old', { mode: 0o644 });
   chmodSync(at('shared.json'), 0o644);
@@ -43,7 +44,7 @@ test('a file is replaced whole or left as it was, and never through a link', (t)
   closeSync(held);
   assert.notEqual(statSync(at('shared.json')).ino, before);
   assert.equal(readFileSync(at('shared.json'), 'utf8'), 'two');
-  assert.equal(statSync(at('shared.json')).mode & 0o777, 0o644);
+  assertMode(at('shared.json'), 0o644);
 
   writeFileSync(at('keep.txt'), 'keep');
   symlinkSync(at('keep.txt'), at('link.json'));

@@ -9,13 +9,13 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { OpenAiDiscovery } from './discovery.ts';
@@ -96,7 +96,7 @@ test('the owned client home follows installed state and refuses unsafe paths bef
     if (valid) {
       assert.equal(run(), expected);
       for (const part of ['providers', 'providers/openai', 'providers/openai/codex-home'])
-        assert.equal(statSync(join(stateRoot, part)).mode & 0o777, 0o700);
+        assertMode(join(stateRoot, part), 0o700);
     } else {
       assert.throws(
         run,

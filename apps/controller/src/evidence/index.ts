@@ -32,6 +32,7 @@ import {
   safePath,
   treeFromFiles,
 } from '../host/source.ts';
+import { systemProgram } from '../host/system-program.ts';
 import { treeInventoryRecords } from '../host/toolchain.ts';
 import { groupAbsent } from '../host/worker.ts';
 import type { IdPrefix } from '../store/ids.ts';
@@ -736,7 +737,7 @@ export class CandidateEvidence {
         candidate: files,
         criteria: input.criteria,
         testFiles: input.selection.testFiles,
-        python: '/usr/bin/python3',
+        python: systemProgram('python3'),
         budget: {
           deadline: Date.now() + 10_000,
           now: Date.now,

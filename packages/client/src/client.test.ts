@@ -30,6 +30,7 @@ import { checkOwner } from '../../../apps/controller/src/host/check-ownership.ts
 import { encodeFrame, FrameDecoder, ProtocolError } from './index.ts';
 import {
   connectController,
+  controllerProof,
   controllerSocketPath,
   ownSocketDirectory,
   publishControllerSocket,
@@ -111,7 +112,16 @@ async function serve(
     const decoder = new FrameDecoder();
     socket.on('error', () => {});
     socket.on('data', (bytes) => {
-      for (const message of decoder.push(bytes)) handler(message, socket, number);
+      for (const message of decoder.push(bytes))
+        if (message.type === 'prove')
+          socket.write(
+            encodeFrame({
+              type: 'proof',
+              protocol: 1,
+              mac: controllerProof(token, socketPath, message.nonce),
+            }),
+          );
+        else handler(message, socket, number);
     });
     socket.on('close', () => sockets.delete(socket));
   });

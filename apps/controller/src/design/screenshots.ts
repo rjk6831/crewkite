@@ -14,7 +14,7 @@ import { liveOperations } from '../commands/live-operations.ts';
 import { OperationStore } from '../commands/operation-store.ts';
 import { createOwnedProjectCommandRunner } from '../commands/owned-runner.ts';
 import { startProjectCommand } from '../commands/project-command.ts';
-import { executablePin } from '../commands/task-operations.ts';
+import { type ExecutablePin, executablePin } from '../commands/task-operations.ts';
 import { inspectSource } from '../host/source.ts';
 import { createIds } from '../store/ids.ts';
 import type { LaunchIdentity, Store } from '../store/index.ts';
@@ -223,7 +223,7 @@ function launcher(host: OwnedHost): PreviewStart {
     const root = host.projectPath(projectId);
     const base = host.base(taskId);
     if (!root || !base) throw Error('The project or its base commit is missing.');
-    let pin: { path: string; sha256: string };
+    let pin: ExecutablePin;
     try {
       pin = executablePin(words[0]);
     } catch {
@@ -250,7 +250,7 @@ function launcher(host: OwnedHost): PreviewStart {
       executable: pin.path,
       executableSha256: pin.sha256,
       executableIdentity: 'verified-prelaunch-sha256',
-      argv: words.slice(1),
+      argv: [...pin.before, ...words.slice(1)],
       environment: {
         CI: '1',
         LANG: 'C',

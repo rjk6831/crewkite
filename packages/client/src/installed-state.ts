@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, parse, posix, relative, resolve, sep, win32 } from 'node:path';
 import { makePrivateFolder, privateToUser } from './private-path.ts';
 
 export type InstalledState = { root: string; home: string; profile: string };
@@ -18,6 +18,8 @@ export function resolveInstalledState(
 ): InstalledState {
   if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32')
     throw new Error('Installed workspaces support macOS, Linux and Windows.');
+  // The paths are the named platform's own, whichever computer asks.
+  const { dirname, isAbsolute, join, resolve } = platform === 'win32' ? win32 : posix;
   if (!isAbsolute(personHome)) throw new Error('Your home folder must be an absolute path.');
   const homeOverride = environment.CREWKITE_HOME;
   const profileOverride = environment.CREWKITE_PROFILE;

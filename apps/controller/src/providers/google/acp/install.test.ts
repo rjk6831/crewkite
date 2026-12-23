@@ -10,7 +10,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -19,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
+import { assertMode } from '@crewkite/client/path-mode';
 import { probeLocal } from '../../local/chat-connect.ts';
 import { importGoogleAcp, signaturePhase } from './import.ts';
 import { googleAcpCacheDirectory, installGoogleAcp } from './install.ts';
@@ -371,8 +371,8 @@ test('a verified archive in the user cache serves a new home without a download'
   assert.equal(downloads, 1);
   const kept = join(cache, `google-acp-${sample.release.sha256}.zip`);
   assert.deepEqual(readFileSync(kept), sample.archive);
-  assert.equal(statSync(cache).mode & 0o777, 0o700);
-  assert.equal(statSync(kept).mode & 0o777, 0o600);
+  assertMode(cache, 0o700);
+  assertMode(kept, 0o600);
   // A new home reuses the copy and still runs both signature checks on what it unpacks.
   const second = await install('second');
   assert.equal(second.reason, 'imported');
@@ -389,7 +389,7 @@ test('a verified archive in the user cache serves a new home without a download'
   chmodSync(kept, 0o644);
   assert.equal((await install('fourth')).reason, 'imported');
   assert.equal(downloads, 3);
-  assert.equal(statSync(kept).mode & 0o777, 0o600);
+  assertMode(kept, 0o600);
   // The cache sits outside the home and the home keeps no archive.
   for (const name of ['first', 'second', 'third', 'fourth'])
     assert.deepEqual(readdirSync(join(root, name, 'imports')), []);

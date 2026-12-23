@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -9,7 +10,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { test } from 'node:test';
 import {
   prepareInstalledState,
@@ -31,10 +32,21 @@ test('installed clients choose one state root and require complete isolated over
   ] as const) {
     assert.deepEqual(resolveInstalledState(environment, platform, '/people/ray'), {
       root,
-      home: join(root, 'home'),
-      profile: join(root, 'profile'),
+      home: posix.join(root, 'home'),
+      profile: posix.join(root, 'profile'),
     });
   }
+  // The roaming folder would copy the state to other computers, so Windows takes the local one.
+  for (const [environment, root] of [
+    [{}, 'C:\\Users\\ray\\AppData\\Local\\CrewKite'],
+    [{ LOCALAPPDATA: 'D:\\Local' }, 'D:\\Local\\CrewKite'],
+    [{ CREWKITE_HOME: 'D:\\one\\home', CREWKITE_PROFILE: 'D:\\one\\profile' }, 'D:\\one'],
+  ] as const)
+    assert.deepEqual(resolveInstalledState(environment, 'win32', 'C:\\Users\\ray'), {
+      root,
+      home: win32.join(root, 'home'),
+      profile: win32.join(root, 'profile'),
+    });
   for (const environment of [
     { XDG_DATA_HOME: 'relative' },
     { CREWKITE_HOME: '/isolated/home' },
@@ -72,7 +84,10 @@ test('installed state refuses linked or shared directories and application overl
   assert.equal(existsSync(escaped), false);
   const shared = state(join(temporary, 'shared'));
   mkdirSync(shared.root, { mode: 0o700 });
-  chmodSync(shared.root, 0o755);
+  if (process.platform === 'win32')
+    // S-1-1-0 is Everyone, by the name every language of Windows takes.
+    execFileSync('icacls', [shared.root, '/grant', '*S-1-1-0:(OI)(CI)R']);
+  else chmodSync(shared.root, 0o755);
   assert.throws(() => prepareInstalledState(shared), /private to their owner/);
   assert.equal(existsSync(shared.home), false);
   const linked = state(join(temporary, 'linked'));

@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { runnable } from '@crewkite/client/windows-host';
 import { HashSchema, NativeTargetPathSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { committedFiles, type FileContent } from './source.ts';
@@ -138,7 +139,7 @@ export async function planFormatting(input: {
 
   const binary = join(input.runtime, biome.entrypoint);
   const state = lstatSync(binary);
-  if (!state.isFile() || !(state.mode & 0o111) || state.size > MAX_BINARY_BYTES)
+  if (!state.isFile() || !runnable(binary, state) || state.size > MAX_BINARY_BYTES)
     return noFormatting('skipped', 'The installed Biome binary is not a bounded executable.');
   const formatter = {
     name: 'biome' as const,

@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import { CommandSchema } from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
 import { Controller } from '../commands/controller.ts';
@@ -594,7 +595,7 @@ test("the Google agent is fetched only from the registry's one entry on Google's
     );
     const launch = join(folder, '1.6.0/agent.json');
     assert.deepEqual(JSON.parse(readFileSync(launch, 'utf8')), row.kept, row.name);
-    assert.equal(lstatSync(launch).mode & 0o777, 0o600, row.name);
+    assertMode(launch, 0o600, row.name);
   }
 });
 
