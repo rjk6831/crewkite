@@ -21,6 +21,7 @@ import {
   spawnCheckChild as spawn,
 } from '../apps/controller/src/host/check-ownership.ts';
 import { git } from '../apps/controller/src/host/source.ts';
+import { askControllerToStop, controllerInput } from '../packages/client/src/controller-stop.ts';
 import { CHAT_MESSAGE_TEXT_MAX } from '../packages/contracts/src/chat.ts';
 import { GRAPH_CATALOG } from '../packages/contracts/src/graph-catalog.ts';
 import type { ChatScriptStep } from '../packages/testkit/src/chat-adapter.ts';
@@ -108,7 +109,7 @@ async function stop(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const closed = new Promise((done) => child.once('exit', done));
   const force = setTimeout(() => child.kill('SIGKILL'), 5000);
-  child.kill('SIGTERM');
+  askControllerToStop(child);
   await closed;
   clearTimeout(force);
 }
@@ -128,7 +129,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
   const controller = spawn(node, [join(root, 'scripts/demo-controller.ts')], {
     cwd: root,
     env: { ...environment, CREWKITE_DEMO_CHAT_SCRIPT: JSON.stringify(script) },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [controllerInput, 'pipe', 'pipe'],
   });
   let application: Awaited<ReturnType<typeof _electron.launch>> | undefined;
   try {

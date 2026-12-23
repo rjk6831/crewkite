@@ -107,6 +107,12 @@ for (const pass of ['first', 'after update']) {
       'The controller runs.',
     );
     if (pass === 'first') {
+      // Windows shows notifications only for a Start menu entry that carries the app's names.
+      const link = await application.evaluate(
+        ({ shell }, path) => shell.readShortcutLink(path),
+        shortcut,
+      );
+      assert.equal(link.appUserModelId, 'com.rootsnolimits.crewkite');
       writeFileSync(marker, 'kept');
       step('update refused while open');
       assert.equal(install(), 3);

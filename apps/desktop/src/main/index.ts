@@ -17,6 +17,7 @@ import {
 import { rendererURL, secureSession, secureWindow } from './security.ts';
 import { installUpdateChecks } from './updates.ts';
 import { BoundsStore, clampBounds, MINIMUM_SIZE } from './window-bounds.ts';
+import { claimWindowsIdentity } from './windows-shell.ts';
 
 let ownedController: DesktopController | null = null;
 async function start() {
@@ -66,9 +67,10 @@ async function start() {
       void controller.close().finally(() => setImmediate(() => app.quit()));
     });
     app.on('window-all-closed', () => app.quit());
+    claimWindowsIdentity();
     await app.whenReady();
     app.setAboutPanelOptions({ applicationName: 'CrewKite', applicationVersion: CREWKITE_VERSION });
-    // Check for Updates sits under About on macOS and in Help on Linux, where people look for it.
+    // Check for Updates sits under About on macOS and in Help on Linux and Windows, where people look for it.
     let checkForUpdates = () => {};
     const updatesItem = { label: 'Check for Updates…', click: () => checkForUpdates() };
     Menu.setApplicationMenu(
