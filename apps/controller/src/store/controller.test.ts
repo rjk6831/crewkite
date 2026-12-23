@@ -122,13 +122,15 @@ test('project validation refusals settle their exact receipt, and a new project 
   const valid = join(directory, 'another-project');
   const nested = join(source.directory, 'nested-folder');
   for (const path of [plain, longName, valid, nested]) mkdirSync(path);
-  for (const path of [longName, valid]) git(path, ['init', '--quiet']);
+  // Git on Windows makes no repository at a path this long, so there the folder is a plain one.
+  const windows = process.platform === 'win32';
+  for (const path of windows ? [valid] : [longName, valid]) git(path, ['init', '--quiet']);
   const before = controller.snapshot();
   for (const [path, reason] of [
     [join(directory, 'missing'), 'project-folder-unavailable'],
     [plain, 'project-folder-unavailable'],
     [nested, 'project-folder-unavailable'],
-    [longName, 'project-folder-name-invalid'],
+    [longName, windows ? 'project-folder-unavailable' : 'project-folder-name-invalid'],
   ]) {
     const request = command('RegisterProject', { path }, 0);
     const result = await controller.execute(request, 'local-owner');
@@ -1641,7 +1643,7 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   try {
     assert.throws(() => faultTicket.acknowledge(faultChild), { code: 'EISDIR' });
     await waitFaultClosed();
-    assert.equal(faultChild.exitCode, null);
+    assert.equal(faultChild.exitCode, process.platform === 'win32' ? 1 : null);
     assert.equal(faultChild.signalCode, 'SIGKILL');
     assert.equal(groupAbsent(faultChild.pid ?? 0), true);
     assert.throws(() => readCheckRoots(faultOwner), /ownership record/);

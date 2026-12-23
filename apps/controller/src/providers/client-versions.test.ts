@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join, normalize, sep } from 'node:path';
 import { test } from 'node:test';
 import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import { anthropicClientResolution, anthropicWriterProfile } from './anthropic/profile.ts';
@@ -33,6 +33,7 @@ import {
 } from './client-versions.ts';
 import { openAiClientResolution, openAiWriterProfile } from './openai/profile.ts';
 
+const windows = process.platform === 'win32';
 const row = { tested: '0.163.0', minimum: '0.150.0' };
 const mac = { platform: 'darwin', arch: 'arm64' };
 
@@ -446,8 +447,9 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
     const found = find();
     assert.equal(found.client?.executable, app);
     assert.equal(found.client?.version, '0.169.0-alpha.11.1');
-    // A copy outside the search path is named, so the card says which one runs.
-    assert.match(found.status.message, /^Codex 0\.169\.0-alpha\.11\.1 found in ChatGPT\.app\. /);
+    // A copy inside a macOS app is named, so the card says which one runs.
+    if (!windows)
+      assert.match(found.status.message, /^Codex 0\.169\.0-alpha\.11\.1 found in ChatGPT\.app\. /);
     assert.equal(runs(), 2, 'the unsafe copy never ran');
     // Every accepted copy, in the order found, for a caller that checks each one further.
     assert.deepEqual(
@@ -521,7 +523,7 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
     ] as const)
       assert.deepEqual(
         clientCopies(family, environment, { platform }),
-        copies,
+        copies.map((path) => normalize(path)),
         `${family} ${platform}`,
       );
   } finally {
@@ -529,7 +531,9 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
   }
 });
 
-test('a fresh home whose only client is a newer desktop app copy runs that copy for chat and the writer, or names the check it failed and the fix', () => {
+test('a fresh home whose only client is a newer desktop app copy runs that copy for chat and the writer, or names the check it failed and the fix', {
+  skip: windows && 'the layouts are those of the macOS apps',
+}, () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-first-run-')));
   try {
     // The layouts and version replies are those of the desktop apps on 4 Dec 2026: the OpenAI app
@@ -617,7 +621,7 @@ test('a copy that fails a check is named beside the copy that runs', () => {
     assert.equal(found.client?.version, '0.163.0');
     assert.equal(
       found.status.message,
-      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex in ChatGPT.app failed the file check: other users can change it, so CrewKite will not run it. ${closeAccess(app, 'go-w')}, then press Check again.`,
+      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex ${windows ? `at ${app}` : 'in ChatGPT.app'} failed the file check: other users can change it, so CrewKite will not run it. ${closeAccess(app, 'go-w')}, then press Check again.`,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -774,7 +778,8 @@ test('the version read is bounded, kills its whole process group and passes a mi
     assert.deepEqual(report.entries, []);
     assert.equal(existsSync(report.home), false, 'the private folder is removed after the read');
 
-    // A file that changes while its version runs keeps no version.
+    // A file that changes while its version runs keeps no version. Windows locks a running program.
+    if (windows) return;
     link(client('codex-changing', `echo '# touched' >> "$0"\necho '0.170.2'`));
     const swapped = findClient('openai', {
       directories: [bin],

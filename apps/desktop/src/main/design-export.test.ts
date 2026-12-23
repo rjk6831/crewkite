@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -91,10 +92,21 @@ test('a design export saves every file new or none, and refuses a file, a link o
     },
   ];
 
+  // An administrator, as on a build machine, writes through a folder that refuses everyone else.
+  const writesAnyway = (folder: string) => {
+    try {
+      mkdirSync(join(folder, 'probe'));
+    } catch {
+      return false;
+    }
+    rmdirSync(join(folder, 'probe'));
+    return true;
+  };
   for (const row of rows) {
     const folder = join(base, row.name);
     mkdirSync(folder);
     row.prepare?.(folder);
+    if (row.name === 'failed' && writesAnyway(join(folder, 'res'))) continue;
     const before = tree(folder);
     const answer = {
       outcome: 'applied',
