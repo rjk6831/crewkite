@@ -73,7 +73,7 @@ export function useRoleRun({
   source,
   taskId,
   thread,
-  catalog,
+  catalogFor,
   currentFamily,
   running,
   blocked,
@@ -85,7 +85,7 @@ export function useRoleRun({
   source: ThreadSource;
   taskId: string | null;
   thread: ChatThread | null;
-  catalog: ChatCatalogRead | null;
+  catalogFor: (action: RowAction) => ChatCatalogRead | null;
   currentFamily: ChatFamily | null;
   running: boolean;
   blocked: string | null;
@@ -98,6 +98,7 @@ export function useRoleRun({
 }) {
   const [role, setRole] = useState<RowAction | null>(null);
   const [pick, setPick] = useState<ChatModelSelection | null>(null);
+  const catalog = role ? catalogFor(role) : null;
   const picked = pick ?? roleDefault(catalog, currentFamily);
   const rowRef = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
@@ -109,7 +110,7 @@ export function useRoleRun({
   function why(action: RowAction): string | null {
     if (blocked) return blocked;
     if (running && action !== 'ask') return 'Wait for the current turn to finish.';
-    if (!roleDefault(catalog, null)) return 'No connected provider has allowance left.';
+    if (!roleDefault(catalogFor(action), null)) return 'No connected provider has allowance left.';
     if (action === 'ask') return null;
     if (action === 'reviewer' && !thread?.scratchReady)
       return 'There is no scratch copy to review yet.';
@@ -133,6 +134,7 @@ export function useRoleRun({
           taskId,
           family: picked.family,
           model: picked.model,
+          effort: picked.effort,
           question,
         });
         onAsked();

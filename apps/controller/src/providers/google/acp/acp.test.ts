@@ -2864,6 +2864,32 @@ test('an unhandled notification still fails a caller that does not ask to record
   assert.deepEqual(recording.unheard, { site: 'notification', method: 'other' });
 });
 
+test('command output sent as one number per byte reaches the turn, and a message with too many nested values is still refused', async () => {
+  const { PassThrough } = await import('node:stream');
+  for (const [output, expected] of [
+    // Grok captures up to 20,000 bytes of a command's output by default.
+    [Array(20_000).fill(101), null],
+    [Array(8_192).fill([]), 'output-limit'],
+    [[101, ...Array(8_192).fill('e')], 'output-limit'],
+  ] as const) {
+    let reason: string | null = null;
+    let heard = 0;
+    const connection = new AcpConnection(new PassThrough(), (error) => {
+      reason = error.reason;
+    });
+    connection.onNotification = () => {
+      heard += 1;
+    };
+    connection.push(
+      Buffer.from(
+        `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update: { rawOutput: { output } } } })}\n`,
+      ),
+    );
+    assert.equal(reason, expected);
+    assert.equal(heard, expected ? 0 : 1);
+  }
+});
+
 test('a JSON-RPC error keeps its message on the diagnostic only for a caller that asks, cut at 500 characters', async () => {
   const { PassThrough } = await import('node:stream');
   const output = new PassThrough();

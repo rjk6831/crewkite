@@ -281,6 +281,8 @@ export function refusedField(
   params: Readonly<Record<string, unknown>>,
 ): string | null {
   if (!refusedShape(error)) return null;
+  // Retrying a Persistent turn without effort would run an ordinary turn.
+  if (method === 'turn/start' && params.effort === 'persistent') return null;
   const message = error?.message ?? '';
   const sent = (OPTIONAL_FIELDS[method] ?? []).filter((field) => field in params);
   // serde lists the fields it expected after the one it did not know, so only that one counts.

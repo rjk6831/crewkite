@@ -50,7 +50,7 @@ const copyLocation = (family: ChatFamily, directory: string) =>
 // never received it and no usage limit was reached there.
 // stop: the usage stop for `from` held a step back before `from` received it (ADR 0069).
 // compact: the person dropped the thread's sessions with /i-compact.
-// chosen-set: the person moved the thread to the other account set after its set reached its limits.
+// chosen-set: in an older build, the person moved the thread to the other account set at a limit.
 export type HandoffReason =
   | 'manual'
   | 'limit'
@@ -618,13 +618,28 @@ function fitted(text: string, limit: number): string {
   return `${kept}${TRIMMED}`;
 }
 
-/** Keep the original request's source visible before the slice brief. */
-export function sliceRequestBrief(request: MessageEntry, brief: string, window: number): string {
+const FIX_SCOPE =
+  'Stay within the original request below. Its file, test and commit restrictions apply to this fix. Leave conflicting findings alone and explain why.';
+
+/** A finding can suggest a test edit even when the person ruled it out in the last line. */
+export function repairRequestBrief(request: MessageEntry, brief: string): string {
+  return [brief, FIX_SCOPE, messageBlock(request, request.text)].join('\n\n');
+}
+
+/** Keep the original request's source visible before the narrower slice brief. */
+export function sliceRequestBrief(
+  request: MessageEntry,
+  brief: string,
+  window: number,
+  fixing = false,
+): string {
   if (!request.text) return brief;
   const bytes = Math.min(16_384, Math.floor(window / 4));
-  const text = fitted(entryText(request), bytes);
+  // A cut can drop a restriction at the end of the request.
+  const text = fixing ? entryText(request) : fitted(entryText(request), bytes);
   const source = request.brief || request.recipe ? `${entryHeading(request)}\n` : '';
-  return `Original request for context. Follow the slice brief below.\n\n${source}${text}\n\n${brief}`;
+  const scope = fixing ? FIX_SCOPE : 'Original request for context. Follow the slice brief below.';
+  return `${scope}\n\n${source}${text}\n\n${brief}`;
 }
 
 /** Keep a prefix of complete observation lines and count the line that names the cut. */
@@ -907,7 +922,7 @@ export function fixerBrief(
         : review;
   return [
     evidenceBytes === undefined
-      ? `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy. Read a file before you change it.`
+      ? `A ${from} of the changes in the scratch copy found the problems quoted below. Fix each one in the scratch copy only if the request allows it. Read a file before you change it.`
       : `Check the findings from the ${from} against this slice and its plan. Fix the defects that apply. Read a file before you change it.`,
     'When you are done, say what you changed for each finding. Name any finding you left alone and say why.',
     `The ${from}:\n\n${evidenceBytes === undefined ? quoted(text.trim()) : text}`,

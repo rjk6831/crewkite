@@ -42,7 +42,7 @@
 //
 // A request refused with -32600 or -32602 over a field CrewKite can drop (thread/start ephemeral
 // and serviceTier, thread/resume excludeTurns and serviceTier, turn/start effort) goes again once
-// without it.
+// without it. Persistent requires both the requested model and the effort.
 //
 // Server to client:
 //   {"id":n,"result":...} or {"id":n,"error":{"code":C,"message":S}}
@@ -287,9 +287,10 @@ input.on('line', (line) => {
   const profile = value.params?.config?.default_permissions;
   const applied = profile ? { activePermissionProfile: given.profile === null ? undefined : { id: given.profile ?? profile, extends: null }, sandbox: { type: 'readOnly', networkAccess: false } } : { sandbox: { type: 'futureSandbox' } };
   if (value.method === 'thread/start') result = { thread: { id: threadId, preview: '' }, model: value.params.model, reasoningEffort: 'medium', ...applied, ...(scenario === 'ignored-policy' ? { approvalPolicy: 'never' } : {}) };
+  if (value.method === 'thread/start' && scenario === 'another-model') result.model = 'other';
   if (value.method === 'thread/resume') {
-    threadId = value.params.threadId;
-    result = { thread: { id: threadId }, ...applied };
+    threadId = scenario === 'another-thread' ? 'thread-2' : value.params.threadId;
+    result = { thread: { id: threadId }, model: value.params.model, ...applied };
   }
   if (value.method === 'turn/start') result = { turn: running };
   if (value.method === 'model/list') result = { data: [{ id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', hidden: false, inputModalities: given.modalities ?? ['text', 'image'] }], nextCursor: null };
@@ -876,6 +877,21 @@ test('a Codex turn is done only on a completed status, and a new, missing or unr
   }
 });
 
+test('a refusal of the selected model points to another model before a retry', async () => {
+  for (const model of ['gpt-6.1-sol', 'other']) {
+    const message = `The '${model}' model is not supported when using Codex with a ChatGPT account.`;
+    const run = turn('limit', {
+      effort: 'persistent',
+      detail: { error: { message, codexErrorInfo: null } },
+    });
+    const { failure, stopReason } = await run.settled();
+    assert.equal(stopReason, 'error');
+    assert.equal(failure?.providerMessage, message);
+    assert.equal(failure?.kind, model === 'other' ? 'protocol' : 'model-unavailable');
+    if (model !== 'other') assert.match(failure?.nextAction ?? '', /another model/);
+  }
+});
+
 test('only a used-up plan ends the turn as a limit with the reset time, and only a turn that sent an image names it in a bad request', async () => {
   // The client's error code decides. The text decides only when the code is missing, and a
   // transient rate limit stays an ordinary error that a resend can finish.
@@ -1349,6 +1365,45 @@ test('a thread that opens under another profile runs the read-only turn on the p
       [
         `Codex opened the thread under ${profile ? `the ${profile} profile` : 'no named profile'}, so this read-only turn reads through the plain read-only sandbox and CrewKite checks each command first.`,
       ],
+    );
+  }
+});
+
+test('a resume that returns another thread stops before naming it or sending the prompt', async () => {
+  const { session } = await turn('reply', { effort: 'persistent' }).settled();
+  assert(session);
+  const run = turn('another-thread', { session, effort: 'persistent' });
+  const result = await run.settled();
+  assert.deepEqual(
+    run
+      .frames()
+      .filter((frame) => frame.method?.startsWith('thread/') || frame.method === 'turn/start')
+      .map((frame) => frame.method),
+    ['thread/resume'],
+  );
+  assert.equal(result.failure?.method, 'thread/resume');
+  assert.equal(result.session?.sessionId, session.sessionId);
+});
+
+test('Persistent stops if the client changes the model or refuses the effort', async () => {
+  const error = { code: -32602, message: 'effort is not supported' };
+  for (const scenario of ['reply', 'no-effort', 'another-model']) {
+    const run = turn(scenario === 'no-effort' ? 'reply' : scenario, {
+      effort: 'persistent',
+      detail:
+        scenario === 'no-effort'
+          ? { refuse: { method: 'turn/start', field: 'effort', error } }
+          : {},
+    });
+    const result = await run.settled();
+    assert.equal(result.stopReason, scenario === 'reply' ? 'done' : 'error', scenario);
+    assert.deepEqual(
+      run
+        .frames()
+        .filter((frame) => frame.method === 'turn/start')
+        .map((frame) => frame.params.effort),
+      scenario === 'another-model' ? [] : ['persistent'],
+      scenario,
     );
   }
 });

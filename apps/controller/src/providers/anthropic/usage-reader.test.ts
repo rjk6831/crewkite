@@ -294,6 +294,7 @@ test('the usage owner bounds output and refuses metadata before physical closure
     { directory: '/another/directory' },
     { home: '/another/home' },
     { temporary: '/another/temporary' },
+    { configDir: '/another/profile' },
   ]) {
     assert.notEqual(
       anthropicUsageReaderScope({ ...context, ...changed }).scopeHash,
@@ -432,7 +433,7 @@ test('the usage owner bounds output and refuses metadata before physical closure
   }
 });
 
-test('a client installed as a node script reads usage with the person PATH and fails without it', async () => {
+test('a usage script sees the selected account folder and needs the client PATH', async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'ck-usage-script-'));
   try {
     const directory = join(root, 'run');
@@ -443,15 +444,18 @@ test('a client installed as a node script reads usage with the person PATH and f
     const client = join(root, 'cli.js');
     writeFileSync(
       client,
-      `#!/usr/bin/env node\nprocess.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
+      `#!/usr/bin/env node
+require('node:fs').writeFileSync('profile', process.env.CLAUDE_CONFIG_DIR ?? '');
+process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
         new URL('./usage-fixture.jsonl', import.meta.url).pathname,
       )}));\n`,
     );
     chmodSync(client, 0o755);
     const digest = createHash('sha256').update(readFileSync(client)).digest('hex');
-    const read = async (path: string | undefined) => {
+    const read = async (path: string | undefined, configDir?: string) => {
       const context = {
-        operationId: 'usage_script',
+        operationId: configDir ? 'account-usage-fixture-1' : 'usage_script',
+        configDir,
         executable: client,
         executableSha256: digest,
         clientVersion,
@@ -469,9 +473,45 @@ test('a client installed as a node script reads usage with the person PATH and f
       });
       return handle.result;
     };
-    const withPath = await read(`${dirname(process.execPath)}:/usr/bin:/bin`);
+    const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
+    const profile = join(directory, 'profile');
+    const withPath = await read(path);
     assert.equal(withPath.reason, null, withPath.detail ?? undefined);
     assert.equal(withPath.reading?.status, 'reported');
+    assert.equal(readFileSync(profile, 'utf8'), '');
+    const second = join(root, 'second');
+    mkdirSync(second, { mode: 0o700 });
+    const approved = { directory: second, clientVersion, sessionId };
+    const { argv: planned } = anthropicUsageReaderPlan({
+      clientSha256: digest,
+      clientVersion,
+      sessionId,
+    });
+    for (const [usageProfile, argv] of [
+      [undefined, planned],
+      [{ ...approved, directory: home }, planned],
+      [approved, ['--version']],
+      [approved, ['--print', 'other', '/usage']],
+    ] as const)
+      assert.throws(
+        () =>
+          new OwnedCommand({
+            streaming: true,
+            operationId: 'account-usage-fixture-1',
+            usageProfile,
+            executable: client,
+            executableIdentity: 'verified-prelaunch-sha256',
+            executableSha256: digest,
+            argv,
+            directory,
+            environment: { CLAUDE_CONFIG_DIR: second },
+            lifecycle: { intent() {}, owned() {}, quiescent() {} },
+          }),
+        /Command environment is invalid/,
+      );
+    const scoped = await read(path, second);
+    assert.equal(scoped.reading?.status, 'reported');
+    assert.equal(readFileSync(profile, 'utf8'), second);
     // The same client under the fixed system PATH cannot find node, which the old launch did.
     const without = await read(undefined);
     assert.equal(without.reading, null);
@@ -640,6 +680,7 @@ function refreshFixture(
 
 test('a usage read needs no consent and survives retries and reopen, and a turn replaces only its windows', async (t) => {
   const f = refreshFixture(t);
+  f.controller.store.transaction(() => f.controller.store.markConnectedOnce('anthropic'));
   const whenDue = () => f.controller.anthropicUsage().refreshWhenDue(f.command().key);
   const turn = (windows: ReturnType<typeof usageWindow>[]) =>
     f.controller.anthropicUsage().recordTurnReading({
@@ -1068,6 +1109,7 @@ function updateFixture(t: TestContext) {
     },
   };
   const controller = new Controller(options);
+  controller.store.transaction(() => controller.store.markConnectedOnce('anthropic'));
   t.after(async () => {
     await controller.close();
     rmSync(root, { recursive: true, force: true });
@@ -1154,8 +1196,26 @@ test('a quota read that started no process ends quiescent and the next read runs
   assert.equal((await f.refresh()).outcome, 'applied');
 });
 
+test('automatic allowance reads start at Connect and end at Disconnect', async (t) => {
+  const f = refreshFixture(t);
+  const { store } = f.controller;
+  for (const state of ['new', 'connected', 'disconnected']) {
+    if (state === 'connected') store.transaction(() => store.markConnectedOnce('anthropic'));
+    if (state === 'disconnected') store.transaction(() => store.forgetConnectedOnce('anthropic'));
+    f.clock.advance(300_000);
+    f.timers
+      .filter((timer) => timer.milliseconds >= 60_000)
+      .at(-1)
+      ?.work();
+    while (f.status()?.readState === 'intent' || f.status()?.readState === 'owned')
+      await new Promise(setImmediate);
+    assert.equal(f.calls(), state === 'new' ? 0 : 1, state);
+  }
+});
+
 test('the gauge reads every five minutes while no Anthropic turn runs', async (t) => {
   const f = refreshFixture(t);
+  f.controller.store.transaction(() => f.controller.store.markConnectedOnce('anthropic'));
   // The reader's own timers stay under a minute. The periodic read is the one at a minute or more.
   const periodic = () => f.timers.filter((timer) => timer.milliseconds >= 60_000);
   const read = async () => {

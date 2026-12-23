@@ -7,6 +7,7 @@ import {
   type ChatFamily,
   type ChatRole,
   type ChatThread,
+  type ChatTurn,
   CONNECTION_COPY,
   type Connection,
   type ConnectionAssignment,
@@ -15,19 +16,20 @@ import {
   crewBuilders,
   routeFor,
   suggestedSet,
+  threadCatalog,
   tightestAllowance,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
+import { windowLabel } from '../usage-presentation.ts';
 
 // What a person reads about an API connection. Settings, the Crew tab, the rail and the CLI use
 // the same words, so a connection reads the same wherever it shows.
 
 /** What a thread or role on an API connection says while it is assigned. */
-export const CHARGES_APPLY = 'Provider charges apply.';
+export const CHARGES_APPLY = 'Provider charges may apply.';
 
 /** An API connection the person set up. A subscription or Local route is never one. */
-export const isApiConnection = (connection: Connection) =>
-  connection.billingMode === 'api' && connection.backend === 'native-client';
+export const isApiConnection = (connection: Connection) => connection.billingMode === 'api';
 
 /** A provider's second account is a subscription connection. Its first sign-in has no record. */
 export const isSecondAccount = (connection: Pick<Connection, 'billingMode'>) =>
@@ -204,7 +206,14 @@ export function accountUsage(entry: UsageEntry | undefined): AccountUsage {
     if (window.percent !== null && (!tightest || window.percent < (tightest.percent ?? 100)))
       tightest = window;
   if (!tightest || tightest.percent === null) return { kind: 'unknown' };
-  const { label, resetsAt } = tightest;
+  const { resetsAt, windowId } = tightest;
+  // The client can report a slot without a duration. It says nothing about the account number.
+  let label = tightest.label;
+  if (label === windowId) {
+    label = windowLabel(windowId);
+    if (entry?.windows.length === 1 && (label === 'Main window' || label === 'Second window'))
+      label = '';
+  }
   return tightest.percent < 1
     ? { kind: 'capped', label, resetsAt }
     : { kind: 'room', percent: Math.floor(tightest.percent), label, resetsAt };
@@ -214,12 +223,9 @@ export function accountUsage(entry: UsageEntry | undefined): AccountUsage {
 export function accountActions(connection: Connection, hasLoginLine: boolean) {
   const second = isSecondAccount(connection);
   return {
-    // OpenAI signs the second account in from CrewKite. Every other row signs in from a terminal,
-    // and its line shows while the account needs attention. A second account that a sign-out
-    // disconnected shows it too, since that is where the person signs it in again.
+    // Keep the profile-specific terminal line available if the browser cannot open.
     signIn: second && connection.family === 'openai' && connection.readiness !== 'ready',
     copyLine:
-      !(second && connection.family === 'openai') &&
       hasLoginLine &&
       (connection.readiness === 'needs-attention' ||
         (second && connection.readiness === 'disconnected')),
@@ -288,6 +294,28 @@ export function handAssigned(read: ConnectionsRead | null, set: AccountSet): str
   return [...new Set(names)];
 }
 
+/** An account of a provider that a thread has used, so the provider stays on it. */
+export type KeptAccount = { family: ChatFamily; account: AccountSet };
+
+/**
+ * The accounts a thread keeps, for each provider it has used that has a second account (ADR 0084).
+ * The controller holds the same rule and refuses a move.
+ */
+export function keptAccounts(
+  read: ConnectionsRead | null,
+  turns: readonly Pick<ChatTurn, 'selection' | 'connectionId'>[],
+): KeptAccount[] {
+  return (read?.connections ?? []).filter(isSecondAccount).flatMap(({ family, connectionId }) => {
+    const used = turns.filter((turn) => turn.selection.family === family);
+    return [
+      ...(used.some((turn) => !turn.connectionId) ? [{ family, account: 1 as const }] : []),
+      ...(used.some((turn) => turn.connectionId === connectionId)
+        ? [{ family, account: 2 as const }]
+        : []),
+    ];
+  });
+}
+
 /**
  * The account a role or the whole thread runs on for one provider, 1 or 2, or null while an API
  * connection carries it. A role's own assignment comes first, then the thread's, then the set.
@@ -308,8 +336,55 @@ export function effectiveAccount(
   return set === 2 && secondAccount(read, family) ? 2 : 1;
 }
 
+/** A draft has no task yet. A saved crew can also put one role on its own sign-in. */
+export function catalogForRole(
+  catalog: ChatCatalogRead | null,
+  read: ConnectionsRead | null,
+  set: AccountSet,
+  role: ConnectionRole,
+  draft?: ReadonlyMap<ConnectionRole, string | null> | null,
+): ChatCatalogRead | null {
+  if (!catalog || (!read && catalog.openAiAccount2)) return null;
+  return threadCatalog(
+    catalog,
+    (family) => {
+      if (effectiveAccount(read, set, role, family) !== 2) return null;
+      const api = read?.connections.some(
+        (item) =>
+          item.family === family &&
+          (item.connectionId === draft?.get(role) || item.connectionId === draft?.get('thread')),
+      );
+      return api ? null : secondAccount(read, family);
+    },
+    read?.usage ?? [],
+    Date.now(),
+  );
+}
+
 /** The accounts of one provider a role can run on now: its first sign-in and a ready second. */
 export function readyAccounts(read: ConnectionsRead | null, family: ChatFamily) {
   const second = secondAccount(read, family);
   return second && connectionAttention(second) === null ? ([1, 2] satisfies AccountSet[]) : [];
+}
+
+/** Only a sign-in answer from this client can open a browser without a separate link click. */
+export async function openAccountSignIn(
+  next: string | undefined,
+  open: ((url: string) => Promise<string>) | undefined,
+): Promise<boolean> {
+  const prefix = 'Open this page to sign in: ';
+  if (!open || !next?.startsWith(prefix)) return false;
+  try {
+    const url = new URL(next.slice(prefix.length));
+    if (
+      url.origin !== 'https://auth.openai.com' ||
+      url.pathname !== '/oauth/authorize' ||
+      url.username ||
+      url.password
+    )
+      return false;
+    return (await open(url.href)) === 'opened';
+  } catch {
+    return false;
+  }
 }

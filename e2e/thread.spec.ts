@@ -309,14 +309,28 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       });
       await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
       await expect(message).toHaveValue(refused);
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(message).toBeHidden();
+      await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
+      await expect(message).toHaveValue(refused);
       expect(await storageProbes.evaluate((count) => count())).toBe(0);
       await storageProbes.dispose();
       await message.fill(title);
-      await page.locator('.th-composer-bar .th-picker > button').click();
+      const picker = page.locator('.th-composer-bar .th-picker > button');
+      await picker.click();
+      await page
+        .locator('.th-menu-group')
+        .filter({ hasText: 'Scripted model B' })
+        .getByRole('menuitemradio', { name: 'Use a model ID' })
+        .click();
+      const id = page.getByRole('textbox', { name: 'Anthropic model ID' });
+      await id.fill('scripted-extra');
+      await id.press('Enter');
+      await expect(picker).toContainText('scripted-extra');
+      await expect(message).toHaveValue(title);
+      await picker.click();
       await page.getByRole('menuitemradio', { name: /Scripted model B/ }).click();
-      await expect(page.locator('.th-composer-bar .th-picker > button')).toContainText(
-        'Scripted model B',
-      );
+      await expect(picker).toContainText('Scripted model B');
       await send.click();
     });
 

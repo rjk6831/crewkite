@@ -907,6 +907,12 @@ test('a thread read explains a provider wait without resolving clients', {
   const running = turnReaches(controller, 'running');
   assert.equal((await send(first, 'Keep answering.')).outcome, 'applied');
   await running;
+  const routes = await controller.execute(
+    { ...command('ReadConnections', {}), actor: { kind: 'desktop', id: 'desktop' } },
+    'local-owner',
+  );
+  assert(routes.data?.kind === 'connections');
+  assert.deepEqual(routes.data.activeRoutes, ['openai']);
   const queued = await send(second, 'Wait here.');
   assert.equal(
     queued.next,
@@ -1492,11 +1498,17 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
   // Ask: a read-only side question with the thread brief, posted as a turn with the ask role.
   // The thread keeps its own pick and its builder session.
   const asked = turnReaches(controller, 'done');
-  const question = { family: 'openai', model: 'fixture-model', question: 'How does it round?' };
+  const question = {
+    family: 'openai',
+    model: 'fixture-model',
+    effort: 'high',
+    question: 'How does it round?',
+  };
   assert.equal((await run('AskChatFamily', question, task.revision)).outcome, 'applied');
   await asked;
   const side = requests[2];
   assert.equal(side.role, 'ask');
+  assert.equal(side.selection.effort, 'high');
   assert.equal(side.readOnly, true);
   assert.equal(side.permissionPolicy, 'ask');
   assert.equal(side.session, null);
@@ -1524,7 +1536,7 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
     family: 'openai',
     model: 'fixture-model',
     role: 'ask',
-    effort: 'default',
+    effort: question.effort,
   });
   assert.deepEqual(after.thread.selection, selection);
   assert.deepEqual(after.thread.sessions, thread.thread.sessions);
@@ -4238,6 +4250,47 @@ test('balanced answers an edit using the adapter target at the ask', async (t) =
       resolved?.type === 'permission.resolved' && resolved.choice,
       answered ? 'allow-once' : 'deny',
     );
+  }
+});
+
+test('a policy change leaves ambiguous and persistent-only asks with the person', async (t) => {
+  for (const kind of ['other', 'command', 'edit'] as const) {
+    const inner = editingAdapter([kind === 'other' ? 'edit' : kind], { path: 'net.mjs' }, 'xai');
+    const adapter: ChatAdapter = {
+      family: 'xai',
+      startTurn: (request, emit) =>
+        inner.startTurn(request, (event) => {
+          if (event.type !== 'permission.requested') return emit(event);
+          const options =
+            kind === 'command'
+              ? event.options.filter((o) => o.kind !== 'allow-once')
+              : event.options;
+          const callId = kind === 'edit' ? null : event.callId;
+          emit({ ...event, callId, kind, options });
+        }),
+    };
+    const thread = standalone(t, { adapters: new Map([['xai', adapter]]) });
+    const { store, service, taskId } = thread;
+    t.after(() => service.close());
+    store.transaction(() =>
+      service.configure({ taskId, flightMode: 'manual', permissionPolicy: 'ask' }),
+    );
+    const parked = turnReaches(thread, 'waiting-permission');
+    const idle = settles(thread);
+    thread.send('Go.', pick('xai'));
+    const turn = await parked;
+    const effects: (() => void)[] = [];
+    store.transaction(() => service.configure({ taskId, permissionPolicy: 'allow-all' }, effects));
+    for (const effect of effects.splice(0)) effect();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(thread.read().turns[0].state, 'waiting-permission', kind);
+    const choice = kind === 'other' ? 'allow-thread' : 'deny';
+    store.transaction(() =>
+      service.resolvePermission({ taskId, turnId: turn.id, requestId: 'edit-1', choice }, effects),
+    );
+    for (const effect of effects) effect();
+    await idle;
+    assert.deepEqual(thread.read().thread.grants, []);
   }
 });
 

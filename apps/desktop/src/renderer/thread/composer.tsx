@@ -17,6 +17,7 @@ import {
   type ChatMention,
   type ChatModelSelection,
   type ChatThread,
+  connectionRole,
   crewBuilders,
   type LocalSetup,
   usageStopLine,
@@ -32,6 +33,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -40,8 +42,9 @@ import { ContextGauge } from '../context-gauge.tsx';
 import { lastSeen, observeOpenConnection } from '../local-setup-flow.ts';
 import { provide } from '../palette/actions.ts';
 import { useChatSize } from '../settings/chat-size.ts';
-import { CHARGES_APPLY } from '../settings/connection-view.ts';
+import { CHARGES_APPLY, catalogForRole, type KeptAccount } from '../settings/connection-view.ts';
 import { firstAnswer, flightModes, preferredSelection } from '../settings/preferences.ts';
+import { useCatalog } from '../settings/use-catalog.ts';
 import { SetChip, useSetChip } from './account-set.tsx';
 import { useCrewBilling } from './api-billing.tsx';
 import { type ChipFile, chipOf, FileChips, keepThumbnail } from './attach.tsx';
@@ -49,7 +52,6 @@ import {
   compactThread,
   completeMention,
   importAttachment,
-  readCatalog,
   readPrompts,
   type ThreadSource,
 } from './commands.ts';
@@ -132,6 +134,7 @@ export function Composer({
   source,
   taskId,
   thread,
+  kept = [],
   running,
   meter = null,
   currentFamily,
@@ -155,6 +158,8 @@ export function Composer({
   source: ThreadSource;
   taskId: string | null;
   thread: ChatThread | null;
+  /** The accounts the thread has used and keeps. */
+  kept?: readonly KeptAccount[];
   running: boolean;
   /**
    * What the meter counts for the next message: the stored turns, and the window a turn on a
@@ -193,9 +198,22 @@ export function Composer({
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [files, setFiles] = useState<ComposerFile[]>([]);
   const [dropping, setDropping] = useState(false);
-  const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
+  const [catalogRequest, setCatalogRequest] = useState(0);
+  const { catalog: base, error: catalogError } = useCatalog(source, catalogRequest);
+  const loadCatalog = useCallback(() => setCatalogRequest((count) => count + 1), []);
+  const {
+    read,
+    set,
+    summary: billed,
+  } = useCrewBilling(source, thread, taskId === null, draftBilling);
+  const setChip = useSetChip(source, thread, taskId, draftBilling?.accountSet, kept);
+  const planner = thread && firstAnswer(thread, null);
+  const role = planner ? 'orchestrator' : 'builder';
+  const catalog = useMemo(
+    () => catalogForRole(base, read, set, role, draftBilling?.choices),
+    [base, read, set, role, draftBilling?.choices],
+  );
   const [picking, setPicking] = useState(false);
-  const blocked = unavailable ?? (picking ? 'Saving the model choice.' : null);
   const [note, setNote] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -225,17 +243,6 @@ export function Composer({
     };
   });
 
-  const loadCatalog = useCallback(() => {
-    readCatalog(source, taskId ?? undefined)
-      .then((next) => {
-        setCatalog(next);
-        setNote(null);
-      })
-      .catch((failure: unknown) =>
-        setNote(failure instanceof Error ? failure.message : 'The model list could not be loaded.'),
-      );
-  }, [source, taskId]);
-  useEffect(loadCatalog, [loadCatalog]);
   // The command palette reaches the slash commands through this one function.
   const paletteSlash = useRef(runSlash);
   paletteSlash.current = runSlash;
@@ -243,21 +250,20 @@ export function Composer({
     () => provide('slash', (name, argument) => void paletteSlash.current(name, argument, true)),
     [],
   );
+  // The draft balances both sets against the first sign-ins' windows.
+  const parentCatalog = taskId ? catalog : base;
   useEffect(() => {
-    if (catalog) onCatalog?.(catalog);
-  }, [catalog, onCatalog]);
-  // A model read that ends sends chat.catalog, so the picker shows what it found.
-  useEffect(
-    () =>
-      source.subscribe((event) => {
-        if (event.type === 'chat.catalog') loadCatalog();
-      }),
-    [source, loadCatalog],
-  );
+    if (parentCatalog) onCatalog?.(parentCatalog);
+  }, [parentCatalog, onCatalog]);
   const chosen = thread?.selection ?? composerDefault(thread, catalog, startSelection);
   // Keep the builder on the message. A queued send follows the crew in force when it starts.
-  const planner = thread && firstAnswer(thread, null);
   const next = planner ?? chosen;
+  const { entry, model } = findModel(catalog, next);
+  const unsupported =
+    next?.family === 'openai' &&
+    next.effort === 'persistent' &&
+    !model?.efforts.includes('persistent');
+  const unavailableNow = unavailable ?? (picking ? 'Saving the model choice.' : null);
   // An unfinished @ mention at the caret, or a slash command name at the start of the box.
   const trigger = taskId ? findMentionTrigger(text, caret) : null;
   const triggerQuery = trigger?.query;
@@ -300,10 +306,6 @@ export function Composer({
   const flight = flightModes.find(({ id }) => id === thread?.flightMode) ?? flightModes[0];
   // The crew button names what the Crew tab holds, the named builders included.
   const builders = thread?.crew ? crewBuilders(thread.crew).length : 0;
-  // The crew pill names any API connection a role bills through, so nobody sends on one unseen.
-  // The Crew tab it opens changes the same assignments.
-  const billed = useCrewBilling(source, thread, taskId === null, draftBilling).summary;
-  const setChip = useSetChip(source, thread, taskId, draftBilling?.accountSet);
   // The pill names the thread's stops after its billing. While the box holds text, the next send's
   // forecast for the model and effort it goes to shows under the box as plain text, read again
   // when a turn ends, a stop changes or another model or effort is picked.
@@ -323,10 +325,10 @@ export function Composer({
     source,
     taskId,
     thread,
-    catalog,
+    catalogFor: (action) => catalogForRole(base, read, set, connectionRole(action) ?? 'thread'),
     currentFamily,
     running,
-    blocked,
+    blocked: unavailableNow,
     onOpenCatalog: loadCatalog,
     onNote: setNote,
     question: text.trim(),
@@ -335,6 +337,12 @@ export function Composer({
       drafts.delete(draftKey);
     },
   });
+
+  const blocked =
+    unavailableNow ??
+    (unsupported && !roles.ask
+      ? 'This OpenAI account does not list Persistent for this model. Choose another model or switch accounts.'
+      : null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the box resizes when its text or type size changes
   useEffect(() => {
@@ -600,7 +608,6 @@ export function Composer({
     event.preventDefault();
     attach({ from: 'paste', files: pasted });
   }
-  const { entry, model } = findModel(catalog, next);
   // Only what the selected family's client reported. A client that reported nothing gets no line.
   const delivery = (file: ChipFile) => {
     const how = entry && file.mimeType ? deliveryOf(entry, file.mimeType) : null;
@@ -843,6 +850,7 @@ export function Composer({
               value={setChip.value}
               hand={setChip.hand}
               disabled={running || (draftBilling?.disabled ?? false)}
+              fixed={setChip.fixed}
               onChoose={(set) =>
                 void setChip
                   .choose(set)
@@ -914,9 +922,9 @@ export function Composer({
           {forecastLine}
         </p>
       )}
-      {(blocked ?? notice ?? note) && (
+      {(blocked ?? notice ?? note ?? catalogError) && (
         <p className="th-note th-note-lines" role="status">
-          {blocked ?? notice ?? note}
+          {blocked ?? notice ?? note ?? catalogError}
         </p>
       )}
     </div>

@@ -1131,11 +1131,6 @@ const limitCard = async (page) => {
   await card.waitFor();
   await into(card);
 };
-const limitContinued = async (page) => {
-  await limitCard(page);
-  await button(page, 'Continue on set 2').click();
-  await page.getByText('You chose set 2 after set 1 reached its limits.').waitFor();
-};
 const roleChoices = async (page) => {
   await inspector('Crew')(page);
   await page.getByRole('combobox', { name: 'Builder: Use API billing' }).click();
@@ -1269,7 +1264,6 @@ const touched = [
   ],
   ['accounts-paused', 'accounts-paused', limitCard],
   ['accounts-paused-wait', 'accounts-paused-wait', limitCard],
-  ['accounts-continued', 'accounts-paused', limitContinued],
   ['role-api-billing-choices', 'connections-ready', roleChoices],
   [
     'role-api-billing-assigned',
@@ -1277,7 +1271,7 @@ const touched = [
     async (page) => {
       await roleChoices(page);
       await page.getByRole('option', { name: 'Client work (Anthropic)' }).click();
-      await page.getByText('Provider charges apply.').first().waitFor();
+      await page.getByText('Provider charges may apply.').first().waitFor();
     },
   ],
   // Usage stops: the Crew tab's roles and its stop section, the crew pill with the next send's

@@ -4,6 +4,16 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory.
 
+## Version 1.1.0 candidate
+
+I am preparing 1.1.0. There are no published 1.1.0 installers or checksums yet. The [changelog](../CHANGELOG.md) lists the changes. [Upgrade from 1.0.0](preview.md#upgrade-from-100) covers schema 39 and CLI JSON version 26.
+
+Second accounts remain in Preview. Grok is an ordinary optional provider. [Live acceptance](live-acceptance.md) describes the checks. I have no live [benchmark comparison](bench.md) to report for this build.
+
+On 22 December 2026 I checked the [Google project route](providers.md#google-api-connection) in a signed and notarized Apple Silicon test build at `8f595744`. I confirmed the project was on the Free Tier with billing off. The model lookup only checks access. One text turn on `gemini-3.5-flash-lite` returned the requested sum. CrewKite recorded 749 input and two output tokens. The local budget counted a $0.000230 estimate. The reported charge field stayed empty.
+
+Restart recovered the assignment and reply without another key entry. Disconnect kept the assignment and Check restored access. After Forget and a second restart the connection and assignment were gone. The reply and monthly total stayed. I did not test a paid project.
+
 ## Version 0.4.0
 
 [Version 0.4.0](https://github.com/rjk6831/crewkite/releases/tag/v0.4.0) is tagged `v0.4.0` at `e8829aa0`, tree `5ebe985b`. Recipes can set their own graph, with named builders, assignment rules and checks at each stage. The plan card draws each step and its state. The Design page supports token references and modes, and imports and exports token files. This release also adds usage stops per provider and keeps permission grants with the provider and sign-in that received them. The [changelog](../CHANGELOG.md#040) lists the changes.

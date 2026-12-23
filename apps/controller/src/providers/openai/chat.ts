@@ -369,6 +369,7 @@ const limitsReply = z.object({ ordinaryUsageAllowed: maybe(z.boolean()) });
 // narrow read applied. A build that leaves them out gets the wide fallback.
 const threadReply = z.object({
   thread: z.object({ id: z.string().min(1).max(512) }),
+  model: maybe(z.string()),
   approvalPolicy: z.unknown().optional(),
   reasoningEffort: ChatSetEffortSchema.optional().catch(undefined),
   activePermissionProfile: maybe(z.object({ id: z.string() })),
@@ -1072,7 +1073,7 @@ class OpenAiChatTurn {
               message: 'Codex started a thread without an ID.',
             }),
           );
-        if (!this.policyApplied(thread.data, 'thread/start')) return;
+        if (!this.threadSettingsApplied(thread.data, 'thread/start')) return;
         this.observe(thread.data, profile);
         this.threadId = thread.data.thread.id;
         this.threadEffort = thread.data.reasoningEffort;
@@ -1087,7 +1088,16 @@ class OpenAiChatTurn {
     this.tolerant('thread/resume', resume, (reply) => {
       const thread = 'result' in reply ? threadReply.safeParse(reply.result) : null;
       if (thread?.success) {
-        if (!this.policyApplied(thread.data, 'thread/resume')) return;
+        if (thread.data.thread.id !== session.sessionId)
+          return this.fail(
+            chatFailure({
+              stage: 'session',
+              kind: 'protocol',
+              method: 'thread/resume',
+              message: 'The client resumed a different thread. CrewKite held the message.',
+            }),
+          );
+        if (!this.threadSettingsApplied(thread.data, 'thread/resume')) return;
         this.observe(thread.data, profile);
         this.threadId = thread.data.thread.id;
         this.threadEffort = thread.data.reasoningEffort;
@@ -1144,7 +1154,20 @@ class OpenAiChatTurn {
     );
   }
 
-  private policyApplied(reply: z.infer<typeof threadReply>, method: string): boolean {
+  private threadSettingsApplied(reply: z.infer<typeof threadReply>, method: string): boolean {
+    const { selection } = this.request;
+    if (selection.effort === 'persistent' && reply.model !== selection.model) {
+      this.fail(
+        chatFailure({
+          stage: 'session',
+          kind: 'protocol',
+          method,
+          message:
+            'The client did not confirm the selected model for Persistent. Check the model list.',
+        }),
+      );
+      return false;
+    }
     const wanted = approvalPolicy(this.request);
     if (reply.approvalPolicy === undefined || reply.approvalPolicy === wanted) return true;
     this.fail(
@@ -1933,6 +1956,15 @@ class OpenAiChatTurn {
       });
     if (error?.codexErrorInfo === 'unauthorized')
       return chatFailure({ ...common, kind: 'signed-out', message: 'Codex is not signed in.' });
+    if (
+      error?.message ===
+      `The '${this.request.selection.model}' model is not supported when using Codex with a ChatGPT account.`
+    )
+      return chatFailure({
+        ...common,
+        kind: 'model-unavailable',
+        message: 'This OpenAI account cannot use the selected model.',
+      });
     // A text-only turn gets badRequest for other reasons, so only a turn that sent images or
     // audio names the files.
     if (error?.codexErrorInfo === 'badRequest' && this.media.length)

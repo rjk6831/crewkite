@@ -7,8 +7,6 @@ import {
   type ChatThread,
   CONNECTION_COPY,
   type Connection,
-  chosenSetLine,
-  continueOnSetLabel,
   routeFor,
 } from '@crewkite/contracts';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -25,7 +23,6 @@ import {
 } from '../usage-presentation.ts';
 import {
   configureThread,
-  continueOnAccount,
   handoffThread,
   readCatalog,
   setApiBudget,
@@ -60,7 +57,7 @@ export function LimitOfferCard({
 
   useEffect(() => {
     let active = true;
-    readCatalog(source, taskId).then(
+    readCatalog(source, taskId, 'builder').then(
       (value) => active && setCatalog(value),
       (failure: unknown) =>
         active && setProblem(reason(failure, 'The provider list could not be read.')),
@@ -178,39 +175,33 @@ type SetPause = NonNullable<ChatThread['setPause']>;
 /**
  * The last item of the thread after every provider in its set reached a limit. It names each
  * capped account with its reset and links to the provider's own usage page. The thread paused
- * with its checkpoint, so nothing runs until I choose: Continue on the other set, Wait for reset
- * or a provider by hand. Continue is offered only when the other set has an account with room.
- * After a continue the card reads the line the handoff leaves. The parent keys it by turn.
+ * with its checkpoint, so nothing runs until I choose Wait for reset or a provider by hand. It
+ * never offers the other set (ADR 0084). The parent keys it by turn.
  */
 export function SetPauseCard({
   source,
   taskId,
   set,
   pause,
-  chosen,
   startAt,
   handoffMode,
-  onContinued,
 }: {
   source: ThreadSource;
   taskId: string;
-  /** The set the thread ran on when it paused. */
+  /** The set the thread runs on. */
   set: AccountSet;
-  pause: SetPause | null;
-  /** The set the person moved to, once they did. */
-  chosen: AccountSet | null;
+  pause: SetPause;
   startAt?: ChatThread['startAt'];
   handoffMode?: ChatThread['handoffMode'];
-  onContinued: (set: AccountSet) => void;
 }) {
-  const [busy, setBusy] = useState<AccountSet | ChatFamily | 'wait' | null>(null);
+  const [busy, setBusy] = useState<ChatFamily | 'wait' | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
   const [byHand, setByHand] = useState(false);
   useEffect(() => {
     if (!byHand || catalog) return;
     let active = true;
-    readCatalog(source, taskId).then(
+    readCatalog(source, taskId, 'builder').then(
       (value) => active && setCatalog(value),
       (failure: unknown) =>
         active && setProblem(reason(failure, 'The provider list could not be read.')),
@@ -220,13 +211,6 @@ export function SetPauseCard({
     };
   }, [byHand, catalog, source, taskId]);
 
-  if (chosen !== null)
-    return (
-      <section className="th-row th-offer" aria-label="Account set">
-        <p role="status">{chosenSetLine(chosen)}</p>
-      </section>
-    );
-  if (!pause) return null;
   const capped = new Set(pause.capped.map(({ family }) => family));
   const choices = catalog
     ? [...capped]
@@ -238,25 +222,16 @@ export function SetPauseCard({
         )
     : [];
 
-  async function run<T>(key: typeof busy, step: () => Promise<T>, fallback: string) {
+  async function run(key: typeof busy, step: () => Promise<unknown>, fallback: string) {
     setBusy(key);
     setProblem(null);
     try {
-      return await step();
+      await step();
     } catch (failure) {
       setProblem(reason(failure, fallback));
-      return undefined;
     } finally {
       setBusy(null);
     }
-  }
-  async function carryOn(other: AccountSet) {
-    const done = await run(
-      other,
-      () => continueOnAccount(source, taskId, other),
-      'The thread did not move.',
-    );
-    if (done) onContinued(other);
   }
   return (
     <section className="th-row th-offer" aria-label="Every provider in this set reached its limit">
@@ -276,16 +251,6 @@ export function SetPauseCard({
         })}
       </ul>
       <div className="th-offer-options">
-        {pause.other !== null && (
-          <button
-            type="button"
-            className="th-offer-option"
-            disabled={busy !== null}
-            onClick={() => void carryOn(pause.other as AccountSet)}
-          >
-            {continueOnSetLabel(pause.other)}
-          </button>
-        )}
         {startAt ? (
           <button
             type="button"
@@ -445,7 +410,7 @@ export function BudgetStopCard({
   useEffect(() => {
     if (open !== 'hand' || catalog) return;
     let active = true;
-    readCatalog(source, taskId).then(
+    readCatalog(source, taskId, 'builder').then(
       (value) => active && setCatalog(value),
       (failure: unknown) =>
         active && setProblem(reason(failure, 'The provider list could not be read.')),

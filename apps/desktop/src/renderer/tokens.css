@@ -29,6 +29,7 @@
   --family-anthropic: #f0917c;
   --family-google: #9aa2ec;
   --family-local: #e8c56e;
+  --persistent: #bea1ed;
   /* The wordmark letters are white on the dark sidebar. The kite tail uses the same ink. */
   --wordmark: #fff;
   --kite-muted: 0.72;
@@ -61,6 +62,7 @@
   --family-anthropic: #b4482f;
   --family-google: #3d45a0;
   --family-local: #7a5d10;
+  --persistent: #71449c;
   /* The wordmark letters are this navy on the light sidebar. The kite tail uses the same ink. */
   --wordmark: #152e5a;
   --kite-muted: 0.6;

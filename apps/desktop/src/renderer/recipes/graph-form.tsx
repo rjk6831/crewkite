@@ -1,4 +1,5 @@
 import {
+  type ChatCatalogRead,
   type GraphPolicy,
   MAX_LANE_FIXES,
   MAX_LANE_ROUNDS,
@@ -10,11 +11,15 @@ import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef } from 'react';
 import { Select } from '../select.tsx';
 import { FamilyMark } from '../thread/family-mark.tsx';
+import { effortLabel } from '../thread/model-groups.ts';
+import { effortMark, findModel } from '../thread/model-picker.tsx';
 import '../thread/subagents.css';
 import {
   challengeWords,
   difficultyWords,
   dryRun,
+  finalLabels,
+  finalSteps,
   fixByWords,
   graphCosts,
   graphPolicy,
@@ -24,6 +29,7 @@ import {
   type Stage,
   setChallenge,
   setFallback,
+  setFinalEffort,
   setFix,
   setReviews,
   setRules,
@@ -59,10 +65,12 @@ function Problems({ id, lines }: { id: string; lines: readonly Problem[] }) {
 }
 
 export function GraphFields({
+  catalog,
   draft,
   change,
   problems,
 }: {
+  catalog: ChatCatalogRead | null;
   draft: PlanRecipe;
   change: Change;
   problems: readonly Problem[];
@@ -197,6 +205,42 @@ export function GraphFields({
           </p>
           <Problems id={`${ids}-graph.challenge-problem`} lines={lines('graph.challenge')} />
         </div>
+        {finalSteps.map((step) => {
+          if (step === 'review' && draft.shape === 'report') return null;
+          if (step === 'challenge' && policy.challenge !== 'end') return null;
+          const member =
+            step === 'review'
+              ? (policy.reviewer ?? policy.builders[0]?.selection)
+              : policy.challenger;
+          const saved = draft.graph?.final?.[step]?.effort;
+          const levels = findModel(catalog, member ?? null).model?.efforts ?? [];
+          const options = new Set(saved ? [...levels, saved] : levels);
+          const id = `${ids}-final-${step}`;
+          return (
+            <div className="rc-row" key={step}>
+              <label className="rc-label" htmlFor={id}>
+                {finalLabels[step]} effort
+              </label>
+              <span className="rc-controls">
+                <Select
+                  id={id}
+                  value={saved ?? ''}
+                  optionIcon={effortMark}
+                  onChange={({ target }) =>
+                    change((next) => setFinalEffort(next, step, target.value || null))
+                  }
+                >
+                  <option value="">Crew default</option>
+                  {[...options].map((level) => (
+                    <option key={level} value={level}>
+                      {effortLabel(level)}
+                    </option>
+                  ))}
+                </Select>
+              </span>
+            </div>
+          );
+        })}
       </section>
 
       <section className="rc-section" aria-labelledby={`${ids}-assign`}>
@@ -468,9 +512,17 @@ export function GraphFields({
 }
 
 /** The draft's graph run on the sample plan, worked out again on every edit with no model call. */
-export function DryRun({ recipe, label }: { recipe: PlanRecipe; label: ModelLabel }) {
+export function DryRun({
+  recipe,
+  label,
+  catalog,
+}: {
+  recipe: PlanRecipe;
+  label: ModelLabel;
+  catalog: ChatCatalogRead | null;
+}) {
   const ids = useId();
-  const { rows, accept, total } = dryRun(recipe);
+  const { rows, closing, accept, total } = dryRun(recipe, catalog ?? undefined);
   return (
     <section className="rc-steps" aria-labelledby={`${ids}-dry`}>
       <h4 id={`${ids}-dry`}>Dry run</h4>
@@ -494,11 +546,33 @@ export function DryRun({ recipe, label }: { recipe: PlanRecipe; label: ModelLabe
                   {row.taker.selection.model
                     ? label(row.taker.selection.family, row.taker.selection.model)
                     : 'No model picked'}
+                  , effort {row.taker.selection.effort}
                 </span>
               )}
               {row.local && <span className="rc-note">{row.local}</span>}
               <span className="rc-note">
                 {row.checks} Up to {row.turns} {row.turns === 1 ? 'turn' : 'turns'}.
+              </span>
+            </span>
+          </li>
+        ))}
+        {closing.map(({ step, selection }, index) => (
+          <li key={step}>
+            <span className="rc-step-number" aria-hidden="true">
+              {rows.length + index + 1}
+            </span>
+            <span className="rc-step-body">
+              <span>{step === 'fix' ? 'Closing fix' : finalLabels[step]}</span>
+              <span className="rc-step-model">
+                <FamilyMark family={selection.family} />
+                {label(selection.family, selection.model)}, effort {selection.effort}
+              </span>
+              <span className="rc-note">
+                {step === 'fix'
+                  ? 'One turn if there are findings.'
+                  : recipe.shape === 'report'
+                    ? 'One turn.'
+                    : 'Up to 2 turns if the findings count needs a retry.'}
               </span>
             </span>
           </li>

@@ -101,6 +101,7 @@ test('Solo reviews a real edit at xhigh, fixes it on the builder and checks the 
   assert.match(review.systemContext, /total 2/);
   assert.deepEqual(review.selection, { ...builder, effort: 'xhigh' });
   assert.deepEqual(repair.selection, builder);
+  assert.match(repair.prompt, /Person \[instruction\]:\nInclude tax\.$/);
   assert.match(repair.prompt, /Tax is missing/);
   assert.deepEqual(
     read.thread.checks?.runs.map((run) => [run.command, run.exitCode, run.tail]),

@@ -368,6 +368,9 @@
 .th-set-option:disabled {
   opacity: 0.6;
 }
+.th-set-fixed {
+  white-space: nowrap;
+}
 .th-set-hand {
   max-width: 120px;
   margin-left: var(--space-2);

@@ -1,5 +1,6 @@
 import {
   beforeRun,
+  type ChatCatalogRead,
   type ChatCrew,
   type ChatPlanState,
   type ChatThread,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { readRecipe, readThreadRun } from '../recipes/commands.ts';
+import { useCatalog } from '../settings/use-catalog.ts';
 import type { ThreadSource } from '../thread/commands.ts';
 import {
   chartPolicy,
@@ -383,18 +385,19 @@ function usePlanGraph(
   own: readonly string[],
   turns: readonly PlanTurn[],
   size: GraphLayout['size'],
+  catalog: ChatCatalogRead | null,
 ) {
   const { plan, crew, checks, flightMode } = thread;
   const policy = useMemo(
     () =>
       stagePolicy(
-        chartPolicy(plan, crew, recipe),
+        chartPolicy(plan, crew, recipe, catalog ?? undefined),
         checks?.items ?? [],
         own,
         plan.slices,
         resolvedGraphSlices(plan, turns),
       ),
-    [plan, crew, recipe, checks?.items, own, turns],
+    [plan, crew, recipe, checks?.items, own, turns, catalog],
   );
   // A full chart keeps a line for the slice count once a plan of several slices has started.
   const counts = size === 'full' && plan.slices.length > 1 && !beforeRun(plan);
@@ -442,7 +445,12 @@ export function PlanChart({
   const items = thread.checks?.items;
   const fallback = useMemo(() => items?.map((item) => item.command) ?? NO_COMMANDS, [items]);
   const own = run.state !== 'read' ? NO_COMMANDS : run.recorded !== null ? fallback : run.own;
-  const { layout, states } = usePlanGraph(thread, recipe, own, turns, size);
+  const { catalog } = useCatalog(
+    thread.crew.tiered || recipe?.final ? source : undefined,
+    taskId,
+    taskId,
+  );
+  const { layout, states } = usePlanGraph(thread, recipe, own, turns, size, catalog);
   if (run.state === 'reading') return <p className="gc-note">Reading the recipe run's graph.</p>;
   if (run.state === 'failed') return <p className="gc-note is-gap">{run.reason}</p>;
   return (

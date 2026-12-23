@@ -26,7 +26,7 @@ CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
 
 Local model benchmarking is ongoing. On our multi-file coding task, CrewKite has not yet demonstrated repeatable end-to-end completion with the tested 20B model at 8K context.
 
-In CrewKite 1.0.0, five words name the parts of a project's setup:
+I use five names for the parts of a project's setup.
 
 - Context: project notes for every turn, plus writing rules and the project's design system for turns that write.
 - Hooks: the project's checks, which run after each writing turn and again at Accept.
@@ -43,6 +43,12 @@ A recipe is the file in the project that saves a graph with its hooks and its lo
 
 A crew can work a large request in slices. In the Full crew preset an orchestrator model reads the request and proposes a plan of up to 8 slices. The controller checks the plan and assigns each slice using the graph's rules. Local takes a slice only when a crew role uses Local and the slice fits its context. Any model can read what another did through read-only thread tools.
 
+## Changes in 1.1.0
+
+I can keep two subscription accounts for each of OpenAI and Anthropic in Preview. A thread starts on Set 1 by default. On a plan I can pick a different set for each lane before it runs. Usage groups the accounts and API budgets by provider. A [monthly budget](docs/providers.md#api-budgets) stops the next send once recorded spend reaches the limit. A running turn can still take the total over it.
+
+Grok is an optional provider with no Preview label. Enabling it includes automatic weekly allowance reads through the client, even if the old usage switch was off. [Provider setup](docs/providers.md) describes the fallback when the client has no reading.
+
 ## Install
 
 Download the [latest release](https://github.com/rjk6831/crewkite/releases/latest) and check it against `SHA256SUMS` with `shasum -a 256` on macOS or `sha256sum` on Linux.
@@ -51,7 +57,7 @@ Download the [latest release](https://github.com/rjk6831/crewkite/releases/lates
 - Ubuntu and Debian: [crewkite_amd64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_amd64.deb) or [crewkite_arm64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_arm64.deb), then `sudo apt install ./crewkite_amd64.deb`.
 - Fedora: [crewkite.x86_64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.x86_64.rpm) or [crewkite.aarch64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.aarch64.rpm), then `sudo dnf install ./crewkite.x86_64.rpm`.
 
-Linux is a preview. The [release ledger](docs/releases.md) records package and platform checks for each release. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. Before opening 1.0.0 on an existing home, [quit 0.4.0 and back up the home](docs/preview.md#upgrade-from-040). Directory-preview import waits for a later release.
+Linux is a preview. The [release ledger](docs/releases.md) records package and platform checks for each release. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. Before opening 1.1.0 on an existing home, [quit 1.0.0 and back up the home](docs/preview.md#upgrade-from-100). Directory-preview import waits for a later release.
 
 From source:
 
@@ -71,7 +77,7 @@ OpenAI compatibility follows its protocol checks and replies; version 0.133.0 in
 
 ## Platforms
 
-- macOS on Apple silicon runs all four families.
+- macOS on Apple silicon runs OpenAI, Anthropic, Google and Local. [Grok Build](docs/providers.md#grok-build) is an optional provider.
 - Linux x64 and arm64 run OpenAI, Anthropic and Local in a preview. Google, task writers, formatting and verification stay on macOS for now.
 - Windows does not run CrewKite yet.
 
@@ -81,7 +87,7 @@ CrewKite's safety rests on POSIX behavior. Each provider client runs in its own 
 
 ## Plans per family
 
-CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite never falls back to paid API billing. The subscription routes for OpenAI and Anthropic stop a turn with a message when their client is signed in with an API key, because that bills per token. API billing runs only through an API connection you add and assign to a thread or a crew role, and [billing connections](docs/providers.md#billing-connections) says how. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
+CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite never falls back to paid API billing. The subscription routes for OpenAI and Anthropic stop a turn with a message when their client is signed in with an API key, because that bills per token. API billing runs only through an API connection you add and assign to a thread or a crew role, and [billing connections](docs/providers.md#billing-connections) says how. The [Google API connection](docs/providers.md#google-api-connection) accepts free and paid projects where permitted. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
 
 | Family | Account | Plan facts |
 |--------|---------|------------|
@@ -96,10 +102,10 @@ Google permits third-party interfaces to its unmodified agent over ACP. Connect 
 
 ## Roadmap
 
-The [roadmap](docs/roadmap.md) tracks work after 1.0.0. Checklist work for loops and report runs are in the build and switched off.
+The [roadmap](docs/roadmap.md) tracks work after 1.1.0. Checklist work for loops and report runs are in the build and switched off.
 
-- A Google API route inside Google's terms, and the full model list for Anthropic.
-- Grok (xAI) as the other choice for the G row. Grok's own coding client speaks the same protocol as the Google route and signs in with your xAI subscription, so it would bring a fourth subscription family to Linux and to people who skip the Google route. It ships after I review xAI's terms and qualify Grok on macOS and Linux.
+- Check the [Google API connection](docs/providers.md#google-api-connection) on a paid project and qualify the full model list for Anthropic.
+- Qualify Grok Build live on macOS and Linux.
 - Windows, once the port above is done.
 - Google on Linux, plus Linux task writers, formatting and verification.
 - Large repository work off the controller's main thread, and per-hunk review for large files.
@@ -120,7 +126,7 @@ Raymond J. Kraft
 
 ## Principles
 
-- Qualify official clients on their supported subscription path. Cloud-provider authentication stays with those clients, and CrewKite never reads or stores a provider credential. The one secret it can keep is the token of a model runtime on this device, only when I turn on Remember the Local token, and Forget removes it. CrewKite never falls back to paid API billing on its own.
+- Qualify official clients on their supported subscription path. Subscription sign-ins stay with those clients. The packaged Mac app saves a separate Google project key in Keychain. Local can save a token with my permission. CrewKite never falls back to paid API billing on its own.
 - Report usage as observed. A gauge needs a real denominator, a source and a timestamp. Unknown is a valid state.
 - Keep authority in code. Prompts and model output cannot grant permissions, raise limits or accept results.
 - Preserve your source. Writers work in scratch copies. Results land as new local branches only.

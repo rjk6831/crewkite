@@ -4,28 +4,33 @@ import {
   type ChatAdmission,
   type ChatFamily,
   type ChatRole,
+  ChatTurnSchema,
   CONNECTION_COPY,
   type Command,
   type CommandResult,
   type Connection,
+  type ConnectionAssignment,
   type ConnectionFamily,
   type ConnectionRole,
   type ConnectionsRead,
+  countedMicros,
   MAX_CONNECTIONS,
   routeFor,
   type Spend,
   SpendSchema,
 } from '@crewkite/contracts';
 import type { Store } from '../store/index.ts';
+import { ACCOUNT_KEPT, accountsRan } from './account-routes.ts';
 
 // Billing connections (ADR 0056). Each family has its own route: its subscription sign-in, or
 // Local, which bills nothing. An API connection runs a turn only for the thread or the role the
 // person assigned it to. The catalog never counts one as connected, so no ranking, default or
-// preselect reaches it, and an automatic move never lands on one. The client keeps the
-// credential; nothing here holds a key.
+// preselect reaches it, and an automatic move never lands on one. The connection records hold no keys.
 
 type Refusal = Extract<ChatAdmission, { outcome: 'refused' }>;
 const NEXT = 'Reconnect it in Settings, or clear its assignment for this thread or role.';
+// A second account the thread has used cannot be cleared (ADR 0084).
+const NEXT_ACCOUNT = 'Reconnect it in Settings, or choose another provider.';
 
 /**
  * Why a turn may not start on this connection, or null when it may. The mode the client last
@@ -42,7 +47,12 @@ export function connectionRefusal(
     outcome: 'refused',
     reason: 'provider-not-ready',
     message,
-    next: NEXT,
+    next:
+      connection.backend === 'google-api'
+        ? 'Run crewkite connections for the Google API sign-in block, or clear the assignment.'
+        : api
+          ? NEXT
+          : NEXT_ACCOUNT,
   });
   if (!modes.includes(connection.billingMode))
     return refused(
@@ -59,16 +69,33 @@ export function connectionRefusal(
 }
 
 /**
- * What one spend counts against an API budget, in millionths of a US dollar: what the client
- * reported plus what it or a price table estimated. Stopping on a generous estimate is the safer
- * error, so an estimate counts in full. A turn nobody priced counts nothing, since nobody knows
- * its cost, and an amount in another currency counts nothing for the same reason.
+ * The subscription accounts a thread has used on a provider, null for the first sign-in. Its own
+ * turns come before a plan's lanes, the newest first.
  */
-export function countedMicros(spend: Spend | null): number {
-  const usd = (part: { amountMicros: number; currency: string } | null | undefined) =>
-    part?.currency === 'USD' ? part.amountMicros : 0;
-  return spend ? addMicros(usd(spend.reported), usd(spend.estimated)) : 0;
+function usedAccounts(store: Store, taskId: string, family: ChatFamily): (string | null)[] {
+  const turns = store.db
+    .prepare(
+      "SELECT body FROM chat_turns WHERE task_id=? AND json_extract(body,'$.selection.family')=? ORDER BY json_extract(body,'$.slice') IS NULL DESC, sequence DESC",
+    )
+    .all(taskId, family)
+    .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)));
+  return accountsRan(turns, (id) => store.connection(id))
+    .filter((value) => value.subscription)
+    .map((value) => (value.account === 'primary' ? null : value.account));
 }
+
+/**
+ * The account that keeps a thread from moving a provider to `target` by hand, or undefined when
+ * the move is free. Once a thread has used a provider it keeps that provider's account (ADR 0084),
+ * so a limit there never turns into more of the same provider. A provider the thread has not used
+ * takes either account.
+ */
+export const otherUsedAccount = (
+  store: Store,
+  taskId: string,
+  family: ChatFamily,
+  target: string | null,
+) => usedAccounts(store, taskId, family).find((account) => account !== target);
 
 /** A spend with any amount in another currency turned into one more unreported turn. */
 function inUsd(spend: Spend): Spend {
@@ -257,6 +284,7 @@ export class ConnectionsRefused extends Error {
     | 'connection-family'
     | 'second-account-unavailable'
     | 'second-account-taken'
+    | 'account-kept'
     | 'not-api-connection';
   next: string;
   constructor(reason: ConnectionsRefused['reason'], next: string) {
@@ -271,6 +299,8 @@ export class ConnectionsRefused extends Error {
  * connection's own profile folder and never touches a sign-in CrewKite does not own.
  */
 export type ConnectionClient = {
+  projectKeysAvailable?: () => boolean;
+  forgetProjectKey?: (id: string) => void;
   /** Makes the profile folder, private to the person, before anyone signs in there. */
   prepare: (connection: Connection) => void;
   /** The line the person runs in their own terminal to sign the profile in. No key passes here. */
@@ -289,6 +319,8 @@ export type ConnectionClient = {
    */
   sameAsPrimary?: (connection: Connection) => Promise<boolean>;
 };
+
+type PrimaryLabel = { connectionId: string; identity?: string; epoch: number };
 
 /**
  * The connection records and the person's assignments. Keeping a connection, assigning it and
@@ -325,11 +357,54 @@ export class Connections {
     this.dropGrants = deps.dropGrants ?? (() => {});
   }
 
+  // The first sign-in has no connection row. Its label lasts only for this controller session.
+  private readonly primary = new Map<ConnectionFamily, PrimaryLabel>();
+
+  forgetPrimary(family: ConnectionFamily) {
+    this.primary.delete(family);
+  }
+
+  async comparePrimary(
+    family: ConnectionFamily,
+    connectionId: string,
+    second: string | null | undefined,
+    read: () => Promise<{ identity?: string | null; subscription: boolean }>,
+  ): Promise<boolean> {
+    this.primary.delete(family);
+    if (!second) return false;
+    // A reconnect during the read drops this row. A late result can only fill the old row.
+    const row: PrimaryLabel = {
+      connectionId,
+      epoch: this.store.usageEpoch(family),
+    };
+    if (!this.store.signedOut(family)) this.primary.set(family, row);
+    const { identity, subscription } = await read();
+    if (!identity) return false;
+    const same = identity.toLowerCase() === second.toLowerCase();
+    if (!same && subscription && identity.length <= 320) row.identity = identity;
+    return same;
+  }
+
+  private primaryIdentities(connections: Connection[]) {
+    const labels: NonNullable<ConnectionsRead['primaryIdentities']> = {};
+    for (const [family, row] of this.primary) {
+      if (
+        !row.identity ||
+        row.epoch !== this.store.usageEpoch(family) ||
+        this.store.signedOut(family)
+      )
+        continue;
+      if (connections.some((c) => c.connectionId === row.connectionId && c.readiness === 'ready'))
+        labels[family] = row.identity;
+    }
+    return labels;
+  }
+
   /**
    * The connections, the given thread's assignments, the spend on each API connection and this
    * month's budgets. Spend comes from the turns that ran there, in every thread.
    */
-  read(taskId?: string): ConnectionsRead {
+  read(taskId?: string, desktop = false): ConnectionsRead {
     if (taskId !== undefined && !this.store.get('task', taskId))
       throw new ConnectionsRefused('task-not-found', 'Choose a registered thread.');
     const connections = this.store.connections();
@@ -365,7 +440,7 @@ export class Connections {
     // The person can run a connection's sign-in line again at any time. One that cannot be built
     // leaves only its own line out.
     const loginLines = connections.flatMap((connection) => {
-      if (connection.billingMode === 'local' || connection.backend !== 'native-client') return [];
+      if (connection.billingMode === 'local') return [];
       try {
         return [{ connectionId: connection.connectionId, line: this.client.loginLine(connection) }];
       } catch {
@@ -374,7 +449,15 @@ export class Connections {
     });
     const usage = this.store.connectionUsage();
     const budgets = readBudgets(this.store, connections, this.now(), this.timeZone);
-    return { connections, assignments, spend, loginLines, usage, budgets };
+    return {
+      connections,
+      assignments,
+      spend,
+      loginLines,
+      usage,
+      budgets,
+      ...(desktop && !taskId ? { primaryIdentities: this.primaryIdentities(connections) } : {}),
+    };
   }
 
   /**
@@ -402,7 +485,7 @@ export class Connections {
    * second account, as for the first sign-in (ADR 0051). Restoring never starts work.
    */
   add(
-    family: ConnectionFamily,
+    family: ConnectionFamily | 'google',
     label: string | undefined,
     billingMode: 'subscription' | 'api' = 'api',
   ) {
@@ -412,7 +495,10 @@ export class Connections {
         'connections-full',
         `CrewKite keeps at most ${MAX_CONNECTIONS} connections. Forget one first.`,
       );
-    if (billingMode === 'subscription' && !this.client.secondAccount?.(family))
+    if (
+      billingMode === 'subscription' &&
+      (family === 'google' || !this.client.secondAccount?.(family))
+    )
       throw new ConnectionsRefused(
         'second-account-unavailable',
         'A second account is not available for this provider in this build.',
@@ -422,16 +508,21 @@ export class Connections {
       all.some((value) => value.family === family && value.billingMode === 'subscription')
     )
       throw new ConnectionsRefused('second-account-taken', CONNECTION_COPY.secondAccountTaken);
+    if (family === 'google' && !this.client.projectKeysAvailable?.())
+      throw new ConnectionsRefused(
+        'profile-unavailable',
+        'Add a Google project key in the packaged Mac app with Keychain available.',
+      );
     const connectionId = this.id();
     const prefix = billingMode === 'api' ? 'api' : 'account';
     const connection: Connection = {
       connectionId,
       family,
-      backend: 'native-client',
+      backend: family === 'google' ? 'google-api' : 'native-client',
       billingMode,
       profileId: `${prefix}-${connectionId.slice(4).toLowerCase()}`,
       ...(label ? { label } : {}),
-      keepConnected: billingMode === 'subscription',
+      keepConnected: billingMode === 'subscription' || family === 'google',
       readiness: 'needs-attention',
       proofGeneration: 0,
       observedMode: null,
@@ -567,17 +658,58 @@ export class Connections {
   /** Only the person's explicit choice reaches here. The contract refuses any other consent. */
   assign(taskId: string, role: ConnectionRole, connectionId: string) {
     this.thread(taskId);
-    const { family } = this.find(connectionId);
+    const { family, billingMode } = this.find(connectionId);
+    if (
+      billingMode === 'subscription' &&
+      otherUsedAccount(this.store, taskId, family, connectionId) !== undefined
+    )
+      throw new ConnectionsRefused(...ACCOUNT_KEPT);
     this.store.putConnectionAssignment({ taskId, role, family, connectionId }, this.now());
   }
 
+  /** Takes the person's assignments off, and refuses when every one of them stays. */
   unassign(taskId: string, role: ConnectionRole, family?: ChatFamily) {
     this.thread(taskId);
+    const held = this.store
+      .connectionAssignments(taskId)
+      .filter((row) => row.role === role && (!family || row.family === family));
+    if (held.length && !held.filter((row) => this.release(row)).length)
+      throw new ConnectionsRefused(...ACCOUNT_KEPT);
+  }
+
+  /**
+   * Takes one assignment off. With none on the thread below it, the next turn would run on the
+   * first sign-in, so a second account the thread has used stays, and an API connection gives its
+   * place back to that account. Returns false when the assignment stays.
+   */
+  private release(row: ConnectionAssignment): boolean {
+    const { taskId, role, family } = row;
+    const below =
+      role !== 'thread' &&
+      this.store
+        .connectionAssignments(taskId)
+        .some((other) => other.role === 'thread' && other.family === family);
+    const used = below ? [] : usedAccounts(this.store, taskId, family);
+    if (used.includes(row.connectionId)) return false;
     this.store.deleteConnectionAssignments(taskId, role, family);
+    if (used[0])
+      this.store.putConnectionAssignment(
+        { taskId, role, family, connectionId: used[0] },
+        this.now(),
+      );
+    return true;
+  }
+
+  setShowOnRail(connectionId: string, choice: boolean | null) {
+    const connection = this.find(connectionId);
+    if (choice === null) delete connection.showOnRail;
+    else connection.showOnRail = choice;
+    this.put(connection);
   }
 
   setKeepConnected(connectionId: string, keepConnected: boolean): Connection {
-    return this.put({ ...this.find(connectionId), keepConnected });
+    const connection = this.find(connectionId);
+    return this.put({ ...connection, keepConnected });
   }
 
   /**
@@ -618,6 +750,24 @@ export class Connections {
    */
   forget(connectionId: string, effects: (() => void)[]) {
     const connection = this.find(connectionId);
+    if (connection.backend === 'google-api') {
+      try {
+        if (!this.client.forgetProjectKey) throw Error();
+        this.client.forgetProjectKey(connectionId);
+      } catch {
+        throw new ConnectionsRefused(
+          'profile-unavailable',
+          'Could not remove the Google key. Unlock Keychain and retry Forget in the packaged Mac app.',
+        );
+      }
+    }
+    // A thread that used a second account under this API connection goes back to that account.
+    if (connection.billingMode === 'api')
+      for (const { task_id } of this.store.db
+        .prepare('SELECT DISTINCT task_id FROM connection_assignments WHERE connection_id=?')
+        .all(connectionId))
+        for (const row of this.store.connectionAssignments(task_id as string))
+          if (row.connectionId === connectionId) this.release(row);
     this.store.deleteConnection(connectionId);
     this.dropGrants(connectionId);
     effects.push(() => {
@@ -703,6 +853,7 @@ export type ConnectionsCommand = Extract<
       | 'AddConnection'
       | 'AssignConnection'
       | 'UnassignConnection'
+      | 'SetShowOnRail'
       | 'SetKeepConnected'
       | 'DisconnectConnection'
       | 'ForgetConnection'
@@ -719,6 +870,7 @@ export const connectionMutations = [
   'AddConnection',
   'AssignConnection',
   'UnassignConnection',
+  'SetShowOnRail',
   'SetKeepConnected',
   'DisconnectConnection',
   'ForgetConnection',
@@ -735,12 +887,19 @@ export function connectionsCommand(
   connections: Connections,
   command: ConnectionsCommand,
   effects: (() => void)[],
+  activeRoutes?: () => ConnectionsRead['activeRoutes'],
 ): CommandResult {
   try {
     if (command.command === 'ReadConnections')
       return {
         outcome: 'applied',
-        data: { kind: 'connections', ...connections.read(command.payload.taskId) },
+        data: {
+          kind: 'connections',
+          ...(command.actor?.kind === 'desktop' && !command.payload.taskId
+            ? { activeRoutes: activeRoutes?.() ?? [] }
+            : {}),
+          ...connections.read(command.payload.taskId, command.actor?.kind === 'desktop'),
+        },
       };
     if (command.command === 'AddConnection')
       return {
@@ -762,6 +921,8 @@ export function connectionsCommand(
       );
     else if (command.command === 'UnassignConnection')
       connections.unassign(command.payload.taskId, command.payload.role, command.payload.family);
+    else if (command.command === 'SetShowOnRail')
+      connections.setShowOnRail(command.payload.connectionId, command.payload.showOnRail);
     else if (command.command === 'SetKeepConnected')
       connections.setKeepConnected(command.payload.connectionId, command.payload.keepConnected);
     else if (command.command === 'DisconnectConnection')

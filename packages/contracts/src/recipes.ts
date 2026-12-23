@@ -6,6 +6,7 @@ import {
   type ChatCrewRole,
   ChatCrewRoleSchema,
   ChatCrewSchema,
+  ChatEffortSchema,
   ChatFamilySchema,
   ChatHandoffModeSchema,
   ChatPermissionPolicySchema,
@@ -208,7 +209,11 @@ const checkStage = z.array(line(500)).max(MAX_PLAN_RECIPE_CHECKS);
  * checks: the checks of the slice gate, the merge and Accept. A stage left out runs every enabled
  * check, and an empty list runs none.
  */
+const finalEffort = z.strictObject({ effort: ChatEffortSchema });
 export const PlanRecipeGraphSchema = z.strictObject({
+  final: z
+    .strictObject({ review: finalEffort.optional(), challenge: finalEffort.optional() })
+    .optional(),
   steps: z
     .strictObject({
       review: z.strictObject({ rounds: z.number().int().min(0).max(MAX_LANE_ROUNDS) }).optional(),

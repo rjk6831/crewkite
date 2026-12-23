@@ -25,11 +25,13 @@ import { previewLoginLine } from './providers/preview-sign-in.ts';
 // none with a reading, accounts-mismatch an Anthropic one whose client reports an API key,
 // accounts-duplicate an OpenAI one that Check sign-in refuses as the first account again,
 // accounts-hand a reviewer set to account 2 on a thread that runs on set 1, accounts-set-two a
-// thread on set 2, and accounts-paused and accounts-paused-wait the limit card with and without a
-// set to continue on. Nothing leaves the window.
+// thread that ran on OpenAI account 1 and went to Anthropic account 2, and accounts-paused and
+// accounts-paused-wait the limit card with both resets known and with one missing. Nothing leaves
+// the window.
 
 const connectionId = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
-const profileOf = (id: string) => `api-${id.slice(4).toLowerCase()}`;
+const profileOf = (id: string, subscription = false) =>
+  `${subscription ? 'account' : 'api'}-${id.slice(4).toLowerCase()}`;
 // The client's read takes a moment, so Checking sign-in shows the way it does in the app.
 const CHECK_MS = 600;
 
@@ -71,7 +73,7 @@ function secondRecord(family: 'openai' | 'anthropic', n: number, now: string): C
     family,
     backend: 'native-client',
     billingMode: 'subscription',
-    profileId: profileOf(connectionId(n)),
+    profileId: profileOf(connectionId(n), true),
     keepConnected: true,
     readiness: 'ready',
     proofGeneration: 1,
@@ -201,7 +203,7 @@ const ACCOUNT_THREADS: Record<string, Partial<ChatThread>> = {
         { family: 'openai', account: 1, resetsAt: in_(100) },
         { family: 'anthropic', account: 1, resetsAt: in_(130) },
       ],
-      other: 2,
+      other: null,
     },
   },
   'accounts-paused-wait': {
@@ -233,7 +235,27 @@ export function connectionsPreview(
   const spend = initial?.spend ?? [];
   let budgets = initial?.budgets;
   let added = connections.length;
+  let seedSecond = named === 'accounts-set-two';
+  const setAccounts = (taskId: string, set: AccountSet) => {
+    for (const { family, connectionId } of connections.filter(isSecond)) {
+      const held = assignments.find(
+        (row) => row.taskId === taskId && row.family === family && row.role === 'thread',
+      );
+      if (held && held.connectionId !== connectionId) continue;
+      if (held) assignments = assignments.filter((row) => row !== held);
+      if (set === 2) assignments.push({ taskId, role: 'thread', family, connectionId });
+    }
+  };
   const read = (taskId: unknown): ConnectionsRead => {
+    if (seedSecond && typeof taskId === 'string') {
+      seedSecond = false;
+      assignments.push({
+        taskId,
+        role: 'thread',
+        family: 'anthropic',
+        connectionId: connectionId(12),
+      });
+    }
     // accounts-hand: the reviewer runs on the second OpenAI account while the thread is on set 1.
     const second = connections.find((value) => value.family === 'openai' && isSecond(value));
     if (named === 'accounts-hand' && typeof taskId === 'string' && second && !assignments.length)
@@ -246,13 +268,19 @@ export function connectionsPreview(
       spend: spend.filter((row) =>
         connections.some((value) => value.connectionId === row.connectionId),
       ),
-      // OpenAI signs its second account in from the app, so only the other rows carry a line.
-      loginLines: connections
-        .filter((value) => !(isSecond(value) && value.family === 'openai'))
-        .map((value) => ({
-          connectionId: value.connectionId,
-          line: previewLoginLine(value.family, value.profileId, isSecond(value)),
-        })),
+      ...(accounts && !taskId
+        ? {
+            primaryIdentities: Object.fromEntries(
+              connections
+                .filter((row) => isSecond(row) && row.readiness === 'ready')
+                .map((row) => [row.family, `first.${row.family}@example.com`]),
+            ),
+          }
+        : {}),
+      loginLines: connections.map((value) => ({
+        connectionId: value.connectionId,
+        line: previewLoginLine(value.family, value.profileId, isSecond(value)),
+      })),
       usage: structuredClone(usage),
       ...(budgets ? { budgets: structuredClone(budgets) } : {}),
     };
@@ -272,6 +300,8 @@ export function connectionsPreview(
     return applied();
   };
   return {
+    /** The account the demo thread's Anthropic turn runs on, undefined for the first sign-in. */
+    turnConnection: named === 'accounts-set-two' ? connectionId(12) : undefined,
     // A builder on Anthropic and a reviewer on OpenAI, so each role offers its own family's.
     thread: tandem
       ? ({
@@ -311,7 +341,7 @@ export function connectionsPreview(
             family,
             backend: 'native-client',
             billingMode: subscription ? 'subscription' : 'api',
-            profileId: profileOf(next),
+            profileId: profileOf(next, subscription),
             ...(typeof payload.label === 'string' ? { label: payload.label } : {}),
             keepConnected: subscription,
             readiness: 'needs-attention',
@@ -387,14 +417,16 @@ export function connectionsPreview(
             ? new Promise((resolve) => setTimeout(() => resolve(applied()), CHECK_MS))
             : gone;
         case 'SetShowOnRail':
-          return change(id, { showOnRail: payload.showOnRail === true });
+          return change(id, {
+            showOnRail: payload.showOnRail === null ? undefined : payload.showOnRail === true,
+          });
         case 'SetCreditSpending':
           // Only a second account's own switch is answered here. The family's goes to the catalog.
           return typeof id === 'string'
             ? change(id, { creditSpending: payload.allowed === true })
             : null;
         case 'AssignAccountSet':
-        case 'ContinueOnAccount':
+          setAccounts(String(payload.taskId), payload.set as AccountSet);
           return applied({ set: payload.set as AccountSet });
         case 'SetApiBudget':
           if (!budgets?.connections.some((row) => row.connectionId === id)) return gone;

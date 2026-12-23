@@ -7,6 +7,7 @@ import {
   type ConnectionAssignment,
   ConnectionSchema,
   ConnectionsReadSchema,
+  countedMicros,
   routeFor,
   SetApiBudgetCapPayloadSchema,
   SetApiBudgetPayloadSchema,
@@ -166,4 +167,16 @@ test('a budget or a cap is a positive whole amount, and null clears it', () => {
     );
     assert.equal(SetApiBudgetCapPayloadSchema.safeParse({ usdMicros }).success, expected, name);
   }
+});
+
+test('a budget counts USD estimates in full and caps the sum at a safe integer', () => {
+  const reported = { amountMicros: 10, currency: 'USD' };
+  const estimated = { ...reported, basis: 'price-table' as const, at: '2026-12-15T00:00:00.000Z' };
+  const spend = { reported, estimated, unreportedTurns: 1 };
+  assert.equal(countedMicros(spend), 20);
+  assert.equal(countedMicros({ ...spend, reported: { ...reported, currency: 'EUR' } }), 10);
+  assert.equal(
+    countedMicros({ ...spend, reported: { ...reported, amountMicros: Number.MAX_SAFE_INTEGER } }),
+    Number.MAX_SAFE_INTEGER,
+  );
 });

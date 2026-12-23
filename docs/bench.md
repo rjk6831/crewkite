@@ -119,7 +119,7 @@ The question I want answered is what the crew buys over one subscription on its 
 |---------------|-------|
 | One subscription alone | One provider, one account, one thread. No handoff. |
 | The crew | Several providers, with the crew's roles and automatic handoff on a limit. One account per provider. |
-| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Only I move a running thread to set 2, with Continue on set 2 or by choosing the set. A recipe I wrote can name set 2 for its runs. A plan lane's set is mine to choose on the plan card before Run. The bench follows that rule: a live run asks me before it moves a thread to set 2 and sends Continue only on my yes. |
+| The crew with a second account | The crew above, with a second OpenAI and a second Anthropic account in account set 2 ([ADR 0075](adr/0075-a-second-subscription-account-per-provider.md)). Every thread starts on set 1, and a limit never moves it to set 2 ([ADR 0084](adr/0084-a-thread-keeps-the-account-it-has-used.md)). The second accounts take no turns here until the runner can start a thread on set 2. |
 | Local | One model on this machine through the Local route. |
 
 Each configuration is one or more run files with the same `--configuration` name. `pnpm bench compare <run.json>...` reads the files and prints a separate row for each combination of configuration and writing rules. I read these columns together.
@@ -185,8 +185,8 @@ Configuration: crew-two-accounts
 Crew bench crew, flight mode glide, automatic handoff on a limit:
   builder    openai <model id> high. Set 1: OpenAI account 1, the first sign-in, set 2: OpenAI account 2
   reviewer   anthropic <model id> high. Set 1: Anthropic account 1, the first sign-in, set 2: Anthropic account 2
-Account set 2 is OpenAI account 2 and Anthropic account 2. The run checks that each one the crew uses is ready in the home when it starts, and refuses to start when one is not.
-Choice: When every provider in set 1 is at a limit and set 2 has room, the runner asks you in the terminal and sends Continue on set 2 only when you answer yes. The record says person.
+Account set 2 is OpenAI account 2 and Anthropic account 2. The run checks that each one the crew uses is ready in the home when it starts, and refuses to start when one is not. Every thread runs on set 1 and pauses when its providers reach a limit, so set 2 takes no turn.
+Choice: none. The runner sends nothing for the person.
 Home: /Users/me/bench-home
 Permission policy: allow-edits
 Launches: 2, each a new thread on set 1, in this order.
@@ -194,7 +194,7 @@ Launches: 2, each a new thread on set 1, in this order.
   cli-typed-model-id: builder on OpenAI account 1, reviewer on Anthropic account 1
 ```
 
-Each thread starts on set 1. In `crew-two-accounts`, when every provider in set 1 is at a limit and set 2 has room, the thread holds a set pause, and [ADR 0075](adr/0075-a-second-subscription-account-per-provider.md) leaves the move to my click. A live run asks me on the terminal, `<task>: every provider in set 1 is at a limit. Continue on set 2? [y/N]`, and sends Continue on set 2 only when I answer yes. It asks at most once for each task and only about set 2. Any other answer, a closed input and an input that is not a terminal leave the task at the limit, recorded as failed. Ctrl+C at the prompt stops the run. The stall then includes the time I took to answer. It writes my yes under `choices` with the source `person`, and the rule in the run's `crew.choiceRule`. It sends nothing else for me: no choice of set at the start, no move back to set 1 and no credit switch. In `crew` there is no second account to move to, so a task with every provider at its limit ends there, unsolved, and the runner does not wait for a reset.
+Each thread starts on set 1 and stays there. When every provider in the set is at a limit, the task ends unsolved. The runner does not wait for a reset. It sends nothing for me: no choice of set and no credit switch.
 
 A crew run records these for each task:
 
@@ -204,10 +204,10 @@ A crew run records these for each task:
 - wall time, time inside turns, with overlapping lane time counted once;
 - `stalls`, one for each limit: the account that reached it, the reset time the provider gave, the start, and the end. A stall starts when a turn ends on a limit and ends when the next turn starts. When no turn starts, it ends when the run stops waiting and says `run-ended`;
 - `crew.turns`, every turn, including the lanes, with its slice and step where present, role, provider, model, effort, account (1 is the first sign-in, 2 the second account), state, stop reason, time and tokens;
-- `crew.handoffs`, every change of account after a limit, with the turn it followed and whether the controller made it on its own, I did with a yes (`person`), or a scripted run did (`scripted-click`);
-- `crew.choices`, each Continue on set 2 the run sent, with who answered.
+- `crew.handoffs`, every change of account after a limit, with the turn it followed. The controller makes each one on its own, so `how` is `automatic`. An older run file can say `person` or `scripted-click`;
+- `crew.choices`, an empty list. An older run file names each move to set 2 it sent and who answered.
 
-`--scripted` with a crew configuration builds the same crew on scripted OpenAI and Anthropic clients, with a scripted second account for each when the configuration has them, and needs no crew file. Its limits follow a made-up pattern over the order of the tasks, repeating every four: no limit, OpenAI account 1 capped, both first sign-ins capped, and every first sign-in capped for the reviewer step only. When a scripted turn hits its limit, the runner writes a 0% weekly reading for that first sign-in, as the provider's own reading would show, so the controller does not pick it again. Nobody is there to answer the set 2 question, so a scripted run answers yes for me and records `scripted-click`. The run file and the table say scripted, `compare` labels the row scripted and counts the scripted set 2 clicks in its label, and the numbers say nothing about any model.
+`--scripted` with a crew configuration builds the same crew on scripted OpenAI and Anthropic clients, with a scripted second account for each when the configuration has them, and needs no crew file. Its limits follow a made-up pattern over the order of the tasks, repeating every four: no limit, OpenAI account 1 capped, both first sign-ins capped, and every first sign-in capped for the reviewer step only. When a scripted turn hits its limit, the runner writes a 0% weekly reading for that first sign-in, as the provider's own reading would show, so the controller does not pick it again. The run file and the table say scripted, `compare` labels the row scripted, and the numbers say nothing about any model.
 
 ## Results
 

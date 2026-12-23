@@ -340,17 +340,20 @@ export function useWorkspace() {
   const navigationFailed = useCallback(() => setNavigationStale(true), []);
   useEffect(() => {
     let active = true;
-    void refresh().catch((failure: unknown) => {
-      if (active) {
-        if (!source?.onNotice && !source?.onConnection) {
-          connectionState.current = 'offline';
-          setConnection('offline');
+    // The desktop replays its connection state on subscribe. Its first connected notice starts
+    // the read even if the controller was already running when this window opened.
+    if (!source?.onNotice)
+      void refresh().catch((failure: unknown) => {
+        if (active) {
+          if (!source?.onConnection) {
+            connectionState.current = 'offline';
+            setConnection('offline');
+          }
+          setTransportError(
+            failure instanceof Error ? failure.message : 'The controller could not be reached.',
+          );
         }
-        setTransportError(
-          failure instanceof Error ? failure.message : 'The controller could not be reached.',
-        );
-      }
-    });
+      });
     const unsubscribe = source?.subscribe((value) => {
       if (!active) return;
       // The open thread reads streamed output itself. Re-reading the workspace per delta would flood
@@ -564,7 +567,7 @@ export function useWorkspace() {
   const reconnect = async () => {
     setTransportError(null);
     try {
-      if (source?.reconnect) await source.reconnect();
+      if (connectionState.current !== 'connected' && source?.reconnect) await source.reconnect();
       await refresh();
     } catch (failure) {
       setTransportError(
@@ -573,7 +576,7 @@ export function useWorkspace() {
     }
   };
   return {
-    source,
+    source: header ? source : undefined,
     snapshot,
     detailStale,
     header,

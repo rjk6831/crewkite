@@ -8,6 +8,7 @@ import { createTestIds } from '../../../../packages/testkit/src/index.ts';
 import { installedTools } from '../../../controller/src/store/controller-fixture.ts';
 import { runCli } from '../main.ts';
 import { startScriptedController } from '../scripted-controller.ts';
+import { planEfforts } from './recipes.ts';
 
 function capture() {
   const seen = { out: '', err: '' };
@@ -47,6 +48,21 @@ const recipe = (name: string): PlanRecipe => ({
   trigger: { kind: 'manual' },
   budget: null,
   work: null,
+});
+
+test('recipe show keeps the slice reviewer effort when closing steps set their own', () => {
+  const body = recipe('Review');
+  body.schema = 2;
+  body.crew.members.push(
+    { role: 'reviewer', selection: { ...pick, effort: 'medium' } },
+    { role: 'challenger', selection: pick },
+  );
+  body.graph = { final: { review: { effort: 'xhigh' }, challenge: { effort: 'high' } } };
+  const lines = planEfforts(body.crew, body);
+  assert.ok(lines.includes('Slice review  medium'));
+  assert.ok(lines.includes('Final review  xhigh'));
+  assert.ok(lines.includes('Challenge  high'));
+  assert.ok(lines.includes('Closing fix  default'));
 });
 
 test('recipe list, show and run print the table lines and refuse an unknown or ambiguous name', {
@@ -128,6 +144,10 @@ test('recipe list, show and run print the table lines and refuse an unknown or a
       'Crew',
       '  orchestrator  Anthropic  model-b  default',
       '  builder  Anthropic  model-b  default',
+      '',
+      '  Slice fix  default',
+      '  Final review  default',
+      '  Closing fix  default',
       '',
       'Checks',
       '  node --test',

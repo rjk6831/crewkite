@@ -13,6 +13,7 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
   let failed = false;
   let generation = 0;
   let lastChange: { value: unknown } | undefined;
+  const running = new Set<string>();
   let lastEndedTurn: string | undefined;
   let unsubscribeEvents: (() => void) | undefined;
   const listeners = new Set<() => void>();
@@ -46,14 +47,38 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
       listeners.add(listener);
       if (listeners.size === 1) {
         connectionReads.add(refresh);
+        // The CLI can change the key or its assignment while the terminal has focus.
+        globalThis.window?.addEventListener('focus', refresh);
         unsubscribeEvents = source?.subscribe((event) => {
           if (
-            event.type !== 'chat.turn' ||
-            !event.payload.endedAt ||
-            event.payload.id === lastEndedTurn
-          )
+            event.type === 'chat.catalog' &&
+            snapshot?.connections.some(
+              (connection) =>
+                connection.billingMode === 'subscription' &&
+                connection.family === event.payload.family,
+            )
+          ) {
+            void refresh();
             return;
-          lastEndedTurn = event.payload.id;
+          }
+          if (event.type !== 'chat.turn') return;
+          const turn = event.payload;
+          if (turn.endedAt) {
+            if (turn.id === lastEndedTurn) return;
+            lastEndedTurn = turn.id;
+            running.delete(turn.id);
+          } else {
+            // Only the workspace rail needs a read on launch. A permission reply can
+            // return the same turn to running many times.
+            if (
+              taskId ||
+              turn.state !== 'running' ||
+              running.has(turn.id) ||
+              !snapshot?.connections.some((connection) => connection.billingMode === 'api')
+            )
+              return;
+            running.add(turn.id);
+          }
           void refresh();
         });
       }
@@ -61,12 +86,14 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
         listeners.delete(listener);
         if (listeners.size > 0) return;
         connectionReads.delete(refresh);
+        globalThis.window?.removeEventListener('focus', refresh);
         unsubscribeEvents?.();
         unsubscribeEvents = undefined;
         generation += 1;
         snapshot = null;
         failed = false;
         lastChange = undefined;
+        running.clear();
         lastEndedTurn = undefined;
       };
     },

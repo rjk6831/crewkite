@@ -405,6 +405,7 @@ export function createPreviewSource(): DesktopSource {
         },
         taskId,
         taskId === fixtures.task.id && named !== 'handoff',
+        connections.turnConnection,
       );
       scripts.set(taskId, script);
       // ?preview=1&state=handoff starts an empty thread on OpenAI, whose window is used up, so a

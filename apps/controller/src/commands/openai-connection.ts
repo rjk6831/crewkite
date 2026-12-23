@@ -28,9 +28,22 @@ type SignIn = {
   settled: boolean;
 };
 type Running = { stop: () => void; result: Promise<unknown> };
+type UsageAttempt = {
+  at: number;
+  epoch: number;
+  owner: string | number;
+  running?: Promise<void>;
+};
 type Held = {
+  models?: {
+    connectionId: string;
+    epoch: number;
+    owner: string | number;
+    sha256: string;
+    rows: NonNullable<Awaited<ReturnType<typeof readHomeUsage>>>['models'];
+  };
   signIns: Map<string, SignIn>;
-  reads: Map<string, { at: number; running?: Promise<void> }>;
+  reads: Map<string, UsageAttempt>;
   /** The identity each connection's home last reported, for the duplicate check. */
   identities: Map<string, string | null>;
   /** Every client this file started that has not ended, so closing the controller stops them. */
@@ -103,10 +116,14 @@ export class OpenAiConnectionCommands {
     const read = await this.readOpenAiHome(connection);
     if (!read) return;
     const current = this.store.connection(connection.connectionId);
-    const identity = read.identity ?? undefined;
+    const identity = read.mode === 'subscription' ? (read.identity ?? undefined) : undefined;
     heldFor(this).identities.set(connection.connectionId, identity ?? null);
-    if (current && read.mode === 'subscription' && identity && identity !== current.identity)
-      this.store.transaction(() => this.store.putConnection({ ...current, identity }, this.now()));
+    if (current && identity !== current.identity) {
+      const { identity: _old, ...rest } = current;
+      this.store.transaction(() =>
+        this.store.putConnection({ ...rest, ...(identity ? { identity } : {}) }, this.now()),
+      );
+    }
     return read.mode;
   }
 
@@ -118,9 +135,10 @@ export class OpenAiConnectionCommands {
   async openAiSameAsPrimary(this: Controller, connection: Connection): Promise<boolean> {
     if (connection.family !== 'openai' || connection.billingMode !== 'subscription') return false;
     const own = heldFor(this).identities.get(connection.connectionId);
-    if (!own) return false;
-    const primary = await this.readOpenAiHome(null);
-    return !!primary?.identity && primary.identity === own;
+    return this.connections().comparePrimary('openai', connection.connectionId, own, async () => {
+      const status = await this.readOpenAiHome(null);
+      return { identity: status?.identity, subscription: status?.mode === 'subscription' };
+    });
   }
 
   /**
@@ -320,13 +338,27 @@ export class OpenAiConnectionCommands {
         continue;
       if (only && !only.includes(connection.connectionId)) continue;
       const last = state.reads.get(connection.connectionId);
+      const epoch = this.store.signInEpoch(connection.connectionId);
+      const owner = this.store.usageOwner(connection);
+      const sameAccount = last?.epoch === epoch && last.owner === owner;
       if (last?.running) {
-        reads.push(last.running);
+        // A new sign-in gets its own read after the old client releases the folder.
+        reads.push(
+          sameAccount
+            ? last.running
+            : last.running.then(() =>
+                this.refreshOpenAiConnectionUsage('connect', [connection.connectionId]),
+              ),
+        );
         continue;
       }
       const wait = trigger === 'interval' ? INTERVAL_MS : trigger === 'turn' ? COOLDOWN_MS : 0;
-      if (last && Date.parse(this.now()) - last.at < wait) continue;
-      const entry: { at: number; running?: Promise<void> } = { at: Date.parse(this.now()) };
+      if (sameAccount && Date.parse(this.now()) - last.at < wait) continue;
+      const entry: UsageAttempt = {
+        at: Date.parse(this.now()),
+        epoch,
+        owner,
+      };
       entry.running = this.readOpenAiConnectionUsage(connection)
         .catch(() => {})
         .finally(() => {
@@ -338,7 +370,22 @@ export class OpenAiConnectionCommands {
     return Promise.all(reads).then(() => {});
   }
 
+  /** A different account or client must finish its own read before the picker offers models. */
+  secondOpenAiList(this: Controller, sha256: string | undefined) {
+    const found = held.get(this)?.models;
+    if (!found || found.sha256 !== sha256) return;
+    const current = this.store.connection(found.connectionId);
+    if (
+      current?.readiness !== 'ready' ||
+      this.store.signInEpoch(found.connectionId) !== found.epoch ||
+      this.store.usageOwner(current) !== found.owner
+    )
+      return;
+    return { connectionId: found.connectionId, models: found.rows };
+  }
+
   async readOpenAiConnectionUsage(this: Controller, connection: Connection) {
+    const epoch = this.store.signInEpoch(connection.connectionId);
     const directory = mkdtempSync(join(this.home, 'openai-usage-'));
     try {
       const launch = this.openAiHomeLaunch(connection, directory);
@@ -348,16 +395,31 @@ export class OpenAiConnectionCommands {
         spawn: this.options.openAiUsageSpawn,
         onHandle: (handle) => keep(this, handle),
       });
-      if (!read || this.closed || !this.store.connection(connection.connectionId)) return;
+      if (!read || this.closed) return;
+      const current = this.store.connection(connection.connectionId);
+      if (
+        current?.readiness !== 'ready' ||
+        this.store.usageOwner(current) !== this.store.usageOwner(connection) ||
+        this.store.signInEpoch(connection.connectionId) !== epoch
+      )
+        return;
       const readAt = this.now();
-      this.store.transaction(() =>
+      this.store.transaction(() => {
         this.store.putConnectionUsage(
           connection.connectionId,
           connectionUsageWindows(read.windows, readAt),
           readAt,
           read.credits && { ...read.credits, observedAt: readAt },
-        ),
-      );
+        );
+      });
+      heldFor(this).models = {
+        connectionId: connection.connectionId,
+        epoch,
+        owner: this.store.usageOwner(current),
+        sha256: launch.sha256,
+        rows: read.models,
+      };
+      this.clientCardChanged('openai');
       // A turn on this account closes its usage pair on this reading, whatever read asked for it.
       this.sweepTurnUsage();
     } finally {

@@ -52,7 +52,12 @@ const withStop = (stops: UsageStops | undefined, edit: StopEdit): UsageStops => 
   ...(edit.stop ? [{ family: edit.family, ...edit.stop }] : []),
 ];
 
-export function createThreadScript(bus: PreviewBus, taskId: string, seeded: boolean) {
+export function createThreadScript(
+  bus: PreviewBus,
+  taskId: string,
+  seeded: boolean,
+  connectionId?: string,
+) {
   const failedTurn = mint('trn');
   const openTurn = mint('trn');
   let thread: ChatThread = {
@@ -161,6 +166,7 @@ export function createThreadScript(bus: PreviewBus, taskId: string, seeded: bool
         rules: null,
         designSystem: null,
         spend: null,
+        ...(connectionId ? { connectionId } : {}),
       },
     );
     thread = {

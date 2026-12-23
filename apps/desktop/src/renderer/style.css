@@ -492,6 +492,11 @@ kbd {
   margin-top: auto;
   padding-bottom: var(--space-5);
 }
+.nav-settings {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .nav-item {
   display: flex;
   align-items: center;
@@ -830,6 +835,9 @@ kbd {
 }
 .family-mark-letter {
   grid-column: 2;
+}
+.family-mark.is-connect .family-mark-letter {
+  grid-column: 1 / -1;
 }
 .family-mark-x {
   font-size: 70%;

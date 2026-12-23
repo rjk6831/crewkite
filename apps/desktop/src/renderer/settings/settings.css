@@ -138,6 +138,10 @@
   border-radius: var(--radius-5);
   background: var(--surface);
 }
+.st-card[id]:focus {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
 .st-card-head {
   display: flex;
   align-items: center;
@@ -544,17 +548,18 @@
   gap: var(--space-4);
   min-width: 0;
 }
-/* A long label or identity is cut here and read in full in its title. */
+/* A long label is cut here and read in full in its title. */
 .st-truncate {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Two accounts can share a long prefix. Keep the domain visible. */
 .st-identity {
-  display: inline-block;
-  max-width: 60%;
-  vertical-align: bottom;
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .st-capped {
   color: var(--amber);
@@ -574,6 +579,11 @@
   gap: var(--space-5);
   padding: var(--space-7) 0;
   border-top: 1px solid var(--border);
+}
+.st-connection[id]:focus {
+  outline: 2px solid var(--text);
+  outline-offset: var(--space-3);
+  border-radius: var(--radius-2);
 }
 .st-connection:first-child {
   padding-top: 0;
@@ -609,6 +619,31 @@
 .st-controls .st-connection-label {
   width: var(--st-select-width);
   max-width: 100%;
+}
+.st-rail-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+.st-api-total {
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.st-api-total .st-hint {
+  margin: var(--space-1) 0 0;
+}
+.st-api-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.st-api-amount[data-tone="warning"] {
+  color: var(--amber);
+}
+.st-api-amount[data-tone="limit"] {
+  color: var(--red);
 }
 /* A budget field: the dollar sign before a short amount, and a note under the whole row. */
 .st-money {

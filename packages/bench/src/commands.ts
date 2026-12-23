@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import {
   CHAT_KNOWN_EFFORTS,
@@ -62,27 +61,6 @@ Task files, run files and the table are described in docs/bench.md.
 `;
 
 class UsageError extends Error {}
-
-/**
- * Asks one question on the terminal. Anything but y or yes answers no, and so does an input that
- * is not a terminal or that closes before an answer, since readline never settles a question on
- * a closed input. Ctrl+C closes the question and runs `interrupt`.
- */
-async function askAtTerminal(question: string, interrupt: () => void): Promise<boolean> {
-  if (!process.stdin.isTTY) return false;
-  const lines = createInterface({ input: process.stdin, output: process.stdout });
-  const closed = new Promise<string>((resolve) => lines.once('close', () => resolve('')));
-  lines.once('SIGINT', () => {
-    lines.close();
-    interrupt();
-  });
-  try {
-    const answer = await Promise.race([lines.question(question).catch(() => ''), closed]);
-    return /^y(es)?$/i.test(answer.trim());
-  } finally {
-    lines.close();
-  }
-}
 
 function load(folders: readonly string[]): Task[] {
   const tasks = folders.flatMap((folder) => loadTasks(folder));
@@ -377,9 +355,6 @@ export async function main(
         selection,
         ...(setup ? { crew: setup } : {}),
         ...(values.home ? { home: resolve(values.home) } : {}),
-        ...(setup?.secondAccounts && !values.scripted
-          ? { confirm: (question: string) => askAtTerminal(question, interrupt) }
-          : {}),
         tasks: picked.tasks,
         ...(!direct ? { rules } : {}),
         repeat,

@@ -10,8 +10,9 @@ import {
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { Folder, PanelRight } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
+import { catalogForRole } from '../settings/connection-view.ts';
 import {
   applyDraft,
   composerPick,
@@ -25,11 +26,11 @@ import {
   startCrew,
 } from '../settings/preferences.ts';
 import { focusSettingsCard } from '../settings/provider-card.tsx';
-import { useClock } from '../settings/use-catalog.ts';
+import { useClock, useConnections } from '../settings/use-catalog.ts';
 import type { DesktopCommand } from '../source.ts';
 import { FAMILY_DISPLAY_ORDER, railFamilies, railWaiting } from '../usage-presentation.ts';
 import { useDraftAccountSet } from './account-set.tsx';
-import { configureThread, importAttachment, type ThreadSource } from './commands.ts';
+import { importAttachment, type ThreadSource } from './commands.ts';
 import { Composer, type ComposerHandle, composerDefault, type SendInput } from './composer.tsx';
 import { type DraftBilling, draftSendGate, sendDraftMessage } from './draft-billing.ts';
 import { EmptyThread } from './empty-thread.tsx';
@@ -124,6 +125,7 @@ function taskPayload(projectId: string, message: string, names: readonly string[
 export function NewThread({
   source,
   createTask,
+  created,
   projects,
   projectId,
   onProject,
@@ -138,6 +140,7 @@ export function NewThread({
   refresh,
 }: {
   source: ThreadSource;
+  created: RefObject<Task | null>;
   createTask: (
     input: DesktopCommand,
   ) => Promise<{ outcome: string; entity?: unknown; reason?: string; next?: string }>;
@@ -158,14 +161,11 @@ export function NewThread({
   localSetup?: LocalSetup | null;
   refresh?: () => Promise<WorkspaceState>;
 }) {
-  // A send that fails after the task exists keeps the task, so a retry does not create a second one.
-  const created = useRef<Task | null>(null);
   const composer = useRef<ComposerHandle>(null);
-  const [catalog, setCatalog] = useState<ChatCatalogRead | null>(null);
+  const [base, setCatalog] = useState<ChatCatalogRead | null>(null);
   // The side panel can edit the draft until the first message goes through.
   const [draft, setDraft] = useState<DraftSettings>(() => draftSettings());
   const pending = useMemo(() => draftThread(draft), [draft]);
-  const configured = useRef<DraftSettings | null>(null);
   const [sendGate] = useState(draftSendGate);
   const [sending, setSending] = useState(false);
   const [finished, setFinished] = useState<FirstSend | null>(null);
@@ -182,7 +182,12 @@ export function NewThread({
     });
   }
   // The composer and the Crew tab read and change the same choices.
-  const accountSet = useDraftAccountSet(source, catalog);
+  const accountSet = useDraftAccountSet(source, base);
+  const connections = useConnections(source, null);
+  const catalog = useMemo(
+    () => catalogForRole(base, connections, accountSet.value, 'builder', billing),
+    [base, connections, accountSet.value, billing],
+  );
   const draftBilling = {
     choices: billing,
     onChange: changeBilling,
@@ -269,14 +274,10 @@ export function NewThread({
       created.current = saved.data;
     }
     const { id: taskId, title } = created.current;
-    if (configured.current !== draft) {
-      const patches = draftConfigure(draft);
-      // A rejected send can leave the task on Glide or a more permissive policy.
-      // On retry, send even the defaults the person switched back to.
-      if (retry) patches[0] = { ...draft, selection: draft.selection ?? undefined };
-      for (const patch of patches) await configureThread(source, { taskId, ...patch });
-      configured.current = draft;
-    }
+    const patches = draftConfigure(draft);
+    // A rejected send can leave the task on Glide or a more permissive policy.
+    // On retry, send even the defaults the person switched back to.
+    if (retry) patches[0] = { ...draft, selection: draft.selection ?? undefined };
     const stored: ChatAttachment[] = [];
     for (const item of files)
       stored.push(item.file ?? (await importAttachment(source, taskId, item.path ?? '')));
@@ -284,7 +285,8 @@ export function NewThread({
       source,
       { taskId, text, files: stored, ...(selection ? { selection } : {}) },
       billing,
-      accountSet.value,
+      retry || accountSet.value === 2 ? accountSet.value : null,
+      patches,
     );
     setFinished({
       task: { id: taskId, title, projectId: project.id },
@@ -312,7 +314,6 @@ export function NewThread({
                   const next = event.target.value;
                   if (sendGate.pending() || next === projectId) return;
                   created.current = null;
-                  configured.current = null;
                   setBilling(null);
                   onProject(next);
                 }}

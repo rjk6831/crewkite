@@ -187,6 +187,8 @@ export const crewBuilderSchema = <S extends z.ZodType>(selection: S) =>
  */
 export const ChatCrewSchema = z
   .strictObject({
+    /** A built-in template. A saved crew with the same display name keeps its own routing. */
+    tiered: z.literal(true).optional(),
     name: z.string().min(1).max(60),
     members: z
       .array(
@@ -1028,15 +1030,13 @@ export const ChatThreadSchema = z.strictObject({
   handoffMode: ChatSavedHandoffModeSchema.default('most-left'),
   /** The account set the thread runs on. Missing reads as set 1, as on every 1.0.0 thread. */
   accountSet: AccountSetSchema.optional(),
-  /**
-   * When the person last chose the thread's set. An automatic move never lands on the sibling of
-   * an account a turn ran on after this time. Missing counts every turn.
-   */
+  /** When the person last chose the thread's set. Missing on a thread that never left set 1. */
   accountSetAt: timestamp.optional(),
   /**
    * Every provider in the thread's set reached a limit, so the thread paused with its checkpoint.
-   * The limit card names each capped account and its reset. `other` is the set the card offers,
-   * null when no account there has room. It clears when a turn starts.
+   * The limit card names each capped account and its reset. It clears when a turn starts. `other`
+   * is null, since a limit never offers the other set (ADR 0084). An older build wrote the set its
+   * card offered, so a saved pause can still name one.
    */
   setPause: z
     .strictObject({
@@ -1432,8 +1432,8 @@ export const ChatBranchStatusSchema = z.strictObject({
 });
 export type ChatBranchStatus = z.infer<typeof ChatBranchStatusSchema>;
 /**
- * Why a thread moved. `chosen-set` is the person's Continue on the other account set after every
- * provider in the thread's set reached a limit. Only that command records it.
+ * Why a thread moved. `chosen-set` is a move to the other account set at a limit, which an older
+ * build offered. Nothing records it now, and a saved thread can still hold it.
  */
 export const ChatHandoffReasonSchema = z.enum(['manual', 'limit', 'chosen-set']);
 export type ChatHandoffReason = z.infer<typeof ChatHandoffReasonSchema>;
@@ -1524,6 +1524,7 @@ export const AskChatFamilyPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   family: ChatFamilySchema,
   model: short.optional(),
+  effort: ChatEffortSchema.optional(),
   question: z.string().trim().min(1).max(65_536),
   /**
    * A side question that was refused, failed or stopped. The new attempt answers the same stored
@@ -1792,13 +1793,37 @@ export const SetCreditSpendingPayloadSchema = z.strictObject({
   allowed: z.boolean(),
   connectionId: id('con').optional(),
 });
-/** Turns the Grok preview on or off and records the one-time acknowledgment. */
+/**
+ * Turns Grok on or off. Enabling is enough: there is no separate acknowledgment. Older clients
+ * still send `acknowledged`, which is accepted and ignored.
+ */
 export const SetXaiPreviewPayloadSchema = z.strictObject({
   enabled: z.boolean(),
-  acknowledged: z.boolean(),
+  acknowledged: z.boolean().optional(),
 });
 /** Connect runs initialize, cached_token and session/new. It sends no prompt. */
 export const ConnectXaiPayloadSchema = z.strictObject({});
+
+const meteredTally = z.strictObject({
+  turns: z.number().int().min(0),
+  tokens: z.number().int().min(0),
+  ms: z.number().int().min(0),
+  /** Cost in the client's ticks, 1e10 to the dollar. Null when no turn reported a cost. */
+  costTicks: z.number().int().min(0).nullable(),
+  /** Some turns in the tally reported no token count, so `tokens` leaves them out. */
+  tokensPartial: z.boolean().optional(),
+  /** Some turns in the tally reported no cost, so `costTicks` leaves them out. */
+  costPartial: z.boolean().optional(),
+});
+/** Turns, billed tokens, time and cost CrewKite counted itself on a family's own turns. */
+export const ChatMeteredSchema = z.strictObject({
+  /** Since local midnight. */
+  today: meteredTally,
+  /** The last 7 days. */
+  week: meteredTally,
+  lastTurnTicks: z.number().int().min(0).nullable(),
+});
+export type ChatMetered = z.infer<typeof ChatMeteredSchema>;
 
 export const ChatCatalogEntrySchema = z.strictObject({
   family: ChatFamilySchema,
@@ -1849,6 +1874,8 @@ export const ChatCatalogEntrySchema = z.strictObject({
   needsConnect: z.boolean().optional(),
   /** The last turn's stats on this family, for the rail and the Local card. */
   lastTurnStats: ChatTurnStatsSchema.nullable().optional(),
+  /** CrewKite's own count of this family's turns. Grok only, where the plan may go unread. */
+  metered: ChatMeteredSchema.optional(),
   /**
    * MIME patterns such as `image/*` or `application/pdf` the client reports it takes natively.
    * Null when the client reports nothing.
@@ -1881,6 +1908,14 @@ export const ChatCatalogEntrySchema = z.strictObject({
 });
 export const ChatCatalogReadSchema = z.strictObject({
   families: z.array(ChatCatalogEntrySchema).max(5),
+  /** The second sign-in's own list, so a draft can switch sets before it has a task. */
+  openAiAccount2: ChatCatalogEntrySchema.pick({
+    models: true,
+    defaultModel: true,
+    accepts: true,
+  })
+    .extend({ connectionId: id('con') })
+    .optional(),
 });
 export type ChatCatalogRead = z.infer<typeof ChatCatalogReadSchema>;
 
@@ -1900,7 +1935,13 @@ export const ReadChatTurnEventsPayloadSchema = z.strictObject({
     .regex(/^(0|[1-9][0-9]{0,19})$/)
     .optional(),
 });
-export const ReadChatCatalogPayloadSchema = z.strictObject({ taskId: id('tsk').optional() });
+// The graph reads the thread's account. A send or handoff follows a builder override.
+export const ReadChatCatalogPayloadSchema = z
+  .strictObject({
+    taskId: id('tsk').optional(),
+    role: z.literal('builder').optional(),
+  })
+  .refine((query) => !query.role || !!query.taskId, 'A builder has to belong to a thread.');
 
 export type ChatCatalogEntry = z.infer<typeof ChatCatalogEntrySchema>;
 

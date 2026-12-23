@@ -45,8 +45,8 @@ const reasonText = (reason: string) => {
 const modelLimit = 12;
 
 // The rail's Connect link and the New thread list open a provider's card in Settings.
-export function focusSettingsCard(family: ChatFamily) {
-  focusSection(`st-card-${family}`);
+export function focusSettingsCard(family: ChatFamily | 'api-cap', account?: 1 | 2 | null) {
+  focusSection(account === 2 ? `st-account-${family}-2` : `st-card-${family}`);
 }
 
 // The family's models and the default the person picks among them. A choice the provider no

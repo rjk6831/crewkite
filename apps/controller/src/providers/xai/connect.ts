@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
 import {
   AcpError,
@@ -9,6 +10,7 @@ import {
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
+import { planWait, readXaiBilling, type XaiPlanMiss, type XaiPlanReading } from './billing.ts';
 import {
   assertXaiIdentity,
   XAI_LAUNCH_ARGS,
@@ -37,19 +39,37 @@ const session = z.object({
 });
 
 /**
- * Connect checks the sign-in and reads the model list. It sends no prompt and spends nothing.
- * The work directory is removed when the process ends.
+ * Connect checks the sign-in and reads the model list. With `planDue` it also asks the client for
+ * the plan reading. It sends no prompt and spends nothing. The work directory is removed when the
+ * process ends.
  */
 export async function connectXai(options: {
   client: XaiClientIdentity;
   environment: NodeJS.ProcessEnv;
   spawn?: AcpSpawn;
-}): Promise<{ models: string[]; capabilities: string[]; method: string }> {
+  signal?: AbortSignal;
+  planDue?: () => boolean;
+  /** How long the optional plan lookup may take. Tests shorten it. */
+  planWaitMs?: number;
+  onPlanMiss?: (cause: XaiPlanMiss) => void;
+  monotonicNow?: () => number;
+  now?: () => number;
+}): Promise<{
+  models: string[];
+  capabilities: string[];
+  method: string;
+  plan: XaiPlanReading | null;
+  /** False when the plan was not asked for, so a kept reading is not mistaken for a failed read. */
+  planAsked: boolean;
+}> {
   const environment = xaiTurnEnvironment(options.environment);
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'xai-connect-')));
   const groups: number[] = [];
   let reported: string | null = null;
   try {
+    const timeoutMs = 30_000;
+    const clock = options.monotonicNow ?? (() => performance.now());
+    const start = clock();
     const running = startAcpProcess(
       {
         client: options.client,
@@ -63,7 +83,7 @@ export async function connectXai(options: {
           },
           quiescent() {},
         },
-        timeoutMs: 30_000,
+        timeoutMs,
         limits: chatAcpLimits,
         spawn: options.spawn,
         // grok streams `_x.ai/*` and session/update notifications around every reply. Connect
@@ -81,7 +101,7 @@ export async function connectXai(options: {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false,
               },
-              clientInfo: { name: 'crewkite', version: '1.0.0' },
+              clientInfo: { name: 'crewkite', version: CREWKITE_VERSION },
             }),
           );
           const methods = handshake.authMethods?.map((method) => method.id) ?? [];
@@ -103,10 +123,19 @@ export async function connectXai(options: {
           const listed = created.models?.availableModels?.map((model) => model.modelId) ?? [];
           const fromInit =
             handshake._meta?.modelState?.availableModels?.map((model) => model.modelId) ?? [];
+          // The lookup is optional, so it gets a short wait of its own inside Connect's 30 s.
+          const wait = planWait(timeoutMs, clock() - start, options.planWaitMs);
+          // Reserve the minute only when the request can go out.
+          const planAsked = wait > 0 && options.planDue?.() === true;
+          const plan = planAsked
+            ? await readXaiBilling(live, options.now ?? Date.now, wait, options.onPlanMiss)
+            : null;
           return {
             models: listed.length ? listed : fromInit,
             capabilities: listedCapabilities(handshake.agentCapabilities),
             method: methodId,
+            plan,
+            planAsked,
           };
         } catch (error) {
           reported = connectReported(step, error);
@@ -114,7 +143,12 @@ export async function connectXai(options: {
         }
       },
     );
-    const outcome = await running.result;
+    const stop = () => running.stop();
+    options.signal?.addEventListener('abort', stop, { once: true });
+    if (options.signal?.aborted) stop();
+    const outcome = await running.result.finally(() =>
+      options.signal?.removeEventListener('abort', stop),
+    );
     if (reported) throw new Error(reported);
     if (outcome.reason)
       throw new Error(
@@ -125,7 +159,15 @@ export async function connectXai(options: {
           exitCode: outcome.exitCode,
         }),
       );
-    return outcome.metadata ?? { models: [], capabilities: [], method: 'none' };
+    return (
+      outcome.metadata ?? {
+        models: [],
+        capabilities: [],
+        method: 'none',
+        plan: null,
+        planAsked: false,
+      }
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

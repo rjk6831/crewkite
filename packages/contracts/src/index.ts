@@ -65,7 +65,7 @@ import {
   StopChatTurnPayloadSchema,
 } from './chat.ts';
 
-export { type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
+export { XAI_TURNS_KEPT, type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
 
 import { ReleaseChatCheckPayloadSchema } from './checks.ts';
 import { CheckProviderClientPayloadSchema, ClientVersionStatusSchema } from './client-versions.ts';
@@ -85,7 +85,6 @@ import {
   AssignConnectionPayloadSchema,
   ConnectionAddedSchema,
   ConnectionsReadSchema,
-  ContinueOnAccountPayloadSchema,
   DisconnectConnectionPayloadSchema,
   ForgetConnectionPayloadSchema,
   ProveConnectionPayloadSchema,
@@ -95,6 +94,7 @@ import {
   SetKeepConnectedPayloadSchema,
   SetShowOnRailPayloadSchema,
   SignInConnectionPayloadSchema,
+  SupplyGoogleApiKeyPayloadSchema,
   UnassignConnectionPayloadSchema,
 } from './connections.ts';
 import {
@@ -2909,6 +2909,8 @@ export const CommandSchema = z.discriminatedUnion('command', [
   ),
   mutate('CancelLocalConnectionInput', z.strictObject({ operationId: CommandIdSchema })),
   mutate('DisconnectLocal', empty),
+  // A project key never belongs in the command journal.
+  read('SupplyGoogleApiKey', SupplyGoogleApiKeyPayloadSchema),
   // The remembered token travels on these two and no other path. They carry no expected
   // revision, so no desktop or controller record of a command ever holds the value.
   read('SupplyLocalToken', z.strictObject({ token: LocalTokenSchema })),
@@ -3134,7 +3136,6 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('AddConnection', AddConnectionPayloadSchema),
   mutate('ProveConnection', ProveConnectionPayloadSchema),
   mutate('AssignAccountSet', AssignAccountSetPayloadSchema),
-  mutate('ContinueOnAccount', ContinueOnAccountPayloadSchema),
   mutate('SetShowOnRail', SetShowOnRailPayloadSchema),
   mutate('SignInConnection', SignInConnectionPayloadSchema),
   mutate('SetApiBudget', SetApiBudgetPayloadSchema),

@@ -7,6 +7,7 @@ import {
   type CommandResult,
   type Connection,
 } from '@crewkite/contracts';
+import { createDemoFixtures } from '../../../../packages/testkit/src/index.ts';
 import { type ChatTransport, chatClient } from './client.ts';
 import { terminalActor } from './connect.ts';
 import { connectionsText, runConnectionsCommand } from './connections.ts';
@@ -29,7 +30,7 @@ const connection: Connection = {
 };
 
 // A controller that answers the two reads use-api makes and records every command it receives.
-function controller(listed: Connection[] = [connection]) {
+function controller(listed: Connection[] = [connection], assigned = false) {
   const sent: Command[] = [];
   const answer = (command: Command): CommandResult => {
     if (command.command === 'ReadConnections')
@@ -38,11 +39,34 @@ function controller(listed: Connection[] = [connection]) {
         data: {
           kind: 'connections',
           connections: listed,
-          assignments: [],
+          assignments: assigned ? [{ taskId, role: 'thread', family: 'google', connectionId }] : [],
           spend: [],
           loginLines: [],
         },
       };
+    if (command.command === 'ReadChatCatalog') {
+      const model =
+        command.payload.taskId === taskId && command.payload.role === 'builder'
+          ? 'assigned'
+          : 'primary';
+      return {
+        outcome: 'applied',
+        data: {
+          kind: 'chat-catalog',
+          families: [
+            {
+              family: 'openai',
+              connected: true,
+              reason: null,
+              defaultModel: model,
+              models: [{ model, label: model, efforts: ['low'], defaultEffort: 'low' }],
+              remaining: [],
+              accepts: null,
+            },
+          ],
+        },
+      };
+    }
     if (command.command === 'ReadChatThread')
       return {
         outcome: 'applied',
@@ -73,6 +97,10 @@ function controller(listed: Connection[] = [connection]) {
           cursor: '0',
         },
       };
+    if (command.command === 'CreateTask') {
+      const { task } = createDemoFixtures(connection.observedAt as string);
+      return { outcome: 'applied', entity: { ...task, id: taskId } };
+    }
     if (command.command === 'AddConnection')
       return {
         outcome: 'applied',
@@ -116,7 +144,7 @@ test('use-api names the connection and the charge, and assigns it only with --co
   assert.equal(dry.io.out, '');
   assert.equal(
     dry.io.err,
-    "This runs the builder's turns on Client work (Anthropic). Provider charges apply. Run it again with --confirm to use it.\n",
+    "This runs the builder's turns on Client work (Anthropic). Provider charges may apply. Run it again with --confirm to use it.\n",
   );
   assert.deepEqual(
     sent.map(({ command }) => command).sort(),
@@ -129,7 +157,7 @@ test('use-api names the connection and the charge, and assigns it only with --co
   assert.equal(await runThreadCommand([...args, '--confirm'], confirmed.output, connect), 0);
   assert.equal(
     confirmed.io.out,
-    "Client work (Anthropic) now runs the builder's turns. Provider charges apply.\n",
+    "Client work (Anthropic) now runs the builder's turns. Provider charges may apply.\n",
   );
   const assigned = sent.filter(({ command }) => command === 'AssignConnection');
   assert.deepEqual(
@@ -171,11 +199,38 @@ test('use-account names the set and assigns it only with --confirm', async () =>
 
   const confirmed = capture();
   assert.equal(await runThreadCommand([...args, '--confirm'], confirmed.output, connect), 0);
-  assert.equal(confirmed.io.out, 'This thread now runs on set 2.\n');
+  assert.equal(
+    confirmed.io.out,
+    'This thread is on set 2. A provider it has used keeps its account.\n',
+  );
   assert.deepEqual(
     sent.map(({ command, payload }) => ({ command, payload })),
     [{ command: 'AssignAccountSet', payload: { taskId, set: 2, consent: 'explicit' } }],
   );
+});
+
+// Claim: a new thread can start on set 2. The set is chosen before the first message, and the model
+// comes from that set's catalog.
+test('thread new --account 2 puts the thread on set 2 before its first message', async () => {
+  const { sent, connect } = controller();
+  const project = 'prj_01KA0000000000000000000001';
+  const run = capture();
+  const args = ['new', project, 'Fix the totals', '--account', '2'];
+  assert.equal(await runThreadCommand(args, run.output, connect), 0, run.io.err);
+  const steps = sent.filter(({ command }) => /Create|Assign|Send|ChatCatalog/.test(command));
+  assert.deepEqual(
+    steps.map(({ command }) => command),
+    ['CreateTask', 'AssignAccountSet', 'ReadChatCatalog', 'SendChatMessage'],
+  );
+  assert.deepEqual(steps[1]?.payload, { taskId, set: 2, consent: 'explicit' });
+  const message = steps[3];
+  assert(message?.command === 'SendChatMessage');
+  assert.equal(message.payload.selection?.model, 'assigned');
+
+  const late = capture();
+  const send = ['send', taskId, 'More', '--account', '2'];
+  assert.equal(await runThreadCommand(send, late.output, connect), 2);
+  assert.match(late.io.err, /thread use-account/);
 });
 
 test('connections lists a second account as the app names it, with Preview, beside API connections', () => {
@@ -261,4 +316,90 @@ test('connections budget and cap send dollars as millionths, and off clears them
       { command: 'SetApiBudgetCap', payload: { usdMicros: null } },
     ],
   );
+});
+
+test('Google authorization needs explicit consent before reading any input', async () => {
+  const { sent, connect } = controller();
+  const { output, io } = capture();
+  assert.equal(await runConnectionsCommand(['authorize', connectionId], output, connect), 2);
+  assert.match(io.err, /Google API terms/);
+  assert.deepEqual(sent, []);
+});
+
+test('Google shows the data and billing terms before hidden key entry on add and resume', async () => {
+  const { connect } = controller([
+    {
+      ...connection,
+      family: 'google',
+      backend: 'google-api',
+      proofGeneration: 0,
+      observedMode: null,
+      observedAt: null,
+      readiness: 'needs-attention',
+    },
+  ]);
+  for (const args of [['add', 'google'], ['list']]) {
+    const { output, io } = capture();
+    assert.equal(await runConnectionsCommand(args, output, connect), 0);
+    const [notice, send] = io.out.split('read -rs crewkite_key');
+    assert.match(notice ?? '', /Free or paid.*EEA, Switzerland and UK/);
+    assert.match(
+      notice ?? '',
+      /thread context[\s\S]*unpaid requests[\s\S]*estimates at paid rates/,
+    );
+    assert.match(send ?? '', /connections authorize .* --confirm/);
+  }
+});
+
+test('checking a Google key establishes model access only', async () => {
+  const { connect } = controller([{ ...connection, family: 'google', backend: 'google-api' }]);
+  for (const args of [['check', connectionId], ['list']]) {
+    const { output, io } = capture();
+    assert.equal(await runConnectionsCommand(args, output, connect), 0);
+    assert.match(io.out, /billing tier unknown/i);
+    assert.doesNotMatch(io.out + io.err, /client reports|API billing|signed in/i);
+  }
+});
+
+test('thread send takes the model default from the account assigned to the thread', async () => {
+  const { sent, connect } = controller([]);
+  const { output, io } = capture();
+  assert.equal(
+    await runThreadCommand(
+      ['send', taskId, 'Explain the total', '--model', 'openai'],
+      output,
+      connect,
+    ),
+    0,
+    io.err,
+  );
+  const send = sent.find((c) => c.command === 'SendChatMessage');
+  assert.deepEqual(send?.payload.selection, { family: 'openai', model: 'assigned', effort: 'low' });
+});
+
+test('a named Google model on an assigned thread needs no subscription sign-in', async () => {
+  const { sent, connect } = controller(
+    [{ ...connection, family: 'google', backend: 'google-api' }],
+    true,
+  );
+  const { output, io } = capture();
+  assert.equal(
+    await runThreadCommand(
+      ['send', taskId, 'Explain the total', '--model', 'google/fixture-model'],
+      output,
+      connect,
+    ),
+    0,
+    io.err,
+  );
+  assert.equal(
+    sent.some((c) => c.command === 'ReadChatCatalog'),
+    false,
+  );
+  const send = sent.find((c) => c.command === 'SendChatMessage');
+  assert.deepEqual(send?.payload.selection, {
+    family: 'google',
+    model: 'fixture-model',
+    effort: 'default',
+  });
 });

@@ -54,6 +54,7 @@ Each of OpenAI and Anthropic can hold a second subscription account ([Preview](p
 Rules I hold the router to:
 
 - A thread runs on one set. It resolves exactly one account per provider: the one in its set, or one I assigned by hand on the Crew tab. Ranking sees one account per provider and never an API connection, so no handoff mode weighs account 1 against account 2.
+- Once a thread has used a provider, it keeps that provider's account ([ADR 0084](adr/0084-a-thread-keeps-the-account-it-has-used.md)). The composer, the Crew tab and the CLI all refuse to move it to the other one. A provider the thread has not used can still go to either account by hand. OpenAI 1 to Anthropic 2 works. OpenAI 1 to Anthropic 2 to OpenAI 2 does not. To use the other account I start a new thread.
 - A new thread starts on set 1. Settings has a switch, off by default, that balances new threads across sets: with it on, a new thread starts on the set whose tightest window has more room. The composer shows the choice and my send confirms it. A recipe names its set, and a loop follows its recipe.
 - Automatic handoff across providers stays as shipped, inside the thread's set.
 - A limit, a credit pause, a usage stop and the plan's handoff rule never land on the sibling of an account the thread has run on. That holds directly and through another provider, so OpenAI 1 to Anthropic 1 to OpenAI 2 is blocked the same as OpenAI 1 to OpenAI 2.
@@ -61,9 +62,9 @@ Rules I hold the router to:
 - An API connection never joins a set and never receives an automatic move.
 - Each account reads its own windows and its own credit reading, stored together. The credit gate reads the resolved account's credits, and a usage stop and the forecast read its windows and history. No figure sums or averages two accounts, and a second account with no reading shows unknown, never full.
 
-When every provider in the set is capped and the other set has a ready account with allowance, the thread pauses with its checkpoint and shows a card. The card names each capped account with its reset time and offers Continue on set 2, Wait for reset and Choose a provider by hand. Continue on set 2 records my consent, moves the thread's accounts to set 2 and starts a fresh native session from the tagged brief of [ADR 0068](adr/0068-the-handoff-brief-says-where-each-item-came-from.md). It never resumes the first account's session. The handoff line reads "You chose set 2 after set 1 reached its limits." On set 2 the chain across providers runs again. A second pause offers Wait for reset and Choose a provider by hand, and Continue on set 1 once set 1 has room again.
+With a second account connected, a thread whose whole set is capped pauses with its checkpoint and shows a card. The card names each capped account with its reset time and offers Wait for reset and Choose a provider by hand. It never offers the other set.
 
-Only a subscription cap offers Continue. A safety refusal, an organization restriction, a suspension, a sign-in error, "Device limit reached" and a 429 with no limit evidence stop the turn with the provider's own words and offer no other account.
+Only a subscription cap shows that card. A safety refusal, an organization restriction, a suspension, a sign-in error, "Device limit reached" and a 429 with no limit evidence stop the turn with the provider's own words and offer no other account.
 
 One turn per route runs at a time, so the two accounts of one provider can run side by side in different threads, or as builder and reviewer in one crew. A message in a thread still waits for that thread's running turn, and a turn never moves between accounts while it runs. The queue of 8 per thread is unchanged.
 

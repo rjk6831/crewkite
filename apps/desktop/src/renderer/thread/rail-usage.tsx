@@ -1,18 +1,18 @@
 import type { ChatFamily, WorkspaceState } from '@crewkite/contracts';
-import { Clock } from 'lucide-react';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, Clock, Minus, Plus } from 'lucide-react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { familyName } from '../components.tsx';
 import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
 import { useCatalog, useClock, useConnections } from '../settings/use-catalog.ts';
 import {
-  FAMILY_DISPLAY_ORDER,
   formatSpan,
   type RailCell,
+  railConnect,
   railDetail,
   railFamilies,
   railGroups,
-  railWaiting,
   tightest,
 } from '../usage-presentation.ts';
 import type { ThreadSource } from './commands.ts';
@@ -45,13 +45,8 @@ function placeTip(button: HTMLElement) {
   tip.style.left = `${left}px`;
 }
 
-/**
- * An API cell's figure: the first of its forms that fits, from the fullest to the shortest, so a
- * half cell drops cents before anything truncates. The last form truncates with the full sentence
- * on hover and focus. The cell's width comes from the rail's grid, never from this text, so a
- * change of form cannot resize it.
- */
-function ApiSpend({ forms }: { forms: readonly string[] }) {
+/** Choose the longest figure that fits. The tooltip and accessible name keep the full reading. */
+function RailFigure({ forms, className }: { forms: readonly string[]; className: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const key = forms.join('\n');
   const [fit, setFit] = useState({ key, at: 0 });
@@ -69,7 +64,7 @@ function ApiSpend({ forms }: { forms: readonly string[] }) {
     return () => observer.disconnect();
   }, [key]);
   return (
-    <span ref={ref} className="rail-api-spend">
+    <span ref={ref} className={className}>
       {forms[at]}
     </span>
   );
@@ -83,12 +78,18 @@ function ApiSpend({ forms }: { forms: readonly string[] }) {
 export function RailUsage({
   source,
   header,
+  settingsRow,
+  hideConnect,
+  onHideConnect,
   onOpenSettings,
   refresh,
 }: {
   source: ThreadSource | undefined;
   header: WorkspaceState;
-  onOpenSettings?: (family: ChatFamily) => void;
+  settingsRow: HTMLDivElement | null;
+  hideConnect: boolean;
+  onHideConnect: (hide: boolean) => void;
+  onOpenSettings?: (family: ChatFamily | 'api-cap', account?: 1 | 2 | null) => void;
   refresh?: () => Promise<WorkspaceState>;
 }) {
   const { catalog } = useCatalog(source, header);
@@ -106,6 +107,7 @@ export function RailUsage({
   };
   const [connecting, setConnecting] = useState(false);
   const attempt = useRef(0);
+  const moveFocus = useRef(false);
   const rows = railFamilies(catalog, now, {
     modelFor: (entry) => familyModel(entry),
     hardware: header.localHardware,
@@ -150,7 +152,7 @@ export function RailUsage({
     localSetup: header.localSetup,
     localModel,
   });
-  const waiting = railWaiting(rows, groups, FAMILY_DISPLAY_ORDER);
+  const { tiles, visibility } = railConnect(rows, connections?.connections ?? [], hideConnect);
 
   const cell = (item: RailCell, split = false) => {
     const open = (
@@ -164,11 +166,14 @@ export function RailUsage({
       'aria-label': item.detail,
       onMouseEnter: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
       onFocus: (event: { currentTarget: HTMLElement }) => placeTip(event.currentTarget),
-      onClick: () => settings(item.family),
+      onClick: () =>
+        item.kind === 'api'
+          ? onOpenSettings?.('api-cap')
+          : onOpenSettings?.(item.family, item.account),
     };
     if (item.kind === 'api')
       return (
-        <button {...props} data-kind="api" data-tone={item.figure.tone}>
+        <button key={item.key} {...props} data-kind="api" data-tone={item.figure.tone}>
           {open}
           <FamilyMark family={item.family} />
           <span className="rail-api">
@@ -181,15 +186,18 @@ export function RailUsage({
                 />
               </span>
             )}
-            <ApiSpend forms={item.figure.forms} />
+            <RailFigure
+              className="rail-api-spend"
+              forms={split ? item.figure.compact : item.figure.forms}
+            />
           </span>
         </button>
       );
     const { row } = item;
     const left = tightest(row);
     // With a period beside the bar, the reset time fits only in the tooltip.
-    const showReset = left === 0 && !row.meter;
-    const label = row.meter?.label;
+    const label = row.meter?.label ?? row.singlePeriod;
+    const showReset = left === 0 && !label;
     const period = split && label === 'week' ? 'wk' : split && label === '5 h' ? '5h' : label;
     const bar =
       row.unreported || left === null ? (
@@ -200,7 +208,15 @@ export function RailUsage({
         </span>
       );
     return (
-      <button {...props}>
+      <button
+        key={item.key}
+        {...props}
+        className={
+          row.consumptionForms && (row.unreported || left === null)
+            ? 'rail-line is-consumption'
+            : 'rail-line'
+        }
+      >
         {open}
         <FamilyMark family={row.family} numeral={item.account === 2 ? 2 : null} />
         {row.family === 'local' ? (
@@ -217,7 +233,12 @@ export function RailUsage({
             )}
             <span className={showReset ? 'rail-percent is-limit' : 'rail-percent'}>
               {row.unreported || left === null ? (
-                '-'
+                // Grok with no plan reading shows CrewKite's own token count, never a percent.
+                row.consumptionForms ? (
+                  <RailFigure className="rail-consumption" forms={row.consumptionForms} />
+                ) : (
+                  (row.consumption ?? '-')
+                )
               ) : showReset ? (
                 <>
                   <Clock size={11} aria-hidden="true" />
@@ -233,44 +254,138 @@ export function RailUsage({
     );
   };
 
+  const hidden = visibility === 'hidden';
+  const action = hidden ? 'Show Connect' : 'Hide Connect';
+  const control = tiles.length > 0 && visibility !== 'fixed' && (
+    <button
+      type="button"
+      ref={(button) => {
+        if (button && moveFocus.current) {
+          moveFocus.current = false;
+          button.focus();
+        }
+      }}
+      className="icon-button"
+      title={action}
+      aria-label={action}
+      onClick={() => {
+        moveFocus.current = true;
+        onHideConnect(!hidden);
+      }}
+    >
+      {hidden ? <Plus size={16} aria-hidden="true" /> : <Minus size={14} aria-hidden="true" />}
+    </button>
+  );
   return (
-    <section className="rail-usage" aria-label="Provider allowance">
-      <div className="rail-toast" role="status" aria-live="polite" hidden={!toast}>
-        {toast}
-      </div>
-      {groups.map((group) =>
-        group.cells.length === 2 ? (
-          <div key={group.key} className="rail-split">
-            {cell(group.cells[0], true)}
-            <span className="rail-split-gap" />
-            {cell(group.cells[1], true)}
+    <>
+      {hidden && settingsRow && createPortal(control, settingsRow)}
+      {(groups.length > 0 || (tiles.length > 0 && !hidden) || toast) && (
+        <section className="rail-usage" aria-label="Provider allowance">
+          <div className="rail-toast" role="status" aria-live="polite" hidden={!toast}>
+            {toast}
           </div>
-        ) : (
-          <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>
-        ),
+          {groups.map((group) =>
+            group.cells.length === 2 ? (
+              <div key={group.key} className="rail-split">
+                {cell(group.cells[0], true)}
+                <span className="rail-split-gap" />
+                {cell(group.cells[1], true)}
+              </div>
+            ) : (
+              <Fragment key={group.key}>{cell(group.cells[0])}</Fragment>
+            ),
+          )}
+          {!hidden && tiles.length > 0 && (
+            <div className="rail-shortcuts">
+              <div className="rail-connect">
+                <span>Connect</span>
+                {tiles.map((family) => {
+                  if (family === 'shared-g') return <SharedG key={family} open={settings} />;
+                  const row = byFamily.get(family);
+                  const detail = row ? railDetail(row, localModel, null) : familyName(family);
+                  return (
+                    <button
+                      key={family}
+                      type="button"
+                      className="rail-connect-tile"
+                      aria-label={detail}
+                      title={detail}
+                      disabled={family === 'local' && connecting}
+                      onClick={() => connect(family)}
+                    >
+                      <FamilyMark family={family} connect />
+                    </button>
+                  );
+                })}
+              </div>
+              {control}
+            </div>
+          )}
+        </section>
       )}
-      {waiting.length > 0 && (
-        <div className="rail-connect">
-          <span>Connect</span>
-          {waiting.map((family) => {
-            const row = byFamily.get(family);
-            const detail = row ? railDetail(row, localModel, null) : familyName(family);
-            return (
-              <button
-                key={family}
-                type="button"
-                className="rail-connect-tile"
-                aria-label={detail}
-                title={detail}
-                disabled={family === 'local' && connecting}
-                onClick={() => connect(family)}
-              >
-                <FamilyMark family={family} connect />
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </section>
+    </>
+  );
+}
+
+function SharedG({ open }: { open: (family: ChatFamily) => void }) {
+  const id = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const label = 'Connect Google or Grok';
+  return (
+    <>
+      <button
+        className="rail-connect-tile rail-choice"
+        type="button"
+        ref={trigger}
+        popoverTarget={id}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+      >
+        <FamilyMark family="google" connect />
+        <ChevronDown size={10} aria-hidden="true" />
+      </button>
+      <div
+        id={id}
+        ref={menu}
+        role="menu"
+        aria-label={label}
+        className="rail-options"
+        popover="auto"
+        onToggle={(event) => {
+          if ((event.nativeEvent as ToggleEvent).newState === 'open')
+            menu.current?.querySelector('button')?.focus();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' || event.key === 'Tab') {
+            if (event.key === 'Escape') event.preventDefault();
+            menu.current?.hidePopover();
+            trigger.current?.focus();
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.currentTarget.querySelector<HTMLButtonElement>('button:not(:focus)')?.focus();
+          }
+          event.stopPropagation();
+        }}
+      >
+        {(['google', 'xai'] as const).map((family) => (
+          <button
+            type="button"
+            className="rail-option"
+            role="menuitem"
+            aria-label={familyName(family)}
+            key={family}
+            onClick={() => {
+              menu.current?.hidePopover();
+              open(family);
+            }}
+          >
+            <FamilyMark family={family} connect />
+            {familyName(family)}
+          </button>
+        ))}
+      </div>
+    </>
   );
 }

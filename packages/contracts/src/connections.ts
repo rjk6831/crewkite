@@ -2,18 +2,22 @@ import { z } from 'zod';
 import {
   type AccountSet,
   AccountSetSchema,
+  type ChatCatalogRead,
+  type ChatCredits,
   ChatCreditsSchema,
   ChatCrewRoleSchema,
   type ChatFamily,
   ChatFamilySchema,
+  ChatGrantRouteSchema,
   type ChatRole,
+  type Spend,
   SpendSchema,
 } from './chat.ts';
 
 // Billing connections. A subscription stays the default. An API connection spends only for the
 // exact thread or role the person assigned it to, and a subscription limit never moves work onto
-// one. The native client keeps the credential, so no record here holds a secret. Keeping a
-// connection, assigning it and permission to run are three separate facts.
+// one. No record here holds a secret. Keeping a connection, assigning it and permission to run
+// are three separate facts.
 //
 // A subscription connection is a provider's second account (ADR 0075). The first sign-in stays the
 // family's own route with no record. Only OpenAI and Anthropic take one, one each, and no automatic
@@ -24,14 +28,14 @@ const id = (prefix: string) =>
 const timestamp = z.iso.datetime();
 
 export const ConnectionIdSchema = id('con');
-export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime']);
+export const ConnectionBackendSchema = z.enum(['native-client', 'local-runtime', 'google-api']);
 export const BillingModeSchema = z.enum(['subscription', 'api', 'local']);
 export type BillingMode = z.infer<typeof BillingModeSchema>;
 export const ConnectionReadinessSchema = z.enum(['ready', 'needs-attention', 'disconnected']);
-/** The families that take an API connection or a second subscription account. */
+/** The families that take a second subscription account. */
 export const ConnectionFamilySchema = z.enum(['openai', 'anthropic']);
 export type ConnectionFamily = z.infer<typeof ConnectionFamilySchema>;
-/** A sign-in command for the person's own terminal. The key goes to the client, never here. */
+/** A sign-in command for the person's own terminal. The line itself carries no key. */
 const LoginLineSchema = z.string().min(1).max(1000);
 const ConnectionLabelSchema = z
   .string()
@@ -62,8 +66,8 @@ export const ConnectionSchema = z
     observedMode: BillingModeSchema.nullable(),
     observedAt: timestamp.nullable(),
     /**
-     * Whether the rail draws this account when its provider holds more than two. Missing follows
-     * the rail's order: subscription first, then API connections in the order they were added.
+     * Whether the rail draws this account when its provider holds more than two. Missing lets
+     * running turns take idle places, with subscriptions first on ties.
      */
     showOnRail: z.boolean().optional(),
     /**
@@ -89,6 +93,13 @@ export const ConnectionSchema = z
       connection.billingMode !== 'subscription' ||
       ConnectionFamilySchema.safeParse(connection.family).success,
     'Only OpenAI and Anthropic take a second subscription account.',
+  )
+  .refine(
+    (c) =>
+      c.backend === 'google-api'
+        ? c.family === 'google' && c.billingMode === 'api'
+        : c.family !== 'google',
+    'A Google project key requires a Google API connection.',
   );
 export type Connection = z.infer<typeof ConnectionSchema>;
 
@@ -166,28 +177,20 @@ export const UnassignConnectionPayloadSchema = z.strictObject({
   family: ChatFamilySchema.optional(),
 });
 /**
- * Puts a thread on an account set. The person's choice in the composer or the Crew tab, or a
- * send with the set the composer suggested. It replaces the thread's account on each provider in
- * one consent and leaves hand assignments to API connections as they are.
+ * Puts a thread on an account set. The person's choice in the composer or the CLI, or a send with
+ * the set the composer suggested. It replaces the thread's account on each provider in one consent
+ * and leaves hand assignments to API connections as they are. A provider the thread has used keeps
+ * its account (ADR 0084).
  */
 export const AssignAccountSetPayloadSchema = z.strictObject({
   taskId: id('tsk'),
   set: AccountSetSchema,
   consent: z.literal('explicit'),
 });
-/**
- * Continue on the other set after every provider in the thread's set reached a limit. Only the
- * person's click on the limit card sends it. The thread starts a fresh session on that set from
- * the tagged brief and never resumes the capped account's session.
- */
-export const ContinueOnAccountPayloadSchema = z.strictObject({
-  taskId: id('tsk'),
-  set: AccountSetSchema,
-  consent: z.literal('explicit'),
-});
 export const SetShowOnRailPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
-  showOnRail: z.boolean(),
+  /** Null restores automatic selection. */
+  showOnRail: z.boolean().nullable(),
 });
 export const SetKeepConnectedPayloadSchema = z.strictObject({
   connectionId: ConnectionIdSchema,
@@ -266,7 +269,22 @@ export const ApiBudgetsSchema = z.strictObject({
 });
 export type ApiBudgets = z.infer<typeof ApiBudgetsSchema>;
 
+/** Estimates count in full against a budget. An unpriced turn or another currency adds no USD. */
+export function countedMicros(spend: Spend | null): number {
+  const usd = (part: Spend['reported']) => (part?.currency === 'USD' ? part.amountMicros : 0);
+  return spend ? Math.min(usd(spend.reported) + usd(spend.estimated), Number.MAX_SAFE_INTEGER) : 0;
+}
+
 export const ConnectionsReadSchema = z.strictObject({
+  /** Sign-ins with live turns, for the workspace rail. No thread or assignment details. */
+  activeRoutes: z.array(ChatGrantRouteSchema).optional(),
+  /** The first sign-ins seen during the last duplicate check, for the desktop account list. */
+  primaryIdentities: z
+    .strictObject({
+      openai: z.string().min(1).max(320).optional(),
+      anthropic: z.string().min(1).max(320).optional(),
+    })
+    .optional(),
   connections: z
     .array(ConnectionSchema)
     .max(MAX_CONNECTIONS)
@@ -312,16 +330,112 @@ export const ConnectionsReadSchema = z.strictObject({
 });
 export type ConnectionsRead = z.infer<typeof ConnectionsReadSchema>;
 
+/** An unread or replaced account offers no models until its own client answers. */
+function secondOpenAiModels(catalog: ChatCatalogRead, connectionId: string | null) {
+  const list = catalog.openAiAccount2;
+  return list && list.connectionId === connectionId
+    ? { models: list.models, defaultModel: list.defaultModel, accepts: list.accepts }
+    : { models: [], defaultModel: null, accepts: null };
+}
+
+type AccountReading = {
+  connectionId: string;
+  windows: readonly ConnectionUsageWindow[];
+  readAt: string | null;
+  credits?: ChatCredits | null;
+};
+
+/**
+ * An account's credit reading as of now, read the way the first sign-in's is. Credits belong to
+ * one bucket of the reading: `codex` when a window names it, else the first bucket stored. A
+ * reached limit lifts at the latest reset among that bucket's windows that read zero, ignoring a
+ * window with no reset. With no such reset it stands until the next reading.
+ */
+function currentCredits(reading: AccountReading | undefined, nowMs: number): ChatCredits | null {
+  const credits = reading?.credits;
+  if (!reading || !credits?.limitReached) return credits ?? null;
+  const buckets = reading.windows.map((window) => window.windowId.split(':')[0]);
+  const bucket = buckets.includes('codex') ? 'codex' : buckets[0];
+  const resets = reading.windows
+    .filter((window) => window.windowId.startsWith(`${bucket}:`) && window.percent === 0)
+    .flatMap((window) => (window.resetsAt ? [window.resetsAt] : []))
+    .sort();
+  const reset = resets.at(-1);
+  return reset !== undefined && Date.parse(reset) <= nowMs
+    ? { ...credits, limitReached: false }
+    : credits;
+}
+
+/**
+ * The catalog as one thread sees it. For OpenAI and Anthropic, a family whose resolved route is a
+ * second subscription account carries that account's own windows, credit reading and credit
+ * switch and nothing from the first sign-in, so a ranking, the credit gate and a usage stop see
+ * one account per provider. An account with no reading has no windows and no credits, which read
+ * as unknown and never as full. An API connection never reaches the entries.
+ */
+export function threadCatalog(
+  catalog: ChatCatalogRead,
+  route: (family: ChatFamily) => Connection | null,
+  readings: readonly AccountReading[],
+  nowMs: number,
+): ChatCatalogRead {
+  return {
+    ...catalog,
+    families: catalog.families.map((entry) => {
+      if (entry.family !== 'openai' && entry.family !== 'anthropic') return entry;
+      const connection = route(entry.family);
+      if (connection?.billingMode !== 'subscription') return entry;
+      const reading = readings.find((value) => value.connectionId === connection.connectionId);
+      // The route's own readiness decides, so a thread on set 2 still ranks a ready account 2 when
+      // the first sign-in is signed out, and never ranks one that cannot run.
+      const connected = connection.readiness === 'ready';
+      return {
+        ...entry,
+        connected,
+        reason: connected ? null : 'account-not-ready',
+        defaultModel: connected ? (entry.defaultModel ?? entry.models[0]?.model ?? null) : null,
+        ...(entry.family === 'openai'
+          ? {
+              ...secondOpenAiModels(catalog, connected ? connection.connectionId : null),
+              keptListAt: undefined,
+              needsConnect: !connected,
+            }
+          : {}),
+        remaining: (reading?.windows ?? []).map((window) => {
+          // A reading from the future or from before a reset says nothing about now.
+          const current =
+            window.observedAt !== null &&
+            Date.parse(window.observedAt) <= nowMs &&
+            (window.resetsAt === null || Date.parse(window.resetsAt) > nowMs);
+          return { ...window, percent: current ? window.percent : null };
+        }),
+        readAt: reading?.readAt ?? null,
+        credits: currentCredits(reading, nowMs),
+        creditSpending: connection.creditSpending === true,
+      };
+    }),
+  };
+}
+
 /**
  * Adds a connection for one family: an API connection, or with `subscription` the family's second
  * account. It starts with no observed mode, so it admits nothing until the person signs in to its
  * own profile and the client proves the mode. Keep connected starts off for an API connection and
  * on for a second account.
  */
-export const AddConnectionPayloadSchema = z.strictObject({
-  family: ConnectionFamilySchema,
-  label: ConnectionLabelSchema.optional(),
-  billingMode: z.enum(['subscription', 'api']).default('api'),
+export const AddConnectionPayloadSchema = z
+  .strictObject({
+    family: ConnectionFamilySchema.or(z.literal('google')),
+    label: ConnectionLabelSchema.optional(),
+    billingMode: z.enum(['subscription', 'api']).default('api'),
+  })
+  .refine((c) => c.family !== 'google' || c.billingMode === 'api');
+
+export const GoogleApiKeySchema = z.string().regex(/^[A-Za-z0-9._-]{16,256}$/);
+export const SupplyGoogleApiKeyPayloadSchema = z.strictObject({
+  connectionId: ConnectionIdSchema,
+  apiKey: GoogleApiKeySchema,
+  consent: z.literal('project-terms'),
 });
 export const ConnectionAddedSchema = z.strictObject({
   connection: ConnectionSchema,
@@ -374,9 +488,10 @@ export function suggestedSet(
   return two !== null && (one === null || two > one) ? 2 : 1;
 }
 
-/** The limit card's action that moves a thread to the other set. */
-export const continueOnSetLabel = (set: AccountSet) => `Continue on set ${set}`;
-/** The handoff line after the person moved a thread to the other set. */
+/**
+ * The line an older build left when the person moved a thread to the other set at a limit. Nothing
+ * writes it now. A later turn reads it to know the thread's older sessions were dropped.
+ */
 export const chosenSetLine = (set: AccountSet) =>
   `You chose set ${set} after set ${set === 1 ? 2 : 1} reached its limits.`;
 /** How the rail, the cards, the chip, the limit card and the CLI name one account. */
@@ -397,7 +512,7 @@ export const CONNECTION_COPY = {
   subscriptionDetail: 'Uses your connected subscription.',
   apiLabel: 'API billing',
   apiDetail:
-    'Provider charges apply. CrewKite uses this connection only when you select it for a thread or role.',
+    'Provider charges may apply. CrewKite uses this connection only when you select it for a thread or role.',
   keepConnectedLabel: 'Keep connected on this device',
   keepConnectedDetail: 'Restore this connection after restart. This does not start work.',
   useApiBilling: 'Use API billing',
@@ -408,9 +523,11 @@ export const CONNECTION_COPY = {
   secondAccountTaken: 'This provider already has a second account. Remove it to add another.',
   duplicateAccount: 'This account is already connected.',
   preview: 'Preview',
-  previewDetail: 'Not yet qualified with a live sign-in.',
+  previewDetail: 'Second account support is in Preview.',
   showOnRail: 'Show on rail',
   accountSet: 'Account set',
+  accountKept:
+    'A thread keeps the account it has used on each provider. Start a new thread to use the other one.',
   balanceSets: 'Balance new threads across sets',
   waitForReset: 'Wait for reset',
   chooseByHand: 'Choose a provider by hand',

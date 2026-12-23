@@ -500,7 +500,8 @@ export class ControllerClient {
                           ? 40000
                           : // A connection's proof runs its client's 30 s read.
                             command.command === 'CheckNativeConnection' ||
-                              command.command === 'ProveConnection'
+                              command.command === 'ProveConnection' ||
+                              command.command === 'SupplyGoogleApiKey'
                             ? 35000
                             : // A setup step can first wait up to 20 s for a quota read, then
                               // runs to its own deadline: 300 s for the browser sign-in, 30 s

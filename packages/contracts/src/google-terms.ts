@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const GOOGLE_NOTICE =
-  'CrewKite runs Google’s unmodified agent through ACP, an interface Google permits. Google handles sign-in. CrewKite never reads your Google credentials. Don’t share your account or use the agent’s sign-in outside the official agent.';
+  'Subscription turns use Google’s unmodified agent through ACP. Google handles sign-in. Don’t share your account or use that sign-in outside the official agent. With an assigned Google project key, CrewKite sends text and thread context directly to Google’s API. Keep personal, sensitive and confidential data out of unpaid requests.';
 export const GOOGLE_TRUST_URL =
   'https://github.com/rjk6831/crewkite/blob/main/docs/terms.md#google';
 

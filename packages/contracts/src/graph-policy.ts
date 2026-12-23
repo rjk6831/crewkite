@@ -1,6 +1,8 @@
 import {
+  type ChatCatalogRead,
   type ChatCrew,
   type ChatCrewRole,
+  type ChatEffort,
   type ChatModelSelection,
   type ChatPlanSlice,
   crewBuilders,
@@ -27,6 +29,9 @@ export type GraphPolicy = {
   /** The builder member first, then the named builders in crew order. Never empty. */
   builders: readonly GraphBuilder[];
   fixer: ChatModelSelection | null;
+  reviewer: ChatModelSelection | null;
+  challenger: ChatModelSelection | null;
+  final: { review: { effort: ChatEffort; useBuilder?: true }; challenge: { effort: ChatEffort } };
   /** The most reviews one writing slice gets. */
   reviewRounds: number;
   /** Who runs a slice's fixes: the crew's fixer, or the builder that took the slice. */
@@ -41,6 +46,55 @@ export type GraphPolicy = {
   checks: GraphChecks;
 };
 
+const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max'];
+
+// A preview without a catalog can show the requested effort only.
+export function listedEffort(
+  selection: ChatModelSelection,
+  wanted: ChatEffort,
+  catalog?: ChatCatalogRead,
+) {
+  const model = catalog?.families
+    .find((entry) => entry.family === selection.family)
+    ?.models.find((entry) => entry.model === selection.model);
+  if (!model || wanted === 'default' || model.efforts.includes(wanted)) return wanted;
+  const ceiling = wanted === 'xhigh' ? levels.length - 1 : levels.indexOf(wanted);
+  return (
+    levels.findLast((level, index) => index <= ceiling && model.efforts.includes(level)) ??
+    model.defaultEffort
+  );
+}
+
+export function tieredCrew(crew: ChatCrew, catalog: ChatCatalogRead): ChatCrew {
+  const builder = crew.members.find((m) => m.role === 'builder');
+  if (!builder) throw new Error('The tiered crew needs a builder.');
+  const reviewer = crew.members.find((m) => m.role === 'reviewer');
+  const members = crew.members.map((member) => {
+    const { selection, role } = member;
+    const independent =
+      reviewer &&
+      new Set([builder.selection.family, reviewer.selection.family, selection.family]).size === 3;
+    const wanted = role === 'challenger' ? (independent ? 'xhigh' : 'high') : 'medium';
+    return {
+      ...member,
+      ...(role === 'builder' ? { name: 'Regular' } : {}),
+      selection: { ...selection, effort: listedEffort(selection, wanted, catalog) },
+    };
+  });
+  const selection = builder.selection;
+  return {
+    name: 'Full crew tiered',
+    tiered: true,
+    members,
+    builders: [
+      {
+        name: 'Heavy',
+        selection: { ...selection, effort: listedEffort(selection, 'high', catalog) },
+      },
+    ],
+  };
+}
+
 /**
  * The policy a plan runs. With no recipe, or a recipe with no graph, every value reproduces the
  * plan runner as it stood before graphs: each default names the code in
@@ -49,15 +103,36 @@ export type GraphPolicy = {
 export function resolveGraphPolicy(
   recipe: Pick<PlanRecipe, 'graph'> | null,
   crew: ChatCrew,
+  catalog?: ChatCatalogRead,
 ): GraphPolicy {
   const graph = recipe?.graph;
   const steps = graph?.steps;
   const has = (role: ChatCrewRole) => crew.members.some((member) => member.role === role);
-  const fixer = crew.members.find((member) => member.role === 'fixer')?.selection ?? null;
+  const member = (role: ChatCrewRole) =>
+    crew.members.find((m) => m.role === role)?.selection ?? null;
+  const fixer = member('fixer');
+  const challenger = member('challenger');
+  const reviewer = member('reviewer');
+  const final = (selection: ChatModelSelection | null, effort?: ChatEffort) => ({
+    effort:
+      selection && effort
+        ? listedEffort(selection, effort, catalog)
+        : (selection?.effort ?? effort ?? 'default'),
+  });
+  const heavy = crew.tiered && crew.builders?.some((b) => b.name === 'Heavy');
   return {
     // assignPlan hands assignSlice the builder member, and a crew without graphs has no other.
     builders: crewBuilders(crew),
     fixer,
+    reviewer,
+    challenger,
+    final: {
+      review:
+        !reviewer && !graph?.final?.review && !crew.tiered
+          ? { effort: member('builder')?.effort ?? 'default', useBuilder: true }
+          : final(reviewer, graph?.final?.review?.effort ?? (crew.tiered ? 'xhigh' : undefined)),
+      challenge: final(challenger, graph?.final?.challenge?.effort),
+    },
     // `chained`: a writing slice is reviewed when the crew has a reviewer, after its build and
     // after each fix, so at most MAX_FIXES + 1 rounds.
     reviewRounds: steps?.review?.rounds ?? (has('reviewer') ? MAX_LANE_ROUNDS : 0),
@@ -70,7 +145,7 @@ export function resolveGraphPolicy(
     challenge: steps?.challenge?.when ?? (has('challenger') ? 'end' : 'never'),
     // Null keeps assignSlice as it is: the builder takes a slice, and a fixer on its own model
     // takes a hard one.
-    assign: graph?.assign ?? null,
+    assign: graph?.assign ?? (heavy ? [{ when: { difficulty: 'hard' }, to: 'Heavy' }] : null),
     // handOn: a Local build that failed for its window goes to the builder member once.
     localFallback: graph?.local?.fallback ?? true,
     // One enabled set runs at the slice gate, after each merge and at Accept.
@@ -129,9 +204,10 @@ export type GraphDryRunSlice = {
 
 export type GraphDryRun = {
   slices: GraphDryRunSlice[];
+  closing: { step: 'review' | 'challenge' | 'fix'; selection: ChatModelSelection }[];
   accept: readonly string[] | null;
   /**
-   * The most turns the slices and the challenge can take. The plan itself, a resolve after a
+   * Includes one count retry per reader and one closing fix. The plan itself, a resolve after a
    * merge conflict and a report's closing message come on top.
    */
   turns: number;
@@ -145,7 +221,11 @@ const sameModel = (a: ChatModelSelection, b: ChatModelSelection) =>
  * connections or allowance, so it shows the crew's own choice. A slice that only reads gets no
  * review, fix or challenge of its own, as in a plan.
  */
-export function dryRunGraph(policy: GraphPolicy, slices: readonly GraphSlice[]): GraphDryRun {
+export function dryRunGraph(
+  policy: GraphPolicy,
+  slices: readonly GraphSlice[],
+  catalog?: ChatCatalogRead,
+): GraphDryRun {
   const builders = policy.builders.map((builder): GraphTaker => ({ role: 'builder', ...builder }));
   const first = builders[0] as GraphTaker;
   const fixer: GraphTaker | null = policy.fixer && {
@@ -175,6 +255,8 @@ export function dryRunGraph(policy: GraphPolicy, slices: readonly GraphSlice[]):
     const fallback =
       tried && policy.localFallback && first.selection.family !== 'local' ? first : null;
     const writes = !slice.readOnly;
+    // A writing slice gets one fresh build if the first attempt changes no files.
+    const builds = writes ? 2 : 1;
     const reviews = writes ? Math.min(policy.reviewRounds, policy.fixLimit + 1) : 0;
     const challenge = writes && policy.challenge === 'each-slice' ? 1 : 0;
     // A fix needs something to ask for it: a gate that runs a check, a review or a challenge.
@@ -188,12 +270,37 @@ export function dryRunGraph(policy: GraphPolicy, slices: readonly GraphSlice[]):
         ? { slice: policy.checks.slice, merge: policy.checks.merge }
         : { slice: [], merge: [] },
       // A build that outgrew Local is one turn before the slice starts over on the fallback.
-      turns: (fallback ? 1 : 0) + 1 + reviews + fixes + challenge,
+      turns: (fallback ? 1 : 0) + builds + 2 * reviews + fixes + 2 * challenge,
     };
   });
+  const closing: GraphDryRun['closing'] = [];
+  const last = rows.findLast((_, index) => !slices[index].readOnly);
+  if (last) {
+    const builder = last.to?.selection ?? first.selection;
+    const review = policy.reviewer ?? builder;
+    closing.push({
+      step: 'review',
+      selection: {
+        ...review,
+        effort: policy.final.review.useBuilder
+          ? builder.effort
+          : listedEffort(review, policy.final.review.effort, catalog),
+      },
+    });
+    if (policy.challenge === 'end' && policy.challenger)
+      closing.push({
+        step: 'challenge',
+        selection: { ...policy.challenger, effort: policy.final.challenge.effort },
+      });
+    closing.push({ step: 'fix', selection: builder });
+  }
   return {
     slices: rows,
+    closing,
     accept: policy.checks.accept,
-    turns: rows.reduce((sum, row) => sum + row.turns, policy.challenge === 'end' ? 1 : 0),
+    turns: rows.reduce(
+      (sum, row) => sum + row.turns,
+      closing.reduce((sum, step) => sum + (step.step === 'fix' ? 1 : 2), 0),
+    ),
   };
 }

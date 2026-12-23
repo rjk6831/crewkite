@@ -68,6 +68,17 @@ function availableProfile(profile: NativeProfileResolution) {
   };
 }
 
+export function openAiModelRows(metadata: DiscoveryMetadata) {
+  return metadata.models.map((model) => ({
+    model: model.model,
+    efforts: model.supportedReasoningEfforts,
+    defaultEffort: model.defaultReasoningEffort,
+    ...(model.hidden ? { hidden: true } : {}),
+    ...(model.inputModalities ? { inputModalities: model.inputModalities } : {}),
+    ...(model.retirementAt ? { retirementAt: model.retirementAt } : {}),
+  }));
+}
+
 export function openAiModelCatalogObservation(
   profile: NativeProfileResolution,
   metadata: DiscoveryMetadata,
@@ -81,14 +92,7 @@ export function openAiModelCatalogObservation(
     profileHash: hashCanonical(current.facts),
     client: current.client,
     locationHash: current.locationHash,
-    models: metadata.models.map((model) => ({
-      model: model.model,
-      efforts: model.supportedReasoningEfforts,
-      defaultEffort: model.defaultReasoningEffort,
-      ...(model.hidden ? { hidden: true } : {}),
-      ...(model.inputModalities ? { inputModalities: model.inputModalities } : {}),
-      ...(model.retirementAt ? { retirementAt: model.retirementAt } : {}),
-    })),
+    models: openAiModelRows(metadata),
   });
 }
 

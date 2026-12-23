@@ -30,6 +30,7 @@ type SelectProps = {
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'aria-describedby'?: string;
+  optionIcon?: (value: string) => ReactNode;
   onChange?: (event: { target: { value: string } }) => void;
   children?: ReactNode;
 };
@@ -59,6 +60,7 @@ export function Select({
   'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledby,
   'aria-describedby': ariaDescribedby,
+  optionIcon,
   onChange,
   children,
 }: SelectProps) {
@@ -204,7 +206,10 @@ export function Select({
         onClick={() => (open ? close() : show())}
         onKeyDown={onKeyDown}
       >
-        <span className="ck-select-value">{selected >= 0 ? options[selected]?.label : ''}</span>
+        <span className="ck-select-value">
+          {selected >= 0 && optionIcon?.(current)}
+          {selected >= 0 ? options[selected]?.label : ''}
+        </span>
         <ChevronDown size={14} aria-hidden="true" className="ck-select-chevron" />
       </button>
       {open &&
@@ -250,7 +255,10 @@ export function Select({
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => choose(index)}
                   >
-                    <span>{option.label}</span>
+                    <span>
+                      {optionIcon?.(option.value)}
+                      {option.label}
+                    </span>
                     {index === selected && <Check size={13} aria-hidden="true" />}
                   </div>
                 </Fragment>
