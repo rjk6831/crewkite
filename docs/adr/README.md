@@ -82,6 +82,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0082](0082-read-the-grok-plan-as-a-preview.md) | Read the Grok plan from the client, and count every Grok turn | Accepted |
 | [0083](0083-show-usage-on-the-connected-account.md) | Show usage on the connected account | Proposed |
 | [0084](0084-a-thread-keeps-the-account-it-has-used.md) | Keep the account a thread has used on each provider | Proposed |
+| [0085](0085-windows-enforces-the-same-ownership.md) | Windows enforces the same ownership through its own mechanisms | Proposed |
 
 ## Writing a new record
 
