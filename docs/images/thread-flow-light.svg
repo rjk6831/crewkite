@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="404" viewBox="0 0 960 404" role="img" aria-labelledby="title description">
+  <title id="title">How a thread moves work from your repository to a new branch</title>
+  <desc id="description">A thread copies the committed files of your repository. OpenAI edits the copy, reaches its limit, and Anthropic continues in the same copy with the same messages. Google reviews the change. You accept or discard each hunk, and Accept creates a new local branch. Your checkout stays as it was.</desc>
+  <defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M1 1 L7.5 4.5 L1 8" fill="none" stroke="#4f5e53" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+  <style>
+    text { font-family: Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif; font-size: 14px; fill: #1c241f; }
+    .h { font-size: 15px; font-weight: 600; }
+    .m { fill: #4a584e; font-size: 13px; }
+    .c { font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace; font-size: 12.5px; }
+    .k { font-weight: 700; font-size: 12px; }
+    .card { fill: #ffffff; stroke: #b5beaf; }
+    .row { fill: #eff1ed; }
+    .edge { fill: none; stroke: #4f5e53; stroke-width: 1.6; marker-end: url(#arrow); }
+    .dot { fill: #426326; offset-rotate: 0deg; animation: go 9s linear infinite; opacity: 0; }
+    .d1 { offset-path: path('M186 190 H228'); }
+    .d2 { offset-path: path('M666 120 H708'); animation-delay: 6s; }
+    .d3 { offset-path: path('M830 232 V276'); animation-delay: 7.2s; }
+    @keyframes go { 0% { offset-distance: 0%; opacity: 0; } 2% { opacity: 1; } 9% { opacity: 1; } 11%, 100% { offset-distance: 100%; opacity: 0; } }
+    .on { fill: none; stroke-width: 1.6; opacity: 0; animation: lit 9s ease-in-out infinite; }
+    .o2 { animation-delay: 2.4s; } .o3 { animation-delay: 4.4s; }
+    @keyframes lit { 0%, 100% { opacity: 0; } 5%, 20% { opacity: .9; } 27% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } .dot { opacity: 0; } }
+  </style>
+  <rect width="960" height="404" rx="14" fill="#f7f8f5"/>
+<rect class="card" x="16" y="130" width="170" height="120" rx="10"/><text class="h" x="34" y="160">Your repository</text><text class="m" x="34" y="186">Committed files at</text><text class="m" x="34" y="204">HEAD. Your checkout</text><text class="m" x="34" y="222">stays as it was.</text>
+<path class="edge" d="M186 190 H228"/><path class="edge" d="M666 120 H708"/><path class="edge" d="M830 232 V276"/>
+<rect class="card" x="236" y="16" width="430" height="372" rx="10"/><text class="h" x="256" y="46">One thread, one copy of the repository</text>
+<rect x="368" y="62" width="280" height="34" rx="10" fill="#eff1ed"/><text x="384" y="84">Clamp the discount at the subtotal</text>
+<rect class="row" x="256" y="108" width="392" height="34" rx="8"/><rect class="on" x="256" y="108" width="392" height="34" rx="8" stroke="#1a6f69"/><rect x="264" y="115" width="20" height="20" rx="5" fill="#40b0a8" fill-opacity=".2" stroke="#1a6f69"/><text class="k" x="274.0" y="129.3" text-anchor="middle" style="fill:#1a6f69">O</text><text x="294" y="130">Edits <tspan class="c">src/net.mjs</tspan></text>
+<rect class="row" x="256" y="188" width="392" height="34" rx="8"/><rect class="on o2" x="256" y="188" width="392" height="34" rx="8" stroke="#b4482f"/><rect x="264" y="195" width="20" height="20" rx="5" fill="#e87860" fill-opacity=".2" stroke="#b4482f"/><text class="k" x="274.0" y="209.3" text-anchor="middle" style="fill:#b4482f">A</text><text x="294" y="210">Adds the missing test to <tspan class="c">net.test.mjs</tspan></text>
+<rect class="row" x="256" y="230" width="392" height="34" rx="8"/><rect class="on o3" x="256" y="230" width="392" height="34" rx="8" stroke="#3d45a0"/><rect x="264" y="237" width="20" height="20" rx="5" fill="#4850a8" fill-opacity=".2" stroke="#3d45a0"/><text class="k" x="274.0" y="251.3" text-anchor="middle" style="fill:#3d45a0">G</text><text x="294" y="252">Reviews the change. <tspan class="m">Findings: 0</tspan></text>
+<path d="M256 165 H288 M616 165 H648" stroke="#b5beaf"/><text class="m" x="452" y="169.500" text-anchor="middle">OpenAI reached its limit. Continued on Anthropic.</text>
+<path d="M256 284 H648" stroke="#d2d8cd"/><text class="m" x="256" y="308">What each provider reports it has left</text>
+<text class="m" x="256.0" y="333" style="fill:#3d45a0;font-weight:600">Google</text><rect x="256.0" y="342" width="70.4" height="5" rx="2.500" fill="#d2d8cd"/><rect x="256.0" y="342" width="67.6" height="5" rx="2.500" fill="#4850a8"/><text class="m" x="256.0" y="366">96%</text>
+<text class="m" x="336.4" y="333" style="fill:#5a4fb0;font-weight:600">Grok</text><rect x="336.4" y="342" width="70.4" height="5" rx="2.500" fill="#d2d8cd"/><rect x="336.4" y="342" width="40.8" height="5" rx="2.500" fill="#6c74cc"/><text class="m" x="336.4" y="366">58%</text>
+<text class="m" x="416.8" y="333" style="fill:#1a6f69;font-weight:600">OpenAI</text><rect x="416.8" y="342" width="70.4" height="5" rx="2.500" fill="#d2d8cd"/><text class="m" x="416.8" y="366">0%</text>
+<text class="m" x="497.2" y="333" style="fill:#b4482f;font-weight:600">Anthropic</text><rect x="497.2" y="342" width="70.4" height="5" rx="2.500" fill="#d2d8cd"/><rect x="497.2" y="342" width="50.7" height="5" rx="2.500" fill="#e87860"/><text class="m" x="497.2" y="366">72%</text>
+<text class="m" x="577.6" y="333" style="fill:#7a5d10;font-weight:600">Local</text><text x="577.6" y="353" style="font-size:18px">∞</text>
+<rect class="card" x="716" y="16" width="228" height="216" rx="10"/><text class="h" x="734" y="46">You read the diff</text>
+<rect x="734" y="62" width="192" height="24" rx="4" fill="#f8e8e6"/><text class="c" x="742" y="78" style="fill:#9c3a34">- return sub - disc;</text><rect x="734" y="88" width="192" height="24" rx="4" fill="#e5f1e8"/><text class="c" x="742" y="104" style="fill:#276040">+ return sub -</text><rect x="734" y="112" width="192" height="24" rx="4" fill="#e5f1e8"/><text class="c" x="742" y="128" style="fill:#276040">+   min(disc, sub);</text>
+<text class="m" x="734" y="164">Accept or discard each</text><text class="m" x="734" y="182">hunk. Accept runs the</text><text class="m" x="734" y="200">checks you turned on, then</text><text class="m" x="734" y="218">writes the branch.</text>
+<rect class="card" x="716" y="284" width="228" height="104" rx="10" style="stroke:#426326"/><text class="h" x="734" y="314">New local branch</text><text class="c" x="734" y="340">fix/clamp-discount</text><text class="m" x="734" y="366">Push it when you choose.</text>
+<circle class="dot d1" r="4"/><circle class="dot d2" r="4"/><circle class="dot d3" r="4"/>
+</svg>
