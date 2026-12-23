@@ -195,7 +195,11 @@ test('integration refs preserve exact trees and expected heads', async (t) => {
   else execFileSync('mkfifo', [join(repository, 'config')]);
   assert.equal((await host.readHead(options()).result).reason, 'git');
   assert.ok(groups.length > 0);
-  for (const group of groups) assert.equal(groupAbsent(group), true);
+  // Every group was proven gone when it closed.
+  assert.equal(trace.filter((entry) => entry.startsWith('closed:')).length, groups.length);
+  // Windows soon gives the number of an ended process to a new one, so an old number proves nothing.
+  if (process.platform !== 'win32')
+    for (const group of groups) assert.equal(groupAbsent(group), true);
 });
 
 test('integration effects require durable ownership and quiescence', async (t) => {
