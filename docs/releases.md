@@ -4,11 +4,25 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory.
 
-## Version 1.1.0 candidate
+## Version 1.1.0
 
-I am preparing 1.1.0. There are no published 1.1.0 installers or checksums yet. The [changelog](../CHANGELOG.md) lists the changes. [Upgrade from 1.0.0](preview.md#upgrade-from-100) covers schema 39 and CLI JSON version 26.
+[Version 1.1.0](https://github.com/rjk6831/crewkite/releases/tag/v1.1.0) is tagged `v1.1.0` at `82f074c5`, the squash of #246, tree `34374c67`. I built the packages from `ab60000c`, which has the same tree. The [changelog](../CHANGELOG.md#110) lists the changes. [Upgrade from 1.0.0](preview.md#upgrade-from-100) covers schema 39 and CLI JSON version 26.
 
-Second accounts remain in Preview. Grok is an ordinary optional provider. [Live acceptance](live-acceptance.md) describes the checks. I have no live [benchmark comparison](bench.md) to report for this build.
+The macOS arm64 app and DMG are signed with Developer ID and carry stapled notarization tickets. The app from the final DMG opened in a new workspace and its controller reported ready. The DEB and RPM packages come from [Linux run 51298088790](https://github.com/rjk6831/crewkite/actions/runs/51298088790), which passed on attempt 1. They are unsigned. The package headers identify CrewKite 1.1.0 and each architecture, and the digests match the run's receipts.
+
+| Asset | Bytes | SHA-256 |
+|-------|-------|---------|
+| CrewKite-macOS-arm64.dmg | 226,813,830 | `0dc7295d66bac80085364eb31a8e37955f66e31007c9aac50bcaa18977e8fefc` |
+| crewkite_amd64.deb | 153,845,642 | `167b043f52f9b52f53548b4ac7051cd0767ead3aa69c25f4fc1c9746e2f2f800` |
+| crewkite_arm64.deb | 152,835,656 | `d51c56d3d60f1a05089c512dbef4309fa401802380992a55e55fefa9f6189ce8` |
+| crewkite.x86_64.rpm | 203,546,905 | `68eb6988776832c5551087c51fd41bb06008c03b354a32565cf677c02b206f10` |
+| crewkite.aarch64.rpm | 203,310,723 | `b996a1958c4398b57d3c0fcdfd2b4331d6d6b385ef4de8205954911e2e9ae75e` |
+
+`SHA256SUMS` on the release page lists the same five digests. Anonymous downloads of all six files from the latest download links matched it.
+
+`pnpm verify` passed 1,453 tests and the desktop journey on `ab60000c`. [CI run 51298090718](https://github.com/rjk6831/crewkite/actions/runs/51298090718) passed on attempt 2, after a native client timing test stopped early on one arm64 shard. I reran that job with nothing changed.
+
+Second accounts remain in Preview. Grok is an ordinary optional provider. I sent no live prompt from these packages. The live second-account sign-out checks on Linux and the live check that an Anthropic API sign-in leaves subscription sign-ins alone are still open. [Live acceptance](live-acceptance.md) describes them. I have no live [benchmark comparison](bench.md) to report for this build.
 
 On 22 December 2026 I checked the [Google project route](providers.md#google-api-connection) in a signed and notarized Apple Silicon test build at `8f595744`. I confirmed the project was on the Free Tier with billing off. The model lookup only checks access. One text turn on `gemini-3.5-flash-lite` returned the requested sum. CrewKite recorded 749 input and two output tokens. The local budget counted a $0.000230 estimate. The reported charge field stayed empty.
 
