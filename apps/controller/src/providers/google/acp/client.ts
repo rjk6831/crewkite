@@ -1,11 +1,12 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { Writable } from 'node:stream';
 import { z } from 'zod';
 import { logTiming } from '../../../diagnostics/timing.ts';
-import { groupAbsent, type Schedule } from '../../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../../host/process-group.ts';
+import type { Schedule } from '../../../host/worker.ts';
 import { CLIENT_VERSIONS } from '../../client-versions.ts';
 import { ANSWERED_CLOSE, type CloseTiming, endedCleanly, FAILED_CLOSE } from '../exit.ts';
 import {
@@ -845,7 +846,7 @@ export function startAcpProcess<T>(
   function kill(value: NodeJS.Signals) {
     if (group > 0 && !groupAbsent(group)) {
       try {
-        process.kill(-group, value);
+        signalGroup(group, value);
         if (value === 'SIGKILL') killedAt ??= now();
         sent.push(value);
       } catch (error) {

@@ -14,10 +14,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  baseline:
+  # The native helper alone, so its answer arrives in a minute or two.
+  host:
+    name: windows host layer
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Build the helper
+        run: pnpm windows:helper
+      - name: Process groups and file access
+        shell: bash
+        timeout-minutes: 3
+        run: node --test --test-timeout=60000 apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts
+
+  suite:
     name: windows (shard ${{ matrix.shard }} of 3)
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +62,8 @@ jobs:
           cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Install workspace
         run: pnpm install --frozen-lockfile
+      - name: Build the helper
+        run: pnpm windows:helper
       - name: Lint and types
         if: matrix.shard == 1 && !cancelled()
         shell: bash
@@ -46,7 +74,7 @@ jobs:
         run: pnpm desktop:install && pnpm build
       - name: Tests
         if: '!cancelled()'
-        timeout-minutes: 30
+        timeout-minutes: 12
         shell: bash
         run: pnpm test 2>&1 | tee "$RUNNER_TEMP/windows-output.log"
         env:

@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -15,8 +15,9 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { RunIdSchema } from '@crewkite/contracts';
 import { z } from 'zod';
+import { groupAbsent, signalGroup, spawn } from './process-group.ts';
 import { type FileContent, safePath } from './source.ts';
-import { groupAbsent, type Schedule } from './worker.ts';
+import type { Schedule } from './worker.ts';
 
 const childPath = fileURLToPath(import.meta.url);
 const childMode = 'integration-git-child-v1';
@@ -579,7 +580,7 @@ export function createIntegrationGit(
             try {
               (
                 dependencies.signal ??
-                ((ownedGroup, ownedSignal) => process.kill(-ownedGroup, ownedSignal))
+                ((ownedGroup, ownedSignal) => signalGroup(ownedGroup, ownedSignal))
               )(group, value);
             } catch {}
           }

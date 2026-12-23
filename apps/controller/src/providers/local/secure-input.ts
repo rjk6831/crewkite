@@ -13,6 +13,7 @@ import { isAbsolute, join } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
 import { CommandIdSchema, HashSchema, RevisionSchema } from '@crewkite/contracts';
 import { z } from 'zod';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent, type Schedule } from '../../host/worker.ts';
 import { localTokenRefusal } from '../platform.ts';
 import {
@@ -314,7 +315,7 @@ export function startLocalSecretInput(
   const signal = (name: NodeJS.Signals) => {
     if (!child || child.group <= 0 || absent()) return;
     try {
-      (options.signal ?? ((group, name) => process.kill(-group, name)))(child.group, name);
+      (options.signal ?? signalGroup)(child.group, name);
     } catch {}
   };
   let killedAt: number | undefined;

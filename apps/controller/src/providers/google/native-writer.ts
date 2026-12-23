@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -21,7 +21,8 @@ import {
 } from '@crewkite/contracts';
 import { verifyHandoff } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { endedCleanly } from './exit.ts';
 
 const MAX_BYTES = 1_048_576;
@@ -642,7 +643,7 @@ function ownedNativeCommand(
   const send = (value: NodeJS.Signals) => {
     if (group > 0 && !absent())
       try {
-        (options.signalGroup ?? ((group, signal) => process.kill(-group, signal)))(group, value);
+        (options.signalGroup ?? ((group, signal) => signalGroup(group, signal)))(group, value);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') reason ??= 'not-quiescent';
       }

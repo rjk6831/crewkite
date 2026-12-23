@@ -1,10 +1,11 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { stripVTControlCharacters } from 'node:util';
 import { preparePrivateStateDirectory, resolveInstalledState } from '@crewkite/client/node';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { assertSchemaCompatibility } from '../../store/schema-compatibility.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import {
@@ -358,7 +359,7 @@ function startTranscript<T>(
   const signal = (value: NodeJS.Signals) => {
     if (!Number.isSafeInteger(group) || group <= 0 || groupAbsent(group)) return;
     try {
-      process.kill(-group, value);
+      signalGroup(group, value);
     } catch {
       // Only an observed absent group proves that a failed signal needs no further action.
     }

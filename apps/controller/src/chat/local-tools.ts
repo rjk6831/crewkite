@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -45,7 +45,7 @@ import {
 } from '@crewkite/contracts';
 import { z } from 'zod';
 import { withGitCeiling } from '../host/git-ceiling.ts';
-import { groupAbsent } from '../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../host/process-group.ts';
 import type { ThreadReads } from './thread-reader.ts';
 
 // The tools CrewKite runs itself for a model that has no agent loop of its own. Every result is
@@ -823,7 +823,7 @@ function runCommand(command: string, context: ToolContext) {
     const send = (signal: NodeJS.Signals) => {
       if (group > 0 && !groupAbsent(group))
         try {
-          process.kill(-group, signal);
+          signalGroup(group, signal);
         } catch {}
     };
     const finish = () => {

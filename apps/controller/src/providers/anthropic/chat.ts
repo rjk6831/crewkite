@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -45,7 +45,8 @@ import type { ThreadToolsServer } from '../../chat/thread-tools/broker.ts';
 import { turnTools } from '../../chat/thread-tools/turn.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { GitCeilingError, withGitCeiling } from '../../host/git-ceiling.ts';
-import { defaultSchedule, groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import { defaultSchedule, type Schedule } from '../../host/worker.ts';
 import { recordClient } from '../client-record.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import {
@@ -922,7 +923,7 @@ function startTurn(
   const signal = (value: NodeJS.Signals) => {
     if (group <= 0 || groupAbsent(group)) return;
     try {
-      process.kill(-group, value);
+      signalGroup(group, value);
     } catch {
       // Only an absent group proves a failed signal needs nothing more.
     }

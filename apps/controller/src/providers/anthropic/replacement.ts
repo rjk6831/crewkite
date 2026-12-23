@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -21,7 +21,8 @@ import {
 } from '@crewkite/contracts';
 import { verifyHandoff } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import {
   armOwnedCleanup,
@@ -896,7 +897,7 @@ export function startReplacement(
   const signal = (value: NodeJS.Signals) => {
     if (Number.isSafeInteger(group) && group > 0 && !absent())
       try {
-        process.kill(-group, value);
+        signalGroup(group, value);
       } catch {}
   };
   const stop = (reason: Failure | null) => {

@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn as spawnProcess } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -29,16 +29,9 @@ import {
   spawnCheckChild as spawn,
 } from './check-ownership.ts';
 import { gitCeiling } from './git-ceiling.ts';
+import { groupAbsent, signalGroup, spawn as spawnProcess } from './process-group.ts';
 
-export function groupAbsent(group: number | null): boolean {
-  if (group === null || !Number.isSafeInteger(group) || group <= 0) return false;
-  try {
-    process.kill(-group, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-}
+export { groupAbsent };
 
 export function checkRootQuiescent(root: CheckRoot): boolean {
   return root.spawnFailed || (!!root.acknowledgment && groupAbsent(root.acknowledgment.group));
@@ -654,7 +647,7 @@ export class OwnedCommand {
     )
       return;
     try {
-      process.kill(-this.group, 'SIGTERM');
+      signalGroup(this.group, 'SIGTERM');
     } catch {
       this.failed = true;
     }
@@ -668,7 +661,7 @@ export class OwnedCommand {
       return false;
     }
     try {
-      process.kill(-this.group, signal);
+      signalGroup(this.group, signal);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') {

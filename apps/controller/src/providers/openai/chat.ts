@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -42,7 +42,8 @@ import { turnTools } from '../../chat/thread-tools/turn.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { logEvent } from '../../diagnostics/timing.ts';
 import { GitCeilingError, withGitCeiling } from '../../host/git-ceiling.ts';
-import { defaultSchedule, groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import { defaultSchedule, type Schedule } from '../../host/worker.ts';
 import { recordClient } from '../client-record.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import {
@@ -2251,7 +2252,7 @@ class OpenAiChatTurn {
   private signal(value: NodeJS.Signals) {
     if (this.group <= 0 || groupAbsent(this.group)) return;
     try {
-      process.kill(-this.group, value);
+      signalGroup(this.group, value);
     } catch {
       // Only an observed absent group proves that a failed signal needs no further action.
     }

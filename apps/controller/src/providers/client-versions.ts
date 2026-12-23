@@ -1,8 +1,4 @@
-import {
-  type SpawnSyncOptionsWithStringEncoding,
-  type SpawnSyncReturns,
-  spawnSync,
-} from 'node:child_process';
+import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import {
   lstatSync,
   mkdtempSync,
@@ -16,6 +12,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { ClientVersionState, ClientVersionStatus } from '@crewkite/contracts';
 import { timed } from '../diagnostics/timing.ts';
+import { spawnGroupSync } from '../host/process-group.ts';
 import { clientRecord } from './client-record.ts';
 import { fileDigestSync } from './file-digest.ts';
 import { platformGate } from './platform.ts';
@@ -1021,8 +1018,7 @@ function runVersion(
   options: FindOptions,
   home: string | undefined,
 ): string | null {
-  // Node honors detached for spawnSync, which puts the client in its own group; the types omit it.
-  const spawnOptions: SpawnSyncOptionsWithStringEncoding & { detached: true } = {
+  const spawnOptions: SpawnSyncOptionsWithStringEncoding = {
     cwd: '/',
     env: {
       HOME: options.home,
@@ -1033,7 +1029,6 @@ function runVersion(
       ...row.environment,
       ...('privateHome' in row && home ? { [row.privateHome]: home } : {}),
     },
-    detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: options.timeoutMs ?? 5000,
     killSignal: 'SIGKILL',
@@ -1043,18 +1038,11 @@ function runVersion(
   let result: SpawnSyncReturns<string>;
   try {
     result = timed(`spawnSync ${row.command} --version`, () =>
-      spawnSync(executable, ['--version'], spawnOptions),
+      spawnGroupSync(executable, ['--version'], spawnOptions),
     );
   } catch {
     return null;
   }
-  // The client ran in its own group. Anything it left behind goes with it. A child that calls
-  // setsid leaves the group and escapes this kill; --version has no reason to, and every later
-  // launch of the client runs under the adapters' own ownership checks.
-  if (result.pid > 0)
-    try {
-      process.kill(-result.pid, 'SIGKILL');
-    } catch {}
   if (result.error || result.status !== 0) return null;
   return parseClientVersion(result.stdout)?.text ?? null;
 }

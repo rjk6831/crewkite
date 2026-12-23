@@ -1,10 +1,10 @@
-import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import type { ClientVersionStatus } from '@crewkite/contracts';
 import { z } from 'zod';
+import { signalGroup, spawn } from '../../../host/process-group.ts';
 import {
   CLIENT_VERSIONS,
   clientCopies,
@@ -101,7 +101,7 @@ export async function readAgentHelp(executable: string): Promise<string | null> 
         clearTimeout(timer);
         if (child.pid)
           try {
-            process.kill(-child.pid, 'SIGKILL');
+            signalGroup(child.pid, 'SIGKILL');
           } catch {}
         resolve(value);
       };

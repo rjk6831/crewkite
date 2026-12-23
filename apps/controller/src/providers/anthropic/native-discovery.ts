@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -13,7 +13,8 @@ import { userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { preparePrivateStateDirectory } from '@crewkite/client/node';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import { providerStateRoot } from '../openai/native-discovery.ts';
 import { type AuthMetadata, metadataCommand, projectAuthStatus } from './discovery.ts';
@@ -396,7 +397,7 @@ export function startNativeAuthStatus(
   const signal = (value: NodeJS.Signals) => {
     if (!Number.isSafeInteger(group) || group <= 0 || groupAbsent(group)) return;
     try {
-      process.kill(-group, value);
+      signalGroup(group, value);
     } catch {
       // A failed signal does not prove that the owned group is absent.
     }

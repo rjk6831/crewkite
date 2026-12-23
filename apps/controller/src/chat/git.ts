@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
@@ -25,6 +24,7 @@ import {
   rewrittenRead,
   stoppedBeforeSending,
 } from '../github/remote.ts';
+import { signalGroup, spawn } from '../host/process-group.ts';
 
 export { pushGone } from '../effects/ledger.ts';
 
@@ -187,7 +187,7 @@ function runTool(
     };
     const limit = setTimeout(() => {
       try {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+        if (child.pid) signalGroup(child.pid, 'SIGKILL');
       } catch {}
       code = null;
       finish(`${executable.split('/').at(-1)} did not finish within two minutes.`);

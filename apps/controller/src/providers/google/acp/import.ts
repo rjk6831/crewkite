@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   chmodSync,
   closeSync,
@@ -13,7 +13,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { groupAbsent, type Schedule } from '../../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../../host/process-group.ts';
+import type { Schedule } from '../../../host/worker.ts';
 import {
   type AcpClientIdentity,
   type AcpClientPin,
@@ -135,7 +136,7 @@ export function signaturePhase(
     const signal = (value: NodeJS.Signals) => {
       if (group <= 0 || absent()) return;
       try {
-        process.kill(-group, value);
+        signalGroup(group, value);
       } catch {}
     };
     const settle = () => {
