@@ -47,6 +47,7 @@ test('the release manifest records the commit, versions, migrations, tests and a
     nodeVersion: 'v24.22.0',
     testOutput,
     artifactsDir: join(root, 'artifacts'),
+    macos: { notarized: true },
   });
 
   assert.deepEqual(manifest, {
@@ -65,5 +66,6 @@ test('the release manifest records the commit, versions, migrations, tests and a
       counts: { tests: 3, pass: 2, fail: 0, cancelled: 0, skipped: 1, todo: 0 },
     },
     artifacts: [{ name: 'CrewKite.zip', bytes: 7, sha256: hash('archive') }],
+    macos: { notarized: true },
   });
 });

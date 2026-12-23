@@ -162,6 +162,7 @@ test('the rail reads once on launch and once on settlement, even through approva
   };
   const read = connectionRead(source);
   const stop = read.subscribe(() => {});
+  const selection = { family: 'anthropic' };
   try {
     await read.refresh(null);
     for (const state of ['queued', 'running', 'waiting-permission', 'running', 'done', 'done']) {
@@ -169,12 +170,47 @@ test('the rail reads once on launch and once on settlement, even through approva
         type: 'chat.turn',
         payload: {
           id: 'one',
+          selection,
           state,
           endedAt: state === 'done' ? '2026-12-15T00:00:00.000Z' : null,
         },
       } as never);
     }
     assert.equal(calls, 3);
+  } finally {
+    stop();
+  }
+});
+
+// Claim: the rail's Local light follows a Local turn on a workspace with no API connection, where
+// another family's turn still reads only once it ends.
+test('a Local turn reads the connections as it starts, with no API connection', async () => {
+  let calls = 0;
+  let emit!: Parameters<ThreadSource['subscribe']>[0];
+  const source: ThreadSource = {
+    command: async () => {
+      calls++;
+      return reply({ ...ready, billingMode: 'subscription' });
+    },
+    subscribe: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+  };
+  const read = connectionRead(source);
+  const stop = read.subscribe(() => {});
+  const running = (id: string, family: string) =>
+    emit({
+      type: 'chat.turn',
+      payload: { id, state: 'running', endedAt: null, selection: { family } },
+    } as never);
+  try {
+    await read.refresh(null);
+    running('one', 'openai');
+    assert.equal(calls, 1);
+    running('two', 'local');
+    running('two', 'local');
+    assert.equal(calls, 2);
   } finally {
     stop();
   }

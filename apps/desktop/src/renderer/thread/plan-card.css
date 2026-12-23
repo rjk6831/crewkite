@@ -121,7 +121,11 @@
 .th-plan-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-4);
+}
+.th-plan-actions .th-button {
+  margin-top: 0;
 }
 /* A lane's provider and, when the provider has a second account, its set. They share a line while
    both fit, and the set wraps under the provider in a narrow window. */

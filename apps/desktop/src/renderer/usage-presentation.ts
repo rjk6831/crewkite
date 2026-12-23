@@ -666,8 +666,12 @@ export function railDetail(
 ) {
   if (!railConnected(row)) return `${name}${SEP}not connected`;
   if (row.family === 'local') {
-    const target = [model ?? 'model not chosen', row.server].filter(Boolean).join(' on ');
-    return [name, target, 'no allowance'].join(SEP);
+    const { local } = row;
+    const target = [local?.fullName ?? row.localIdle?.toLowerCase() ?? model, row.server]
+      .filter(Boolean)
+      .join(' on ');
+    const context = local ? `${local.context.toLocaleString('en-US')} token context` : null;
+    return [name, target, context, 'no allowance'].filter(Boolean).join(SEP);
   }
   if (row.meter) return [name, ...row.meter.windows, row.credit].filter(Boolean).join(SEP);
   if (row.unreported && row.family === 'xai' && row.metered)
@@ -728,6 +732,10 @@ export type RailFamily = {
   /** All windows go on hover. Only the tightest one for the selected model sets the bar. */
   meter?: { label: string | null; percent: number | null; windows: string[] };
   server?: string;
+  /** The loaded model a Local turn would use. Null when the connected server has none. */
+  local?: LocalModel | null;
+  /** What a connected Local says in place of a model. */
+  localIdle?: string;
   /** The family runs on this computer and reports no allowance. */
   unlimited: boolean;
   /** Milliseconds until the tightest window resets. Null when unknown or already passed. */
@@ -881,7 +889,7 @@ function shortWindow(window: RailWindow, single = false) {
     return barNames['five-hour'];
   // A slot without a reported period has only its position. A shared row has 19 px for it.
   const slot = bucketWindow.exec(window.windowId);
-  if (slot) return slot[2].toLowerCase() === 'primary' ? '1st' : '2nd';
+  if (slot) return slot[2].toLowerCase() === 'primary' ? 'main' : '2nd';
   return single ? null : windowLabel(window.windowId);
 }
 
@@ -1039,6 +1047,16 @@ export function railRow(listed: ChatCatalogEntry, nowMs: number, options: RailOp
     bars,
     ...(single ? { singlePeriod: single } : {}),
     ...(endpoint ? { server: isOpenAiLocalEndpoint(endpoint) ? endpoint : 'LM Studio' } : {}),
+    ...(entry.family === 'local' && entry.connected
+      ? {
+          local: loadedLocalModel(options.localSetup, model),
+          localIdle: !options.localSetup?.observation
+            ? 'Models not read yet'
+            : options.localSetup.observation.residentLlms > 0
+              ? 'No usable model'
+              : 'No model loaded',
+        }
+      : {}),
     ...(showWindow
       ? {
           meter: {
@@ -1330,6 +1348,8 @@ export type RailCell =
       row: RailFamily;
       /** The hover sentence, which is also the accessible name. */
       detail: string;
+      /** A turn is running here now. Only Local sets it. */
+      running?: true;
     }
   | {
       kind: 'api';
@@ -1512,7 +1532,14 @@ export function railGroups(
       ).map(({ cell }) => cell),
     );
   }
-  push('local', own('local'));
+  push(
+    'local',
+    own('local').map((cell) =>
+      active.has('local')
+        ? { ...cell, running: true, detail: `${cell.detail}${SEP}running` }
+        : cell,
+    ),
+  );
   return groups;
 }
 
@@ -1559,6 +1586,48 @@ const localPlaceholder: ChatCatalogEntry = {
   readAt: null,
   accepts: null,
 };
+
+type LocalModel = {
+  name: string;
+  /** The name with its quantization, for the hover. */
+  fullName: string;
+  /** Tokens, from the selected window or the loaded instance. */
+  context: number;
+  /** What the rail writes, longest first. */
+  forms: string[];
+};
+
+/** A context window the way model names write it: 8k, 128k, 1M. */
+export function contextText(tokens: number) {
+  const unit = tokens % 1024 === 0 ? 1024 : 1000;
+  if (tokens < unit) return `${tokens}`;
+  if (tokens < unit * unit) return `${Math.floor(tokens / unit)}k`;
+  return `${Math.floor((tokens * 10) / (unit * unit)) / 10}M`;
+}
+
+/**
+ * The loaded model a Local turn would use: the chosen one, else the selected one, else the first
+ * loaded, which is the order the Local adapter follows when the chosen model is not loaded.
+ */
+export function loadedLocalModel(
+  setup: LocalSetup | null | undefined,
+  model: string | null,
+): LocalModel | null {
+  const loaded =
+    setup?.observation?.models.filter((choice) => choice.state === 'loaded-eligible') ?? [];
+  const selected = loaded.find((choice) => choice.selectionId === setup?.selection?.selectionId);
+  const choice = loaded.find((value) => value.identity.modelKey === model) ?? selected ?? loaded[0];
+  const context =
+    (choice === selected ? setup?.contextTokens : null) ?? choice?.contextLength ?? null;
+  if (!choice || context === null) return null;
+  const { displayName: name, quantization } = choice.identity;
+  return {
+    name,
+    fullName: [name, quantization?.name].filter(Boolean).join(' '),
+    context,
+    forms: [`${name}${SEP}${contextText(context)}`, name],
+  };
+}
 
 /**
  * What the machine and the loaded model report, for the Local card rows and the rail hover. A

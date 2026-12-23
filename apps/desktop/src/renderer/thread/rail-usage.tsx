@@ -3,12 +3,19 @@ import { ChevronDown, Clock, Minus, Plus } from 'lucide-react';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { familyName } from '../components.tsx';
-import { connectInPlace, RAIL_TOAST_MS, railConnectLine } from '../local-setup-flow.ts';
+import {
+  connectInPlace,
+  observeOpenConnection,
+  RAIL_TOAST_MS,
+  REOBSERVE_MS,
+  railConnectLine,
+} from '../local-setup-flow.ts';
 import { familyModel, onFamilyDefaults } from '../settings/preferences.ts';
 import { useCatalog, useClock, useConnections } from '../settings/use-catalog.ts';
 import {
   formatSpan,
   type RailCell,
+  type RailFamily,
   railConnect,
   railDetail,
   railFamilies,
@@ -71,6 +78,74 @@ function RailFigure({ forms, className }: { forms: readonly string[]; className:
 }
 
 /**
+ * Reads the loaded model again when the window gets focus and when a Local turn ends, since the
+ * person loads and ejects models in another app. At most one read in 15 seconds, as in the picker.
+ */
+function useLocalReread(
+  source: ThreadSource | undefined,
+  refresh: (() => Promise<WorkspaceState>) | undefined,
+  idle: boolean,
+) {
+  const last = useRef(0);
+  const wasIdle = useRef(true);
+  useEffect(() => {
+    const turnEnded = idle && !wasIdle.current;
+    wasIdle.current = idle;
+    if (!source || !refresh || !idle) return;
+    const read = () => {
+      if (Date.now() - last.current < REOBSERVE_MS) return;
+      last.current = Date.now();
+      // A failed read keeps the last model, and the Local card has the reason.
+      observeOpenConnection(async () => (await refresh()).localSetup, source.command).catch(
+        () => {},
+      );
+    };
+    if (turnEnded) read();
+    window.addEventListener('focus', read);
+    return () => window.removeEventListener('focus', read);
+  }, [source, refresh, idle]);
+}
+
+// The bar is 4px and its two strands are 2px each, so the bar opens into the loop with no seam.
+const strands =
+  'M0 6C5 6 7.5 2.5 11.6 2.5C13.6 2.5 15 3.5 18 7C21 10.5 22.4 11.5 24.4 11.5a4.5 4.5 0 0 0 0-9C20 2.5 16 11.5 11.6 11.5C7.5 11.5 5 8 0 8';
+
+/**
+ * Local as a gauge that never runs down: the loaded model in the middle of a full bar that ends in
+ * an infinity sign where the other rows write a percent. The bar is empty when nothing is loaded.
+ * A light runs around the sign while a Local turn is open.
+ */
+function LocalRail({ row, running }: { row: RailFamily; running: boolean }) {
+  const model = row.local;
+  return (
+    <span
+      className={`rail-local${model ? '' : ' is-empty'}${running ? ' is-running' : ''}`}
+      aria-hidden="true"
+    >
+      <span className="rail-local-bar" />
+      <RailFigure
+        className="rail-local-name"
+        forms={model?.forms ?? [row.localIdle ?? 'No model loaded']}
+      />
+      <span className="rail-local-flow">
+        <span className="rail-local-bar" />
+        <svg
+          className="rail-local-sign"
+          viewBox="0 0 30 14"
+          width="30"
+          height="14"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d={strands} />
+          {running && <path className="rail-local-light" d={strands} pathLength="100" />}
+        </svg>
+      </span>
+    </span>
+  );
+}
+
+/**
  * The provider rail. One short line per provider with an account, in GOAL order, and a single
  * Connect line for the rest. A line holds one cell, or two side by side: Google and Grok, or two
  * accounts of OpenAI or Anthropic.
@@ -108,6 +183,8 @@ export function RailUsage({
   const [connecting, setConnecting] = useState(false);
   const attempt = useRef(0);
   const moveFocus = useRef(false);
+  const localRunning = connections?.activeRoutes?.includes('local') === true;
+  useLocalReread(source, refresh, header.localSetup?.connected === true && !localRunning);
   const rows = railFamilies(catalog, now, {
     modelFor: (entry) => familyModel(entry),
     hardware: header.localHardware,
@@ -220,7 +297,7 @@ export function RailUsage({
         {open}
         <FamilyMark family={row.family} numeral={item.account === 2 ? 2 : null} />
         {row.family === 'local' ? (
-          <span className="rail-local">Local ∞</span>
+          <LocalRail row={row} running={item.running === true} />
         ) : (
           <>
             {period ? (
