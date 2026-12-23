@@ -80,9 +80,10 @@ The README lists these in rough order. Each gets its own ADR or amendment before
 
 Pipeline and Fan-out review remain catalog previews. Pipeline needs fixed stages with their own gates. Fan-out review needs parallel reviewers and a way to combine their reports. Long run is available through a saved feature loop. [Proposed ADR 0065](adr/0065-the-controller-picks-each-plans-graph-from-a-locked-catalog.md)
 
-- Check the [Google API connection](providers.md#google-api-connection) on a paid project and qualify the full Anthropic model list. The [Mac check](releases.md#version-110-candidate) used a Free Tier project.
+- Check the [Google API connection](providers.md#google-api-connection) on a paid project and qualify the full Anthropic model list. Version 1.1.0 supports free and paid projects. The [Mac check](releases.md#version-110) used a Free Tier project.
 - Grok Build is an optional provider beside Google. I use the client's own sign-in. CrewKite prefers `grok.com` and accepts `cached_token` when an older client offers it. Provider keys stay out of the child environment. Platform qualification remains open. [Grok setup](providers.md#grok-build) and [ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md) cover the plan reading.
 - The Windows port
+- CrewKite Captain, planned for 1.2. An orchestrator reports on the lanes of its own plan. With several projects in flight I still check each one and put the picture together by hand. Captain will be one thread that oversees all projects and running lanes, and coordinates work across them. It will be optional, with a choice of provider
 - Google, task writers, formatting and verification on Linux, with packaged installers
 - Large repository copy, comparison and acceptance off the controller's main thread; per-hunk review for large files through git's own diff
 - Project notes fetched on demand; routing that weighs context size beside allowance
