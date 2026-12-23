@@ -83,16 +83,23 @@ export const CLOSE_GRACE_MS = process.platform === 'win32' ? 100 : 0;
 const usable = (group: number | null): group is number =>
   group !== null && Number.isSafeInteger(group) && group > 0;
 
-/** True only when the system says that no process of the group is left. */
-export function groupAbsent(group: number | null): boolean {
-  if (!usable(group)) return false;
+/**
+ * The zero probe. It sends no signal. Refused means some process this user cannot signal holds the
+ * number, so absence stays unproven.
+ */
+export function probeGroup(group: number): 'absent' | 'present' | 'refused' {
   try {
     process.kill(windows ? group : -group, 0);
-    // A number no live group of this controller holds may already name another program.
-    return windows && !controls.has(group) && windowsGroup(group) === false;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+    return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'absent' : 'refused';
   }
+  // A number no live group of this controller holds may already name another program.
+  return windows && !controls.has(group) && windowsGroup(group) === false ? 'absent' : 'present';
+}
+
+/** True only when the system says that no process of the group is left. */
+export function groupAbsent(group: number | null): boolean {
+  return usable(group) && probeGroup(group) === 'absent';
 }
 
 /** Signal every process of an owned group. It throws what `process.kill` throws. */

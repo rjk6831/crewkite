@@ -7,7 +7,7 @@ import {
   type GoogleMetadataRecovery,
   type GoogleRecoveryHold,
 } from '@crewkite/contracts';
-import { groupAbsent } from '../host/process-group.ts';
+import { probeGroup } from '../host/process-group.ts';
 import type { GoogleMetadataOperation } from '../store/index.ts';
 import type { Controller } from './controller.ts';
 import { sweepGoogleUsageDirectories } from './google-usage-sweep.ts';
@@ -25,20 +25,6 @@ export const SIGN_IN_RELEASED =
 
 // The card already shows why the row holds. A refused Recover says only what it did.
 export const NUMBER_STILL_IN_USE = 'The process number is still in use. Nothing was released.';
-
-/**
- * The zero probe. It sends no signal. Only ESRCH proves the group gone. EPERM means some process
- * this user cannot signal holds the number, so absence stays unproven.
- */
-function probeGroup(group: number): 'absent' | 'present' | 'refused' {
-  if (process.platform === 'win32') return groupAbsent(group) ? 'absent' : 'present';
-  try {
-    process.kill(-group, 0);
-    return 'present';
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'absent' : 'refused';
-  }
-}
 
 // PATH can name any program. These two locations cover macOS and Linux.
 const PS = ['/bin/ps', '/usr/bin/ps'].find((path) => existsSync(path));

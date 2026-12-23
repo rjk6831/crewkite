@@ -26,6 +26,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate } from 'node:timers';
+import { fileURLToPath } from 'node:url';
 import { assertMode } from '@crewkite/client/path-mode';
 import { programFile } from '@crewkite/client/windows-host';
 import { canonicalJson, ReadDataSchema } from '@crewkite/contracts';
@@ -523,6 +524,13 @@ test('source inspection bounds file metadata without running filters or reading 
     {
       recursive: true,
     },
+  );
+  // The packaged runtime holds the client package the schema check opens the database with.
+  mkdirSync(join(runtimeRoot, 'node_modules/@crewkite'), { recursive: true });
+  symlinkSync(
+    fileURLToPath(new URL('../../../../packages/client', import.meta.url)),
+    join(runtimeRoot, 'node_modules/@crewkite/client'),
+    'junction',
   );
   const bundledNode = join(runtimeRoot, 'bin', programFile('node'));
   copyFileSync(process.execPath, bundledNode);

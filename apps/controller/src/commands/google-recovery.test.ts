@@ -180,11 +180,21 @@ test('recovery settles a Google metadata row only when a zero probe finds its gr
   const controller = open();
   t.after(() => controller.close());
   // The probe is scripted. The numbers lie above any PID macOS or Linux issues, so the process
-  // table holds no entry for them and each scripted answer stands alone.
+  // table holds no entry for them and each scripted answer stands alone. Windows also asks whether
+  // the number names a group of ours, so its present rows name a real child.
+  let live = 1073741826;
+  if (process.platform === 'win32') {
+    const child = spawnProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+    });
+    t.after(() => child.kill());
+    assert(child.pid);
+    live = child.pid;
+  }
   const rows = [
     { kind: 'usage', group: 1073741824, probe: 'ESRCH', hold: 'recoverable' },
     { kind: 'usage', group: 1073741825, probe: 'EPERM', hold: 'owner-unconfirmed' },
-    { kind: 'acp-discover', group: 1073741826, probe: 'present', hold: 'owner-present' },
+    { kind: 'acp-discover', group: live, probe: 'present', hold: 'owner-present' },
     { kind: 'usage', group: null, probe: 'ESRCH', hold: 'no-process-identity' },
     { kind: 'usage', group: 1073741827, probe: 'ESRCH', hold: 'runtime-active', running: true },
     {
@@ -193,7 +203,7 @@ test('recovery settles a Google metadata row only when a zero probe finds its gr
       probe: 'ESRCH',
       hold: 'authentication-needs-person',
     },
-    { kind: 'acp-authenticate', group: 1073741829, probe: 'present', hold: 'owner-present' },
+    { kind: 'acp-authenticate', group: live, probe: 'present', hold: 'owner-present' },
   ] as const;
   for (const row of rows) {
     const key = id('cmd');

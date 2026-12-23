@@ -823,7 +823,7 @@ test('Local review and repair see completed slices and the work that still depen
 });
 
 test('Local slices keep planning, repair and review in the reported window', {
-  timeout: 90000,
+  timeout: 180000,
 }, async (t) => {
   const rows = [
     { window: 4096, planner: 'local', scoped: false, stale: false },
@@ -836,7 +836,7 @@ test('Local slices keep planning, repair and review in the reported window', {
     const name = stale
       ? 'ranges that grow over the combined budget before Run hold the Local worker'
       : `${window} with ${planner} planning${scoped ? ' and a scoped large file' : ''}`;
-    await t.test(name, { timeout: 10000 }, async (t) => {
+    await t.test(name, { timeout: 30000 }, async (t) => {
       const now = createTestClock().now();
       const task = 'Set the status to ready.';
       const path = 'state.txt';

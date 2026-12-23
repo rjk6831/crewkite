@@ -157,9 +157,12 @@ for (const pass of ['first', 'after update']) {
 step('remove');
 // The uninstaller copies itself out of the folder and goes on from there, so this waits for it.
 assert.equal(spawnSync(join(installed, 'Uninstall.exe'), ['/S'], { cwd: tmpdir() }).status, 0);
-for (let wait = 0; wait < 60 && (existsSync(installed) || existsSync(`${installed}.old`)); wait++)
+// Its registry key goes last.
+const listed = () => spawnSync('reg', ['query', uninstallKey]).status === 0;
+for (let wait = 0; wait < 60 && listed(); wait++)
   await new Promise((done) => setTimeout(done, 1000));
-for (const path of [installed, `${installed}.old`, shortcut]) assert.equal(existsSync(path), false);
-assert.notEqual(spawnSync('reg', ['query', uninstallKey]).status, 0);
+assert.equal(listed(), false);
+for (const path of [installed, `${installed}.old`, shortcut])
+  assert.equal(existsSync(path), false, path);
 assert.equal(readFileSync(marker, 'utf8'), 'kept');
 console.log('Windows package check passed.');
