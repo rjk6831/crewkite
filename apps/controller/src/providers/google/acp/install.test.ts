@@ -15,7 +15,7 @@ import {
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, normalize } from 'node:path';
+import { basename, join, normalize } from 'node:path';
 import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { assertMode } from '@crewkite/client/path-mode';
@@ -331,7 +331,7 @@ test('a download that stops making progress ends as stalled, and Stop still canc
     new Response(
       new ReadableStream({
         async pull(stream) {
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          await new Promise((resolve) => setTimeout(resolve, 150));
           const part = sample.archive.subarray(sent, sent + 64);
           sent += part.length;
           if (part.length) stream.enqueue(part);
@@ -342,10 +342,10 @@ test('a download that stops making progress ends as stalled, and Stop still canc
   const started = performance.now();
   const result = await installGoogleAcp(
     { home, consent: 'explicit' },
-    { release: sample.release, fetch: slow, stallMs: 120, import: signed },
+    { release: sample.release, fetch: slow, stallMs: 500, import: signed },
   );
   assert.equal(result.reason, 'imported', JSON.stringify(result));
-  assert.ok(performance.now() - started > 120);
+  assert.ok(performance.now() - started > 500);
 });
 
 test('a verified archive in the user cache serves a new home without a download', async (t) => {
@@ -542,7 +542,7 @@ test('the import hashes each client file once from staging and once in the manag
   ]);
   // The only in-place hashes are the two copies. A staged file is never read a second time.
   assert.deepEqual(
-    inPlace.map((path) => path.slice(path.lastIndexOf('/') + 1)),
+    inPlace.map((path) => basename(path)),
     ['agy_acp_server.par', 'localharness_external'],
   );
   for (const path of inPlace) assert.ok(path.startsWith(join(home, 'providers/google-acp-v1')));

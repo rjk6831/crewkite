@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AnthropicNativeProfileSchema } from '@crewkite/contracts';
@@ -231,13 +231,13 @@ test('a usage read maps each reported limit and ignores what it does not show', 
 test('the usage owner bounds output and refuses metadata before physical closure', async () => {
   const context = {
     operationId: 'usage_fixture',
-    executable: '/not-opened/native',
+    executable: resolve('/not-opened/native'),
     executableSha256: sha256,
     clientVersion,
     sessionId,
-    directory: '/not-opened',
-    home: '/not-opened/home',
-    temporary: '/not-opened/temporary',
+    directory: resolve('/not-opened'),
+    home: resolve('/not-opened/home'),
+    temporary: resolve('/not-opened/temporary'),
   };
   const scope = anthropicUsageReaderScope(context);
   const trust = { nativeTrust: 'accepted' as const, scopeHash: scope.scopeHash };
@@ -283,12 +283,12 @@ test('the usage owner bounds output and refuses metadata before physical closure
   for (const changed of [
     { operationId: 'another_operation' },
     { sessionId: uuid },
-    { executable: '/another/native' },
+    { executable: resolve('/another/native') },
     { clientVersion: '2.1.340' },
-    { directory: '/another/directory' },
-    { home: '/another/home' },
-    { temporary: '/another/temporary' },
-    { configDir: '/another/profile' },
+    { directory: resolve('/another/directory') },
+    { home: resolve('/another/home') },
+    { temporary: resolve('/another/temporary') },
+    { configDir: resolve('/another/profile') },
   ]) {
     assert.notEqual(
       anthropicUsageReaderScope({ ...context, ...changed }).scopeHash,
@@ -361,9 +361,9 @@ test('the usage owner bounds output and refuses metadata before physical closure
       schedule,
       now: () => {
         if (mode === 'caller-mutation') {
-          request.home = '/changed/home';
-          request.executable = '/changed/native';
-          request.directory = '/changed/directory';
+          request.home = resolve('/changed/home');
+          request.executable = resolve('/changed/native');
+          request.directory = resolve('/changed/directory');
         }
         return 0;
       },
@@ -466,7 +466,7 @@ process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
       });
       return handle.result;
     };
-    const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
+    const path = [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
     const profile = join(directory, 'profile');
     const withPath = await read(path);
     assert.equal(withPath.reason, null, withPath.detail ?? undefined);
@@ -547,7 +547,7 @@ function refreshFixture(
       available: true,
       reason: 'qualification-pending',
     }),
-    client: { executable: '/never-executed/native-fixture', sha256, version: '2.1.302' },
+    client: { executable: resolve('/never-executed/native-fixture'), sha256, version: '2.1.302' },
     environment: { HOME: directory },
     locationHash: '1'.repeat(64),
   };
@@ -832,7 +832,11 @@ test('an Anthropic quota read runs on any build in range and refuses one outside
     profile: {
       ...profile,
       facts: { ...profile.facts, clientVersion: '2.1.340' },
-      client: { executable: '/never-executed/newer', sha256: 'e'.repeat(64), version: '2.1.340' },
+      client: {
+        executable: resolve('/never-executed/newer'),
+        sha256: 'e'.repeat(64),
+        version: '2.1.340',
+      },
     },
   }));
   const ready = newer.status();
@@ -1014,7 +1018,7 @@ function updateFixture(t: TestContext) {
   const bin = join(root, 'bin');
   mkdirSync(bin, { mode: 0o700 });
   const executable = join(bin, programName('claude'));
-  const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
+  const path = [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter);
   const fixture = fileURLToPath(new URL('./usage-fixture.jsonl', import.meta.url));
   // The build prints its version for --version and otherwise the fixture, under the session the
   // launch selected.

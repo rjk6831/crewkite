@@ -1130,7 +1130,7 @@ test('native proposals and reviews require one matching completed turn and bound
         '"'.repeat(Math.floor(escapedPadding / 2)) +
         'y'.repeat(escapedPadding % 2),
     ),
-    directory: `/${'\x01'.repeat(4095)}`,
+    directory: `${resolve('/')}${'\x01'.repeat(4096 - resolve('/').length)}`,
   };
   for (const [name, value, escaped] of [
     ['full text', repositorySides('x'.repeat(140_000), 'y'.repeat(140_000)), false],

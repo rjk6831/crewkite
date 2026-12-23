@@ -175,11 +175,6 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     const child = application.process();
     assert(child);
     electronRoot.acknowledge(child);
-    // A failed start shows a dialog no test can read, so its reason goes to the report.
-    child.stderr?.on('data', (bytes: Buffer) => {
-      const line = bytes.toString('utf8');
-      if (line.includes('Desktop startup failed')) console.error(line.trim());
-    });
     // Count probes on the same storage object the desktop bridge holds.
     const storageProbes = await application.evaluateHandle(({ safeStorage }) => {
       let probes = 0;

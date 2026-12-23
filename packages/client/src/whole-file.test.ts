@@ -58,12 +58,18 @@ test('a file is replaced whole or left as it was, and never through a link', (t)
   mkdirSync(at('folder.json'));
   writeFileSync(at('locked.json'), 'locked');
   setMode(at('locked.json'), 0o400);
+  // An administrator, as on a build machine, writes to a file that refuses everyone.
+  let locked = true;
+  try {
+    closeSync(openSync(at('locked.json'), 'r+'));
+    locked = false;
+  } catch {}
   for (const name of [
     'link.json',
     'dangling.json',
     'hard.json',
     'folder.json',
-    'locked.json',
+    ...(locked ? ['locked.json'] : []),
     join('missing', 'x.json'),
   ])
     assert.throws(() => replaceFile(at(name), 'no'), name);
