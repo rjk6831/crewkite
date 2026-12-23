@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { onStopRequest } from '@crewkite/client/controller-stop';
-import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { changedByOthers, openSyncNoFollow } from '@crewkite/client/private-path';
 import { programFile } from '@crewkite/client/windows-host';
 import { RuntimeManifestSchema } from '@crewkite/contracts';
 import { Controller, type ControllerOptions } from './commands/controller.ts';
@@ -39,7 +39,7 @@ function runtimeBytes(path: string, maximum: number) {
       !before.isFile() ||
       before.nlink !== 1n ||
       before.size > BigInt(maximum) ||
-      before.mode & 0o022n
+      changedByOthers(path, before)
     )
       throw Error('The packaged runtime file is unavailable.');
     const bytes = Buffer.alloc(Number(before.size) + 1);
