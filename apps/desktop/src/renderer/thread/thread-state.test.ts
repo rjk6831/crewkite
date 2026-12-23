@@ -23,7 +23,7 @@ import type {
 import { configureThread, readThread, sendMessage, type ThreadSource } from './commands.ts';
 import { adjacentThread, canSend, shortcutFor } from './composer-rules.ts';
 import { acceptsType, deliveryNote, deliveryOf, tryWithChoices } from './file-fit.ts';
-import { limitOffer, offerChoices } from './handoff-offer.ts';
+import { limitOffer, nextProviders, offerChoices } from './handoff-offer.ts';
 import { outputLimitLine, outputSplit, statsSplit } from './output-limit.ts';
 import { planCard, planlessText, planOverrides, planRow } from './plan-card.ts';
 import {
@@ -1551,6 +1551,45 @@ test('the offer ranks the other connected families by the thread mode and leaves
     offerChoices({ families }, 'openai', 'resets-first').map(({ family }) => family),
     ['google', 'anthropic'],
   );
+});
+
+// Claim: the Crew and Thread tabs name the same next provider the controller would pick, so a
+// provider at or below the stop the builder runs under is passed over.
+test('the next providers follow the handoff order and pass over one at its stop', () => {
+  const families = [
+    connected('openai', 5),
+    connected('anthropic', 60),
+    connected('google', 40),
+    connected('local', null),
+  ];
+  const next = (
+    usageStops: Parameters<typeof nextProviders>[1]['usageStops'],
+    own: Parameters<typeof nextProviders>[1]['usageStops'] = [],
+  ) =>
+    nextProviders(
+      { families },
+      {
+        selection: { family: 'openai', model: 'm', effort: 'default' },
+        handoffMode: 'most-left',
+        usageStops,
+        crew: {
+          name: 'Solo',
+          members: [
+            {
+              role: 'builder',
+              selection: { family: 'openai', model: 'm', effort: 'default' },
+              usageStops: own,
+            },
+          ],
+        },
+      },
+    ).map(({ family }) => family);
+  assert.deepEqual(next([]), ['anthropic', 'google', 'local']);
+  const atSixty = { family: 'anthropic', left: 60, action: 'pause' } as const;
+  assert.deepEqual(next([atSixty]), ['google', 'local']);
+  assert.deepEqual(next([{ ...atSixty, left: 59 }]), ['anthropic', 'google', 'local']);
+  // The builder's own stop replaces the thread's.
+  assert.deepEqual(next([atSixty], [{ ...atSixty, left: 10 }]), ['anthropic', 'google', 'local']);
 });
 
 test("an empty pool for another model does not hold back the family's default model", () => {

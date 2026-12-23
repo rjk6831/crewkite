@@ -39,7 +39,7 @@ Three things apply to every row:
 
 ## Roles that only read
 
-The reviewer, advisor, challenger, orchestrator, the side question and a read-only slice never write to the scratch copy. They ignore both controls, and allowed kinds never reach them.
+The reviewer, advisor, challenger, orchestrator, the side question and a read-only slice never write to the scratch copy. They ignore both controls, and allowed kinds never reach them. The Permissions control says so under every policy, because Allow all does not stop a Google or Grok review from asking before it reads outside the scratch copy.
 
 - OpenAI runs them under a never-ask policy in a read-only sandbox narrowed to the scratch copy.
 - Anthropic allows Read, Grep and Glob and declines any ask.
@@ -49,9 +49,9 @@ A turn that only reads can run while another turn does. A side question starts a
 
 ## Usage stops
 
-A usage stop keeps a thread from spending a provider's allowance past a line I set: "When Anthropic reaches 5% left, pause." The inspector's Crew tab has a Usage stops section with one row per metered provider, set to No stop until I pick a percent and an action. The percent is a whole number from 1 to 99, read against the provider's tightest window. A reading acts when its percent left, rounded down as the rail shows it, is at that percent or below. Local has no allowance and takes no stop. [ADR 0069](adr/0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) records the decision.
+A usage stop keeps a thread from spending a provider's allowance past a line I set: "When Anthropic reaches 5% left, pause." The inspector's Crew tab has a Usage stops section with one row per metered provider, set to No stop, with a blank percent, until I pick an action. Each action names the percent it would set, which is 5 unless I type another first. The percent is a whole number from 1 to 99, read against the provider's tightest window. A reading acts when its percent left, rounded down as the rail shows it, is at that percent or below. Local has no allowance and takes no stop. [ADR 0069](adr/0069-a-usage-stop-and-a-forecast-use-only-what-providers-report.md) records the decision.
 
-Each crew role and each named builder can carry its own stop, which replaces the thread's stop for that provider on that role's turns. A role with none reads "Uses the thread's stop". A side question and an advisor's turn always use the thread's stop. Saved crews carry no role stops in 1.0.0, so a saved crew I pick for a new thread starts with none. When I swap the crew on a thread that has role stops, the roles and builders the new crew keeps keep their stops.
+Each crew role and each named builder can carry its own stop, which replaces the thread's stop for that provider on that role's turns. A role with none names what it runs under, such as "Same as the thread: pause at 5%" or "Same as the thread: no stop". A side question and an advisor's turn always use the thread's stop. Saved crews carry no role stops in 1.0.0, so a saved crew I pick for a new thread starts with none. When I swap the crew on a thread that has role stops, the roles and builders the new crew keeps keep their stops.
 
 | Action | In a thread | In a plan |
 |--------|-------------|-----------|

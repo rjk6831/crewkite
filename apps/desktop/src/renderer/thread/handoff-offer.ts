@@ -3,6 +3,7 @@ import {
   type ChatFamily,
   type ChatHandoffMode,
   type ChatModelSelection,
+  type ChatThread,
   rankFamilies,
   tightestAllowance,
 } from '@crewkite/contracts';
@@ -73,6 +74,28 @@ export function offerChoices(
       },
     ];
   });
+}
+
+/**
+ * The providers the thread's handoff order would try after the one it runs on, first to last, as of
+ * the last readings. A provider at or below the stop a builder turn would run under there is passed
+ * over, the same as when the controller moves the thread.
+ */
+export function nextProviders(
+  catalog: ChatCatalogRead,
+  thread: Pick<ChatThread, 'selection' | 'handoffMode' | 'usageStops' | 'crew'>,
+): OfferChoice[] {
+  if (!thread.selection) return [];
+  const own = thread.crew?.members.find((member) => member.role === 'builder')?.usageStops ?? [];
+  const stopFor = (family: ChatFamily) =>
+    own.find((stop) => stop.family === family) ??
+    thread.usageStops?.find((stop) => stop.family === family);
+  return offerChoices(catalog, thread.selection.family, thread.handoffMode).filter(
+    ({ family, percent }) => {
+      const stop = stopFor(family);
+      return !stop || percent === null || percent > stop.left;
+    },
+  );
 }
 
 /** The clock time of a start at reset, in the person's time zone as 24-hour HH:MM. */

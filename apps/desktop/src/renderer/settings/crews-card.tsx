@@ -69,7 +69,7 @@ export const autoLabel = (role: string) =>
     ? "The thread's model"
     : role === 'fixer' || role === 'orchestrator'
       ? 'Same as the builder'
-      : 'Another connected family';
+      : 'Another connected provider';
 const namedAuto = autoLabel('named');
 
 /**
@@ -663,7 +663,7 @@ function TieredSteps({ preset, catalog }: { preset: CrewPreset; catalog: ChatCat
       <small className="st-hint">
         {crew
           ? 'Efforts with the current defaults. Models are picked when the thread starts.'
-          : 'Target efforts. Connect a family to see which efforts its models support.'}
+          : 'Target efforts. Connect a provider to see which efforts its models support.'}
       </small>
       {tieredSteps(crew, catalog).map(([step, value]) => (
         <div key={step} className="st-crew-role">
@@ -744,8 +744,7 @@ export function CrewsCard({
           <label className="st-field" htmlFor="settings-default-crew">
             <span className="st-name">Default crew for new threads</span>
             <small className="st-hint">
-              A project below can start with another. Each thread can change it under Crew in the
-              inspector.
+              A project below can start with another. Each thread can change it in its Crew tab.
             </small>
           </label>
           <div className="st-controls">

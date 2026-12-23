@@ -14,6 +14,7 @@ import { familyName } from '../components.tsx';
 import { Select } from '../select.tsx';
 import { FAMILY_DISPLAY_ORDER } from '../usage-presentation.ts';
 import { readUsageForecast, setUsageStop, type ThreadSource } from './commands.ts';
+import { InfoMark } from './role-info.tsx';
 import { type StopNotes, stopNoteId } from './usage-stop-notes.ts';
 
 // Usage stops and the usage forecast (ADR 0069). The controller keeps the stops and computes the
@@ -34,7 +35,20 @@ const actions: { id: UsageStopAction; label: string }[] = [
   { id: 'handoff', label: 'Hand off' },
   { id: 'stop', label: 'Stop' },
 ];
-export const SAVED_CREW_STOPS = 'A saved crew keeps no usage stops.';
+export const SAVED_CREW_STOPS = 'Stops belong to this thread. A saved crew keeps none.';
+/** What the three actions do, for the mark beside the section's first line. */
+const actionInfo = {
+  name: 'Pause, Hand off and Stop',
+  text: 'Pause starts no new turn on that provider and holds the queue. Hand off moves the work to the next provider, even with automatic handoff off. Stop ends a plan on every provider once its open turns finish. In a thread with no plan, Stop holds the queue like Pause.',
+};
+
+/** What a role with no stop of its own runs under, in the words its select shows. */
+export const inheritedStop = (stop: UsageStop | undefined) =>
+  stop
+    ? `Same as the thread: ${actionName(stop.action).toLowerCase()} at ${stop.left}%`
+    : 'Same as the thread: no stop';
+
+const actionName = (id: UsageStopAction) => actions.find((action) => action.id === id)?.label ?? id;
 
 /** Every stop a thread holds: its own, each crew role's and each named builder's. */
 export function threadStops(thread: ChatThread | null): UsageStop[] {
@@ -100,8 +114,9 @@ export type StopEdit = { left: number; action: UsageStopAction } | null;
 
 /**
  * One provider's stop as a sentence with two fields: "When Anthropic reaches [5]% left: [Pause]".
- * The percent applies once an action is picked, so a person can set either first. A percent out of
- * range goes back to the one in force.
+ * With no stop set the percent is blank, so the row never reads as a stop in force, and each choice
+ * names the percent it would set. The percent applies once an action is picked, so a person can set
+ * either first. A percent out of range goes back to the one in force.
  */
 function StopRow({
   id,
@@ -127,18 +142,19 @@ function StopRow({
 }) {
   const name = familyName(family);
   const shown = stop?.left ?? startLeft;
-  const [typed, setTyped] = useState(String(shown));
+  const inForce = stop ? String(stop.left) : '';
+  const [typed, setTyped] = useState(inForce);
   // Enter and the blur after it both commit, and the stop in view moves only when the controller
   // answers, so a percent already sent is not sent twice.
   const sent = useRef<number | null>(null);
   useEffect(() => {
     sent.current = null;
-    setTyped(String(shown));
-  }, [shown]);
+    setTyped(inForce);
+  }, [inForce]);
   const value = Number(typed);
   const left = Number.isInteger(value) && value >= 1 && value <= 99 ? value : null;
   function commit() {
-    if (left === null) return setTyped(String(shown));
+    if (left === null) return setTyped(inForce);
     if (!stop || left === stop.left || left === sent.current) return;
     sent.current = left;
     onChange({ left, action: stop.action });
@@ -150,7 +166,7 @@ function StopRow({
       aria-describedby={describedBy}
     >
       <label className="th-stop-words" htmlFor={`${id}-left`}>
-        When {name} reaches
+        {stop ? `When ${name} reaches` : `Stop for ${name} at`}
       </label>
       <span className="th-stop-amount">
         <input
@@ -162,7 +178,7 @@ function StopRow({
           max={99}
           step={1}
           value={typed}
-          aria-invalid={left === null || undefined}
+          aria-invalid={(typed !== '' && left === null) || undefined}
           onChange={(event) => setTyped(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => {
@@ -172,7 +188,7 @@ function StopRow({
           }}
         />
         <label className="th-stop-words" htmlFor={`${id}-left`}>
-          % left:
+          {stop ? '% left:' : '% left'}
         </label>
       </span>
       <Select
@@ -186,7 +202,7 @@ function StopRow({
         <option value="">{empty}</option>
         {actions.map((action) => (
           <option key={action.id} value={action.id}>
-            {action.label}
+            {stop ? action.label : `${action.label} at ${left ?? shown}% left`}
           </option>
         ))}
       </Select>
@@ -228,6 +244,14 @@ export function ThreadStops({
   return (
     <fieldset className="th-stops">
       <legend>Usage stops</legend>
+      <p className="th-muted">
+        A stop acts between turns. {USAGE_STOP_OVERSHOOT} A low line such as 1% can run out before
+        that turn ends. <InfoMark {...actionInfo} />
+      </p>
+      <p className="th-muted">
+        These cover the whole thread. A role with a stop of its own, set under its model, uses that
+        one.
+      </p>
       {METERED.map((family) => (
         <div key={family} className="th-stop">
           <StopRow
@@ -252,7 +276,6 @@ export function ThreadStops({
           ))}
         </div>
       ))}
-      <p className="th-muted">{USAGE_STOP_OVERSHOOT}</p>
       <p className="th-muted">{SAVED_CREW_STOPS}</p>
     </fieldset>
   );
@@ -284,6 +307,7 @@ export function RoleStops({
     ...new Set([...(isMetered(family) ? [family] : []), ...stops.map((stop) => stop.family)]),
   ];
   if (families.length === 0) return null;
+  const threadStop = (each: string) => thread.usageStops?.find((stop) => stop.family === each);
   return (
     <div className="th-stop-role">
       {families.map((each) => (
@@ -292,8 +316,8 @@ export function RoleStops({
             id={`${id}-${each}`}
             family={each}
             stop={stops.find((stop) => stop.family === each)}
-            startLeft={thread.usageStops?.find((stop) => stop.family === each)?.left ?? START_LEFT}
-            empty="Uses the thread's stop"
+            startLeft={threadStop(each)?.left ?? START_LEFT}
+            empty={inheritedStop(threadStop(each))}
             scope={`${label}: `}
             describedBy={notes[each] ? stopNoteId(`${id}-${each}`) : undefined}
             onChange={(stop) => onEdit(each, stop)}

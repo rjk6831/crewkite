@@ -13,6 +13,7 @@ import {
   handoffModes,
   permissionInfo,
   permissionPolicies,
+  READING_ROLES_NOTE,
   readThreadDefaults,
   type ThreadDefaults,
   writeThreadDefaults,
@@ -171,179 +172,199 @@ export function GeneralCard({
   const mode = handoffModes.find(({ id }) => id === saved.handoffMode) ?? handoffModes[0];
   const choices = modelChoices(catalog);
   return (
-    <section className="st-card" aria-labelledby="settings-general">
-      <header className="st-card-head">
-        <h2 id="settings-general">General</h2>
-      </header>
-      <div className="st-rows">
-        <div className="st-row">
-          <label className="st-field" htmlFor="settings-model">
-            <span className="st-name">Provider and model</span>
-            <small className="st-hint">
-              Without a choice, a new thread uses the connected provider with the most left.
-            </small>
-          </label>
-          <div className="st-controls">
-            <SelectionFields
-              id="settings-model"
-              choices={choices}
-              value={saved.selection}
-              autoText="Most allowance left"
-              onChange={(selection) => change({ ...saved, selection })}
-            />
-          </div>
-        </div>
-        <div className="st-row">
-          <label className="st-field" htmlFor="settings-permissions">
-            <span className="role-name st-name">
-              Permissions <InfoMark {...permissionInfo[saved.permissionPolicy]} />
-            </span>
-            <small className="st-hint">
-              {permissionPolicies.find(({ id }) => id === saved.permissionPolicy)?.title} New
-              threads start here. Change it under Thread in the inspector.
-            </small>
-          </label>
-          <div className="st-controls">
-            <Select
-              id="settings-permissions"
-              value={saved.permissionPolicy}
-              onChange={(event) =>
-                change({
-                  ...saved,
-                  permissionPolicy:
-                    permissionPolicies.find(({ id }) => id === event.target.value)?.id ?? 'ask',
-                })
-              }
-            >
-              {permissionPolicies.map((policy) => (
-                <option key={policy.id} value={policy.id}>
-                  {policy.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-        </div>
-        <div className="st-row">
-          <label className="st-field" htmlFor="settings-handoff">
-            <span className="st-name">Default handoff mode for new threads</span>
-            <small className="st-hint">
-              Where a thread continues when a limit is reached. Each thread can change it under
-              Thread in the inspector.
-            </small>
-          </label>
-          <div className="st-controls">
-            <Select
-              id="settings-handoff"
-              value={saved.handoffMode}
-              title={mode.title}
-              onChange={(event) =>
-                change({
-                  ...saved,
-                  handoffMode:
-                    handoffModes.find(({ id }) => id === event.target.value)?.id ?? 'most-left',
-                })
-              }
-            >
-              {handoffModes.map((item) => (
-                <option key={item.id} value={item.id} title={item.title}>
-                  {item.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-        </div>
-        {source && <BalanceSets source={source} changed={changed} />}
-        <div className="st-row">
-          <span className="st-field" id="settings-theme">
-            <span className="st-name">Theme</span>
-          </span>
-          <div className="st-controls">
-            <fieldset className="st-segment" aria-labelledby="settings-theme">
-              {(['light', 'dark', 'system'] as const).map((name) => (
-                <label key={name} className={theme === name ? 'is-on' : undefined}>
-                  <input
-                    type="radio"
-                    name="settings-theme"
-                    value={name}
-                    checked={theme === name}
-                    onChange={() => onTheme(name)}
-                  />
-                  {name === 'dark' ? 'Dark' : name === 'light' ? 'Light' : 'System'}
-                </label>
-              ))}
-            </fieldset>
-          </div>
-        </div>
-        <div className="st-row">
-          <span className="st-field">
-            <span className="st-name" id="settings-chat-size">
-              Chat text size
-            </span>
-            <small className="st-chat-sample">Messages and drafts in every thread.</small>
-          </span>
-          <div className="st-controls">
-            <fieldset className="st-segment" aria-labelledby="settings-chat-size">
-              {chatSizes.map((name) => (
-                <label key={name} className={size === name ? 'is-on' : undefined}>
-                  <input
-                    type="radio"
-                    name="settings-chat-size"
-                    value={name}
-                    checked={size === name}
-                    onChange={() => setSize(name)}
-                  />
-                  {name}
-                </label>
-              ))}
-            </fieldset>
-          </div>
-        </div>
-        {onShowWelcome && (
+    <>
+      <section className="st-card" aria-labelledby="settings-general">
+        <header className="st-card-head">
+          <h2 id="settings-general">New threads</h2>
+          <span className="st-detail">What a thread starts with. Open threads keep their own.</span>
+        </header>
+        <div className="st-rows">
           <div className="st-row">
-            <span className="st-field" id="settings-welcome">
-              <span className="st-name">Welcome</span>
+            <label className="st-field" htmlFor="settings-model">
+              <span className="st-name">Provider and model</span>
               <small className="st-hint">
-                The first-run steps: connect a provider, pick a crew, add a project and start a
-                thread.
+                Automatic picks the connected provider with the most allowance left. The crew a
+                thread starts with is under Crews.
+              </small>
+            </label>
+            <div className="st-controls">
+              <SelectionFields
+                id="settings-model"
+                choices={choices}
+                value={saved.selection}
+                autoText="Automatic"
+                onChange={(selection) => change({ ...saved, selection })}
+              />
+            </div>
+          </div>
+          <div className="st-row">
+            <label className="st-field" htmlFor="settings-permissions">
+              <span className="role-name st-name">
+                Permissions <InfoMark {...permissionInfo[saved.permissionPolicy]} />
+              </span>
+              <small className="st-hint">
+                {permissionPolicies.find(({ id }) => id === saved.permissionPolicy)?.title}
+              </small>
+              <small className="st-hint">
+                {READING_ROLES_NOTE} Each thread can change it in its Thread tab.
+              </small>
+            </label>
+            <div className="st-controls">
+              <Select
+                id="settings-permissions"
+                value={saved.permissionPolicy}
+                onChange={(event) =>
+                  change({
+                    ...saved,
+                    permissionPolicy:
+                      permissionPolicies.find(({ id }) => id === event.target.value)?.id ?? 'ask',
+                  })
+                }
+              >
+                {permissionPolicies.map((policy) => (
+                  <option key={policy.id} value={policy.id}>
+                    {policy.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          <div className="st-row">
+            <label className="st-field" htmlFor="settings-handoff">
+              <span className="st-name">Handoff order</span>
+              <small className="st-hint">
+                Which provider comes next when one reaches its limit. {mode.title} Each thread can
+                change it in its Thread tab, where automatic handoff is turned on.
+              </small>
+            </label>
+            <div className="st-controls">
+              <Select
+                id="settings-handoff"
+                value={saved.handoffMode}
+                title={mode.title}
+                onChange={(event) =>
+                  change({
+                    ...saved,
+                    handoffMode:
+                      handoffModes.find(({ id }) => id === event.target.value)?.id ?? 'most-left',
+                  })
+                }
+              >
+                {handoffModes.map((item) => (
+                  <option key={item.id} value={item.id} title={item.title}>
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          {source && <BalanceSets source={source} changed={changed} />}
+        </div>
+      </section>
+      <section className="st-card" aria-labelledby="settings-appearance">
+        <header className="st-card-head">
+          <h2 id="settings-appearance">Appearance</h2>
+        </header>
+        <div className="st-rows">
+          <div className="st-row">
+            <span className="st-field" id="settings-theme">
+              <span className="st-name">Theme</span>
+            </span>
+            <div className="st-controls">
+              <fieldset className="st-segment" aria-labelledby="settings-theme">
+                {(['light', 'dark', 'system'] as const).map((name) => (
+                  <label key={name} className={theme === name ? 'is-on' : undefined}>
+                    <input
+                      type="radio"
+                      name="settings-theme"
+                      value={name}
+                      checked={theme === name}
+                      onChange={() => onTheme(name)}
+                    />
+                    {name === 'dark' ? 'Dark' : name === 'light' ? 'Light' : 'System'}
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+          </div>
+          <div className="st-row">
+            <span className="st-field">
+              <span className="st-name" id="settings-chat-size">
+                Chat text size
+              </span>
+              <small className="st-chat-sample">Messages and drafts in every thread.</small>
+            </span>
+            <div className="st-controls">
+              <fieldset className="st-segment" aria-labelledby="settings-chat-size">
+                {chatSizes.map((name) => (
+                  <label key={name} className={size === name ? 'is-on' : undefined}>
+                    <input
+                      type="radio"
+                      name="settings-chat-size"
+                      value={name}
+                      checked={size === name}
+                      onChange={() => setSize(name)}
+                    />
+                    {name}
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section className="st-card" aria-labelledby="settings-help">
+        <header className="st-card-head">
+          <h2 id="settings-help">Help</h2>
+        </header>
+        <div className="st-rows">
+          {onShowWelcome && (
+            <div className="st-row">
+              <span className="st-field" id="settings-welcome">
+                <span className="st-name">Welcome</span>
+                <small className="st-hint">
+                  The first-run steps: connect a provider, pick a crew, add a project and start a
+                  thread.
+                </small>
+              </span>
+              <div className="st-controls">
+                <button
+                  type="button"
+                  className="button secondary"
+                  aria-describedby="settings-welcome"
+                  onClick={onShowWelcome}
+                >
+                  Show the welcome again
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="st-row">
+            <span className="st-field">
+              <span className="st-name">Diagnostics</span>
+              <small className="st-hint">
+                Saves a folder with versions, the end of the controller log and the last 200 events
+                of the open thread. Secrets, your home folder and email addresses are removed, and
+                nothing is sent anywhere.
               </small>
             </span>
             <div className="st-controls">
               <button
                 type="button"
                 className="button secondary"
-                aria-describedby="settings-welcome"
-                onClick={onShowWelcome}
+                onClick={() => void runExport(source, threadId).then(setExportNote)}
               >
-                Show the welcome again
+                Export diagnostics
               </button>
             </div>
           </div>
-        )}
-        <div className="st-row">
-          <span className="st-field">
-            <span className="st-name">Diagnostics</span>
-            <small className="st-hint">
-              Saves a folder with versions, the end of the controller log and the last 200 events of
-              the open thread. Secrets, your home folder and email addresses are removed, and
-              nothing is sent anywhere.
-            </small>
-          </span>
-          <div className="st-controls">
-            <button
-              type="button"
-              className="button secondary"
-              onClick={() => void runExport(source, threadId).then(setExportNote)}
-            >
-              Export diagnostics
-            </button>
-          </div>
         </div>
-      </div>
-      {exportNote && (
-        <p className="st-note" role="status">
-          {exportNote}
-        </p>
-      )}
-    </section>
+        {exportNote && (
+          <p className="st-note" role="status">
+            {exportNote}
+          </p>
+        )}
+      </section>
+    </>
   );
 }
