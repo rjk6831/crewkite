@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { assertMode } from '@crewkite/client/path-mode';
 import { programFile } from '@crewkite/client/windows-host';
 import { canonicalJson, ReadDataSchema } from '@crewkite/contracts';
+import { setMode } from '@crewkite/testkit/program';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { copyRuntimePackages } from '../../../../scripts/runtime-packages.ts';
 import { resolveRuntime } from '../../../desktop/src/main/runtime.ts';
@@ -636,11 +637,13 @@ test('source inspection bounds file metadata without running filters or reading 
     if (row === 'changed node') writeFileSync(join(root, 'bin/node'), 'changed node');
     if (row === 'changed helper') writeFileSync(helper, 'changed helper');
     if (row === 'changed source') writeFileSync(source, 'changed source');
-    if (row === 'writable manifest') chmodSync(manifestPath, 0o666);
+    if (row === 'writable manifest') setMode(manifestPath, 0o666);
     if (row === 'shared helper') linkSync(helper, join(root, 'shared-helper'));
     if (row === 'linked helper' || row === 'special helper') {
       unlinkSync(helper);
       if (row === 'linked helper') symlinkSync(source, helper);
+      // Windows has no named pipe in a folder. A folder is no regular file there either.
+      else if (process.platform === 'win32') mkdirSync(helper);
       else execFileSync('mkfifo', [helper]);
     }
     if (row === 'missing manifest' || row === 'missing capability')
@@ -789,9 +792,9 @@ test('source inspection bounds file metadata without running filters or reading 
       assert.equal(result.compiler.pathsRelativeTo, 'build-source');
       assert.equal(
         result.compiler.args.at(-3),
-        'apps/controller/src/providers/local/secure-input.m',
+        join('apps/controller/src/providers/local/secure-input.m'),
       );
-      assert.equal(result.compiler.args.at(-1), 'build/local-secure-input');
+      assert.equal(result.compiler.args.at(-1), join('build/local-secure-input'));
       assert.equal(JSON.stringify(result.compiler).includes(checkout), false);
       assert.throws(compile, /already exists/);
     }
