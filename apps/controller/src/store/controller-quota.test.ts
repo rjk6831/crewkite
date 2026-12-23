@@ -2284,7 +2284,7 @@ test('google quota authority survives retries and restart while sharing one oper
   } finally {
     process.kill = metadataKill;
   }
-  assert.deepEqual(probes, [[-group, 0]]);
+  assert.deepEqual(probes, [[process.platform === 'win32' ? group : -group, 0]]);
   assert.equal(state().state, 'quiescent', 'an absent group releases the read');
   assert.equal(state().id, savedState.id, 'the released read keeps its identity');
   assert.deepEqual(state().groups, [group]);

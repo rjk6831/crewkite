@@ -472,7 +472,9 @@ test('source inspection bounds file metadata without running filters or reading 
       lstatSync(join(candidate, executable)).ino,
       lstatSync(join(donor, executable)).ino,
     );
-    assert.equal(readlinkSync(join(candidate, 'node_modules/@tiny/local')), '../../apps/local');
+    // A folder link on Windows holds the whole path. Both forms stay inside the copy.
+    const local = join(candidate, 'node_modules/@tiny/local');
+    assert.equal(resolve(dirname(local), readlinkSync(local)), join(candidate, 'apps/local'));
     assert.ok(
       expected.tree.entries.some(
         (entry) => entry.path === `${workspace}/node_modules/.pnpm-cache/keep`,

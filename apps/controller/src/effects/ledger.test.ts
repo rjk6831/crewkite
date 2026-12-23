@@ -413,11 +413,19 @@ const mergeReads = (pullRequest: unknown, merging: FakeGhAnswer): Record<string,
 
 type World = ReturnType<typeof world>;
 type Seen = { ledger: string[]; sent: number };
-type Row = { name: string; chat?: true; run: (w: World) => Promise<Seen>; expect: Seen };
+type Row = {
+  name: string;
+  chat?: true;
+  /** A hook ends the receive-pack above it, which Git's own shell on Windows cannot name. */
+  endsReceiver?: true;
+  run: (w: World) => Promise<Seen>;
+  expect: Seen;
+};
 
 /** Each row runs in a world of its own and ends with the thread's rows and what was sent. */
 async function runRows(t: TestContext, rows: Row[]) {
   for (const row of rows) {
+    if (row.endsReceiver && process.platform === 'win32') continue;
     const w = world(t, row.chat);
     assert.deepEqual(await row.run(w), row.expect, row.name);
   }
@@ -782,18 +790,16 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   // A local pre-push hook prints before git's answer. The remote takes the push, and then its
   // receive-pack dies, so git exits 1 with only its own report after the hook's lines.
-  // A hook on Windows runs in Git's own shell, which cannot name or end the receive-pack above it.
-  for (const [hook, body] of process.platform === 'win32'
-    ? []
-    : [
-        ['prints Permission denied', 'echo "sh: /var/log/push-hook.log: Permission denied" >&2'],
-        [
-          'prints its own To and rejection lines',
-          'printf "To backup.example.invalid:shop.git\\n ! [rejected]        feat/ledger -> feat/ledger (fetch first)\\n" >&2',
-        ],
-      ])
+  for (const [hook, body] of [
+    ['prints Permission denied', 'echo "sh: /var/log/push-hook.log: Permission denied" >&2'],
+    [
+      'prints its own To and rejection lines',
+      'printf "To backup.example.invalid:shop.git\\n ! [rejected]        feat/ledger -> feat/ledger (fetch first)\\n" >&2',
+    ],
+  ])
     rows.push({
       name: `a GitHub push that landed while a pre-push hook ${hook} stays unknown`,
+      endsReceiver: true,
       run: async (w) => {
         hookScript(join(w.github, 'hooks', 'post-receive'), 'kill -9 $PPID');
         hookScript(join(w.root, '.git', 'hooks', 'pre-push'), `${body}\nexit 0`);
@@ -836,6 +842,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   rows.push({
     name: "a GitHub push that lands while a hook's child prints a fatal line after git ended stays unknown",
+    endsReceiver: true,
     run: async (w) => {
       hookScript(join(w.github, 'hooks', 'post-receive'), 'kill -9 $PPID');
       hookScript(
@@ -853,6 +860,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   rows.push({
     name: "a GitHub push whose stderr passed its bound is never refused or quoted from a hook's lines",
+    endsReceiver: true,
     run: async (w) => {
       hookScript(join(w.github, 'hooks', 'post-receive'), 'kill -9 $PPID');
       hookScript(
@@ -891,6 +899,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   rows.push({
     name: "a GitHub push under an insteadOf in the person's global config is read where it went",
+    endsReceiver: true,
     run: async (w) => {
       const alias = 'https://alias.example.invalid/crew-kite/demo-shop.git';
       git(w.root, 'remote', 'set-url', '--push', 'origin', alias);
@@ -1682,6 +1691,7 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
   });
   rows.push({
     name: "a push that lands while a hook's child prints an ssh refusal after git ended stays open",
+    endsReceiver: true,
     run: async (w) => {
       hookScript(join(w.plain, 'hooks', 'post-receive'), 'kill -9 $PPID');
       hookScript(join(w.root, '.git', 'hooks', 'pre-push'), lateLine(sshRefused.join('\\n')));

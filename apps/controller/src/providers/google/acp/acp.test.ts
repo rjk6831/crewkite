@@ -1986,7 +1986,12 @@ setInterval(() => {}, 1000);
       assert.equal(outcome.stderrBytes, 0);
       assert.equal(
         outcome.signal,
-        cleanup === 'hard-kill' ? 'SIGKILL' : cleanup === 'nonzero' ? null : 'SIGTERM',
+        // Windows ends a program with an exit code and names no signal.
+        process.platform === 'win32' || cleanup === 'nonzero'
+          ? null
+          : cleanup === 'hard-kill'
+            ? 'SIGKILL'
+            : 'SIGTERM',
       );
       assert.deepEqual(f.phases, ['intent', 'owned', 'quiescent']);
     } finally {

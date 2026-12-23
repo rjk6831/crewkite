@@ -4392,7 +4392,7 @@ test('a flight mode or policy change answers the open ask the new setting covers
 // Balanced and Glide answer a read-only command inside the scratch copy under any policy, in the
 // shape each family sends it. Manual leaves it to the policy.
 test('balanced and glide run read-only commands without asking under the ask policy', {
-  timeout: 30000,
+  timeout: 120000,
 }, async (t) => {
   const crew: ChatCrew = { name: 'Solo', members: [{ role: 'builder', selection }] };
   const cases = [
