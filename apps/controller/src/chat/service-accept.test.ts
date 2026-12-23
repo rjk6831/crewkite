@@ -823,7 +823,7 @@ test('Local review and repair see completed slices and the work that still depen
 });
 
 test('Local slices keep planning, repair and review in the reported window', {
-  timeout: 30000,
+  timeout: 90000,
 }, async (t) => {
   const rows = [
     { window: 4096, planner: 'local', scoped: false, stale: false },

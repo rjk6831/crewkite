@@ -204,6 +204,8 @@ test('source inspection bounds file metadata without running filters or reading 
   }
   assert.deepEqual(git(ignoreRepository, ['for-each-ref']).toString(), '');
 
+  // Git refuses such a name on Windows, where no file can carry it.
+  const awkward = process.platform === 'win32' ? 'é file' : 'é\tquote"\nfile';
   const blobFiles: FileContent[] = [
     { path: '.gitattributes', mode: '100644', content: Buffer.from('*.bin filter=canary\n') },
     {
@@ -216,7 +218,7 @@ test('source inspection bounds file metadata without running filters or reading 
     },
     { path: 'empty', mode: '100644', content: Buffer.alloc(0) },
     { path: 'executable', mode: '100755', content: Buffer.from('same\n') },
-    { path: 'nested/é\tquote"\nfile', mode: '100644', content: Buffer.from('last line') },
+    { path: `nested/${awkward}`, mode: '100644', content: Buffer.from('last line') },
     { path: 'ordinary', mode: '100644', content: Buffer.from('same\n') },
   ].map((file) => ({
     ...file,

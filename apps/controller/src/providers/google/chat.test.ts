@@ -449,7 +449,7 @@ test('a card names its target, closes on a completion under an unknown id or whe
           return [];
         if (update?.toolCallId !== 'read-1') return [line];
         const file = update.locations[0].path;
-        const cwd = file.slice(0, file.lastIndexOf('/'));
+        const cwd = file.slice(0, Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')));
         const call = (toolCallId: string, kind: string, rawInput: object, path?: string) =>
           JSON.stringify({
             ...frame,

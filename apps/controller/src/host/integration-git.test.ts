@@ -119,7 +119,8 @@ test('integration refs preserve exact trees and expected heads', async (t) => {
     quiescent: true,
   });
   const original = [
-    file('nested/é\tquote"\nfile', 'last line'),
+    // Git refuses a tab, a quote or a line break in a name on Windows.
+    file(process.platform === 'win32' ? 'nested/é file' : 'nested/é\tquote"\nfile', 'last line'),
     file('binary', Buffer.from([0, 255, 13, 10])),
     file('run', 'same\n', '100755'),
     file('ordinary', 'same\n'),

@@ -253,9 +253,10 @@ test('results prints both tables and the export writes one file', {
   linkSync(elsewhere, hard);
   const folder = join(directory, 'folder.json');
   mkdirSync(folder);
-  const pipe = join(directory, 'pipe.json');
-  assert.equal(spawnSync('/usr/bin/mkfifo', [pipe]).status, 0);
-  for (const refused of [link, dangling, hard, folder, pipe]) {
+  // Windows keeps its pipes outside the file system, so no folder there holds one.
+  const pipes = process.platform === 'win32' ? [] : [join(directory, 'pipe.json')];
+  for (const pipe of pipes) assert.equal(spawnSync('/usr/bin/mkfifo', [pipe]).status, 0);
+  for (const refused of [link, dangling, hard, folder, ...pipes]) {
     const answer = await run('results', '--export', refused, '--project', project);
     assert.deepEqual([answer.code, answer.out, answer.err], unwritable, refused);
   }

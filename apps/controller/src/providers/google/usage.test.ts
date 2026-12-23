@@ -213,7 +213,7 @@ test('the google quota read maps zero-turn account buckets to window observation
       const script = `process.stdout.write(${JSON.stringify(JSON.stringify(output))});${row === 'nonzero' ? 'process.exitCode=1;' : ''}`;
       const handle = startGoogleUsage({
         client,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         timeoutMs: 3000,

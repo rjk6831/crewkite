@@ -482,7 +482,7 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
       mkdirSync(join(support, version, 'b1'), { recursive: true });
     mkdirSync(join(root, 'state/clients/anthropic/2.1.11'), { recursive: true });
     const environment = { HOME: root, CREWKITE_HOME: join(root, 'state') };
-    const own = join(root, 'state/clients/anthropic/2.1.11/claude');
+    const own = join(root, 'state/clients/anthropic/2.1.11', programName('claude'));
     for (const [family, platform, copies] of [
       [
         'openai',

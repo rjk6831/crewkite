@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -166,6 +167,13 @@ test('installed startup refuses a newer schema before creating a desktop profile
     join(runtime, 'apps/controller/src/store/schema-compatibility.ts'),
   );
   writeFileSync(join(runtime, 'apps/controller/migrations/001-initial.sql'), '');
+  // The packaged runtime holds the client package the schema check opens the database with.
+  mkdirSync(join(runtime, 'node_modules/@crewkite'), { recursive: true });
+  symlinkSync(
+    fileURLToPath(new URL('../../../../packages/client', import.meta.url)),
+    join(runtime, 'node_modules/@crewkite/client'),
+    'junction',
+  );
   writeFileSync(
     join(runtime, 'manifest.json'),
     JSON.stringify({

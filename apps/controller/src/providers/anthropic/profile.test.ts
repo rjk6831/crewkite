@@ -23,6 +23,9 @@ import {
 } from './profile.ts';
 import { PASSED_FLAGS } from './protocol.ts';
 
+// The gate still refuses Windows. The search and the checks behind it are the claim here.
+const mac = { platform: 'darwin', arch: 'arm64' };
+
 test('Anthropic profiles keep the existing default and expose the compact model separately', () => {
   const environment = {};
   const standard = resolveAnthropicNativeProfile(environment);
@@ -51,14 +54,14 @@ test('the writer profiles refuse for the reason chat refuses when chat cannot se
     );
   }
   // The writers stay on macOS on Apple silicon, so another computer reads the platform there.
-  const mac = process.platform === 'darwin' && process.arch === 'arm64';
+  const onMac = process.platform === 'darwin' && process.arch === 'arm64';
   for (const writer of [
     resolveNativeProfile({}),
     resolveRepositoryProfile({}),
     resolveAnthropicNativeProfile({}),
   ]) {
     assert.equal(writer.facts.available, false);
-    assert.equal(writer.facts.reason, mac ? reason : 'unsupported-platform');
+    assert.equal(writer.facts.reason, onMac ? reason : 'unsupported-platform');
     assert.equal(writer.client, undefined);
   }
 });
@@ -73,8 +76,18 @@ test('each writer profile runs the copy its chat search finds, on macOS on Apple
   // The temporary folder stands in for the account's home, so nothing reads the real one.
   const environment = { HOME: root, CREWKITE_HOME: join(root, '.crewkite'), PATH: root };
   const writers = (host: { platform: string; arch: string }) => [
-    resolveNativeProfile(environment, { directories: [root], host, accountHome: root }),
-    resolveAnthropicNativeProfile(environment, { directories: [root], host, accountHome: root }),
+    resolveNativeProfile(environment, {
+      directories: [root],
+      host,
+      accountHome: root,
+      gateHost: mac,
+    }),
+    resolveAnthropicNativeProfile(environment, {
+      directories: [root],
+      host,
+      accountHome: root,
+      gateHost: mac,
+    }),
   ];
   const ran = writers({ platform: 'darwin', arch: 'arm64' });
   assert.deepEqual(
@@ -94,7 +107,6 @@ test('the OpenAI writer names a qualification only for the tested build and wait
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-writer-build-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const environment = { HOME: root, CREWKITE_HOME: join(root, '.crewkite'), PATH: root };
-  const mac = { platform: 'darwin', arch: 'arm64' };
   const rows: [string, boolean, string | null, string | null][] = [
     ['0.163.0', true, '2026-10-16', null],
     ['0.170.0', true, null, null],
@@ -115,6 +127,7 @@ test('the OpenAI writer names a qualification only for the tested build and wait
       id: 'openai-file-v1',
       directories: [folder],
       accountHome: root,
+      gateHost: mac,
     });
     // Chat runs each of them. Below the minimum it asks before each command.
     assert.equal(chat.profile?.client?.version, version);
@@ -154,9 +167,12 @@ test('the Anthropic status keeps the newer copy that failed a check beside the c
   });
   const chat = anthropicClientResolution(found, { HOME: root }, managed);
   assert.equal(chat.profile?.client?.version, '2.1.316');
+  // The app folder is named by its macOS layout. Elsewhere the line gives the path.
   assert.match(
     chat.status.message,
-    /Claude Code in Claude\.app's own folder failed the file check/,
+    process.platform === 'win32'
+      ? /Claude Code at .+ failed the file check/
+      : /Claude Code in Claude\.app's own folder failed the file check/,
   );
 });
 
@@ -191,6 +207,7 @@ function flagCopies(t: { after(work: () => void): void }) {
     resolveAnthropicChatClient(environment, {
       directories: [newer, older],
       accountHome: root,
+      gateHost: mac,
       managed,
     });
   return { root, newer, older, environment, resolve };

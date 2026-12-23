@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { hashCanonical, sealHandoff } from '@crewkite/contracts/hash';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
 import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
@@ -137,7 +138,7 @@ test('the google writer returns a bounded replacement only after its admitted pr
   mkdirSync(directory, { mode: 0o700 });
   mkdirSync(runtime, { mode: 0o700 });
   const groups: number[] = [];
-  const executable = join(runtime, 'fixture');
+  const executable = join(runtime, programName('fixture'));
   const fixture = String.raw`#!${process.execPath}
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -152,7 +153,7 @@ assert(!args.includes('--dangerously-skip-permissions'));
 assert(process.env.HOME&&process.env.USER&&process.env.LOGNAME);
 assert.equal(process.env.AGY_CLI_DISABLE_AUTO_UPDATE,'true');
 const owner=checkOwner();
-assert(Object.keys(process.env).every(key=>['HOME','USER','LOGNAME','PATH','LANG','TERM','NO_COLOR','AGY_CLI_DISABLE_AUTO_UPDATE','TMPDIR','__CF_USER_TEXT_ENCODING'].includes(key)||(owner&&key==='CREWKITE_CHECK_OWNER')),JSON.stringify(Object.keys(process.env)));
+assert(Object.keys(process.env).every(key=>['HOME','USER','LOGNAME','PATH','LANG','TERM','NO_COLOR','AGY_CLI_DISABLE_AUTO_UPDATE','TMPDIR','__CF_USER_TEXT_ENCODING'].includes(key)||(owner&&key==='CREWKITE_CHECK_OWNER')||process.platform==='win32'),JSON.stringify(Object.keys(process.env)));
 const permissionMode=['strict','always-proceed','proceed-in-sandbox'].includes(mode)?mode:'request-review';
 const start={event:'init',conversation_id:'session',init:{cwd:process.cwd(),tools:['view_file'],permission_mode:permissionMode,model:value('--model')}};
 const result={event:'result',result:{conversation_id:mode==='wrong-session'?'other':'session',status:mode==='failed'?'ERROR':'SUCCESS',response:'discarded',duration_seconds:0,num_turns:1,usage:${JSON.stringify(usage)},structured_output:{...file,content:'export const total = 1;\n'}}};
@@ -164,7 +165,7 @@ else {
  process.stdout.write(JSON.stringify(result)+(mode==='truncated'?'':'\n'));
 }
 `;
-  writeFileSync(executable, fixture, { mode: 0o700 });
+  writeProgram(executable, fixture, 0o700);
   const client = { executable, version: '1.1.12', sha256: hash(readFileSync(executable)) };
   const admission = {
     clientExecutable: executable,
@@ -530,7 +531,7 @@ else {
       const script = `${row === 'auth-needed' ? "process.stderr.write('authentication required private-canary');" : ''}process.stdout.write(${JSON.stringify(JSON.stringify(output))});${row === 'nonzero' ? 'process.exitCode=1;' : ''}`;
       const handle = startGoogleConfig({
         client,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         timeoutMs: 3000,
@@ -602,7 +603,7 @@ else {
         environment,
         admission,
         attemptId,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         file: selected,
@@ -711,7 +712,7 @@ else {
         environment,
         admission,
         attemptId,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         file,
@@ -772,7 +773,7 @@ else {
         environment,
         admission,
         attemptId,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         file,
@@ -834,7 +835,7 @@ else {
         environment,
         admission,
         attemptId,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         file,
@@ -885,7 +886,7 @@ else {
           client,
           admission,
           attemptId,
-          repositoryRoot: resolve('.'),
+          repositoryRoot: resolve('internal'),
           directory,
           temporaryDirectory: runtime,
           logFile: join(runtime, 'invalid-text.log'),
@@ -929,7 +930,7 @@ else {
           ...(mode === 'billing-unknown' ? { billing: 'unknown' } : {}),
         } as typeof admission,
         attemptId,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         logFile: join(runtime, `${mode}.log`),

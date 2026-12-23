@@ -127,7 +127,7 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
     const fetched = (version: string, args: string[], size: number, helper = false) => {
       const folder = join(managed, 'google', version);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(join(folder, 'agent.json'), JSON.stringify({ cmd: 'agy', args }), {
+      writeFileSync(join(folder, 'agent.json'), JSON.stringify({ cmd: programName('agy'), args }), {
         mode: 0o600,
       });
       const path = join(folder, programName('agy'));

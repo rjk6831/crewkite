@@ -243,7 +243,7 @@ test('recovery settles a Google metadata row only when a zero probe finds its gr
     }
     // The snapshot and the recovery each probe once with signal 0. Rows held before the probe get
     // none at all.
-    const probe = [-(row.group ?? 0), 0];
+    const probe = [process.platform === 'win32' ? (row.group ?? 0) : -(row.group ?? 0), 0];
     const probed = row.group && !('running' in row);
     assert.deepEqual(signals, probed ? [probe, probe] : [], row.hold);
   }
@@ -506,6 +506,8 @@ test('a held row whose process number now belongs to a younger process settles a
       .run(key);
   }
 
+  // Windows has no process table this reads, so there the row waits for the number to be free.
+  if (process.platform === 'win32') return;
   // A read recorded two hours before the process started had ended by then. Startup settles it.
   const key = home.id('cmd');
   hold(key, spawned - 2 * 60 * 60_000);

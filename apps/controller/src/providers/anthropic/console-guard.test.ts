@@ -219,7 +219,7 @@ test('a subscription that was ready and reads signed out after Check sign-in is 
   const { controller, run, log } = controllerHome(t, (folder) =>
     folder === undefined
       ? reports.own
-      : folder.includes('claude-profiles/api-')
+      : folder.includes(join('claude-profiles', 'api-'))
         ? { authMethod: 'api_key' }
         : reports.second,
   );

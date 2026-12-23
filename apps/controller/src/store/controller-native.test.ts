@@ -550,7 +550,7 @@ test('an appointed native proposal is retained and applied once after every phas
         '../outside.md',
         'docs/\nfile.md',
         'docs/\ud800.md',
-        ...(path !== 'net.mjs' ? ['docs/nul.txt', 'docs/invalid.txt', 'docs/large.txt'] : []),
+        ...(path !== 'net.mjs' ? ['docs/zero.txt', 'docs/invalid.txt', 'docs/large.txt'] : []),
       ].map((path) => ({
         target: {
           path,

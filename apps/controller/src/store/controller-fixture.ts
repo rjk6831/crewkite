@@ -630,7 +630,7 @@ async function nativeSetup(
   if (targetPath !== 'net.mjs') {
     const files = [
       { path: targetPath, content: Buffer.from('# Provider notes\nOriginal café notes.\n') },
-      { path: 'docs/nul.txt', content: Buffer.from('text\0tail') },
+      { path: 'docs/zero.txt', content: Buffer.from('text\0tail') },
       { path: 'docs/invalid.txt', content: Buffer.from([0xc3, 0x28]) },
       { path: 'docs/large.txt', content: Buffer.alloc(65_537, 97) },
     ];

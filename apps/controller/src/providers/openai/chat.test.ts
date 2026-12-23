@@ -453,7 +453,9 @@ function turn(
         }),
       );
       const input = JSON.stringify({ ...options.detail, settings });
-      return spawn(process.execPath, [path, scenario, frames, input], spawnOptions);
+      // A Windows test program is a small starter with its script beside it.
+      const peerPath = path.replace(/(\.cjs)\.exe$/, '$1');
+      return spawn(process.execPath, [peerPath, scenario, frames, input], spawnOptions);
     },
     schedule: options.schedule,
     threadTools: options.threadTools,

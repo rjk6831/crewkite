@@ -1644,7 +1644,7 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
     assert.throws(() => faultTicket.acknowledge(faultChild), { code: 'EISDIR' });
     await waitFaultClosed();
     assert.equal(faultChild.exitCode, process.platform === 'win32' ? 1 : null);
-    assert.equal(faultChild.signalCode, 'SIGKILL');
+    assert.equal(faultChild.signalCode, process.platform === 'win32' ? null : 'SIGKILL');
     assert.equal(groupAbsent(faultChild.pid ?? 0), true);
     assert.throws(() => readCheckRoots(faultOwner), /ownership record/);
   } finally {

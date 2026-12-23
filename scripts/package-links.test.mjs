@@ -20,6 +20,9 @@ import { cliRendererModules } from './cli-runtime.ts';
 import { copyPackagePayload } from './package.mjs';
 import { copyRuntimeStore } from './runtime-packages.ts';
 
+// Windows gives a link's target back with its own slashes.
+const link = (path) => readlinkSync(path).split(sep).join('/');
+
 test('runtime package aliases stay contained after copying and relocation', async (t) => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'package-links-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -60,11 +63,11 @@ test('runtime package aliases stay contained after copying and relocation', asyn
     symlinkSync(target, alias);
     if (kind === 'escape' || kind === 'excluded target') {
       assert.throws(() => copyPackagePayload(source, destination, ['src']), Error, kind);
-      assert.equal(readlinkSync(alias), target);
+      assert.equal(link(alias), target);
       continue;
     }
     copyPackagePayload(source, destination, ['src']);
-    assert.equal(readlinkSync(alias), target);
+    assert.equal(link(alias), target);
     const copied = join(destination, relative(source, alias));
     assert(lstatSync(copied).isSymbolicLink());
     assert(!isAbsolute(readlinkSync(copied)));

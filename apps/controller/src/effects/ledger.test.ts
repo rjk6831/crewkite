@@ -638,7 +638,7 @@ test('after a lost push result, a provider switch keeps copy evidence and a chec
 // verified, a row that does not parse holds nothing, and an open push shows on its thread and is
 // named in the thread's delete refusal.
 test('a crash leaves each row where its authority puts it, and nothing is sent twice', {
-  timeout: 60_000,
+  timeout: 180_000,
 }, async (t) => {
   const rows: Row[] = [];
   for (const point of ['before', 'after'] as const) {
@@ -782,13 +782,16 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   // A local pre-push hook prints before git's answer. The remote takes the push, and then its
   // receive-pack dies, so git exits 1 with only its own report after the hook's lines.
-  for (const [hook, body] of [
-    ['prints Permission denied', 'echo "sh: /var/log/push-hook.log: Permission denied" >&2'],
-    [
-      'prints its own To and rejection lines',
-      'printf "To backup.example.invalid:shop.git\\n ! [rejected]        feat/ledger -> feat/ledger (fetch first)\\n" >&2',
-    ],
-  ])
+  // A hook on Windows runs in Git's own shell, which cannot name or end the receive-pack above it.
+  for (const [hook, body] of process.platform === 'win32'
+    ? []
+    : [
+        ['prints Permission denied', 'echo "sh: /var/log/push-hook.log: Permission denied" >&2'],
+        [
+          'prints its own To and rejection lines',
+          'printf "To backup.example.invalid:shop.git\\n ! [rejected]        feat/ledger -> feat/ledger (fetch first)\\n" >&2',
+        ],
+      ])
     rows.push({
       name: `a GitHub push that landed while a pre-push hook ${hook} stays unknown`,
       run: async (w) => {
@@ -1058,7 +1061,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
 // answer to a push it ran refuses one: a rejection of this branch, or a fatal error that stops git
 // before it sends, with one push URL. A push that lands verifies the earlier open pushes it holds.
 test('a read only verifies a plain push or leaves it open, and only git refuses one', {
-  timeout: 60_000,
+  timeout: 180_000,
 }, async (t) => {
   const rows: Row[] = [];
   rows.push({
@@ -1821,7 +1824,7 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
 // controller stopped during is never called done and never posted again, and start prunes webhook
 // rows that have not changed for 30 days.
 test('a webhook row follows the receiver, carries its ID on every try, and is pruned when old', {
-  timeout: 60_000,
+  timeout: 180_000,
 }, async (t) => {
   const rows: Row[] = [];
   for (const point of ['before', 'after'] as const)

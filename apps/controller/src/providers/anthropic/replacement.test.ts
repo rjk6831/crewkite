@@ -1396,7 +1396,8 @@ process.stdout.write(frames.map(x=>JSON.stringify(x)).join('\\n')+'\\n',()=>{if(
       const outcome = await handle.result;
       assert.ifError(callbackError);
       if (manual) {
-        if (mode === 'late-kill-near-deadline')
+        // Windows ends the group before this check looks, so nothing is left to wait for.
+        if (mode === 'late-kill-near-deadline' && process.platform !== 'win32')
           assert(
             timers.some((timer) => timer.delay === 500),
             `${mode}: the late kill waits only until the deadline`,

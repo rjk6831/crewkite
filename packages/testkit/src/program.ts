@@ -22,6 +22,10 @@ export function setMode(path: string, mode: number): void {
   else if (!(mode & 0o200)) list('/deny', '*S-1-1-0:(WD,AD)');
 }
 
+/** The script `writeProgram` wrote: the file itself, or on Windows the one beside the starter. */
+export const programScript = (path: string) =>
+  process.platform === 'win32' ? path.replace(/\.exe$/, '') : path;
+
 /**
  * Write a script a test starts as a program. Windows starts no script by its first line, so there
  * `path` ends in `.exe`, the script goes beside it and a small program starts it

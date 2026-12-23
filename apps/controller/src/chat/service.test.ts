@@ -6344,8 +6344,22 @@ test('a check that leaves a process behind reads as unknown and holds the thread
   );
   configure({ checks: { add: 'node linger.mjs' } });
   configure({ checks: { add: 'node --version' } });
-  assert.equal((await service.runCombinedChecks(taskId, scratch)).outcome, 'failed');
+  const checked = await service.runCombinedChecks(taskId, scratch);
   const after = read();
+  if (process.platform === 'win32') {
+    // The process holding the check's job ends what the check left and leaves last, so there the
+    // end is confirmed and the later check runs.
+    assert.deepEqual(
+      after.thread.checks?.runs.map((run) => [run.label, run.status, run.exitCode]),
+      [
+        ['node linger.mjs', 'passed', 0],
+        ['node --version', 'passed', 0],
+      ],
+    );
+    assert.notEqual(after.thread.ownershipUnknown, true);
+    return;
+  }
+  assert.equal(checked.outcome, 'failed');
   assert.deepEqual(
     after.thread.checks?.runs.map((run) => [run.label, run.status, run.reason, run.exitCode]),
     [

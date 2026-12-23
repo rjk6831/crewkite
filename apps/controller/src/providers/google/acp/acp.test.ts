@@ -19,7 +19,7 @@ import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { type ApprovalBinding, type CommandResult, CommandSchema } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
-import { programName, writeProgram } from '@crewkite/testkit/program';
+import { programName, programScript, writeProgram } from '@crewkite/testkit/program';
 import { createTestClock, createTestIds } from '../../../../../../packages/testkit/src/fixtures.ts';
 import type { AcpPeerCase } from '../../../../../../packages/testkit/src/providers/acp-peer.ts';
 import { Controller } from '../../../commands/controller.ts';
@@ -1502,7 +1502,7 @@ test('the acp protocol consumes one complete live permission and never treats co
   );
   const schemaFixture = fixture('permission');
   try {
-    const peer = readFileSync(schemaFixture.client.executable, 'utf8');
+    const peer = readFileSync(programScript(schemaFixture.client.executable), 'utf8');
     const rewrite = `
 const emit = process.stdout.write.bind(process.stdout);
 let pending = '';
@@ -1521,7 +1521,7 @@ process.stdout.write = function(chunk) {
 };
 `;
     chmodSync(schemaFixture.client.executable, 0o700);
-    writeFileSync(
+    writeProgram(
       schemaFixture.client.executable,
       peer.replace('runAcpPeer("permission");', `${rewrite}runAcpPeer("permission");`),
     );
@@ -1885,7 +1885,9 @@ test('acp stop settles the original prompt and retains process ownership through
       } else {
         assert.equal(outcome.reason, null, scenario);
         // Any exit code after the reply is clean, so the peer's own failure shows only here.
-        assert.equal(outcome.exitCode, 0, scenario);
+        // Its open child keeps the peer from ending, and a stop signal on Windows gives code 1.
+        const code = scenario === 'descendant' && process.platform === 'win32' ? 1 : 0;
+        assert.equal(outcome.exitCode, code, scenario);
         assert.equal(outcome.metadata?.stopReason, 'end_turn');
       }
       assert.deepEqual(f.phases, ['intent', 'owned', 'quiescent']);
@@ -1904,7 +1906,7 @@ test('acp stop settles the original prompt and retains process ownership through
   ] as const) {
     const f = fixture('complete');
     try {
-      const peer = readFileSync(f.client.executable, 'utf8');
+      const peer = readFileSync(programScript(f.client.executable), 'utf8');
       const rewrite = `
 const diagnosticCase = ${JSON.stringify(scenario)};
 const emit = process.stdout.write.bind(process.stdout); let pending = '';
@@ -1925,7 +1927,7 @@ process.stdout.write = function(chunk) {
 };
 `;
       chmodSync(f.client.executable, 0o700);
-      writeFileSync(
+      writeProgram(
         f.client.executable,
         peer.replace('runAcpPeer("complete");', `${rewrite}runAcpPeer("complete");`),
       );
@@ -2364,7 +2366,14 @@ test('a Google agent that answered and then left late, exited 143 or asked for p
     ],
     [
       'exits 143 on SIGTERM',
-      { reason: null, diagnostic: null, exitCode: 143, signal: null, answered: true },
+      {
+        reason: null,
+        diagnostic: null,
+        // A stop signal on Windows ends the program before its handler runs.
+        exitCode: process.platform === 'win32' ? 1 : 143,
+        signal: null,
+        answered: true,
+      },
     ],
     [
       'asks for permission on its way out',

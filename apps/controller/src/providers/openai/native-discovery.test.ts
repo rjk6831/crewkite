@@ -17,11 +17,10 @@ import test from 'node:test';
 import { assertMode } from '@crewkite/client/path-mode';
 import { setMode } from '@crewkite/testkit/program';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
-import { signalGroup } from '../../host/process-group.ts';
+import { CLOSE_GRACE_MS, signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { OpenAiDiscovery } from './discovery.ts';
 import {
-  CLOSE_GRACE_MS,
   type NativePhase,
   nativeDiscoveryArguments,
   nativeDiscoveryEnvironment,
@@ -613,7 +612,8 @@ test('native discovery returns metadata only after its owned process and descend
       const quiet = mode === 'queued-close' || mode.startsWith('late-kill');
       assert.equal(result.quiescent, quiet, mode);
       assert.equal(result.reason, quiet ? 'stopped' : 'ownership', mode);
-      if (mode === 'late-kill-near-deadline')
+      // Windows ends the group before this check looks, so nothing is left to wait for.
+      if (mode === 'late-kill-near-deadline' && process.platform !== 'win32')
         assert(
           schedules.some((row) => row.milliseconds === 500),
           `${mode}: the late kill waits only until the deadline`,
