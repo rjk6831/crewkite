@@ -1647,6 +1647,7 @@ div.th-decision {
   position: relative;
   display: flex;
   flex-direction: column;
+  --rail-figure: 32px;
   margin: 0 calc(-1 * var(--space-6)) var(--space-4);
   padding: var(--space-2) var(--space-6);
   border-top: 1px solid var(--border);
@@ -1681,9 +1682,10 @@ div.th-decision {
   cursor: default;
 }
 /* Each half is tile, bar and figure. The bar takes the room the figure leaves, so the figure sits
-   one fixed gap after it and the right figure lines up with the figures below. */
+   one fixed gap after it and the right figure lines up with the figures below. The figure keeps
+   the width of 100%, so the bars and their labels line up from row to row. */
 .rail-split > .rail-line {
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--space-10) minmax(0, 1fr) minmax(var(--rail-figure), auto);
 }
 .rail-split-gap {
   width: var(--space-4);
@@ -1799,9 +1801,65 @@ div.th-decision {
 .rail-line[data-tone="limit"] .rail-api-bar > span {
   background: var(--red);
 }
+/* Local is one full bar with the loaded model in the middle, ending in the infinity sign where the
+   other rows write a percent. The two bars share what the name leaves. */
 .rail-local {
+  --local-line: var(--family-local-fill);
   grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+/* The bar starts where the bars of the split rows above it start. */
+.rail-line:has(> .rail-local) {
+  grid-template-columns: var(--space-10) minmax(0, 1fr);
+  column-gap: var(--space-1);
+}
+.rail-local.is-empty {
+  --local-line: color-mix(in srgb, var(--text) 16%, var(--sidebar));
+  color: var(--text-muted);
+}
+.rail-local-bar {
+  flex: 1 0 var(--space-4);
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--local-line);
+}
+.rail-local-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 11px;
+}
+.rail-local-flow {
+  flex: 1 0 auto;
+  display: flex;
+  align-items: center;
+}
+.rail-local-flow > .rail-local-bar {
+  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
+}
+.rail-local-sign {
+  flex: none;
+  fill: none;
+  stroke: var(--local-line);
+  stroke-width: 2;
+}
+.rail-local-light {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rail-local.is-running .rail-local-sign > path:first-child {
+    opacity: 0.4;
+  }
+  .rail-local-light {
+    display: inline;
+    stroke-linecap: round;
+    stroke-dasharray: 22 78;
+    animation: persistent-loop 1.8s linear infinite;
+  }
 }
 .rail-meter {
   display: grid;

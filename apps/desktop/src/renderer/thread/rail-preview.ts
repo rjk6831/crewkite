@@ -3,6 +3,7 @@ import type {
   CommandResult,
   Connection,
   ConnectionsRead,
+  LocalSetup,
 } from '@crewkite/contracts';
 import { kiteCatalog } from '../settings/preview-states.ts';
 
@@ -12,6 +13,8 @@ import { kiteCatalog } from '../settings/preview-states.ts';
 // and an API connection. rail-two-api: two API connections. rail-api-only: one API connection
 // and no sign-in. rail-signed-out: a second account signed out on O, and the first sign-in gone
 // on A. rail-credit: a cell with its allowance used up, one with credits and one without.
+// The rail-local- states add two subscriptions and change only Local: running a turn, a model name
+// too long for the rail, connected with nothing loaded, and off.
 // The budget- states put an API connection beside the OpenAI sign-in, a half cell, and one alone
 // on Anthropic, a full line, both in the same state: budget-none spend with no budget,
 // budget-under a quarter of a budget, budget-warning past 80 percent, budget-limit at the budget
@@ -22,6 +25,13 @@ import { kiteCatalog } from '../settings/preview-states.ts';
 type Family = ChatCatalogRead['families'][number];
 type Spend = ConnectionsRead['spend'][number]['spend'];
 
+const LOCAL_STATES = [
+  'rail-local-running',
+  'rail-local-long',
+  'rail-local-empty',
+  'rail-local-off',
+] as const;
+
 export const RAIL_STATES = [
   'rail-one',
   'rail-two-sub',
@@ -30,6 +40,7 @@ export const RAIL_STATES = [
   'rail-api-only',
   'rail-signed-out',
   'rail-credit',
+  ...LOCAL_STATES,
 ] as const;
 
 const id = (n: number) => `con_01KB${String(n).padStart(22, '0')}`;
@@ -85,6 +96,10 @@ export function railCatalog(state: string | null, families: Family[]): Family[] 
     state === 'rail-api-only' ||
     ((state === 'rail-signed-out' || budgetState(state)) && family === 'anthropic');
   return all.map((entry) => {
+    if (state === 'rail-local-off' && entry.family === 'local')
+      return { ...entry, connected: false, needsConnect: true, defaultModel: null };
+    if (state === 'rail-local-empty' && entry.family === 'local')
+      return { ...entry, models: [], defaultModel: null };
     if ((entry.family === 'openai' || entry.family === 'anthropic') && gone(entry.family))
       return { ...entry, connected: false, reason: 'signed-out', needsConnect: true };
     const empty = state === 'rail-credit' && entry.family === 'anthropic';
@@ -102,6 +117,44 @@ export function railCatalog(state: string | null, families: Family[]): Family[] 
         }
       : entry;
   });
+}
+
+/** The Local setup a rail state shows: a loaded model by name, or none. */
+export function railLocalSetup(
+  state: string | null,
+  setup: LocalSetup | null | undefined,
+): LocalSetup | null | undefined {
+  if (!setup?.observation || !(LOCAL_STATES as readonly (string | null)[]).includes(state))
+    return setup;
+  if (state === 'rail-local-off') return { ...setup, connected: false };
+  const empty = state === 'rail-local-empty';
+  const name = state === 'rail-local-long' ? 'Qwen3 Coder 30B A3B Instruct' : 'Qwen3 14B';
+  return {
+    ...setup,
+    ...(empty
+      ? { selection: null, setupHash: null, reason: 'model-selection-required' as const }
+      : {}),
+    observation: {
+      ...setup.observation,
+      residentLlms: empty ? 0 : setup.observation.residentLlms,
+      models: setup.observation.models.map((choice) =>
+        choice.state !== 'loaded-eligible'
+          ? choice
+          : empty
+            ? {
+                ...choice,
+                state: 'installed-unloaded',
+                instanceReference: null,
+                contextLength: null,
+              }
+            : {
+                ...choice,
+                identity: { ...choice.identity, displayName: name },
+                contextLength: 32768,
+              },
+      ),
+    },
+  };
 }
 
 /** What ReadConnections answers in a rail state, or null for every other state. */
@@ -132,8 +185,13 @@ export function railConnections(state: string | null, nowMs: number): Connection
   const base = { loginLines: [], assignments: [] };
   switch (state) {
     case 'rail-two-sub':
+    case 'rail-local-running':
+    case 'rail-local-long':
+    case 'rail-local-empty':
+    case 'rail-local-off':
       return {
         ...base,
+        activeRoutes: state === 'rail-local-running' ? ['local'] : [],
         connections: [second(1, 'openai'), second(2, 'anthropic')],
         spend: [],
         usage: [usage(1, 40), usage(2, 65)],

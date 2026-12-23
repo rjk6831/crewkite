@@ -350,7 +350,7 @@ export class AcpError extends Error {
   readonly reason: AcpReason;
   readonly diagnostic: AcpDiagnostic | null;
   constructor(reason: AcpReason, diagnostic: AcpDiagnostic | null = null) {
-    super(`Google ACP refused: ${reason}.`);
+    super(`ACP refused: ${reason}.`);
     this.reason = reason;
     this.diagnostic = diagnostic ? AcpDiagnosticSchema.parse(diagnostic) : null;
   }

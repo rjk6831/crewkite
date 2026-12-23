@@ -38,7 +38,12 @@ import { FIRST_SELECTION } from './thread/preview-data.ts';
 import { githubPreview } from './thread/preview-github.ts';
 import { createThreadScript } from './thread/preview-script.ts';
 import { workPreview } from './thread/preview-work.ts';
-import { budgetConnections, railCatalog, railCommand } from './thread/rail-preview.ts';
+import {
+  budgetConnections,
+  railCatalog,
+  railCommand,
+  railLocalSetup,
+} from './thread/rail-preview.ts';
 
 export function createPreviewSource(): DesktopSource {
   const fixtures = createDemoFixtures();
@@ -51,6 +56,7 @@ export function createPreviewSource(): DesktopSource {
   Object.assign(state, providerFacts(named, state, DEMO_TIME));
   const { providerConnections, ...firstRun } = firstRunFacts(named, state, DEMO_TIME) ?? {};
   Object.assign(state, firstRun);
+  state.localSetup = railLocalSetup(named, state.localSetup);
   const id = createTestIds(DEMO_TIME, 1000n);
   const listeners = new Set<(event: Event) => void>();
   let cursor = 0n;

@@ -5,7 +5,7 @@
 //
 //   node scripts/release-evidence.mjs --out <file> [--test-output <file>] [--artifacts <dir>]
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -71,7 +71,7 @@ function artifactChecksums(dir) {
   });
 }
 
-export function buildManifest({ root, source, nodeVersion, testOutput, artifactsDir }) {
+export function buildManifest({ root, source, nodeVersion, testOutput, artifactsDir, macos }) {
   return {
     format: 1,
     source,
@@ -84,7 +84,17 @@ export function buildManifest({ root, source, nodeVersion, testOutput, artifacts
     migrations: migrations(root),
     tests: testOutput === undefined ? null : testSummary(testOutput, root),
     artifacts: artifactsDir === undefined ? [] : artifactChecksums(artifactsDir),
+    ...(macos === undefined ? {} : { macos }),
   };
+}
+
+// The site calls the Mac build notarized only when the release says so. The ticket is read from the
+// image itself, so a manifest made off a Mac, or with no image, leaves the line out.
+function readNotarization(dir) {
+  const image = join(dir, 'CrewKite-macOS-arm64.dmg');
+  if (process.platform !== 'darwin' || !existsSync(image)) return undefined;
+  const { status } = spawnSync('/usr/bin/xcrun', ['stapler', 'validate', image]);
+  return { notarized: status === 0 };
 }
 
 function readSource(root) {
@@ -102,6 +112,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       artifacts: { type: 'string' },
     },
   });
+  const artifactsDir = values.artifacts === undefined ? undefined : resolve(values.artifacts);
   const manifest = buildManifest({
     root,
     source: readSource(root),
@@ -110,7 +121,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       values['test-output'] === undefined
         ? undefined
         : readFileSync(resolve(values['test-output']), 'utf8'),
-    artifactsDir: values.artifacts === undefined ? undefined : resolve(values.artifacts),
+    artifactsDir,
+    macos: artifactsDir === undefined ? undefined : readNotarization(artifactsDir),
   });
   const json = `${JSON.stringify(manifest, null, 2)}\n`;
   if (values.out === undefined) process.stdout.write(json);

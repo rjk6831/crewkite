@@ -68,13 +68,15 @@ function createConnectionRead(source: ThreadSource | undefined, taskId?: string 
             lastEndedTurn = turn.id;
             running.delete(turn.id);
           } else {
-            // Only the workspace rail needs a read on launch. A permission reply can
+            // Only the workspace rail needs a read on launch, for an API cell's place or Local's
+            // light. A permission reply can
             // return the same turn to running many times.
             if (
               taskId ||
               turn.state !== 'running' ||
               running.has(turn.id) ||
-              !snapshot?.connections.some((connection) => connection.billingMode === 'api')
+              (turn.selection.family !== 'local' &&
+                !snapshot?.connections.some((connection) => connection.billingMode === 'api'))
             )
               return;
             running.add(turn.id);

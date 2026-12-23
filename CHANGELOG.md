@@ -2,6 +2,13 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
+## 1.1.1 (candidate)
+
+- Local has a rail line of its own. A gold bar carries the loaded model's name and context window and ends in an infinity sign where the other lines write a percent. A light runs around the sign while a Local turn is open, and stays still when the system asks for reduced motion. The bar is empty when the server is connected with no model loaded. CrewKite reads the loaded model again when the window gets focus and when a Local turn ends.
+- The rail's bars and their labels line up from row to row. An OpenAI window reported with no length reads `main` where it read `1st`, the same name its tooltip uses.
+- A Grok failure no longer names Google in its detail. Cancel sits level with Run plan on the plan card.
+- `scripts/release-evidence.mjs` records whether the macOS disk image carries a valid notarization ticket.
+
 ## 1.1.0
 
 - The database moves from schema 34 to 39. The CLI writes JSON lines at version 26. [Upgrade from 1.0.0](docs/preview.md#upgrade-from-100) covers the backup and existing threads.

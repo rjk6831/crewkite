@@ -18,6 +18,7 @@ import {
   apiBudgetState,
   apiFigure,
   budgetLine,
+  contextText,
   FAMILY_DISPLAY_ORDER,
   gaugeAge,
   gaugeColor,
@@ -645,7 +646,7 @@ test('the rail shows five-hour and weekly bars, one bar for a single window and 
   const slot = cell(
     entry('openai', [{ ...window('client:primary', 'client:primary', 55, 30), scope: 'provider' }]),
   );
-  assert.equal(slot.row.singlePeriod, '1st');
+  assert.equal(slot.row.singlePeriod, 'main');
   assert.match(slot.detail, /main window/);
   for (const [family, label, percent, detail] of [
     [
@@ -724,9 +725,59 @@ test('the rail shows five-hour and weekly bars, one bar for a single window and 
   ]) {
     assert.equal(
       cell(local, { ...localSetup, endpoint }).detail,
-      `Local · openai/gpt-oss-20b on ${server} · no allowance`,
+      `Local · 27B Q4_K_M on ${server} · 8,192 token context · no allowance`,
     );
   }
+  // The rail names the model a turn would use, and says so when a connected server has none.
+  const other = {
+    ...loaded,
+    selectionId: 'c'.repeat(64),
+    identity: { ...loaded.identity, modelKey: 'local-9b', displayName: '9B' },
+    contextLength: 131072,
+  };
+  const observed = (models: unknown[], more = {}) =>
+    ({
+      ...localSetup,
+      observation: { models, residentLlms: models.length },
+      ...more,
+    }) as unknown as LocalSetup;
+  for (const [model, setup, forms, idle] of [
+    ['local-27b', observed([other, loaded]), ['27B · 8k', '27B'], 'No usable model'],
+    ['local-9b', observed([loaded, other]), ['9B · 128k', '9B'], 'No usable model'],
+    // A chosen model that is not loaded gives way to the selected one, as it does in a turn.
+    ['gone', observed([other, loaded]), ['27B · 8k', '27B'], 'No usable model'],
+    // The selected window wins over the one the instance was loaded with.
+    [
+      'local-27b',
+      observed([loaded], { contextTokens: 4096 }),
+      ['27B · 4k', '27B'],
+      'No usable model',
+    ],
+    [null, observed([]), undefined, 'No model loaded'],
+    [null, observed([{ ...loaded, state: 'incompatible' }]), undefined, 'No usable model'],
+    [null, { ...localSetup, observation: null }, undefined, 'Models not read yet'],
+  ] as const) {
+    const { row, detail } = cell(entry('local', [], { defaultModel: model }), setup as LocalSetup);
+    assert.deepEqual(row.local?.forms, forms);
+    assert.equal(row.localIdle, idle);
+    if (!forms) assert.equal(detail, `Local · ${idle.toLowerCase()} · no allowance`);
+  }
+  const live = railGroups(
+    railFamilies({ families: [local] }, nowMs, { localSetup }),
+    { families: [local] },
+    { connections: [], spend: [], assignments: [], loginLines: [], activeRoutes: ['local'] },
+    nowMs,
+  )[0].cells[0];
+  assert(live.kind === 'allowance' && live.running);
+  assert.match(live.detail, /^Local · 27B .* · running$/);
+  assert.deepEqual([4096, 131072, 200_000, 262_144, 1_048_576, 1_500_000].map(contextText), [
+    '4k',
+    '128k',
+    '200k',
+    '256k',
+    '1M',
+    '1.5M',
+  ]);
   // The rail reads Google, OpenAI, Anthropic, Local whatever order the catalog sends (ADR 0053).
   assert.deepEqual(
     railFamilies(
