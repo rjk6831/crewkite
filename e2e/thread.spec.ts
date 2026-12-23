@@ -646,6 +646,13 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       }, picked);
       await page.getByRole('button', { name: 'Add project', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Collapse picked-shop' })).toBeVisible();
+      // The first project loads at launch. Return to the second one for its saved threads.
+      await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
+      await expect(threadRow).toBeVisible();
+      // The rail reads its threads again when the project arrives. An open row menu stays open.
+      await threadRow.click();
+      const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
+      await expect(rename).toBeVisible();
       const added = spawn(
         node,
         [join(root, 'apps/cli/src/main.ts'), 'project', 'add', folder('cli-shop')],
@@ -658,8 +665,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       const [code] = await once(added, 'exit');
       assert.equal(code, 0);
       await expect(page.getByRole('button', { name: 'Collapse cli-shop' })).toBeVisible();
-      // The first project loads at launch. Return to the second one for its saved threads.
-      await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
+      await expect(rename).toBeVisible();
+      await rename.press('Escape');
+      await expect(rename).toHaveCount(0);
       await expect(threadRow).toBeVisible();
     });
 
