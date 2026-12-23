@@ -16,6 +16,7 @@ import { checkOwner } from '../apps/controller/src/host/check-ownership.ts';
 import { configuredIdentity } from '../apps/controller/src/host/publication.ts';
 import { startController } from '../apps/controller/src/main.ts';
 import { unavailableNativeProfile } from '../apps/controller/src/providers/openai/profile.ts';
+import { onStopRequest } from '../packages/client/src/controller-stop.ts';
 import { createCommandKey } from '../packages/client/src/node.ts';
 import {
   AnthropicNativeProfileSchema,
@@ -198,8 +199,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await runtime.close();
       process.exit(0);
     };
-    process.once('SIGINT', () => void close());
-    process.once('SIGTERM', () => void close());
+    onStopRequest(() => void close());
   } catch (error) {
     console.error(
       'The demo controller needs CREWKITE_HOME set to a directory you own, with mode 0700, inside the repository internal folder.',

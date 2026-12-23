@@ -82,6 +82,11 @@ export function changedOnlyByUser(path: string, state: Owned, uid = process.getu
   return Number(state.uid) === uid && (Number(state.mode) & 0o022) === 0;
 }
 
+/** Someone other than this user and the system can change the path, or nobody can say. */
+export function changedByOthers(path: string, state: Pick<Owned, 'mode'>): boolean {
+  return windows ? (pathAccess(path)?.sharedWrite ?? true) : (Number(state.mode) & 0o022) !== 0;
+}
+
 /**
  * Make a folder only this user can open, or keep what is already there. The caller checks what it
  * kept: a real folder, and `privateToUser`.

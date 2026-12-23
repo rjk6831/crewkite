@@ -3,7 +3,9 @@ import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } fr
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { onStopRequest } from '@crewkite/client/controller-stop';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { programFile } from '@crewkite/client/windows-host';
 import { RuntimeManifestSchema } from '@crewkite/contracts';
 import { Controller, type ControllerOptions } from './commands/controller.ts';
 import { installCrashCapture } from './diagnostics/crash.ts';
@@ -85,7 +87,8 @@ export function resolvePackagedLocalInput(root: string) {
   const hash = (path: string, maximum: number) =>
     createHash('sha256').update(runtimeBytes(path, maximum)).digest('hex');
   if (
-    hash(join(runtimeRoot, 'bin/node'), 256 * 1024 * 1024) !== manifest.node.sha256 ||
+    hash(join(runtimeRoot, 'bin', programFile('node')), 256 * 1024 * 1024) !==
+      manifest.node.sha256 ||
     hash(join(runtimeRoot, 'bin/local-secure-input'), 1024 * 1024) !== manifest.localInput.sha256 ||
     hash(join(runtimeRoot, 'apps/controller/src/providers/local/secure-input.m'), 1024 * 1024) !==
       manifest.localInput.sourceHash
@@ -178,6 +181,13 @@ export async function startController(options: ControllerOptions) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.platform === 'win32') {
+    // Windows names these USERPROFILE and Path. A copy of the environment is read by exact case.
+    const path = process.env.PATH ?? '';
+    delete process.env.PATH;
+    process.env.PATH = path;
+    process.env.HOME = homedir();
+  }
   const home = process.env.CREWKITE_HOME ?? join(homedir(), '.crewkite');
   try {
     assertSchemaCompatibility(join(home, 'state.sqlite'));
@@ -206,12 +216,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await runtime.close();
       process.exit(0);
     };
-    process.once('SIGTERM', () => {
-      void close();
-    });
-    process.once('SIGINT', () => {
-      void close();
-    });
+    onStopRequest(() => void close());
   } catch {
     appendControllerLog(home, 'controller could not start');
     console.error('Controller could not start. Check its private home and existing owner.');

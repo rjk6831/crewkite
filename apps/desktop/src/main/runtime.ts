@@ -12,7 +12,9 @@ import {
   realpathSync,
 } from 'node:fs';
 import { createConnection } from 'node:net';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { askControllerToStop, controllerInput } from '@crewkite/client/controller-stop';
 import {
   ControllerClient,
   type InstalledState,
@@ -22,6 +24,7 @@ import {
   verifyRuntimeIntegrity,
 } from '@crewkite/client/node';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { windowsEnvironment } from '@crewkite/client/windows-host';
 import type { DesktopNotice, RuntimeManifest } from '@crewkite/contracts';
 import { prepareStateDirectory } from '../../../../scripts/demo-state.ts';
 import { sourceDesktopState } from '../../../../scripts/desktop-state.ts';
@@ -211,6 +214,9 @@ export function resolveRuntime(
   };
 }
 
+const controllerEnvironment = (given: NodeJS.ProcessEnv) =>
+  process.platform === 'win32' ? windowsEnvironment(given) : given;
+
 export class IncompatibleController extends Error {}
 
 /** The offline notice for a failed connect. Only this refusal gives a reason the person can act on. */
@@ -376,10 +382,10 @@ export class DesktopController {
       return Promise.reject(new Error('The owned controller is still starting.'));
     const child = spawn(this.paths.node, [this.paths.controller], {
       cwd: this.paths.root,
-      env: {
+      env: controllerEnvironment({
         ...checkEnvironment(),
         PATH: controllerPath(process.env.PATH, process.platform),
-        HOME: process.env.HOME,
+        HOME: process.platform === 'win32' ? homedir() : process.env.HOME,
         TMPDIR: process.env.TMPDIR,
         CODEX_HOME: process.env.CODEX_HOME,
         CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
@@ -391,8 +397,8 @@ export class DesktopController {
           this.paths.mode === 'demo' && process.env.CREWKITE_FIXTURE_IDENTITY === '1'
             ? '1'
             : undefined,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+      stdio: [controllerInput, 'pipe', 'pipe'],
     });
     this.child = child;
     console.log(`Controller PID: ${child.pid ?? 'starting'}`);
@@ -416,7 +422,7 @@ export class DesktopController {
         clearTimeout(timer);
         resolveClosed();
       });
-      child.kill('SIGTERM');
+      askControllerToStop(child);
     });
   }
 }

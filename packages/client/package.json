@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./node": "./src/node.ts",
+    "./controller-stop": "./src/controller-stop.ts",
     "./private-path": "./src/private-path.ts",
     "./windows-host": "./src/windows-host.ts"
   },

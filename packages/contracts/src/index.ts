@@ -1817,11 +1817,13 @@ export const RuntimeManifestSchema = z.strictObject({
   layout: z.literal('installed').optional(),
   node: z.strictObject({
     version: z.literal('24.22.0'),
-    platform: z.enum(['darwin', 'linux']),
+    platform: z.enum(['darwin', 'linux', 'win32']),
     arch: z.enum(['arm64', 'x64']),
     sha256: HashSchema,
   }),
   mode: z.enum(['workspace', 'demo']),
+  /** The helper that owns processes and reads access lists on Windows. */
+  windowsHost: z.strictObject({ sha256: HashSchema, sourceHash: HashSchema }).optional(),
   localInput: z
     .strictObject({
       sha256: HashSchema,

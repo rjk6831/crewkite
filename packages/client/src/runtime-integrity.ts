@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type RuntimeManifest, RuntimeManifestSchema } from '@crewkite/contracts';
-import { openSyncNoFollow } from './private-path.ts';
+import { changedByOthers, openSyncNoFollow } from './private-path.ts';
+import { programFile } from './windows-host.ts';
 
 function runtimeBytes(root: string, path: string, maximum: number) {
   const part = relative(root, path);
@@ -21,7 +22,7 @@ function runtimeBytes(root: string, path: string, maximum: number) {
       !before.isFile() ||
       before.nlink !== 1n ||
       before.size > BigInt(maximum) ||
-      before.mode & 0o022n
+      changedByOthers(path, before)
     )
       throw new Error('The runtime entry must be a bounded regular file.');
     const bytes = Buffer.alloc(Number(before.size) + 1);
@@ -66,11 +67,18 @@ export function verifyRuntimeIntegrity(runtimeRoot: string): {
     !manifest.localInput
   )
     throw new Error('The installed macOS runtime needs its Local input identity.');
+  if (
+    manifest.layout === 'installed' &&
+    manifest.node.platform === 'win32' &&
+    !manifest.windowsHost
+  )
+    throw new Error('The installed Windows runtime needs its host helper identity.');
   const hash = (path: string, maximum: number) =>
     createHash('sha256')
       .update(runtimeBytes(root, join(root, path), maximum))
       .digest('hex');
-  if (hash('bin/node', 256 * 1024 * 1024) !== manifest.node.sha256)
+  const node = `bin/${programFile('node')}`;
+  if (hash(node, 256 * 1024 * 1024) !== manifest.node.sha256)
     throw new Error('The standalone Node checksum does not match.');
   if (
     manifest.localInput &&
@@ -79,5 +87,12 @@ export function verifyRuntimeIntegrity(runtimeRoot: string): {
         manifest.localInput.sourceHash)
   )
     throw new Error('The packaged Local input identity changed.');
-  return { manifest, node: join(root, 'bin/node') };
+  if (
+    manifest.windowsHost &&
+    (hash('bin/crewkite-host.exe', 4 * 1024 * 1024) !== manifest.windowsHost.sha256 ||
+      hash('packages/client/src/windows/host-helper.c', 1024 * 1024) !==
+        manifest.windowsHost.sourceHash)
+  )
+    throw new Error('The packaged Windows helper identity changed.');
+  return { manifest, node: join(root, node) };
 }
