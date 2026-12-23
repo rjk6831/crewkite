@@ -311,8 +311,9 @@ test('source inspection bounds file metadata without running filters or reading 
     'cancel during copy',
   ];
   for (const name of cases) {
-    // Windows keeps no execute bit, so a changed mode changes nothing there.
-    if (name.endsWith(' mode') && process.platform === 'win32') continue;
+    // Windows keeps no execute bit and no pipes in a folder, so there is nothing to refuse there.
+    if ((name.endsWith(' mode') || name === 'special file') && process.platform === 'win32')
+      continue;
     const donor = join(directory, 'closure', name, 'donor');
     const candidate =
       name === 'nested package copy'

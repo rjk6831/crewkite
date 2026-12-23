@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { _electron, expect } from '@playwright/test';
 import { windowsInstallerName } from './package-windows.mjs';
@@ -84,6 +85,26 @@ const line = spawnSync(`"${join(installed, 'resources/bin/crewkite.cmd')}" --ver
 assert.equal(line.status, 0, line.stderr);
 assert.match(line.stdout, new RegExp(version.replaceAll('.', '\\.')));
 
+// The app says only that its controller is offline, so a failed start is tried again in the open.
+const explain = () => {
+  const runtime = join(installed, 'resources/app/runtime');
+  const main = pathToFileURL(join(runtime, 'apps/controller/src/main.ts')).href;
+  const result = spawnSync(
+    join(runtime, 'bin/node.exe'),
+    [
+      '--input-type=module',
+      '--eval',
+      `const { startController } = await import(${JSON.stringify(main)});
+const controller = await startController({ home: process.env.CREWKITE_HOME });
+console.log('The controller starts on its own.');
+await controller.close();
+process.exit(0);`,
+    ],
+    { cwd: runtime, env: environment, encoding: 'utf8', timeout: 60_000 },
+  );
+  console.error(result.stdout, result.stderr);
+};
+
 const marker = join(state, 'home/smoke-reopen');
 for (const pass of ['first', 'after update']) {
   step(`open, ${pass}`);
@@ -96,9 +117,12 @@ for (const pass of ['first', 'after update']) {
   });
   try {
     const window = await application.firstWindow();
-    await expect(window.getByRole('heading', { name: 'Welcome to CrewKite' })).toBeVisible({
-      timeout: 60_000,
-    });
+    await expect(window.getByRole('heading', { name: 'Welcome to CrewKite' }))
+      .toBeVisible({ timeout: 60_000 })
+      .catch((error) => {
+        explain();
+        throw error;
+      });
     await window.screenshot({ path: join(output, `welcome-${pass.replace(' ', '-')}.png`) });
     const programs = running();
     writeFileSync(join(output, `processes-${pass.replace(' ', '-')}.txt`), programs.join('\n'));

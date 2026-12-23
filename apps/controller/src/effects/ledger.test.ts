@@ -884,7 +884,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
         ssh,
         "echo 'ssh: connect to host fakehost port 22: Connection refused' >&2; exit 255",
       );
-      git(w.root, 'config', 'core.sshCommand', ssh);
+      git(w.root, 'config', 'core.sshCommand', ssh.replaceAll('\\', '/'));
       git(
         w.root,
         'remote',
