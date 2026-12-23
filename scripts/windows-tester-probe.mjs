@@ -24,7 +24,7 @@ const { controller, close } = await startController({ home: process.env.CREWKITE
 let count = 0;
 const run = (command, payload) =>
   controller.execute(
-    { protocol: 1, actor: 'local-owner', key: 'cmd_' + String(++count).padStart(26, '0'), command, expectedRevision: 0, payload },
+    { protocol: 1, actor: { id: 'local-owner', kind: 'desktop' }, key: 'cmd_' + String(++count).padStart(26, '0'), command, expectedRevision: 0, payload },
     'local-owner',
   );
 const report = { clients: {}, signIn: null, anthropic: null };
