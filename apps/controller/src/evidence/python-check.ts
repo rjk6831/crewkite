@@ -64,7 +64,11 @@ const pythonArguments = (paths: readonly string[]) => [
   '-s',
   '-B',
   '-c',
-  harness,
+  // Selected files are named with forward slashes on every platform. The harness stays as it is on
+  // macOS and Linux, where saved checks are compared with it.
+  process.platform === 'win32'
+    ? harness.replaceAll("replace(os.sep,'.')", "replace('/','.')")
+    : harness,
   '--',
   ...paths,
 ];

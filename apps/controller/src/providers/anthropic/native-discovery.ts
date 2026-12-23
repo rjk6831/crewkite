@@ -15,7 +15,7 @@ import { preparePrivateStateDirectory } from '@crewkite/client/node';
 import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { systemPath } from '@crewkite/client/windows-host';
 import { folderCommandLine } from '@crewkite/contracts';
-import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import { CLOSE_GRACE_MS, groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
 import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import { providerStateRoot } from '../openai/native-discovery.ts';
@@ -79,7 +79,8 @@ export function armOwnedCleanup(owner: CleanupOwner, cutoff: number) {
   let killedAt: number | undefined;
   const settleAtCutoff = () => {
     // An exited group can precede delivery of its final stream-close event.
-    if (!owner.closed() && owner.absent()) owner.timers.push(owner.schedule(owner.settle, 0));
+    if (!owner.closed() && owner.absent())
+      owner.timers.push(owner.schedule(owner.settle, CLOSE_GRACE_MS));
     else owner.settle();
   };
   owner.timers.push(

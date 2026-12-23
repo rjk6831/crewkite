@@ -131,6 +131,8 @@ type AnthropicSearch = {
   directories?: string[];
   /** The account's own home, which HOME has to name. Tests name a temporary one. */
   accountHome?: string;
+  /** The computer the platform gate asks about. Tests on a computer it refuses name another. */
+  gateHost?: { platform: string; arch: string };
   /**
    * CrewKite's client folder, which lists its own copies and keeps a refused one. Null for a
    * controller that may not write it, such as the bench. By default the environment's folder,
@@ -158,7 +160,7 @@ export function resolveAnthropicChatClient(
         ? null
         : managedClientRoot(environment);
   const gate =
-    clientHostGate('anthropic', environment, process, accountHome) ??
+    clientHostGate('anthropic', environment, search.gateHost, accountHome) ??
     (environment.CLAUDE_CONFIG_DIR !== undefined &&
     environment.CREWKITE_CLAUDE_PROFILE === undefined
       ? {

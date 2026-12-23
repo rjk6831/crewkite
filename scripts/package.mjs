@@ -470,6 +470,12 @@ export async function packageDesktop() {
   if (built.status !== 0) throw new Error('The isolated package build failed.');
   const localInput = mac ? buildLocalInputHelper(checkout, build) : undefined;
   const windowsHost = windows ? buildWindowsHost(checkout, node) : undefined;
+  if (windowsHost) {
+    // The checks below read file access through the helper of the checkout they run from.
+    const own = join(source, 'out/crewkite-host.exe');
+    mkdirSync(dirname(own), { recursive: true });
+    cpSync(windowsHost.path, own);
+  }
   const preload = join(checkout, 'apps/desktop/out/preload/index.cjs');
   if (!existsSync(preload) || !lstatSync(preload).isFile() || lstatSync(preload).size === 0)
     throw new Error('The desktop build must produce the sandboxed CommonJS preload.');

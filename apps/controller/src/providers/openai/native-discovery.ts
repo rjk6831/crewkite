@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { stripVTControlCharacters } from 'node:util';
 import { preparePrivateStateDirectory, resolveInstalledState } from '@crewkite/client/node';
 import { changedOnlyByUser, privateToUser } from '@crewkite/client/private-path';
-import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import { CLOSE_GRACE_MS, groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
 import type { Schedule } from '../../host/worker.ts';
 import { assertSchemaCompatibility } from '../../store/schema-compatibility.ts';
 import { fileDigestSync } from '../file-digest.ts';
@@ -25,12 +25,6 @@ export type NativeLaunch = {
   repositoryRoot: string;
   environment: NodeJS.ProcessEnv;
 };
-/**
- * How long a group that has gone waits for its streams to close. The next turn of the loop is enough
- * on macOS and Linux. Windows reports the end of a process from another thread.
- */
-export const CLOSE_GRACE_MS = process.platform === 'win32' ? 100 : 0;
-
 export type NativePhase = Readonly<{
   sequence: number;
   kind: 'effective-features' | 'metadata-preparation' | 'app-server-task';

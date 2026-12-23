@@ -208,7 +208,7 @@ function repositoryIdentity(repository: string) {
   }
   const config = regularBytes(join(repository, 'config'), 4096).toString('utf8');
   if (
-    !/^\[core\]\n(?:\t(?:repositoryformatversion = 0|filemode = (?:true|false)|bare = true|ignorecase = true|precomposeunicode = true)\n)+$/.test(
+    !/^\[core\]\n(?:\t(?:repositoryformatversion = 0|filemode = (?:true|false)|bare = true|symlinks = (?:true|false)|ignorecase = true|precomposeunicode = true)\n)+$/.test(
       config,
     ) ||
     !config.includes('\tbare = true\n') ||

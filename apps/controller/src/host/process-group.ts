@@ -74,6 +74,12 @@ export function spawnGroupSync(
   return result;
 }
 
+/**
+ * How long a group that has gone waits for its streams to close. The next turn of the loop is enough
+ * on macOS and Linux. Windows reports the end of a process from another thread.
+ */
+export const CLOSE_GRACE_MS = process.platform === 'win32' ? 100 : 0;
+
 const usable = (group: number | null): group is number =>
   group !== null && Number.isSafeInteger(group) && group > 0;
 
