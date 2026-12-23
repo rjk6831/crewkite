@@ -3,13 +3,14 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { runDirectClient } from './anthropic.ts';
 
 function fixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'direct-test-'));
   t.after(() => rmSync(directory, { force: true, recursive: true }));
-  const executable = join(directory, 'client.cjs');
-  writeFileSync(
+  const executable = join(directory, programName('client.cjs'));
+  writeProgram(
     executable,
     `#!/usr/bin/env node
 if (process.argv[2]==='auth') {
@@ -20,7 +21,7 @@ const { output, code } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 process.stdout.write(output === 'oversize' ? Buffer.alloc(17 * 1024 * 1024) : output);
 process.exitCode = code;
 `,
-    { mode: 0o700 },
+    0o700,
   );
   return {
     directory,
@@ -83,7 +84,7 @@ test('a direct prompt never reaches an API key or a signed-out client', async (t
     { authMethod: 'none' },
     {},
   ]) {
-    writeFileSync(
+    writeProgram(
       options.executable,
       `#!/usr/bin/env node
 if (process.argv[2] !== 'auth' || process.argv[3] !== 'status') require('node:fs').writeFileSync('sent','yes');

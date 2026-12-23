@@ -18,6 +18,7 @@ import { startController } from '../apps/controller/src/main.ts';
 import { unavailableNativeProfile } from '../apps/controller/src/providers/openai/profile.ts';
 import { onStopRequest } from '../packages/client/src/controller-stop.ts';
 import { createCommandKey } from '../packages/client/src/node.ts';
+import { privateToUser } from '../packages/client/src/private-path.ts';
 import {
   AnthropicNativeProfileSchema,
   CommandSchema,
@@ -75,8 +76,7 @@ export async function startDemoController(
   if (
     !state.isDirectory() ||
     state.isSymbolicLink() ||
-    state.uid !== process.getuid?.() ||
-    (state.mode & 0o777) !== 0o700
+    !privateToUser(directory, state, process.getuid?.(), 0o700)
   )
     throw new Error('The demo home must be private to its owner.');
   const catalogPath = join(directory, 'demo-catalog.json');
@@ -92,8 +92,7 @@ export async function startDemoController(
         !state.isFile() ||
         state.nlink !== 1 ||
         state.size > 1048576 ||
-        state.uid !== process.getuid?.() ||
-        (state.mode & 0o777) !== 0o600
+        !privateToUser(catalogPath, state, process.getuid?.(), 0o600)
       )
         throw new Error('The demo catalog must be a bounded private file.');
       catalog = SnapshotSchema.parse(JSON.parse(readFileSync(file, 'utf8')));

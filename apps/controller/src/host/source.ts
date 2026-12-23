@@ -29,6 +29,7 @@ import {
   type SourceFileDetail,
   SourceFileDetailSchema,
 } from '@crewkite/contracts';
+import { longPaths } from './git-ceiling.ts';
 
 export type SourceFacts = {
   projectId: string;
@@ -111,6 +112,7 @@ function runGit(
     'git',
     [
       '--no-optional-locks',
+      ...longPaths,
       '-c',
       'core.hooksPath=/dev/null',
       '-c',

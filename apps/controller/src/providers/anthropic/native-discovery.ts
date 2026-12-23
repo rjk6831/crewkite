@@ -14,6 +14,7 @@ import { performance } from 'node:perf_hooks';
 import { preparePrivateStateDirectory } from '@crewkite/client/node';
 import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { systemPath } from '@crewkite/client/windows-host';
+import { folderCommandLine } from '@crewkite/contracts';
 import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
 import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
@@ -154,7 +155,12 @@ export const ANTHROPIC_SECOND_ACCOUNT = true;
 
 function loginLine(environment: NodeJS.ProcessEnv, profileId: string, flags: string): string {
   const directory = ownedClaudeConfigDir({ ...environment, CREWKITE_CLAUDE_PROFILE: profileId });
-  return `CLAUDE_CONFIG_DIR='${String(directory).replaceAll("'", "'\\''")}' claude auth login${flags}`;
+  return folderCommandLine(
+    'CLAUDE_CONFIG_DIR',
+    String(directory),
+    `claude auth login${flags}`,
+    process.platform === 'win32',
+  );
 }
 
 /**

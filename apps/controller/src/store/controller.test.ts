@@ -65,6 +65,7 @@ import {
   spawnCheckChild as spawn,
 } from '../host/check-ownership.ts';
 import { planFormatting } from '../host/format.ts';
+import { signalGroup } from '../host/process-group.ts';
 import { committedFiles, git, materialize, readFiles } from '../host/source.ts';
 import {
   checkRootQuiescent,
@@ -1228,7 +1229,7 @@ test('a retained descendant blocks sealing and transfer after its leader exits',
     t.after(() => {
       if (!groupAbsent(job.group))
         try {
-          process.kill(-job.group, 'SIGKILL');
+          signalGroup(job.group, 'SIGKILL');
         } catch {}
     });
     const exit = await nativeWait('retained command descendant', job.exited);
@@ -1254,7 +1255,7 @@ test('a retained descendant blocks sealing and transfer after its leader exits',
     );
     if (streams === 'inherit')
       assert.equal(drained, undefined, 'the old cleanup grace cannot spend the admitted deadline');
-    process.kill(-job.group, 'SIGUSR2');
+    signalGroup(job.group, process.platform === 'win32' ? 'SIGKILL' : 'SIGUSR2');
     await nativeWait('released command descendant', job.closed);
     if (streams === 'ignore') {
       let polling = true;
@@ -1308,7 +1309,7 @@ test('a retained descendant blocks sealing and transfer after its leader exits',
   t.after(() => {
     if (group)
       try {
-        process.kill(-group, 'SIGKILL');
+        signalGroup(group, 'SIGKILL');
       } catch {}
   });
   await ready;
@@ -1443,7 +1444,7 @@ test('candidate evidence requires unchanged bytes and completed checks', {
   try {
     assert.equal(await closedWithin(witnessClosed, patient), true);
   } finally {
-    if (!groupAbsent(witnessed.pid ?? 0)) process.kill(-(witnessed.pid as number), 'SIGKILL');
+    if (!groupAbsent(witnessed.pid ?? 0)) signalGroup(witnessed.pid as number, 'SIGKILL');
     assert.equal(await closedWithin(witnessClosed, patient), true);
   }
   const witnessedRoot = readCheckRoots(witnessOwner)[0];
@@ -1507,7 +1508,7 @@ test('candidate evidence requires unchanged bytes and completed checks', {
     try {
       assert.equal(await closedWithin(closed, patient), true);
     } finally {
-      if (!groupAbsent(child.pid ?? 0)) process.kill(-(child.pid as number), 'SIGKILL');
+      if (!groupAbsent(child.pid ?? 0)) signalGroup(child.pid as number, 'SIGKILL');
       assert.equal(await closedWithin(closed, patient), true);
     }
     const root = readCheckRoots(pendingOwner)[0];
@@ -1582,7 +1583,7 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   try {
     assert.equal(await closedWithin(stageClosed, patient), true);
   } finally {
-    if (!groupAbsent(stageChild.pid ?? 0)) process.kill(-(stageChild.pid as number), 'SIGKILL');
+    if (!groupAbsent(stageChild.pid ?? 0)) signalGroup(stageChild.pid as number, 'SIGKILL');
     assert.equal(await closedWithin(stageClosed, patient), true);
   }
   assert.equal(stageChild.exitCode, 0);
@@ -1607,7 +1608,7 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   try {
     assert.equal(await closedWithin(noAckClosed, patient), true);
   } finally {
-    if (!groupAbsent(noAck.pid ?? 0)) process.kill(-(noAck.pid as number), 'SIGKILL');
+    if (!groupAbsent(noAck.pid ?? 0)) signalGroup(noAck.pid as number, 'SIGKILL');
     assert.equal(await closedWithin(noAckClosed, patient), true);
   }
   assert.notEqual(noAck.exitCode, 0);
@@ -1647,7 +1648,7 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   } finally {
     if (!groupAbsent(faultChild.pid ?? 0)) {
       try {
-        process.kill(-(faultChild.pid as number), 'SIGKILL');
+        signalGroup(faultChild.pid as number, 'SIGKILL');
       } catch {}
     }
     await waitFaultClosed();
@@ -1663,7 +1664,8 @@ fixtureTest('attached fixture keeps the admitted stage group', async () => {
   const missingRecord = readCheckRoots(owner).find((row) => row.spawnFailed);
   assert(missingRecord);
   assert.equal(missing.pid, undefined);
-  assert.equal(missingRecord.terminal?.code, -2);
+  // The system's own code for a file that is not there.
+  assert.equal(missingRecord.terminal?.code, process.platform === 'win32' ? -4058 : -2);
   assert.equal(missingRecord.acknowledgment, undefined);
   const absent = enrollCheckRoot('fixture', true, owner);
   absent.failed();
@@ -4196,6 +4198,9 @@ test('native connection checks retain ownership without blocking unrelated tasks
   const { AnthropicNativeProfileSchema } = await import('@crewkite/contracts');
   let launches = 0;
   let child: import('node:child_process').ChildProcessWithoutNullStreams | undefined;
+  const signals = mkdtempSync(join(tmpdir(), 'ck-connection-'));
+  t.after(() => rmSync(signals, { recursive: true, force: true }));
+  const go = join(signals, 'go');
   const ready = Promise.withResolvers<void>();
   const base = unavailableNativeProfile();
   const profile = {
@@ -4230,10 +4235,12 @@ test('native connection checks retain ownership without blocking unrelated tasks
           `
         const {MessageChannel}=require('node:worker_threads');
         const channel=new MessageChannel();channel.port1.on('message',()=>{});
-        process.on('SIGUSR1', () => {
+        const wait = setInterval(() => {
+          if (!require('node:fs').existsSync(${JSON.stringify(go)})) return;
+          clearInterval(wait);
           ${nativeSubscriptionFixture(args, { content: '' })}
           setImmediate(()=>process.exit(0));
-        });
+        }, 10);
         process.stderr.write('ready');
         process.stdin.resume();
       `,
@@ -4271,7 +4278,8 @@ test('native connection checks retain ownership without blocking unrelated tasks
     'blocked',
   );
   assert.ok(child);
-  child.kill('SIGUSR1');
+  // A file answers the fixture, because Windows has no signal a program can catch.
+  writeFileSync(go, '');
   assert.equal((await pending).outcome, 'applied');
   const status = controller.snapshot().nativeConnections[0];
   assert.ok(status);

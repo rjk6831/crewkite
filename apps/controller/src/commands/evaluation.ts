@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
@@ -1058,7 +1059,10 @@ export class EvaluationCommands {
     }
     const attempt = this.jobAttempt(plan.run, route.id);
     const directory = join(this.home, 'verification', attempt.id);
-    const stateRoot = join(realpathSync('/tmp'), `ck-${attempt.id}`);
+    const stateRoot = join(
+      realpathSync(process.platform === 'win32' ? tmpdir() : '/tmp'),
+      `ck-${attempt.id}`,
+    );
     const owner: CheckOwner = {
       version: 1,
       attemptId: attempt.id,

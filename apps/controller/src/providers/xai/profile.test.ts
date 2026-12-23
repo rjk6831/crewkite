@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { programName, writeProgram } from '@crewkite/testkit/program';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import {
   assertXaiIdentity,
   resolveXaiClient,
@@ -46,7 +46,7 @@ test('resolution finds grok, names the computer, and refuses a shared-write copy
       xaiStatusLine({ installed: true, version: '1.2.3', platform: 'darwin' }),
       /on this Mac/,
     );
-    chmodSync(path, 0o666);
+    setMode(path, 0o666);
     const shared = resolveXaiClient(
       { HOME: userInfo().homedir, PATH: root },
       { directories: [root], host: { platform: 'darwin', arch: 'arm64' } },

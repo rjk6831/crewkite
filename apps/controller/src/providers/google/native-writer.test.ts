@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { hashCanonical, sealHandoff } from '@crewkite/contracts/hash';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
   GoogleWriterError,
@@ -978,7 +979,7 @@ else {
     for (const group of groups) {
       if (!groupAbsent(group)) {
         try {
-          process.kill(-group, 'SIGKILL');
+          signalGroup(group, 'SIGKILL');
         } catch {}
       }
     }

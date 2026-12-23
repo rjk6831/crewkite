@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CommandSchema, type Task } from '@crewkite/contracts';
@@ -200,7 +200,7 @@ else process.exitCode=3;
 `,
     0o700,
   );
-  process.env.PATH = `${bin}:${previousPath ?? ''}`;
+  process.env.PATH = `${bin}${delimiter}${previousPath ?? ''}`;
   const read = command('ReadGitHub', {
     taskId: task.id,
     request: {
@@ -407,7 +407,7 @@ console.log(JSON.stringify({number:1,head:{sha:'${accepted}'},state:'open',draft
 `,
     0o700,
   );
-  process.env.PATH = `${bin}:${previousPath ?? ''}`;
+  process.env.PATH = `${bin}${delimiter}${previousPath ?? ''}`;
   const read = (headSha: string) =>
     operations.execute(
       CommandSchema.parse({

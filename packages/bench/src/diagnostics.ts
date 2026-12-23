@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 function scripts(root: string): Record<string, unknown> {
   const path = join(root, 'package.json');
@@ -17,7 +17,7 @@ function run(bin: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     const child = spawn(bin, args, {
       cwd,
       env: { PATH, HOME, TMPDIR, GIT_CEILING_DIRECTORIES, LANG: 'C' },
-      detached: true,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const stop = () => {
@@ -25,7 +25,8 @@ function run(bin: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
       resolve(null);
       if (child.pid) {
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          if (process.platform === 'win32') child.kill('SIGKILL');
+          else process.kill(-child.pid, 'SIGKILL');
         } catch {
           // The process group may already have exited.
         }
@@ -109,7 +110,9 @@ export async function newDiagnostics(base: string, work: string, env: NodeJS.Pro
       ] as const) {
         const result = await run(bin, args, cwd, env);
         if (!result || result.code > (lint ? 1 : 2)) return null;
-        const output = result.output.replaceAll(`${cwd}/`, '');
+        // The JSON report escapes the separator of a Windows path.
+        const inside = lint ? JSON.stringify(`${cwd}${sep}`).slice(1, -1) : `${cwd}${sep}`;
+        const output = result.output.replaceAll(inside, '');
         const errors = lint ? lintErrors(output) : typeErrors(output);
         if (!errors || (result.code === 0) !== (errors.length === 0)) return null;
         for (const error of errors) {

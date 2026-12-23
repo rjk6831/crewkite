@@ -10,6 +10,7 @@ import {
   enrollCheckRoot,
   inspectCheckRoots,
 } from '../host/check-ownership.ts';
+import { signalGroup } from '../host/process-group.ts';
 import { type FileContent, fileMode, materialize } from '../host/source.ts';
 import {
   type CopyBudget,
@@ -398,7 +399,7 @@ export class ToolchainVerification {
     for (const child of this.children)
       if (child.pid)
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          signalGroup(child.pid, 'SIGKILL');
         } catch {}
     while (this.options.now() < end) {
       const roots = refresh();

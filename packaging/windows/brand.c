@@ -78,7 +78,7 @@ static void version(const wchar_t *number, WORD major, WORD minor, WORD patch) {
 
 int wmain(int argc, wchar_t **argv) {
   WORD major, minor, patch;
-  if (argc != 4 || swscanf(argv[3], L"%hu.%hu.%hu", &major, &minor, &patch) != 3) return 2;
+  if (argc != 4 || swscanf_s(argv[3], L"%hu.%hu.%hu", &major, &minor, &patch) != 3) return 2;
   static BYTE image[4 * 1024 * 1024];
   DWORD size = 0;
   HANDLE file = CreateFileW(argv[2], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);

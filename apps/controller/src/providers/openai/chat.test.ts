@@ -87,7 +87,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, normalize, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { assertMode } from '@crewkite/client/path-mode';
@@ -563,7 +563,7 @@ test('a Codex build newer than the tested one, found by version range, launches 
     script,
     `#!/usr/bin/env node\nif (process.argv[2] === '--version') { console.log('codex-cli 0.170.2'); process.exit(0); }\n${peer}`,
   );
-  symlinkSync(script, join(bin, 'codex'));
+  symlinkSync(script, join(bin, programName('codex')));
   const found = findClient('openai', {
     directories: [bin],
     home: root,
@@ -1775,7 +1775,9 @@ test('an API connection turn runs in its own Codex home on an API key sign-in an
   const result = await run.settled();
   assert.equal(result.stopReason, 'done');
   assert(
-    run.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-profiles/openai-api-1'),
+    run
+      .launchEnvironment()
+      .CODEX_HOME?.endsWith(normalize('/providers/openai/codex-profiles/openai-api-1')),
   );
   assert(!run.frames().some((frame) => frame.method === 'account/rateLimits/read'));
   assert.deepEqual(run.proofs, [
@@ -1784,7 +1786,7 @@ test('an API connection turn runs in its own Codex home on an API key sign-in an
   // The family's own route keeps the default home.
   const own = turn('reply');
   await own.settled();
-  assert(own.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-home'));
+  assert(own.launchEnvironment().CODEX_HOME?.endsWith(normalize('/providers/openai/codex-home')));
 });
 
 test('a subscription connection turn runs in its own home and stops before sending on an API key', async () => {
@@ -1796,7 +1798,9 @@ test('a subscription connection turn runs in its own home and stops before sendi
   const run = turn('reply', { connection: account, detail: { account: { type: 'chatgpt' } } });
   assert.equal((await run.settled()).stopReason, 'done');
   assert(
-    run.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-profiles/account-1'),
+    run
+      .launchEnvironment()
+      .CODEX_HOME?.endsWith(normalize('/providers/openai/codex-profiles/account-1')),
   );
   // The turn's rate-limit frames name its connection, so the first sign-in's reading stays as it was.
   assert(run.usage.length > 0);

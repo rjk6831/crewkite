@@ -285,7 +285,11 @@ export function scratchCommand(input: unknown, scratch: string): boolean {
   return (
     absolute.every((path) => path === '/dev/null' || inScratch(scratch, path)) &&
     words.every(
-      (word) => /^\d*&\d*$/.test(word) || word === '/dev/null' || wordInside(word, scratch, folder),
+      (word) =>
+        /^\d*&\d*$/.test(word) ||
+        SED_PRINT.test(word) ||
+        word === '/dev/null' ||
+        wordInside(word, scratch, folder),
     )
   );
 }

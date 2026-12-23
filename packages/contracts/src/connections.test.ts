@@ -8,10 +8,12 @@ import {
   ConnectionSchema,
   ConnectionsReadSchema,
   countedMicros,
+  folderCommandLine,
   routeFor,
   SetApiBudgetCapPayloadSchema,
   SetApiBudgetPayloadSchema,
   suggestedSet,
+  windowsApiKeySignInBlock,
 } from './connections.ts';
 
 const id = (n: number) => `con_01KA${String(n).padStart(22, '0')}`;
@@ -178,5 +180,26 @@ test('a budget counts USD estimates in full and caps the sum at a safe integer',
   assert.equal(
     countedMicros({ ...spend, reported: { ...reported, amountMicros: Number.MAX_SAFE_INTEGER } }),
     Number.MAX_SAFE_INTEGER,
+  );
+});
+
+test('a sign-in line names its folder for that command only, in the shell each system opens', () => {
+  const folder = "/people/o'Brien ray/home";
+  assert.equal(
+    folderCommandLine('CODEX_HOME', folder, 'codex login'),
+    "CODEX_HOME='/people/o'\\''Brien ray/home' codex login",
+  );
+  // PowerShell doubles a single quote and has no variable for one command, so the line clears it.
+  assert.equal(
+    folderCommandLine('CODEX_HOME', "C:\\Users\\o'Brien ray\\home", 'codex login', true),
+    "$env:CODEX_HOME='C:\\Users\\o''Brien ray\\home'; codex login; Remove-Item Env:CODEX_HOME",
+  );
+  assert.equal(
+    windowsApiKeySignInBlock('API key', 'CODEX_HOME', 'C:\\home', 'codex login --with-api-key'),
+    [
+      "& { $entered = Read-Host 'API key' -AsSecureString",
+      "  $key = [Net.NetworkCredential]::new('', $entered).Password",
+      "  $env:CODEX_HOME='C:\\home'; $key | codex login --with-api-key; Remove-Item Env:CODEX_HOME }",
+    ].join('\n'),
   );
 });

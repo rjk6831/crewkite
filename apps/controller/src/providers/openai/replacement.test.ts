@@ -7,6 +7,7 @@ import test from 'node:test';
 import { hashCanonical, sealHandoff } from '@crewkite/contracts/hash';
 import { verificationGuidance } from '../../evidence/toolchain-definition.ts';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import type { OpenAiUsage } from './discovery.ts';
 import { startNativeTask } from './native-discovery.ts';
@@ -2484,7 +2485,7 @@ test('native task submission and interruption share one deadline through owned c
     assert.equal(spawned, 1, 'reader construction cannot restart the original deadline');
   } finally {
     for (const { child } of owned)
-      if (child.pid && !groupAbsent(child.pid)) process.kill(-child.pid, 'SIGKILL');
+      if (child.pid && !groupAbsent(child.pid)) signalGroup(child.pid, 'SIGKILL');
     await Promise.all(owned.map(({ closed }) => closed));
     assert(owned.every(({ child }) => !child.pid || groupAbsent(child.pid)));
     rmSync(root, { recursive: true, force: true });

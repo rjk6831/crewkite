@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setMode } from '../../testkit/src/program.ts';
 import { assertMode } from './path-mode.ts';
 import { replaceFile } from './whole-file.ts';
 
@@ -52,7 +53,7 @@ test('a file is replaced whole or left as it was, and never through a link', (t)
   linkSync(at('keep.txt'), at('hard.json'));
   mkdirSync(at('folder.json'));
   writeFileSync(at('locked.json'), 'locked');
-  chmodSync(at('locked.json'), 0o400);
+  setMode(at('locked.json'), 0o400);
   for (const name of [
     'link.json',
     'dangling.json',

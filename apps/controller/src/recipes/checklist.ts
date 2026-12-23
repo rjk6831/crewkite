@@ -150,7 +150,8 @@ function readAtHead(directory: string, path: string): Buffer | null {
     const top = git(directory, ['rev-parse', '--show-toplevel'])
       .toString('utf8')
       .replace(/\n$/, '');
-    if (realpathSync(top) !== realpathSync(directory)) return null;
+    // The native form, because Windows also has short folder names.
+    if (realpathSync.native(top) !== realpathSync.native(directory)) return null;
     const listed = git(directory, [
       '--literal-pathspecs',
       'ls-tree',

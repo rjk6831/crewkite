@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { AnthropicNativeProfileSchema } from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
 import { programName, writeProgram } from '@crewkite/testkit/program';
@@ -440,7 +441,7 @@ test('a usage script sees the selected account folder and needs the client PATH'
       `#!/usr/bin/env node
 require('node:fs').writeFileSync('profile', process.env.CLAUDE_CONFIG_DIR ?? '');
 process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(
-        new URL('./usage-fixture.jsonl', import.meta.url).pathname,
+        fileURLToPath(new URL('./usage-fixture.jsonl', import.meta.url)),
       )}));\n`,
     );
     const digest = createHash('sha256').update(readFileSync(client)).digest('hex');
@@ -1014,7 +1015,7 @@ function updateFixture(t: TestContext) {
   mkdirSync(bin, { mode: 0o700 });
   const executable = join(bin, programName('claude'));
   const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
-  const fixture = new URL('./usage-fixture.jsonl', import.meta.url).pathname;
+  const fixture = fileURLToPath(new URL('./usage-fixture.jsonl', import.meta.url));
   // The build prints its version for --version and otherwise the fixture, under the session the
   // launch selected.
   const install = (version: string) => {

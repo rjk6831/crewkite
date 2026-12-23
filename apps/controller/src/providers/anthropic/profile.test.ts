@@ -67,7 +67,7 @@ test('each writer profile runs the copy its chat search finds, on macOS on Apple
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-writer-profile-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const put = (name: string, line: string) =>
-    writeProgram(join(root, name), `#!/bin/sh\necho '${line}'\n`);
+    writeProgram(join(root, programName(name)), `#!/bin/sh\necho '${line}'\n`);
   put('codex', 'codex-cli 0.170.0');
   put('claude', '2.1.330 (Claude Code)');
   // The temporary folder stands in for the account's home, so nothing reads the real one.
@@ -80,8 +80,8 @@ test('each writer profile runs the copy its chat search finds, on macOS on Apple
   assert.deepEqual(
     ran.map((writer) => [writer.facts.id, writer.facts.available, writer.client?.executable]),
     [
-      ['openai-file-v1', true, join(root, 'codex')],
-      ['anthropic-file-v1', true, join(root, 'claude')],
+      ['openai-file-v1', true, join(root, programName('codex'))],
+      ['anthropic-file-v1', true, join(root, programName('claude'))],
     ],
   );
   for (const writer of writers({ platform: 'darwin', arch: 'x64' })) {
@@ -200,7 +200,7 @@ test('the chat search runs the next copy when the newest fails the flag check, a
   const at = flagCopies(t);
   const managed = join(at.root, 'state', 'clients');
   const chat = at.resolve(managed);
-  assert.equal(chat.profile?.client?.executable, join(at.older, 'claude'));
+  assert.equal(chat.profile?.client?.executable, join(at.older, programName('claude')));
   const refused = readManagedRecord(managed, 'anthropic').refused ?? [];
   assert.deepEqual(
     refused.map((entry) => [entry.version, entry.check]),
@@ -223,7 +223,10 @@ test('a copy that fails the flag check never runs, even when its refusal cannot 
   assert.equal(probeClient({ ...client, environment: at.environment, managed: blocked }), false);
   // The help is read once a run, so a second ask must still say no.
   assert.equal(probeClient({ ...client, environment: at.environment, managed: blocked }), false);
-  assert.equal(at.resolve(blocked).profile?.client?.executable, join(at.older, 'claude'));
+  assert.equal(
+    at.resolve(blocked).profile?.client?.executable,
+    join(at.older, programName('claude')),
+  );
 });
 
 test('a controller on another home than the environment names records no refusal in its state folder', (t) => {
@@ -232,6 +235,9 @@ test('a controller on another home than the environment names records no refusal
   assert.equal(controllerClientRoot(state, at.environment, at.root), join(state, 'clients'));
   const bench = controllerClientRoot(join(at.root, 'bench'), at.environment, at.root);
   assert.equal(bench, null);
-  assert.equal(at.resolve(bench).profile?.client?.executable, join(at.older, 'claude'));
+  assert.equal(
+    at.resolve(bench).profile?.client?.executable,
+    join(at.older, programName('claude')),
+  );
   assert.equal(existsSync(state), false);
 });

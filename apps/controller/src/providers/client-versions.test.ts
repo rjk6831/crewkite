@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync,
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,9 +12,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { test } from 'node:test';
-import { programName, writeProgram } from '@crewkite/testkit/program';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import { anthropicClientResolution, anthropicWriterProfile } from './anthropic/profile.ts';
 import {
   CLIENT_VERSIONS,
@@ -227,7 +227,10 @@ test('Settings and the CLI name the found version and the state in plain words',
     [
       at('google', null),
       false,
-      "Antigravity CLI at /opt/homebrew/bin/client failed the version check: it gave no version CrewKite could read. Run '/opt/homebrew/bin/client' --version in a terminal to see why, then press Check again.",
+      "Antigravity CLI at /opt/homebrew/bin/client failed the version check: it gave no version CrewKite could read. Run '/opt/homebrew/bin/client' --version in a terminal to see why, then press Check again.".replace(
+        'Run ',
+        process.platform === 'win32' ? 'Run & ' : 'Run ',
+      ),
     ],
     [
       clientVersionStatus('openai', { state: 'missing' }),
@@ -243,7 +246,9 @@ test('Settings and the CLI name the found version and the state in plain words',
         owner: 0,
       }),
       false,
-      "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with sudo chmod go-w '/opt/it'\\''s/codex', then press Check again.",
+      process.platform === 'win32'
+        ? "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Open Properties, then Security, on /opt/it's/codex, remove their write access, then press Check again."
+        : "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with sudo chmod go-w '/opt/it'\\''s/codex', then press Check again.",
     ],
     // A copy that passed its file and version checks and failed a flag or reply check.
     [
@@ -305,7 +310,7 @@ function scratch() {
   const store = join(root, 'store');
   mkdirSync(bin);
   mkdirSync(store);
-  chmodSync(store, 0o755);
+  setMode(store, 0o755);
   const log = join(root, 'runs.log');
   // A script stands in for the client. It records each run, then runs the body it is given.
   const client = (name: string, body: string, mode = 0o755) => {
@@ -320,6 +325,12 @@ function scratch() {
   };
   return { root, bin, store, client, runs, link };
 }
+
+/** The step the refusal names for closing a path to other users. */
+const closeAccess = (path: string, change: string) =>
+  process.platform === 'win32'
+    ? `Open Properties, then Security, on ${path}, remove their write access`
+    : `Remove their write access with chmod ${change} '${path}'`;
 
 test('a client found through a folder other users can write is refused unless the folder is sticky and the entry is mine', () => {
   const uid = process.getuid?.() ?? 0;
@@ -345,16 +356,17 @@ test('a client found through a folder other users can write is refused unless th
   try {
     link(client('codex', "echo '0.170.2'"));
     const find = () => findClient('openai', { directories: [bin], home: root, cache: new Map() });
-    chmodSync(bin, 0o777);
+    setMode(bin, 0o777);
     const refused = find();
     assert.equal(refused.status.state, 'untrusted');
     assert.equal(
       refused.status.message,
-      `Codex at ${join(bin, programName('codex'))} failed the folder check: other users can change its folder, so CrewKite will not run it. Remove their write access with chmod o-w '${bin}', then press Check again.`,
+      `Codex at ${join(bin, programName('codex'))} failed the folder check: other users can change its folder, so CrewKite will not run it. ${closeAccess(bin, 'o-w')}, then press Check again.`,
     );
     assert.equal(runs(), 0);
-    // The same folder with the sticky bit and a link I own is safe to search.
-    chmodSync(bin, 0o1777);
+    // The same folder with the sticky bit and a link I own is safe to search. Windows has no such
+    // bit, so there the folder is closed again.
+    setMode(bin, process.platform === 'win32' ? 0o755 : 0o1777);
     assert.equal(find().status.state, 'newer');
     assert.equal(runs(), 1);
   } finally {
@@ -387,15 +399,15 @@ test('finding a client runs its version flag once per build and refuses an unsaf
       [0o775, 0o755, 'failed the file check: other users can change it'],
       [0o755, 0o757, 'failed the folder check: other users can change its folder'],
     ] as const) {
-      chmodSync(newer, mode);
-      chmodSync(store, folder);
+      setMode(newer, mode);
+      setMode(store, folder);
       const refused = find();
       assert.equal(refused.status.state, 'untrusted', mode.toString(8));
       assert.match(refused.status.message, new RegExp(message));
       assert.equal(refused.client, undefined);
       assert.equal(runs(), 1, 'an unsafe client never runs');
     }
-    chmodSync(store, 0o755);
+    setMode(store, 0o755);
 
     link(client('codex-old', "echo '0.120.0'"));
     const old = find();
@@ -576,12 +588,12 @@ test('a fresh home whose only client is a newer desktop app copy runs that copy 
         assert.equal(writer.client?.version, found.client?.version, family);
       }
       // The same copy, writable by its group, never runs. The card says which check and the fix.
-      chmodSync(path, 0o775);
+      setMode(path, 0o775);
       const status = find().status;
       assert.equal(status.accepted, false, family);
       assert.equal(
         status.message,
-        `${refused}: other users can change it, so CrewKite will not run it. Remove their write access with chmod go-w '${path}', then press Check again.`,
+        `${refused}: other users can change it, so CrewKite will not run it. ${closeAccess(path, 'go-w')}, then press Check again.`,
       );
     }
   } finally {
@@ -593,7 +605,7 @@ test('a copy that fails a check is named beside the copy that runs', () => {
   const { root, bin, store, client, link } = scratch();
   try {
     link(client('codex', "echo 'codex-cli 0.163.0'"));
-    const app = join(store, 'ChatGPT.app/Contents/MacOS/codex');
+    const app = join(store, 'ChatGPT.app/Contents/MacOS', programName('codex'));
     mkdirSync(join(app, '..'), { recursive: true, mode: 0o755 });
     writeProgram(app, "#!/bin/sh\necho 'codex-cli 0.173.0-alpha.4.1'\n", 0o775);
     const found = findClient('openai', {
@@ -605,7 +617,7 @@ test('a copy that fails a check is named beside the copy that runs', () => {
     assert.equal(found.client?.version, '0.163.0');
     assert.equal(
       found.status.message,
-      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex in ChatGPT.app failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with chmod go-w '${app}', then press Check again.`,
+      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex in ChatGPT.app failed the file check: other users can change it, so CrewKite will not run it. ${closeAccess(app, 'go-w')}, then press Check again.`,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -660,7 +672,7 @@ test('an unreadable version is read again after a backoff, at once when the file
     const good = client('codex-good', "echo '0.170.2'");
     link(good);
     assert.equal(find(), 'newer');
-    writeFileSync(good, `${readFileSync(good, 'utf8')}\n# changed\n`);
+    appendFileSync(good, '\n# changed\n');
     assert.equal(find(true), 'unreadable');
     assert.equal(runs(), 1);
     link(silent);
@@ -683,7 +695,7 @@ test('an unreadable version is read again after a backoff, at once when the file
     forgetClientReads('anthropic', cache);
     find();
     assert.equal(runs(), 4, 'another family keeps its reads');
-    writeFileSync(silent, `${readFileSync(silent, 'utf8')}\n# changed\n`);
+    appendFileSync(silent, '\n# changed\n');
     find();
     assert.equal(runs(), 5, 'a changed file reads at once');
   } finally {
@@ -745,12 +757,20 @@ test('the version read is bounded, kills its whole process group and passes a mi
     };
     // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; CrewKite does not pass it.
     const passed = report.names.filter((name) => !name.startsWith('__CF_'));
-    assert.deepEqual(passed, ['CODEX_HOME', 'HOME', 'LANG', 'NO_COLOR', 'PATH']);
+    const asked = ['CODEX_HOME', 'HOME', 'LANG', 'NO_COLOR', 'PATH'];
+    // Windows programs need names the system fills in. They hold the scratch home and no secret.
+    if (process.platform === 'win32') {
+      for (const name of asked) assert(passed.includes(name), name);
+      assert.equal(passed.includes('CREWKITE_FIXTURE_SECRET'), false);
+    } else assert.deepEqual(passed, asked);
     // The person's ~/.codex is never the client's home: the read gets an empty private folder
     // outside the home folder, gone once the read ends.
     const personal = join(root, '.codex');
-    assert.ok(report.home !== personal && !report.home.startsWith(`${personal}/`), report.home);
-    assert.equal(report.mode, 0o700);
+    assert.ok(
+      report.home !== personal && !report.home.startsWith(`${personal}${sep}`),
+      report.home,
+    );
+    if (process.platform !== 'win32') assert.equal(report.mode, 0o700);
     assert.deepEqual(report.entries, []);
     assert.equal(existsSync(report.home), false, 'the private folder is removed after the read');
 
@@ -775,6 +795,11 @@ function gone(pid: number) {
       process.kill(pid, 0);
     } catch {
       return true;
+    }
+    // Windows leaves no process waiting to be reaped, so there this only gives it time to end.
+    if (process.platform === 'win32') {
+      spawnSync(process.execPath, ['-e', '0']);
+      continue;
     }
     const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
     const stat = state.stdout.trim();

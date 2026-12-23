@@ -462,6 +462,8 @@ const hookScript = (path: string, body: string) => {
 };
 
 /** The ID of the first ledger row, the only one in most rows. */
+/** The text itself, for a pattern. A Windows path is full of `\`. */
+const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 const onlyRow = (w: World) =>
   String(w.store.db.prepare('SELECT id FROM effect_ledger ORDER BY rowid').get()?.id);
 
@@ -937,7 +939,10 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
       const id = String(restarted.list(w.taskId)[0]?.id);
       const read = await restarted.reconcile({ effectId: id });
       assert.equal(read.reason, 'remote-unreadable');
-      assert.match(read.next ?? '', new RegExp(`git reads ${mirror} in place of ${w.github}`));
+      assert.match(
+        read.next ?? '',
+        new RegExp(`git reads ${literal(mirror)} in place of ${w.github}`),
+      );
       const writes = restarted.list(w.taskId).map((effect: RemoteEffect) => effect.state);
       assert.deepEqual(writes, ['unknown']);
       return { ledger: w.states(), sent: writes.length };
@@ -1215,7 +1220,7 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
       assert.match(
         read.result.next ?? '',
         new RegExp(
-          `git reads ${mirror} in place of ${w.plain}, so a read cannot show this push\\. Settle it yourself once you have checked ${w.plain}\\.`,
+          `git reads ${literal(mirror)} in place of ${literal(w.plain)}, so a read cannot show this push\\. Settle it yourself once you have checked ${literal(w.plain)}\\.`,
         ),
       );
       // So a push goes out, and git finds the commit there.

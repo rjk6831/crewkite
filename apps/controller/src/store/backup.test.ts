@@ -259,8 +259,10 @@ test('repeated failed upgrades keep the one copy of another version and drop the
 
 test('a backup that cannot be written stops the upgrade with a plain line and the cause', (t) => {
   const directory = temp(t, 'ck-backup-');
-  // The copy's name adds 18 characters, which takes this one past the 255 a name may hold.
-  const database = join(directory, `${'d'.repeat(240)}.sqlite`);
+  // The copy's name adds 18 characters, which takes this one past the 255 a name may hold. SQLite
+  // on Windows opens a whole path of 260, so there the folder counts too.
+  const room = process.platform === 'win32' ? 240 - directory.length : 240;
+  const database = join(directory, `${'d'.repeat(room)}.sqlite`);
   upgrade(database, 5, t).close();
   const store = new Store(database);
   try {
@@ -272,7 +274,7 @@ test('a backup that cannot be written stops the upgrade with a plain line and th
           first,
           `Could not back up the database before upgrading it. Free space in ${directory} and start again.`,
         );
-        assert.match(second ?? '', /ENAMETOOLONG|name too long/i);
+        assert.match(second ?? '', /ENAMETOOLONG|name too long|unable to open/i);
         return true;
       },
     );

@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate } from 'node:timers';
@@ -52,6 +52,12 @@ import {
   inspectInstalledDependencies,
   inventoryTree,
 } from './toolchain.ts';
+
+// Windows keeps no mode on a file and has no named pipe in a folder, so these rows have no Windows
+// form. Every other row runs there.
+const UNIX_ROWS = ['changed mode', 'target mode drift', 'sibling mode drift', 'special target'];
+const hasUnixFiles = (row: { name: string }) =>
+  process.platform !== 'win32' || !UNIX_ROWS.includes(row.name);
 
 test('source inspection bounds file metadata without running filters or reading special files', async (t) => {
   mkdirSync(resolve('internal'), { recursive: true });
@@ -102,8 +108,10 @@ test('source inspection bounds file metadata without running filters or reading 
   ReadDataSchema.parse({ kind: 'source', ...bounded });
   const special = join(directory, 'special');
   mkdirSync(special);
-  execFileSync('mkfifo', [join(special, 'pipe')]);
-  assert.throws(() => readFiles(special), /unsupported|regular/);
+  if (process.platform !== 'win32') {
+    execFileSync('mkfifo', [join(special, 'pipe')]);
+    assert.throws(() => readFiles(special), /unsupported|regular/);
+  }
   assert.equal(existsSync(canary), false);
   assert.deepEqual(readFileSync(join(source.directory, '.git', 'index')), index);
 
@@ -177,11 +185,16 @@ test('source inspection bounds file metadata without running filters or reading 
     'changed ordinary\n',
   );
   // Ignored generated special files are skipped before any content is opened.
-  execFileSync('mkfifo', [join(ignoreScratch, 'node_modules/cache.pipe')]);
+  const pipe = (path: string) => {
+    if (process.platform !== 'win32') execFileSync('mkfifo', [path]);
+  };
+  pipe(join(ignoreScratch, 'node_modules/cache.pipe'));
   assert.deepEqual(readCandidateFiles(ignoreScratch, ignoreRepository, ignoreBase), selected);
-  execFileSync('mkfifo', [join(ignoreScratch, 'selected.pipe')]);
-  assert.throws(() => readCandidateFiles(ignoreScratch, ignoreRepository, ignoreBase), /special/);
-  unlinkSync(join(ignoreScratch, 'selected.pipe'));
+  if (process.platform !== 'win32') {
+    pipe(join(ignoreScratch, 'selected.pipe'));
+    assert.throws(() => readCandidateFiles(ignoreScratch, ignoreRepository, ignoreBase), /special/);
+    unlinkSync(join(ignoreScratch, 'selected.pipe'));
+  }
   assert.deepEqual(git(ignoreRepository, ['for-each-ref']).toString(), '');
 
   const blobFiles: FileContent[] = [
@@ -972,7 +985,7 @@ test('replacement checks the full source before writing and preserves mode with 
       },
     },
   ];
-  for (const [index, example] of cases.entries()) {
+  for (const [index, example] of cases.filter(hasUnixFiles).entries()) {
     const root = join(directory, String(index));
     mkdirSync(root);
     writeFileSync(join(root, 'net.mjs'), 'export const total = 123456789;\n');
@@ -1055,7 +1068,7 @@ test('single-file capture retains only the exact bounded target edit', (t) => {
       },
     },
   ];
-  for (const [index, example] of cases.entries()) {
+  for (const [index, example] of cases.filter(hasUnixFiles).entries()) {
     const root = join(directory, String(index));
     mkdirSync(root);
     const original = Buffer.from('export const original = true;\n');
@@ -1182,7 +1195,7 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
   for (const entry of source.links) {
     assert.equal(readlinkSync(join(scratch, entry.path)), entry.target);
     const resolved = realpathSync.native(join(scratch, entry.path));
-    assert.ok(resolved === root || resolved.startsWith(`${root}/`), entry.path);
+    assert.ok(resolved === root || resolved.startsWith(`${root}${sep}`), entry.path);
   }
   for (const { path } of source.skipped) assert.equal(existsSync(join(scratch, path)), false, path);
 

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { RunIdSchema } from '@crewkite/contracts';
 import { z } from 'zod';
+import { longPaths } from './git-ceiling.ts';
 import { groupAbsent, signalGroup, spawn } from './process-group.ts';
 import { type FileContent, safePath } from './source.ts';
 import type { Schedule } from './worker.ts';
@@ -352,6 +353,7 @@ async function childMain() {
     release.git.executable,
     [
       '--no-optional-locks',
+      ...longPaths,
       '-c',
       'core.hooksPath=/dev/null',
       '-c',

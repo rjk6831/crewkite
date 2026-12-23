@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,7 +13,7 @@ import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { hashCanonical } from '@crewkite/contracts/hash';
-import { programName, writeProgram } from '@crewkite/testkit/program';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import { scanGoogleAgents } from './agents.ts';
 import { importGoogleAcp } from './import.ts';
 import {
@@ -277,9 +276,9 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
       executable: large,
     };
     assert.equal(validateAcpClientIdentity(server, true).executable, large);
-    chmodSync(older, 0o720);
+    setMode(older, 0o720);
     assert.throws(() => validateAcpClientIdentity(identity, true), /Managed executable changed/);
-    chmodSync(older, 0o700);
+    setMode(older, 0o700);
     writeProgram(older, "#!/bin/sh\necho 'agy 1.5.6'\n", 0o700);
     assert.throws(() => validateAcpClientIdentity(identity, true), /Managed executable changed/);
 

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import type { XaiSetup } from '@crewkite/contracts';
-import { programName, writeProgram } from '@crewkite/testkit/program';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { xaiChatAdapter } from './chat.ts';
 import { resolveXaiLaunch, type XaiProofError } from './profile.ts';
@@ -76,7 +76,7 @@ test('a swapped binary is re-checked and never runs unchecked', async () => {
     assert.equal(next?.sha256, sha(executable));
     assert.notEqual(next?.sha256, saved.client?.sha256);
 
-    chmodSync(executable, 0o666);
+    setMode(executable, 0o666);
     let refused = false;
     assert.throws(
       () =>

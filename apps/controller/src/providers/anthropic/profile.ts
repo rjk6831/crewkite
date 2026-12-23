@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { AnthropicNativeProfileSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { clientRecord, liveModelDefault } from '../client-record.ts';
@@ -232,7 +233,10 @@ export function anthropicClientResolution(
         reason: 'qualification-pending',
       }),
       client: found.client,
-      environment: nativeAuthEnvironment(environment, '/tmp'),
+      environment: nativeAuthEnvironment(
+        environment,
+        process.platform === 'win32' ? tmpdir() : '/tmp',
+      ),
       locationHash: createHash('sha256')
         .update(
           JSON.stringify({

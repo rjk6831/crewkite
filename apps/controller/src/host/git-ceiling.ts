@@ -37,3 +37,10 @@ export function gitCeiling(copy: string): string {
 export function withGitCeiling(environment: NodeJS.ProcessEnv, copy: string): NodeJS.ProcessEnv {
   return { ...environment, GIT_CEILING_DIRECTORIES: gitCeiling(copy) };
 }
+
+/**
+ * The options that let Git for Windows open a path past 260 characters. A run's copy sits deep in
+ * the CrewKite home, so a project that fits where it is can pass that length there.
+ */
+export const longPaths: readonly string[] =
+  process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : [];

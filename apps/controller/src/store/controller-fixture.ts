@@ -32,6 +32,7 @@ import {
   type NativePilotAppointment,
 } from '../commands/controller.ts';
 import { spawnCheckChild as spawn } from '../host/check-ownership.ts';
+import { signalGroup } from '../host/process-group.ts';
 import { committedFiles, git, inspectSource } from '../host/source.ts';
 import { groupAbsent } from '../host/worker.ts';
 import { replacementFixture as anthropicFixture } from '../providers/anthropic/replacement-fixture.ts';
@@ -607,7 +608,7 @@ async function nativeSetup(
       for (const child of children) {
         if (child.pid && !groupAbsent(child.pid)) {
           try {
-            process.kill(-child.pid, 'SIGKILL');
+            signalGroup(child.pid, 'SIGKILL');
           } catch {}
         }
       }

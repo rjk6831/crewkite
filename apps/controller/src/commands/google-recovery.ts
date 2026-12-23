@@ -31,7 +31,8 @@ export const NUMBER_STILL_IN_USE = 'The process number is still in use. Nothing 
  */
 function probeGroup(group: number): 'absent' | 'present' | 'refused' {
   try {
-    process.kill(-group, 0);
+    // A group on Windows is named by its first process, and a negative number names nothing there.
+    process.kill(process.platform === 'win32' ? group : -group, 0);
     return 'present';
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'absent' : 'refused';

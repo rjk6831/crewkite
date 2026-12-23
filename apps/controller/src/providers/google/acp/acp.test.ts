@@ -24,6 +24,7 @@ import { createTestClock, createTestIds } from '../../../../../../packages/testk
 import type { AcpPeerCase } from '../../../../../../packages/testkit/src/providers/acp-peer.ts';
 import { Controller } from '../../../commands/controller.ts';
 import { spawnCheckChild } from '../../../host/check-ownership.ts';
+import { signalGroup } from '../../../host/process-group.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../../../host/worker.ts';
 import { ANSWERED_CLOSE, FAILED_CLOSE } from '../exit.ts';
 import {
@@ -695,7 +696,7 @@ test('the acp writer binds an imported client and observed configuration before 
           continue;
         }
         if (failure === 'live-at-cutoff')
-          for (const group of row.groups) process.kill(-group, 'SIGKILL');
+          for (const group of row.groups) signalGroup(group, 'SIGKILL');
         if (held) await closed.promise;
         assert.ifError(callbackError);
         assert.equal(result.imported, false, failure);
@@ -727,7 +728,7 @@ test('the acp writer binds an imported client and observed configuration before 
         // A row that fails midway reports its own assertion and leaves no child or directory.
         for (const group of row.groups) {
           try {
-            process.kill(-group, 'SIGKILL');
+            signalGroup(group, 'SIGKILL');
           } catch {}
         }
         await Promise.all(exits);
@@ -2618,7 +2619,7 @@ test('an initialize with no sign-in method retries initialize and a cancelled si
 async function reapAndDispose(f: ReturnType<typeof fixture>) {
   for (const group of f.groups) {
     try {
-      process.kill(-group, 'SIGKILL');
+      signalGroup(group, 'SIGKILL');
     } catch {}
     while (!groupAbsent(group)) await new Promise((resolve) => setImmediate(resolve));
   }

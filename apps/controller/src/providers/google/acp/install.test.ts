@@ -15,10 +15,11 @@ import {
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { assertMode } from '@crewkite/client/path-mode';
+import { setMode } from '@crewkite/testkit/program';
 import { probeLocal } from '../../local/chat-connect.ts';
 import { importGoogleAcp, signaturePhase } from './import.ts';
 import { googleAcpCacheDirectory, installGoogleAcp } from './install.ts';
@@ -380,13 +381,13 @@ test('a verified archive in the user cache serves a new home without a download'
   // A copy that fails the hash is removed and the install downloads again.
   const tampered = Buffer.from(sample.archive);
   tampered[40] ^= 1;
-  chmodSync(kept, 0o600);
+  setMode(kept, 0o600);
   writeFileSync(kept, tampered);
   assert.equal((await install('third')).reason, 'imported');
   assert.equal(downloads, 2);
   assert.deepEqual(readFileSync(kept), sample.archive);
   // A copy others can read is refused the same way.
-  chmodSync(kept, 0o644);
+  setMode(kept, 0o644);
   assert.equal((await install('fourth')).reason, 'imported');
   assert.equal(downloads, 3);
   assertMode(kept, 0o600);
@@ -398,15 +399,15 @@ test('a verified archive in the user cache serves a new home without a download'
 test('the cache folder is the per-user cache directory', () => {
   assert.equal(
     googleAcpCacheDirectory({}, '/Users/someone', 'darwin'),
-    '/Users/someone/Library/Caches/CrewKite',
+    normalize('/Users/someone/Library/Caches/CrewKite'),
   );
   assert.equal(
     googleAcpCacheDirectory({ XDG_CACHE_HOME: '/var/cache/someone' }, '/home/someone', 'linux'),
-    '/var/cache/someone/crewkite',
+    normalize('/var/cache/someone/crewkite'),
   );
   assert.equal(
     googleAcpCacheDirectory({}, '/home/someone', 'linux'),
-    '/home/someone/.cache/crewkite',
+    normalize('/home/someone/.cache/crewkite'),
   );
 });
 

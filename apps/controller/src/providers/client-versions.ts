@@ -13,7 +13,11 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, posix, sep, win32 } from 'node:path';
 import { pathAccess } from '@crewkite/client/private-path';
 import { neutralFolder, programFile, systemPath } from '@crewkite/client/windows-host';
-import type { ClientVersionState, ClientVersionStatus } from '@crewkite/contracts';
+import {
+  type ClientVersionState,
+  type ClientVersionStatus,
+  terminalQuote,
+} from '@crewkite/contracts';
 import { timed } from '../diagnostics/timing.ts';
 import { spawnGroupSync } from '../host/process-group.ts';
 import { clientRecord } from './client-record.ts';
@@ -244,7 +248,8 @@ export function clientVersionStatus(
         ? place(family, path, found.managed) || ` at ${path}`
         : where || ` at ${path}`;
   // The shell reads a path in single quotes as it is, apart from a single quote itself.
-  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const windows = process.platform === 'win32';
+  const quoted = (value: string) => terminalQuote(value, windows);
   // A file root owns needs root to change, so the fix names sudo.
   const sudo = found.state === 'untrusted' && found.owner === 0 ? 'sudo ' : '';
   const message = (() => {
@@ -273,7 +278,7 @@ export function clientVersionStatus(
       case 'older':
         return `${row.name} ${version}${copy} failed the version check: it is older than the minimum ${row.minimum}. Update it with ${row.update}, then press Check again.`;
       case 'unreadable':
-        return `${row.name}${copy} failed the version check: it gave no version CrewKite could read. Run ${quoted(found.state === 'version' ? found.path : row.command)} --version in a terminal to see why, then press Check again.`;
+        return `${row.name}${copy} failed the version check: it gave no version CrewKite could read. Run ${windows ? '& ' : ''}${quoted(found.state === 'version' ? found.path : row.command)} --version in a terminal to see why, then press Check again.`;
       case 'untrusted': {
         if (found.state === 'refused')
           return `${row.name} ${version}${copy} failed the ${found.check}. ${found.reason} CrewKite will not run it. Update it, then press Check again.`;
