@@ -1,0 +1,61 @@
+name: windows
+
+# The Windows port in progress. This stays apart from the required check until Windows enforces
+# what macOS and Linux enforce.
+on:
+  push:
+    branches: [feat/windows-port]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    name: windows (shard ${{ matrix.shard }} of 3)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Lint and types
+        if: matrix.shard == 1 && !cancelled()
+        shell: bash
+        run: pnpm lint; pnpm types
+      - name: Desktop build
+        if: matrix.shard == 1 && !cancelled()
+        shell: bash
+        run: pnpm desktop:install && pnpm build
+      - name: Tests
+        if: '!cancelled()'
+        timeout-minutes: 30
+        shell: bash
+        run: pnpm test 2>&1 | tee "$RUNNER_TEMP/windows-output.log"
+        env:
+          CREWKITE_TEST_SHARD: ${{ matrix.shard }}/3
+      - name: Keep the output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-output-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-output.log
+          if-no-files-found: warn
+          retention-days: 14
