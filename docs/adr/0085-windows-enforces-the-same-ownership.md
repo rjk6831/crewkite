@@ -16,6 +16,7 @@ One native helper, `crewkite-host.exe`, does what Node cannot. It is a single C 
 
 - Each client runs in a job object that the helper holds. The helper starts the client suspended, puts it in the job and then lets it run, so nothing starts outside. A process in the job cannot leave it, even one that asks for a session of its own.
 - The helper's process ID names the group. The helper leaves only when the job is empty, so an absent helper means an absent group. If the helper or the controller dies, Windows ends the job.
+- Windows soon gives the number of an ended process to a new program. A number counts as a group only while the helper or a child of this controller holds it, so Stop and recovery never reach a stranger's program.
 - Stop sends a console break first, as SIGTERM does, then ends the job.
 - The helper reads a path's owner and access list. A private file is one that only I, the system and the administrators group can open. An entry the helper does not understand counts as shared.
 - Files that must not be links are compared with their name after they open. A link, a junction or a swapped file is refused.

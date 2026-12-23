@@ -372,7 +372,8 @@ export class ToolchainVerification {
         const ack = root.acknowledgment;
         if (!ack || checkRootQuiescent(root)) continue;
         try {
-          process.kill(root.intent.detached ? -ack.group : ack.pid, value);
+          if (root.intent.detached) signalGroup(ack.group, value);
+          else process.kill(ack.pid, value);
         } catch {}
       }
     };

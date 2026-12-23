@@ -8,6 +8,9 @@
 //     Says who owns a path and whether anyone else can change or read it.
 //   private <directory>
 //     Creates a directory only this user, the system and administrators can open.
+//   group <pid> <caller>
+//     Says whether a process stands for a group: this program holding one, or a child of the
+//     caller. Windows gives the number of an ended process to the next one it starts.
 
 #ifndef UNICODE
 #define UNICODE
@@ -23,9 +26,10 @@
 #include <sddl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <tlhelp32.h>
 #include <wchar.h>
 
-enum { FAILED = 125, NOT_STARTED = 126, EXISTS = 17 };
+enum { FAILED = 125, NOT_STARTED = 126, EXISTS = 17, NO_GROUP = 18 };
 // How long processes the leader left behind may keep running once it is gone.
 enum { LEFTOVER_MS = 1000, POLL_MS = 100 };
 
@@ -281,9 +285,33 @@ static int make_private(const wchar_t *path) {
   return failed(L"CreateDirectory");
 }
 
+static int group(const wchar_t *pid_text, const wchar_t *caller_text) {
+  wchar_t own[MAX_PATH];
+  const wchar_t *name;
+  DWORD pid = wcstoul(pid_text, NULL, 10);
+  DWORD caller = wcstoul(caller_text, NULL, 10);
+  PROCESSENTRY32W entry;
+  HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (list == INVALID_HANDLE_VALUE) return failed(L"process list");
+  if (!GetModuleFileNameW(NULL, own, MAX_PATH)) return failed(L"own name");
+  name = wcsrchr(own, L'\\');
+  name = name ? name + 1 : own;
+  entry.dwSize = sizeof entry;
+  if (!Process32FirstW(list, &entry)) return failed(L"process list");
+  do {
+    if (entry.th32ProcessID != pid) continue;
+    return pid == caller || entry.th32ParentProcessID == caller ||
+                   _wcsicmp(entry.szExeFile, name) == 0
+               ? 0
+               : NO_GROUP;
+  } while (Process32NextW(list, &entry));
+  return NO_GROUP;
+}
+
 int wmain(int count, wchar_t **values) {
   if (count >= 4 && wcscmp(values[1], L"run") == 0) return run(count, values);
   if (count == 3 && wcscmp(values[1], L"inspect") == 0) return inspect(values[2]);
   if (count == 3 && wcscmp(values[1], L"private") == 0) return make_private(values[2]);
+  if (count == 4 && wcscmp(values[1], L"group") == 0) return group(values[2], values[3]);
   return FAILED;
 }

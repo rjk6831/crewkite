@@ -7,6 +7,7 @@ import {
   type GoogleMetadataRecovery,
   type GoogleRecoveryHold,
 } from '@crewkite/contracts';
+import { groupAbsent } from '../host/process-group.ts';
 import type { GoogleMetadataOperation } from '../store/index.ts';
 import type { Controller } from './controller.ts';
 import { sweepGoogleUsageDirectories } from './google-usage-sweep.ts';
@@ -30,9 +31,9 @@ export const NUMBER_STILL_IN_USE = 'The process number is still in use. Nothing 
  * this user cannot signal holds the number, so absence stays unproven.
  */
 function probeGroup(group: number): 'absent' | 'present' | 'refused' {
+  if (process.platform === 'win32') return groupAbsent(group) ? 'absent' : 'present';
   try {
-    // A group on Windows is named by its first process, and a negative number names nothing there.
-    process.kill(process.platform === 'win32' ? group : -group, 0);
+    process.kill(-group, 0);
     return 'present';
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ESRCH' ? 'absent' : 'refused';

@@ -91,6 +91,13 @@ test(
   },
 );
 
+test('a number another program took over is never read or stopped as a group', windowsOnly, () => {
+  // The program that started this test is no child of it and holds no job, as after a restart.
+  assert.equal(groupAbsent(process.ppid), true);
+  assert.throws(() => signalGroup(process.ppid, 'SIGKILL'), { code: 'ESRCH' });
+  assert.equal(alive(process.ppid), true);
+});
+
 test(
   'a Windows group ends when the controller that started it is killed',
   windowsOnly,

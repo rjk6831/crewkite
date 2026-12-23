@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const HELPER = 'crewkite-host.exe';
 const INSPECT_MS = 5_000;
 const ALREADY_EXISTS = 17;
+const NO_GROUP = 18;
 
 let bundledRuntime: string | undefined;
 /**
@@ -107,8 +108,8 @@ export const runnable = (path: string, state: { mode: number | bigint }): boolea
 export const programFile = (name: string, platform: string = process.platform): string =>
   platform === 'win32' && !/\.exe$/i.test(name) ? `${name}.exe` : name;
 
-function helper(mode: 'inspect' | 'private', path: string) {
-  return spawnSync(windowsHostHelper(), [mode, path], {
+function helper(mode: 'inspect' | 'private' | 'group', ...values: string[]) {
+  return spawnSync(windowsHostHelper(), [mode, ...values], {
     encoding: 'utf8',
     env: windowsEnvironment(),
     maxBuffer: 4096,
@@ -144,4 +145,14 @@ export function createWindowsPrivateDirectory(path: string): boolean {
   if (result.error || result.status !== 0)
     throw new Error('Windows could not create a private folder.');
   return true;
+}
+
+/**
+ * Whether a running process stands for a group CrewKite started: the helper that holds a job, or a
+ * child of this process. Windows soon gives the number of an ended process to a new one, which may
+ * be anyone's. Undefined when Windows could not say.
+ */
+export function windowsGroup(pid: number): boolean | undefined {
+  const { status } = helper('group', String(pid), String(process.pid));
+  return status === 0 ? true : status === NO_GROUP ? false : undefined;
 }

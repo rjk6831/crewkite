@@ -7,7 +7,7 @@ import {
   spawnSync,
 } from 'node:child_process';
 import type { Writable } from 'node:stream';
-import { windowsEnvironment, windowsHostHelper } from '@crewkite/client/windows-host';
+import { windowsEnvironment, windowsGroup, windowsHostHelper } from '@crewkite/client/windows-host';
 
 // One owned group for each client. On macOS and Linux it is a process group named by its leader.
 // On Windows it is a job object held by a helper process, and the helper's ID names the group: the
@@ -88,7 +88,8 @@ export function groupAbsent(group: number | null): boolean {
   if (!usable(group)) return false;
   try {
     process.kill(windows ? group : -group, 0);
-    return false;
+    // A number no live group of this controller holds may already name another program.
+    return windows && !controls.has(group) && windowsGroup(group) === false;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ESRCH';
   }
@@ -104,6 +105,8 @@ export function signalGroup(group: number, signal: NodeJS.Signals): void {
   // The same answer as a Unix group that has gone.
   process.kill(group, 0);
   const control = controls.get(group);
+  if (!control && !windowsGroup(group))
+    throw Object.assign(new Error('The number no longer names this group.'), { code: 'ESRCH' });
   if (control?.writable) control.write(signal === 'SIGKILL' ? 'K' : 'T');
   // A process no helper holds has no way to hear a stop request, so either signal ends it.
   else if (!control) process.kill(group, 'SIGKILL');
