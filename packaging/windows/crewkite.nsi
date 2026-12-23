@@ -50,6 +50,13 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   Quit
 !macroend
 
+; Deletes a folder. The app holds folder links, which name the install folder itself. RMDir follows
+; them, so deleting the old app would empty the new one. The system's own rd deletes only the link.
+!macro RemoveFolder PATH
+  nsExec::Exec '"$SYSDIR\cmd.exe" /d /c rd /s /q "${PATH}"'
+  Pop $1
+!macroend
+
 ; Moves the installed app aside. Windows refuses while any program inside it runs, so this is also
 ; the check that CrewKite and its controller have closed.
 !macro MoveAside
@@ -59,10 +66,11 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
     ${IfNot} ${Errors}
       ${ExitDo}
     ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "CrewKite is still running. Quit it, then choose Retry." /SD IDCANCEL IDRETRY +4
-    RMDir /r "$INSTDIR.new"
-    SetErrorLevel 3
-    Quit
+    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "CrewKite is still running. Quit it, then choose Retry." /SD IDCANCEL IDCANCEL`
+      !insertmacro RemoveFolder "$INSTDIR.new"
+      SetErrorLevel 3
+      Quit
+    ${EndIf}
   ${Loop}
 !macroend
 
@@ -84,12 +92,12 @@ Section "Install"
   ; Left by an install that stopped partway. A missing app comes back from its old folder first.
   ${If} ${FileExists} "$INSTDIR.old\Uninstall.exe"
     ${If} ${FileExists} "$INSTDIR\Uninstall.exe"
-      RMDir /r "$INSTDIR.old"
+      !insertmacro RemoveFolder "$INSTDIR.old"
     ${Else}
       Rename "$INSTDIR.old" "$INSTDIR"
     ${EndIf}
   ${EndIf}
-  RMDir /r "$INSTDIR.new"
+  !insertmacro RemoveFolder "$INSTDIR.new"
 
   ClearErrors
   SetOutPath "$INSTDIR.new"
@@ -97,7 +105,7 @@ Section "Install"
   WriteUninstaller "$INSTDIR.new\Uninstall.exe"
   SetOutPath "$TEMP"
   ${If} ${Errors}
-    RMDir /r "$INSTDIR.new"
+    !insertmacro RemoveFolder "$INSTDIR.new"
     !insertmacro Stop "CrewKite could not be unpacked. The version you had is unchanged."
   ${EndIf}
 
@@ -115,12 +123,12 @@ Section "Install"
     ${EndIf}
   ${EndIf}
   ${If} ${Errors}
-    RMDir /r "$INSTDIR"
-    RMDir /r "$INSTDIR.new"
+    !insertmacro RemoveFolder "$INSTDIR"
+    !insertmacro RemoveFolder "$INSTDIR.new"
     Rename "$INSTDIR.old" "$INSTDIR"
     !insertmacro Stop "CrewKite could not be installed. The version you had is back in place."
   ${EndIf}
-  RMDir /r "$INSTDIR.old"
+  !insertmacro RemoveFolder "$INSTDIR.old"
 
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${NAME}.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${NAME}"
@@ -144,7 +152,7 @@ Section "Uninstall"
   ${EndIf}
   SetOutPath "$TEMP"
   !insertmacro MoveAside
-  RMDir /r "$INSTDIR.old"
+  !insertmacro RemoveFolder "$INSTDIR.old"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd
