@@ -11,8 +11,8 @@ import {
 } from 'node:fs';
 import { lstat, unlink } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
-import { openNoFollow, openSyncNoFollow } from '@crewkite/client/private-path';
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import { openNoFollow, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import {
   GoogleAcpCapabilitiesSchema,
   GoogleAcpConfigurationSchema,
@@ -366,19 +366,16 @@ export function validateAcpDirectory(directory: string, privateRoot?: string): s
   if (
     !isAbsolute(root) ||
     resolve(root) !== root ||
-    (directory !== root && !directory.startsWith(`${root}/`))
+    (directory !== root && !directory.startsWith(`${root}${sep}`))
   )
     throw new Error('Storage escapes its root.');
   let current = parse(directory).root;
-  for (const part of directory.slice(current.length).split('/').filter(Boolean)) {
+  for (const part of directory.slice(current.length).split(sep).filter(Boolean)) {
     current = join(current, part);
     const state = lstatSync(current);
     if (!state.isDirectory() || state.isSymbolicLink())
       throw new Error('Storage contains a linked parent.');
-    if (
-      (current === root || current.startsWith(`${root}/`)) &&
-      (state.uid !== process.getuid?.() || (state.mode & 0o077) !== 0)
-    )
+    if ((current === root || current.startsWith(`${root}${sep}`)) && !privateToUser(current, state))
       throw new Error('Storage must be private and owned.');
   }
   return directory;
@@ -386,15 +383,15 @@ export function validateAcpDirectory(directory: string, privateRoot?: string): s
 
 const privateFlags = constants.O_RDONLY | constants.O_NONBLOCK;
 
-function checkPrivateFile(state: Stats, maximum: number, executable: boolean) {
+function checkPrivateFile(path: string, state: Stats, maximum: number, executable: boolean) {
   if (
     !state.isFile() ||
     state.nlink !== 1 ||
-    state.uid !== process.getuid?.() ||
+    !privateToUser(path, state) ||
     state.size < 1 ||
     state.size > maximum ||
-    (state.mode & 0o7077) !== 0 ||
-    (executable && (state.mode & 0o700) !== 0o500)
+    (process.platform !== 'win32' &&
+      ((state.mode & 0o7000) !== 0 || (executable && (state.mode & 0o700) !== 0o500)))
   )
     throw new Error('Invalid private file.');
 }
@@ -425,7 +422,7 @@ export function readAcpPrivateFile(path: string, maximum: number, executable = f
   const descriptor = openSyncNoFollow(path, privateFlags);
   try {
     const before = fstatSync(descriptor);
-    checkPrivateFile(before, maximum, executable);
+    checkPrivateFile(path, before, maximum, executable);
     const bytes = Buffer.alloc(before.size);
     let offset = 0;
     while (offset < bytes.length) {
@@ -449,7 +446,7 @@ export function readAcpPrivateFile(path: string, maximum: number, executable = f
 // that the file kept its identity from open to close.
 function checkedAcpPrivateFile(path: string, maximum: number, executable: boolean) {
   validateAcpDirectory(dirname(path));
-  checkPrivateFile(lstatSync(path), maximum, executable);
+  checkPrivateFile(path, lstatSync(path), maximum, executable);
 }
 
 export function hashAcpPrivateFile(
@@ -493,7 +490,7 @@ export async function copyAcpPrivateFile(
   const input = await openNoFollow(source, privateFlags);
   try {
     const before = await input.stat();
-    checkPrivateFile(before, expected.maximum, false);
+    checkPrivateFile(source, before, expected.maximum, false);
     const output = await openNoFollow(
       path,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,

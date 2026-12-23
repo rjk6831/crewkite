@@ -202,8 +202,10 @@ export function blobToFile(repository: string, oid: string, file: string) {
 }
 
 export function projectRoot(path: string): string {
-  const selected = realpathSync(resolve(path));
-  const root = realpathSync(git(selected, ['rev-parse', '--show-toplevel']).toString().trim());
+  // Windows has short names and ignores case. The native call gives the one full spelling.
+  const real = process.platform === 'win32' ? realpathSync.native : realpathSync;
+  const selected = real(resolve(path));
+  const root = real(git(selected, ['rev-parse', '--show-toplevel']).toString().trim());
   if (selected !== root) throw new Error('Select the repository root.');
   return root;
 }
