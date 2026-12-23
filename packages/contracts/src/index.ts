@@ -1817,11 +1817,13 @@ export const RuntimeManifestSchema = z.strictObject({
   layout: z.literal('installed').optional(),
   node: z.strictObject({
     version: z.literal('24.22.0'),
-    platform: z.enum(['darwin', 'linux']),
+    platform: z.enum(['darwin', 'linux', 'win32']),
     arch: z.enum(['arm64', 'x64']),
     sha256: HashSchema,
   }),
   mode: z.enum(['workspace', 'demo']),
+  /** The helper that owns processes and reads access lists on Windows. */
+  windowsHost: z.strictObject({ sha256: HashSchema, sourceHash: HashSchema }).optional(),
   localInput: z
     .strictObject({
       sha256: HashSchema,
@@ -4362,8 +4364,13 @@ export const HandshakeSchema = z.strictObject({
   token: z.string().regex(/^[a-f0-9]{64}$/),
   actor,
 });
+const proofValue = z.string().regex(/^[a-f0-9]{64}$/);
 export const TransportMessageSchema = z.discriminatedUnion('type', [
   HandshakeSchema,
+  // A Windows pipe name says nothing about who answers it. The client asks for proof that the
+  // controller holds the token before the token goes anywhere.
+  z.strictObject({ type: z.literal('prove'), protocol: z.literal(1), nonce: proofValue }),
+  z.strictObject({ type: z.literal('proof'), protocol: z.literal(1), mac: proofValue }),
   z.strictObject({ type: z.literal('welcome'), protocol: z.literal(1), cursor: CursorSchema }),
   z.strictObject({ type: z.literal('command'), command: CommandSchema }),
   z.strictObject({ type: z.literal('result'), key: CommandIdSchema, result: CommandResultSchema }),
