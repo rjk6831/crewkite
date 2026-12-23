@@ -20,8 +20,9 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type SourceDetails,
   SourceDetailsSchema,
@@ -101,7 +102,7 @@ function runGit(
     [
       '--no-optional-locks',
       '-c',
-      `core.hooksPath=${devNull}`,
+      'core.hooksPath=/dev/null',
       '-c',
       'core.fsmonitor=false',
       '-c',
@@ -109,7 +110,7 @@ function runGit(
       '-c',
       'diff.external=',
       '-c',
-      `core.attributesFile=${devNull}`,
+      'core.attributesFile=/dev/null',
       '-c',
       'credential.helper=',
       ...args,
@@ -124,7 +125,7 @@ function runGit(
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_NO_REPLACE_OBJECTS: '1',
         GIT_NO_LAZY_FETCH: '1',
-        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_TERMINAL_PROMPT: '0',
         GIT_OPTIONAL_LOCKS: '0',
         ...(identity
@@ -335,10 +336,7 @@ function scanSource(projectId: string, path: string) {
       throw error;
     }
     try {
-      fd = openSync(
-        join(path, name),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
+      fd = openSyncNoFollow(join(path, name), constants.O_RDONLY | constants.O_NONBLOCK);
     } catch (error) {
       if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
         changed(name, 'type-changed', false, true);
@@ -961,7 +959,7 @@ function walkScratch<T>(
         continue;
       }
       if (!state.isFile()) throw new Error('Scratch contains an unsupported special file.');
-      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const fd = openSyncNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const opened = fstatSync(fd);
         if (!opened.isFile() || opened.nlink !== 1 || opened.mode & 0o6000)
@@ -1066,10 +1064,7 @@ export function applyReplacement(
   if (!target || target.hash !== replacement.baseHash)
     throw new Error('Replacement target identity changed.');
   // Open without truncation so every precondition can fail without changing the file.
-  const fd = openSync(
-    join(root, target.path),
-    constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const fd = openSyncNoFollow(join(root, target.path), constants.O_RDWR | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
     if (

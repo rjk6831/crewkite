@@ -760,8 +760,7 @@ export function startAcpProcess<T>(
     options.timeoutMs > limits.maxTimeoutMs
   )
     throw new AcpError('deadline');
-  if (process.platform === 'win32' || !isAbsolute(options.directory))
-    throw new AcpError('identity');
+  if (!isAbsolute(options.directory)) throw new AcpError('identity');
   // The profile hashed this bundle when it resolved. A file whose identity changed since then is
   // hashed again here, so a replaced bundle never runs under the old digest. Another agent gets
   // the same check against the digest its signature was verified on. A named agent uses the

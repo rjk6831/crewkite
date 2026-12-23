@@ -5,7 +5,6 @@ import {
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -13,6 +12,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import type {
   ChatChangesRead,
   CommentChatChangePayloadSchema,
@@ -205,7 +205,7 @@ export function writeScratchFile(
     if (!state?.isDirectory() || state.isSymbolicLink())
       throw new Error('scratch path is not a real folder');
   }
-  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(target, constants.O_RDONLY | constants.O_NONBLOCK);
   let mode: number;
   try {
     const state = fstatSync(fd);

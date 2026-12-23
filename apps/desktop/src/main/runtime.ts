@@ -7,7 +7,6 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readSync,
   realpathSync,
@@ -22,6 +21,7 @@ import {
   resolveInstalledState,
   verifyRuntimeIntegrity,
 } from '@crewkite/client/node';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import type { DesktopNotice, RuntimeManifest } from '@crewkite/contracts';
 import { prepareStateDirectory } from '../../../../scripts/demo-state.ts';
 import { sourceDesktopState } from '../../../../scripts/desktop-state.ts';
@@ -53,7 +53,7 @@ function contained(root: string, path: string) {
   return actual;
 }
 function readRegular(path: string, limit: number) {
-  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(file, { bigint: true });
     if (!state.isFile() || state.nlink !== 1n || state.size > BigInt(limit))

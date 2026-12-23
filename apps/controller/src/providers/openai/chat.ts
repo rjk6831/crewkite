@@ -8,7 +8,8 @@ import {
   openSync,
   realpathSync,
 } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { changedOnlyByUser, privateToUser } from '@crewkite/client/private-path';
 import {
   type AgentEvent,
   type BillingMode,
@@ -205,7 +206,6 @@ function chatLaunchSettings(directory: string, request: ChatTurnRequest): Launch
 // Identity and storage checks copied from startTranscript and childDirectory in
 // native-discovery.ts. The chat path spawns its own process, so it repeats them here.
 function verifiedClient(launch: NativeLaunch) {
-  if (process.platform === 'win32') throw new Error('Chat requires Unix process ownership.');
   if (!isAbsolute(launch.executable) || !/^[a-f0-9]{64}$/.test(launch.sha256))
     throw new Error('Chat requires an exact executable identity.');
   const executable = realpathSync(launch.executable);
@@ -223,8 +223,7 @@ function privateStorage(launch: NativeLaunch) {
   if (
     !rootStat.isDirectory() ||
     rootStat.isSymbolicLink() ||
-    rootStat.uid !== process.getuid?.() ||
-    (rootStat.mode & 0o022) !== 0
+    !changedOnlyByUser(launch.repositoryRoot, rootStat)
   )
     throw new Error('Chat storage requires an owned root without shared write access.');
   const directory = resolve(launch.directory);
@@ -232,14 +231,13 @@ function privateStorage(launch: NativeLaunch) {
   if (!contained || contained.startsWith('..') || isAbsolute(contained))
     throw new Error('Chat storage must stay within its root.');
   let current = root;
-  for (const part of contained.split('/')) {
+  for (const part of contained.split(sep)) {
     current = join(current, part);
     const stat = lstatSync(current);
     if (
       !stat.isDirectory() ||
       stat.isSymbolicLink() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & (current === directory ? 0o077 : 0o022)) !== 0
+      !(current === directory ? privateToUser : changedOnlyByUser)(current, stat)
     )
       throw new Error('Chat storage must be owned and private without symlink parents.');
   }
@@ -250,12 +248,7 @@ function privateStorage(launch: NativeLaunch) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
   const stat = lstatSync(logs);
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    stat.uid !== process.getuid?.() ||
-    (stat.mode & 0o077) !== 0
-  )
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !privateToUser(logs, stat))
     throw new Error('Chat logs must be a contained directory.');
   return directory;
 }

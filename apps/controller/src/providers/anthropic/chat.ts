@@ -15,6 +15,7 @@ import {
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type AgentEvent,
   type AnthropicUsageReadingSchema,
@@ -334,7 +335,7 @@ const options: ChatPermissionOption[] = [
 export function verifiedExecutable(path: string, sha256: string) {
   if (!isAbsolute(path) || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('identity');
   const executable = realpathSync(path);
-  const fd = openSync(executable, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const file = fstatSync(fd);
     if (!file.isFile() || file.size > 512 * 1024 * 1024 || fileDigestSync(executable) !== sha256)
@@ -779,9 +780,9 @@ function startTurn(
         // secrets are never written through a path another process placed.
         let handle: number;
         try {
-          handle = openSync(
+          handle = openSyncNoFollow(
             mcpFile,
-            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
             0o600,
           );
         } catch (error) {

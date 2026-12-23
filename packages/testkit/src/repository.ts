@@ -13,7 +13,6 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { devNull } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const baseline = `export function netMinor() {
@@ -131,7 +130,7 @@ export function createSyntheticRepository(directory: string) {
     PATH: process.env.PATH,
     LC_ALL: 'C',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 'CrewKite fixture',
     GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'CrewKite fixture',

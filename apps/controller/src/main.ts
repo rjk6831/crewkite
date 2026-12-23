@@ -1,16 +1,9 @@
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { RuntimeManifestSchema } from '@crewkite/contracts';
 import { Controller, type ControllerOptions } from './commands/controller.ts';
 import { installCrashCapture } from './diagnostics/crash.ts';
@@ -37,7 +30,7 @@ import { assertSchemaCompatibility } from './store/schema-compatibility.ts';
 
 function runtimeBytes(path: string, maximum: number) {
   if (realpathSync(path) !== path) throw Error('The packaged runtime path changed.');
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd, { bigint: true });
     if (

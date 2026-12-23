@@ -7,13 +7,18 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   rmSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  makePrivateFolder,
+  openSyncNoFollow,
+  ownedByUser,
+  privateToUser,
+} from '@crewkite/client/private-path';
 import {
   type Artifact,
   ArtifactSchema,
@@ -558,20 +563,23 @@ export class Controller {
     this.now = () => TimestampSchema.parse((options.now ?? (() => new Date().toISOString()))());
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     this.id = options.id ?? createIds(this.now);
-    mkdirSync(this.home, { recursive: true, mode: 0o700 });
+    makePrivateFolder(this.home);
     const home = lstatSync(this.home);
-    if (!home.isDirectory() || home.isSymbolicLink() || home.uid !== process.getuid?.())
+    if (!home.isDirectory() || home.isSymbolicLink() || !ownedByUser(this.home, home))
       throw new Error('Controller home must be a private directory.');
     chmodSync(this.home, 0o700);
+    // A mode is set above. A Windows access list is only read, so a shared home refuses here.
+    if (!privateToUser(this.home, lstatSync(this.home)))
+      throw new Error('Controller home must be a private directory.');
     const ownerPath = join(this.home, 'owner.sqlite');
-    const ownerFile = openSync(
+    const ownerFile = openSyncNoFollow(
       ownerPath,
-      constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      constants.O_CREAT | constants.O_RDWR | constants.O_NONBLOCK,
       0o600,
     );
     try {
       const state = fstatSync(ownerFile);
-      if (!state.isFile() || state.nlink !== 1 || state.uid !== process.getuid?.())
+      if (!state.isFile() || state.nlink !== 1 || !ownedByUser(ownerPath, state))
         throw new Error('Invalid controller ownership file.');
     } finally {
       closeSync(ownerFile);

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { openNoFollow } from '@crewkite/client/private-path';
 import { biomePackageName } from './biome-package.ts';
 
 export type CopyBudget = {
@@ -139,10 +140,7 @@ async function file(root: string, path: string, budget: CopyBudget): Promise<Fil
   inside(root, await realpath(join(root, path)));
   if (!(await lstat(join(root, path))).isFile())
     throw new Error('Toolchain requires regular files.');
-  const handle = await open(
-    join(root, path),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const handle = await openNoFollow(join(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     inside(root, await realpath(join(root, path)));
     const before = await handle.stat();
@@ -337,10 +335,7 @@ async function text(root: string, path: string, budget: CopyBudget) {
     if (error instanceof CopyLimitError) throw new Error('Toolchain manifest is too large.');
     throw error;
   });
-  const handle = await open(
-    join(root, path),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const handle = await openNoFollow(join(root, path), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     inside(root, await realpath(join(root, path)));
     if (!(await handle.stat()).isFile()) throw new Error('Toolchain requires regular files.');
@@ -427,9 +422,9 @@ export async function copyInstalledDependencies(
     } else if (entry.kind === 'link') {
       await symlink(entry.target, destination);
     } else {
-      const input = await open(
+      const input = await openNoFollow(
         join(donor, entry.path),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        constants.O_RDONLY | constants.O_NONBLOCK,
       );
       try {
         inside(donor, await realpath(join(donor, entry.path)));

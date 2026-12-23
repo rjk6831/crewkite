@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { makePrivateFolder, privateToUser } from './private-path.ts';
 
 export type InstalledState = { root: string; home: string; profile: string };
 
@@ -15,8 +16,8 @@ export function resolveInstalledState(
   platform: string = process.platform,
   personHome: string = homedir(),
 ): InstalledState {
-  if (platform !== 'darwin' && platform !== 'linux')
-    throw new Error('Installed workspaces support macOS and Linux.');
+  if (platform !== 'darwin' && platform !== 'linux' && platform !== 'win32')
+    throw new Error('Installed workspaces support macOS, Linux and Windows.');
   if (!isAbsolute(personHome)) throw new Error('Your home folder must be an absolute path.');
   const homeOverride = environment.CREWKITE_HOME;
   const profileOverride = environment.CREWKITE_PROFILE;
@@ -38,10 +39,16 @@ export function resolveInstalledState(
   const data = environment.XDG_DATA_HOME;
   if (platform === 'linux' && data && !isAbsolute(data))
     throw new Error('XDG_DATA_HOME must be an absolute path.');
+  // The local folder, since a roaming one would copy the state to other computers.
+  const local = environment.LOCALAPPDATA;
+  if (platform === 'win32' && local && !isAbsolute(local))
+    throw new Error('LOCALAPPDATA must be an absolute path.');
   const root =
-    platform === 'darwin'
-      ? join(personHome, 'Library/Application Support/CrewKite')
-      : join(data || join(personHome, '.local/share'), 'crewkite');
+    platform === 'win32'
+      ? join(local || join(personHome, 'AppData/Local'), 'CrewKite')
+      : platform === 'darwin'
+        ? join(personHome, 'Library/Application Support/CrewKite')
+        : join(data || join(personHome, '.local/share'), 'crewkite');
   return { root, home: join(root, 'home'), profile: join(root, 'profile') };
 }
 
@@ -79,18 +86,17 @@ export function preparePrivateStateDirectory(root: string, destination: string):
   let current = parse(destination).root;
   for (const part of relative(current, destination).split(sep)) {
     current = join(current, part);
-    try {
-      mkdirSync(current, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
+    if (inside(root, current)) makePrivateFolder(current);
+    else
+      try {
+        mkdirSync(current, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
     const entry = lstatSync(current);
     if (!entry.isDirectory() || entry.isSymbolicLink())
       throw new Error('Installed state paths must contain real directories without links.');
-    if (
-      inside(root, current) &&
-      (entry.uid !== process.getuid?.() || (entry.mode & 0o777) !== 0o700)
-    )
+    if (inside(root, current) && !privateToUser(current, entry, undefined, 0o700))
       throw new Error('Installed state directories must be private to their owner.');
   }
   if (realpathSync(destination) !== destination)

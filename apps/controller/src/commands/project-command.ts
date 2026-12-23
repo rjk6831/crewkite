@@ -1,14 +1,7 @@
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { gitCeiling } from '../host/git-ceiling.ts';
 
 const recipeNames = ['lint', 'test', 'build'] as const;
@@ -160,10 +153,7 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
 }
 
 function hashExecutable(path: string): string {
-  const descriptor = openSync(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const descriptor = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(descriptor, { bigint: true });
     if (!before.isFile() || before.size > 256n * 1024n * 1024n)

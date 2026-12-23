@@ -1,15 +1,8 @@
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type RuntimeManifest, RuntimeManifestSchema } from '@crewkite/contracts';
+import { openSyncNoFollow } from './private-path.ts';
 
 function runtimeBytes(root: string, path: string, maximum: number) {
   const part = relative(root, path);
@@ -21,7 +14,7 @@ function runtimeBytes(root: string, path: string, maximum: number) {
     realpathSync(path) !== path
   )
     throw new Error('A bundled runtime entry escapes its package or uses a link.');
-  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(file, { bigint: true });
     if (

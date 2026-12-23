@@ -1,18 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
-import { devNull } from 'node:os';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { RunIdSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { groupAbsent, signalGroup, spawn } from './process-group.ts';
@@ -112,23 +104,18 @@ function privateDirectory(directory: string) {
   )
     throw Error('Integration storage must be canonical.');
   const state = lstatSync(directory);
-  if (
-    !state.isDirectory() ||
-    state.isSymbolicLink() ||
-    state.uid !== process.getuid?.() ||
-    (state.mode & 0o077) !== 0
-  )
+  if (!state.isDirectory() || state.isSymbolicLink() || !privateToUser(directory, state))
     throw Error('Integration storage must be private and owned.');
 }
 function regularBytes(path: string, maximum: number, owned = true): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd, { bigint: true });
     if (
       !state.isFile() ||
-      (owned && (state.uid !== BigInt(process.getuid?.() ?? -1) || state.nlink !== 1n)) ||
+      (owned && state.nlink !== 1n) ||
       state.size > BigInt(maximum) ||
-      (state.mode & 0o022n) !== 0n
+      !changedOnlyByUser(path, state, owned ? undefined : Number(state.uid))
     )
       throw Error('Integration input must be an owned regular file.');
     const bytes = Buffer.alloc(Number(state.size) + 1);
@@ -178,8 +165,7 @@ function repositoryIdentity(repository: string) {
       !state.isDirectory() ||
       state.isSymbolicLink() ||
       realpathSync(path) !== path ||
-      state.uid !== process.getuid?.() ||
-      (state.mode & 0o022) !== 0
+      !changedOnlyByUser(path, state)
     )
       throw Error('Integration repository metadata changed.');
   }
@@ -204,8 +190,7 @@ function repositoryIdentity(repository: string) {
       if (
         !state.isDirectory() ||
         state.isSymbolicLink() ||
-        state.uid !== process.getuid?.() ||
-        (state.mode & 0o022) !== 0 ||
+        !changedOnlyByUser(path, state) ||
         realpathSync(path) !== path
       )
         throw Error('Integration ref storage changed.');
@@ -234,9 +219,9 @@ function environment(): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH,
     LC_ALL: 'C',
-    HOME: devNull,
+    HOME: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: '1',
     GIT_TERMINAL_PROMPT: '0',
@@ -368,13 +353,13 @@ async function childMain() {
     [
       '--no-optional-locks',
       '-c',
-      `core.hooksPath=${devNull}`,
+      'core.hooksPath=/dev/null',
       '-c',
       'core.fsmonitor=false',
       '-c',
       'core.untrackedCache=false',
       '-c',
-      `core.attributesFile=${devNull}`,
+      'core.attributesFile=/dev/null',
       '-c',
       'credential.helper=',
       '-c',
@@ -420,7 +405,6 @@ export function createIntegrationGit(
   },
   dependencies: Dependencies = {},
 ) {
-  if (process.platform === 'win32') throw Error('Integration requires Unix process ownership.');
   const binding = ReleaseSchema.omit({ kind: true, input: true, old: true, next: true }).parse({
     version: 1,
     ...input,

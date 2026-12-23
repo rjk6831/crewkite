@@ -3,13 +3,13 @@ import {
   constants,
   fstatSync,
   fsyncSync,
-  openSync,
   readSync,
   renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { redactDiagnosticText } from './redact.ts';
 
 // The controller's own log: a few plain lines for start, stop and a crash. It lives in the
@@ -24,7 +24,7 @@ const LINE_CHARACTERS = 2000;
 function readTail(path: string, bytes: number): string | null {
   let file: number;
   try {
-    file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return null;
   }
@@ -65,9 +65,9 @@ export function appendControllerLog(
     const line = redactDiagnosticText(message)
       .replace(/\s*[\r\n]+\s*/g, ' | ')
       .slice(0, LINE_CHARACTERS);
-    const file = openSync(
+    const file = openSyncNoFollow(
       path,
-      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT,
       0o600,
     );
     let size = 0;
@@ -81,9 +81,9 @@ export function appendControllerLog(
       const kept = readTail(path, LOG_KEEP) ?? '';
       const temporary = join(home, `.${LOG_FILE}.${process.pid}`);
       try {
-        const out = openSync(
+        const out = openSyncNoFollow(
           temporary,
-          constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
           0o600,
         );
         try {

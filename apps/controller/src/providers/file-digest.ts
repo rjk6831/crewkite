@@ -1,15 +1,8 @@
 import { createHash } from 'node:crypto';
-import {
-  type BigIntStats,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-} from 'node:fs';
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, readSync } from 'node:fs';
 import { basename } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { timed } from '../diagnostics/timing.ts';
 
 // Client binaries run from 100 MB to 400 MB. The profiles, the version reads and every launch need
@@ -20,7 +13,7 @@ import { timed } from '../diagnostics/timing.ts';
 // shortcut: a filesystem with coarse timestamps could hide a same-size rewrite inside one tick.
 // Upgrade: skip reuse while ctime is within two seconds of the hash.
 
-const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const flags = constants.O_RDONLY | constants.O_NONBLOCK;
 
 /** Reads go in pieces of this size, which take a few milliseconds each. */
 export const DIGEST_PIECE_BYTES = 8 * 1024 * 1024;
@@ -43,7 +36,7 @@ const running = new Map<string, Promise<string>>();
  * never yields a digest.
  */
 export function digestHeldFile(path: string, identity: string): string {
-  const descriptor = openSync(path, flags);
+  const descriptor = openSyncNoFollow(path, flags);
   try {
     const before = fstatSync(descriptor, { bigint: true });
     if (!before.isFile() || fileIdentity(before) !== identity)

@@ -6,7 +6,6 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readSync,
   realpathSync,
 } from 'node:fs';
@@ -14,6 +13,7 @@ import { basename, isAbsolute, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type FakeWorkerEvent,
   FakeWorkerEventSchema,
@@ -128,10 +128,7 @@ export function verifyOwnedCommandExecutable(executable: string, sha256: string)
   const path = lstatSync(executable);
   if (!path.isFile() || path.isSymbolicLink() || (path.mode & 0o111) === 0)
     throw Error('Command executable identity is invalid.');
-  const descriptor = openSync(
-    executable,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const descriptor = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(descriptor, { bigint: true });
     if (!before.isFile() || before.size > maximumExecutableBytes)
@@ -270,8 +267,6 @@ export class OwnedWorker {
     onEvent: (event: FakeWorkerEvent) => void;
     onFailure: (reason: string) => void;
   }) {
-    if (process.platform === 'win32')
-      throw new Error('Writer ownership evidence requires a Unix process group.');
     mkdirSync(options.environmentHome, { recursive: true, mode: 0o700 });
     const ticket = enrollCheckRoot('worker', true, undefined, options.workerPath);
     try {
@@ -403,8 +398,6 @@ export class OwnedCommand {
   private stopEscalation?: () => void;
   private stopRequested = false;
   constructor(options: BufferedCommandOptions | StreamingCommandOptions) {
-    if (process.platform === 'win32')
-      throw new Error('Process ownership evidence requires a Unix process group.');
     const streaming = options.streaming === true;
     this.streaming = streaming;
     let launch: OwnedCommandLaunch | undefined;

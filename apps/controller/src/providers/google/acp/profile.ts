@@ -4,15 +4,15 @@ import {
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   readdirSync,
   readSync,
   realpathSync,
   type Stats,
 } from 'node:fs';
-import { lstat, open, unlink } from 'node:fs/promises';
+import { lstat, unlink } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { openNoFollow, openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   GoogleAcpCapabilitiesSchema,
   GoogleAcpConfigurationSchema,
@@ -389,7 +389,7 @@ export function validateAcpDirectory(directory: string, privateRoot?: string): s
   return directory;
 }
 
-const privateFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const privateFlags = constants.O_RDONLY | constants.O_NONBLOCK;
 
 function checkPrivateFile(state: Stats, maximum: number, executable: boolean) {
   if (
@@ -427,7 +427,7 @@ export const ACP_READ_PIECE_BYTES = DIGEST_PIECE_BYTES;
 
 export function readAcpPrivateFile(path: string, maximum: number, executable = false): Buffer {
   validateAcpDirectory(dirname(path));
-  const descriptor = openSync(path, privateFlags);
+  const descriptor = openSyncNoFollow(path, privateFlags);
   try {
     const before = fstatSync(descriptor);
     checkPrivateFile(before, maximum, executable);
@@ -495,13 +495,13 @@ export async function copyAcpPrivateFile(
   create: () => AcpHash = () => createHash('sha256'),
 ): Promise<void> {
   validateAcpDirectory(dirname(source));
-  const input = await open(source, privateFlags);
+  const input = await openNoFollow(source, privateFlags);
   try {
     const before = await input.stat();
     checkPrivateFile(before, expected.maximum, false);
-    const output = await open(
+    const output = await openNoFollow(
       path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     );
     let complete = false;
@@ -537,10 +537,7 @@ export async function copyAcpPrivateFile(
   } finally {
     await input.close();
   }
-  const directory = await open(
-    dirname(path),
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
+  const directory = await openNoFollow(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     await directory.sync();
   } finally {

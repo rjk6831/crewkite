@@ -1,6 +1,7 @@
-import { closeSync, constants, fsyncSync, mkdirSync, openSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, mkdirSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { type DiagnosticFile, DiagnosticsReadSchema } from '@crewkite/contracts';
+import { openSyncNoFollow } from './private-path.ts';
 
 /**
  * Writes the bundle as a new folder holding one file per part. The folder must not exist yet and
@@ -19,9 +20,9 @@ export function writeDiagnosticsFolder(files: readonly DiagnosticFile[], destina
   }
   try {
     for (const part of bundle.files) {
-      const file = openSync(
+      const file = openSyncNoFollow(
         join(destination, part.name),
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
         0o600,
       );
       try {

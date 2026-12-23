@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { encodeFrame, FrameDecoder, ProtocolError } from '@crewkite/client';
 import {
+  controllerProof,
   controllerSocketPlace,
   publishControllerSocket,
   readControllerToken,
@@ -53,18 +54,21 @@ export async function serve(
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
     const token = readControllerToken(controller.home);
-    try {
-      const state = lstatSync(socketPath);
-      if (!state.isSocket() || state.uid !== process.getuid?.())
-        throw new Error('Controller socket path is occupied.');
-      unlinkSync(socketPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    // A Windows pipe has no file. Its name is new for each controller process.
+    if (process.platform !== 'win32')
+      try {
+        const state = lstatSync(socketPath);
+        if (!state.isSocket() || state.uid !== process.getuid?.())
+          throw new Error('Controller socket path is occupied.');
+        unlinkSync(socketPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     const server = createServer((socket) => {
       sockets.add(socket);
       const decoder = new FrameDecoder();
       let actor: Command['actor'] | null = null;
+      let proved = false;
       let unsubscribe: (() => void) | undefined;
       let pending = Promise.resolve();
       let queued = 0;
@@ -132,6 +136,12 @@ export async function serve(
       socket.on('data', (chunk) => {
         try {
           for (const message of decoder.push(chunk)) {
+            if (actor === null && message.type === 'prove' && !proved) {
+              proved = true;
+              const mac = controllerProof(token, socketPath, message.nonce);
+              send({ type: 'proof', protocol: 1, mac });
+              continue;
+            }
             if (actor === null) {
               if (
                 message.type !== 'hello' ||
@@ -312,9 +322,10 @@ export async function serve(
         resolve();
       });
     });
-    chmodSync(socketPath, 0o600);
+    const file = process.platform !== 'win32';
+    if (file) chmodSync(socketPath, 0o600);
     // The socket is removed only while it is still the one this process bound.
-    const bound = lstatSync(socketPath).ino;
+    const bound = file ? lstatSync(socketPath).ino : null;
     let released = false;
     release = async () => {
       if (released) return;
@@ -325,12 +336,13 @@ export async function serve(
         await new Promise<void>((resolve, reject) =>
           server.close((error) => (error ? reject(error) : resolve())),
         );
-      try {
-        const state = lstatSync(socketPath);
-        if (state.isSocket() && state.ino === bound) unlinkSync(socketPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
+      if (file)
+        try {
+          const state = lstatSync(socketPath);
+          if (state.isSocket() && state.ino === bound) unlinkSync(socketPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
       withdrawControllerSocket(controller.home, socketPath);
     };
     // Startup migrated the database to every migration this build bundles, so its version is the

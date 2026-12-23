@@ -5,14 +5,14 @@ import {
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   readdirSync,
   readSync,
   realpathSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import {
   AttemptIdSchema,
   NativeTargetPathSchema,
@@ -378,14 +378,13 @@ function ownedDirectory(value: string, root?: string, privateLeaf = false): stri
   const tail = relative(base, value);
   if (tail.startsWith('..') || isAbsolute(tail) || (root && !tail)) throw new Error();
   let current = base;
-  for (const part of ['', ...tail.split('/').filter(Boolean)]) {
+  for (const part of ['', ...tail.split(sep).filter(Boolean)]) {
     if (part) current = join(current, part);
     const info = lstatSync(current);
     if (
       !info.isDirectory() ||
       info.isSymbolicLink() ||
-      info.uid !== process.getuid?.() ||
-      (info.mode & (current === value && privateLeaf ? 0o077 : 0o022)) !== 0
+      !(current === value && privateLeaf ? privateToUser : changedOnlyByUser)(current, info)
     )
       throw new Error();
   }
@@ -394,20 +393,11 @@ function ownedDirectory(value: string, root?: string, privateLeaf = false): stri
 }
 
 function executableHash(path: string): string {
-  const descriptor = openSync(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const descriptor = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const info = fstatSync(descriptor);
     const limit = 512 * 1024 * 1024;
-    if (
-      !info.isFile() ||
-      info.size < 1 ||
-      info.size > limit ||
-      info.uid !== process.getuid?.() ||
-      (info.mode & 0o022) !== 0
-    )
+    if (!info.isFile() || info.size < 1 || info.size > limit || !changedOnlyByUser(path, info))
       throw new Error();
     const digest = createHash('sha256');
     const buffer = Buffer.alloc(65_536);
@@ -553,7 +543,6 @@ function nativeLaunch(options: NativeLaunch, logFile: string) {
     }
     const source = options.environment ?? process.env;
     if (
-      process.platform === 'win32' ||
       !source.HOME ||
       source.HOME !== userInfo().homedir ||
       !isAbsolute(identity.executable) ||

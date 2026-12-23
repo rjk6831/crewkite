@@ -1,15 +1,8 @@
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type Artifact,
   ArtifactSchema,
@@ -66,7 +59,7 @@ export function executablePin(input: string) {
     let fd: number | undefined;
     try {
       const path = realpathSync(candidate);
-      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
       const before = fstatSync(fd, { bigint: true });
       if (!before.isFile() || before.size > 256n * 1024n * 1024n) continue;
       const hash = createHash('sha256');

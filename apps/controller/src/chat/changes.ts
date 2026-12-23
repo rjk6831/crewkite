@@ -6,7 +6,6 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -19,6 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { type ChatChangeEntry, MAX_FILE_HUNKS } from '@crewkite/contracts';
 import {
   blobToFile,
@@ -418,10 +418,7 @@ function notCompared(entry: ListedChange, size: number, read: number): string {
 }
 
 function readScratchFile(scratch: string, path: string): FileContent {
-  const fd = openSync(
-    join(scratch, path),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const fd = openSyncNoFollow(join(scratch, path), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
     const content = readFileSync(fd);
@@ -583,7 +580,7 @@ export function readDiscardMark(file: string): DiscardMark | null {
 }
 
 function sameFile(file: string, original: PlannedFile) {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
     if ((state.mode & 0o111 ? '100755' : '100644') !== original.mode) return false;

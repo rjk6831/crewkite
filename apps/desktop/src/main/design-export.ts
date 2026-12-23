@@ -5,13 +5,13 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   realpathSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type CommandResult,
   DesignSystemExportSchema,
@@ -154,9 +154,9 @@ export async function saveDesignExport(
           throw new Refused(`${folder} in that folder is a link or a file`);
       }
       const target = join(real, file.path);
-      const handle = openSync(
+      const handle = openSyncNoFollow(
         target,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
         0o600,
       );
       try {

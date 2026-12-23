@@ -7,12 +7,12 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { groupAbsent, signalGroup, spawn } from '../../../host/process-group.ts';
 import type { Schedule } from '../../../host/worker.ts';
 import {
@@ -285,9 +285,9 @@ function privateDirectory(path: string, home: string) {
 }
 
 function writePrivate(path: string, bytes: Buffer, mode: number) {
-  const descriptor = openSync(
+  const descriptor = openSyncNoFollow(
     path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
     0o600,
   );
   try {
@@ -297,10 +297,7 @@ function writePrivate(path: string, bytes: Buffer, mode: number) {
   } finally {
     closeSync(descriptor);
   }
-  const directory = openSync(
-    dirname(path),
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
+  const directory = openSyncNoFollow(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(directory);
   } finally {

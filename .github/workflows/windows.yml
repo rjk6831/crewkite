@@ -35,10 +35,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build the helper
         run: pnpm windows:helper
-      - name: Process groups and file access
+      - name: Process groups, file access and the pipe
         shell: bash
         timeout-minutes: 3
-        run: node --test --test-timeout=60000 apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts
+        run: node --test --test-timeout=60000 apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts packages/client/src/private-path.test.ts
 
   suite:
     name: windows (shard ${{ matrix.shard }} of 3)

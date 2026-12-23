@@ -45,7 +45,10 @@ test('installed clients choose one state root and require complete isolated over
     { CREWKITE_HOME: '/isolated/home', CREWKITE_PROFILE: '/isolated/home/profile' },
   ])
     assert.throws(() => resolveInstalledState(environment, 'linux', '/people/ray'));
-  assert.throws(() => resolveInstalledState({}, 'win32', '/people/ray'), /macOS and Linux/);
+  assert.throws(
+    () => resolveInstalledState({}, 'freebsd', '/people/ray'),
+    /macOS, Linux and Windows/,
+  );
 });
 
 test('installed state refuses linked or shared directories and application overlap', (t) => {

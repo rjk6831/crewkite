@@ -11,7 +11,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -20,6 +19,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { HashSchema, NativeTargetPathSchema } from '@crewkite/contracts';
 import { z } from 'zod';
 import { committedFiles, type FileContent } from './source.ts';
@@ -246,7 +246,7 @@ export async function planFormatting(input: {
 }
 
 function readExact(path: string): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     if (!fstatSync(fd).isFile()) throw new Error('Formatting target is not a file.');
     return readFileSync(fd);
@@ -257,7 +257,7 @@ function readExact(path: string): Buffer {
 
 function overwrite(path: string, original: FileContent, bytes: Buffer) {
   const mode = Number.parseInt(original.mode, 8) & 0o777;
-  const source = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const source = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(source);
     if (!state.isFile() || state.mode & 0o6000 || state.size !== original.bytes)
@@ -269,9 +269,9 @@ function overwrite(path: string, original: FileContent, bytes: Buffer) {
     closeSync(source);
   }
   const temporary = join(dirname(path), `.crewkite-format-${randomUUID()}`);
-  const target = openSync(
+  const target = openSyncNoFollow(
     temporary,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
     mode,
   );
   try {

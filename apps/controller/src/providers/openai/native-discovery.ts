@@ -1,9 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { stripVTControlCharacters } from 'node:util';
 import { preparePrivateStateDirectory, resolveInstalledState } from '@crewkite/client/node';
+import { changedOnlyByUser, privateToUser } from '@crewkite/client/private-path';
 import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
 import type { Schedule } from '../../host/worker.ts';
 import { assertSchemaCompatibility } from '../../store/schema-compatibility.ts';
@@ -117,12 +118,7 @@ function childDirectory(root: string, name: string) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
   const stat = lstatSync(path);
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    stat.uid !== process.getuid?.() ||
-    (stat.mode & 0o077) !== 0
-  )
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !privateToUser(path, stat))
     throw new Error('Discovery storage must be a contained directory.');
   const contained = relative(root, realpathSync(path));
   if (contained.startsWith('..') || isAbsolute(contained))
@@ -251,7 +247,6 @@ function startTranscript<T>(
     onQuiescent?: (group: number) => void;
   },
 ): { group: number; result: Promise<Outcome<T>>; stop: () => void } {
-  if (process.platform === 'win32') throw new Error('Discovery requires Unix process ownership.');
   const now = options.now ?? (() => performance.now());
   const started = now();
   const deadline = options.deadline ?? started + options.timeoutMs;
@@ -275,8 +270,7 @@ function startTranscript<T>(
   if (
     !repositoryStat.isDirectory() ||
     repositoryStat.isSymbolicLink() ||
-    repositoryStat.uid !== process.getuid?.() ||
-    (repositoryStat.mode & 0o022) !== 0
+    !changedOnlyByUser(launch.repositoryRoot, repositoryStat)
   )
     throw new Error('Discovery requires an owned repository without shared write access.');
   const directory = resolve(launch.directory);
@@ -284,14 +278,13 @@ function startTranscript<T>(
   if (!contained || contained.startsWith('..') || isAbsolute(contained))
     throw new Error('Discovery storage must stay within the repository.');
   let current = repository;
-  for (const part of contained.split('/')) {
+  for (const part of contained.split(sep)) {
     current = join(current, part);
     const stat = lstatSync(current);
     if (
       !stat.isDirectory() ||
       stat.isSymbolicLink() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & (current === directory ? 0o077 : 0o022)) !== 0
+      !(current === directory ? privateToUser : changedOnlyByUser)(current, stat)
     )
       throw new Error('Discovery requires owned private storage without symlink parents.');
   }
