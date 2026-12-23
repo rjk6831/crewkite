@@ -118,7 +118,9 @@ function regularBytes(path: string, maximum: number, owned = true): Buffer {
       state.size > BigInt(maximum) ||
       !changedOnlyByUser(path, state, owned ? undefined : Number(state.uid))
     )
-      throw Error('Integration input must be an owned regular file.');
+      throw Error(
+        `Integration input must be an owned regular file. [trace] ${path} owned ${owned} file ${state.isFile()} nlink ${state.nlink} size ${state.size} access ${JSON.stringify(pathAccess(path))}`,
+      );
     const bytes = Buffer.alloc(Number(state.size) + 1);
     let offset = 0;
     while (offset < bytes.length) {
