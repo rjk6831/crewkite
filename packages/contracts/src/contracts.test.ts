@@ -2337,7 +2337,17 @@ test('process boundaries reject unknown fields and invalid command identity', ()
       node: { ...manifest.node, platform: 'linux', arch: 'x64' },
     }).success,
   );
+  const windowsHost = { sha256: manifest.node.sha256, sourceHash: manifest.node.sha256 };
+  assert(
+    RuntimeManifestSchema.safeParse({
+      ...manifest,
+      node: { ...manifest.node, platform: 'win32', arch: 'x64' },
+      windowsHost,
+    }).success,
+  );
   for (const invalid of [
+    { ...manifest, windowsHost: { ...windowsHost, sha256: 'invalid' } },
+    { ...manifest, windowsHost: { ...windowsHost, path: 'C:\\arbitrary.exe' } },
     { ...manifest, version: 2 },
     { ...manifest, mode: 'production' },
     { ...manifest, entry: '/arbitrary/entry' },
@@ -2356,7 +2366,7 @@ test('process boundaries reject unknown fields and invalid command identity', ()
     ].map((input) => ({ ...manifest, localInput: { ...localInput, ...input } })),
     ...[
       { version: '24.21.0' },
-      { platform: 'win32' },
+      { platform: 'freebsd' },
       { arch: 'ia32' },
       { sha256: 'invalid' },
       { path: '/arbitrary/node' },

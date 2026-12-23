@@ -498,6 +498,43 @@ export const chosenSetLine = (set: AccountSet) =>
 export const accountName = (familyName: string, account: AccountSet) =>
   `${familyName} account ${account}`;
 
+/**
+ * One word quoted for the person's own terminal. On Windows that is PowerShell, which Windows
+ * Terminal opens, and everywhere else a POSIX shell.
+ */
+export const terminalQuote = (text: string, windows = false) =>
+  `'${text.replaceAll("'", windows ? "''" : "'\\''")}'`;
+
+/**
+ * A command line that names one folder in a variable, for that command only. PowerShell has no such
+ * form, so there the line sets the variable and removes it after the command.
+ */
+export function folderCommandLine(
+  variable: string,
+  folder: string,
+  command: string,
+  windows = false,
+): string {
+  const quoted = terminalQuote(folder, windows);
+  return windows
+    ? `$env:${variable}=${quoted}; ${command}; Remove-Item Env:${variable}`
+    : `${variable}=${quoted} ${command}`;
+}
+
+/** The same block for PowerShell. The key is typed hidden and piped to the command. */
+export function windowsApiKeySignInBlock(
+  prompt: string,
+  variable: string,
+  folder: string,
+  command: string,
+): string {
+  return [
+    `& { $entered = Read-Host ${terminalQuote(prompt, true)} -AsSecureString`,
+    `  $key = [Net.NetworkCredential]::new('', $entered).Password`,
+    `  ${folderCommandLine(variable, folder, `$key | ${command}`, true)} }`,
+  ].join('\n');
+}
+
 export function apiKeySignInBlock(prompt: string, command: string): string {
   return [
     `( unset crewkite_key; printf '%s' '${prompt.replaceAll("'", "'\\''")}: ' >&2`,

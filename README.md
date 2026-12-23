@@ -1,151 +1,344 @@
-# CrewKite
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/crewkite-wordmark-inverse.svg">
+    <img src="docs/images/crewkite-wordmark.svg" alt="CrewKite" width="320" height="114">
+  </picture>
+</h1>
+
+<p align="center">
+  A desktop workspace and CLI for developers who use several AI coding subscriptions on the same repository.<br>
+  CrewKite runs each provider's own client on your computer and keeps the work in one thread.
+</p>
+
+<p align="center">
+  <a href="https://github.com/rjk6831/crewkite/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/rjk6831/crewkite?label=release&color=4850a8"></a>
+  <a href="#install"><img alt="macOS on Apple silicon" src="https://img.shields.io/badge/macOS-Apple%20silicon-40b0a8"></a>
+  <a href="#install"><img alt="Linux preview" src="https://img.shields.io/badge/Linux-preview-e0b860"></a>
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache%202.0-e87860"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#providers">Providers</a> ·
+  <a href="#billing-and-your-data">Billing and your data</a> ·
+  <a href="#current-limits">Current limits</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/crewkite-wordmark-inverse.svg">
-  <img src="docs/images/crewkite-wordmark.svg" alt="CrewKite" width="320" height="114">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/handoff-thread-dark.png">
+  <img alt="The CrewKite window during a crew run on its own repository. A line in the thread reads: Slice 1 continued on Google from Anthropic. Reason: the stop for Anthropic at 1% left. Gemini is working as the fixer. The rail on the left has six gauges for Google, Grok, two OpenAI accounts and two Anthropic accounts, and a row for Local." src="docs/images/handoff-thread-light.png">
 </picture>
 
-CrewKite is a local workspace for the coding agents you already pay for. It runs Google, OpenAI, Anthropic and Local models through their own clients (Antigravity CLI, Codex, Claude Code and LM Studio) as threads on your own computer, each signed in with your own plan. A thread can move from one provider to another and keep its messages and its edited files.
+<p align="center"><sub>CrewKite 1.1.0 at work on its own Windows port. Anthropic reached a stop set at 1 percent left, and Google took over the first part of the plan. The other screenshots use sample data.</sub></p>
 
-CrewKite by Roots No Limits LLC. Created by Raymond J. Kraft.
+Each coding client keeps its own conversation and its own usage meter. When one reaches its limit halfway through a task, you open another, explain the project again and paste in the diff. CrewKite holds the messages and the edited files itself, so the next provider continues the same thread on the same working copy.
 
-## Why CrewKite
+It drives Antigravity CLI, Grok Build, Codex and Claude Code under your own sign-ins, and LM Studio for models on your own hardware. CrewKite has no account, sends no telemetry and hosts nothing.
 
-- Use the plans you already pay for. CrewKite runs each provider's own signed-in client and adds no plan of its own. An OpenAI or Anthropic API connection spends only on the thread or crew role you assign it to.
-- Keep working when a limit hits. A thread moves to another provider mid task with its messages and edited files, by hand or by the handoff rule you pick.
-- See every allowance in one place. The rail shows the five-hour and weekly windows each provider reports, or the weekly and model windows for a plan with no five-hour limit, and Local shows no limit.
-- Split large work across providers. An orchestrator proposes up to 8 slices, the controller assigns each one by allowance and difficulty, and a reviewer, fixer and challenger check the result.
-- Review before anything lands. Each thread works in its own copy of the repository. You read the diff, accept or discard each hunk, and Accept makes a new local branch while your checkout stays as it was.
-- Approve what runs. Commands, edits and tool calls ask first unless your policy allows them, and subagents a provider starts show under the step that started them.
-- Run your tests on demand. Run tests runs the project's test command in the thread's copy and shows the exit status and output, with no model involved and no credits spent.
-- Run a local model beside the cloud ones. An LM Studio model assigned to a crew role takes slices that fit its context, at no cost beyond your hardware.
-- Work on large repositories. A thread's copy has no file count cap and checks free disk space before it starts. A copy that runs out of disk leaves nothing behind, and Changes says when a file has no line diff and why.
-- Keep your work on your computer. CrewKite has no account, sends no telemetry and hosts nothing. It is Apache 2.0.
-
-## Status
-
-Local model benchmarking is ongoing. On our multi-file coding task, CrewKite has not yet demonstrated repeatable end-to-end completion with the tested 20B model at 8K context.
-
-I use five names for the parts of a project's setup.
-
-- Context: project notes for every turn, plus writing rules and the project's design system for turns that write.
-- Hooks: the project's checks, which run after each writing turn and again at Accept.
-- Loops: runs that start on their own, on a schedule or when an allowance resets, inside the limits you set.
-- Graphs: who runs each step of a plan. The ordinary plan picker offers Solo, Tandem and Balanced. Harness draws all six built-ins, and the plan card shows each step's state as it runs.
-- Results: one record per plan step of what ran, what it used and what became of the change, kept on this device.
-
-A recipe is the file in the project that saves a graph with its hooks and its loop. The Recipes page edits assignment rules and checks for each stage. A crew can name up to two builders beside its main builder. Choose [Long run](docs/preview.md#run-a-feature-loop) in a recurring recipe to work through features in separate copies, verify each merged candidate and leave Accept to you. The Design page shows which committed style files read a token and captures the views you declare from a running local preview. The [changelog](CHANGELOG.md#100) lists the 1.0.0 changes.
+## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/crew-finished-dark.png">
-  <img alt="A CrewKite thread on demo-shop after a crew run: a challenger that checks each claim against the code, the line Crew finished: 4 slices, 5 reviews, 1 fix, and the change accepted to a branch. The rail shows Google, OpenAI, Anthropic and Local allowances." src="docs/images/crew-finished-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/thread-flow-dark.svg">
+  <img alt="A thread copies the committed files of your repository. OpenAI edits the copy and reaches its limit, then Anthropic continues in the same copy and Google reviews the change. You read the diff, and Accept creates a new local branch." src="docs/images/thread-flow-light.svg">
 </picture>
 
-A crew can work a large request in slices. In the Full crew preset an orchestrator model reads the request and proposes a plan of up to 8 slices. The controller checks the plan and assigns each slice using the graph's rules. Local takes a slice only when a crew role uses Local and the slice fits its context. Any model can read what another did through read-only thread tools.
+A thread is one conversation about one project. Its first turn copies your committed files into a separate folder, and every provider works there. When you accept the result, CrewKite writes a new local branch. Your checkout stays as it was.
 
-## Changes in 1.1.0
+A provider cannot open another provider's session. On a switch it gets a brief of up to 96 KiB with your messages, the earlier answers, the list of changed files and the patches that fit. Anything that does not fit stays in the thread, where cloud providers can read it through [read-only tools](docs/providers.md#thread-tools). [Sessions](docs/providers.md#sessions) covers what carries over and when a session restarts.
 
-I can keep two subscription accounts for each of OpenAI and Anthropic in Preview. A thread starts on Set 1 by default. On a plan I can pick a different set for each lane before it runs. Usage groups the accounts and API budgets by provider. A [monthly budget](docs/providers.md#api-budgets) stops the next send once recorded spend reaches the limit. A running turn can still take the total over it.
+## Features
 
-Grok is an optional provider with no Preview label. Enabling it includes automatic weekly allowance reads through the client, even if the old usage switch was off. [Provider setup](docs/providers.md) describes the fallback when the client has no reading.
+### Keep working when a limit hits
+
+When a provider stops a turn at its limit, the thread offers the others with what each has left. You can also pick another provider's model at any time and send your next message.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/handoff-card-dark.png">
+  <img alt="A thread on sample data after OpenAI reached its five-hour limit. It offers Continue on Google, Continue on Anthropic, Continue on Local and Start at reset." src="docs/images/handoff-card-light.png">
+</picture>
+
+To have CrewKite make the move, turn on automatic handoff and choose how it picks the next provider.
+
+| Handoff mode | Where the thread goes |
+|--------------|-----------------------|
+| Most allowance left | The provider with the highest percent left on its tightest window |
+| Resets soonest | The provider whose allowance resets first, while it has any left |
+| Even spend | The provider with the most percent left per hour until its reset |
+| Local first | Local while it is connected, then the Even spend order |
+
+Automatic handoff never picks your second account at the same provider or a paid API connection. [Usage and routing](docs/routing.md) has the full rules.
+
+### See what each account has left
+
+The rail shows the percent left on each subscription and names the window closest to its limit: five hours, a week or one model. Hover a row for every window and its reset time. A reading CrewKite could not get shows as unknown. With Google, Grok, two OpenAI accounts and two Anthropic accounts connected you see six gauges. Local has no limit to measure, so its row shows ∞ and no gauge.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/rail-dark.png">
+  <img alt="The rail on sample data. Percentages show what is left. Google has 70 percent of its five-hour window and Grok 55 percent of its week. The first OpenAI and Anthropic accounts show five-hour windows and the second accounts show weekly ones. Local shows an infinity sign and no gauge." src="docs/images/rail-light.png" width="330">
+</picture>
+
+A usage stop acts before the limit does. Set a percent for a provider and choose whether the thread pauses, hands off or stops there. The turn already running finishes, so a thread can go one turn past your line.
+
+### Use two accounts at one provider
+
+OpenAI and Anthropic can each hold a second subscription, in Preview. Set 1 is your first sign-in at each provider and set 2 is the second. A new thread starts on one set, and automatic handoff stays inside it.
+
+Once a thread has used a provider, it keeps that provider's account. You can still move it by hand to a different provider in the other set, such as from OpenAI in set 1 to Anthropic in set 2. To use the same provider's other account, start a new thread. It begins without the first thread's history.
+
+A plan splits a change into slices, and you can put each slice on either set before you run it. Two slices can then use both of your OpenAI accounts side by side. A slice keeps its set to the end. Between steps it can hand off to another provider in that set, and it never moves to the same provider's other account. If a provider reaches its limit in the middle of a step, the plan stops and you run that slice again from the plan card.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-sets-dark.png">
+  <img alt="A plan card on sample data with four slices. The first slice runs on OpenAI in set 2, the second on Anthropic in set 1, the third on OpenAI in set 1 and the fourth on Google." src="docs/images/plan-sets-light.png">
+</picture>
+
+<p align="center"><sub>A plan card on sample data, before Run plan.</sub></p>
+
+When every provider in a thread's set has reached its limit, the thread pauses. You can wait for a reset or choose a provider by hand. I have tested this pause with scripted limits only.
+
+CrewKite does not offer the same provider's second account at a limit. OpenAI's terms bar getting around rate limits, and I read that switch as doing so. [Account sets](docs/routing.md#account-sets) has the rules.
+
+### Split a large change across a crew
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/crew-run-dark.svg">
+  <img alt="An orchestrator proposes up to 8 slices. The controller checks the plan and picks a builder for each one. Each slice is built, checked, reviewed and fixed in its own copy. The slices merge, the checks run again, a reviewer and a challenger read the merged change, and you choose Accept." src="docs/images/crew-run-light.svg">
+</picture>
+
+A crew gives each step of the work to a role: orchestrator, builder, reviewer, fixer and challenger. You pick the model and effort for each one, or leave it on automatic. The controller is CrewKite's own code. It checks the orchestrator's plan, assigns the slices and runs one turn per provider at a time.
+
+Every review spends a turn, and even a clean plan costs one more read of the whole diff. For a small change, use the Solo crew, which is one builder. Flight mode sets how far a crew goes before it comes back to you.
+
+| Flight mode | After your message | Asks you about |
+|-------------|--------------------|----------------|
+| Manual | Nothing runs until you say so | Whatever your permission policy asks |
+| Balanced | Checks, review, up to two fixes and a challenge | Commands outside a read-only set, network access, deletes and work outside the copy |
+| Glide | The same steps, started without waiting for you | Only what your permission policy leaves open |
+
+[Crew and permissions](docs/crew-and-permissions.md) lists what each combination answers on its own.
+
+### Review before anything lands
+
+Changes shows the diff against the commit the thread started from. Accept or discard each hunk, then choose Accept to branch. The project checks you turned on run on exactly what will be committed, and a failed check refuses the branch. From the same tab you can push, open a pull request and follow its CI.
+
+A thread needs disk space for its copy: the size of the repository plus 1 GB free, or less when the disk can clone files.
+
+### Save how a project runs
+
+Five words name the parts of a project's setup. Settings > Project > Harness shows all five in one place.
+
+| Part | What it is |
+|------|------------|
+| Context | Project notes for every turn. Turns that write also get your writing rules and the project's design system |
+| Hooks | Project checks that run after each writing turn and again at Accept |
+| Loops | Runs that start on a schedule or when an allowance resets, inside the limits you set |
+| Graphs | Who runs each step of a plan, with the state of each step as it runs |
+| Results | A record of each plan step on this computer: what ran, what it used and what became of the change |
+
+A recipe saves a graph with its hooks and its loop as one JSON file in the project. A [long run](docs/preview.md#run-a-feature-loop) works through up to 24 features, each in its own copy, and leaves every Accept to you.
+
+### Use a local model
+
+Local connects to LM Studio on your computer and costs nothing beyond your hardware. In a crew it takes a slice only when the slice fits the context window of the loaded model. Ollama, llama.cpp and other servers with an OpenAI-compatible API connect too. I have tested those against scripted servers only. [Local models](docs/local-models.md) covers setup and small context windows.
+
+### Work from a terminal
+
+The CLI talks to the same controller as the desktop, so a thread started in one shows in the other. Keep the desktop open while you use it.
+
+| Command | What it does |
+|---------|--------------|
+| `crewkite` | Opens the interactive mode |
+| `crewkite -p "Why can the total go negative?"` | Prints one reply and exits |
+| `crewkite thread list --json` | Lists threads for a script |
+
+On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
+
+## New in 1.1.0
+
+| Change | What to know |
+|--------|--------------|
+| [Second accounts](#use-two-accounts-at-one-provider), in Preview | Each has its own sign-in, usage and credit switch |
+| Two accounts per rail row | The rail holds six gauges, with Local on a row below them. With more than two accounts in a row, the ones running a turn show first |
+| [API budgets](docs/providers.md#api-budgets) | Set a monthly limit per API connection and one cap across them all. At the limit the next turn is refused. A turn already running finishes and can pass it |
+| [Grok Build](docs/providers.md#grok-build) | Off until you enable it in Settings. The weekly balance comes from a client method xAI does not document, so it can go missing |
+| Review of the merged plan | A reviewer reads the whole change after the slices merge. Findings get one repair, and that repair has no second review |
+| Persistent effort on OpenAI | Shows in the effort menu when your account and model offer it |
+| Google setup | Connect is the only step. The risk checkbox is gone, because Google's terms allow a third-party interface to its unmodified agent. Google has not approved CrewKite |
+| [Google project key](docs/providers.md#google-api-connection) | Text replies on macOS from a free or paid Google API project, with the key in Keychain. My live check so far is on a free project |
+
+The [changelog](CHANGELOG.md) lists every change.
 
 ## Install
 
-Download the [latest release](https://github.com/rjk6831/crewkite/releases/latest) and check it against `SHA256SUMS` with `shasum -a 256` on macOS or `sha256sum` on Linux.
+Download the package for your computer and `SHA256SUMS` from the [latest release](https://github.com/rjk6831/crewkite/releases/latest).
 
-- macOS on Apple silicon: [CrewKite-macOS-arm64.dmg](https://github.com/rjk6831/crewkite/releases/latest/download/CrewKite-macOS-arm64.dmg). It is signed with Developer ID and notarized. Open the DMG, drag CrewKite to Applications and open it there.
-- Ubuntu and Debian: [crewkite_amd64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_amd64.deb) or [crewkite_arm64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_arm64.deb), then `sudo apt install ./crewkite_amd64.deb`.
-- Fedora: [crewkite.x86_64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.x86_64.rpm) or [crewkite.aarch64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.aarch64.rpm), then `sudo dnf install ./crewkite.x86_64.rpm`.
+| Platform | Package | Signing |
+|----------|---------|---------|
+| macOS on Apple silicon | [CrewKite-macOS-arm64.dmg](https://github.com/rjk6831/crewkite/releases/latest/download/CrewKite-macOS-arm64.dmg) | Developer ID, notarized |
+| Ubuntu and Debian, x64 | [crewkite_amd64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_amd64.deb) | Unsigned preview |
+| Ubuntu and Debian, arm64 | [crewkite_arm64.deb](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite_arm64.deb) | Unsigned preview |
+| Fedora, x64 | [crewkite.x86_64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.x86_64.rpm) | Unsigned preview |
+| Fedora, arm64 | [crewkite.aarch64.rpm](https://github.com/rjk6831/crewkite/releases/latest/download/crewkite.aarch64.rpm) | Unsigned preview |
 
-Linux is a preview. The [release ledger](docs/releases.md) records package and platform checks for each release. Google is not available on Linux. Windows is not supported yet. The [preview guide](docs/preview.md) covers install, uninstall and where state lives. Before opening 1.1.0 on an existing home, [quit 1.0.0 and back up the home](docs/preview.md#upgrade-from-100). Directory-preview import waits for a later release.
+Compute the checksum of your download and compare it with its line in `SHA256SUMS`.
 
-From source:
+On macOS, check the DMG, then open it and drag CrewKite to Applications:
+
+```sh
+shasum -a 256 CrewKite-macOS-arm64.dmg
+```
+
+On Ubuntu or Debian:
+
+```sh
+sha256sum crewkite_amd64.deb
+sudo apt install ./crewkite_amd64.deb
+```
+
+On Fedora:
+
+```sh
+sha256sum crewkite.x86_64.rpm
+sudo dnf install ./crewkite.x86_64.rpm
+```
+
+> [!IMPORTANT]
+> Upgrading from 1.0.0 changes the database, and 1.0.0 cannot open it afterward. Quit CrewKite and [back up its home](docs/preview.md#upgrade-from-100) before you open 1.1.0.
+
+CrewKite checks for a newer release once a day and links to its download page. You install updates yourself. The [preview guide](docs/preview.md#uninstall) covers uninstalling and where your data lives.
+
+<details>
+<summary>Run from source</summary>
 
 1. Install Node 24.22.0 and pnpm 12.11.2.
 2. Run `pnpm install`, then `pnpm desktop:install` to download the Electron binary.
-3. Run `pnpm demo` to open the desktop on a synthetic project with scripted providers. To use your own clients on Apple silicon, stage a package with `node scripts/package.mjs --id my-build` and open `bin/desktop` in the folder it prints. The script expects the pinned Node binary under `internal/tools` and a committed working tree.
+3. Run `pnpm demo` to try the desktop on a sample project with scripted providers. It needs no account.
+4. Run `pnpm desktop` to use your own clients.
 
-Connect each provider once from its card in Settings > App > Providers. OpenAI signs in through CrewKite's own client home; your existing client sign-in stays separate. Later launches reconnect providers that were connected before. The API connections card on the same tab adds an OpenAI or Anthropic API connection with its own client folder, and the Crew tab on a new thread assigns it to the thread or to one role before the first send.
+[Contributing](CONTRIBUTING.md) covers the checks and the commit rules.
 
-Check for Updates… sits under About in the CrewKite menu on macOS and in Help on Linux. CrewKite also checks once a day after launch and offers a newer release's download page. Updating is a manual download.
+</details>
 
-### Expired Anthropic sign-in
+### Your first thread
 
-CrewKite 0.1.0 showed Anthropic as Ready when Claude Code's own sign-in had expired, and Anthropic turns stopped with "The Anthropic client is not signed in." From 0.3.0 the card reads signed out when Claude Code reports that it is not logged in, and says to sign in again. CrewKite does not compare the reported expiry time with the clock yet, because I have not captured how the client reports and renews it. A client that still reports itself logged in shows as signed in, and a turn it refuses stops with the same line. No credits or API billing are used. Run `claude auth login` in Terminal and choose your Claude subscription account, then click Connect on the Anthropic card in Settings > App > Providers.
+You need a local Git repository with at least one commit.
 
-OpenAI compatibility follows its protocol checks and replies; version 0.133.0 introduced the named read profile. Anthropic accepts builds from 2.1.259, and the Google quota reader accepts builds from 1.4.0. Only the minimum refuses, and CrewKite runs the newest trusted copy it finds, including the one inside a provider desktop app. Settings shows the found version and its checked-build date. [Provider routes](docs/providers.md#client-versions) lists tested builds, update commands and setup.
+1. Open Settings > App > Providers and press Connect on one provider. Later launches reconnect it for you.
+2. Choose Add project in the rail and select the root of the repository.
+3. Choose New thread, pick a model and ask about the project.
+4. Ask for a change. Each edit and command asks first: Allow once, Allow for this thread or Deny.
+5. Open Changes, read the diff and choose Accept to branch.
 
-## Platforms
+The [preview walkthrough](docs/preview.md#walkthrough) goes through every screen.
 
-- macOS on Apple silicon runs OpenAI, Anthropic, Google and Local. [Grok Build](docs/providers.md#grok-build) is an optional provider.
-- Linux x64 and arm64 run OpenAI, Anthropic and Local in a preview. Google, task writers, formatting and verification stay on macOS for now.
-- Windows does not run CrewKite yet.
+## Providers
 
-### Why no Windows yet
+| Provider | Client | How you sign in | macOS | Linux |
+|----------|--------|-----------------|-------|-------|
+| Google | Antigravity CLI | Personal Google account, in the browser | Yes | No |
+| Grok | Grok Build | xAI account, with `grok login` | Yes, once you enable it | Preview, not yet run live |
+| OpenAI | Codex | ChatGPT account, in the client's browser flow | Yes | Preview |
+| Anthropic | Claude Code | Claude subscription, with `claude auth login` | Yes | Preview |
+| Local | LM Studio | None, unless your server asks for a token | Yes | Preview, without a token |
 
-CrewKite's safety rests on POSIX behavior. Each provider client runs in its own process group, so Stop ends it and everything it started. The control socket is a Unix domain socket that only your user can open. Every client binary passes owner and permission checks before it runs, and file reads and writes refuse links that lead out of the working copy. Windows answers each of these differently, with job objects, named pipes and access control lists, so the port rewrites that whole layer. I will not ship Windows with weaker versions of these checks. The port is in progress, and Windows ships when it enforces what macOS and Linux enforce today. WSL2 is untested.
+Each provider works on whatever plan it allows, and its limits and terms apply to you. [Provider routes](docs/providers.md) lists the tested client versions, setup and known gaps. [Terms](docs/terms.md) says how I read each provider's rules and when I last read them.
 
-## Plans per family
+<details>
+<summary>What each plan includes, as of 31 October 2026</summary>
 
-CrewKite puts no plan gate of its own. Each family works on whatever plan its provider allows, and the provider's limits apply. CrewKite never falls back to paid API billing. The subscription routes for OpenAI and Anthropic stop a turn with a message when their client is signed in with an API key, because that bills per token. API billing runs only through an API connection you add and assign to a thread or a crew role, and [billing connections](docs/providers.md#billing-connections) says how. The [Google API connection](docs/providers.md#google-api-connection) accepts free and paid projects where permitted. [Provider routes](docs/providers.md#plans-per-family) has the longer notes on each line.
+| Provider | Plans |
+|----------|-------|
+| Google | Accounts without a paid plan get a quota that refreshes weekly. Google AI Pro refreshes every five hours until a weekly limit, and Google AI Ultra has the highest quota. Limits follow available capacity. |
+| OpenAI | OpenAI says its coding client is included in Free, Go, Plus, Pro, Business, Edu and Enterprise. Usage limits depend on the plan, the model and the task. |
+| Anthropic | The coding client is included in Pro, Max, Team and Enterprise and left out of Free. Pro and Max have a five-hour limit and a weekly limit that the Anthropic chat app shares. On 6 November 2026 Anthropic removed the five-hour limit from Ultra (formerly Max 20x). Its weekly limit still applies, and its row shows the weekly window and the model's own weekly window. |
+| Local | LM Studio is free to use at home and at work. Speed and context follow your hardware. |
 
-| Family | Account | Plan facts |
-|--------|---------|------------|
-| OpenAI | The OpenAI account its client is signed in with | As of 31 October 2026, OpenAI says its coding client is included in its Free, Go, Plus, Pro, Business, Edu and Enterprise plans. Usage limits depend on the plan, the model and the task. |
-| Anthropic | The Anthropic account its client is signed in with | As of 31 October 2026, Anthropic includes its coding client in its Pro, Max, Team and Enterprise plans and leaves it out of Free. Pro and Max have a five-hour limit and a weekly limit that the Anthropic chat app shares. On 6 November 2026 Anthropic removed the five-hour limit from Ultra (formerly Max 20x); its weekly limit still applies, and its row shows the weekly window and the model's own weekly window, such as Fable. |
-| Google | Your personal Google account | As of 31 October 2026, Google gives accounts without a paid plan a quota that refreshes weekly. Google AI Pro refreshes every five hours until a weekly limit, and Google AI Ultra has the highest quota. Limits follow available capacity. |
-| Local | LM Studio on this computer | As of 31 October 2026, LM Studio is free to use at home and at work. Speed and context follow your hardware. |
+</details>
 
-## Google and your account
+<details>
+<summary>Anthropic shows signed out</summary>
 
-Google permits third-party interfaces to its unmodified agent over ACP. Connect Google starts setup. Google keeps the sign-in. Use your own account and keep the agent's credentials inside it. See [Google and your account](docs/providers.md#google-and-your-account).
+The card reads signed out when Claude Code reports that its sign-in has expired. Run `claude auth login` in a terminal, choose your Claude subscription account, then press Connect on the Anthropic card in Settings > App > Providers.
+
+</details>
+
+## Billing and your data
+
+- Subscription sign-ins stay with each provider's client. CrewKite never reads a client's credential files.
+- A subscription turn stops before it sends when the OpenAI or Anthropic client reports an API key, because a key bills per token.
+- API billing runs only through a connection you add and assign to a thread or a crew role. CrewKite never falls back to it.
+- Credit spending is a switch on each account, off until you turn it on.
+- Two paid accounts at one provider are your own risk under that provider's terms. [Terms](docs/terms.md#what-crewkite-never-does) says what I checked and when.
+- CrewKite treats a free and a paid Google API project the same, because it cannot see the billing tier. Privacy and data use follow the provider's own policy for your plan or API tier. Those policies differ and change, so check yours.
+- Threads, files and results stay on your computer. A turn sends its message and project context to the provider you picked.
+- CrewKite saves a Google project key in the Mac Keychain when you add one, and a Local token when you turn on Remember.
+
+I built CrewKite to work inside each provider's terms, and it leaves out features I read as breaking them. Terms and usage guidelines are broad, and providers change them often. Roots No Limits LLC does its best to keep CrewKite within them. It can't guarantee that CrewKite always is, or how a provider will apply its terms to your account. Read the current version for your own account and plan before you connect it. [Terms](docs/terms.md) has my reading of each provider and the date.
+
+## Design decisions
+
+Each of these choices costs something. The [decision records](docs/adr/README.md) have the full reasoning.
+
+| I chose to | Because | It costs |
+|------------|---------|----------|
+| [Run official clients](docs/adr/0005-official-clients-on-user-subscriptions.md) | Your plan and sign-in stay between you and the provider | A client update can break a route until I qualify it again |
+| [Keep authority in code](docs/adr/0002-authority-in-deterministic-code.md) | A model should not approve its own edits or raise its own limits | You answer more questions until you set a permission policy |
+| [Write in copies](docs/adr/0008-isolated-writers-local-branch-acceptance.md) | One bad attempt cannot damage your checkout or another thread | Each thread takes disk space, and slices need a combined check after they merge |
+| [Leave unknown usage unknown](docs/adr/0006-route-by-allowance-and-reset-windows.md) | A guessed gauge sends work to an account that has nothing left | A usage stop pauses the thread when a reading is missing |
+| [Recover from saved facts](docs/adr/0007-recover-from-durable-facts.md) | A provider that hits a limit may never write a summary | A handoff waits until the old provider is proven stopped |
+
+I ruled out a quick Windows port. CrewKite relies on POSIX process groups to stop everything a client started, on a Unix socket only your user can open, and on owner and permission checks before any client runs. Windows does each of these differently. The port is in progress, and I will ship it when it enforces what macOS and Linux enforce today.
+
+## Current limits
+
+- The [benchmark](docs/bench.md) has no live results yet, so I make no claim about speed, cost or quality gains.
+- Local has not finished my multi-file coding task repeatably with the 20B model I tested at 8K context.
+- Second accounts stay in Preview until I finish the [live checks](docs/live-acceptance.md). Anthropic API key isolation and the Linux sign-in checks are still open.
+- An Anthropic API sign-in could sign out your Anthropic subscriptions on the same computer. CrewKite guards against it, and I have not tested that guard on the real client.
+- Linux is a preview. Google, task writers, formatting and verification run on macOS only.
+- Windows and Intel Macs have no package. WSL2 is untested.
 
 ## Roadmap
 
-The [roadmap](docs/roadmap.md) tracks work after 1.1.0. Checklist work for loops and report runs are in the build and switched off.
+This list is in rough order. The [roadmap](docs/roadmap.md) has the detail.
 
-- Check the [Google API connection](docs/providers.md#google-api-connection) on a paid project and qualify the full model list for Anthropic.
-- Qualify Grok Build live on macOS and Linux.
-- Windows, once the port above is done.
-- Google on Linux, plus Linux task writers, formatting and verification.
-- Large repository work off the controller's main thread, and per-hunk review for large files.
-- Project notes fetched when a model needs them, and routing that weighs context size beside allowance.
-- Published bench results: tokens, time and checks passed per family on the same tasks. The runner builds the crew configurations on scripted peers, and the live pass is mine to run.
+- The Windows port, next after 1.1.0
+- Live checks for Grok on macOS and Linux, and for Google API on a paid project, which 1.1.0 already supports
+- CrewKite Captain, planned for 1.2. An orchestrator can tell you about every slice in its own plan. With several projects running, you still check each one and put the picture together yourself. Captain will be one thread that oversees all your projects and the work running in them, so you can see everything in flight and steer it from one place. It will be optional, and you will choose which provider runs it
+- Google on Linux
+- Large repository work off the controller's main thread, and per-hunk review for large files
+- Project notes fetched when a model needs them, and routing that weighs context size beside allowance
+- Published benchmark results: tokens, time and checks passed for each provider on the same tasks
 
 ## Why I built it
 
 I build products for underserved niche markets, and I start each one by talking with the people who have the problem. Along the way I kept running into problems in my own workflow that no tool solved.
 
-I work across several AI subscriptions and a local model, because each one is strongest at something different: backend work, frontend and design, or catching defects in review. Using them together on one repository meant separate apps and terminals, watching every usage meter, and writing handoffs by hand. Each new agent reread the whole context, and the style of the work drifted with every switch.
+I work across several AI subscriptions and a local model because each one is strongest at something different. Using them together on one repository meant separate apps and terminals, a usage meter in each, and handoffs I wrote by hand. Each new agent reread the whole context, and the style of the work drifted with every switch.
 
 CrewKite is the controller I wanted: every provider in one thread, held to how I want my work done. Its review methods draw on open-source projects like multi, ADHD and Ponytail, [credited in the docs](docs/credits.md), so you get those ideas without having to find them first.
 
-CrewKite is free and open source. Other people's open-source work has helped me a great deal, and this is my turn to give back. I am measuring efficiency with a benchmark now, and I will not claim gains until the numbers are in. Until then, what I want most is your feedback. My best product decisions have come from real people telling me what they need. Try it, and tell me where it falls short.
+CrewKite is free and open source. Other people's open-source work has helped me a great deal, and this is my turn to give back. What I want most is your feedback. My best product decisions have come from real people telling me what they need. Try it, and [tell me where it falls short](https://github.com/rjk6831/crewkite/issues).
 
 Raymond J. Kraft
 
-## Principles
-
-- Qualify official clients on their supported subscription path. Subscription sign-ins stay with those clients. The packaged Mac app saves a separate Google project key in Keychain. Local can save a token with my permission. CrewKite never falls back to paid API billing on its own.
-- Report usage as observed. A gauge needs a real denominator, a source and a timestamp. Unknown is a valid state.
-- Keep authority in code. Prompts and model output cannot grant permissions, raise limits or accept results.
-- Preserve your source. Writers work in scratch copies. Results land as new local branches only.
-- Keep the core small. Each new mechanism has to serve an enabled requirement or remove demonstrated work.
-
 ## Documentation
 
-- [Preview walkthrough](docs/preview.md)
-- [Uninstall](docs/preview.md#uninstall)
-- [Architecture](docs/architecture.md)
-- [Provider routes](docs/providers.md)
-- [Usage and routing](docs/routing.md)
-- [Continuity and recovery](docs/continuity.md)
-- [Crew and permissions](docs/crew-and-permissions.md)
-- [Terms](docs/terms.md)
-- [Testing approach](docs/testing.md)
-- [Roadmap](docs/roadmap.md)
-- [Releases](docs/releases.md)
-- [Design history](docs/history.md)
-- [Architecture decision records](docs/adr/README.md)
+| Topic | Pages |
+|-------|-------|
+| Using CrewKite | [Preview walkthrough](docs/preview.md) · [CLI guide](apps/cli/README.md) · [Local models](docs/local-models.md) · [Uninstall](docs/preview.md#uninstall) |
+| Accounts and usage | [Provider routes](docs/providers.md) · [Usage and routing](docs/routing.md) · [Terms](docs/terms.md) |
+| Crews and recovery | [Crew and permissions](docs/crew-and-permissions.md) · [Continuity and recovery](docs/continuity.md) |
+| How it is built | [Architecture](docs/architecture.md) · [Decision records](docs/adr/README.md) · [Testing approach](docs/testing.md) · [Design history](docs/history.md) |
+| Releases | [Changelog](CHANGELOG.md) · [Release ledger](docs/releases.md) · [Roadmap](docs/roadmap.md) |
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. The [credits and notices](docs/credits.md) record pinned sources and licenses. CrewKite is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. Report a vulnerability through [SECURITY.md](SECURITY.md), never in a public issue.
+
+## License
+
+CrewKite is licensed under the [Apache License 2.0](LICENSE). [Credits and notices](docs/credits.md) records the pinned sources and their licenses. CrewKite is by Roots No Limits LLC, created by Raymond J. Kraft.

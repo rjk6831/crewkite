@@ -189,7 +189,7 @@ I estimate spend at [standard paid rates](https://aistudio.google.com/docs/prici
 
 With the Google subscription also connected, I can start a new Solo thread in the app. In Crew, under Billing for the whole thread, I choose the Google project. In the composer I open Google, choose Use a model ID and enter `gemini-3.5-flash-lite`. I check the project name beside the mode before sending. Remove in Crew clears the assignment. For a project key alone, I use the CLI.
 
-Keep connected starts on. Restart checks the saved key again. Disconnect keeps the assignment and Keychain item. Run `crewkite connections check <connection-id>` to reconnect. Forget removes both. [Proposed ADR 0080](adr/0080-google-api-session.md) explains the tradeoff. My [signed Mac check](releases.md#version-110-candidate) covered one Free Tier text reply, restart and removal.
+Keep connected starts on. Restart checks the saved key again. Disconnect keeps the assignment and Keychain item. Run `crewkite connections check <connection-id>` to reconnect. Forget removes both. [Proposed ADR 0080](adr/0080-google-api-session.md) explains the tradeoff. My [signed Mac check](releases.md#version-110) covered one Free Tier text reply, restart and removal.
 
 #### Google and your account
 
