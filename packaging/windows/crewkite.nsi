@@ -58,13 +58,20 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !macroend
 
 ; Moves the installed app aside. Windows refuses while any program inside it runs, so this is also
-; the check that CrewKite and its controller have closed.
+; the check that CrewKite and its controller have closed. A program that has just ended can hold the
+; folder a moment longer. The uninstaller itself is one, because it works from a copy of itself.
 !macro MoveAside
+  StrCpy $2 0
   ${Do}
     ClearErrors
     Rename "$INSTDIR" "$INSTDIR.old"
     ${IfNot} ${Errors}
       ${ExitDo}
+    ${EndIf}
+    ${If} $2 < 20
+      IntOp $2 $2 + 1
+      Sleep 250
+      ${Continue}
     ${EndIf}
     ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "CrewKite is still running. Quit it, then choose Retry." /SD IDCANCEL IDCANCEL`
       !insertmacro RemoveFolder "$INSTDIR.new"

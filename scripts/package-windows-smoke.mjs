@@ -161,8 +161,7 @@ assert.equal(spawnSync(join(installed, 'Uninstall.exe'), ['/S'], { cwd: tmpdir()
 const listed = () => spawnSync('reg', ['query', uninstallKey]).status === 0;
 for (let wait = 0; wait < 60 && listed(); wait++)
   await new Promise((done) => setTimeout(done, 1000));
-assert.equal(listed(), false);
-for (const path of [installed, `${installed}.old`, shortcut])
-  assert.equal(existsSync(path), false, path);
+const left = [installed, `${installed}.old`, shortcut].filter((path) => existsSync(path));
+assert.deepEqual({ listed: listed(), left }, { listed: false, left: [] });
 assert.equal(readFileSync(marker, 'utf8'), 'kept');
 console.log('Windows package check passed.');
