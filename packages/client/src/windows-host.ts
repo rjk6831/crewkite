@@ -12,13 +12,23 @@ const HELPER = 'crewkite-host.exe';
 const INSPECT_MS = 5_000;
 const ALREADY_EXISTS = 17;
 
+let bundledRuntime: string | undefined;
+/**
+ * The desktop's main process is one built file, away from the runtime this module sits in. It names
+ * the runtime it belongs to before it checks any path.
+ */
+export function findWindowsHelperIn(runtime: string): void {
+  bundledRuntime = runtime;
+}
+
 /** The packaged helper sits in `bin`. A source checkout builds it into `out`. */
 export function windowsHostHelper(): string {
-  const root = fileURLToPath(new URL('../../../', import.meta.url));
-  for (const folder of ['bin', 'out']) {
-    const path = join(root, folder, HELPER);
-    if (existsSync(path)) return path;
-  }
+  const roots = [fileURLToPath(new URL('../../../', import.meta.url)), bundledRuntime];
+  for (const root of roots)
+    for (const folder of root ? ['bin', 'out'] : []) {
+      const path = join(root as string, folder, HELPER);
+      if (existsSync(path)) return path;
+    }
   throw new Error(
     'The CrewKite Windows helper is missing. From source, build it with pnpm windows:helper.',
   );

@@ -24,7 +24,7 @@ import {
   verifyRuntimeIntegrity,
 } from '@crewkite/client/node';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
-import { windowsEnvironment } from '@crewkite/client/windows-host';
+import { findWindowsHelperIn, windowsEnvironment } from '@crewkite/client/windows-host';
 import type { DesktopNotice, RuntimeManifest } from '@crewkite/contracts';
 import { prepareStateDirectory } from '../../../../scripts/demo-state.ts';
 import { sourceDesktopState } from '../../../../scripts/desktop-state.ts';
@@ -104,6 +104,7 @@ export function resolveRuntime(
   let arch: string;
   if (existsSync(join(appRoot, 'runtime'))) {
     root = contained(appRoot, join(appRoot, 'runtime'));
+    findWindowsHelperIn(root);
     stateRoots = [dirname(appRoot)];
     const verified = verifyRuntimeIntegrity(root);
     const manifest = verified.manifest;
@@ -132,6 +133,7 @@ export function resolveRuntime(
   } else {
     requireState();
     root = realpathSync(resolve(appRoot, '../..'));
+    findWindowsHelperIn(root);
     // `pnpm desktop` names the state root of the person's own CrewKite home and runs the real
     // controller. Its state never sits in this checkout's internal folder, which the demo uses.
     const ownState = environment.CREWKITE_SOURCE_STATE_ROOT;

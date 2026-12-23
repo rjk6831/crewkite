@@ -122,7 +122,8 @@ export function pushGone(
 ) {
   if (group === null) return true;
   try {
-    signal(-group, 0);
+    // A group on Windows is named by its holder, which leaves last.
+    signal(process.platform === 'win32' ? group : -group, 0);
     return false;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
