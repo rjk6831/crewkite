@@ -197,6 +197,83 @@ test('a loop, an option, a module and a task crate name what a check runs', () =
     assert.deepEqual(runs(files, [command]), paths, command);
 });
 
+test('a package of the project is followed by the names a check calls it', () => {
+  const files = {
+    'packages/check/package.json': JSON.stringify({ name: '@acme/check', bin: 'src/index.js' }),
+    'packages/check/src/index.js': "import './rules.js';\n",
+    'packages/check/src/rules.js': '',
+    'packages/size/package.json': JSON.stringify({
+      name: 'acme-size',
+      bin: { 'size-it': './dist/cli.js', 'size-all': 'src/all.js' },
+    }),
+    'packages/size/src/cli.ts': '',
+    'packages/size/src/all.js': '',
+    'packages/lint/package.json': JSON.stringify({
+      name: '@acme/lint',
+      main: './dist/index.js',
+      exports: {
+        '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+        './*': './src/rules/*.ts',
+      },
+    }),
+    'packages/lint/src/index.ts': '',
+    'packages/lint/src/rules/no-any.ts': '',
+    'packages/lint/src/other.ts': '',
+    'packages/plugin/package.json': JSON.stringify({ name: 'eslint-plugin-acme' }),
+    'packages/plugin/index.js': '',
+    'packages/more/package.json': JSON.stringify({
+      name: 'more',
+      directories: { bin: 'commands' },
+    }),
+    'packages/more/commands/more-checks': '',
+    'packages/shop/package.json': JSON.stringify({ name: '@acme/shop', main: 'src/shop.ts' }),
+    'packages/shop/src/shop.ts': '',
+  };
+  const check = ['packages/check/src/index.js'];
+  const lint = ['packages/lint/src/index.ts', 'packages/lint/src/rules/no-any.ts'];
+  for (const [command, paths] of [
+    ['check --all', check],
+    ['npx check', check],
+    ['pnpm exec check --all', check],
+    ['CI=1 yarn check', check],
+    ['npx @acme/check@latest', check],
+    ['./node_modules/.bin/check src', check],
+    ['node node_modules/@acme/check/src/rules.js', ['packages/check/src/rules.js']],
+    ['size-it && size-all', ['packages/size/src/all.js', 'packages/size/src/cli.ts']],
+    ['more-checks', ['packages/more/commands/more-checks']],
+    ['node --import @acme/lint --test', lint],
+    ['eslint --plugin acme src', ['packages/plugin/index.js']],
+    // A package under test is what the checks judge.
+    ['pnpm --filter @acme/check test', []],
+    ['pnpm --filter=@acme/shop build', []],
+    ['echo checked', []],
+  ] as const)
+    assert.deepEqual(
+      runs(files, [command]).filter((path) => !path.endsWith('package.json')),
+      paths,
+      command,
+    );
+  for (const [setting, paths] of [
+    ["import rules from '@acme/lint';", lint],
+    ["export default { plugins: ['acme'] };", ['packages/plugin/index.js']],
+    ["export default { extends: ['plugin:@acme/lint/recommended'] };", lint],
+    ["import { other } from '@acme/lint/src/other';", ['packages/lint/src/other.ts']],
+    ["import { total } from 'elsewhere';", []],
+  ] as const)
+    assert.deepEqual(
+      runs({ ...files, 'eslint.config.mjs': setting }).filter((path) => !path.endsWith('.json')),
+      paths,
+      setting,
+    );
+  // A script of the project may start it as a child.
+  assert.deepEqual(
+    runs({ ...files, 'scripts/all.mjs': "spawnSync('check', ['--all']); // size-it later\n" }, [
+      'node scripts/all.mjs',
+    ]),
+    [...check, 'scripts/all.mjs'],
+  );
+});
+
 test('a new file that takes the place a check looks at first counts', () => {
   const files = { 'scripts/check/index.js': '' };
   assert.deepEqual(runs(files, ['node scripts/check'], ['scripts/check.js']), ['scripts/check.js']);

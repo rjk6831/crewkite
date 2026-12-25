@@ -55,6 +55,8 @@ const RULES = /\s--rulesdir[\s=]+["']?([^\s"';&|]+)/g;
 const LOOP = /\bfor\s+(\w+)\s+in\s+([^;\n]+)[;\n]([\s\S]{0,1000}?)\bdone\b/g;
 const FOLDER =
   /(?:working-directory:|(?:^|[\s;&|(])(?:cd|pushd|-C)|--(?:prefix|cwd|dir|directory|chdir))[\s=]+["']?([^\s"';&|)]+)/gm;
+/** The packages a runner goes through, which are where it works and not what it runs. */
+const FILTERS = /(?:^|\s)(?:--(?:filter|workspace|scope|project)|-[Fw])(?:=|\s+)["']?[^\s"']+/g;
 const RUNNER =
   /(?:^|[\s;&|("'`])(?:npm|npx|pnpm|yarn|bun|turbo|nx|lerna|rush|moon|npm-run-all2?|run-[sp]|node\s+--run)\b([^\n;&|)]*)/gm;
 /** Scripts a package manager runs by itself around an install. */
@@ -143,6 +145,10 @@ class Names {
         );
   }
 
+  exact(path: string): string[] {
+    return this.at(path, true);
+  }
+
   /** The files a program's name with an open part may stand for. */
   matching(word: string, folders: readonly string[]): string[] {
     const path = asPath(word);
@@ -164,20 +170,106 @@ class Names {
   }
 }
 
+type Fields = Record<string, unknown>;
+const strings = (value: unknown): string[] =>
+  typeof value === 'string'
+    ? [value]
+    : value && typeof value === 'object'
+      ? Object.values(value).flatMap(strings)
+      : [];
+/** Folders a build writes to. What stands there comes from a file of the same name in the source. */
+const BUILT = /^(?:(?:dist|build|lib|out|output|esm|cjs)\/)+/;
+/** The part of a name that says which tool it is for: `eslint-plugin-acme` is `acme` to eslint. */
+const ROLE =
+  /(^|\/)[a-z]+-(?:plugin|config|preset|environment|runner|reporter|resolver|formatter|parser|transform(?:er)?)(?:-|$)/;
+
+/**
+ * The project's own packages by the names a check calls them. An install links each under its name,
+ * so `acme-check` in a script or `@acme/lint` in a setting is a file of the project.
+ */
+class Packages {
+  private readonly names: Names;
+  private readonly programs = new Map<string, Set<string>>();
+  private readonly modules = new Map<string, { folder: string; entries: string[] }>();
+  constructor(names: Names, manifests: ReadonlyMap<string, Fields>) {
+    this.names = names;
+    for (const [path, fields] of manifests) {
+      const folder = folderOf(path);
+      const name = typeof fields.name === 'string' ? fields.name : null;
+      const bins: [string, string][] =
+        typeof fields.bin === 'string'
+          ? name
+            ? [[posix.basename(name), fields.bin]]
+            : []
+          : Object.entries(fields.bin ?? {}).filter(([, file]) => typeof file === 'string');
+      const [kept] = strings((fields.directories as Fields | undefined)?.bin);
+      const folderOfBins = kept && names.under(posix.join(folder, kept));
+      for (const file of folderOfBins || []) this.add(posix.basename(file), [file]);
+      for (const [command, file] of bins) {
+        const files = this.files(folder, file);
+        this.add(command, files);
+        if (name) this.add(name, files);
+      }
+      if (!name) continue;
+      const written = [fields.main, fields.module, fields.exports].flatMap(strings);
+      const entries = (written.length ? written : ['index']).flatMap((file) =>
+        this.files(folder, file),
+      );
+      this.modules.set(name, { folder, entries });
+      const short = name.replace(ROLE, '$1').replace(/\/$/, '');
+      if (short && !this.modules.has(short)) this.modules.set(short, { folder, entries });
+    }
+  }
+
+  private add(name: string, files: readonly string[]) {
+    const known = this.programs.get(name) ?? new Set();
+    for (const file of files) known.add(file);
+    this.programs.set(name, known);
+  }
+
+  /** The file a manifest names, or the source it is built from. */
+  private files(folder: string, file: string): string[] {
+    if (file.includes('*')) return this.names.matching(file, [folder]);
+    const at = this.names.exact(posix.join(folder, file));
+    if (at.length) return at;
+    const built = stem(posix.normalize(file).replace(BUILT, '')).replace(/\.d$/, '');
+    return ['src', 'source', '.'].flatMap((place) =>
+      this.names.exact(posix.join(folder, place, built)),
+    );
+  }
+
+  /** The files behind a command, or behind a package that a runner such as npx is given. */
+  program(word: string): readonly string[] {
+    return [...(this.programs.get(installed(word)) ?? [])];
+  }
+
+  /** What an import of one of these packages reads, by its name or by a path inside it. */
+  module(word: string): string[] {
+    const name = installed(word).replace(/^plugin:/, '');
+    for (let end = name.length; end > 0; end = name.lastIndexOf('/', end - 1)) {
+      const found = this.modules.get(name.slice(0, end));
+      if (!found) continue;
+      const inside = this.names.exact(posix.join(found.folder, name.slice(end + 1)));
+      return inside.length && end < name.length ? inside : found.entries;
+    }
+    return [];
+  }
+}
+/** The name in a path into node_modules, or in a word with a version such as `acme-check@2`. */
+const installed = (word: string) =>
+  word
+    .replace(/^.*\bnode_modules\/(?:\.bin\/)?/, '')
+    .replace(/(?<=[^/])@[^@/]*$/, '')
+    .replace(/\.cmd$/, '');
+
 type Text = { text: string; folder: string; kind: 'commands' | 'source' | 'settings' };
 
 /** The scripts of every package.json by name, and the settings of tools that it holds. */
-function packagePrograms(manifests: ReadonlyMap<string, string>) {
+function packagePrograms(manifests: ReadonlyMap<string, Fields>) {
   const scripts = new Map<string, Text[]>();
   const settings: Text[] = [];
-  for (const [path, body] of manifests) {
+  for (const [path, fields] of manifests) {
     const folder = folderOf(path);
-    let fields: Record<string, unknown>;
-    try {
-      fields = JSON.parse(body) ?? {};
-    } catch {
-      continue;
-    }
     const listed = fields.scripts;
     for (const [name, text] of Object.entries(listed && typeof listed === 'object' ? listed : {}))
       if (typeof text === 'string')
@@ -213,8 +305,18 @@ export function checkFiles(
     (path) => posix.basename(path) === 'package.json' && !INSTALLED.test(path),
   );
   if (manifests.length > MOST_FILES) return { files, whole: false };
-  const { scripts, settings } = packagePrograms(project.read(manifests));
+  const fields = new Map(
+    [...project.read(manifests)].flatMap(([path, body]): [string, Fields][] => {
+      try {
+        return [[path, JSON.parse(body) ?? {}]];
+      } catch {
+        return [];
+      }
+    }),
+  );
+  const { scripts, settings } = packagePrograms(fields);
   const names = new Names([...project.paths, ...changed]);
+  const packages = new Packages(names, fields);
   const base = new Set(project.paths);
   const targets = Map.groupBy(
     project.paths.filter((path) => TARGETS.test(posix.basename(path))),
@@ -257,6 +359,12 @@ export function checkFiles(
       ...words(INTERPRETER, plain).flatMap(programs),
       ...words(MODULE, plain).map((name) => name.replaceAll('.', '/')),
     ];
+    // A command of a package of the project. In source it stands as text of its own, for a spawn.
+    const called = source
+      ? words(/["'`]([\w@][\w@./-]*)["'`]/g, plain)
+      : plain.replace(FILTERS, ' ').split(/[\s;&|()"'`=,<>[\]{}]+/);
+    for (const word of new Set(called)) take(packages.program(word));
+    if (!source) for (const word of new Set(run)) take(packages.module(word));
     // Source holds prose and names of its own, so a bare word there is no program.
     for (const word of new Set(source ? run.filter((word) => /[/.]/.test(word)) : run))
       take([...names.find(word, folders, true), ...names.matching(word, folders)]);
@@ -268,12 +376,13 @@ export function checkFiles(
         ...words(IMPORTED, plain),
         ...words(LOADED, plain).flatMap((value) => value.split(/[\s"'`,[\]{}()=]+/)),
       ])) {
-        take(names.find(word, [folder], true));
+        take([...names.find(word, [folder], true), ...packages.module(word)]);
         if (/^\w+(?:\.\w+)+$/.test(word))
           take(names.find(word.replaceAll('.', '/'), [folder], true));
       }
     if (!source) {
-      for (const word of words(OPTION, plain)) take(names.find(word, folders, true));
+      for (const word of words(OPTION, plain))
+        take([...names.find(word, folders, true), ...packages.module(word)]);
       for (const word of words(RULES, plain)) take(names.under(asPath(word) ?? 'none'));
       for (const word of looped(text))
         take([...names.find(word, folders, false), ...names.matching(word, folders)]);
@@ -285,10 +394,10 @@ export function checkFiles(
     // Any other name counts unless it is plain work, which the checks are there to judge.
     for (const word of new Set(plain.split(/[\s;&|()"'`=,<>:#]+/)))
       take(names.find(word, folders, word.includes('/')).filter((path) => !isPlainWork(path)));
-    const called = words(RUNNER, plain).flatMap((rest) => rest.split(/[\s"',]+/).filter(Boolean));
-    if (!called.length) return;
-    if (called.includes('t')) called.push('test');
-    const asked = called.flatMap((word) => {
+    const given = words(RUNNER, plain).flatMap((rest) => rest.split(/[\s"',]+/).filter(Boolean));
+    if (!given.length) return;
+    if (given.includes('t')) given.push('test');
+    const asked = given.flatMap((word) => {
       const pattern = open(word);
       return pattern ? [...scripts.keys()].filter((name) => pattern.test(name)) : word;
     });
