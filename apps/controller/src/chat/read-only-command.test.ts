@@ -21,6 +21,7 @@ test('a read-only command runs without a question only when every path stays in 
   // A link inside the copy that leads out of it, at the root and in a folder.
   symlinkSync(join(outside, 'secret.txt'), join(scratch, 'leak.txt'));
   symlinkSync(outside, join(scratch, 'src', 'out'));
+  writeFileSync(join(scratch, '--pre=run'), 'x\n');
   // The Windows path has backslashes, which only quotes carry through a shell.
   const inside = join(scratch, 'src', 'app.ts');
   const absolute = process.platform === 'win32' ? `'${inside}'` : inside;
@@ -66,6 +67,30 @@ test('a read-only command runs without a question only when every path stays in 
     ['a shell in the copy, absolute', { command: `${join(scratch, 'bash')} -c 'ls'` }, false],
     ['the shell of the machine', { command: "/bin/bash -lc 'ls src'" }, true],
     ['a folder outside', { command: 'ls', cwd: outside }, false],
+    // A line runs without a question when each of its commands would.
+    ['commands joined', { command: 'rg -n x src | head -5 && ls; wc -l src/app.ts' }, true],
+    ['one of them writes', { command: 'rg -n x src | tee out.txt' }, false],
+    ['one of them outside', { command: `ls && cat ${MEMORY}` }, false],
+    ['left in the background', { command: 'ls & cat src/app.ts' }, false],
+    ['errors dropped', { command: 'grep -rn x src 2>/dev/null' }, true],
+    ['a file written', { command: 'cat src/app.ts > src/new.ts' }, false],
+    ['a pattern in the script of a shell', { command: 'bash -c "ls "*' }, false],
+    ['a comment', { command: "ls # don't\ncat leak.txt '" }, false],
+    ['a program by its zsh path', { command: 'rg x =ls' }, false],
+    // The shell replaces a pattern with names, so it counts as each of them.
+    ['a pattern', { command: 'wc -l src/*.ts' }, true],
+    ['a pattern that fits a link', { command: 'cat le*' }, false],
+    ['a pattern through folders', { command: 'cat s*/app.ts' }, true],
+    ['a pattern through a linked folder', { command: 'cat src/*/secret.txt' }, false],
+    ['a pattern that fits a flag', { command: 'rg x *' }, false],
+    // The text a search looks for names no path. A word after a flag that names the text does.
+    ['a route', { command: 'rg -n "/api/users" src' }, true],
+    ['a route after a flag', { command: "rg -g '*.ts' '/api/users' src" }, true],
+    ['a file after a route', { command: `rg '/api/users' ${MEMORY}` }, false],
+    ['a file after the text flag', { command: `rg -e x ${MEMORY}` }, false],
+    ['a file after a count', { command: `grep -C 3 ${MEMORY}` }, false],
+    ['lines by their text', { command: "sed -n '/^function x/,/^}/p' src/app.ts" }, true],
+    ['sed reading a file', { command: `sed -n '/x/r ${MEMORY}' src/app.ts` }, false],
   ];
   for (const [name, input, allowed] of rows)
     assert.equal(readOnlyCommand(input, scratch), allowed, name);
@@ -85,6 +110,10 @@ test('a read-only command runs without a question only when every path stays in 
     outsidePaths({ command: "/bin/zsh -lc 'rg --files src && sed -n 1,5p src/app.ts'" }, scratch),
     [],
   );
+  // A review that searches for a route goes on. One that opens the same path stops.
+  assert.deepEqual(outsidePaths({ command: `/bin/zsh -lc 'rg "/etc/x" src'` }, scratch), []);
+  assert.deepEqual(outsidePaths({ command: `/bin/zsh -lc 'cat "/etc/x"'` }, scratch), ['/etc/x']);
+  assert.deepEqual(outsidePaths({ command: "ls; bash -c 'cat /etc/x'" }, scratch), ['/etc/x']);
 });
 
 test('git counts as read-only only while the copy holds no repository of its own', (t) => {
@@ -119,6 +148,7 @@ test('a read-only turn on the wide sandbox runs only commands that stay in the c
   const cwd = join(root, 'scratch');
   mkdirSync(join(cwd, 'src'), { recursive: true });
   writeFileSync(join(cwd, 'src', 'app.ts'), 'x\n');
+  symlinkSync(root, join(cwd, 'src', 'my link'));
   const rows: [string, boolean][] = [
     ['cat src/app.ts | head -3', true],
     [`/bin/zsh -lc "sed -n '1,5p' src/app.ts && ls *.json"`, true],
@@ -134,6 +164,13 @@ test('a read-only turn on the wide sandbox runs only commands that stay in the c
     ['file -f src/app.ts', false],
     ['tree -l', false],
     [`${join(cwd, 'bash')} -c 'ls'`, false],
+    ['find . -name \\*.ts', true],
+    ["rg 'x$' src", true],
+    ["ls 'src/my link'", false],
+    ['ls src/my*', false],
+    ['diff src/app.ts src/app.ts', true],
+    ['diff src src', false],
+    ['>/dev/null', false],
   ];
   for (const [command, allowed] of rows)
     assert.equal(scratchCommand({ command, cwd }, cwd), allowed, command);

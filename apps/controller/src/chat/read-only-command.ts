@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { programName } from '@crewkite/client/windows-host';
 import { bareRepository } from '../host/git-ceiling.ts';
@@ -9,9 +9,21 @@ import { scratchPath } from './local-tools.ts';
 // absolute path, `..` or a link that leads out, goes to the thread's policy.
 
 // Commands Balanced and Glide run without asking. Each reads files and changes nothing. sed
-// counts only as `sed -n` with a line range to print.
-const READ_ONLY_COMMANDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'find']);
-const SED_PRINT = /^(\d+|\$)(,(\d+|\$))?p$/;
+// counts only as `sed -n` with lines to print, by number or by the text in them, and git only with a reading subcommand.
+const READ_ONLY_COMMANDS = new Set([
+  'ls',
+  'cat',
+  'head',
+  'tail',
+  'wc',
+  'rg',
+  'grep',
+  'find',
+  'sed',
+  'git',
+]);
+const SED_LINE = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\[^\n])+/)`;
+const SED_PRINT = new RegExp(`^${SED_LINE}(?:,${SED_LINE})?p$`);
 // A client can wrap the command in a shell. The script inside is read by the same rules.
 const SHELLS = new Set(['sh', 'bash', 'zsh']);
 const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show']);
@@ -28,9 +40,37 @@ const VARIABLE = windows ? /\$|%[^%]+%/ : /\$/;
 const SHELL_PLACE = /,|%|^[^:]{2,}:|^[^a-z]:/i;
 // `C:file` starts from the folder that drive was last left in, which nothing here can see.
 const DRIVE_FOLDER = /^[a-z]:(?![\\/])/i;
-// A piece of a word the read-only commands accept: plain characters, or a quoted part the shell
-// passes on as it stands. No globs, variables, substitutions or escapes outside quotes.
-const WORD_PIECE = /^(?:[A-Za-z0-9._/=:,+@%-]+|'[^'\n]*'|"[^"$`\\!\n]*")/;
+
+/** A word as the shell hands it to a program. The shell replaces a pattern with the names it fits. */
+type Word = { text: string; pattern: boolean };
+
+// The only pieces a command line may hold. Anything else, such as a variable, a substitution, a
+// home folder, a brace list, a comment or a file written to, is left to the person.
+const PLAIN = /^[\w./:,+@%=-]+/;
+const SINGLE = /^'([^'\n]*)'/;
+// The Windows shell ends a quoted part at a quote after a backslash, and other shells do not.
+const DOUBLE = windows ? /^"((?:[^"$`\\\n]|\\(?!["$`\\\n]))*)"/ : /^"((?:[^"$`\\\n]|\\[^\n])*)"/;
+const ESCAPED = windows ? null : /^\\([^\n])/;
+const PATTERN = /^(?:[*?]|\[[\w.-]+\])/;
+// Output that is dropped, or joined to the other output.
+const DROPPED = /^(?:[12]?>>?[ \t]*\/dev\/null|[12]>&[12])(?=[\s;|&]|$)/;
+const BETWEEN = /^(?:&&|\|\||[;|\n])/;
+const PATTERN_MARK = /[*?[]/;
+/** More names than this under one pattern go to the person, so a check stays quick. */
+const PATTERN_NAMES = 5000;
+
+// The flags of rg and grep that leave the search text where it is: alone, or with the next word.
+const LONG_ALONE =
+  '--(?:hidden|no-ignore|no-heading|heading|ignore-case|smart-case|line-number|fixed-strings|word-regexp|count|files-with-matches|json|recursive|colou?r|(?:colou?r|include|exclude|exclude-dir|glob|iglob|type|context|max-count|sort)=.*)';
+const searchFlags = (alone: string, takesNext: string) => ({
+  alone: new RegExp(`^(?:-[${alone}]+|-[${alone}]*[ABCm]\\d+|${LONG_ALONE})$`),
+  takesNext: new RegExp(`^(?:-[${alone}]*${takesNext})$`),
+});
+const SEARCH_FLAGS: Record<string, ReturnType<typeof searchFlags>> = {
+  rg: searchFlags('acFHiIlnNoPqsSuUvwx', '[ABCgtTm]|--(?:glob|iglob|type|context|max-count|sort)'),
+  // The number after -C can be left out in the grep of macOS, so a next word may be the text.
+  grep: searchFlags('acEFGhHiIlnoqrsvwx', '[ABm]'),
+};
 
 /**
  * A path inside the scratch copy by the rules the Local tools use: no `..`, nothing in `.git`, and
@@ -58,15 +98,19 @@ function pathParts(word: string): string[] {
 }
 
 /**
- * True for one command from the read-only set that stays in the scratch copy. Any shell operator,
- * substitution or redirect could chain a second command, so those go to the person, and so does
- * an argument that points outside the copy or a flag that writes or runs something.
+ * True for a command line whose every command is from the read-only set and stays in the scratch
+ * copy. A line CrewKite cannot read word for word goes to the person, and so does an argument that
+ * points outside the copy or a flag that writes or runs something.
  */
-export function readOnlyCommand(input: unknown, scratch: string): boolean {
+export const readOnlyCommand = (input: unknown, scratch: string): boolean =>
+  readsInside(input, scratch, READ_ONLY_COMMANDS);
+
+function readsInside(input: unknown, scratch: string, programs: ReadonlySet<string>): boolean {
   const call = commandOf(input);
-  if (!call) return false;
-  if (call.cwd !== null && !inScratch(scratch, call.cwd)) return false;
-  return readOnlyWords(shellWords(call.command), scratch, folderOf(scratch, call.cwd), true);
+  if (!call || (call.cwd !== null && !inScratch(scratch, call.cwd))) return false;
+  const folder = folderOf(scratch, call.cwd);
+  const commands = shellCommands(call.command, scratch);
+  return !!commands?.every((words) => commandInside(words, scratch, folder, programs));
 }
 
 /** The command line and folder a client sends, by either spelling of the field names. */
@@ -95,7 +139,7 @@ const folderOf = (scratch: string, cwd: string | null) =>
 const FOLLOWS: Record<string, RegExp> = {
   rg: /^(--follow$|-[A-Za-z]*[Lz])/,
   find: /^(-[EHLPXdsx]*[HL][EHLPXdsx]*$|-follow$|-files0-from$)/,
-  grep: /^-[A-Za-z]*R/,
+  grep: /^-[A-Za-z]*[RS]/,
   ls: /^-[A-Za-z]*L/,
   du: /^-[A-Za-z]*[HLD]/,
   tree: /^-[A-Za-z]*[lo]/,
@@ -160,28 +204,94 @@ function wordInside(word: string, scratch: string, folder: string): boolean {
   );
 }
 
-function readOnlyWords(
-  words: string[] | null,
+/**
+ * Whether every name a pattern can stand for stays in the copy. The pattern counts as every name
+ * that starts and ends the way it does, so each shell's own rules fit inside that. A name with a
+ * leading dash would reach the program as a flag.
+ */
+function patternInside(pattern: string, scratch: string, folder: string): boolean {
+  const parts = pattern.split('/');
+  const first = parts.findIndex((part) => PATTERN_MARK.test(part));
+  // shortcut: `**` goes to the person. Walk the folders below when a turn often needs it.
+  if (parts.some((part) => part === '..' || part.includes('**') || /^\.+[*?[]/.test(part)))
+    return false;
+  let folders = [resolve(folder, pattern.startsWith('/') ? '/' : '', ...parts.slice(0, first))];
+  let seen = 0;
+  try {
+    for (const [at, part] of parts.slice(first).entries()) {
+      const start = part.split(PATTERN_MARK)[0].toLowerCase();
+      const end = (part.split(/[*?\]]/).at(-1) ?? '').toLowerCase();
+      const next: string[] = [];
+      for (const from of folders) {
+        if (!inScratch(scratch, from)) return false;
+        const names = readdirSync(from).filter((name) => {
+          const lower = name.toLowerCase();
+          return lower.startsWith(start) && lower.endsWith(end);
+        });
+        seen += names.length;
+        if (seen > PATTERN_NAMES) return false;
+        if (first + at === 0 && names.some((name) => name.startsWith('-'))) return false;
+        next.push(...names.map((name) => join(from, name)));
+      }
+      if (!next.every((path) => inScratch(scratch, path))) return false;
+      folders = next.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory());
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Where rg or grep takes the text to search for, or -1. That word names no path, whatever it holds.
+ * It counts only when every flag is one known here, since a flag can name the text itself or take
+ * the next word, and then this word would be a path.
+ */
+function searchText(program: string, words: readonly Word[]): number {
+  const flags = SEARCH_FLAGS[program];
+  if (!flags || words.some((word) => word.pattern)) return -1;
+  let found = -1;
+  for (let at = 0; at < words.length; at++) {
+    const { text } = words[at];
+    if (!text.startsWith('-')) {
+      if (found < 0) found = at;
+    } else if (flags.takesNext.test(text)) at++;
+    else if (!flags.alone.test(text)) return -1;
+  }
+  return found;
+}
+
+/** Where a program takes text that names no path: what a search looks for, or the lines sed prints. */
+const textAt = (program: string, words: readonly Word[]): number =>
+  program === 'sed' && sedPrints(words.map((word) => word.text)) ? 1 : searchText(program, words);
+
+/** Whether one command is from the given programs, only reads and names only paths in the copy. */
+function commandInside(
+  [first, ...words]: readonly Word[],
   scratch: string,
   folder: string,
-  outer: boolean,
+  programs: ReadonlySet<string>,
 ): boolean {
-  if (!words?.length) return false;
-  const [program, ...rest] = words;
-  if (
-    outer &&
-    hostShell(program, scratch) &&
-    rest.length === 2 &&
-    (rest[0] === '-c' || rest[0] === '-lc')
-  )
-    return readOnlyWords(shellWords(rest[1]), scratch, folder, false);
-  const inside = (word: string) => wordInside(word, scratch, folder);
-  if (program === 'sed') return sedPrints(rest) && rest.length > 2 && rest.slice(2).every(inside);
-  if (program === 'git') {
-    if (!READ_ONLY_GIT.has(rest[0] ?? '') || repositoryInside(scratch, folder)) return false;
-  } else if (!READ_ONLY_COMMANDS.has(program)) return false;
-  return rest.every((word) => !refusedFlag(program, word) && inside(word));
+  const program = first.text;
+  if (first.pattern || !programs.has(program)) return false;
+  const rest = words.map((word) => word.text);
+  if (program === 'sed' && !sedPrints(rest)) return false;
+  if (program === 'git' && (!READ_ONLY_GIT.has(rest[0]) || repositoryInside(scratch, folder)))
+    return false;
+  // diff reads through the links in a folder it is given.
+  if (program === 'diff' && rest.some((word) => isFolder(resolve(folder, word)))) return false;
+  const text = textAt(program, words);
+  return words.every(
+    (word, at) =>
+      (at === text && !word.pattern) ||
+      (!refusedFlag(program, word.text) &&
+        wordInside(word.text, scratch, folder) &&
+        (!word.pattern || patternInside(word.text, scratch, folder))),
+  );
 }
+
+const isFolder = (path: string) =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
 /**
  * The paths a command line names outside the scratch copy, in any command it runs, so a turn
@@ -196,6 +306,18 @@ export function outsidePaths(input: unknown, scratch: string): string[] {
   const found = new Set<string>();
   if (call.cwd !== null && !inScratch(scratch, call.cwd)) found.add(call.cwd);
   const folder = folderOf(scratch, call.cwd);
+  // In a line CrewKite reads word for word, the text a search looks for names no path. A route such
+  // as `/api/users` is one, and a review that searches for it goes on.
+  const commands = shellCommands(call.command, scratch);
+  if (commands?.every(([program]) => SCRATCH_PROGRAMS.has(program.text))) {
+    for (const [program, ...words] of commands) {
+      const text = textAt(program.text, words);
+      for (const [at, { text: word }] of words.entries())
+        if (at !== text && (NAMES_PATH.test(word) || word === '..'))
+          if (!wordInside(word, scratch, folder)) found.add(word);
+    }
+    return [...found];
+  }
   const visit = (line: string) => {
     for (const segment of line.split(/[;&|()\n`]+|\$\(/)) {
       const words = segment.replace(/[<>]/g, ' ').match(/"[^"]*"|'[^']*'|[^\s"']+/g);
@@ -222,37 +344,69 @@ export function outsidePaths(input: unknown, scratch: string): string[] {
 }
 
 /**
- * The words the shell hands the program, or null when the command holds anything the shell
- * would act on: an operator, a redirect, a glob, a variable or an escape outside quotes.
+ * The commands of a line, each as the words the shell hands its program, or null when the line
+ * holds anything CrewKite does not read the way every shell does. A client can wrap the line in a
+ * shell of the machine. The wrapper is taken off once.
  */
-function shellWords(command: string): string[] | null {
-  const words: string[] = [];
-  let word: string | null = null;
-  let rest = command.trim();
+function shellCommands(line: string, scratch: string): Word[][] | null {
+  const commands = lineWords(line);
+  const [shell, flag, script, ...more] = commands?.length === 1 ? commands[0] : [];
+  if (!script || more.length || !hostShell(shell.text, scratch)) return commands;
+  // Outside the quotes, a pattern would put a file name into the script.
+  if (script.pattern || (flag.text !== '-c' && flag.text !== '-lc')) return null;
+  return lineWords(script.text);
+}
+
+function lineWords(line: string): Word[][] | null {
+  const commands: Word[][] = [];
+  let words: Word[] = [];
+  let word: Word | null = null;
+  let rest = line;
+  /** The next piece of the line, taken off it, or null when it does not start with one. */
+  const take = (piece: RegExp | null) => {
+    const found = piece?.exec(rest) ?? null;
+    if (found) rest = rest.slice(found[0].length);
+    return found;
+  };
+  const endWord = () => {
+    if (word) words.push(word);
+    word = null;
+  };
+  const add = (text: string, pattern = false) => {
+    word = { text: (word?.text ?? '') + text, pattern: pattern || word?.pattern === true };
+  };
   while (rest) {
-    const space = /^[ \t]+/.exec(rest);
-    if (space) {
-      if (word !== null) words.push(word);
-      word = null;
-      rest = rest.slice(space[0].length);
+    if (take(/^[ \t]+/)) {
+      endWord();
       continue;
     }
-    const piece = WORD_PIECE.exec(rest)?.[0];
-    if (!piece) return null;
-    const quoted = piece.startsWith("'") || piece.startsWith('"');
-    word = (word ?? '') + (quoted ? piece.slice(1, -1) : piece);
-    rest = rest.slice(piece.length);
+    // A redirect with no command starts a program of its own in zsh.
+    if (!word && words.length && take(DROPPED)) continue;
+    if (take(BETWEEN)) {
+      endWord();
+      if (words.length) commands.push(words);
+      words = [];
+      continue;
+    }
+    // zsh reads a leading `=` as the path of the program it names.
+    if (!word && rest.startsWith('=')) return null;
+    const plain = take(PLAIN) ?? take(SINGLE) ?? take(ESCAPED);
+    const quoted = plain ? null : take(DOUBLE);
+    const pattern = plain || quoted ? null : take(PATTERN);
+    if (plain) add(plain[1] ?? plain[0]);
+    else if (quoted) add(quoted[1].replace(/\\([\\"$`])/g, '$1'));
+    else if (pattern) add(pattern[0], true);
+    else return null;
   }
-  if (word !== null) words.push(word);
-  return words;
+  endWord();
+  if (words.length) commands.push(words);
+  return commands.length ? commands : null;
 }
 
 // Programs a read-only turn on the wide sandbox may run, each one reading only the paths it is
 // given. Anything else, a script in the copy included, could read past it.
 const SCRATCH_PROGRAMS = new Set([
   ...READ_ONLY_COMMANDS,
-  'sed',
-  'git',
   'pwd',
   'echo',
   'printf',
@@ -268,91 +422,10 @@ const SCRATCH_PROGRAMS = new Set([
   'tree',
   'du',
 ]);
-// The client runs each command through its own shell wrapper, such as `/bin/zsh -lc "..."`. The
-// wrapper is taken off once; a shell inside it could run anything.
-const WRAPPER = /^\s*((?:\/[\w./-]*\/)?(?:sh|bash|zsh))\s+-l?c\s+([\s\S]+)$/;
-// Anything that can move the command out of the folder it was given, or run a second program
-// the words do not show: a variable or substitution, a home or parent path, a change of folder,
-// a nested shell or a program that runs its arguments.
-const MOVES = /[$`]|~|\.\./;
-// Outside quotes the shell also writes `..` out of an escape, a brace list or a pattern such as `.?`.
-// The Windows shell reads a backslash as part of a path.
-const QUOTED = /'[^']*'|"(?:[^"\\]|\\[^"])*"/g;
-const EXPANDS = windows ? /\{/ : /[\\{]|(?:^|[\s/])\.[*?[]/;
-const RUNNERS = new Set([
-  'cd',
-  'pushd',
-  'popd',
-  'eval',
-  'env',
-  'exec',
-  'source',
-  'command',
-  'builtin',
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ksh',
-  'fish',
-  'xargs',
-]);
-
-/** The script inside the client's shell wrapper, unquoted, or the command when it has none. */
-function unwrapped(command: string, scratch: string): string {
-  const [, shell, script] = WRAPPER.exec(command) ?? [];
-  if (!shell || !hostShell(shell, scratch)) return command;
-  const inner = script.trim();
-  if (/^'[^']*'$/.test(inner)) return inner.slice(1, -1);
-  if (/^"(?:[^"\\]|\\.)*"$/.test(inner)) return inner.slice(1, -1).replace(/\\(["\\])/g, '$1');
-  return inner;
-}
-
 /**
- * True only for a command that provably reads inside the scratch copy, for a read-only turn on a
- * sandbox that can read the whole disk. The command runs in a folder inside the copy, names no
- * variable, home or parent path and changes no folder, runs no nested shell or argument runner,
- * and every absolute path and every word it names resolves inside the copy.
+ * True only for a command line that provably reads inside the scratch copy, for a read-only turn on
+ * a sandbox that can read the whole disk. It names the folder it runs in, and every command in it
+ * is one that reads only the paths it is given.
  */
-export function scratchCommand(input: unknown, scratch: string): boolean {
-  const call = commandOf(input);
-  if (!call || call.cwd === null || !inScratch(scratch, call.cwd)) return false;
-  const script = unwrapped(call.command, scratch);
-  if (!script.trim() || MOVES.test(script) || EXPANDS.test(script.replace(QUOTED, '')))
-    return false;
-  const folder = folderOf(scratch, call.cwd);
-  const words = script
-    .split(/[\s;&|()<>]+/)
-    .map((word) => word.replace(/["']/g, ''))
-    .filter(Boolean);
-  if (words.some((word) => RUNNERS.has(programName(word)))) return false;
-  // `2>&1` joins two outputs and starts no command, so only an `&` after no redirect splits.
-  for (const segment of script.split(/(?<![<>])[;&|]+|[()\n]+/)) {
-    const [program, ...rest] = segment
-      .trim()
-      .split(/\s+/)
-      .map((word) => word.replace(/["']/g, ''));
-    if (!program) continue;
-    if (!SCRATCH_PROGRAMS.has(program)) return false;
-    if (program === 'git')
-      if (!READ_ONLY_GIT.has(rest[0] ?? '') || repositoryInside(scratch, folder)) return false;
-    // sed runs programs through its e command, so it counts only as `sed -n` with a line range.
-    if (program === 'sed' && !sedPrints(rest)) return false;
-    if (rest.some((word) => refusedFlag(program, word))) return false;
-  }
-  // An absolute path anywhere in a word, such as `--file=/etc/hosts` or `-f/etc/hosts`. Output
-  // sent to /dev/null reads nothing.
-  const absolute = [...script.matchAll(/(?:^|[^\w.-])(\/[^\s'";&|()<>]*)/g)].map(
-    (match) => match[1],
-  );
-  return (
-    absolute.every((path) => path === '/dev/null' || inScratch(scratch, path)) &&
-    words.every(
-      (word) =>
-        /^\d*&\d*$/.test(word) ||
-        SED_PRINT.test(word) ||
-        word === '/dev/null' ||
-        wordInside(word, scratch, folder),
-    )
-  );
-}
+export const scratchCommand = (input: unknown, scratch: string): boolean =>
+  typeof commandOf(input)?.cwd === 'string' && readsInside(input, scratch, SCRATCH_PROGRAMS);
