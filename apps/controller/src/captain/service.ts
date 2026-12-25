@@ -216,12 +216,16 @@ export class Captain {
     }
     if ((answer.kind === 'send') !== (one.kind === 'message'))
       return blocked('captain-suggestion-kind', 'Send is for a message to a thread.');
+    // The client opens the thread or the project once this applies, so a removed one is said here.
+    if (one.kind === 'start') {
+      if (!this.deps.store.get('project', one.projectId))
+        return blocked('project-not-found', 'That project was removed.');
+    } else if (!this.deps.store.get('task', one.taskId))
+      return blocked('task-not-found', 'That thread was deleted.');
     if (answer.kind === 'used' || one.kind !== 'message') {
       settle({ ...one, state: 'used' });
       return changed(turn.id);
     }
-    if (!this.deps.store.get('task', one.taskId))
-      return blocked('task-not-found', 'That thread was deleted.');
     if (!answer.anyway && threadQuotes(this.deps.store, one.taskId).seen !== one.seen)
       return blocked(
         'captain-thread-moved',

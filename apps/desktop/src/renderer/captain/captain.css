@@ -1,0 +1,344 @@
+/* The Captain page and its settings. Every color, space, radius and shadow comes from tokens.css.
+   A thread's state is always written out, and color only supports it. */
+
+.captain-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-height: 0;
+  padding: var(--space-14) var(--space-16) var(--space-8);
+  container-type: inline-size;
+}
+.cp-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+.cp-top h1 {
+  font-size: 22px;
+  letter-spacing: -0.5px;
+}
+.cp-top-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  margin-left: auto;
+}
+.cp-model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 28px;
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.cp-model .family-mark {
+  --mark: 18px;
+  border-radius: var(--radius-2);
+  font-size: 10px;
+}
+.cp-model:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.cp-dim {
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cp-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+}
+.cp-problem {
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-4);
+  color: var(--amber);
+  font-size: 12px;
+}
+.cp-off {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-8);
+  max-width: 460px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.cp-columns {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+  gap: var(--space-12);
+  min-height: 0;
+}
+
+/* The board */
+.cp-board {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-height: 0;
+  padding: var(--space-7) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-5);
+  background: var(--surface);
+  overflow-y: auto;
+}
+.cp-board > .cp-dim {
+  padding: 0 var(--space-5);
+}
+.cp-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-5) var(--space-3);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.cp-group::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+.cp-group[data-state="waiting"]::before {
+  background: var(--accent);
+}
+.cp-group[data-state="limit"]::before {
+  background: var(--amber);
+}
+.cp-group[data-state="failed"]::before {
+  background: var(--red);
+}
+.cp-group[data-state="running"]::before {
+  background: var(--blue);
+}
+.cp-group span {
+  color: var(--text-dim);
+  font-weight: 400;
+}
+.cp-threads {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cp-thread {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-4) var(--space-5);
+  border: 0;
+  border-radius: var(--radius-3);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.cp-thread:hover {
+  background: var(--surface-hover);
+}
+.cp-thread-title {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cp-thread-line {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.cp-thread-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+/* The conversation */
+.cp-talk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-height: 0;
+}
+.cp-turns {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-14);
+  min-height: 0;
+  padding-right: var(--space-4);
+  overflow-y: auto;
+}
+.cp-turns > *,
+.cp-ask {
+  width: 100%;
+  max-width: 760px;
+}
+.cp-empty {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: auto;
+}
+.cp-empty h2 {
+  font-size: 17px;
+  font-weight: 500;
+}
+.cp-empty p {
+  max-width: 520px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cp-turn {
+  display: grid;
+  gap: var(--space-6);
+}
+.cp-question {
+  justify-self: end;
+  max-width: 82%;
+  padding: var(--space-3) var(--space-6);
+  border: 1px solid transparent;
+  border-radius: var(--radius-6);
+  background: var(--surface-raised);
+  font-size: var(--chat-text);
+  line-height: var(--chat-leading);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.cp-running {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.cp-note {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cp-note[data-state="limit"] {
+  color: var(--amber);
+}
+.cp-note[data-state="failed"] {
+  color: var(--red);
+}
+.cp-suggestion {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-7);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-5);
+  background: var(--surface);
+}
+.cp-suggestion[data-state="used"],
+.cp-suggestion[data-state="dismissed"] {
+  border-color: var(--border);
+  background: transparent;
+}
+.cp-suggestion h3 {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cp-suggestion p {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cp-suggestion textarea {
+  font-size: 13px;
+}
+.cp-suggestion blockquote {
+  max-height: 180px;
+  margin: 0;
+  padding-left: var(--space-6);
+  border-left: 2px solid var(--border-strong);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+.cp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+.cp-ask {
+  display: grid;
+  flex-shrink: 0;
+  gap: var(--space-4);
+}
+.cp-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.cp-box {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-7);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-9);
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+}
+.cp-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+}
+.cp-box textarea {
+  flex: 1;
+  max-height: 200px;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--chat-text);
+  line-height: var(--chat-leading);
+  outline: none;
+  resize: none;
+}
+
+/* The settings card's project switches */
+.cp-projects {
+  display: grid;
+  gap: var(--space-5);
+  justify-items: start;
+  padding: var(--space-7) 0 0;
+  border-top: 1px solid var(--border);
+}
+.cp-projects legend {
+  float: left;
+}
+
+/* Too narrow for two columns, the board sits above the conversation and scrolls on its own. */
+@container (max-width: 700px) {
+  .cp-columns {
+    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

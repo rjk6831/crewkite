@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShipWheel,
   SquarePen,
   Sun,
   X,
@@ -32,6 +33,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { CaptainPage } from './captain/captain-page.tsx';
+import { useCaptainSettings } from './captain/use-captain.ts';
 import { Dialog, short, titleCase } from './components.tsx';
 import { DesignContext, type SheetRequest } from './design/context.ts';
 import { DesignPage } from './design/design-page.tsx';
@@ -565,7 +568,9 @@ export function App() {
         ? 'Controller offline'
         : titleCase(connection);
   const reading = useRef<ReadingPosition | null>(null);
-  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design'>('tasks');
+  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design' | 'captain'>(
+    'tasks',
+  );
   // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
   const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
   // A recipe drafted from a finished plan thread opens the Recipes page on that draft. Each draft
@@ -752,6 +757,9 @@ export function App() {
       setPage('recipes');
     });
   };
+  // Captain is off until the person turns it on, and the rail and the palette show it only then.
+  const captain = useCaptainSettings(workspace.source, connection === 'connected');
+  const openCaptain = () => away(() => setPage('captain'));
   // The rail opens the Design page on the project it showed last, else on the open thread's. A link
   // from Settings or a thread names its project and, for a finding, the value to add. Every way in
   // goes through `away`, so a page with unsaved changes asks first, the Design page included.
@@ -1211,6 +1219,19 @@ export function App() {
           />
         )}
         <div className="nav-bottom">
+          {captain?.on && (
+            <button
+              type="button"
+              className={`nav-item ${page === 'captain' ? 'active' : ''}`}
+              aria-current={page === 'captain' ? 'page' : undefined}
+              onClick={openCaptain}
+              data-tooltip="Captain"
+            >
+              <ShipWheel size={16} aria-hidden="true" />
+              <span className="nav-text">Captain</span>
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className={`nav-item ${page === 'recipes' ? 'active' : ''}`}
@@ -1451,6 +1472,21 @@ export function App() {
               setPage('tasks');
             }}
           />
+        ) : page === 'captain' && workspace.source ? (
+          <CaptainPage
+            source={workspace.source}
+            header={header}
+            onOpenThread={(id) => openThread(id)}
+            onStartThread={(projectId, text) => {
+              setPrefill(text);
+              openNewThread(projectId);
+            }}
+            onOpenSettings={() => {
+              setPage('settings');
+              focusSection('settings-captain');
+            }}
+            onClose={() => setPage('tasks')}
+          />
         ) : page === 'settings' ? (
           <SettingsPage
             workspace={workspace}
@@ -1571,6 +1607,7 @@ export function App() {
                   focusSection(id);
                 }),
               openRecipes,
+              openCaptain: captain?.on ? openCaptain : null,
               about: () => setAbout(true),
               switchThread: (step) => {
                 const next = adjacentThread(keys.current.order, keys.current.current, step);

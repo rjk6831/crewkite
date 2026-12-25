@@ -1,6 +1,7 @@
 import type { WorkspaceState } from '@crewkite/contracts';
 import { ArrowLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CaptainCard } from '../captain/captain-card.tsx';
 import { moveTabFocus } from '../components.tsx';
 import { useDesignSystems } from '../design/context.ts';
 import { DesignSystemCard } from '../design/system-card.tsx';
@@ -301,6 +302,18 @@ export function SettingsPage({
           </Panel>
           <Panel id="crews" open={section}>
             <CrewsCard catalog={catalog} projects={projects} source={workspace.source} />
+          </Panel>
+          <Panel id="captain" open={section}>
+            {workspace.source && (
+              <CaptainCard
+                source={workspace.source}
+                catalog={catalog}
+                projects={projects}
+                onMoreProjects={
+                  workspace.projectPage?.next ? () => void workspace.loadProjects() : null
+                }
+              />
+            )}
           </Panel>
           <Panel id="rules" open={section}>
             {workspace.source && (

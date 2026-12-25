@@ -23,7 +23,8 @@ export type EntryIcon =
   | 'sidebar'
   | 'about'
   | 'connect'
-  | 'recipes';
+  | 'recipes'
+  | 'captain';
 
 export type PaletteEntry = {
   id: string;
@@ -44,6 +45,8 @@ export type PaletteApp = {
   openSettings(): void;
   openSettingsSection(id: string): void;
   openRecipes(): void;
+  /** Null while Captain is off. */
+  openCaptain: (() => void) | null;
   about(): void;
   switchThread(step: 1 | -1): void;
   addProject: (() => void) | null;
@@ -61,6 +64,7 @@ export const SETTINGS_SECTIONS: readonly { id: string; label: string }[] = [
   { id: 'st-card-anthropic', label: familyName('anthropic') },
   { id: 'st-card-google', label: familyName('google') },
   { id: 'st-card-local', label: familyName('local') },
+  { id: 'settings-captain', label: 'Captain' },
   { id: 'settings-mcp', label: 'MCP servers' },
   { id: 'settings-extensions', label: 'Extensions' },
   { id: 'settings-prompts', label: 'Prompts' },
@@ -148,7 +152,7 @@ export function paletteEntries(
       run: () => app.openSettingsSection(id),
     }),
   );
-  const { addProject, reconnect } = app;
+  const { addProject, openCaptain, reconnect } = app;
   const entries: PaletteEntry[] = [
     slash('new'),
     {
@@ -211,6 +215,18 @@ export function paletteEntries(
       disabled: !exporter,
       explicit: true,
     },
+    ...(openCaptain
+      ? [
+          entry({
+            id: 'open-captain',
+            label: 'Open Captain',
+            hint: 'Every project at once, and questions about them.',
+            keywords: 'overview board status projects',
+            icon: 'captain',
+            run: openCaptain,
+          }),
+        ]
+      : []),
     {
       id: 'open-recipes',
       label: 'Open recipes',
