@@ -194,6 +194,11 @@ test('binary, mode, uncompared and oversized files each say which case they are,
   ];
   // The Changes pages and the whole-list read the prompts use give the same answer.
   const listed = scratchChanges(at.source.directory, at.scratch, base);
+  // A Windows file has no mode to change, so there run.sh is unchanged and tool.sh shows its line.
+  if (process.platform === 'win32') {
+    rows.splice(2, 1);
+    rows[2].note = rows[2].note.replace('old mode 100644\nnew mode 100755\n', '');
+  }
   for (const row of rows)
     for (const [where, list] of [
       ['page', files],

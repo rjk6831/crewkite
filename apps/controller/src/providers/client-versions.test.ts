@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync,
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,8 +12,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize, sep } from 'node:path';
 import { test } from 'node:test';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import { anthropicClientResolution, anthropicWriterProfile } from './anthropic/profile.ts';
 import {
   CLIENT_VERSIONS,
@@ -32,6 +33,7 @@ import {
 } from './client-versions.ts';
 import { openAiClientResolution, openAiWriterProfile } from './openai/profile.ts';
 
+const windows = process.platform === 'win32';
 const row = { tested: '0.163.0', minimum: '0.150.0' };
 const mac = { platform: 'darwin', arch: 'arm64' };
 
@@ -226,7 +228,10 @@ test('Settings and the CLI name the found version and the state in plain words',
     [
       at('google', null),
       false,
-      "Antigravity CLI at /opt/homebrew/bin/client failed the version check: it gave no version CrewKite could read. Run '/opt/homebrew/bin/client' --version in a terminal to see why, then press Check again.",
+      "Antigravity CLI at /opt/homebrew/bin/client failed the version check: it gave no version CrewKite could read. Run '/opt/homebrew/bin/client' --version in a terminal to see why, then press Check again.".replace(
+        'Run ',
+        process.platform === 'win32' ? 'Run & ' : 'Run ',
+      ),
     ],
     [
       clientVersionStatus('openai', { state: 'missing' }),
@@ -242,7 +247,9 @@ test('Settings and the CLI name the found version and the state in plain words',
         owner: 0,
       }),
       false,
-      "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with sudo chmod go-w '/opt/it'\\''s/codex', then press Check again.",
+      process.platform === 'win32'
+        ? "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Open Properties, then Security, on /opt/it's/codex, remove their write access, then press Check again."
+        : "Codex at /opt/it's/codex failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with sudo chmod go-w '/opt/it'\\''s/codex', then press Check again.",
     ],
     // A copy that passed its file and version checks and failed a flag or reply check.
     [
@@ -304,22 +311,27 @@ function scratch() {
   const store = join(root, 'store');
   mkdirSync(bin);
   mkdirSync(store);
-  chmodSync(store, 0o755);
+  setMode(store, 0o755);
   const log = join(root, 'runs.log');
   // A script stands in for the client. It records each run, then runs the body it is given.
   const client = (name: string, body: string, mode = 0o755) => {
-    const path = join(store, name);
-    writeFileSync(path, `#!/bin/sh\necho "$0 $1" >> '${log}'\n${body}\n`);
-    chmodSync(path, mode);
+    const path = join(store, programName(name));
+    writeProgram(path, `#!/bin/sh\necho "$0 $1" >> '${log}'\n${body}\n`, mode);
     return path;
   };
   const runs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0);
   const link = (path: string) => {
-    rmSync(join(bin, 'codex'), { force: true });
-    symlinkSync(path, join(bin, 'codex'));
+    rmSync(join(bin, programName('codex')), { force: true });
+    symlinkSync(path, join(bin, programName('codex')));
   };
   return { root, bin, store, client, runs, link };
 }
+
+/** The step the refusal names for closing a path to other users. */
+const closeAccess = (path: string, change: string) =>
+  process.platform === 'win32'
+    ? `Open Properties, then Security, on ${path}, remove their write access`
+    : `Remove their write access with chmod ${change} '${path}'`;
 
 test('a client found through a folder other users can write is refused unless the folder is sticky and the entry is mine', () => {
   const uid = process.getuid?.() ?? 0;
@@ -345,16 +357,17 @@ test('a client found through a folder other users can write is refused unless th
   try {
     link(client('codex', "echo '0.170.2'"));
     const find = () => findClient('openai', { directories: [bin], home: root, cache: new Map() });
-    chmodSync(bin, 0o777);
+    setMode(bin, 0o777);
     const refused = find();
     assert.equal(refused.status.state, 'untrusted');
     assert.equal(
       refused.status.message,
-      `Codex at ${join(bin, 'codex')} failed the folder check: other users can change its folder, so CrewKite will not run it. Remove their write access with chmod o-w '${bin}', then press Check again.`,
+      `Codex at ${join(bin, programName('codex'))} failed the folder check: other users can change its folder, so CrewKite will not run it. ${closeAccess(bin, 'o-w')}, then press Check again.`,
     );
     assert.equal(runs(), 0);
-    // The same folder with the sticky bit and a link I own is safe to search.
-    chmodSync(bin, 0o1777);
+    // The same folder with the sticky bit and a link I own is safe to search. Windows has no such
+    // bit, so there the folder is closed again.
+    setMode(bin, process.platform === 'win32' ? 0o755 : 0o1777);
     assert.equal(find().status.state, 'newer');
     assert.equal(runs(), 1);
   } finally {
@@ -387,15 +400,15 @@ test('finding a client runs its version flag once per build and refuses an unsaf
       [0o775, 0o755, 'failed the file check: other users can change it'],
       [0o755, 0o757, 'failed the folder check: other users can change its folder'],
     ] as const) {
-      chmodSync(newer, mode);
-      chmodSync(store, folder);
+      setMode(newer, mode);
+      setMode(store, folder);
       const refused = find();
       assert.equal(refused.status.state, 'untrusted', mode.toString(8));
       assert.match(refused.status.message, new RegExp(message));
       assert.equal(refused.client, undefined);
       assert.equal(runs(), 1, 'an unsafe client never runs');
     }
-    chmodSync(store, 0o755);
+    setMode(store, 0o755);
 
     link(client('codex-old', "echo '0.120.0'"));
     const old = find();
@@ -419,9 +432,8 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
     link(client('codex-path', "echo 'codex-cli 0.163.0'"));
     const bundle = join(store, 'ChatGPT.app/Contents/MacOS');
     mkdirSync(bundle, { recursive: true, mode: 0o755 });
-    const app = join(bundle, 'codex');
-    writeFileSync(app, "#!/bin/sh\necho 'codex-cli 0.169.0-alpha.11.1'\n");
-    chmodSync(app, 0o755);
+    const app = join(bundle, programName('codex'));
+    writeProgram(app, "#!/bin/sh\necho 'codex-cli 0.169.0-alpha.11.1'\n");
     const own = client('codex-own', "echo 'codex-cli 0.165.0'");
     const unsafe = client('codex-unsafe', "echo 'codex-cli 0.180.0'", 0o775);
     const find = () =>
@@ -435,8 +447,9 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
     const found = find();
     assert.equal(found.client?.executable, app);
     assert.equal(found.client?.version, '0.169.0-alpha.11.1');
-    // A copy outside the search path is named, so the card says which one runs.
-    assert.match(found.status.message, /^Codex 0\.169\.0-alpha\.11\.1 found in ChatGPT\.app\. /);
+    // A copy inside a macOS app is named, so the card says which one runs.
+    if (!windows)
+      assert.match(found.status.message, /^Codex 0\.169\.0-alpha\.11\.1 found in ChatGPT\.app\. /);
     assert.equal(runs(), 2, 'the unsafe copy never ran');
     // Every accepted copy, in the order found, for a caller that checks each one further.
     assert.deepEqual(
@@ -448,7 +461,7 @@ test('the newest trusted copy runs wherever it sits, and an unsafe newer one nev
         now: () => 0,
       }).map((found) => [found.executable, found.version]),
       [
-        [realpathSync(join(bin, 'codex')), '0.163.0'],
+        [realpathSync(join(bin, programName('codex'))), '0.163.0'],
         [own, '0.165.0'],
         [app, '0.169.0-alpha.11.1'],
       ],
@@ -469,7 +482,7 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
       mkdirSync(join(support, version, 'b1'), { recursive: true });
     mkdirSync(join(root, 'state/clients/anthropic/2.1.11'), { recursive: true });
     const environment = { HOME: root, CREWKITE_HOME: join(root, 'state') };
-    const own = join(root, 'state/clients/anthropic/2.1.11/claude');
+    const own = join(root, 'state/clients/anthropic/2.1.11', programName('claude'));
     for (const [family, platform, copies] of [
       [
         'openai',
@@ -510,7 +523,7 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
     ] as const)
       assert.deepEqual(
         clientCopies(family, environment, { platform }),
-        copies,
+        copies.map((path) => normalize(path)),
         `${family} ${platform}`,
       );
   } finally {
@@ -518,7 +531,9 @@ test("the copies outside the search path are the desktop apps and CrewKite's own
   }
 });
 
-test('a fresh home whose only client is a newer desktop app copy runs that copy for chat and the writer, or names the check it failed and the fix', () => {
+test('a fresh home whose only client is a newer desktop app copy runs that copy for chat and the writer, or names the check it failed and the fix', {
+  skip: windows && 'the layouts are those of the macOS apps',
+}, () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-first-run-')));
   try {
     // The layouts and version replies are those of the desktop apps on 4 Dec 2026: the OpenAI app
@@ -552,8 +567,7 @@ test('a fresh home whose only client is a newer desktop app copy runs that copy 
     for (const [family, inside, reply, runs, refused] of cases) {
       const path = join(root, inside);
       mkdirSync(join(path, '..'), { recursive: true, mode: 0o755 });
-      writeFileSync(path, `#!/bin/sh\necho '${reply}'\n`);
-      chmodSync(path, 0o755);
+      writeProgram(path, `#!/bin/sh\necho '${reply}'\n`);
       const find = () =>
         findClient(family, {
           directories: [],
@@ -578,12 +592,12 @@ test('a fresh home whose only client is a newer desktop app copy runs that copy 
         assert.equal(writer.client?.version, found.client?.version, family);
       }
       // The same copy, writable by its group, never runs. The card says which check and the fix.
-      chmodSync(path, 0o775);
+      setMode(path, 0o775);
       const status = find().status;
       assert.equal(status.accepted, false, family);
       assert.equal(
         status.message,
-        `${refused}: other users can change it, so CrewKite will not run it. Remove their write access with chmod go-w '${path}', then press Check again.`,
+        `${refused}: other users can change it, so CrewKite will not run it. ${closeAccess(path, 'go-w')}, then press Check again.`,
       );
     }
   } finally {
@@ -595,10 +609,9 @@ test('a copy that fails a check is named beside the copy that runs', () => {
   const { root, bin, store, client, link } = scratch();
   try {
     link(client('codex', "echo 'codex-cli 0.163.0'"));
-    const app = join(store, 'ChatGPT.app/Contents/MacOS/codex');
+    const app = join(store, 'ChatGPT.app/Contents/MacOS', programName('codex'));
     mkdirSync(join(app, '..'), { recursive: true, mode: 0o755 });
-    writeFileSync(app, "#!/bin/sh\necho 'codex-cli 0.173.0-alpha.4.1'\n");
-    chmodSync(app, 0o775);
+    writeProgram(app, "#!/bin/sh\necho 'codex-cli 0.173.0-alpha.4.1'\n", 0o775);
     const found = findClient('openai', {
       directories: [bin],
       copies: [app],
@@ -608,7 +621,7 @@ test('a copy that fails a check is named beside the copy that runs', () => {
     assert.equal(found.client?.version, '0.163.0');
     assert.equal(
       found.status.message,
-      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex in ChatGPT.app failed the file check: other users can change it, so CrewKite will not run it. Remove their write access with chmod go-w '${app}', then press Check again.`,
+      `Codex 0.163.0 found, checked on 2 Nov 2026. Codex ${windows ? `at ${app}` : 'in ChatGPT.app'} failed the file check: other users can change it, so CrewKite will not run it. ${closeAccess(app, 'go-w')}, then press Check again.`,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -663,7 +676,7 @@ test('an unreadable version is read again after a backoff, at once when the file
     const good = client('codex-good', "echo '0.170.2'");
     link(good);
     assert.equal(find(), 'newer');
-    writeFileSync(good, `${readFileSync(good, 'utf8')}\n# changed\n`);
+    appendFileSync(good, '\n# changed\n');
     assert.equal(find(true), 'unreadable');
     assert.equal(runs(), 1);
     link(silent);
@@ -686,7 +699,7 @@ test('an unreadable version is read again after a backoff, at once when the file
     forgetClientReads('anthropic', cache);
     find();
     assert.equal(runs(), 4, 'another family keeps its reads');
-    writeFileSync(silent, `${readFileSync(silent, 'utf8')}\n# changed\n`);
+    appendFileSync(silent, '\n# changed\n');
     find();
     assert.equal(runs(), 5, 'a changed file reads at once');
   } finally {
@@ -722,12 +735,11 @@ test('the version read is bounded, kills its whole process group and passes a mi
 
     // A client that reports its own environment. Nothing of the controller's reaches it.
     const seen = join(root, 'env.json');
-    const script = join(store, 'codex-env');
-    writeFileSync(
+    const script = join(store, programName('codex-env'));
+    writeProgram(
       script,
       `#!${process.execPath}\nconst fs = require('node:fs');\nconst home = process.env.CODEX_HOME;\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ names: Object.keys(process.env).sort(), home, mode: fs.statSync(home).mode & 0o777, entries: fs.readdirSync(home) }));\nconsole.log('0.170.2');\n`,
     );
-    chmodSync(script, 0o755);
     link(script);
     process.env.CREWKITE_FIXTURE_SECRET = 'canary';
     try {
@@ -749,16 +761,25 @@ test('the version read is bounded, kills its whole process group and passes a mi
     };
     // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; CrewKite does not pass it.
     const passed = report.names.filter((name) => !name.startsWith('__CF_'));
-    assert.deepEqual(passed, ['CODEX_HOME', 'HOME', 'LANG', 'NO_COLOR', 'PATH']);
+    const asked = ['CODEX_HOME', 'HOME', 'LANG', 'NO_COLOR', 'PATH'];
+    // Windows programs need names the system fills in. They hold the scratch home and no secret.
+    if (process.platform === 'win32') {
+      for (const name of asked) assert(passed.includes(name), name);
+      assert.equal(passed.includes('CREWKITE_FIXTURE_SECRET'), false);
+    } else assert.deepEqual(passed, asked);
     // The person's ~/.codex is never the client's home: the read gets an empty private folder
     // outside the home folder, gone once the read ends.
     const personal = join(root, '.codex');
-    assert.ok(report.home !== personal && !report.home.startsWith(`${personal}/`), report.home);
-    assert.equal(report.mode, 0o700);
+    assert.ok(
+      report.home !== personal && !report.home.startsWith(`${personal}${sep}`),
+      report.home,
+    );
+    if (process.platform !== 'win32') assert.equal(report.mode, 0o700);
     assert.deepEqual(report.entries, []);
     assert.equal(existsSync(report.home), false, 'the private folder is removed after the read');
 
-    // A file that changes while its version runs keeps no version.
+    // A file that changes while its version runs keeps no version. Windows locks a running program.
+    if (windows) return;
     link(client('codex-changing', `echo '# touched' >> "$0"\necho '0.170.2'`));
     const swapped = findClient('openai', {
       directories: [bin],
@@ -779,6 +800,11 @@ function gone(pid: number) {
       process.kill(pid, 0);
     } catch {
       return true;
+    }
+    // Windows leaves no process waiting to be reaped, so there this only gives it time to end.
+    if (process.platform === 'win32') {
+      spawnSync(process.execPath, ['-e', '0']);
+      continue;
     }
     const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
     const stat = state.stdout.trim();

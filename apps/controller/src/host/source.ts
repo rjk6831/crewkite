@@ -13,6 +13,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   rmSync,
@@ -20,14 +21,16 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type SourceDetails,
   SourceDetailsSchema,
   type SourceFileDetail,
   SourceFileDetailSchema,
 } from '@crewkite/contracts';
+import { longPaths } from './git-ceiling.ts';
 
 export type SourceFacts = {
   projectId: string;
@@ -36,6 +39,16 @@ export type SourceFacts = {
   dirtyCount: number;
   untrackedCount: number;
 };
+/**
+ * A file's Git mode from its execute bit. Windows has none, so there a file keeps the mode the
+ * base gives its path and a new file is plain, the rule Git itself follows on Windows.
+ */
+export const fileMode = (
+  state: { mode: number },
+  known: FileEntry['mode'] = '100644',
+): FileEntry['mode'] =>
+  process.platform === 'win32' ? known : state.mode & 0o111 ? '100755' : '100644';
+
 export type FileEntry = { path: string; mode: '100644' | '100755'; hash: string; bytes: number };
 export type FileContent = FileEntry & { content: Buffer };
 export type SkippedEntry = {
@@ -100,8 +113,9 @@ function runGit(
     'git',
     [
       '--no-optional-locks',
+      ...longPaths,
       '-c',
-      `core.hooksPath=${devNull}`,
+      'core.hooksPath=/dev/null',
       '-c',
       'core.fsmonitor=false',
       '-c',
@@ -109,7 +123,7 @@ function runGit(
       '-c',
       'diff.external=',
       '-c',
-      `core.attributesFile=${devNull}`,
+      'core.attributesFile=/dev/null',
       '-c',
       'credential.helper=',
       ...args,
@@ -124,7 +138,7 @@ function runGit(
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_NO_REPLACE_OBJECTS: '1',
         GIT_NO_LAZY_FETCH: '1',
-        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_GLOBAL: '/dev/null',
         GIT_TERMINAL_PROMPT: '0',
         GIT_OPTIONAL_LOCKS: '0',
         ...(identity
@@ -191,8 +205,10 @@ export function blobToFile(repository: string, oid: string, file: string) {
 }
 
 export function projectRoot(path: string): string {
-  const selected = realpathSync(resolve(path));
-  const root = realpathSync(git(selected, ['rev-parse', '--show-toplevel']).toString().trim());
+  // Windows has short names and ignores case. The native call gives the one full spelling.
+  const real = process.platform === 'win32' ? realpathSync.native : realpathSync;
+  const selected = real(resolve(path));
+  const root = real(git(selected, ['rev-parse', '--show-toplevel']).toString().trim());
   if (selected !== root) throw new Error('Select the repository root.');
   return root;
 }
@@ -335,10 +351,7 @@ function scanSource(projectId: string, path: string) {
       throw error;
     }
     try {
-      fd = openSync(
-        join(path, name),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
+      fd = openSyncNoFollow(join(path, name), constants.O_RDONLY | constants.O_NONBLOCK);
     } catch (error) {
       if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
         changed(name, 'type-changed', false, true);
@@ -364,7 +377,7 @@ function scanSource(projectId: string, path: string) {
       if (
         read !== state.size ||
         hash.digest('hex') !== oid ||
-        (state.mode & 0o111 ? '100755' : '100644') !== mode
+        fileMode(state, mode as FileEntry['mode']) !== mode
       )
         changed(name, 'modified', false, true);
     } finally {
@@ -778,7 +791,7 @@ export function readCandidateFiles(
   const original = source?.files ?? committedFiles(repository, base);
   return walkCandidates(
     root,
-    original.map((file) => file.path),
+    original,
     original.filter((file) => file.path.split('/').at(-1) === '.gitignore'),
     source && scratchScope(source),
     ({ path, mode, fd, total }) => {
@@ -814,7 +827,7 @@ export function hashCandidateFiles(
   const chunk = Buffer.allocUnsafe(1024 * 1024);
   return walkCandidates(
     root,
-    plan.files.map((file) => file.path),
+    plan.files,
     rules.map((file, index) => ({ path: file.path, content: blobs[index] })),
     scratchScope(plan),
     ({ path, mode, fd, size }) => {
@@ -845,16 +858,16 @@ type Taken = {
 
 function walkCandidates<T>(
   root: string,
-  originalPaths: readonly string[],
+  original: readonly Known[],
   rules: readonly { path: string; content: Buffer }[],
   scope: ScratchScope | undefined,
   take: (file: Taken) => T,
   byteLimit: number | null,
 ): T[] {
-  if (!rules.length) return walkScratch(root, undefined, scope, take, byteLimit);
+  if (!rules.length) return walkScratch(root, undefined, scope, take, byteLimit, original);
   const tracked = new Set<string>();
   for (const path of [
-    ...originalPaths,
+    ...original.map((file) => file.path),
     ...[...(scope?.values() ?? [])].map((entry) => entry.path),
   ]) {
     const parts = path.split('/');
@@ -901,13 +914,17 @@ function walkCandidates<T>(
       scope,
       take,
       byteLimit,
+      original,
     );
   } finally {
     rmSync(context, { recursive: true, force: true });
   }
 }
 
-export function readFiles(root: string): FileContent[] {
+type Known = Pick<FileEntry, 'path' | 'mode'>;
+
+/** `known` gives the base's files. Only Windows asks, because its files carry no mode. */
+export function readFiles(root: string, known?: () => readonly Known[]): FileContent[] {
   return walkScratch(
     root,
     undefined,
@@ -918,6 +935,7 @@ export function readFiles(root: string): FileContent[] {
       return content(path, mode, bytes);
     },
     MAX_SOURCE_BYTES,
+    process.platform === 'win32' ? known?.() : undefined,
   );
 }
 
@@ -927,7 +945,9 @@ function walkScratch<T>(
   scope: ScratchScope | undefined,
   take: (file: Taken) => T,
   byteLimit: number | null,
+  known: readonly Known[] = [],
 ): T[] {
+  const modes = new Map(known.map((file) => [file.path, file.mode]));
   const rootState = lstatSync(root);
   if (!rootState.isDirectory() || rootState.isSymbolicLink())
     throw new Error('Scratch root is not an independent directory.');
@@ -961,7 +981,7 @@ function walkScratch<T>(
         continue;
       }
       if (!state.isFile()) throw new Error('Scratch contains an unsupported special file.');
-      const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const fd = openSyncNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const opened = fstatSync(fd);
         if (!opened.isFile() || opened.nlink !== 1 || opened.mode & 0o6000)
@@ -976,7 +996,7 @@ function walkScratch<T>(
         files.push(
           take({
             path,
-            mode: opened.mode & 0o111 ? '100755' : '100644',
+            mode: fileMode(opened, modes.get(path)),
             fd,
             size: opened.size,
             total: (bytes) => {
@@ -1029,7 +1049,7 @@ export function captureSingleFileEdit(input: {
   const original = input.manifest.find((file) => file.path === input.target.path);
   if (!original || original.hash !== input.target.baseHash || original.bytes > 65_536)
     throw Error('Capture target identity changed.');
-  const files = readFiles(input.directory);
+  const files = readFiles(input.directory, () => input.manifest);
   const target = files.find((file) => file.path === original.path);
   if (!target || target.mode !== original.mode || target.bytes > 65_536)
     throw Error('Capture target metadata changed.');
@@ -1060,16 +1080,13 @@ export function applyReplacement(
   )
     throw new Error('Replacement must be bounded UTF-8 text.');
   const expectedManifest = sourceManifest(expected);
-  if (sourceManifest(readFiles(root)) !== expectedManifest)
+  if (sourceManifest(readFiles(root, () => expected)) !== expectedManifest)
     throw new Error('Replacement source manifest changed.');
   const target = expected.find((file) => file.path === replacement.path);
   if (!target || target.hash !== replacement.baseHash)
     throw new Error('Replacement target identity changed.');
   // Open without truncation so every precondition can fail without changing the file.
-  const fd = openSync(
-    join(root, target.path),
-    constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const fd = openSyncNoFollow(join(root, target.path), constants.O_RDWR | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
     if (
@@ -1077,7 +1094,7 @@ export function applyReplacement(
       state.nlink !== 1 ||
       state.mode & 0o6000 ||
       state.size !== target.bytes ||
-      (state.mode & 0o111 ? '100755' : '100644') !== target.mode
+      fileMode(state, target.mode) !== target.mode
     )
       throw new Error('Replacement target metadata changed.');
     const original = readFileSync(fd);
@@ -1130,8 +1147,40 @@ export function materialize(
   }
   for (const link of links) {
     mkdirSync(dirname(join(root, link.path)), { recursive: true, mode: 0o700 });
-    symlinkSync(link.target, join(root, link.path));
+    writeLink(link.target, join(root, link.path));
   }
+}
+
+/**
+ * Windows lets an ordinary user make links only in developer mode. Without it Git writes a file
+ * that holds the target, and so does this.
+ */
+export function writeLink(target: string, path: string, link = symlinkSync) {
+  try {
+    link(target, path);
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
+      throw error;
+    writeFileSync(path, target, { flag: 'wx' });
+  }
+}
+
+/** What `writeLink` left at a path: a link to `target`, or on Windows the file standing in for it. */
+export function heldLink(path: string, target: string): 'intact' | 'changed' | 'replaced' {
+  const state = lstatSync(path);
+  if (state.isSymbolicLink()) {
+    const found = readlinkSync(path);
+    // Windows gives a target back with its own slashes.
+    return (process.platform === 'win32' ? found.replaceAll('\\', '/') : found) === target
+      ? 'intact'
+      : 'changed';
+  }
+  const stands =
+    process.platform === 'win32' &&
+    state.isFile() &&
+    state.size === Buffer.byteLength(target) &&
+    readFileSync(path, 'utf8') === target;
+  return stands ? 'intact' : 'replaced';
 }
 
 function writeScratchFile(file: FileEntry | FileContent, target: string) {
@@ -1159,7 +1208,7 @@ export function restoreLink(root: string, links: readonly LinkEntry[], path: str
   for (const name of readdirSync(directory))
     if (linkKey(folder === '.' ? name : `${folder}/${name}`) === key)
       rmSync(join(directory, name), { recursive: true, force: true });
-  symlinkSync(link.target, join(root, link.path));
+  writeLink(link.target, join(root, link.path));
 }
 
 /**

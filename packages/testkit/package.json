@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./chat-adapter": "./src/chat-adapter.ts",
+    "./program": "./src/program.ts",
     "./repository": "./src/repository.ts",
     "./worker": "./src/worker.ts",
     "./extensions": "./src/extensions.ts"

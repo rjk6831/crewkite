@@ -1,14 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fsyncSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { closeSync, constants, fsyncSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { syncDirectory } from './receipts.ts';
 
 /**
@@ -18,9 +11,9 @@ import { syncDirectory } from './receipts.ts';
  */
 export function saveTextFile(destination: string, text: string) {
   const temporary = join(dirname(destination), `.crewkite-save-${randomUUID()}`);
-  const file = openSync(
+  const file = openSyncNoFollow(
     temporary,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
     0o600,
   );
   let open = true;
@@ -29,7 +22,7 @@ export function saveTextFile(destination: string, text: string) {
     fsyncSync(file);
     closeSync(file);
     open = false;
-    renameSync(temporary, destination);
+    moveOver(temporary, destination);
   } catch (failure) {
     if (open) closeSync(file);
     try {

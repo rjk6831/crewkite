@@ -136,6 +136,7 @@ import {
   type PreparedEnvironment,
   staleReason,
 } from '../host/dependencies.ts';
+import { signalGroup } from '../host/process-group.ts';
 import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
@@ -4461,7 +4462,7 @@ export class ChatService {
    * gets SIGTERM, SIGKILL a second later, and one more second to exit. Returns what is left.
    */
   private async quiesce(live: Pick<LiveTurn, 'handle' | 'gone'>): Promise<number[]> {
-    const signal = this.deps.signalGroup ?? signalGroup;
+    const signal = this.deps.signalGroup ?? signalOwned;
     const schedule = this.deps.schedule ?? defaultSchedule;
     for (const name of ['SIGTERM', 'SIGKILL'] as const) {
       const present = this.present(live);
@@ -10570,10 +10571,10 @@ function groupNames(groups: readonly number[]): string {
   return `${groups.length === 1 ? 'group' : 'groups'} ${groups.slice(0, 8).join(', ')}${more}`;
 }
 
-function signalGroup(group: number, signal: NodeJS.Signals) {
+function signalOwned(group: number, signal: NodeJS.Signals) {
   if (!owned([group]).length) return;
   try {
-    process.kill(-group, signal);
+    signalGroup(group, signal);
   } catch {
     // ESRCH means the group is already gone. The next check proves it.
   }

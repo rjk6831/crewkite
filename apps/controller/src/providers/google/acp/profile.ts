@@ -4,15 +4,20 @@ import {
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   readdirSync,
   readSync,
   realpathSync,
   type Stats,
 } from 'node:fs';
-import { lstat, open, unlink } from 'node:fs/promises';
+import { lstat, unlink } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
+import {
+  openNoFollow,
+  openSyncNoFollow,
+  privateToUser,
+  syncFolder,
+} from '@crewkite/client/private-path';
 import {
   GoogleAcpCapabilitiesSchema,
   GoogleAcpConfigurationSchema,
@@ -21,7 +26,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { clientFileTrust, newestByVersion, parseClientVersion } from '../../client-versions.ts';
+import { clientPathTrust, newestByVersion, parseClientVersion } from '../../client-versions.ts';
 import { DIGEST_PIECE_BYTES, fileDigest, fileDigestSync } from '../../file-digest.ts';
 
 const identifier = z
@@ -249,12 +254,7 @@ export function acpExecutableCheck(
   reuse = false,
 ): AcpExecutableCheck | null {
   if (realpathSync(path) !== path) return 'path';
-  const trust = clientFileTrust(
-    lstatSync(path),
-    maximumBytes,
-    process.getuid?.(),
-    lstatSync(dirname(path)),
-  );
+  const trust = clientPathTrust(path, maximumBytes);
   if (trust !== 'trusted') return trust;
   if (fileDigestSync(path, { reuse }) !== sha256) return 'digest';
   return null;
@@ -371,35 +371,32 @@ export function validateAcpDirectory(directory: string, privateRoot?: string): s
   if (
     !isAbsolute(root) ||
     resolve(root) !== root ||
-    (directory !== root && !directory.startsWith(`${root}/`))
+    (directory !== root && !directory.startsWith(`${root}${sep}`))
   )
     throw new Error('Storage escapes its root.');
   let current = parse(directory).root;
-  for (const part of directory.slice(current.length).split('/').filter(Boolean)) {
+  for (const part of directory.slice(current.length).split(sep).filter(Boolean)) {
     current = join(current, part);
     const state = lstatSync(current);
     if (!state.isDirectory() || state.isSymbolicLink())
       throw new Error('Storage contains a linked parent.');
-    if (
-      (current === root || current.startsWith(`${root}/`)) &&
-      (state.uid !== process.getuid?.() || (state.mode & 0o077) !== 0)
-    )
+    if ((current === root || current.startsWith(`${root}${sep}`)) && !privateToUser(current, state))
       throw new Error('Storage must be private and owned.');
   }
   return directory;
 }
 
-const privateFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const privateFlags = constants.O_RDONLY | constants.O_NONBLOCK;
 
-function checkPrivateFile(state: Stats, maximum: number, executable: boolean) {
+function checkPrivateFile(path: string, state: Stats, maximum: number, executable: boolean) {
   if (
     !state.isFile() ||
     state.nlink !== 1 ||
-    state.uid !== process.getuid?.() ||
+    !privateToUser(path, state) ||
     state.size < 1 ||
     state.size > maximum ||
-    (state.mode & 0o7077) !== 0 ||
-    (executable && (state.mode & 0o700) !== 0o500)
+    (process.platform !== 'win32' &&
+      ((state.mode & 0o7000) !== 0 || (executable && (state.mode & 0o700) !== 0o500)))
   )
     throw new Error('Invalid private file.');
 }
@@ -427,10 +424,10 @@ export const ACP_READ_PIECE_BYTES = DIGEST_PIECE_BYTES;
 
 export function readAcpPrivateFile(path: string, maximum: number, executable = false): Buffer {
   validateAcpDirectory(dirname(path));
-  const descriptor = openSync(path, privateFlags);
+  const descriptor = openSyncNoFollow(path, privateFlags);
   try {
     const before = fstatSync(descriptor);
-    checkPrivateFile(before, maximum, executable);
+    checkPrivateFile(path, before, maximum, executable);
     const bytes = Buffer.alloc(before.size);
     let offset = 0;
     while (offset < bytes.length) {
@@ -454,7 +451,7 @@ export function readAcpPrivateFile(path: string, maximum: number, executable = f
 // that the file kept its identity from open to close.
 function checkedAcpPrivateFile(path: string, maximum: number, executable: boolean) {
   validateAcpDirectory(dirname(path));
-  checkPrivateFile(lstatSync(path), maximum, executable);
+  checkPrivateFile(path, lstatSync(path), maximum, executable);
 }
 
 export function hashAcpPrivateFile(
@@ -495,13 +492,13 @@ export async function copyAcpPrivateFile(
   create: () => AcpHash = () => createHash('sha256'),
 ): Promise<void> {
   validateAcpDirectory(dirname(source));
-  const input = await open(source, privateFlags);
+  const input = await openNoFollow(source, privateFlags);
   try {
     const before = await input.stat();
-    checkPrivateFile(before, expected.maximum, false);
-    const output = await open(
+    checkPrivateFile(source, before, expected.maximum, false);
+    const output = await openNoFollow(
       path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     );
     let complete = false;
@@ -537,15 +534,7 @@ export async function copyAcpPrivateFile(
   } finally {
     await input.close();
   }
-  const directory = await open(
-    dirname(path),
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
+  syncFolder(dirname(path));
 }
 
 /** The pinned identity, checked against its receipts and layout. The files are not hashed yet. */

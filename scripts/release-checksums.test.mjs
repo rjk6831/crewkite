@@ -18,6 +18,7 @@ test('release checksums admit only the complete asset set and verify final bytes
   ];
   for (const kind of [
     'five',
+    'windows',
     'seven',
     'single image',
     'missing',
@@ -33,6 +34,7 @@ test('release checksums admit only the complete asset set and verify final bytes
     if (kind === 'seven' || kind === 'single image')
       writeFileSync(join(root, 'CrewKite-linux-x86_64.AppImage'), 'x64');
     if (kind === 'seven') writeFileSync(join(root, 'CrewKite-linux-arm64.AppImage'), 'arm64');
+    if (kind === 'windows') writeFileSync(join(root, 'CrewKite-windows-x64-setup.exe'), 'windows');
     if (kind === 'missing') rmSync(join(root, required[0]));
     if (kind === 'extra') writeFileSync(join(root, 'unreviewed.zip'), 'extra');
     if (kind === 'empty') writeFileSync(join(root, required[0]), '');
@@ -45,7 +47,7 @@ test('release checksums admit only the complete asset set and verify final bytes
       continue;
     }
     const result = releaseChecksums(root);
-    assert.equal(result.assets.length, kind === 'seven' ? 7 : 5);
+    assert.equal(result.assets.length, { seven: 7, windows: 6 }[kind] ?? 5);
     for (const name of required)
       assert.ok(
         readFileSync(result.sha256sums, 'utf8').includes(

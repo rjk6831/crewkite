@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ const identity = { name: 'Fixture owner', email: 'owner@example.invalid' };
 const env = {
   PATH: process.env.PATH,
   GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_AUTHOR_NAME: 'Teammate',
   GIT_AUTHOR_EMAIL: 'teammate@example.invalid',
   GIT_COMMITTER_NAME: 'Teammate',

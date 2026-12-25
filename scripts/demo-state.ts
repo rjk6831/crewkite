@@ -1,14 +1,6 @@
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  realpathSync,
-} from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { ownedByUser, syncFolder } from '../packages/client/src/private-path.ts';
 
 export function prepareStateDirectory(root: string, path: string) {
   const base = realpathSync(root);
@@ -25,7 +17,7 @@ export function prepareStateDirectory(root: string, path: string) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
     const state = lstatSync(current);
-    if (!state.isDirectory() || state.isSymbolicLink() || state.uid !== process.getuid?.())
+    if (!state.isDirectory() || state.isSymbolicLink() || !ownedByUser(current, state))
       throw new Error('Demo state directories must be owned directories without symlinks.');
   }
   if (realpathSync(current) !== destination) throw new Error('The demo state path changed.');
@@ -34,10 +26,5 @@ export function prepareStateDirectory(root: string, path: string) {
 }
 
 export function syncDirectory(path: string) {
-  const file = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try {
-    fsyncSync(file);
-  } finally {
-    closeSync(file);
-  }
+  syncFolder(path);
 }

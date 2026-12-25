@@ -4,10 +4,8 @@ import {
   constants,
   fstatSync,
   fsyncSync,
-  openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -24,6 +22,7 @@ import { desktopActor } from './runtime.ts';
 
 export { syncDirectory } from '../../../../scripts/demo-state.ts';
 
+import { moveOver, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { syncDirectory } from '../../../../scripts/demo-state.ts';
 
 // Provider setup commands are safe to send again with a new key: the controller refuses a second
@@ -113,12 +112,9 @@ export class CommandReceipts {
       throw new Error('Too many interrupted receipt writes. Preserve this home for inspection.');
     for (const name of temporary) {
       const candidate = join(dirname(path), name);
-      const file = openSync(
-        candidate,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
+      const file = openSyncNoFollow(candidate, constants.O_RDONLY | constants.O_NONBLOCK);
       try {
-        this.validate(file);
+        this.validate(candidate, file);
       } finally {
         closeSync(file);
       }
@@ -128,7 +124,7 @@ export class CommandReceipts {
     if (temporary.length) syncDirectory(dirname(path));
     let file: number;
     try {
-      file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         this.commands = [];
@@ -137,7 +133,7 @@ export class CommandReceipts {
       throw error;
     }
     try {
-      this.validate(file);
+      this.validate(path, file);
       const rows = readFileSync(file, 'utf8').split('\n');
       if (rows.length > 33) throw new Error('Too many desktop command receipts.');
       const commands = rows.map((row) => CommandSchema.parse(JSON.parse(row)));
@@ -156,13 +152,12 @@ export class CommandReceipts {
       closeSync(file);
     }
   }
-  private validate(file: number) {
+  private validate(path: string, file: number) {
     const state = fstatSync(file);
     if (
       !state.isFile() ||
       state.nlink !== 1 ||
-      state.uid !== process.getuid?.() ||
-      (state.mode & 0o777) !== 0o600 ||
+      !privateToUser(path, state, undefined, 0o600) ||
       state.size > MAX_FRAME_BYTES
     )
       throw new Error('The desktop command receipt is invalid.');
@@ -186,9 +181,9 @@ export class CommandReceipts {
       );
     if (next.length) {
       const temporary = `${this.path}.${createCommandKey()}.next`;
-      const file = openSync(
+      const file = openSyncNoFollow(
         temporary,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
         0o600,
       );
       try {
@@ -197,7 +192,7 @@ export class CommandReceipts {
       } finally {
         closeSync(file);
       }
-      renameSync(temporary, this.path);
+      moveOver(temporary, this.path);
     } else {
       try {
         unlinkSync(this.path);

@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import type {
   AgentEvent,
   ChatEffort,
@@ -156,7 +156,7 @@ export function createScriptedChatAdapter(options: {
           if (step.write && !step.failed) {
             const root = resolve(request.scratch.directory);
             const target = resolve(root, step.write.path);
-            if (!target.startsWith(`${root}/`))
+            if (!target.startsWith(`${root}${sep}`))
               throw new Error('A scripted write has to stay inside the scratch copy.');
             mkdirSync(dirname(target), { recursive: true });
             writeFileSync(target, step.write.content);

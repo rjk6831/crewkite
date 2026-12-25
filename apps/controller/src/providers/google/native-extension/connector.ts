@@ -6,12 +6,11 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
@@ -20,6 +19,7 @@ import {
   createCommandKey,
   readControllerEndpoint,
 } from '@crewkite/client/node';
+import { openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import {
   type Artifact,
   ArtifactSchema,
@@ -275,7 +275,7 @@ async function currentOwned(client: ContextClient, bundle: OwnedBundle) {
 
 const contains = (parent: string, path: string) => {
   const part = relative(parent, path);
-  return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith('../'));
+  return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`));
 };
 
 function privateDirectory(path: string, home: string) {
@@ -286,8 +286,7 @@ function privateDirectory(path: string, home: string) {
     if (
       !stat.isDirectory() ||
       stat.isSymbolicLink() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o777) !== 0o700
+      !privateToUser(current, stat, undefined, 0o700)
     )
       throw Error('Owned context directories must remain private.');
     if (current === home) break;
@@ -350,14 +349,13 @@ export async function prepareOwnedContext(input: {
 }
 
 export function privateFile(path: string, maximum: number) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (
       !stat.isFile() ||
       stat.nlink !== 1 ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o777) !== 0o600 ||
+      !privateToUser(path, stat, undefined, 0o600) ||
       stat.size > maximum
     )
       throw new Error('Connector state must be a bounded private file.');
@@ -368,9 +366,9 @@ export function privateFile(path: string, maximum: number) {
 }
 
 export function writePrivate(path: string, bytes: string) {
-  const fd = openSync(
+  const fd = openSyncNoFollow(
     path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
     0o600,
   );
   try {
@@ -702,8 +700,7 @@ async function main() {
     if (
       !stat.isDirectory() ||
       stat.isSymbolicLink() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o777) !== 0o700
+      !privateToUser(directory, stat, undefined, 0o700)
     )
       throw new Error('The connector workspace must remain private.');
   }

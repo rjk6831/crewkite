@@ -30,6 +30,7 @@
 //                              kind:'allow_once'|'allow_always'|'reject_once'}]}
 //   session/prompt result      {stopReason:'end_turn'|'cancelled'|'refusal'|'max_tokens'}
 //   session/prompt error       {code:-32603, message}
+
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,6 +39,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { AcpChatPeerCase } from '../../../../../packages/testkit/src/providers/acp-peer.ts';
 import type { ChatTurnHandle, ChatTurnRequest } from '../../chat/adapter.ts';
 import { byteSize, turnNotesBlock } from '../../chat/prompt.ts';
@@ -73,14 +75,14 @@ const announce = (kind: string) =>
 function rig(scenario: AcpChatPeerCase, prelude = '') {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = mkdtempSync(resolve('internal/acp-chat-'));
-  const executable = join(home, 'peer');
+  const executable = join(home, programName('peer'));
   const peer = fileURLToPath(
     new URL('../../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url),
   );
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpChatPeer} from ${JSON.stringify(pathToFileURL(peer).href)};${prelude}runAcpChatPeer(${JSON.stringify(scenario)});\n`,
-    { mode: 0o500 },
+    0o500,
   );
   writeFileSync(join(home, 'localharness_external'), harness, { mode: 0o500 });
   const scratch = join(home, 'scratch');
@@ -447,7 +449,7 @@ test('a card names its target, closes on a completion under an unknown id or whe
           return [];
         if (update?.toolCallId !== 'read-1') return [line];
         const file = update.locations[0].path;
-        const cwd = file.slice(0, file.lastIndexOf('/'));
+        const cwd = file.slice(0, Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')));
         const call = (toolCallId: string, kind: string, rawInput: object, path?: string) =>
           JSON.stringify({
             ...frame,

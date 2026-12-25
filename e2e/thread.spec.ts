@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -21,6 +22,7 @@ import {
   spawnCheckChild as spawn,
 } from '../apps/controller/src/host/check-ownership.ts';
 import { git } from '../apps/controller/src/host/source.ts';
+import { askControllerToStop, controllerInput } from '../packages/client/src/controller-stop.ts';
 import { CHAT_MESSAGE_TEXT_MAX } from '../packages/contracts/src/chat.ts';
 import { GRAPH_CATALOG } from '../packages/contracts/src/graph-catalog.ts';
 import type { ChatScriptStep } from '../packages/testkit/src/chat-adapter.ts';
@@ -108,7 +110,7 @@ async function stop(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const closed = new Promise((done) => child.once('exit', done));
   const force = setTimeout(() => child.kill('SIGKILL'), 5000);
-  child.kill('SIGTERM');
+  askControllerToStop(child);
   await closed;
   clearTimeout(force);
 }
@@ -125,10 +127,27 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     CREWKITE_HOME: home,
     CREWKITE_FIXTURE_IDENTITY: '1',
   };
+  // Windows cannot pause a process with a signal, so there the demo controller stands still for as
+  // long as this file exists.
+  const held = join(home, 'hold');
+  const hold = async () => {
+    if (process.platform !== 'win32') return void controller.kill('SIGSTOP');
+    writeFileSync(held, '');
+    // The demo controller looks for the file every 20 ms.
+    await new Promise((done) => setTimeout(done, 200));
+  };
+  const release = () => {
+    if (process.platform === 'win32') rmSync(held, { force: true });
+    else controller.kill('SIGCONT');
+  };
   const controller = spawn(node, [join(root, 'scripts/demo-controller.ts')], {
     cwd: root,
-    env: { ...environment, CREWKITE_DEMO_CHAT_SCRIPT: JSON.stringify(script) },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...environment,
+      CREWKITE_DEMO_CHAT_SCRIPT: JSON.stringify(script),
+      CREWKITE_DEMO_HOLD: held,
+    },
+    stdio: [controllerInput, 'pipe', 'pipe'],
   });
   let application: Awaited<ReturnType<typeof _electron.launch>> | undefined;
   try {
@@ -564,14 +583,14 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await page.getByRole('menuitem', { name: 'Rename', exact: true }).click();
       const field = page.locator('.rail-title-field');
       await field.fill(to);
-      controller.kill('SIGSTOP');
+      await hold();
       try {
         await field.press('Enter');
         await expect(banner).toContainText(
           'Renaming the thread got no answer from the controller.',
         );
       } finally {
-        controller.kill('SIGCONT');
+        release();
       }
       await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
     }
@@ -627,6 +646,13 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       }, picked);
       await page.getByRole('button', { name: 'Add project', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Collapse picked-shop' })).toBeVisible();
+      // The first project loads at launch. Return to the second one for its saved threads.
+      await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
+      await expect(threadRow).toBeVisible();
+      // The rail reads its threads again when the project arrives. An open row menu stays open.
+      await threadRow.click();
+      const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
+      await expect(rename).toBeVisible();
       const added = spawn(
         node,
         [join(root, 'apps/cli/src/main.ts'), 'project', 'add', folder('cli-shop')],
@@ -639,8 +665,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       const [code] = await once(added, 'exit');
       assert.equal(code, 0);
       await expect(page.getByRole('button', { name: 'Collapse cli-shop' })).toBeVisible();
-      // The first project loads at launch. Return to the second one for its saved threads.
-      await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
+      await expect(rename).toBeVisible();
+      await rename.press('Escape');
+      await expect(rename).toHaveCount(0);
       await expect(threadRow).toBeVisible();
     });
 
@@ -680,7 +707,7 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     });
   } finally {
     await application?.close();
-    if (controller.exitCode === null && controller.signalCode === null) controller.kill('SIGCONT');
+    if (controller.exitCode === null && controller.signalCode === null) release();
     await stop(controller);
   }
 });

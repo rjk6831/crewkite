@@ -8,7 +8,6 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -17,6 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { type ChatPlanState, MAX_PLAN_CONFLICTS, planOrder } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import {
@@ -597,7 +597,7 @@ function put(root: string, path: string, from: string | null, mode?: string, fla
 function readText(path: string): string | number | null {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return null;
   }

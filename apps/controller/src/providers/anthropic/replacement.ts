@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -6,12 +6,12 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   realpathSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import {
   AttemptIdSchema,
   HashSchema,
@@ -21,7 +21,8 @@ import {
 } from '@crewkite/contracts';
 import { verifyHandoff } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import {
   armOwnedCleanup,
@@ -744,7 +745,6 @@ export function startReplacement(
   };
   if (remaining() <= CLEANUP_MS) throw new ReplacementError('deadline');
   const plan = replacementPlan(launch.plan.input);
-  if (process.platform === 'win32') throw new ReplacementError('ownership');
   const schedule: Schedule =
     options.schedule ??
     ((work, delay) => {
@@ -756,10 +756,7 @@ export function startReplacement(
     if (!isAbsolute(launch.executable) || !HashSchema.safeParse(launch.sha256).success)
       throw new Error();
     executable = realpathSync(launch.executable);
-    const fd = openSync(
-      executable,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const fd = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const file = fstatSync(fd);
       if (
@@ -792,21 +789,19 @@ export function startReplacement(
     if (
       !root.isDirectory() ||
       root.isSymbolicLink() ||
-      root.uid !== process.getuid?.() ||
-      root.mode & 0o022
+      !changedOnlyByUser(launch.repositoryRoot, root)
     )
       throw new Error();
     const path = relative(repository, directory);
     if (!path || path.startsWith('..') || isAbsolute(path)) throw new Error();
     let current = repository;
-    for (const part of path.split('/')) {
+    for (const part of path.split(sep)) {
       current = join(current, part);
       const file = lstatSync(current);
       if (
         !file.isDirectory() ||
         file.isSymbolicLink() ||
-        file.uid !== process.getuid?.() ||
-        file.mode & (current === directory ? 0o077 : 0o022)
+        !(current === directory ? privateToUser : changedOnlyByUser)(current, file)
       )
         throw new Error();
     }
@@ -896,7 +891,7 @@ export function startReplacement(
   const signal = (value: NodeJS.Signals) => {
     if (Number.isSafeInteger(group) && group > 0 && !absent())
       try {
-        process.kill(-group, value);
+        signalGroup(group, value);
       } catch {}
   };
   const stop = (reason: Failure | null) => {

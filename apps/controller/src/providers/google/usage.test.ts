@@ -5,6 +5,7 @@ import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { ObservationSchema } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
@@ -200,8 +201,8 @@ test('the google quota read maps zero-turn account buckets to window observation
   const runtime = join(home, 'runtime');
   mkdirSync(directory, { mode: 0o700 });
   mkdirSync(runtime, { mode: 0o700 });
-  const executable = join(runtime, 'fixture');
-  writeFileSync(executable, `#!${process.execPath}\n`, { mode: 0o700 });
+  const executable = join(runtime, programName('fixture'));
+  writeProgram(executable, `#!${process.execPath}\n`, 0o700);
   const client = { executable, version: '1.4.2', sha256: hash(readFileSync(executable)) };
   const environment = { ...process.env, HOME: userInfo().homedir };
   const groupsSeen: number[] = [];
@@ -212,7 +213,7 @@ test('the google quota read maps zero-turn account buckets to window observation
       const script = `process.stdout.write(${JSON.stringify(JSON.stringify(output))});${row === 'nonzero' ? 'process.exitCode=1;' : ''}`;
       const handle = startGoogleUsage({
         client,
-        repositoryRoot: resolve('.'),
+        repositoryRoot: resolve('internal'),
         directory,
         temporaryDirectory: runtime,
         timeoutMs: 3000,

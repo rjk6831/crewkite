@@ -384,8 +384,10 @@ export class NativeRunCommands {
         .find((value) => value.attempt_id === preparation.fromAttemptId);
       if (
         !prior ||
-        this.evidence.hash(run.source.base, readFiles(prior.scratch_path)) !==
-          preparation.candidate.hash
+        this.evidence.hash(
+          run.source.base,
+          readFiles(prior.scratch_path, () => this.evidence.read(preparation.candidate).files),
+        ) !== preparation.candidate.hash
       )
         throw Error('Retained work changed.');
       const files = this.evidence.read(preparation.candidate).files;
@@ -621,7 +623,10 @@ export class NativeRunCommands {
       const intent = this.store.intents().find((value) => value.attempt_id === writer.id);
       if (
         !intent ||
-        this.evidence.hash(run.source.base, readFiles(intent.scratch_path)) !== candidate.hash
+        this.evidence.hash(
+          run.source.base,
+          readFiles(intent.scratch_path, () => retained.files),
+        ) !== candidate.hash
       )
         throw Error('retained-work-unavailable');
       const original = committedFiles(this.projectPath(task.projectId) as string, run.source.base);

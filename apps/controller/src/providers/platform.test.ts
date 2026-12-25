@@ -7,12 +7,12 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { writeProgram } from '@crewkite/testkit/program';
 import { biomePackageName } from '../host/biome-package.ts';
 import {
   clientDirectories,
@@ -159,65 +159,89 @@ test('client discovery on Linux searches PATH and fixed install locations only',
   ]);
 });
 
+test('client discovery on Windows searches PATH, the native installers and the npm folder', () => {
+  const windows = { platform: 'win32' };
+  const environment = {
+    HOME: 'C:\\Users\\person',
+    APPDATA: 'C:\\Users\\person\\AppData\\Roaming',
+    PATH: 'C:\\Tools;relative\\bin;D:\\Node',
+  };
+  assert.deepEqual(clientDirectories('openai', environment, windows), [
+    'C:\\Tools',
+    'D:\\Node',
+    'C:\\Users\\person\\.local\\bin',
+    'C:\\Users\\person\\AppData\\Roaming\\npm',
+  ]);
+  assert.deepEqual(clientDirectories('openai', { PATH: '' }, windows), []);
+});
+
 test('the Codex native build sits beside the npm script for each supported computer', () => {
   const entry = '/usr/local/lib/node_modules/@openai/codex/bin/codex.js';
   const package_ = '/usr/local/lib/node_modules/@openai/codex/node_modules/@openai';
   assert.deepEqual(openAiNativeSibling(entry, hosts['macOS arm64']), [
-    `${package_}/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex`,
+    join(`${package_}/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex`),
   ]);
   assert.deepEqual(openAiNativeSibling(entry, hosts['Linux x64']), [
-    `${package_}/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex`,
+    join(`${package_}/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex`),
   ]);
   assert.deepEqual(openAiNativeSibling(entry, hosts['Linux arm64']), [
-    `${package_}/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex`,
+    join(`${package_}/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex`),
   ]);
   assert.deepEqual(openAiNativeSibling(entry, hosts['Linux riscv64']), []);
+  assert.deepEqual(openAiNativeSibling(entry, hosts['Windows x64']), [
+    join(`${package_}/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe`),
+  ]);
 });
 
-test('a Linux npm layout resolves to the native build through the shared trust checks', () => {
-  // The real path, because the finder reports resolved paths and macOS links /var to /private/var.
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-linux-client-')));
-  try {
-    const bin = join(root, 'bin');
-    const lib = join(root, 'lib/node_modules/@openai/codex');
-    const native = join(
-      lib,
-      'node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin',
-    );
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(join(lib, 'bin'), { recursive: true });
-    mkdirSync(native, { recursive: true });
-    const script = (path: string, output: string, mode = 0o755) => {
-      writeFileSync(path, `#!/bin/sh\n[ "$1" = --version ] || exit 2\necho '${output}'\n`);
-      chmodSync(path, mode);
-    };
-    // The native build beside the script entry comes first, and its version is the one reported.
-    script(join(lib, 'bin/codex.js'), 'codex-cli 0.100.0');
-    script(join(native, 'codex'), 'codex-cli 0.170.2');
-    symlinkSync(join(lib, 'bin/codex.js'), join(bin, 'codex'));
-    const find = () =>
-      findClient('openai', {
-        directories: [bin],
-        home: userInfo().homedir,
-        siblings: (entry) => openAiNativeSibling(entry, hosts['Linux x64']),
-        cache: new Map(),
-        now: () => 0,
-      });
-    const found = find();
-    assert.equal(found.status.accepted, true);
-    assert.equal(found.client?.executable, join(native, 'codex'));
-    assert.equal(found.client?.version, '0.170.2');
+// The files are named as Linux names them, and Windows starts no program without `.exe`.
+const linuxFiles = { skip: process.platform === 'win32' && 'This layout needs a Unix system.' };
+test(
+  'a Linux npm layout resolves to the native build through the shared trust checks',
+  linuxFiles,
+  () => {
+    // The real path, because the finder reports resolved paths and macOS links /var to /private/var.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-linux-client-')));
+    try {
+      const bin = join(root, 'bin');
+      const lib = join(root, 'lib/node_modules/@openai/codex');
+      const native = join(
+        lib,
+        'node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin',
+      );
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(join(lib, 'bin'), { recursive: true });
+      mkdirSync(native, { recursive: true });
+      const script = (path: string, output: string, mode = 0o755) => {
+        writeProgram(path, `#!/bin/sh\n[ "$1" = --version ] || exit 2\necho '${output}'\n`, mode);
+      };
+      // The native build beside the script entry comes first, and its version is the one reported.
+      script(join(lib, 'bin/codex.js'), 'codex-cli 0.100.0');
+      script(join(native, 'codex'), 'codex-cli 0.170.2');
+      symlinkSync(join(lib, 'bin/codex.js'), join(bin, 'codex'));
+      const find = () =>
+        findClient('openai', {
+          directories: [bin],
+          home: userInfo().homedir,
+          siblings: (entry) => openAiNativeSibling(entry, hosts['Linux x64']),
+          cache: new Map(),
+          now: () => 0,
+        });
+      const found = find();
+      assert.equal(found.status.accepted, true);
+      assert.equal(found.client?.executable, join(native, 'codex'));
+      assert.equal(found.client?.version, '0.170.2');
 
-    // Another user can write the native build, so it never runs. A Codex version only informs, so
-    // the script entry is what is found.
-    chmodSync(join(native, 'codex'), 0o757);
-    const shared = find();
-    assert.notEqual(shared.client?.executable, join(native, 'codex'));
-    assert.equal(shared.client?.executable, join(lib, 'bin/codex.js'));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+      // Another user can write the native build, so it never runs. A Codex version only informs, so
+      // the script entry is what is found.
+      chmodSync(join(native, 'codex'), 0o757);
+      const shared = find();
+      assert.notEqual(shared.client?.executable, join(native, 'codex'));
+      assert.equal(shared.client?.executable, join(lib, 'bin/codex.js'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test('the Biome platform package follows the computer and refuses musl and unknown systems', () => {
   for (const [host, glibc, expected] of [
@@ -228,7 +252,8 @@ test('the Biome platform package follows the computer and refuses musl and unkno
     [hosts['Linux arm64'], false, null],
     [hosts['Linux riscv64'], true, null],
     [hosts['macOS x64'], true, null],
-    [hosts['Windows x64'], true, null],
+    [hosts['Windows x64'], true, '@biomejs/cli-win32-x64'],
+    [{ platform: 'win32', arch: 'arm64' }, true, null],
     [{ platform: 'constructor', arch: 'x64' }, true, null],
   ] as const)
     assert.equal(biomePackageName(host, glibc), expected, `${host.platform} ${host.arch} ${glibc}`);

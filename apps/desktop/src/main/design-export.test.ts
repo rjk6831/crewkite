@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { CommandResult } from '@crewkite/contracts';
+import { setMode } from '@crewkite/testkit/program';
 import { saveDesignExport } from './design-export.ts';
 
 const PROJECT = 'prj_0000000000000000000000000A';
@@ -30,7 +31,7 @@ test('a design export saves every file new or none, and refuses a file, a link o
   const base = mkdtempSync(join(tmpdir(), 'crewkite-design-export-'));
   t.after(() => {
     try {
-      chmodSync(join(base, 'failed', 'res'), 0o700);
+      setMode(join(base, 'failed', 'res'), 0o700);
     } catch {}
     rmSync(base, { recursive: true, force: true });
   });
@@ -84,17 +85,28 @@ test('a design export saves every file new or none, and refuses a file, a link o
       files: ['a.json', 'res/values/colors.xml'],
       prepare: (folder) => {
         mkdirSync(join(folder, 'res'));
-        chmodSync(join(folder, 'res'), 0o500);
+        setMode(join(folder, 'res'), 0o500);
       },
       refused:
         'Nothing was saved. res/values/colors.xml could not be written: the folder does not allow writing.',
     },
   ];
 
+  // An administrator, as on a build machine, writes through a folder that refuses everyone else.
+  const writesAnyway = (folder: string) => {
+    try {
+      mkdirSync(join(folder, 'probe'));
+    } catch {
+      return false;
+    }
+    rmdirSync(join(folder, 'probe'));
+    return true;
+  };
   for (const row of rows) {
     const folder = join(base, row.name);
     mkdirSync(folder);
     row.prepare?.(folder);
+    if (row.name === 'failed' && writesAnyway(join(folder, 'res'))) continue;
     const before = tree(folder);
     const answer = {
       outcome: 'applied',

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { setMode } from '@crewkite/testkit/program';
 import { sweepGoogleUsageDirectories } from './google-usage-sweep.ts';
 
 function home(t: TestContext) {
@@ -21,7 +22,8 @@ test('the sweep removes only folders shaped like usage reads make them', (t) => 
   const outside = mkdtempSync(join(tmpdir(), 'crewkite-sweep-outside-'));
   t.after(() => rmSync(outside, { recursive: true, force: true }));
   symlinkSync(outside, join(root, 'google-usage-Link12'));
-  mkdirSync(join(root, 'google-usage-Open12'), { mode: 0o755 });
+  mkdirSync(join(root, 'google-usage-Open12'));
+  setMode(join(root, 'google-usage-Open12'), 0o755);
   writeFileSync(join(root, 'google-usage-File12'), '');
   mkdirSync(join(root, 'google-acp-setup-Ab3dE9'), { mode: 0o700 });
   mkdirSync(join(root, 'google-usage-notmade'), { mode: 0o700 });

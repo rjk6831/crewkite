@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { ChatCatalogEntry, ChatFamily, ChatPlan, ChatPlanSlice } from '@crewkite/contracts';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
@@ -915,7 +915,7 @@ test('a slice replays only its own changes, and a blocked slice writes nothing u
   const base = repository.base;
   // The thread copy is the base plus slice 1's merged work, a.txt.
   const threadScratch = join(directory, 'chat', 'scratch');
-  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => basename(path) !== '.git' });
   writeFileSync(join(threadScratch, 'a.txt'), 'slice one\n');
   const at = (path: string) =>
     existsSync(join(threadScratch, path)) ? readFileSync(join(threadScratch, path), 'utf8') : null;
@@ -1042,7 +1042,7 @@ test('a path collision between slices preserves the merged file or directory', (
   ];
   rows.forEach(({ first, second, checked }, index) => {
     const threadScratch = join(directory, String(index), 'scratch');
-    cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+    cpSync(root, threadScratch, { recursive: true, filter: (path) => basename(path) !== '.git' });
     const inputs = [1, 2].map((id) => {
       const input = { root, base, threadScratch, folder: laneFolder(threadScratch, id) };
       prepareLaneCopy(input);
@@ -1105,7 +1105,7 @@ test('a syntax failure in the projected merge leaves clean paths unapplied', (t)
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
   const threadScratch = join(directory, 'chat', 'scratch');
-  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => basename(path) !== '.git' });
   const folder = laneFolder(threadScratch, 1);
   const input = { root, base, threadScratch, folder };
   prepareLaneCopy(input);
@@ -1123,7 +1123,7 @@ test('a checked replay refuses to drop a path its declared check read', (t) => {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { directory: root, base } = createSyntheticRepository(join(directory, 'demo-shop'));
   const threadScratch = join(directory, 'chat', 'scratch');
-  cpSync(root, threadScratch, { recursive: true, filter: (path) => !path.endsWith('/.git') });
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => basename(path) !== '.git' });
   for (const id of [1, 2]) {
     const folder = laneFolder(threadScratch, id);
     const input = { root, base, threadScratch, folder };

@@ -16,7 +16,9 @@ import { checkOwner } from '../apps/controller/src/host/check-ownership.ts';
 import { configuredIdentity } from '../apps/controller/src/host/publication.ts';
 import { startController } from '../apps/controller/src/main.ts';
 import { unavailableNativeProfile } from '../apps/controller/src/providers/openai/profile.ts';
+import { onStopRequest } from '../packages/client/src/controller-stop.ts';
 import { createCommandKey } from '../packages/client/src/node.ts';
+import { privateToUser } from '../packages/client/src/private-path.ts';
 import {
   AnthropicNativeProfileSchema,
   CommandSchema,
@@ -74,8 +76,7 @@ export async function startDemoController(
   if (
     !state.isDirectory() ||
     state.isSymbolicLink() ||
-    state.uid !== process.getuid?.() ||
-    (state.mode & 0o777) !== 0o700
+    !privateToUser(directory, state, process.getuid?.(), 0o700)
   )
     throw new Error('The demo home must be private to its owner.');
   const catalogPath = join(directory, 'demo-catalog.json');
@@ -91,8 +92,7 @@ export async function startDemoController(
         !state.isFile() ||
         state.nlink !== 1 ||
         state.size > 1048576 ||
-        state.uid !== process.getuid?.() ||
-        (state.mode & 0o777) !== 0o600
+        !privateToUser(catalogPath, state, process.getuid?.(), 0o600)
       )
         throw new Error('The demo catalog must be a bounded private file.');
       catalog = SnapshotSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
@@ -190,6 +190,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.env.CREWKITE_HOME,
       script ? { chatScript: JSON.parse(script) as ChatScriptStep[][] } : {},
     );
+    const held = process.env.CREWKITE_DEMO_HOLD;
+    if (held && process.platform === 'win32') {
+      const still = new Int32Array(new SharedArrayBuffer(4));
+      setInterval(() => {
+        while (existsSync(held)) Atomics.wait(still, 0, 0, 20);
+      }, 20).unref();
+    }
     console.log('CREWKITE_CONTROLLER_READY');
     let closing = false;
     const close = async () => {
@@ -198,8 +205,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await runtime.close();
       process.exit(0);
     };
-    process.once('SIGINT', () => void close());
-    process.once('SIGTERM', () => void close());
+    onStopRequest(() => void close());
   } catch (error) {
     console.error(
       'The demo controller needs CREWKITE_HOME set to a directory you own, with mode 0700, inside the repository internal folder.',

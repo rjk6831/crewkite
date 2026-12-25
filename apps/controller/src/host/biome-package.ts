@@ -5,6 +5,7 @@
 const PACKAGES: Record<string, Record<string, string>> = {
   darwin: { arm64: '@biomejs/cli-darwin-arm64' },
   linux: { x64: '@biomejs/cli-linux-x64', arm64: '@biomejs/cli-linux-arm64' },
+  win32: { x64: '@biomejs/cli-win32-x64' },
 };
 
 /**

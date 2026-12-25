@@ -1755,7 +1755,7 @@ test('google quota authority survives retries and restart while sharing one oper
   const originalKill = process.kill;
   const historicalProbes: Parameters<typeof process.kill>[] = [];
   process.kill = ((...args: Parameters<typeof process.kill>) => {
-    if (args[0] === -absentGroup) historicalProbes.push(args);
+    if (Math.abs(args[0] as number) === absentGroup) historicalProbes.push(args);
     return originalKill(...args);
   }) as typeof process.kill;
   try {
@@ -1768,7 +1768,9 @@ test('google quota authority survives retries and restart while sharing one oper
   } finally {
     process.kill = originalKill;
   }
-  assert.deepEqual(historicalProbes, [[-absentGroup, 0]]);
+  assert.deepEqual(historicalProbes, [
+    [process.platform === 'win32' ? absentGroup : -absentGroup, 0],
+  ]);
   assert.equal(
     controller.store.googleMetadataOperations().find((row) => row.command_id === closedCommand.key)
       ?.settlement,
@@ -2282,7 +2284,7 @@ test('google quota authority survives retries and restart while sharing one oper
   } finally {
     process.kill = metadataKill;
   }
-  assert.deepEqual(probes, [[-group, 0]]);
+  assert.deepEqual(probes, [[process.platform === 'win32' ? group : -group, 0]]);
   assert.equal(state().state, 'quiescent', 'an absent group releases the read');
   assert.equal(state().id, savedState.id, 'the released read keeps its identity');
   assert.deepEqual(state().groups, [group]);

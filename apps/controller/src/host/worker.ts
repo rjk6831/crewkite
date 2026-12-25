@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn as spawnProcess } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -6,14 +6,15 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readSync,
   realpathSync,
 } from 'node:fs';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { programName, runnable } from '@crewkite/client/windows-host';
 import {
   type FakeWorkerEvent,
   FakeWorkerEventSchema,
@@ -29,16 +30,9 @@ import {
   spawnCheckChild as spawn,
 } from './check-ownership.ts';
 import { gitCeiling } from './git-ceiling.ts';
+import { groupAbsent, signalGroup, spawn as spawnProcess } from './process-group.ts';
 
-export function groupAbsent(group: number | null): boolean {
-  if (group === null || !Number.isSafeInteger(group) || group <= 0) return false;
-  try {
-    process.kill(-group, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ESRCH';
-  }
-}
+export { groupAbsent };
 
 export function checkRootQuiescent(root: CheckRoot): boolean {
   return root.spawnFailed || (!!root.acknowledgment && groupAbsent(root.acknowledgment.group));
@@ -79,7 +73,6 @@ const commandEnvironmentNames = new Set([
 const commandShellNames = new Set([
   'bash',
   'cmd',
-  'cmd.exe',
   'dash',
   'fish',
   'ksh',
@@ -130,15 +123,12 @@ export function verifyOwnedCommandExecutable(executable: string, sha256: string)
     !/^[a-f0-9]{64}$/.test(sha256)
   )
     throw Error('Command executable identity is invalid.');
-  if (commandShellNames.has(basename(executable).toLowerCase()))
+  if (commandShellNames.has(programName(executable)))
     throw Error('Owned commands do not grant shell authority.');
   const path = lstatSync(executable);
-  if (!path.isFile() || path.isSymbolicLink() || (path.mode & 0o111) === 0)
+  if (!path.isFile() || path.isSymbolicLink() || !runnable(executable, path))
     throw Error('Command executable identity is invalid.');
-  const descriptor = openSync(
-    executable,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const descriptor = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(descriptor, { bigint: true });
     if (!before.isFile() || before.size > maximumExecutableBytes)
@@ -277,8 +267,6 @@ export class OwnedWorker {
     onEvent: (event: FakeWorkerEvent) => void;
     onFailure: (reason: string) => void;
   }) {
-    if (process.platform === 'win32')
-      throw new Error('Writer ownership evidence requires a Unix process group.');
     mkdirSync(options.environmentHome, { recursive: true, mode: 0o700 });
     const ticket = enrollCheckRoot('worker', true, undefined, options.workerPath);
     try {
@@ -410,8 +398,6 @@ export class OwnedCommand {
   private stopEscalation?: () => void;
   private stopRequested = false;
   constructor(options: BufferedCommandOptions | StreamingCommandOptions) {
-    if (process.platform === 'win32')
-      throw new Error('Process ownership evidence requires a Unix process group.');
     const streaming = options.streaming === true;
     this.streaming = streaming;
     let launch: OwnedCommandLaunch | undefined;
@@ -654,7 +640,7 @@ export class OwnedCommand {
     )
       return;
     try {
-      process.kill(-this.group, 'SIGTERM');
+      signalGroup(this.group, 'SIGTERM');
     } catch {
       this.failed = true;
     }
@@ -668,7 +654,7 @@ export class OwnedCommand {
       return false;
     }
     try {
-      process.kill(-this.group, signal);
+      signalGroup(this.group, signal);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') {

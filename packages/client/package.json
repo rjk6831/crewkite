@@ -5,7 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./node": "./src/node.ts"
+    "./node": "./src/node.ts",
+    "./controller-stop": "./src/controller-stop.ts",
+    "./path-mode": "./src/path-mode.ts",
+    "./private-path": "./src/private-path.ts",
+    "./windows-host": "./src/windows-host.ts"
   },
   "dependencies": {
     "@crewkite/contracts": "workspace:*"

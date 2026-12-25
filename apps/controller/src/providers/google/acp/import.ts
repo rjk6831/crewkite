@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   chmodSync,
   closeSync,
@@ -7,13 +7,14 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { groupAbsent, type Schedule } from '../../../host/worker.ts';
+import { openSyncNoFollow, syncFolder } from '@crewkite/client/private-path';
+import { groupAbsent, signalGroup, spawn } from '../../../host/process-group.ts';
+import type { Schedule } from '../../../host/worker.ts';
 import {
   type AcpClientIdentity,
   type AcpClientPin,
@@ -135,7 +136,7 @@ export function signaturePhase(
     const signal = (value: NodeJS.Signals) => {
       if (group <= 0 || absent()) return;
       try {
-        process.kill(-group, value);
+        signalGroup(group, value);
       } catch {}
     };
     const settle = () => {
@@ -284,9 +285,9 @@ function privateDirectory(path: string, home: string) {
 }
 
 function writePrivate(path: string, bytes: Buffer, mode: number) {
-  const descriptor = openSync(
+  const descriptor = openSyncNoFollow(
     path,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
     0o600,
   );
   try {
@@ -296,22 +297,14 @@ function writePrivate(path: string, bytes: Buffer, mode: number) {
   } finally {
     closeSync(descriptor);
   }
-  const directory = openSync(
-    dirname(path),
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
-  try {
-    fsyncSync(directory);
-  } finally {
-    closeSync(directory);
-  }
+  syncFolder(dirname(path));
 }
 
 function managedSnapshot(home: string, executable: string): string {
   validateAcpDirectory(dirname(executable), home);
   const paths = [home];
   let current = home;
-  for (const part of relative(home, dirname(executable)).split('/').filter(Boolean)) {
+  for (const part of relative(home, dirname(executable)).split(sep).filter(Boolean)) {
     current = join(current, part);
     paths.push(current);
   }
@@ -324,7 +317,7 @@ function managedSnapshot(home: string, executable: string): string {
       // while a read or a usage check runs, so their times and link counts move during the
       // signature checks. Their identity, owner and mode still pin them. The managed folder
       // and the two client files keep every field.
-      const ancestor = path !== managed && !path.startsWith(`${managed}/`);
+      const ancestor = path !== managed && !path.startsWith(`${managed}${sep}`);
       return (
         ancestor
           ? [state.dev, state.ino, state.mode, state.uid]

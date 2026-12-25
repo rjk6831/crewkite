@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -21,7 +22,12 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { encodeFrame, FrameDecoder } from '@crewkite/client';
-import { controllerSocketPlace, publishControllerSocket } from '@crewkite/client/node';
+import {
+  controllerProof,
+  controllerSocketPlace,
+  publishControllerSocket,
+} from '@crewkite/client/node';
+import { programName } from '@crewkite/testkit/program';
 import {
   DesktopController,
   IncompatibleController,
@@ -33,6 +39,18 @@ import {
 
 const app = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 const node = realpathSync(process.execPath);
+
+/** An installed Windows runtime names its helper too. The other platforms have none. */
+function writeWindowsHost(runtime: string) {
+  if (process.platform !== 'win32') return;
+  mkdirSync(join(runtime, 'packages/client/src/windows'), { recursive: true });
+  writeFileSync(join(runtime, 'bin/crewkite-host.exe'), 'host');
+  writeFileSync(join(runtime, 'packages/client/src/windows/host-helper.c'), 'host source');
+  const path = join(runtime, 'manifest.json');
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const windowsHost = { sha256: hash('host'), sourceHash: hash('host source') };
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), windowsHost }));
+}
 
 test('a slow controller can finish opening once, including after the retry button appears', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -87,7 +105,7 @@ test('installed runtime refuses each changed executable or helper source before 
     const runtime = join(appRoot, 'runtime');
     mkdirSync(join(runtime, 'bin'), { recursive: true });
     mkdirSync(join(runtime, 'apps/controller/src/providers/local'), { recursive: true });
-    writeFileSync(join(runtime, 'bin/node'), 'node');
+    writeFileSync(join(runtime, 'bin', programName('node')), 'node');
     writeFileSync(join(runtime, 'bin/local-secure-input'), 'helper');
     writeFileSync(join(runtime, 'apps/controller/src/providers/local/secure-input.m'), 'source');
     writeFileSync(
@@ -113,6 +131,7 @@ test('installed runtime refuses each changed executable or helper source before 
               },
       }),
     );
+    writeWindowsHost(runtime);
     const state = join(temporary, changed, 'state');
     assert.throws(
       () =>
@@ -138,7 +157,7 @@ test('installed startup refuses a newer schema before creating a desktop profile
   mkdirSync(join(runtime, 'apps/controller/src/store'), { recursive: true });
   mkdirSync(join(runtime, 'apps/controller/src/providers/local'), { recursive: true });
   mkdirSync(join(runtime, 'apps/controller/migrations'), { recursive: true });
-  copyFileSync(node, join(runtime, 'bin/node'));
+  copyFileSync(node, join(runtime, 'bin', programName('node')));
   writeFileSync(join(runtime, 'bin/local-secure-input'), 'helper');
   writeFileSync(join(runtime, 'apps/controller/src/providers/local/secure-input.m'), 'source');
   copyFileSync(
@@ -148,6 +167,13 @@ test('installed startup refuses a newer schema before creating a desktop profile
     join(runtime, 'apps/controller/src/store/schema-compatibility.ts'),
   );
   writeFileSync(join(runtime, 'apps/controller/migrations/001-initial.sql'), '');
+  // The packaged runtime holds the client package the schema check opens the database with.
+  mkdirSync(join(runtime, 'node_modules/@crewkite'), { recursive: true });
+  symlinkSync(
+    fileURLToPath(new URL('../../../../packages/client', import.meta.url)),
+    join(runtime, 'node_modules/@crewkite/client'),
+    'junction',
+  );
   writeFileSync(
     join(runtime, 'manifest.json'),
     JSON.stringify({
@@ -172,6 +198,7 @@ test('installed startup refuses a newer schema before creating a desktop profile
         : {}),
     }),
   );
+  writeWindowsHost(runtime);
   const home = join(temporary, 'state/home');
   const profile = join(temporary, 'state/profile');
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -204,11 +231,12 @@ test('a source desktop on the real controller starts apps/controller and never t
 }, (t) => {
   const state = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-runtime-')));
   // The guard takes the person's home folder from the system, which follows HOME.
-  const savedHome = process.env.HOME;
-  process.env.HOME = state;
+  const variable = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const savedHome = process.env[variable];
+  process.env[variable] = state;
   t.after(() => {
-    if (savedHome === undefined) delete process.env.HOME;
-    else process.env.HOME = savedHome;
+    if (savedHome === undefined) delete process.env[variable];
+    else process.env[variable] = savedHome;
     rmSync(state, { recursive: true, force: true });
   });
   const environment = {
@@ -282,7 +310,10 @@ test('the desktop attaches only to a live controller on its own schema and start
       socket.on('error', () => {});
       socket.on('data', (bytes) => {
         for (const message of decoder.push(bytes))
-          if (message.type === 'hello') {
+          if (message.type === 'prove') {
+            const mac = controllerProof('a'.repeat(64), socketPath, message.nonce);
+            socket.write(encodeFrame({ type: 'proof', protocol: 1, mac }));
+          } else if (message.type === 'hello') {
             tokens.push(message.token);
             socket.write(encodeFrame({ type: 'welcome', protocol: 1, cursor: '0' }));
           }

@@ -622,7 +622,10 @@ export async function runCombinedScenarios(
         } else
           for (const intent of active) {
             const taskPhase = controller.store.nativeProcesses(intent.attempt_id).at(-1);
-            const child = context.children.find((child) => child.pid === taskPhase?.process_group);
+            // The newest one, because Windows soon gives an ended child's number to a later child.
+            const child = context.children.findLast(
+              (child) => child.pid === taskPhase?.process_group,
+            );
             assert(child);
             child.stdin?.write(`${JSON.stringify({ method: 'fixture/release' })}\n`);
           }

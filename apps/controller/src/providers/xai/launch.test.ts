@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import type { XaiSetup } from '@crewkite/contracts';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { xaiChatAdapter } from './chat.ts';
 import { resolveXaiLaunch, type XaiProofError } from './profile.ts';
 
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+const sha = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 const proof = 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const script = `#!${process.execPath}
 process.stdout.write('grok 1.2.3\\n');
 `;
 
-function setup(executable: string, body: string): XaiSetup {
+function setup(executable: string): XaiSetup {
   return {
     profileId: 'xai-grok-v1',
     revision: 1,
@@ -23,7 +24,7 @@ function setup(executable: string, body: string): XaiSetup {
     acknowledged: true,
     creditSpending: false,
     connected: true,
-    client: { version: '1.2.3', sha256: sha(body), executable },
+    client: { version: '1.2.3', sha256: sha(executable), executable },
     proofId: proof,
     usage: null,
     models: [],
@@ -35,14 +36,14 @@ function setup(executable: string, body: string): XaiSetup {
 test('a swapped binary is re-checked and never runs unchecked', async () => {
   mkdirSync(resolve('internal'), { recursive: true });
   const root = mkdtempSync(resolve('internal/xai-launch-'));
-  const executable = join(root, 'grok');
-  writeFileSync(executable, script, { mode: 0o755 });
+  const executable = join(root, programName('grok'));
+  writeProgram(executable, script);
   const environment = { HOME: userInfo().homedir, PATH: root };
   const search = {
     directories: [root],
     host: { platform: 'linux' as const, arch: 'x64' as const },
   };
-  const saved = setup(executable, script);
+  const saved = setup(executable);
   try {
     let saves = 0;
     const same = resolveXaiLaunch({
@@ -58,7 +59,7 @@ test('a swapped binary is re-checked and never runs unchecked', async () => {
     assert.equal(same?.sha256, saved.client?.sha256);
 
     const swapped = `${script}\nprocess.stdout.write('swapped\\n');\n`;
-    writeFileSync(executable, swapped, { mode: 0o755 });
+    writeProgram(executable, swapped);
     let recorded: string | null = null;
     const next = resolveXaiLaunch({
       setup: saved,
@@ -71,11 +72,11 @@ test('a swapped binary is re-checked and never runs unchecked', async () => {
       },
     });
     assert.equal(saves, 1);
-    assert.equal(recorded, sha(swapped));
-    assert.equal(next?.sha256, sha(swapped));
+    assert.equal(recorded, sha(executable));
+    assert.equal(next?.sha256, sha(executable));
     assert.notEqual(next?.sha256, saved.client?.sha256);
 
-    chmodSync(executable, 0o666);
+    setMode(executable, 0o666);
     let refused = false;
     assert.throws(
       () =>

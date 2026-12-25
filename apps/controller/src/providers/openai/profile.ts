@@ -85,6 +85,7 @@ export function resolveNativeProfile(
     directories?: string[];
     host?: { platform: string; arch: string };
     accountHome?: string;
+    gateHost?: { platform: string; arch: string };
     managed?: string | null;
   } = {},
 ): NativeProfileResolution {
@@ -93,6 +94,7 @@ export function resolveNativeProfile(
       id: 'openai-file-v1',
       directories: search.directories,
       accountHome: search.accountHome,
+      gateHost: search.gateHost,
       managed: search.managed,
     }),
     'openai-file-v1',
@@ -199,6 +201,8 @@ export function resolveOpenAiChatClient(
     cachedOnly?: boolean;
     /** The account's own home, which HOME has to name. Tests name a temporary one. */
     accountHome?: string;
+    /** The computer the platform gate asks about. Tests on a computer it refuses name another. */
+    gateHost?: { platform: string; arch: string };
     /**
      * CrewKite's client folder. Null keeps the search out of it, as the bench does. Left out, the
      * folder the environment names is read.
@@ -208,7 +212,7 @@ export function resolveOpenAiChatClient(
 ): ChatClientResolution {
   // A CODEX_HOME the person set is left alone. Every Codex process CrewKite starts runs in
   // CrewKite's own home with its own sign-in.
-  const gate = clientHostGate('openai', environment, process, options.accountHome);
+  const gate = clientHostGate('openai', environment, options.gateHost, options.accountHome);
   if (gate)
     return {
       status: clientVersionStatus('openai', { state: 'unavailable', detail: gate.detail }),

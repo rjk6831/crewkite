@@ -240,7 +240,7 @@ test('a checklist that cannot be read says so', (t) => {
   assert.deepEqual(nextChecklistItem(root, 'list.md', none), unreadable, 'no commit');
   writeFileSync(join(root, 'big.md'), `- [ ] ${'a'.repeat(256 * 1024)}\n`);
   writeFileSync(join(root, 'latin.md'), Buffer.from([0x2d, 0x20, 0x5b, 0x20, 0x5d, 0x20, 0xe9]));
-  writeFileSync(join(root, 'nul.md'), '- [ ] a\0b\n');
+  writeFileSync(join(root, 'zero.md'), '- [ ] a\0b\n');
   writeFileSync(join(root, 'ok.md'), '- [ ] fine\n');
   // Each of these may hide items below a block that never closes.
   writeFileSync(join(root, 'open-fence.md'), '```\n- [ ] hidden\n');
@@ -265,7 +265,7 @@ test('a checklist that cannot be read says so', (t) => {
     'link.md',
     'big.md',
     'latin.md',
-    'nul.md',
+    'zero.md',
     'dir',
     'open-fence.md',
     'open-in-item.md',

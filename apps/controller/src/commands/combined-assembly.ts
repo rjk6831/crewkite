@@ -1,13 +1,6 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { changedOnlyByUser, openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type Artifact,
   ArtifactSchema,
@@ -521,21 +514,19 @@ export class CombinedAssemblyCommands {
         !state.isDirectory() ||
         state.isSymbolicLink() ||
         realpathSync(path) !== path ||
-        state.uid !== process.getuid?.() ||
-        (state.mode & 0o022) !== 0
+        !changedOnlyByUser(path, state)
       )
         throw Error('Private integration storage changed.');
     }
     const path = join(directory, group.integration_ref);
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const state = fstatSync(fd);
       if (
         !state.isFile() ||
         state.nlink !== 1 ||
-        state.uid !== process.getuid?.() ||
-        state.size !== 41 ||
-        (state.mode & 0o022) !== 0
+        !changedOnlyByUser(path, state) ||
+        state.size !== 41
       )
         throw Error('Private integration ref changed.');
       const bytes = readFileSync(fd);

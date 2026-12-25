@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Store } from '../apps/controller/src/store/index.ts';
 import { CommandReceipts } from '../apps/desktop/src/main/receipts.ts';
 import { upgradePackage } from './package-upgrade.mjs';
@@ -81,7 +82,11 @@ function stateInventory(root) {
 // These rows run the real activity check, which the package pins to the macOS lsof path.
 const liveActivityRows = new Set(['installed', 'installed-initialized-owner']);
 
-test('package upgrade preserves fixed-path state and refuses unsafe swaps', async (t) => {
+test('package upgrade preserves fixed-path state and refuses unsafe swaps', {
+  skip:
+    process.platform === 'win32' &&
+    'the Windows installer upgrades in place and ships no swap script',
+}, async (t) => {
   for (const scenario of [
     'installed',
     'installed-initialized-owner',
@@ -141,7 +146,9 @@ test('package upgrade preserves fixed-path state and refuses unsafe swaps', asyn
           owner.exec('CREATE TABLE retained(value TEXT);');
         chmodSync(ownerPath, 0o600);
         const store = new Store(join(home, 'state.sqlite'));
-        store.applyMigrations(new URL('../apps/controller/migrations', import.meta.url).pathname);
+        store.applyMigrations(
+          fileURLToPath(new URL('../apps/controller/migrations', import.meta.url)),
+        );
         const local = {
           revision: 2,
           connectionRevision: 1,

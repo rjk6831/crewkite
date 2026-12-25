@@ -10,7 +10,8 @@ import {
   enrollCheckRoot,
   inspectCheckRoots,
 } from '../host/check-ownership.ts';
-import { type FileContent, materialize } from '../host/source.ts';
+import { signalGroup } from '../host/process-group.ts';
+import { type FileContent, fileMode, materialize } from '../host/source.ts';
 import {
   type CopyBudget,
   copyInstalledDependencies,
@@ -371,7 +372,8 @@ export class ToolchainVerification {
         const ack = root.acknowledgment;
         if (!ack || checkRootQuiescent(root)) continue;
         try {
-          process.kill(root.intent.detached ? -ack.group : ack.pid, value);
+          if (root.intent.detached) signalGroup(ack.group, value);
+          else process.kill(ack.pid, value);
         } catch {}
       }
     };
@@ -398,7 +400,7 @@ export class ToolchainVerification {
     for (const child of this.children)
       if (child.pid)
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          signalGroup(child.pid, 'SIGKILL');
         } catch {}
     while (this.options.now() < end) {
       const roots = refresh();
@@ -428,7 +430,7 @@ export class ToolchainVerification {
         observed?.kind !== 'file' ||
         observed.hash !== file.hash ||
         observed.bytes !== file.bytes ||
-        (observed.mode & 0o111 ? '100755' : '100644') !== file.mode
+        fileMode(observed, file.mode) !== file.mode
       )
         throw Error('Checked source changed.');
       let path = file.path;

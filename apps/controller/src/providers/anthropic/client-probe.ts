@@ -1,7 +1,9 @@
-import { type SpawnSyncOptionsWithStringEncoding, spawnSync } from 'node:child_process';
+import type { SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { neutralFolder, systemPath } from '@crewkite/client/windows-host';
 import { z } from 'zod';
+import { spawnGroupSync } from '../../host/process-group.ts';
 import { clientRecord, recordClient } from '../client-record.ts';
 import { CLIENT_VERSIONS, managedClientRoot } from '../client-versions.ts';
 import { refuseDeviceCopy, refuseManagedClient } from '../managed-client.ts';
@@ -199,28 +201,22 @@ function review(home: string, sha256: string, version: string) {
 }
 
 function readHelp(executable: string, environment: NodeJS.ProcessEnv): string | null {
-  // Node honors detached for spawnSync, which puts the client in its own group; the types omit it.
-  const options: SpawnSyncOptionsWithStringEncoding & { detached: true } = {
-    cwd: '/',
+  const options: SpawnSyncOptionsWithStringEncoding = {
+    cwd: neutralFolder(),
     env: {
       HOME: environment.HOME,
-      PATH: environment.PATH || '/usr/bin:/bin',
+      PATH: environment.PATH || systemPath(),
       LANG: 'C',
       NO_COLOR: '1',
       ...CLIENT_VERSIONS.anthropic.environment,
     },
-    detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 5000,
     killSignal: 'SIGKILL',
     maxBuffer: 1024 * 1024,
     encoding: 'utf8',
   };
-  const run = spawnSync(executable, ['--help'], options);
-  if (run.pid > 0)
-    try {
-      process.kill(-run.pid, 'SIGKILL');
-    } catch {}
+  const run = spawnGroupSync(executable, ['--help'], options);
   if (run.error || run.status !== 0) return null;
   return run.stdout;
 }

@@ -5,13 +5,13 @@ import {
   copyFileSync,
   fstatSync,
   lstatSync,
-  openSync,
   readSync,
   rmSync,
   statfsSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   type FileContent,
   type FileEntry,
@@ -229,7 +229,7 @@ export function copyScratch(
 
 /** Whether the file at `path` has the bytes the base holds for `file`, hashed as they stream. */
 function matchesCommitted(file: FileEntry | FileContent, path: string): boolean {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY);
   try {
     const size = fstatSync(fd).size;
     if (size !== file.bytes) return false;

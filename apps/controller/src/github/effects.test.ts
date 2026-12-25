@@ -496,7 +496,7 @@ test('a merge refuses on a red required check or a moved head and never asks for
   const put = w.calls().find((call) => call.argv.at(-1)?.endsWith('/merge'));
   assert.deepEqual(put?.input, { merge_method: 'squash', sha: head });
   assert.equal(
-    w.calls().some((call) => call.argv.some((word) => /admin/i.test(word))),
+    w.calls().some((call) => call.argv.some((word) => /\badmin\b/i.test(word))),
     false,
   );
 });

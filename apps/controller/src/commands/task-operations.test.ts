@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,10 +10,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CommandSchema, type Task } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { git } from '../host/source.ts';
 import { groupAbsent } from '../host/worker.ts';
@@ -187,8 +187,8 @@ test('explicit task operations retain local output and fixed GitHub reads withou
 
   const bin = join(home, 'bin');
   mkdirSync(bin);
-  const gh = join(bin, 'gh');
-  writeFileSync(
+  const gh = join(bin, programName('gh'));
+  writeProgram(
     gh,
     `#!${realpathSync(process.execPath)}
 const endpoint=process.argv.at(-1);
@@ -198,9 +198,9 @@ else if(endpoint.endsWith('/actions/jobs/88')&&!allowsEscapes) console.log(JSON.
 else if(endpoint.endsWith('/actions/jobs/88/logs')&&allowsEscapes) process.stdout.write(Buffer.from([27,91,51,49,109,102,97,105,108,101,100,27,91,48,109,10]));
 else process.exitCode=3;
 `,
+    0o700,
   );
-  chmodSync(gh, 0o700);
-  process.env.PATH = `${bin}:${previousPath ?? ''}`;
+  process.env.PATH = `${bin}${delimiter}${previousPath ?? ''}`;
   const read = command('ReadGitHub', {
     taskId: task.id,
     request: {
@@ -400,14 +400,14 @@ test('a GitHub read binds to the thread accepted commit as well as the checkout 
   });
   const bin = join(home, 'bin');
   mkdirSync(bin);
-  writeFileSync(
-    join(bin, 'gh'),
+  writeProgram(
+    join(bin, programName('gh')),
     `#!${realpathSync(process.execPath)}
 console.log(JSON.stringify({number:1,head:{sha:'${accepted}'},state:'open',draft:false,html_url:'https://github.com/example/project/pull/1'}));
 `,
+    0o700,
   );
-  chmodSync(join(bin, 'gh'), 0o700);
-  process.env.PATH = `${bin}:${previousPath ?? ''}`;
+  process.env.PATH = `${bin}${delimiter}${previousPath ?? ''}`;
   const read = (headSha: string) =>
     operations.execute(
       CommandSchema.parse({

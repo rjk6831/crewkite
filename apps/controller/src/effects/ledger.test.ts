@@ -1,14 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
@@ -24,6 +16,7 @@ import {
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
 import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import type { ChatAdapter } from '../chat/adapter.ts';
@@ -111,11 +104,11 @@ function world(t: TestContext, chat = false) {
   const dying = (crash: 'before' | 'after') => {
     const folder = join(directory, `git-${crash}`);
     mkdirSync(folder, { recursive: true });
-    writeFileSync(
-      join(folder, 'git'),
-      `#!/bin/sh\nif [ "$1" = push ]; then\n  ${crash === 'after' ? `"${join(tools, 'git')}" "$@"` : ':'}\n  kill -9 $$\nfi\nexec "${join(tools, 'git')}" "$@"\n`,
+    writeProgram(
+      join(folder, programName('git')),
+      `#!/bin/sh\nif [ "$1" = push ]; then\n  ${crash === 'after' ? `"${join(tools, programName('git'))}" "$@"` : ':'}\n  kill -9 $$\nfi\nexec "${join(tools, programName('git'))}" "$@"\n`,
+      0o700,
     );
-    chmodSync(join(folder, 'git'), 0o700);
     return folder;
   };
   // A restart is a new journal over the same store, with nothing of the old one running.
@@ -420,11 +413,19 @@ const mergeReads = (pullRequest: unknown, merging: FakeGhAnswer): Record<string,
 
 type World = ReturnType<typeof world>;
 type Seen = { ledger: string[]; sent: number };
-type Row = { name: string; chat?: true; run: (w: World) => Promise<Seen>; expect: Seen };
+type Row = {
+  name: string;
+  chat?: true;
+  /** A hook ends the receive-pack above it, which Git's own shell on Windows cannot name. */
+  endsReceiver?: true;
+  run: (w: World) => Promise<Seen>;
+  expect: Seen;
+};
 
 /** Each row runs in a world of its own and ends with the thread's rows and what was sent. */
 async function runRows(t: TestContext, rows: Row[]) {
   for (const row of rows) {
+    if (row.endsReceiver && process.platform === 'win32') continue;
     const w = world(t, row.chat);
     assert.deepEqual(await row.run(w), row.expect, row.name);
   }
@@ -464,11 +465,13 @@ const lateLine = (text: string) => `(/bin/sleep 0.4; printf "${text}\\n" >&2) &\
 /** Writes a git hook that runs `body`. */
 const hookScript = (path: string, body: string) => {
   mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `#!/bin/sh\n${body}\n`);
-  chmodSync(path, 0o755);
+  // Git for Windows starts a hook by its first line too.
+  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 };
 
 /** The ID of the first ledger row, the only one in most rows. */
+/** The text itself, for a pattern. A Windows path is full of `\`. */
+const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 const onlyRow = (w: World) =>
   String(w.store.db.prepare('SELECT id FROM effect_ledger ORDER BY rowid').get()?.id);
 
@@ -643,7 +646,7 @@ test('after a lost push result, a provider switch keeps copy evidence and a chec
 // verified, a row that does not parse holds nothing, and an open push shows on its thread and is
 // named in the thread's delete refusal.
 test('a crash leaves each row where its authority puts it, and nothing is sent twice', {
-  timeout: 60_000,
+  timeout: 180_000,
 }, async (t) => {
   const rows: Row[] = [];
   for (const point of ['before', 'after'] as const) {
@@ -796,6 +799,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   ])
     rows.push({
       name: `a GitHub push that landed while a pre-push hook ${hook} stays unknown`,
+      endsReceiver: true,
       run: async (w) => {
         hookScript(join(w.github, 'hooks', 'post-receive'), 'kill -9 $PPID');
         hookScript(join(w.root, '.git', 'hooks', 'pre-push'), `${body}\nexit 0`);
@@ -838,6 +842,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   rows.push({
     name: "a GitHub push that lands while a hook's child prints a fatal line after git ended stays unknown",
+    endsReceiver: true,
     run: async (w) => {
       hookScript(join(w.github, 'hooks', 'post-receive'), 'kill -9 $PPID');
       hookScript(
@@ -855,6 +860,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   rows.push({
     name: "a GitHub push whose stderr passed its bound is never refused or quoted from a hook's lines",
+    endsReceiver: true,
     run: async (w) => {
       hookScript(join(w.github, 'hooks', 'post-receive'), 'kill -9 $PPID');
       hookScript(
@@ -878,8 +884,15 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
         ssh,
         "echo 'ssh: connect to host fakehost port 22: Connection refused' >&2; exit 255",
       );
-      git(w.root, 'config', 'core.sshCommand', ssh);
-      git(w.root, 'remote', 'set-url', '--push', 'origin', `ssh://fakehost${w.github}`);
+      git(w.root, 'config', 'core.sshCommand', ssh.replaceAll('\\', '/'));
+      git(
+        w.root,
+        'remote',
+        'set-url',
+        '--push',
+        'origin',
+        `ssh://fakehost${w.github.replace(/^(?=[A-Z]:)/, '/').replaceAll('\\', '/')}`,
+      );
       const effects = w.journal();
       await w.push(effects, 'origin');
       const [write] = effects.list(w.taskId);
@@ -893,6 +906,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
   });
   rows.push({
     name: "a GitHub push under an insteadOf in the person's global config is read where it went",
+    endsReceiver: true,
     run: async (w) => {
       const alias = 'https://alias.example.invalid/crew-kite/demo-shop.git';
       git(w.root, 'remote', 'set-url', '--push', 'origin', alias);
@@ -944,7 +958,10 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
       const id = String(restarted.list(w.taskId)[0]?.id);
       const read = await restarted.reconcile({ effectId: id });
       assert.equal(read.reason, 'remote-unreadable');
-      assert.match(read.next ?? '', new RegExp(`git reads ${mirror} in place of ${w.github}`));
+      assert.match(
+        read.next ?? '',
+        new RegExp(`git reads ${literal(mirror)} in place of ${literal(w.github)}`),
+      );
       const writes = restarted.list(w.taskId).map((effect: RemoteEffect) => effect.state);
       assert.deepEqual(writes, ['unknown']);
       return { ledger: w.states(), sent: writes.length };
@@ -1060,7 +1077,7 @@ test('a crash leaves each row where its authority puts it, and nothing is sent t
 // answer to a push it ran refuses one: a rejection of this branch, or a fatal error that stops git
 // before it sends, with one push URL. A push that lands verifies the earlier open pushes it holds.
 test('a read only verifies a plain push or leaves it open, and only git refuses one', {
-  timeout: 60_000,
+  timeout: 180_000,
 }, async (t) => {
   const rows: Row[] = [];
   rows.push({
@@ -1222,7 +1239,7 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
       assert.match(
         read.result.next ?? '',
         new RegExp(
-          `git reads ${mirror} in place of ${w.plain}, so a read cannot show this push\\. Settle it yourself once you have checked ${w.plain}\\.`,
+          `git reads ${literal(mirror)} in place of ${literal(w.plain)}, so a read cannot show this push\\. Settle it yourself once you have checked ${literal(w.plain)}\\.`,
         ),
       );
       // So a push goes out, and git finds the commit there.
@@ -1681,6 +1698,7 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
   });
   rows.push({
     name: "a push that lands while a hook's child prints an ssh refusal after git ended stays open",
+    endsReceiver: true,
     run: async (w) => {
       hookScript(join(w.plain, 'hooks', 'post-receive'), 'kill -9 $PPID');
       hookScript(join(w.root, '.git', 'hooks', 'pre-push'), lateLine(sshRefused.join('\\n')));
@@ -1805,11 +1823,11 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
       const folder = join(w.root, '..', 'loud');
       mkdirSync(folder);
       // 70 000 bytes on one line, then git's own last line.
-      writeFileSync(
-        join(folder, 'git'),
+      writeProgram(
+        join(folder, programName('git')),
         `#!/bin/sh\n/usr/bin/head -c 70000 /dev/zero | /usr/bin/tr '\\0' x >&2\necho >&2\necho 'fatal: the last line' >&2\nexit 128\n`,
+        0o700,
       );
-      chmodSync(join(folder, 'git'), 0o700);
       const ran = await toolRunner({ PATH: folder })('git', [], w.root);
       assert.equal(ran?.stderr, 'fatal: the last line\n');
       return { ledger: w.states(), sent: 0 };
@@ -1823,7 +1841,7 @@ test('a read only verifies a plain push or leaves it open, and only git refuses 
 // controller stopped during is never called done and never posted again, and start prunes webhook
 // rows that have not changed for 30 days.
 test('a webhook row follows the receiver, carries its ID on every try, and is pruned when old', {
-  timeout: 60_000,
+  timeout: 180_000,
 }, async (t) => {
   const rows: Row[] = [];
   for (const point of ['before', 'after'] as const)

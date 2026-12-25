@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync, statfsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, readSync, statfsSync } from 'node:fs';
 import {
   arch,
   availableParallelism,
@@ -10,6 +10,7 @@ import {
   version,
 } from 'node:os';
 import { join } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   CliSettingsSchema,
   DIAGNOSTIC_EVENT_BYTES,
@@ -56,10 +57,7 @@ const SETTINGS_BYTES = 65536;
 function readSettings(home: string): unknown {
   let file: number;
   try {
-    file = openSync(
-      join(home, SETTINGS_FILE),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    file = openSyncNoFollow(join(home, SETTINGS_FILE), constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return { present: false };
   }

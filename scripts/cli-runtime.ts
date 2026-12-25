@@ -1,5 +1,5 @@
 import { cpSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { CopyBudget } from '../apps/controller/src/host/toolchain.ts';
 import { copyRuntimeStore, type StorePackage } from './runtime-packages.ts';
 
@@ -154,13 +154,13 @@ export function cliRendererModules(source: string): string[] {
       if (match[1]) continue;
       const target = resolve(dirname(file), match[2] ?? match[3]);
       if (!target.endsWith('.ts')) continue;
-      if (target.startsWith(`${desktop}/`) || target.startsWith(`${join(root, 'apps/cli/src')}/`))
+      if (target.startsWith(desktop + sep) || target.startsWith(join(root, 'apps/cli/src') + sep))
         queue.push(target);
     }
   }
   return [...seen]
-    .filter((file) => file.startsWith(`${desktop}/`))
-    .map((file) => relative(root, file))
+    .filter((file) => file.startsWith(desktop + sep))
+    .map((file) => relative(root, file).split(sep).join('/'))
     .sort();
 }
 

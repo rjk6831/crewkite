@@ -1,9 +1,6 @@
+import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import {
-  type SpawnSyncOptionsWithStringEncoding,
-  type SpawnSyncReturns,
-  spawnSync,
-} from 'node:child_process';
-import {
+  existsSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -13,9 +10,16 @@ import {
   type Stats,
 } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
-import type { ClientVersionState, ClientVersionStatus } from '@crewkite/contracts';
+import { dirname, isAbsolute, join, posix, sep, win32 } from 'node:path';
+import { pathAccess } from '@crewkite/client/private-path';
+import { neutralFolder, programFile, systemPath } from '@crewkite/client/windows-host';
+import {
+  type ClientVersionState,
+  type ClientVersionStatus,
+  terminalQuote,
+} from '@crewkite/contracts';
 import { timed } from '../diagnostics/timing.ts';
+import { spawnGroupSync } from '../host/process-group.ts';
 import { clientRecord } from './client-record.ts';
 import { fileDigestSync } from './file-digest.ts';
 import { platformGate } from './platform.ts';
@@ -244,7 +248,8 @@ export function clientVersionStatus(
         ? place(family, path, found.managed) || ` at ${path}`
         : where || ` at ${path}`;
   // The shell reads a path in single quotes as it is, apart from a single quote itself.
-  const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  const windows = process.platform === 'win32';
+  const quoted = (value: string) => terminalQuote(value, windows);
   // A file root owns needs root to change, so the fix names sudo.
   const sudo = found.state === 'untrusted' && found.owner === 0 ? 'sudo ' : '';
   const message = (() => {
@@ -273,12 +278,14 @@ export function clientVersionStatus(
       case 'older':
         return `${row.name} ${version}${copy} failed the version check: it is older than the minimum ${row.minimum}. Update it with ${row.update}, then press Check again.`;
       case 'unreadable':
-        return `${row.name}${copy} failed the version check: it gave no version CrewKite could read. Run ${quoted(found.state === 'version' ? found.path : row.command)} --version in a terminal to see why, then press Check again.`;
+        return `${row.name}${copy} failed the version check: it gave no version CrewKite could read. Run ${windows ? '& ' : ''}${quoted(found.state === 'version' ? found.path : row.command)} --version in a terminal to see why, then press Check again.`;
       case 'untrusted': {
         if (found.state === 'refused')
           return `${row.name} ${version}${copy} failed the ${found.check}. ${found.reason} CrewKite will not run it. Update it, then press Check again.`;
         const path = found.state === 'untrusted' ? found.path : row.command;
         const why = found.state === 'untrusted' ? found.why : 'shared-write';
+        if (process.platform === 'win32' && why !== 'foreign-owner')
+          return `${row.name}${copy} failed the ${why === 'shared-folder' ? 'folder' : 'file'} check: other users can change ${why === 'shared-folder' ? 'its folder' : 'it'}, so CrewKite will not run it. Open Properties, then Security, on ${why === 'shared-folder' ? dirname(path) : path}, remove their write access, then press Check again.`;
         return why === 'foreign-owner'
           ? `${row.name}${copy} failed the owner check: it belongs to another account, so CrewKite will not run it. Install a copy of your own, then press Check again.`
           : why === 'shared-folder'
@@ -369,6 +376,25 @@ export function clientFileTrust(
 }
 
 /**
+ * `clientFileTrust` for a real path and the folder it sits in. Windows reports no owner and no
+ * mode, so there the access lists answer the same questions, and a list nobody can read refuses.
+ */
+export function clientPathTrust(
+  path: string,
+  maximumBytes: number,
+): ReturnType<typeof clientFileTrust> {
+  const stat = lstatSync(path);
+  if (process.platform !== 'win32')
+    return clientFileTrust(stat, maximumBytes, process.getuid?.(), lstatSync(dirname(path)));
+  if (!stat.isFile() || stat.size > maximumBytes) return 'not-a-client';
+  const file = pathAccess(path);
+  const folder = pathAccess(dirname(path));
+  if (!file || file.owner === 'other') return 'foreign-owner';
+  if (file.sharedWrite) return 'shared-write';
+  return !folder || folder.sharedWrite ? 'shared-folder' : 'trusted';
+}
+
+/**
  * The folder a client was found in, before any link is followed. Other users must not be able to
  * write it, unless it has the sticky bit and the entry belongs to the person or the system, as in
  * a shared temporary folder where nobody can replace another user's file.
@@ -381,6 +407,15 @@ export function foundLocationTrust(
   if (!(folder.mode & 0o002)) return 'trusted';
   if (folder.mode & 0o1000 && (entry.uid === uid || entry.uid === 0)) return 'trusted';
   return 'shared-folder';
+}
+
+/** `foundLocationTrust` for real paths, from the access lists on Windows. */
+function foundPathTrust(path: string): ReturnType<typeof foundLocationTrust> {
+  const folder = lstatSync(dirname(path));
+  const entry = lstatSync(path);
+  if (process.platform !== 'win32') return foundLocationTrust(folder, entry, process.getuid?.());
+  const access = pathAccess(dirname(path));
+  return access && !access.sharedWrite && access.owner !== 'other' ? 'trusted' : 'shared-folder';
 }
 
 type Read = {
@@ -556,7 +591,7 @@ function survey(
             ...((given.managed && readManagedRecord(given.managed, family).refused) || []),
           ],
         };
-  const row = CLIENT_VERSIONS[family];
+  const _row = CLIENT_VERSIONS[family];
   const cache = options.cache ?? reads;
   const now = options.now ?? Date.now;
   let first: FoundClient | null = null;
@@ -575,19 +610,18 @@ function survey(
     else accepted.push({ status: found.status, client: found.client });
   };
   for (const directory of new Set(options.directories.filter(isAbsolute))) {
-    const location = join(directory, row.command);
+    const location = searchEntry(family, directory);
     let entry: string;
     try {
       // Where the client was found counts too: anyone who can write that folder can place a link
       // there to any trusted binary, and CrewKite would then run it.
-      const folder = lstatSync(directory);
-      if (foundLocationTrust(folder, lstatSync(location), process.getuid?.()) !== 'trusted') {
+      if (foundPathTrust(location) !== 'trusted') {
         first ??= {
           status: clientVersionStatus(family, {
             state: 'untrusted',
             path: location,
             why: 'shared-folder',
-            owner: folder.uid,
+            owner: lstatSync(dirname(location)).uid,
           }),
         };
         continue;
@@ -603,14 +637,13 @@ function survey(
     // The same rule as a search-path entry: a link placed in a folder other users can change
     // could point anywhere, so the entry itself is checked before the link is followed.
     try {
-      const folder = lstatSync(dirname(copy));
-      if (foundLocationTrust(folder, lstatSync(copy), process.getuid?.()) !== 'trusted') {
+      if (foundPathTrust(copy) !== 'trusted') {
         first ??= {
           status: clientVersionStatus(family, {
             state: 'untrusted',
             path: copy,
             why: 'shared-folder',
-            owner: folder.uid,
+            owner: lstatSync(dirname(copy)).uid,
           }),
         };
         continue;
@@ -746,7 +779,7 @@ export function clientCopies(
   // starts with its own launch line. The quota client never runs it.
   if (own && family !== 'google')
     for (const version of entries(join(own, family)))
-      copies.push(join(own, family, version, CLIENT_VERSIONS[family].command));
+      copies.push(join(own, family, version, programFile(CLIENT_VERSIONS[family].command)));
   return copies;
 }
 
@@ -855,8 +888,8 @@ export function managedVersionOf(
   } catch {
     return null;
   }
-  if (!executable.startsWith(`${folder}/`)) return null;
-  const version = executable.slice(folder.length + 1).split('/')[0];
+  if (!executable.startsWith(`${folder}${sep}`)) return null;
+  const version = executable.slice(folder.length + 1).split(sep)[0];
   return parseClientVersion(version)?.text === version ? version : null;
 }
 
@@ -900,17 +933,16 @@ function inspect(
   const row = CLIENT_VERSIONS[family];
   let executable: string;
   let stat: Stats;
-  let folder: Stats;
+  let trust: ReturnType<typeof clientFileTrust>;
   try {
     executable = realpathSync(candidate);
     stat = lstatSync(executable);
-    folder = lstatSync(dirname(executable));
+    trust = clientPathTrust(executable, row.maximumBytes);
   } catch {
     return null;
   }
   if (seen.has(executable)) return null;
   seen.add(executable);
-  const trust = clientFileTrust(stat, row.maximumBytes, process.getuid?.(), folder);
   if (trust === 'not-a-client') return null;
   if (trust !== 'trusted')
     return {
@@ -918,7 +950,7 @@ function inspect(
         state: 'untrusted',
         path: executable,
         why: trust,
-        owner: trust === 'shared-folder' ? folder.uid : stat.uid,
+        owner: trust === 'shared-folder' ? lstatSync(dirname(executable)).uid : stat.uid,
         managed: options.managed,
       }),
     };
@@ -1021,19 +1053,17 @@ function runVersion(
   options: FindOptions,
   home: string | undefined,
 ): string | null {
-  // Node honors detached for spawnSync, which puts the client in its own group; the types omit it.
-  const spawnOptions: SpawnSyncOptionsWithStringEncoding & { detached: true } = {
-    cwd: '/',
+  const spawnOptions: SpawnSyncOptionsWithStringEncoding = {
+    cwd: neutralFolder(),
     env: {
       HOME: options.home,
       // A client installed as a script finds its interpreter on the person's PATH.
-      PATH: options.path || '/usr/bin:/bin',
+      PATH: options.path || systemPath(),
       LANG: 'C',
       NO_COLOR: '1',
       ...row.environment,
       ...('privateHome' in row && home ? { [row.privateHome]: home } : {}),
     },
-    detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: options.timeoutMs ?? 5000,
     killSignal: 'SIGKILL',
@@ -1043,18 +1073,11 @@ function runVersion(
   let result: SpawnSyncReturns<string>;
   try {
     result = timed(`spawnSync ${row.command} --version`, () =>
-      spawnSync(executable, ['--version'], spawnOptions),
+      spawnGroupSync(executable, ['--version'], spawnOptions),
     );
   } catch {
     return null;
   }
-  // The client ran in its own group. Anything it left behind goes with it. A child that calls
-  // setsid leaves the group and escapes this kill; --version has no reason to, and every later
-  // launch of the client runs under the adapters' own ownership checks.
-  if (result.pid > 0)
-    try {
-      process.kill(-result.pid, 'SIGKILL');
-    } catch {}
   if (result.error || result.status !== 0) return null;
   return parseClientVersion(result.stdout)?.text ?? null;
 }
@@ -1063,34 +1086,66 @@ function runVersion(
  * The directories the profiles search for a family, in their order: the person's PATH, then fixed
  * install locations. macOS keeps Homebrew and /usr/local. Linux adds ~/.local/bin for the native
  * installers and a user-prefix npm install, /usr/local/bin for a global npm install and /usr/bin
- * for a distribution package. No other directory is searched.
+ * for a distribution package. Windows adds ~/.local/bin and the npm folder. No other directory is
+ * searched.
  */
 export function clientDirectories(
   family: ClientFamily,
   environment: NodeJS.ProcessEnv,
   host: { platform: string } = process,
 ): string[] {
-  const path = (environment.PATH ?? '').split(':').filter(isAbsolute);
-  const local = environment.HOME ? [join(environment.HOME, '.local/bin')] : [];
+  const paths = host.platform === 'win32' ? win32 : posix;
+  const path = (environment.PATH ?? '').split(paths.delimiter).filter(paths.isAbsolute);
+  const local = environment.HOME ? [paths.join(environment.HOME, '.local/bin')] : [];
+  // npm puts its global commands in the roaming profile on Windows.
+  if (host.platform === 'win32')
+    return [
+      ...path,
+      ...local,
+      ...(environment.APPDATA ? [win32.join(environment.APPDATA, 'npm')] : []),
+    ];
   if (host.platform === 'linux') return [...path, ...local, '/usr/local/bin', '/usr/bin'];
   return family === 'openai'
     ? [...path, '/opt/homebrew/bin', '/usr/local/bin']
     : [...path, ...local, '/opt/homebrew/bin', '/usr/local/bin'];
 }
 
+/**
+ * The name to look for in a search directory. On Windows npm leaves a `.cmd` wrapper there, which
+ * CrewKite never runs, and keeps the package in node_modules beside it. The entry is then the
+ * package's own script or program, as the link npm makes elsewhere resolves to.
+ */
+function searchEntry(family: ClientFamily, directory: string): string {
+  const { command } = CLIENT_VERSIONS[family];
+  const direct = join(directory, programFile(command));
+  const inside = NPM_ENTRIES[family];
+  if (process.platform !== 'win32' || !inside || existsSync(direct)) return direct;
+  const packaged = join(directory, 'node_modules', inside);
+  return existsSync(join(directory, `${command}.cmd`)) && existsSync(packaged) ? packaged : direct;
+}
+const NPM_ENTRIES: Partial<Record<ClientFamily, string>> = {
+  openai: '@openai/codex/bin/codex.js',
+  anthropic: '@anthropic-ai/claude-code/bin/claude.exe',
+};
+
 /** The npm package keeps the native binary beside its script entry. */
 export function openAiNativeSibling(
   entry: string,
   host: { platform: string; arch: string } = process,
 ): string[] {
+  const windows = { x64: 'x86_64', arm64: 'aarch64' }[host.arch];
   const native =
-    host.platform !== 'linux'
-      ? '@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex'
-      : host.arch === 'x64'
-        ? '@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex'
-        : host.arch === 'arm64'
-          ? '@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex'
-          : null;
+    host.platform === 'win32'
+      ? windows
+        ? `@openai/codex-win32-${host.arch}/vendor/${windows}-pc-windows-msvc/bin/codex.exe`
+        : null
+      : host.platform !== 'linux'
+        ? '@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex'
+        : host.arch === 'x64'
+          ? '@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex'
+          : host.arch === 'arm64'
+            ? '@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex'
+            : null;
   return native ? [join(dirname(dirname(entry)), 'node_modules', native)] : [];
 }
 

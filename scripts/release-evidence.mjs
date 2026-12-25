@@ -8,7 +8,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -54,7 +54,7 @@ function migrations(root) {
 // are kept relative so the manifest does not carry a home directory.
 function testSummary(text, root) {
   const files = [...text.matchAll(/^\S+ (\S+\.test\.(?:ts|mjs)) \(/gmu)].map(([, file]) =>
-    file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file,
+    (file.startsWith(`${root}${sep}`) ? file.slice(root.length + 1) : file).replaceAll('\\', '/'),
   );
   const counts = {};
   for (const [, key, value] of text.matchAll(

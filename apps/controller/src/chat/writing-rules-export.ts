@@ -6,11 +6,11 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import {
   type Command,
   type CommandResult,
@@ -168,7 +168,7 @@ function writeAtomically(file: string, text: string, mode: 'new-file' | 'patch')
       // The rename puts a new file in place, so it takes the mode the file had: a private file
       // stays private and a script stays executable.
       chmodSync(temporary, lstatSync(file).mode & 0o777);
-      renameSync(temporary, file);
+      moveOver(temporary, file);
     } else linkSync(temporary, file);
   } catch (failure) {
     throw new Refused(

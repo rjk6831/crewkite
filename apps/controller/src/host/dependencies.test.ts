@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEPENDENCIES_NEED_PREPARATION, DEPENDENCIES_OVER_LIMIT } from '@crewkite/contracts';
@@ -155,7 +155,7 @@ test('npm and pnpm projects each prepare an independent copy and record what it 
     );
     const copied = links(join(scratch, 'node_modules'));
     assert.equal(copied.length, 1);
-    assert(realpathSync(copied[0]).startsWith(`${realpathSync(scratch)}/`));
+    assert(realpathSync(copied[0]).startsWith(`${realpathSync(scratch)}${sep}`));
     const ready = preparer().environment(taskId, 'thread', 'main');
     assert.deepEqual(ready, { ok: true, directory: scratch, layout: lock, env: { NODE_PATH: '' } });
   }

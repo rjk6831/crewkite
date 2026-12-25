@@ -1,16 +1,11 @@
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { onStopRequest } from '@crewkite/client/controller-stop';
+import { changedByOthers, openSyncNoFollow } from '@crewkite/client/private-path';
+import { programFile } from '@crewkite/client/windows-host';
 import { RuntimeManifestSchema } from '@crewkite/contracts';
 import { Controller, type ControllerOptions } from './commands/controller.ts';
 import { installCrashCapture } from './diagnostics/crash.ts';
@@ -37,14 +32,14 @@ import { assertSchemaCompatibility } from './store/schema-compatibility.ts';
 
 function runtimeBytes(path: string, maximum: number) {
   if (realpathSync(path) !== path) throw Error('The packaged runtime path changed.');
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd, { bigint: true });
     if (
       !before.isFile() ||
       before.nlink !== 1n ||
       before.size > BigInt(maximum) ||
-      before.mode & 0o022n
+      changedByOthers(path, before)
     )
       throw Error('The packaged runtime file is unavailable.');
     const bytes = Buffer.alloc(Number(before.size) + 1);
@@ -92,7 +87,8 @@ export function resolvePackagedLocalInput(root: string) {
   const hash = (path: string, maximum: number) =>
     createHash('sha256').update(runtimeBytes(path, maximum)).digest('hex');
   if (
-    hash(join(runtimeRoot, 'bin/node'), 256 * 1024 * 1024) !== manifest.node.sha256 ||
+    hash(join(runtimeRoot, 'bin', programFile('node')), 256 * 1024 * 1024) !==
+      manifest.node.sha256 ||
     hash(join(runtimeRoot, 'bin/local-secure-input'), 1024 * 1024) !== manifest.localInput.sha256 ||
     hash(join(runtimeRoot, 'apps/controller/src/providers/local/secure-input.m'), 1024 * 1024) !==
       manifest.localInput.sourceHash
@@ -185,6 +181,13 @@ export async function startController(options: ControllerOptions) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.platform === 'win32') {
+    // Windows names these USERPROFILE and Path. A copy of the environment is read by exact case.
+    const path = process.env.PATH ?? '';
+    delete process.env.PATH;
+    process.env.PATH = path;
+    process.env.HOME = homedir();
+  }
   const home = process.env.CREWKITE_HOME ?? join(homedir(), '.crewkite');
   try {
     assertSchemaCompatibility(join(home, 'state.sqlite'));
@@ -213,12 +216,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await runtime.close();
       process.exit(0);
     };
-    process.once('SIGTERM', () => {
-      void close();
-    });
-    process.once('SIGINT', () => {
-      void close();
-    });
+    onStopRequest(() => void close());
   } catch {
     appendControllerLog(home, 'controller could not start');
     console.error('Controller could not start. Check its private home and existing owner.');

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { Grok106Case } from '../../../../../packages/testkit/src/providers/grok-106-peer.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
@@ -47,14 +48,13 @@ test('grok 1.0.106 lists grok.com, and a session error keeps its message', () =>
 function grok106(scenario: Grok106Case = 'turn') {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = realpathSync(mkdtempSync(resolve('internal/xai-connect-')));
-  const executable = join(home, 'grok');
+  const executable = join(home, programName('grok'));
   const peer = fileURLToPath(
     new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
   );
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runGrok106Peer} from ${JSON.stringify(pathToFileURL(peer).href)};runGrok106Peer(${JSON.stringify(scenario)});\n`,
-    { mode: 0o755 },
   );
   const scratch = join(home, 'scratch');
   const work = join(home, 'work');
@@ -146,7 +146,7 @@ test('on the grok 1.0.106 peer a turn runs, and a refused model, a failed sign-i
   assert.match(signedOut.result.failure?.nextAction ?? '', /grok login/);
 
   const limit = await turn('limit');
-  assert.equal(limit.result.stopReason, 'limit');
+  assert.equal(limit.result.stopReason, 'limit', JSON.stringify(limit.result.failure));
   assert.equal(limit.result.failure?.kind, 'usage-limit');
   assert.equal(limit.result.failure?.providerMessage, 'rate limit exceeded');
   assert.ok(limit.result.failure?.nextAction);

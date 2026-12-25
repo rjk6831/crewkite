@@ -54,7 +54,7 @@ export function inspectLinuxElf(root, execute = execFileSync) {
         }
         if (count === 4 && header.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])))
           files.push({
-            path: relative(root, path),
+            path: relative(root, path).replaceAll(sep, '/'),
             readelf: execute(
               'readelf',
               ['--wide', '--file-header', '--program-headers', '--dynamic', '--version-info', path],

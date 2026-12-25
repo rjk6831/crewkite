@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { newFindings } from './scanner.ts';
 
 function fixture(t: TestContext) {
@@ -12,8 +13,8 @@ function fixture(t: TestContext) {
   const work = join(dir, 'work');
   mkdirSync(base);
   mkdirSync(work);
-  writeFileSync(
-    join(dir, 'semgrep'),
+  writeProgram(
+    join(dir, programName('semgrep')),
     `#!${process.execPath}
 const args = process.argv.slice(2);
 for (const flag of ['--metrics=off', '--disable-version-check', '--disable-nosem', '--config']) {
@@ -25,7 +26,7 @@ const report = JSON.parse(fs.readFileSync('report.json'));
 const defaults = { version: '1.189.0', errors: [], results: [], paths: { scanned } };
 console.log(JSON.stringify({ ...defaults, ...report }));
 `,
-    { mode: 0o700 },
+    0o700,
   );
   const scan = (files: string[]) => newFindings(base, work, files, { PATH: dir });
   return { base, work, scan };

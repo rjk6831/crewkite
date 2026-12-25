@@ -30,6 +30,7 @@ import {
   type IntegrationGitOutcome,
 } from '../host/integration-git.ts';
 import { committedFiles, type FileContent, inspectSource } from '../host/source.ts';
+import { systemProgram } from '../host/system-program.ts';
 import type { CombinedGroup, CombinedMember } from '../store/index.ts';
 import type { Controller } from './controller.ts';
 import {
@@ -390,7 +391,7 @@ export class CombinedCommands {
     const manifests = members.map((member) =>
       NativePreparationSchema.parse(this.nativeRecord(`native-run:${member.run.id}`).value),
     );
-    const gitPath = realpathSync('/usr/bin/git');
+    const gitPath = realpathSync(systemProgram('git'));
     const manifest = CombinedManifestSchema.parse({
       version: 1,
       input,

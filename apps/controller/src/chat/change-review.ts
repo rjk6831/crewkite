@@ -5,14 +5,13 @@ import {
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import type {
   ChatChangesRead,
   CommentChatChangePayloadSchema,
@@ -205,7 +204,7 @@ export function writeScratchFile(
     if (!state?.isDirectory() || state.isSymbolicLink())
       throw new Error('scratch path is not a real folder');
   }
-  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(target, constants.O_RDONLY | constants.O_NONBLOCK);
   let mode: number;
   try {
     const state = fstatSync(fd);
@@ -218,7 +217,7 @@ export function writeScratchFile(
   try {
     writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
     chmodSync(temporary, mode);
-    renameSync(temporary, target);
+    moveOver(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;

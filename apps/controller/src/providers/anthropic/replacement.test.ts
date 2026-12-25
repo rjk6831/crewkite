@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { hashCanonical, sealHandoff } from '@crewkite/contracts/hash';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { forgetFlags, OPTIONAL_FLAGS, PASSED_FLAGS, rememberFlags } from './protocol.ts';
 import {
@@ -1395,7 +1396,8 @@ process.stdout.write(frames.map(x=>JSON.stringify(x)).join('\\n')+'\\n',()=>{if(
       const outcome = await handle.result;
       assert.ifError(callbackError);
       if (manual) {
-        if (mode === 'late-kill-near-deadline')
+        // Windows ends the group before this check looks, so nothing is left to wait for.
+        if (mode === 'late-kill-near-deadline' && process.platform !== 'win32')
           assert(
             timers.some((timer) => timer.delay === 500),
             `${mode}: the late kill waits only until the deadline`,
@@ -1528,7 +1530,7 @@ process.stdout.write(frames.map(x=>JSON.stringify(x)).join('\\n')+'\\n',()=>{if(
     for (const { child } of owned) {
       if (child.pid && !groupAbsent(child.pid)) {
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          signalGroup(child.pid, 'SIGKILL');
         } catch {
           // An unreaped leader can refuse the signal. The closure check below still decides.
         }

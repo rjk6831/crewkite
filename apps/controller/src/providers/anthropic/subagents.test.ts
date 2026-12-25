@@ -16,6 +16,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
@@ -24,7 +25,7 @@ import { anthropicChatAdapter } from './chat.ts';
 type Spawn = NonNullable<Parameters<typeof anthropicChatAdapter>[0]['spawn']>;
 type Step = 'read' | 'drain' | { out: unknown };
 
-const fixture = new URL('./chat-fixture.ts', import.meta.url).pathname;
+const fixture = fileURLToPath(new URL('./chat-fixture.ts', import.meta.url));
 const sha256 = createHash('sha256').update(readFileSync(fixture)).digest('hex');
 const turnId = 'trn_00000000000000000000000001';
 const session = '0f6c2a51-7a3e-4c1b-9d55-1f2e3a4b5c6d';

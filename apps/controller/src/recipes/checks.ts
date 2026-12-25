@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { dirname, isAbsolute, join, posix } from 'node:path';
 import type { ChatCheck } from '@crewkite/contracts';
 import {
   ADDED_RULE,
@@ -40,7 +40,7 @@ export function checkCommandProblem(command: string, root: string): string | nul
   if (!words) return ADDED_RULE;
   // The thread's rule reads the value of a name=value word as its path, and so does this one.
   const value = (word: string) => (word.includes('=') ? word.slice(word.indexOf('=') + 1) : word);
-  if (words.some((word) => value(word).startsWith('/')))
+  if (words.some((word) => value(word).startsWith('/') || isAbsolute(value(word))))
     return 'A check command cannot name an absolute path. A recipe travels with the project.';
   return addedProblem(words, root);
 }
@@ -59,7 +59,7 @@ export function resolveCheck(command: string, directory: string): ResolvedCheck 
   if (!words) return { command, resolved: null, digest: null };
   const normalized = words.join(' ');
   const detected = detectChecks(directory).find((check) => check.command === normalized);
-  if (!detected && words[0].includes('/')) return { command, resolved: null, digest: null };
+  if (!detected && /[/\\]/.test(words[0])) return { command, resolved: null, digest: null };
   const item: ChatCheck = detected
     ? { ...detected, enabled: true, pin: null }
     : {

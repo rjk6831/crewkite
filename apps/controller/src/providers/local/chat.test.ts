@@ -1011,7 +1011,10 @@ test('files reach a Local turn as images on a vision model and as inlined text, 
   }
 });
 
-test('a command the local model runs holds Git to the scratch copy', async () => {
+test('a command the local model runs holds Git to the scratch copy', {
+  skip:
+    process.platform === 'win32' && 'Local commands need /bin/sh, and Local is not on Windows yet',
+}, async () => {
   const { root, clock, request } = fixture();
   try {
     const { model } = fakeModel(

@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { connectController, readControllerEndpoint } from '@crewkite/client/node';
 import {
   type Approval,
@@ -549,7 +550,7 @@ test('an appointed native proposal is retained and applied once after every phas
         '../outside.md',
         'docs/\nfile.md',
         'docs/\ud800.md',
-        ...(path !== 'net.mjs' ? ['docs/nul.txt', 'docs/invalid.txt', 'docs/large.txt'] : []),
+        ...(path !== 'net.mjs' ? ['docs/zero.txt', 'docs/invalid.txt', 'docs/large.txt'] : []),
       ].map((path) => ({
         target: {
           path,
@@ -762,9 +763,11 @@ test('an appointed native proposal is retained and applied once after every phas
       controller.store.db.exec('INSERT INTO native_processes SELECT * FROM native_processes_saved');
       dropBeyondVersionFour(
         controller.store.db,
-        new URL('../../migrations/', import.meta.url).pathname,
+        fileURLToPath(new URL('../../migrations/', import.meta.url)),
       );
-      controller.store.applyMigrations(new URL('../../migrations/', import.meta.url).pathname);
+      controller.store.applyMigrations(
+        fileURLToPath(new URL('../../migrations/', import.meta.url)),
+      );
       assert.deepEqual(controller.store.nativeProcesses(attempt.attempt_id), previous);
       assert.equal(
         controller.store.db.prepare('PRAGMA user_version').get()?.user_version,

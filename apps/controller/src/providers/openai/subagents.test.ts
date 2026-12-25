@@ -24,7 +24,7 @@ import { openAiChatAdapter } from './chat.ts';
 const peer = String.raw`
 const { createInterface } = require('node:readline');
 // $SCRATCH stands for the scratch copy, which is this process's working directory.
-const frames = JSON.parse(process.argv[2].replaceAll('$SCRATCH', process.cwd()));
+const frames = JSON.parse(process.argv[2].replaceAll('$SCRATCH', JSON.stringify(process.cwd()).slice(1, -1)));
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 const running = { id: 'turn-1', status: 'inProgress', items: [], error: null };
 const replies = {

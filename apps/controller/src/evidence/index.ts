@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   type Artifact,
   ArtifactSchema,
@@ -32,6 +32,7 @@ import {
   safePath,
   treeFromFiles,
 } from '../host/source.ts';
+import { systemProgram } from '../host/system-program.ts';
 import { treeInventoryRecords } from '../host/toolchain.ts';
 import { groupAbsent } from '../host/worker.ts';
 import type { IdPrefix } from '../store/ids.ts';
@@ -101,6 +102,11 @@ const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_PREVIEW = 262144;
 const reporterPath = fileURLToPath(new URL('./reporter.ts', import.meta.url));
 const guardPath = fileURLToPath(new URL('./import-guard.ts', import.meta.url));
+// Node reads both options as module names. A Windows path reads as an address there, with its drive
+// as the scheme, so the option takes the file's address.
+const moduleName = (path: string) =>
+  process.platform === 'win32' ? pathToFileURL(path).href : path;
+const namesFile = (name: string) => isAbsolute(name) || /^file:\/\/\/[A-Za-z]:\//.test(name);
 const digest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
 const entry = ({ path, mode, hash, bytes }: FileEntry): FileEntry => ({ path, mode, hash, bytes });
 
@@ -209,20 +215,20 @@ export function completedCheckDefinitionMatches(
       value.argv.length !== value.collection.length + start ||
       value.argv[project ? 1 : 0] !== '--test' ||
       !reporter.startsWith('--test-reporter=') ||
-      !isAbsolute(reporter.slice('--test-reporter='.length)) ||
+      !namesFile(reporter.slice('--test-reporter='.length)) ||
       value.argv[start - 1] !== '--' ||
       value.collection.some((file, index) => value.argv[index + start] !== `./${file.path}`) ||
       (value.recipeId === 'project-node-tests-v1' &&
         (!value.argv[0].startsWith('--import=') ||
-          !isAbsolute(value.argv[0].slice('--import='.length)) ||
+          !namesFile(value.argv[0].slice('--import='.length)) ||
           hashCanonical(value.required.files) !==
             hashCanonical(value.collection.map((file) => file.path))))
     )
       return false;
   }
   if (
-    present.argv[reporterIndex] !== `--test-reporter=${reporterPath}` ||
-    (project && present.argv[0] !== `--import=${guardPath}`)
+    present.argv[reporterIndex] !== `--test-reporter=${moduleName(reporterPath)}` ||
+    (project && present.argv[0] !== `--import=${moduleName(guardPath)}`)
   )
     return false;
   // Completed evidence survives moving identical runtime files. Saved argv is never executed here.
@@ -736,7 +742,7 @@ export class CandidateEvidence {
         candidate: files,
         criteria: input.criteria,
         testFiles: input.selection.testFiles,
-        python: '/usr/bin/python3',
+        python: systemProgram('python3'),
         budget: {
           deadline: Date.now() + 10_000,
           now: Date.now,
@@ -760,9 +766,9 @@ export class CandidateEvidence {
       const fields = {
         ...(input.combined ? { combined: CombinedCheckContextSchema.parse(input.combined) } : {}),
         argv: [
-          `--import=${guardPath}`,
+          `--import=${moduleName(guardPath)}`,
           '--test',
-          `--test-reporter=${reporterPath}`,
+          `--test-reporter=${moduleName(reporterPath)}`,
           '--',
           ...paths.map((path) => `./${path}`),
         ],
@@ -802,7 +808,7 @@ export class CandidateEvidence {
       ...(input.combined ? { combined: CombinedCheckContextSchema.parse(input.combined) } : {}),
       argv: [
         '--test',
-        `--test-reporter=${reporterPath}`,
+        `--test-reporter=${moduleName(reporterPath)}`,
         '--',
         ...collection.map((file) => `./${file.path}`),
       ],
@@ -877,7 +883,7 @@ export class CandidateEvidence {
           definition,
           source: input.sourceFiles,
           candidate: this.read(candidate).files,
-          checkedCandidate: readFiles(plan.directory),
+          checkedCandidate: readFiles(plan.directory, () => this.read(candidate).files),
           exitCode: input.passed ? 0 : 1,
           output: input.output,
           budget: {
@@ -895,7 +901,10 @@ export class CandidateEvidence {
         if (definition(plan) !== plan.definitionHash) throw Error('Check definition changed.');
         // Exit zero cannot bless a test that rewrites the code it just evaluated.
         unchanged =
-          this.hash(base, readFiles(plan.directory)) === candidate.hash &&
+          this.hash(
+            base,
+            readFiles(plan.directory, () => this.read(candidate).files),
+          ) === candidate.hash &&
           evaluator() === plan.evaluator &&
           digest(readFileSync(reporterPath)) === plan.reporterHash &&
           (plan.recipeId !== 'project-node-tests-v1' ||

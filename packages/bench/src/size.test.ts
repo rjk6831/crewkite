@@ -17,18 +17,20 @@ function snapshots(t: TestContext) {
 
 test('line totals include deleted and new files while binary changes only add a path', (t) => {
   const { base, work } = snapshots(t);
+  // Git quotes a tab in a name. Windows allows none, so there the name has a letter Git quotes.
+  const odd = process.platform === 'win32' ? 'aéb' : 'a\tb';
   writeFileSync(join(base, 'gone'), 'one\ntwo\n');
   writeFileSync(join(work, 'new file'), 'three\n');
   mkdirSync(join(base, 'src'));
   mkdirSync(join(work, 'src'));
-  writeFileSync(join(base, 'src', 'a\tb'), 'old\n');
-  writeFileSync(join(work, 'src', 'a\tb'), 'new\nextra\n');
+  writeFileSync(join(base, 'src', odd), 'old\n');
+  writeFileSync(join(work, 'src', odd), 'new\nextra\n');
   writeFileSync(join(base, 'image'), '\0a');
   writeFileSync(join(work, 'image'), '\0b');
   assert.deepEqual(diffSize(base, work), {
     added: 3,
     removed: 3,
-    files: ['gone', 'image', 'new file', 'src/a\tb'],
+    files: ['gone', 'image', 'new file', `src/${odd}`],
     dependenciesAdded: null,
   });
 });

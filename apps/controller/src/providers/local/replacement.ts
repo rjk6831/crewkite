@@ -1,9 +1,11 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { privateToUser } from '@crewkite/client/private-path';
 import { z } from 'zod';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import {
   BindingSchema,
   CLEANUP_MS,
@@ -101,12 +103,10 @@ function startLocalClient(
   };
   const root = lstatSync(directory);
   if (
-    process.platform === 'win32' ||
     !isAbsolute(directory) ||
     !root.isDirectory() ||
     root.isSymbolicLink() ||
-    root.uid !== process.getuid?.() ||
-    root.mode & 0o077
+    !privateToUser(directory, root)
   )
     throw new Error('The Local client directory must be private.');
   const now = options.now ?? (() => performance.now());
@@ -204,7 +204,7 @@ function startLocalClient(
   const signal = (name: NodeJS.Signals) => {
     if (group > 0 && !absent())
       try {
-        (options.signal ?? ((group, name) => process.kill(-group, name)))(group, name);
+        (options.signal ?? ((group, name) => signalGroup(group, name)))(group, name);
       } catch {}
   };
   const settleAtCutoff = () => {

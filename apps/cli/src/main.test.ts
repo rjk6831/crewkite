@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { encodeFrame, FrameDecoder } from '@crewkite/client';
 import {
+  controllerProof,
   controllerSocketPath,
   ownSocketDirectory,
   publishControllerSocket,
@@ -20,13 +22,15 @@ import {
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { runCli } from './main.ts';
 
+// macOS gives a long temporary folder, and a Unix socket path has a short limit.
+const shortTemporary = process.platform === 'win32' ? tmpdir() : '/tmp';
 const bundledSchema = readdirSync(new URL('../../controller/migrations/', import.meta.url)).filter(
   (name) => name.endsWith('.sql'),
 ).length;
 
 test('CLI lists traverse empty pages and preserve incomplete output', async (context) => {
   // A home 120 characters deep still serves the CLI, since the control socket is not inside it.
-  const base = mkdtempSync('/tmp/crewkite-cli-');
+  const base = mkdtempSync(join(shortTemporary, 'crewkite-cli-'));
   const home = join(base, 'deep'.repeat(25));
   assert.ok(home.length >= 120);
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -76,6 +80,11 @@ test('CLI lists traverse empty pages and preserve incomplete output', async (con
     const decoder = new FrameDecoder();
     socket.on('data', (bytes) => {
       for (const message of decoder.push(bytes)) {
+        if (message.type === 'prove') {
+          const mac = controllerProof('a'.repeat(64), controllerSocketPath(home), message.nonce);
+          socket.write(encodeFrame({ type: 'proof', protocol: 1, mac }));
+          continue;
+        }
         if (message.type === 'hello') {
           socket.write(encodeFrame({ type: 'welcome', protocol: 1, cursor: '4' }));
           continue;
@@ -252,7 +261,7 @@ test('CLI lists traverse empty pages and preserve incomplete output', async (con
 });
 
 test('CLI operation actions keep exact review bindings and bounded continuation', async (context) => {
-  const home = mkdtempSync('/tmp/crewkite-operations-cli-');
+  const home = mkdtempSync(join(shortTemporary, 'crewkite-operations-cli-'));
   writeFileSync(join(home, 'token'), 'a'.repeat(64), { mode: 0o600 });
   const taskId = 'tsk_01ARZ3NDEKTSV4RRFFQ69G5FAV';
   const operationId = 'cmd_01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -316,6 +325,11 @@ test('CLI operation actions keep exact review bindings and bounded continuation'
     const decoder = new FrameDecoder();
     socket.on('data', (bytes) => {
       for (const message of decoder.push(bytes)) {
+        if (message.type === 'prove') {
+          const mac = controllerProof('a'.repeat(64), controllerSocketPath(home), message.nonce);
+          socket.write(encodeFrame({ type: 'proof', protocol: 1, mac }));
+          continue;
+        }
         if (message.type === 'hello') {
           socket.write(encodeFrame({ type: 'welcome', protocol: 1, cursor: '0' }));
           continue;
@@ -458,7 +472,7 @@ test('CLI operation actions keep exact review bindings and bounded continuation'
 });
 
 test('the CLI refuses a live controller on an older schema before it sends the token', async (context) => {
-  const base = mkdtempSync('/tmp/crewkite-cli-');
+  const base = mkdtempSync(join(shortTemporary, 'crewkite-cli-'));
   const home = join(base, 'home');
   mkdirSync(home, { recursive: true, mode: 0o700 });
   writeFileSync(join(home, 'token'), 'a'.repeat(64), { mode: 0o600 });

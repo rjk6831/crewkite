@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
-import { defaultSchedule, groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import { defaultSchedule, type Schedule } from '../../host/worker.ts';
 import { recordClient } from '../client-record.ts';
 import { chatEnvironment, type Spawn, verifiedExecutable } from './chat.ts';
 import { parseInitializeReply } from './protocol.ts';
@@ -80,7 +80,7 @@ export function readAnthropicModels(options: {
       } catch {}
       if (group > 0 && !groupAbsent(group))
         try {
-          process.kill(-group, 'SIGKILL');
+          signalGroup(group, 'SIGKILL');
         } catch {}
       resolve(value);
     };

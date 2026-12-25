@@ -2,21 +2,22 @@ import assert from 'node:assert/strict';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
+import { setMode } from '@crewkite/testkit/program';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
+import { CLOSE_GRACE_MS, signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { OpenAiDiscovery } from './discovery.ts';
 import {
@@ -73,7 +74,7 @@ test('the owned client home follows installed state and refuses unsafe paths bef
             ? join(root, 'providers')
             : expected;
       mkdirSync(shared, { recursive: true, mode: 0o700 });
-      chmodSync(shared, 0o755);
+      setMode(shared, 0o755);
     }
     if (kind === 'linked providers') {
       mkdirSync(root, { mode: 0o700 });
@@ -96,7 +97,7 @@ test('the owned client home follows installed state and refuses unsafe paths bef
     if (valid) {
       assert.equal(run(), expected);
       for (const part of ['providers', 'providers/openai', 'providers/openai/codex-home'])
-        assert.equal(statSync(join(stateRoot, part)).mode & 0o777, 0o700);
+        assertMode(join(stateRoot, part), 0o700);
     } else {
       assert.throws(
         run,
@@ -571,7 +572,7 @@ test('native discovery returns metadata only after its owned process and descend
         assert.equal(groupAbsent(child.pid as number), false);
         fire(2000);
         assert.equal(
-          schedules.some((row) => row.live && row.milliseconds === 0),
+          schedules.some((row) => row.live && row.milliseconds === CLOSE_GRACE_MS),
           false,
         );
       } else if (mode.startsWith('late-kill')) {
@@ -593,8 +594,11 @@ test('native discovery returns metadata only after its owned process and descend
             fire(1000);
             fire(2000);
             if (mode === 'unobserved-close') {
-              assert.equal(schedules.filter((row) => row.live && row.milliseconds === 0).length, 1);
-              fire(0);
+              assert.equal(
+                schedules.filter((row) => row.live && row.milliseconds === CLOSE_GRACE_MS).length,
+                1,
+              );
+              fire(CLOSE_GRACE_MS);
             }
           } catch (error) {
             callbackError = error;
@@ -608,7 +612,8 @@ test('native discovery returns metadata only after its owned process and descend
       const quiet = mode === 'queued-close' || mode.startsWith('late-kill');
       assert.equal(result.quiescent, quiet, mode);
       assert.equal(result.reason, quiet ? 'stopped' : 'ownership', mode);
-      if (mode === 'late-kill-near-deadline')
+      // Windows ends the group before this check looks, so nothing is left to wait for.
+      if (mode === 'late-kill-near-deadline' && process.platform !== 'win32')
         assert(
           schedules.some((row) => row.milliseconds === 500),
           `${mode}: the late kill waits only until the deadline`,
@@ -935,7 +940,7 @@ test('native discovery returns metadata only after its owned process and descend
     assert.equal(spawned, false);
     const publicDirectory = resolve(root, 'public');
     mkdirSync(publicDirectory, { mode: 0o755 });
-    chmodSync(publicDirectory, 0o755);
+    setMode(publicDirectory, 0o755);
     const linked = resolve(root, 'linked');
     symlinkSync(resolve(root, 'success'), linked, 'dir');
     for (const directory of [publicDirectory, linked]) {
@@ -966,7 +971,7 @@ test('native discovery returns metadata only after its owned process and descend
       const group = child.pid;
       if (group && Number.isSafeInteger(group) && !groupAbsent(group)) {
         try {
-          process.kill(-group, 'SIGKILL');
+          signalGroup(group, 'SIGKILL');
         } catch {}
       }
     }

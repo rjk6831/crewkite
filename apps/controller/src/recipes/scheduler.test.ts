@@ -1558,7 +1558,7 @@ test('a merged check failure holds the feature until an explicit retry passes', 
   const permit = join(h.directory, 'check-retry');
   writeFileSync(
     join(root, 'feature-check.mjs'),
-    `import { existsSync } from 'node:fs';\nif (!process.cwd().split('/').includes('slices') && !existsSync(${JSON.stringify(permit)})) process.exit(1);\n`,
+    `import { existsSync } from 'node:fs';\nif (!process.cwd().split(/[\\\\/]/).includes('slices') && !existsSync(${JSON.stringify(permit)})) process.exit(1);\n`,
   );
   git(root, ['add', 'feature-check.mjs']);
   git(root, [

@@ -6,12 +6,12 @@ import {
   fstatSync,
   fsyncSync,
   linkSync,
-  openSync,
   readFileSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { openSyncNoFollow, syncFolder } from '@crewkite/client/private-path';
 import type { LaunchIdentity } from '../store/index.ts';
 
 // Every launch intent records the boot and the machine this controller saw. A later recovery rule
@@ -108,7 +108,7 @@ function observe(reads: PlatformReads): Observation {
 }
 
 function readKey(path: string): Buffer {
-  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = openSyncNoFollow(path, constants.O_RDONLY);
   try {
     const state = fstatSync(file);
     if (!state.isFile() || state.size !== KEY_BYTES)
@@ -131,9 +131,9 @@ function homeKey(home: string): Buffer {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
   const temporary = join(home, `.${KEY_FILE}-${randomUUID()}`);
-  const file = openSync(
+  const file = openSyncNoFollow(
     temporary,
-    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
     0o600,
   );
   try {
@@ -145,12 +145,7 @@ function homeKey(home: string): Buffer {
     }
     linkSync(temporary, path);
     // The rows that use this key are durable, so its name must be too.
-    const directory = openSync(home, constants.O_RDONLY);
-    try {
-      fsyncSync(directory);
-    } finally {
-      closeSync(directory);
-    }
+    syncFolder(home);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   } finally {

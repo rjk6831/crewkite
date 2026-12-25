@@ -15,6 +15,7 @@ import { dirname, join, relative } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { writingRuleDigest } from '@crewkite/contracts/hash';
 import { chatScratchDirectory } from '@crewkite/controller';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { main } from './cli.ts';
 import type { Task } from './manifest.ts';
 import { TaskSchema } from './manifest.ts';
@@ -369,8 +370,8 @@ test('the direct client edits the base alone and the same hidden check grades it
   const item = task('direct', { hidden: ['check-b.mjs'], checks: [nodeCheck('b', 'check-b.mjs')] });
   const work = createWorkDirectory();
   t.after(() => rmSync(work, { recursive: true, force: true }));
-  const peer = join(directory, 'peer.mjs');
-  writeFileSync(
+  const peer = join(directory, programName('peer.mjs'));
+  writeProgram(
     peer,
     `#!/usr/bin/env node
 if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
@@ -397,7 +398,7 @@ assert.equal(readFileSync('b.txt','utf8'),'wrong\\n');
 writeFileSync('b.txt','right\\n');
 console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,duration_ms:87,usage:{input_tokens:15, output_tokens:4, cache_read_input_tokens:30, cache_creation_input_tokens:5},result:'Done.'}));
 `,
-    { mode: 0o700 },
+    0o700,
   );
   const previous = process.env.BENCH_CANARY;
   process.env.BENCH_CANARY = 'fixture';
@@ -448,8 +449,8 @@ console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,durat
 
 test('a failed client leaves a graded edit but cannot solve the task', async (t) => {
   const { directory, task } = sandbox(t);
-  const peer = join(directory, 'failed.mjs');
-  writeFileSync(
+  const peer = join(directory, programName('failed.mjs'));
+  writeProgram(
     peer,
     `#!/usr/bin/env node
 if (process.argv[2]==='auth') { console.log(JSON.stringify({authMethod:${JSON.stringify(DIRECT_SUBSCRIPTION)}}));process.exit(0); }
@@ -457,7 +458,7 @@ import {writeFileSync} from 'node:fs';
 writeFileSync('b.txt','right\\n');
 console.log(JSON.stringify({type:'result',subtype:'error',is_error:true,duration_ms:12,usage:{input_tokens:5,output_tokens:3}}));
 `,
-    { mode: 0o700 },
+    0o700,
   );
   const report = await runBench({
     self: directory,
