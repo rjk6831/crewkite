@@ -63,6 +63,8 @@ export type Frozen = {
   line: string;
   /** A merge with a pull request's base waited in the copy, and publication settles it. */
   merge: boolean;
+  /** The checks a landing added to the thread's own. */
+  added: readonly ChatCheck[];
 };
 
 /** The attempt that holds the thread. The index allows one. */
@@ -236,6 +238,8 @@ export function refusalWords(attempt: AcceptanceAttempt, detail?: string | null)
       return `${attempt.branch} was created or moved after Accept started. ${NOTHING} Choose another branch name and accept again.`;
     case 'candidate-unsupported':
       return `The checks cannot run on an exact copy of these changes, because the base holds links or submodules. ${NOTHING}`;
+    case 'landing-held':
+      return `${detail ?? 'This change waits for you.'} ${NOTHING}`;
     case 'design-system-findings':
       return `${detail ?? 'The design check did not pass.'} Settle the values under Design, then accept. ${NOTHING}`;
     default:

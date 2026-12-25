@@ -159,6 +159,16 @@ import {
 } from './github-effects.ts';
 import { GoogleTermsSchema } from './google-terms.ts';
 import { ChatSearchResultSchema, SearchChatHistoryPayloadSchema } from './history-search.ts';
+import {
+  LandingReadSchema,
+  PauseLandingPayloadSchema,
+  ReadLandingPayloadSchema,
+  ResumeLandingPayloadSchema,
+  SetLandingPolicyPayloadSchema,
+  StartLandingPayloadSchema,
+  StopLandingPayloadSchema,
+  UndoLandingPayloadSchema,
+} from './landing.ts';
 import { McpSupplySchema } from './mcp.ts';
 import {
   AddProjectNotePayloadSchema,
@@ -3161,6 +3171,13 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ResolveDesignFinding', ResolveDesignFindingPayloadSchema),
   read('ReadRepositoryPolicy', ReadRepositoryPolicyPayloadSchema),
   mutate('SetRepositoryPolicy', SetRepositoryPolicyPayloadSchema),
+  read('ReadLanding', ReadLandingPayloadSchema),
+  mutate('SetLandingPolicy', SetLandingPolicyPayloadSchema),
+  mutate('StartLanding', StartLandingPayloadSchema),
+  mutate('StopLanding', StopLandingPayloadSchema),
+  mutate('PauseLanding', PauseLandingPayloadSchema),
+  mutate('ResumeLanding', ResumeLandingPayloadSchema),
+  mutate('UndoLanding', UndoLandingPayloadSchema),
   read('ReadRemoteEffects', ReadRemoteEffectsPayloadSchema),
   mutate('ProposeRemoteEffect', ProposeRemoteEffectPayloadSchema),
   mutate('ConfirmRemoteEffect', ConfirmRemoteEffectPayloadSchema),
@@ -4102,6 +4119,7 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
     'A design system export fits one frame.',
   ),
   RepositoryPolicyReadSchema.extend({ kind: z.literal('repository-policy') }),
+  LandingReadSchema.extend({ kind: z.literal('landing') }),
   RemoteEffectPreviewSchema.extend({ kind: z.literal('remote-effect') }),
   RemoteEffectsReadSchema.extend({ kind: z.literal('remote-effects') }),
   ReviewCommentsReadSchema.extend({ kind: z.literal('review-comments') }),
@@ -4417,6 +4435,7 @@ export * from './analytics.ts';
 export { canonicalJson } from './canonical.ts';
 export * from './changes.ts';
 export * from './chat.ts';
+export * from './chat-landing.ts';
 export * from './checks.ts';
 export * from './cli.ts';
 export * from './client-versions.ts';
@@ -4434,6 +4453,7 @@ export * from './google-terms.ts';
 export * from './graph-catalog.ts';
 export * from './graph-policy.ts';
 export * from './history-search.ts';
+export * from './landing.ts';
 export * from './mcp.ts';
 export * from './notes.ts';
 export * from './plan-lanes.ts';

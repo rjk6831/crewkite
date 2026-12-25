@@ -105,6 +105,7 @@ import {
   type OwnedWorker,
   type Schedule,
 } from '../host/worker.ts';
+import { LandingService, landingMutations } from '../landing/service.ts';
 import { postThreadNotice, WebhookNotifier } from '../notices/webhook.ts';
 import { anthropicChatAdapter } from '../providers/anthropic/chat.ts';
 import {
@@ -325,6 +326,8 @@ export type ControllerOptions = {
   schedule?: Schedule;
   /** The timer recipe schedules wait on. Tests pass their own, so no other timer mixes in. */
   scheduleStarts?: Schedule;
+  /** The timer a landing waits on between looks at its thread and at GitHub. */
+  landingWaits?: Schedule;
   /** Lets a loop take checklist work. Off in the app until the checklist reader is exact. */
   checklistWork?: boolean;
   /** Lets a report recipe run. Off in the app until a report thread refuses Accept. */
@@ -642,6 +645,8 @@ export class Controller {
         }),
       );
       this.chat().showOpenPushes();
+      // After the Accepts and the writes, so a landing cut off in one is read as it ended.
+      this.landing().recover();
       this.armQuotaRetries();
       for (const row of this.store.db
         .prepare("SELECT candidate_id FROM publications WHERE state='prepared'")
@@ -773,6 +778,24 @@ export class Controller {
       now: this.now,
     });
     return this.resultsRuntime;
+  }
+
+  private landingRuntime?: LandingService;
+  private landing(): LandingService {
+    this.landingRuntime ??= new LandingService({
+      store: this.store,
+      threads: () => this.chat(),
+      effects: () => this.remoteEffects(),
+      identity: () => this.options.identity,
+      projectPath: (projectId) => this.projectPath(projectId),
+      now: this.now,
+      // shortcut: a landing's ID borrows a message ID's time-ordered suffix, like run IDs do.
+      // Upgrade: add 'lnd' to IdPrefix and to the testkit ID helper.
+      id: () => this.id('msg').slice(4),
+      schedule: this.options.landingWaits ?? this.options.schedule ?? defaultSchedule,
+      notice: (event) => postThreadNotice(this.store, this.webhook, event),
+    });
+    return this.landingRuntime;
   }
 
   private remoteEffectsRuntime?: RemoteEffects;
@@ -1433,7 +1456,12 @@ export class Controller {
       id: (prefix) => (prefix === 'trn' ? `trn_${this.id('msg').slice(4)}` : this.id(prefix)),
       emit: (type, taskId, revision, payload) => this.event(type, taskId, revision, payload),
       // The notifier exists once startup is done, so nothing that ended before it is posted.
-      notice: (event) => postThreadNotice(this.store, this.webhook, event),
+      notice: (event) => {
+        postThreadNotice(this.store, this.webhook, event);
+        // Finished work may land on its own where the project's policy says so.
+        this.landing().heard(event);
+      },
+      attemptEnded: (attempt) => this.landing().attemptEnded(attempt),
       // A recipe run's row and the plan's step records follow the thread in the same transaction.
       // Both are built on the first event, so they hear what startup recovery stops.
       observe: fanOut(
@@ -3193,6 +3221,8 @@ export class Controller {
     // The write's own state answers a repeat, so neither keeps a receipt.
     if (command.command === 'ConfirmRemoteEffect')
       return this.remoteEffects().confirm(command.payload);
+    // So does an undo, which pushes a revert and opens its pull request on this one confirmation.
+    if (command.command === 'UndoLanding') return this.landing().undo(command.payload);
     // A plain push has a ledger row and no GitHub record. The same command reads its remote.
     if (command.command === 'ReconcileRemoteEffect')
       return this.store.remoteEffect(command.payload.effectId)
@@ -3419,6 +3449,7 @@ export class Controller {
     this.googleApi.close();
     this.webhook.close();
     this.schedulerRuntime?.close();
+    this.landingRuntime?.close();
     for (const cancel of this.quotaRetries.values()) cancel();
     this.quotaRetries.clear();
     const native: Promise<unknown>[] = [];
@@ -3616,6 +3647,8 @@ export class Controller {
     // A policy belongs to a project. A save replaces it whole, and a replayed key answers from its
     // receipt.
     if (command.command === 'SetRepositoryPolicy') return;
+    // So does a landing policy, a pause and a thread's landing, which each check their own record.
+    if (landingMutations.includes(command.command)) return;
     // A remote write checks its own thread and state, and a replayed key answers from its receipt.
     if (
       command.command === 'ProposeRemoteEffect' ||
@@ -3870,6 +3903,7 @@ export class Controller {
       case 'RenameChatThread':
         return this.chat().renameThread(command.payload);
       case 'DeleteChatThread':
+        effects.push(() => this.landing().threadGone(command.payload.taskId));
         return this.chat().deleteThread(command.payload, effects);
       case 'AskChatFamily':
         return this.chat().ask(command.payload, effects);
@@ -4062,6 +4096,13 @@ export class Controller {
           { store: this.store, now: this.now, projectPath: (id) => this.projectPath(id) },
           command,
         );
+      case 'ReadLanding':
+      case 'SetLandingPolicy':
+      case 'StartLanding':
+      case 'StopLanding':
+      case 'PauseLanding':
+      case 'ResumeLanding':
+        return this.landing().command(command);
       case 'ReadRemoteEffects':
         return this.remoteEffects().read(command.payload);
       case 'ProposeRemoteEffect':

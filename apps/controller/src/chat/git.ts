@@ -14,7 +14,11 @@ import {
 } from '@crewkite/contracts';
 import { z } from 'zod';
 import { type LedgerRow, LINE_CHARS, pushGone } from '../effects/ledger.ts';
-import { type RemoteEffects, remoteWritePreview } from '../github/effects.ts';
+import {
+  type LandingConfirmer,
+  type RemoteEffects,
+  remoteWritePreview,
+} from '../github/effects.ts';
 import {
   answerLine,
   gitAndGhEnvironment,
@@ -63,6 +67,8 @@ export type ChatGitHost = {
    * confirms its preview.
    */
   effects: RemoteEffects;
+  /** The landing that confirms the push in the person's place (ADR 0087). */
+  landing?: LandingConfirmer;
   /** Puts the thread's open plain pushes on the thread, so its Changes tab shows them. */
   showPushes?: (taskId: string) => void;
   /** The thread's title, to name another thread in a line. */
@@ -606,6 +612,9 @@ async function pushBranch(
   const read = host.effects.remote(payload.taskId, payload.remote);
   if (!read)
     return blocked('remote-not-found', `${payload.remote} is not a remote of this project.`);
+  // Only the GitHub journal can hold a landing's name and ask it once more before the push.
+  if (host.landing && read.kind !== 'github')
+    return blocked('remote-not-github', notGitHubLine(payload.remote, read));
   // The lease names what this thread last pushed to this branch of this remote, whichever branch
   // it pushed since. A branch never pushed from here must be absent on the remote, so a name
   // someone else already took refuses. A thread from before the per-branch record has only its
@@ -782,11 +791,14 @@ async function pushBranch(
         effect.target.branch === payload.branch,
     );
   const expected = journaled?.request.kind === 'push' ? journaled.request.commit : legacy;
-  const sent = await host.effects.submit({
-    taskId: payload.taskId,
-    target: { repo, branch: payload.branch, pr: null, headSha: commit, baseRef: null },
-    request: { kind: 'push', remote: payload.remote, commit, expectedRemote: expected },
-  });
+  const sent = await host.effects.submit(
+    {
+      taskId: payload.taskId,
+      target: { repo, branch: payload.branch, pr: null, headSha: commit, baseRef: null },
+      request: { kind: 'push', remote: payload.remote, commit, expectedRemote: expected },
+    },
+    host.landing,
+  );
   const effect = sent.data?.kind === 'remote-effect' ? sent.data.effect : null;
   if (effect?.state === 'applied') {
     journal();

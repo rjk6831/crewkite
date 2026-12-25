@@ -2769,6 +2769,10 @@ export class Store {
         'DELETE FROM design_system_versions WHERE project_id=?',
         'DELETE FROM design_systems WHERE project_id=?',
         'DELETE FROM repository_policies WHERE project_id=?',
+        'DELETE FROM landing_policies WHERE project_id=?',
+        'DELETE FROM landing_pauses WHERE scope=?',
+        'DELETE FROM landing_events WHERE landing_id IN (SELECT id FROM landings WHERE project_id=?)',
+        'DELETE FROM landings WHERE project_id=?',
         'DELETE FROM project_notes WHERE project_id=?',
         'DELETE FROM plan_graphs WHERE project_id=?',
         // A forecast keeps a deleted thread's turns, but not a removed project's.
