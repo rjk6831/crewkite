@@ -25,6 +25,10 @@ import assert from 'node:assert/strict';
  * `always-only` when the client offers allow_always and reject_once with no allow_once, then
  * `outside` when a move names a second path outside the session folder. The peer only reports
  * the answer. It never edits, deletes or moves a file.
+ * unreadable-ask: a permission ask with no choices.
+ * tool-steps: a command whose title is longer than a title may be, which starts and ends, then a
+ * new file reported before its call ends, then a command that never ends.
+ * long-reply: a reply longer than one text event holds.
  */
 export const grok106Cases = [
   'turn',
@@ -53,6 +57,9 @@ export const grok106Cases = [
   'ask-move-outside',
   'ask-move-incomplete',
   'ask-read',
+  'unreadable-ask',
+  'tool-steps',
+  'long-reply',
 ] as const;
 const askCases = grok106Cases.filter((each) => each.startsWith('ask-'));
 export type Grok106Case = (typeof grok106Cases)[number];
@@ -312,6 +319,42 @@ export function runGrok106Peer(scenario: Grok106Case) {
           });
           continue;
         }
+        if (scenario === 'unreadable-ask') {
+          out({
+            jsonrpc: '2.0',
+            id: 'ask-1',
+            method: 'session/request_permission',
+            params: { sessionId, toolCall: { toolCallId: 'tool-1' }, options: [] },
+          });
+          continue;
+        }
+        if (scenario === 'tool-steps') {
+          const call = (toolCallId: string, kind: string, title: string) =>
+            update({ sessionUpdate: 'tool_call', toolCallId, title, kind, status: 'pending' });
+          const step = (toolCallId: string, status: string, content?: unknown[]) =>
+            update({
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status,
+              ...(content ? { content } : {}),
+            });
+          call('tool-1', 'execute', `node -e '${'x'.repeat(2000)}'`);
+          step('tool-1', 'in_progress');
+          step('tool-1', 'completed');
+          call('tool-2', 'edit', 'write');
+          step('tool-2', 'in_progress', [
+            { type: 'diff', path: 'new.mjs', oldText: null, newText: 'one\ntwo' },
+          ]);
+          step('tool-2', 'completed');
+          call('tool-3', 'execute', 'sleep 60');
+          step('tool-3', 'in_progress');
+        }
+        if (scenario === 'long-reply')
+          for (let part = 0; part < 9; part++)
+            update({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'x'.repeat(10_000) },
+            });
         if (scenario === 'billing-unmetered')
           out({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
         else finish('Done.');
