@@ -681,6 +681,8 @@ const DELTA_TOOL_LINES = 50;
 // What the scratch copy held when a family's session last saw the thread, per changed path.
 const SeenSchema = z.object({
   sequence: z.number().int(),
+  /** The base commit then. A record from an earlier version has none. */
+  base: z.string().optional(),
   files: z.record(z.string(), z.string()),
 });
 // The message Continue sends after a reply stopped at the output limit.
@@ -9408,7 +9410,7 @@ export class ChatService {
       let stamp: CopyStamp | null;
       if (seen) {
         const read = this.readCopy(turn.taskId, root, base);
-        this.markSeen(turn, read.files, read.digests);
+        this.markSeen(turn, base, read.files, read.digests);
         stamp = read.stamp;
       } else {
         // The listing runs on the event loop and the controller answers nothing meanwhile. A
@@ -9675,7 +9677,7 @@ export class ChatService {
       return null;
     const read = this.readCopy(taskId, root, base);
     const now = read.stamp;
-    const changes = this.deltaChanges(taskId, family, seen, read.files, read.digests);
+    const changes = this.deltaChanges(taskId, family, seen, base, read.files, read.digests);
     if (!unseen.length && (!now || last?.copy?.tree === now.tree || changes.same)) return null;
     // Each message appears once. The new message goes last under its own heading.
     const shown = new Set([turn.userMessageId]);
@@ -9778,12 +9780,14 @@ export class ChatService {
   /**
    * What changed in the scratch copy since the family's session last saw the thread, from the
    * record `markSeen` wrote then. Without a record for that turn, the list covers every change
-   * against the base commit.
+   * against the base commit. An Accept or a merge moves the base, so a file the session changed can
+   * match it because the work is in it now. The session hears that, or it would read as undone.
    */
   private deltaChanges(
     taskId: string,
     family: ChatFamily,
     seen: number,
+    base: string,
     now: FileDiff[] | null,
     digests: ReadonlyMap<string, string>,
   ): { lines: string[]; changed: FileDiff[]; same: boolean } {
@@ -9806,14 +9810,23 @@ export class ChatService {
     );
     if (!changed.length && !back.length)
       return { lines: ['No files changed in the scratch copy since then.'], changed, same: true };
+    const moved = record.base !== undefined && record.base !== base;
     return {
       same: false,
       lines: [
+        ...(moved
+          ? [
+              'The base commit moved since then, because the person accepted work or merged another branch in. Accepted work is part of the new base and is still in the copy.',
+            ]
+          : []),
         'Files changed in the scratch copy since then, with counts against the base commit:',
         ...(changed.length ? changeList(changed) : []),
         ...back
           .slice(0, LISTED_FILES)
-          .map((path) => `- ${oneLine(path)} matches the base commit again`),
+          .map(
+            (path) =>
+              `- ${oneLine(path)} matches the ${moved ? 'new base commit' : 'base commit again'}`,
+          ),
       ],
       changed,
     };
@@ -9846,7 +9859,12 @@ export class ChatService {
    * delta for that family can tell what changed since. A copy that could not be read, or a failed
    * write, leaves the next delta listing every change against the base.
    */
-  private markSeen(turn: ChatTurn, files: FileDiff[] | null, digests: ReadonlyMap<string, string>) {
+  private markSeen(
+    turn: ChatTurn,
+    base: string,
+    files: FileDiff[] | null,
+    digests: ReadonlyMap<string, string>,
+  ) {
     if (!files) return;
     try {
       const file = this.seenFile(turn.taskId, turn.selection.family);
@@ -9855,6 +9873,7 @@ export class ChatService {
         file,
         JSON.stringify({
           sequence: turn.sequence,
+          base,
           files: Object.fromEntries(files.map((entry) => [entry.path, digests.get(entry.path)])),
         }),
       );

@@ -6406,6 +6406,47 @@ test('a check script changed between the question and the answer does not run', 
   assert.equal(read().thread.checks?.runs.length, 0);
 });
 
+// Claim: accepted work is part of the next base, so a resumed session hears that the base moved. A
+// file it wrote that matches the base after an Accept never reads as a change someone undid.
+test('a resumed session hears that an Accept moved the base, and its own files do not read as undone', {
+  timeout: 30000,
+}, async (t) => {
+  const openai = createScriptedChatAdapter({
+    family: 'openai',
+    turns: [writes('added.txt', 'one\n'), textReply('Back.')],
+  });
+  const anthropic = createScriptedChatAdapter({
+    family: 'anthropic',
+    turns: [textReply('Looked.')],
+  });
+  const thread = await checkCopy(t, {
+    deps: {
+      adapters: new Map<ChatFamily, ChatAdapter>([
+        ['openai', openai],
+        ['anthropic', anthropic],
+      ]),
+    },
+  });
+  const { store, service, taskId } = thread;
+  const identity = { name: 'Fixture', email: 'fixture@example.test' };
+  const accepted = await new Promise<CommandResult>((settled) =>
+    act(store, (effects) =>
+      service.accept({ taskId, branch: 'feat/added' }, identity, effects, settled),
+    ),
+  );
+  assert.equal(accepted.outcome, 'applied');
+  for (const family of ['anthropic', 'openai'] as const) {
+    const done = turnReaches(thread, 'done');
+    thread.send('Look at it.', family === 'openai' ? selection : pick(family));
+    await done;
+  }
+  const delta = openai.requests[1]?.prompt ?? '';
+  assert.ok(openai.requests[1]?.session, 'the OpenAI session resumes with a delta');
+  assert.match(delta, /The base commit moved since then, because the person accepted work/);
+  assert.match(delta, /^- added\.txt matches the new base commit$/m);
+  assert.doesNotMatch(delta, /matches the base commit again/);
+});
+
 // Claim: a check result and an earlier reply count as current only while the copy holds the files
 // they saw (ADR 0068). Each check is dated by the files its own command ran on, so a check after
 // one that wrote a file, and a file discarded by hand, both read as earlier. A check that never
