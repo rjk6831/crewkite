@@ -701,7 +701,8 @@ async function sendAndWait(
 ) {
   const source: WorkflowSource = {
     readThread: api.thread,
-    subscribe: (after, onEvent, onResync) => transport.subscribe(after, onEvent, onResync),
+    subscribe: (after, onEvent, onResync) =>
+      transport.subscribe(after, onEvent, undefined, { resync: 'workspace', onResync }),
   };
   const clock = {
     now: options.now,

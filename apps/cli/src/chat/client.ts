@@ -59,10 +59,15 @@ import { completeMentionLocally, type MentionCandidate } from './composer-shared
 /** The part of the controller client the chat commands use. Tests pass the real socket client. */
 export type ChatTransport = {
   command(input: Command): Promise<CommandResult>;
+  /**
+   * After a gap in the stream, `onResync` runs once a small header was read. Without it the
+   * client reads every thread in one answer, which a home with many threads cannot send.
+   */
   subscribe(
     after: string,
     onEvent: (event: Event) => void,
-    onResync?: () => void,
+    snapshot?: undefined,
+    options?: { resync: 'workspace'; onResync: () => void },
   ): Promise<() => void>;
   /** Called once the client stops trying to reconnect. Returns the call that removes it. */
   onReconnectExhausted?(listener: () => void): () => void;
