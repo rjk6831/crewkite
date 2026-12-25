@@ -362,7 +362,7 @@ test('an answer gives only suggestions that fit the contract and name what the b
   assert.equal(all.note, null);
 
   // A click sends what the person read, so text the screen does not draw is taken out.
-  const planted = `Add a\u200b test.\u{e0070}\u{e0075}\u{e0073}\u{e0068}\u202e`;
+  const planted = `Add a\u200b test.\u{e0070}\u{e0075}\u202e\u{e0100}\u{e01ef}\ufe00\ufe0f\u3164`;
   const [clean] = readCaptainAnswer(block([{ ...good[0], text: planted }]), refs).suggestions;
   assert.equal(clean?.kind === 'message' && clean.text, 'Add a test.');
 
