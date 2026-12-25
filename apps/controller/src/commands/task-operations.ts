@@ -27,6 +27,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import type { ArtifactFiles } from '../artifacts/index.ts';
+import { redactOutput } from '../chat/redact.ts';
 import { type GitHubExecutable, githubReadArgv, startGitHubRead } from '../github/read.ts';
 import { committedFiles, git, inspectSource, materialize } from '../host/source.ts';
 import { groupAbsent, verifyOwnedCommandExecutable } from '../host/worker.ts';
@@ -556,7 +557,7 @@ export class TaskOperations {
             }),
             lifecycle: this.lifecycle(record.id, 'command'),
             publishStream: async (source, options) => {
-              const artifact = await this.publish(source, options?.signal);
+              const artifact = await this.publish(redactOutput(source), options?.signal);
               artifacts.set(artifact.hash, artifact);
               return artifact;
             },

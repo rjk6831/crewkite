@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 import { programName } from '@crewkite/client/windows-host';
 import {
   type Artifact,
@@ -45,7 +44,7 @@ import type { LaunchIdentity, Store } from '../store/index.ts';
 import { fitBytes } from './local-tools.ts';
 import { treeDigest } from './plan-lanes.ts';
 import { oneLine, quoted } from './prompt.ts';
-import { redact } from './thread-reader.ts';
+import { readableOutput, redactOutput } from './redact.ts';
 
 // Project checks in the loop (ADR 0038 chain, ADR 0002 authority). The controller detects the
 // checks and the person switches them on. A run needs the person's answer to a permission
@@ -554,15 +553,7 @@ type Finished = { run: ChatCheckRun; output: string; nonzeroExit: boolean };
 const clip = (text: string, characters: number) =>
   text.length > characters ? text.slice(-characters).replace(/^[\udc00-\udfff]/, '') : text;
 
-/** Output as text a person reads: no colour codes or control bytes, no secrets, a whole last line. */
-function readable(text: string): string {
-  const plain = [...stripVTControlCharacters(text).replace(/\r\n?/g, '\n')]
-    .filter((char) => char === '\n' || char === '\t' || char.charCodeAt(0) >= 32)
-    .join('');
-  return redact(plain).trimEnd();
-}
-
-/** Hands each chunk of a process stream to `keep` on its way to the artifact store. */
+/** Hands each chunk of a process stream to `keep` on its way to the saved copy. */
 async function* keeping(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Array) => void) {
   for await (const chunk of source) {
     keep(chunk);
@@ -1040,7 +1031,7 @@ export class ThreadChecks {
     };
     const artifacts: Artifact[] = [];
     const end = (patch: Partial<ChatCheckRun>, nonzeroExit = false): Finished => {
-      const output = readable(kept.toString('utf8'));
+      const output = readableOutput(kept.toString('utf8')).trimEnd();
       const done: ChatCheckRun = {
         ...run,
         ...(copy ? { copy } : {}),
@@ -1185,9 +1176,12 @@ export class ThreadChecks {
           },
         },
         publishStream: async (source, options) => {
-          const bytes = await this.host.artifacts.publishStream(keeping(source, keep), {
-            signal: options?.signal,
-          });
+          const bytes = await this.host.artifacts.publishStream(
+            redactOutput(keeping(source, keep)),
+            {
+              signal: options?.signal,
+            },
+          );
           const artifact = ArtifactSchema.parse({
             id: this.ids('art'),
             ...bytes,

@@ -15,6 +15,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - A message that was refused or failed goes back into the composer and its saved draft. It used to be lost once I opened another thread. A double click on Run or on a quick question's Send starts one turn.
 - A new link, a hard link or a `.git` folder in the scratch copy no longer empties Changes. The tab and Accept name the entry to remove. A failed read of Changes keeps the commit message I was typing.
 - A saved GitHub job log, project command or design capture keeps its whole output when the program ends at once on a busy disk. It could be saved short or empty and still read as complete.
+- A password or key that a check, a project command or a design preview prints is replaced in the saved output, as it already was on screen. CrewKite knows common shapes and can miss others.
 - Reconnect starts a controller again when the old one has ended. A Disconnect pressed during a connection check stays.
 - A short Claude Code throttle no longer reads as a used-up plan, so it moves no work to another provider. An OpenAI quota read that crosses a sign-out is dropped.
 - A Grok tool call shows as finished only when it ends.
