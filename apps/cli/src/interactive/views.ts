@@ -352,6 +352,9 @@ function TurnHeader({
   );
 }
 
+/** Names one permission request, so the digit keys answer the one the person moved to. */
+export const requestKey = (turnId: string, requestId: string) => `${turnId}:${requestId}`;
+
 export function TurnCard({
   turn,
   colors,
@@ -360,9 +363,9 @@ export function TurnCard({
   animation,
   policy,
   showThinking,
-  promptFocus = false,
+  promptFocus = null,
 }: {
-  promptFocus?: boolean;
+  promptFocus?: string | null;
   turn: TurnView;
   colors: Palette;
   width: number;
@@ -404,7 +407,10 @@ export function TurnCard({
           block: item,
           policy: turn.ended ? null : policy,
           colors,
-          focused: promptFocus && !turn.ended && item.choice === null,
+          focused:
+            !turn.ended &&
+            item.choice === null &&
+            promptFocus === requestKey(turn.id, item.requestId),
         });
       case 'notice':
         return item.trace
@@ -1153,9 +1159,9 @@ export function ThreadRows({
   animation,
   showThinking,
   tryWith,
-  promptFocus = false,
+  promptFocus = null,
 }: {
-  promptFocus?: boolean;
+  promptFocus?: string | null;
   items: readonly ThreadItem[];
   thread: ChatThread | null;
   colors: Palette;
