@@ -151,6 +151,27 @@ test('edit can use copied line numbers when the unnumbered text matches once', a
   }
 });
 
+test('a listing never runs a program that the settings in the copy name', async () => {
+  const { root, scratch, context } = fixture();
+  try {
+    const ran = join(root, 'ran');
+    writeFileSync(join(root, 'named.sh'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o700 });
+    writeFileSync(join(scratch, '.gitignore'), 'build/\n');
+    mkdirSync(join(scratch, 'build'));
+    writeFileSync(join(scratch, 'build', 'out.py'), 'def built():\n');
+    writeFileSync(join(scratch, 'main.py'), 'def main():\n');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: scratch, stdio: 'ignore' });
+    git('init', '--quiet');
+    git('add', '--all');
+    git('config', 'core.fsmonitor', join(root, 'named.sh'));
+    const found = await runTool('search', { pattern: '^def ' }, context);
+    assert.equal(found.output, 'main.py:1: def main():');
+    assert.equal(existsSync(ran), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('search lists a copy that sits in an ignored folder of another repository', async () => {
   const { root, scratch, context } = fixture();
   try {

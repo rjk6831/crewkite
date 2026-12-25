@@ -691,28 +691,23 @@ export function listFiles(scratch: string, environment: NodeJS.ProcessEnv, limit
       .filter(Boolean);
   let paths: string[] | null = null;
   try {
-    // Without the ceiling, Git walks up into the repository that holds the copy and lists nothing
-    // when that repository ignores it, as a checkout ignores a home under internal/.
-    paths = run(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate']);
+    // Git lists the copy as a work tree of an empty repository, so build output and other ignored
+    // folders stay out, as they do in a checkout. A chat copy has no .git of its own. One that a
+    // turn made there is never read, because its settings can name a program for Git to run.
+    paths = run([
+      '--git-dir',
+      ignoreRules(),
+      '--work-tree',
+      root,
+      'ls-files',
+      '-z',
+      '--others',
+      '--exclude-standard',
+      // The walk below leaves dependency folders out too, ignored or not.
+      '--exclude=node_modules',
+    ]);
   } catch {
-    try {
-      // A chat copy has no .git of its own. Git lists it as a work tree of an empty repository,
-      // so build output and other ignored folders stay out, as they do in a checkout.
-      paths = run([
-        '--git-dir',
-        ignoreRules(),
-        '--work-tree',
-        root,
-        'ls-files',
-        '-z',
-        '--others',
-        '--exclude-standard',
-        // The walk below leaves dependency folders out too, ignored or not.
-        '--exclude=node_modules',
-      ]);
-    } catch {
-      // Without Git the walk below lists the copy.
-    }
+    // Without Git the walk below lists the copy.
   }
   if (paths === null) {
     const walked: string[] = [];
