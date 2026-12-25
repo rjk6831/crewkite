@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -159,6 +160,20 @@ test('npm and pnpm projects each prepare an independent copy and record what it 
     const ready = preparer().environment(taskId, 'thread', 'main');
     assert.deepEqual(ready, { ok: true, directory: scratch, layout: lock, env: { NODE_PATH: '' } });
   }
+});
+
+test('a project whose files are writable by the group prepares, since Git keeps only the execute bit', async (t) => {
+  const { scratch, taskId, preparer } = harness(t, {
+    extra: (root) => {
+      chmodSync(join(root, 'package.json'), 0o664);
+      chmodSync(join(root, 'package-lock.json'), 0o600);
+    },
+  });
+  for (const name of ['package.json', 'package-lock.json']) chmodSync(join(scratch, name), 0o644);
+  const record = await preparer().prepare(taskId, 'thread', 'main');
+  assert(record && record !== 'busy');
+  assert.deepEqual([record.state, record.reason], ['prepared', null]);
+  assert(preparer().environment(taskId, 'thread', 'main').ok);
 });
 
 test('a changed lockfile or runtime marks the preparation stale and shows the need line', async (t) => {

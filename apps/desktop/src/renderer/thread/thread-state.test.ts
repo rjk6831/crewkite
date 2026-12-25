@@ -21,7 +21,7 @@ import type {
   ChatTurnStats,
 } from '@crewkite/contracts';
 import { configureThread, readThread, sendMessage, type ThreadSource } from './commands.ts';
-import { adjacentThread, canSend, shortcutFor } from './composer-rules.ts';
+import { adjacentThread, canSend, shortcutFor, unsentText } from './composer-rules.ts';
 import { acceptsType, deliveryNote, deliveryOf, tryWithChoices } from './file-fit.ts';
 import { limitOffer, nextProviders, offerChoices } from './handoff-offer.ts';
 import { outputLimitLine, outputSplit, statsSplit } from './output-limit.ts';
@@ -2134,6 +2134,13 @@ test('each shortcut asks for its action only where it applies, and Send needs te
     ],
     [false, false, true, true, false, false],
   );
+});
+
+test('a message that was not sent comes back ahead of what the person typed since', () => {
+  assert.equal(unsentText('Fix the total', ''), 'Fix the total');
+  assert.equal(unsentText('Fix the total', 'And add a test'), 'Fix the total\n\nAnd add a test');
+  // A message of files alone has no text to bring back.
+  assert.equal(unsentText('', 'And add a test'), 'And add a test');
 });
 
 test('the plan card offers what the flight mode allows and sends only the picks that differ', () => {

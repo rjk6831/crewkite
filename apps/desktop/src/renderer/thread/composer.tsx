@@ -56,7 +56,7 @@ import {
   type ThreadSource,
 } from './commands.ts';
 import { CompleteMenu, type MenuItem } from './composer-menu.tsx';
-import { canSend, isMacPlatform, shortcutFor } from './composer-rules.ts';
+import { canSend, isMacPlatform, shortcutFor, unsentText } from './composer-rules.ts';
 import type { DraftBillingControls } from './draft-billing.ts';
 import { deliveryNote, deliveryOf } from './file-fit.ts';
 import { InstructionChip } from './instruction-chip.tsx';
@@ -434,9 +434,15 @@ export function Composer({
       await onSend({ ...sent, selection: chosen });
       setNote(null);
     } catch (failure) {
-      // Nothing is lost when a send fails. The text and files come back into the box.
-      setText((current) => current || sent.text);
-      setFiles((current) => (current.length > 0 ? current : sent.files));
+      // Nothing is lost when a send fails. The text goes back into the draft as well as the box,
+      // so it is there when the person opened another thread before the answer came.
+      const back = unsentText(sent.text, drafts.get(draftKey) ?? '');
+      drafts.set(draftKey, back);
+      setText(back);
+      setFiles((current) => [
+        ...sent.files,
+        ...current.filter(({ key }) => !sent.files.some((file) => file.key === key)),
+      ]);
       setNote(failureText(failure, 'The message was not sent.'));
     }
   }

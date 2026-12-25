@@ -287,6 +287,9 @@ function turnWindows(info: z.output<typeof rateInfo>): UsageReading['windows'] {
   if (unified.length || !info.rateLimitType) return unified;
   return read([[info.rateLimitType, info]]);
 }
+// The client's own words for a short 429 it already retried. Its error code is the same rate_limit a
+// used-up plan sends, and taking it for one would hand off work that a later try finishes.
+const THROTTLED = /\(not your usage limit\)/i;
 const USAGE_LIMIT = /usage limit|limit reached|hit your limit|out of usage/i;
 const SIGNED_OUT =
   /\/login\b|\bnot logged in\b|\blog ?in\b|\bsign(?:ed)? ?in\b|authenticat|\boauth\b|invalid api key/i;
@@ -1504,6 +1507,16 @@ function startTurn(
               stage: 'finish',
               kind: 'completion-unknown',
               message: `The client ended the turn with a result CrewKite does not know (${base.method}). Check for a CrewKite update.`,
+            }),
+          );
+        else if (THROTTLED.test(text))
+          decide(
+            'error',
+            chatFailure({
+              ...base,
+              kind: 'protocol',
+              message: `${account} is slowing requests for a moment. This is not a usage limit.`,
+              nextAction: 'Send again in a few minutes.',
             }),
           );
         else if (

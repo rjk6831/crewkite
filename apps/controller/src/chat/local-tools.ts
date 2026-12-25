@@ -854,8 +854,7 @@ function runCommand(command: string, context: ToolContext) {
       setTimeout(() => send('SIGKILL'), KILL_MS).unref();
       setTimeout(finish, 2 * KILL_MS).unref();
     };
-    const collect = (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
+    const collect = (text: string) => {
       context.onOutput?.(text);
       tail = (tail + text).slice(-OUTPUT_BYTES);
     };
@@ -864,8 +863,9 @@ function runCommand(command: string, context: ToolContext) {
       () => terminate(`timed out after ${RUN_SECONDS} s`),
       RUN_SECONDS * 1000,
     );
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
+    // The stream decodes, so a character split across two reads stays whole.
+    child.stdout.setEncoding('utf8').on('data', collect);
+    child.stderr.setEncoding('utf8').on('data', collect);
     context.signal?.addEventListener('abort', abort, { once: true });
     if (context.signal?.aborted) abort();
     child.once('exit', (code, signal) => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -161,4 +161,30 @@ test('streamed artifacts retain complete identities through bounded ranges and f
     'modified',
   );
   await assert.rejects(artifacts.verify('f'.repeat(64)), { code: 'ENOENT' });
+});
+
+test('a stream is read before its file opens, so a process that ends at once keeps its output', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ck-artifact-late-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const artifacts = new ArtifactFiles(directory);
+  let asked = false;
+  async function* source() {
+    asked = true;
+    yield Buffer.from('failed at ');
+    yield Buffer.from('step 3');
+  }
+  const published = artifacts.publishStream(source());
+  assert.equal(asked, true);
+  assert.equal(artifacts.read((await published).hash).toString(), 'failed at step 3');
+});
+
+test('a file that cannot open lets go of the process it would have kept', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ck-artifact-closed-'));
+  const artifacts = new ArtifactFiles(directory);
+  rmSync(directory, { recursive: true });
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("kept nowhere")']);
+  t.after(() => child.kill());
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  await assert.rejects(artifacts.publishStream(child.stdout), { code: 'ENOENT' });
+  await closed;
 });

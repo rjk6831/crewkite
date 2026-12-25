@@ -179,6 +179,10 @@ export function refValue(source: string, ref: string): string | null {
     throw error;
   }
 }
+/** The folder whose checkout is on this branch, the project's own or a linked worktree, or null. */
+export function checkoutOf(source: string, ref: string): string | null {
+  return git(source, ['for-each-ref', '--format=%(worktreepath)', ref]).toString().trim() || null;
+}
 export function applyPublication(input: {
   source: string;
   pack: Buffer | { file: string };
@@ -199,6 +203,8 @@ export function applyPublication(input: {
         ? 'The destination branch moved since it was accepted.'
         : 'The destination branch already exists. Choose an unused name.',
     );
+  if (existing && checkoutOf(input.source, input.destinationRef))
+    throw new Error('The destination branch is checked out.');
   if (Buffer.isBuffer(input.pack)) git(input.source, ['index-pack', '--stdin'], input.pack);
   else gitFromFile(input.source, ['index-pack', '--stdin'], input.pack.file);
   const tree = git(input.source, ['rev-parse', `${input.commitOid}^{tree}`])

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -1116,6 +1117,29 @@ test('a syntax failure in the projected merge leaves clean paths unapplied', (t)
   writeFileSync(join(threadScratch, 'net.mjs'), 'export const net = ;\n');
   assert.throws(() => replayLane({ ...input, resolved: true }), /net\.mjs.*syntax gate/);
   assert.equal(existsSync(join(threadScratch, 'clean.txt')), false);
+});
+
+test('a slice merges its edit to a file whose committed version the syntax gate cannot read', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-merge-flow-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { directory: root } = createSyntheticRepository(join(directory, 'demo-shop'));
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim();
+  const typed = 'export const size = (n: number): string => String(n);\n';
+  writeFileSync(join(root, 'size.js'), typed);
+  git('add', 'size.js');
+  git('commit', '-q', '-m', 'add size.js');
+  const base = git('rev-parse', 'HEAD');
+  const threadScratch = join(directory, 'chat', 'scratch');
+  cpSync(root, threadScratch, { recursive: true, filter: (path) => basename(path) !== '.git' });
+  const input = { root, base, threadScratch, folder: laneFolder(threadScratch, 1) };
+  prepareLaneCopy(input);
+  writeFileSync(join(laneCopy(input.folder), 'size.js'), `${typed}export const two = size(2);\n`);
+  assert.equal(recordStep({ ...input, writer: true, syntax: true }).paths, 1);
+  assert.deepEqual(replayLane(input).applied, ['size.js']);
 });
 
 test('a checked replay refuses to drop a path its declared check read', (t) => {

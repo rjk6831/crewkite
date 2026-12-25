@@ -77,6 +77,11 @@ const asked = z.object({
   options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string() })),
 });
 
+/** One text event holds 64 KiB, so a longer reply goes out as more than one item. */
+const TEXT_LIMIT = 65_536;
+const TITLE_LIMIT = 1024;
+const LABEL_LIMIT = 200;
+
 const limitSignals = new Set(['quota', 'rate-limit', 'resource-exhausted']);
 
 class TurnFailure extends Error {
@@ -207,6 +212,8 @@ export function xaiChatAdapter(deps: {
       let asks = 0;
       // What earlier tool_call updates said about each call, for an ask that leaves its kind out.
       const calls = new Map<string, { kind?: string; paths: string[]; trail: CallTrail }>();
+      // Diffs a call reported before it ended.
+      const diffs = new Map<string, Extract<AgentEvent, { type: 'tool.completed' }>['diff']>();
       const send = (event: AgentEvent) => {
         if (!closed) emit(event);
       };
@@ -224,6 +231,18 @@ export function xaiChatAdapter(deps: {
           stop: 'done' | 'stopped' | 'limit' | 'error';
         } = { failure: null, stop: 'error' };
         let assistant = '';
+        let item = { id: 'text', text: '' };
+        let items = 1;
+        const closeText = () => {
+          if (!item.text) return;
+          send({
+            type: 'text.completed',
+            turnId: request.turnId,
+            itemId: item.id,
+            text: item.text,
+          });
+          item = { id: `text:${++items}`, text: '' };
+        };
         let thought = '';
         let sessionId: string | null = null;
         let replay = false;
@@ -251,13 +270,7 @@ export function xaiChatAdapter(deps: {
           state.failure = next;
           if (thought)
             send({ type: 'thinking.completed', turnId: request.turnId, itemId: 'think' });
-          if (assistant)
-            send({
-              type: 'text.completed',
-              turnId: request.turnId,
-              itemId: 'text',
-              text: assistant,
-            });
+          closeText();
           send({
             type: 'turn.completed',
             turnId: request.turnId,
@@ -386,10 +399,12 @@ export function xaiChatAdapter(deps: {
                     });
                   } else if (sessionUpdate === 'agent_message_chunk' && content?.text) {
                     assistant += content.text;
+                    if (item.text.length + content.text.length > TEXT_LIMIT) closeText();
+                    item.text += content.text;
                     send({
                       type: 'text.delta',
                       turnId: request.turnId,
-                      itemId: 'text',
+                      itemId: item.id,
                       text: content.text,
                     });
                   } else if (
@@ -428,7 +443,8 @@ export function xaiChatAdapter(deps: {
                       turnId: request.turnId,
                       callId: String(update.toolCallId ?? 'tool'),
                       kind: kindOf(update.kind),
-                      title: String(update.title ?? 'Tool'),
+                      // A shell command can be the title, and it can run to many lines.
+                      title: String(update.title || 'Tool').slice(0, TITLE_LIMIT),
                     });
                   } else if (sessionUpdate === 'tool_call_update') {
                     const diff = z
@@ -438,7 +454,7 @@ export function xaiChatAdapter(deps: {
                             z.object({
                               type: z.string(),
                               path: z.string().optional(),
-                              oldText: z.string().optional(),
+                              oldText: z.string().nullish(),
                               newText: z.string().optional(),
                             }),
                           )
@@ -446,22 +462,25 @@ export function xaiChatAdapter(deps: {
                       })
                       .safeParse(update)
                       .data?.content?.find((part) => part.type === 'diff');
-                    if (diff?.path) changed.add(diff.path);
+                    const callId = String(update.toolCallId ?? 'tool');
+                    if (diff?.path)
+                      diffs.set(callId, {
+                        path: diff.path,
+                        additions: (diff.newText ?? '').split('\n').length,
+                        deletions: (diff.oldText ?? '').split('\n').length,
+                        patch: null,
+                      });
+                    // An update names only what changed, so one with no status ends nothing.
+                    if (update.status !== 'completed' && update.status !== 'failed') return;
+                    const failed = update.status === 'failed';
+                    const made = failed ? undefined : diffs.get(callId);
+                    if (made) changed.add(made.path);
                     send({
                       type: 'tool.completed',
                       turnId: request.turnId,
-                      callId: String(update.toolCallId ?? 'tool'),
-                      status: update.status === 'failed' ? 'error' : 'ok',
-                      ...(diff?.path
-                        ? {
-                            diff: {
-                              path: diff.path,
-                              additions: (diff.newText ?? '').split('\n').length,
-                              deletions: (diff.oldText ?? '').split('\n').length,
-                              patch: null,
-                            },
-                          }
-                        : {}),
+                      callId,
+                      status: failed ? 'error' : 'ok',
+                      ...(made ? { diff: made } : {}),
                     });
                   }
                 };
@@ -480,7 +499,18 @@ export function xaiChatAdapter(deps: {
                   }
                   if (method !== 'session/request_permission') return;
                   const ask = asked.safeParse(params).data;
-                  if (!ask?.options.length) return;
+                  if (!ask?.options.length) {
+                    // Without an answer the client waits until the turn runs out of time.
+                    live.respond(id, { outcome: { outcome: 'cancelled' } });
+                    send({
+                      type: 'provider.notice',
+                      turnId: request.turnId,
+                      level: 'warning',
+                      message:
+                        'Grok sent a permission request this app could not read. It was declined.',
+                    });
+                    return;
+                  }
                   const requestId = `${request.turnId}:permission:${++asks}`;
                   const earlier = ask.toolCall?.toolCallId
                     ? calls.get(ask.toolCall.toolCallId)
@@ -491,7 +521,8 @@ export function xaiChatAdapter(deps: {
                     earlier?.kind && earlier.kind !== rawKind ? 'other' : kindOf(rawKind);
                   const options = ask.options.map((option) => ({
                     id: option.optionId,
-                    label: option.name,
+                    // An always-allow choice can quote the whole command.
+                    label: (option.name || option.kind).slice(0, LABEL_LIMIT),
                     kind: optionKind(option.kind),
                   }));
                   const paths = [

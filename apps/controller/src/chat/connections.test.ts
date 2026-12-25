@@ -389,6 +389,20 @@ test('an added connection admits a turn only after a check proves its mode', asy
   assert.equal(store.connections().length, MAX_CONNECTIONS);
 });
 
+// Claim: a check reads the client for up to 30 seconds, and a Disconnect pressed meanwhile stands.
+test('a Disconnect during a check is not undone by the answer', async (t) => {
+  const { store, connections, put, run, modes } = home(t);
+  const connectionId = `con_${'1'.repeat(26)}`;
+  put(connectionId, 'openai');
+  modes.set(connectionId, 'api');
+  const checking = connections.prove(connectionId, true);
+  run('DisconnectConnection', { connectionId });
+  assert.equal((await checking).outcome, 'applied');
+  assert.equal(store.connection(connectionId)?.readiness, 'disconnected');
+  await connections.prove(connectionId, true);
+  assert.equal(store.connection(connectionId)?.readiness, 'ready');
+});
+
 // Claim: a repeated AddConnection key answers from its receipt with the first connection and adds
 // none. The desktop's exact retry relies on it.
 test('a repeated AddConnection key answers the first connection and adds none', async (t) => {

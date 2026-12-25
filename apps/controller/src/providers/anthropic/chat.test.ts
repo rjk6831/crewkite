@@ -1458,6 +1458,8 @@ test("a subtype CrewKite does not know ends the turn in the client's words, a re
     'drain',
   ];
   const unknown = /does not know/;
+  const throttled =
+    'API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited';
   const cases = [
     {
       script: [
@@ -1520,6 +1522,25 @@ test("a subtype CrewKite does not know ends the turn in the client's words, a re
       expected: ['limit', 'usage-limit', 'result/success'],
       said: 'Usage limit reached.',
       message: /usage limit/,
+    },
+    // Claude Code 2.1.358 says this itself about a short throttle, under the code of a used-up plan.
+    {
+      script: [
+        'read',
+        { out: init() },
+        {
+          out: {
+            type: 'assistant',
+            message: { id: 'msg_throttled', content: [{ type: 'text', text: throttled }] },
+            error: 'rate_limit',
+          },
+        },
+        { out: { type: 'result', subtype: 'success', is_error: true, result: throttled } },
+        'drain',
+      ] as Step[],
+      expected: ['error', 'protocol', 'result/success'],
+      said: throttled,
+      message: /not a usage limit/,
     },
   ];
   for (const { script, expected, said, message } of cases) {

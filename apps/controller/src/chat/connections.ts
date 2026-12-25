@@ -589,7 +589,9 @@ export class Connections {
     }
     let saved: Connection | undefined;
     try {
-      saved = this.record(connectionId, mode, reconnect);
+      // A Disconnect pressed while the client was read is the later word, so the answer to a check
+      // that began on a connected one does not bring the connection back.
+      saved = this.record(connectionId, mode, reconnect && connection.readiness === 'disconnected');
     } catch {
       return gone;
     }
@@ -600,7 +602,7 @@ export class Connections {
         reason: 'signed-out',
         next: 'Run the sign-in line in your terminal, then check again.',
       };
-    if (saved.readiness !== 'ready')
+    if (saved.readiness === 'needs-attention')
       return {
         outcome: 'blocked',
         reason: 'mode-mismatch',

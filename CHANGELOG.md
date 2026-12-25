@@ -13,6 +13,18 @@ This file lists what changed in each release, newest first. A release is tagged 
 - Permissions says which turns it covers, and says when Balanced decides what asks. Settings > App > General is split into New threads, Appearance and Help.
 - Under Allow all, a Google or Grok turn that only reads can read and search the project's `node_modules` without asking. Every path is checked after links are followed. Anything else outside the scratch copy still asks. [Proposed ADR 0086](docs/adr/0086-a-review-under-allow-all-reads-installed-packages.md)
 - `scripts/release-evidence.mjs` records whether the macOS disk image carries a valid notarization ticket.
+- Accept refuses to move an accepted branch while it is checked out, and names the folder. It used to move the branch under the files, so the checkout showed the merge undone.
+- A message that was refused or failed goes back into the composer and its saved draft. It used to be lost once I opened another thread. A double click on Run or on a quick question's Send starts one turn.
+- A new link, a hard link or a `.git` folder in the scratch copy no longer empties Changes. The tab and Accept name the entry to remove. A failed read of Changes keeps the commit message I was typing.
+- A saved GitHub job log, project command or design capture keeps its whole output when the program ends at once on a busy disk. It could be saved short or empty and still read as complete.
+- A password or key that a check, a project command or a design preview prints is replaced in the saved output, as it already was on screen. CrewKite knows common shapes and can miss others.
+- Reconnect starts a controller again when the old one has ended. A Disconnect pressed during a connection check stays.
+- A short Claude Code throttle no longer reads as a used-up plan, so it moves no work to another provider. An OpenAI quota read that crosses a sign-out is dropped.
+- A Grok tool call shows as finished only when it ends.
+- A plan slice passes the syntax gate with JSX in a `.js` file, decorators, a CommonJS early return or a `tsconfig.json` with comments. The project's own checks judge the JSX and the decorators.
+- Checks can prepare dependencies in a project whose files are group-writable, as they are on many Linux desktops.
+- Replies show bullets and numbers in lists. A thread menu stays open in every opened project while threads reload.
+- In the terminal app, a digit answers only the permission request I moved to with Tab, and Changes never shows another thread's files. `crewkite thread watch` and print mode keep going after a gap in the event stream in a home with many threads.
 
 ## 1.1.0
 

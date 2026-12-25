@@ -537,3 +537,48 @@ test('an unreadable price keeps the reported turn and context counts', () => {
     );
   }
 });
+
+// Claim: a call is finished when the client says so, and its row keeps the start of a long title.
+test('a call that only started is not reported as finished', async () => {
+  const run = await turn('tool-steps', { readOnly: false, permissionPolicy: 'allow-all' });
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  const started = run.events.flatMap((event) => (event.type === 'tool.started' ? [event] : []));
+  assert.deepEqual(
+    started.map((event) => [event.callId, event.title.length]),
+    [
+      ['tool-1', 1024],
+      ['tool-2', 5],
+      ['tool-3', 8],
+    ],
+  );
+  const ended = run.events.flatMap((event) => (event.type === 'tool.completed' ? [event] : []));
+  assert.deepEqual(
+    ended.map((event) => [event.callId, event.status, event.diff?.path, event.diff?.additions]),
+    [
+      ['tool-1', 'ok', undefined, undefined],
+      ['tool-2', 'ok', 'new.mjs', 2],
+    ],
+  );
+});
+
+// Claim: a reply longer than one text event holds arrives whole.
+test('a long reply goes out as more than one text item', async () => {
+  const run = await turn('long-reply');
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  const parts = run.events.flatMap((event) =>
+    event.type === 'text.completed' ? [event.text] : [],
+  );
+  assert.deepEqual(
+    parts.map((part) => part.length),
+    [60_000, 30_005],
+  );
+  assert.equal(parts.join(''), run.result.assistantText);
+});
+
+// Claim: every permission ask gets an answer, so an ask CrewKite cannot show never holds the turn.
+test('an ask with no choices is declined and the turn goes on', async () => {
+  const run = await turn('unreadable-ask', { readOnly: false, permissionPolicy: 'ask' });
+  assert.equal(run.result.stopReason, 'done', run.result.failure?.message);
+  assert.deepEqual(answered(run.frames), { outcome: 'cancelled' });
+  assert.ok(run.events.some((event) => event.type === 'provider.notice'));
+});

@@ -875,8 +875,19 @@ export function installBridge(
   ipcMain.handle('crewkite:reconnect', async (event) => {
     assertSender(event, window);
     if (opening) await opening;
-    else if (!client) await attach();
-    else await client.connect();
+    else {
+      // A controller that ended took its connection with it. The window then starts over, which
+      // starts a controller when none runs.
+      const live = client?.connect().then(
+        () => true,
+        () => connection.kind === 'connection' && connection.state === 'connected',
+      );
+      if (!(await live)) {
+        controller.resetClient();
+        client = null;
+        await attach();
+      }
+    }
     assertSender(event, window);
   });
   window.webContents.on('did-start-loading', () => {

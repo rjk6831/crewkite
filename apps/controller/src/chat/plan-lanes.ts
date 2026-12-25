@@ -140,7 +140,7 @@ type Owned = { own: string[]; seen: Record<string, State> };
 /** The lane copy now, with the paths that moved since the slice's last recorded step. */
 function stepState(input: { root: string; base: string; folder: string }) {
   const { root, base, folder } = input;
-  const { lane, startOf, changed } = laneState(root, base, folder);
+  const { lane, startOf, changed, baseOf } = laneState(root, base, folder);
   const owned: Owned = existsSync(ownFile(folder))
     ? (JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned)
     : { own: [], seen: {} };
@@ -148,7 +148,7 @@ function stepState(input: { root: string; base: string; folder: string }) {
   const moved = [...new Set([...changed, ...Object.keys(owned.seen)])].filter(
     (path) => !same(stateOf(lane.get(path)), was(path)),
   );
-  return { lane, changed, owned, moved };
+  return { lane, changed, owned, moved, baseOf };
 }
 
 /** The paths a step changed that ended before it could be recorded, in path order. */
@@ -168,7 +168,7 @@ export function recordStep(input: {
   syntax?: boolean;
 }): { tree: string; paths: number } {
   const { folder } = input;
-  const { lane, changed, owned, moved } = stepState(input);
+  const { lane, changed, owned, moved, baseOf } = stepState(input);
   // A writer that puts a path back where the slice started gives it up, so a later review edit
   // there stays out of the replay.
   const differs = new Set(changed);
@@ -178,13 +178,17 @@ export function recordStep(input: {
   if (input.syntax) {
     for (const path of moved) {
       const file = lane.get(path);
-      if (file) checkSliceSyntax(laneCopy(folder), file);
+      if (file) checkSliceSyntax(laneCopy(folder), file, baseBytes(input.root, baseOf.get(path)));
     }
   }
   const seen = Object.fromEntries(changed.map((path) => [path, stateOf(lane.get(path))]));
   writeFileSync(ownFile(folder), JSON.stringify({ own, seen } satisfies Owned), { mode: 0o600 });
   return { tree: treeDigest(lane.values()), paths: own.length };
 }
+
+/** The bytes the base holds for a file, read only when the syntax gate asks for them. */
+const baseBytes = (root: string, file: PlannedFile | undefined) => () =>
+  file ? (readPlannedBlobs(root, [file])[0] ?? null) : null;
 
 export type LaneCheckpoint = {
   copy: string;
@@ -365,8 +369,9 @@ export function replayLane(input: {
     else projected.delete(path);
   }
   const fromLane = new Set(writable);
-  for (const { path, next } of changedPaths(plan, [...projected.values()]))
-    if (next) checkSliceSyntax(fromLane.has(path) ? copy : threadScratch, next);
+  for (const { path, old, next } of changedPaths(plan, [...projected.values()]))
+    if (next)
+      checkSliceSyntax(fromLane.has(path) ? copy : threadScratch, next, baseBytes(root, old));
   // A legitimate shape change removes the old files before creating the new ones.
   for (const path of writable) if (!lane.has(path)) put(threadScratch, path, null);
   for (const path of writable) {

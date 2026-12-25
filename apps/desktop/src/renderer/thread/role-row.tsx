@@ -102,6 +102,8 @@ export function useRoleRun({
   const picked = pick ?? roleDefault(catalog, currentFamily);
   const rowRef = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
+  // A second press before the controller answers would start the same paid turn twice.
+  const sending = useRef(false);
   // Focus moves into the row when it opens, so Escape reaches it from the keyboard.
   useEffect(() => {
     if (role) rowRef.current?.querySelector('button')?.focus();
@@ -125,9 +127,10 @@ export function useRoleRun({
     setRole(action);
   }
   async function run() {
-    if (!role || !taskId || blocked) return;
+    if (!role || !taskId || blocked || sending.current) return;
     if (!picked) return onNote(PICK_A_MODEL);
     if (role !== 'ask' && running) return;
+    sending.current = true;
     try {
       if (role === 'ask') {
         await askFamily(source, {
@@ -149,6 +152,8 @@ export function useRoleRun({
       onNote(null);
     } catch (failure) {
       onNote(failure instanceof Error ? failure.message : 'The request was not sent.');
+    } finally {
+      sending.current = false;
     }
   }
   // Escape closes the row unless an open menu inside it already took the key. Focus goes back to
