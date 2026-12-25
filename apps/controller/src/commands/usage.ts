@@ -68,6 +68,10 @@ const preparedUsage = new WeakMap<
 // the retries to the chain.
 const retrying = new WeakSet<Controller>();
 
+// The sign-in each controller's last OpenAI read ran under. A sign-out moves the epoch on, so the
+// next account's read waits for no cooldown, and a read the change crossed is not that account's.
+const readEpoch = new WeakMap<Controller, number>();
+
 // The server checks every ten seconds whether a timed quota read is due. OpenAI and Google read
 // once this long after the last attempt, so the rail stays near current between turns. A failed
 // attempt counts too, so a reader that keeps failing never reads faster than this.
@@ -600,7 +604,12 @@ export class UsageCommands {
       if (this.closed || !this.options.openAiUsageClient) return;
       // Only the person's own read connects OpenAI. Until then nothing starts the client on its own.
       if (trigger !== 'manual' && !this.store.hasConnectedOnce('openai')) return;
-      if (this.openAiUsageRead) return this.openAiUsageRead.done;
+      const epoch = this.store.usageEpoch('openai');
+      const changed = readEpoch.has(this) && readEpoch.get(this) !== epoch;
+      if (this.openAiUsageRead)
+        return changed
+          ? this.openAiUsageRead.done.then(() => this.refreshOpenAiUsage(trigger, commandId))
+          : this.openAiUsageRead.done;
       const profile = this.options.openAiUsageClient();
       if (
         !profile.facts.available ||
@@ -619,13 +628,15 @@ export class UsageCommands {
       });
       const attemptedAt = this.now();
       const previous = this.openAiUsageState();
-      // A retry, or a connect after a read that published nothing, skips the cooldown. The cooldown
-      // spaces out reads that worked, and an unread gauge is what the person sees otherwise.
+      // A retry, a connect after a read that published nothing, or the first read of a new sign-in
+      // skips the cooldown. The cooldown spaces out reads that worked, and the person would see an
+      // unread gauge, or the last account's, otherwise.
       const unread = previous?.reason !== 'observed';
       if (
         previous &&
         (previous.state !== 'quiescent' ||
           (trigger !== 'retry' &&
+            !changed &&
             !(trigger === 'connect' && unread) &&
             Date.parse(attemptedAt) - Date.parse(previous.attemptedAt) <
               (trigger === 'interval' ? INTERVAL_READ_MS : READ_COOLDOWN_MS)))
@@ -700,6 +711,7 @@ export class UsageCommands {
         ...(commandId ? { commandId } : {}),
       });
       this.store.transaction(() => this.saveOpenAiUsage(state));
+      readEpoch.set(this, epoch);
       const completion = Promise.withResolvers<void>();
       const runtime = {
         id: state.id,
@@ -811,6 +823,7 @@ export class UsageCommands {
               current();
               if (performance.now() >= deadline || Date.parse(this.now()) >= wallDeadline)
                 throw Error('usage-read-deadline');
+              if (this.store.usageEpoch('openai') !== epoch) throw Error('usage-read-revoked');
             };
             for (const report of reports)
               published =
