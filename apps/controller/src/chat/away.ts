@@ -2,6 +2,7 @@ import {
   type AwayCarry,
   type AwayRecord,
   type AwayRefusal,
+  type ChatFamily,
   isAway,
   MAX_AWAY_LINES,
   MAX_AWAY_MS,
@@ -33,6 +34,15 @@ export const awayContext = (confined: boolean) =>
       ? 'Commands run in a sandbox with no network, and one the sandbox stops cannot be allowed.'
       : 'It also refuses commands, apart from some that only read, so edit with the file tools and leave the tests to the checks CrewKite runs after your reply.'
   } Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.`;
+
+/** Why a provider takes no turn while the person is away, or null. Grok does not take any yet. */
+export const awayRefusal = (family: ChatFamily): { message: string; next: string } | null =>
+  family === 'xai'
+    ? {
+        message: 'Grok takes no turns while you are away.',
+        next: 'Pick another provider, or go on when you are back.',
+      }
+    : null;
 
 /**
  * What stays allowed without a question while the person is away. A client with no sandbox runs a

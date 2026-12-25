@@ -10,6 +10,7 @@ Away tells CrewKite until when nobody is here. It is a page in the sidebar. I pi
 |--------|-----------------|
 | A question waits until I answer it. | CrewKite refuses it at once. The model hears that nobody is here and goes on without that step. |
 | Under Allow all, a client runs any command. | OpenAI runs commands inside its sandbox, with no network and no way out of it. The other clients have no sandbox yet, so they edit files and their commands are refused. |
+| Grok takes turns like any provider. | Grok takes no turns until I am back. With Continue on another provider on, the next provider takes the work. With it off, the work waits. |
 | A question about the project's checks holds the thread. | The checks do not run, and the thread says so. |
 | The computer sleeps on its own schedule. | It stays awake while a thread runs, or while a loop is due before I am back. The screen can still turn off. |
 | Closing the last window ends the work. | The window hides and the work goes on. Opening CrewKite again shows it. Quit asks first. |
@@ -28,7 +29,7 @@ Three things decide what a thread gets done:
 - The provider. On OpenAI, a thread on Allow all, or one where I allowed commands, also runs builds and tests in the sandbox. In Balanced and Glide a command that only reads inside the copy still runs on the other providers.
 - The project's checks. CrewKite runs the ones that are on after each reply that writes, and the crew fixes what they find. That is how a thread on Anthropic or Google is tested at night. A check runs outside the sandbox, with my files and my network, and it runs code a model just wrote. I leave checks on at night only for a project where that is fine.
 
-A thread that already runs a command when I leave finishes that command. The rules hold from the next one.
+A thread that already runs a command when I leave finishes that command, and a Grok reply that already runs finishes. The rules hold from the next one.
 
 ## What went on after a crash
 

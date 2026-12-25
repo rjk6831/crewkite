@@ -18,6 +18,7 @@ A person says until when they are away. Until then the controller refuses every 
 
 - Away only takes answers away. No rule reads it to allow something. A program that turned it on by itself would gain refusals and nothing else.
 - No command a model asks for runs outside a sandbox. OpenAI's client has one, so a thread that lets commands run keeps them there. Its client is told never to ask, and the turn names a sandbox with the network off. The other clients have none, so for them Allow all covers edits alone until the person is back.
+- Grok does not take turns at night yet. A step meant for Grok goes to the next provider when the thread allows handoffs, and it waits for the person otherwise.
 - The time is at most 24 hours ahead. After it, questions wait again.
 - The record is in the controller's database, so a restart keeps it. The record names each question, how often it was asked, and how each thread ended.
 - The app holds off the computer's sleep only while a thread runs or a loop is due before the person is back.
@@ -42,7 +43,8 @@ Going on after a crash repeats a step that a model had begun. The step writes on
 - A thread on Ask each time gets little done at night. The page says so before the person leaves.
 - A repeated step spends allowance again. The usage stops and the limits still hold.
 - A computer that stays awake uses power.
-- A thread on Anthropic, Google, Grok or Local cannot run a build itself at night. It depends on the project's checks. A sandbox around those clients is separate work and lifts this.
+- A crew with Grok in it works without Grok at night.
+- A thread on Anthropic, Google or Local cannot run a build itself at night. It depends on the project's checks. A sandbox around those clients is separate work and lifts this.
 - The project's checks run outside a sandbox, and they run code a model wrote. That is as it was.
 - The sandbox of the OpenAI client can read the whole disk. It writes only in the copy and the temporary folder, and it cannot reach the network.
 - Checks that a restart cut off in a thread with no crew do not start again. The thread waits.

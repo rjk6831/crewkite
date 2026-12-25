@@ -204,7 +204,14 @@ import {
   limitPolicy,
   type PolicyLimit,
 } from './adapter.ts';
-import { AWAY_REPLY, type Away, awayContext, type CutOff, withoutCommands } from './away.ts';
+import {
+  AWAY_REPLY,
+  type Away,
+  awayContext,
+  awayRefusal,
+  type CutOff,
+  withoutCommands,
+} from './away.ts';
 import type { ChangeCommandHost } from './change-commands.ts';
 import * as changeCommands from './change-commands.ts';
 import * as review from './change-review.ts';
@@ -644,8 +651,9 @@ const HandoffSchema = z.strictObject({
   // model: another model of the same family was picked in the composer.
   // schedule: the loop's limit for `from` held a step back before `from` received it.
   // stop: the usage stop for `from` held a step back, at `left` percent left (ADR 0069).
+  // away: `from` takes no turns while the person is away.
   // chosen-set: an older build moved the thread to the other account set from the limit card.
-  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'chosen-set']),
+  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'away', 'chosen-set']),
   left: z.number().int().min(1).max(99).optional(),
   // The writes with no settled result when a stop moved the thread. The packet names them so the
   // next provider does not start them again.
@@ -1714,7 +1722,7 @@ export class ChatService {
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
     this.putThread(task, { ...thread, selection });
-    const reason = stop ? 'stop' : held ? 'schedule' : payload.reason;
+    const reason = stop ? 'stop' : held ? this.heldReason(held) : payload.reason;
     this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     if (thread.selection?.family !== selection.family)
       this.appendEntry(task, {
@@ -3947,6 +3955,7 @@ export class ChatService {
       },
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
+      heldAway: (family) => this.heldAway(family) !== null,
       usageStop: (taskId, selection, role, builder, slice, limited) =>
         this.stopNow(taskId, selection, role, builder, slice, limited),
       stopScope: (taskId, family, role, facts) =>
@@ -4513,6 +4522,8 @@ export class ChatService {
     if (!adapter) return failed('No adapter is registered for this provider.');
     // A one-off turn runs on the family's own sign-in, never on a connection.
     if (this.deps.signedOut?.(selection.family)) return failed(signedOutLine(selection.family));
+    const held = this.heldAway(selection.family);
+    if (held) return failed(`${held.message} ${held.next}`);
     if (this.closed) return stoppedResult;
     const turnId = this.deps.id('trn');
     const folder = join(this.deps.home, 'chat', 'one-turns', turnId);
@@ -4687,8 +4698,10 @@ export class ChatService {
     // A step of a scheduled run starts only under the loop's limit for its family (ADR
     // 0058). One that would not ends unsent on a usage limit, so its step stops, moves on or
     // posts the way a limit makes it, and every stop it causes carries the line that names it.
-    const over = await this.overSchedule(turn);
+    const kept = await this.overSchedule(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
+    // Read after the waits, since the person can leave during them.
+    const over = this.heldAway(turn.selection.family) ?? kept;
     // Checked again after the last wait, so the request below and the adapter's start run with
     // nothing in between. A usage stop can wait minutes for a reading, and a sign-out, a
     // Disconnect, a Forget or another mode in that time fails the turn unsent.
@@ -5853,8 +5866,8 @@ export class ChatService {
         this.pauseSet(task, turn, roles);
         return false;
       }
-      // A step the schedule's limit held back never reached its provider, so it moves with that
-      // reason.
+      // A step the schedule's limit or the time away held back never reached its provider, so it
+      // moves with that reason.
       const held = this.keptBack.has(turn.id) ? turn.selection.family : undefined;
       const effects: Effects = [];
       this.deps.store.transaction(() => {
@@ -6045,7 +6058,7 @@ export class ChatService {
 
   /**
    * Run a crew step that stopped on a limit again on another family, on the same message. `held`
-   * says the schedule's limit held it back, which is then the reason given.
+   * says the schedule's limit or the time away held it back, which is then the reason given.
    */
   private rerunStep(
     task: Task,
@@ -6058,7 +6071,7 @@ export class ChatService {
     const thread = this.thread(task.id);
     if (thread.activeTurnId || !thread.base) throw Error('The step could not move on.');
     const from = turn.selection.family;
-    const reason = stop ? 'stop' : held ? 'schedule' : 'limit';
+    const reason = stop ? 'stop' : held ? this.heldReason(from) : 'limit';
     // A fixer on another family starts cold, so it gets the packet with the limit as the reason.
     if (writesScratch(turn.role)) this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     this.appendEntry(task, {
@@ -8239,7 +8252,7 @@ export class ChatService {
       Date.parse(this.deps.now()),
     );
     for (const entry of ranked) {
-      if (!this.deps.adapters.has(entry.family)) continue;
+      if (!this.deps.adapters.has(entry.family) || this.heldAway(entry.family)) continue;
       const routes = roles.map((role) => this.route(taskId, role, entry.family, facts.slice));
       if (routes.some((connection) => connection?.billingMode === 'api')) continue;
       // A second account that cannot run now is no taker, and neither is the sibling of an
@@ -8388,6 +8401,16 @@ export class ChatService {
       this.deps.now(),
     );
     return verdict.kind === 'ok' ? null : verdict;
+  }
+
+  /** Why this provider takes no turn now that the person is away, or null. */
+  private heldAway(family: ChatFamily) {
+    return this.deps.away?.current() ? awayRefusal(family) : null;
+  }
+
+  /** What held a step back before its provider received it. */
+  private heldReason(family: ChatFamily) {
+    return this.heldAway(family) ? 'away' : 'schedule';
   }
 
   /**

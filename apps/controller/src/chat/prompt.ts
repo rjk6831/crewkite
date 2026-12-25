@@ -50,6 +50,7 @@ const copyLocation = (family: ChatFamily, directory: string) =>
 // never received it and no usage limit was reached there.
 // stop: the usage stop for `from` held a step back before `from` received it (ADR 0069).
 // compact: the person dropped the thread's sessions with /i-compact.
+// away: `from` takes no turns while the person is away, so it never received the step.
 // chosen-set: in an older build, the person moved the thread to the other account set at a limit.
 export type HandoffReason =
   | 'manual'
@@ -61,6 +62,7 @@ export type HandoffReason =
   | 'model'
   | 'session'
   | 'compact'
+  | 'away'
   | 'chosen-set'
   | 'ask'
   | 'plan';
@@ -75,6 +77,7 @@ export function handoffReason(reason: HandoffReason, from: ChatFamily, left?: nu
     return left === undefined
       ? `the usage stop for ${familyName[from]}`
       : `the stop for ${familyName[from]} at ${left}% left`;
+  if (reason === 'away') return `${familyName[from]} takes no turns while the person is away`;
   if (reason === 'rerun') return 'the person asked for the reply again';
   if (reason === 'steer') return 'the person sent a new message during the reply';
   if (reason === 'model') return 'model changed in the composer';
