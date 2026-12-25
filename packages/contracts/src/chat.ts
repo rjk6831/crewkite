@@ -594,7 +594,8 @@ export type ChatPermissionGrant = z.infer<typeof ChatPermissionGrantSchema>;
 
 /**
  * Who answered a permission ask: the person, a kind the thread allowed, the Permissions policy,
- * the flight mode, or the rule that a read-only turn never changes anything.
+ * the flight mode, the rule that a read-only turn never changes anything, or the person being
+ * away, which refuses.
  */
 export const ChatPermissionAnswerSchema = z.enum([
   'person',
@@ -602,6 +603,7 @@ export const ChatPermissionAnswerSchema = z.enum([
   'policy',
   'flight-mode',
   'read-only',
+  'away',
 ]);
 export type ChatPermissionAnswer = z.infer<typeof ChatPermissionAnswerSchema>;
 

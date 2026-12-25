@@ -208,6 +208,8 @@ function harness(t: TestContext, setup: Setup) {
   const notices: { kind: string; line: string }[] = [];
   /** What the tracker logged about rows it could not read. */
   const logs: string[] = [];
+  /** Threads whose work goes on by itself after a restart. */
+  const carried = new Set<string>();
   /** The run's state after each change of its row, as the hook heard it. */
   const moves: string[] = [];
   let changed = 0;
@@ -224,6 +226,7 @@ function harness(t: TestContext, setup: Setup) {
       assert.notEqual(next.state, before.state);
       moves.push(next.state);
     },
+    goesOn: (id) => carried.has(id),
     log: (line) => logs.push(line),
   });
   const start = (observe = setup.observe !== false) =>
@@ -417,6 +420,7 @@ function harness(t: TestContext, setup: Setup) {
     moves,
     changed: () => changed,
     logs,
+    carried,
     act,
     until,
     untilReport,
@@ -986,6 +990,15 @@ test('a restart recomputes a run that was running or asked', { timeout: 60000 },
         await h.until(turnIn('running', 'assistant'));
       },
       expect: ['failed', null, 'Plan stopped: restarted.'],
+    },
+    {
+      name: 'a slice that ran at the restart and goes on by itself',
+      openai: [planOf(1), wait],
+      before: async (h) => {
+        await h.until(turnIn('running', 'assistant'));
+        h.carried.add(h.taskId);
+      },
+      expect: ['running', null, null],
     },
     {
       name: 'a plan that waits for Run plan',

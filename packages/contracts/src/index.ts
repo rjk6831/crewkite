@@ -67,6 +67,7 @@ import {
 
 export { XAI_TURNS_KEPT, type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
 
+import { AwayReadSchema, ReadAwayPayloadSchema, SetAwayPayloadSchema } from './away.ts';
 import { ReleaseChatCheckPayloadSchema } from './checks.ts';
 import { CheckProviderClientPayloadSchema, ClientVersionStatusSchema } from './client-versions.ts';
 import {
@@ -2874,6 +2875,8 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ConnectXai', ConnectXaiPayloadSchema),
   mutate('SetWebhook', SetWebhookPayloadSchema),
   read('ReadWebhook', ReadWebhookPayloadSchema),
+  mutate('SetAway', SetAwayPayloadSchema),
+  read('ReadAway', ReadAwayPayloadSchema),
   mutate('SetFamilyModel', SetFamilyModelPayloadSchema),
   mutate('SteerChatMessage', SteerChatMessagePayloadSchema),
   mutate('PushChatBranch', PushChatBranchPayloadSchema),
@@ -4087,6 +4090,7 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   ConnectionsReadSchema.extend({ kind: z.literal('connections') }),
   ConnectionAddedSchema.extend({ kind: z.literal('connection-added') }),
   WebhookReadSchema.extend({ kind: z.literal('webhook') }),
+  AwayReadSchema.extend({ kind: z.literal('away') }),
   DependencyPreparationsReadSchema.extend({ kind: z.literal('dependency-preparations') }),
   // The check on which attempt is current stays with the kind tag.
   AcceptanceReadSchema.safeExtend({ kind: z.literal('acceptance') }),
@@ -4414,6 +4418,7 @@ export type FakeWorkerInput = z.infer<typeof FakeWorkerInputSchema>;
 export type FakeWorkerEvent = z.infer<typeof FakeWorkerEventSchema>;
 export * from './acceptance.ts';
 export * from './analytics.ts';
+export * from './away.ts';
 export { canonicalJson } from './canonical.ts';
 export * from './changes.ts';
 export * from './chat.ts';

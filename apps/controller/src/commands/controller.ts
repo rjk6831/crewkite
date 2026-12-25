@@ -60,6 +60,7 @@ import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import type { ChatAdapter, ChatTurnRequest } from '../chat/adapter.ts';
 import { readAnalytics } from '../chat/analytics.ts';
+import { Away } from '../chat/away.ts';
 import { buildChatCatalog } from '../chat/catalog.ts';
 import { ChatClientRefused, type ChatClientResolvers, chatClient } from '../chat/clients.ts';
 import {
@@ -284,6 +285,8 @@ const CHAT_MODEL_READ = 'chat-model-read:openai';
 // A read after a turn is skipped while the family's reading is younger than this and was observed
 // after that turn ended (ADR 0069).
 const FRESH_READING_MS = 30_000;
+/** The longest that work cut off by a restart waits for the providers' launch reads. */
+const LAUNCH_READS_MS = 60_000;
 
 // Commands whose contracts are fixed and whose handlers are not built yet. Each answers blocked
 // before any receipt is written, so the same key runs for real once its handler lands. A handler
@@ -452,6 +455,7 @@ export class Controller {
   profiles: NativeProfileResolution[];
   private closing?: Promise<void>;
   private readonly webhook: WebhookNotifier;
+  private readonly away: Away;
   /** Clients attached to this controller, as the server counts them. Schedules start only then. */
   private clients = 0;
   readonly workers = new Map<string, FakeRuntime | NativeRuntime>();
@@ -591,6 +595,7 @@ export class Controller {
       // The key file joins the home only once this controller owns it.
       this.launchIdentity = (options.launchIdentity ?? readLaunchIdentity)(this.home);
       this.store = new Store(join(this.home, 'state.sqlite'));
+      this.away = new Away({ store: this.store, now: this.now });
       this.store.applyMigrations(migrations);
       this.store.transaction(() => {
         for (const value of options.routes ?? []) {
@@ -716,6 +721,20 @@ export class Controller {
     } catch (error) {
       process.stderr.write(`Schedules did not wake: ${String(error)}\n`);
     }
+    void this.carryOn();
+  }
+
+  /**
+   * What a restart cut off while the person is away goes on now. The providers' launch reads come
+   * first, for a minute at most, so a turn does not start on what was known before the restart.
+   */
+  private async carryOn() {
+    if (!this.away.waiting().length) return;
+    const bound = Promise.withResolvers<void>();
+    const cancel = (this.options.scheduleStarts ?? defaultSchedule)(bound.resolve, LAUNCH_READS_MS);
+    await Promise.race([Promise.allSettled([...this.launchReads.values()]), bound.promise]);
+    cancel();
+    if (!this.closed) this.chat().carryOn();
   }
 
   private schedulerRuntime?: Scheduler;
@@ -737,7 +756,10 @@ export class Controller {
       launchRead: (family) => this.launchReads.get(family),
       attached: () => this.clients > 0,
       schedule: this.options.scheduleStarts,
-      notify: (notice) => this.webhook?.notify(notice),
+      notify: (notice) => {
+        this.away.heard(notice);
+        this.webhook?.notify(notice);
+      },
       changed: (projectId, recipeId) =>
         this.event('recipes.changed', null, 0, { projectId, recipeId }),
     });
@@ -756,6 +778,7 @@ export class Controller {
       changed: (projectId, recipeId) =>
         this.event('recipes.changed', null, 0, { projectId, recipeId }),
       onRun: (next, before) => this.scheduler().settled(next, before),
+      goesOn: (taskId) => this.away.waiting().some((entry) => entry.taskId === taskId),
     });
     return this.runTrackerRuntime;
   }
@@ -1433,7 +1456,11 @@ export class Controller {
       id: (prefix) => (prefix === 'trn' ? `trn_${this.id('msg').slice(4)}` : this.id(prefix)),
       emit: (type, taskId, revision, payload) => this.event(type, taskId, revision, payload),
       // The notifier exists once startup is done, so nothing that ended before it is posted.
-      notice: (event) => postThreadNotice(this.store, this.webhook, event),
+      notice: (event) => {
+        this.away.heard(event);
+        postThreadNotice(this.store, this.webhook, event);
+      },
+      away: this.away,
       // A recipe run's row and the plan's step records follow the thread in the same transaction.
       // Both are built on the first event, so they hear what startup recovery stops.
       observe: fanOut(
@@ -3629,6 +3656,8 @@ export class Controller {
     if (command.command === 'SetCreditSpending') return;
     // So does the webhook address, which belongs to the controller and no task.
     if (command.command === 'SetWebhook') return;
+    // And the time the person is away, one for the whole home.
+    if (command.command === 'SetAway') return;
     // A connection or an assignment checks its own record, and a replayed key answers from its
     // receipt.
     if (connectionMutations.includes(command.command)) return;
@@ -4077,6 +4106,23 @@ export class Controller {
       case 'SetFamilyModel': {
         const { family, selection } = command.payload;
         this.store.setFamilyModel(family, selection);
+        return { outcome: 'applied' };
+      }
+      case 'ReadAway':
+        return {
+          outcome: 'applied',
+          data: {
+            kind: 'away',
+            active: this.away.current() !== null,
+            record: this.away.record(),
+            work: this.store.openWork(),
+          },
+        };
+      case 'SetAway': {
+        const refused = this.away.set(command.payload.until);
+        if (refused) return { outcome: 'blocked', reason: 'away-time-invalid', next: refused };
+        // What already waits for the person is refused once the switch is saved.
+        if (command.payload.until !== null) queueMicrotask(() => this.chat().refuseOpenAsks());
         return { outcome: 'applied' };
       }
       case 'ReadWebhook':

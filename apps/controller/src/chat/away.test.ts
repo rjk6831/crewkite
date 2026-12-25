@@ -1,0 +1,206 @@
+import assert from 'node:assert/strict';
+import { type TestContext, test } from 'node:test';
+import type { AwayRecord, ChatThread } from '@crewkite/contracts';
+import type { ChatAdapter } from './adapter.ts';
+import { AWAY_CONTEXT, AWAY_REPLY, Away } from './away.ts';
+import {
+  act,
+  agentEvents,
+  awayFor,
+  checkCopy,
+  editingAdapter,
+  next,
+  standalone,
+  textReply,
+  turnReaches,
+  writes,
+} from './service-test-support.ts';
+
+/** A thread whose service reads a real time away, with the notices it sent. */
+function awayThread(t: TestContext, adapter: ChatAdapter) {
+  const notices: string[] = [];
+  const time = awayFor();
+  const on = standalone(t, {
+    adapters: new Map([['openai', adapter]]),
+    away: time.deps,
+    notice: (event) => {
+      notices.push(event.kind);
+      time.away.heard(event);
+    },
+  });
+  time.on(on);
+  return { ...on, ...time, notices };
+}
+
+/** An editing adapter that also keeps the words that came with each answer. */
+function listening(...asks: Parameters<typeof editingAdapter>) {
+  const inner = editingAdapter(...asks);
+  const answers: [string, string | undefined][] = [];
+  const adapter: ChatAdapter & { requests: typeof inner.requests } = {
+    family: 'openai',
+    requests: inner.requests,
+    startTurn: (request, emit) => {
+      const handle = inner.startTurn(request, emit);
+      return {
+        ...handle,
+        respondPermission: (id, choice, reply) => {
+          answers.push([choice, reply]);
+          handle.respondPermission(id, choice);
+        },
+      };
+    },
+  };
+  return { adapter, answers };
+}
+
+test('a question nobody is there to answer is refused at once and kept for the morning', {
+  timeout: 30000,
+}, async (t) => {
+  const { adapter, answers } = listening(['command', 'command', 'edit', 'command']);
+  const on = awayThread(t, adapter);
+  assert.equal(on.leave(8), null);
+
+  for (const text of ['Run the build.', 'Run it again.']) {
+    const done = turnReaches(on, 'done');
+    on.send(text);
+    await done;
+  }
+  assert.deepEqual(answers, [
+    ['deny', AWAY_REPLY],
+    ['deny', AWAY_REPLY],
+  ]);
+  assert.deepEqual(
+    agentEvents(on).flatMap((event) =>
+      event.type === 'permission.resolved' ? [[event.choice, event.answeredBy]] : [],
+    ),
+    [
+      ['deny', 'away'],
+      ['deny', 'away'],
+    ],
+  );
+  // The model hears it before its first call too, for a client that takes no words with a no.
+  assert.ok(adapter.requests[0].systemContext.endsWith(AWAY_CONTEXT));
+  assert.deepEqual(on.notices, ['finished', 'finished'], 'nobody is told a question waits');
+  const { refused, events } = on.away.record() as AwayRecord;
+  assert.deepEqual(
+    refused.map(({ taskId, kind, question, count }) => [taskId, kind, question, count]),
+    [[on.taskId, 'command', 'Go ahead?', 2]],
+  );
+  assert.deepEqual(
+    events.map(({ taskId, event, line }) => [taskId, event, line]),
+    [[on.taskId, 'finished', 'reply finished']],
+  );
+
+  // What the permissions cover runs as before.
+  act(on.store, () => on.service.configure({ taskId: on.taskId, permissionPolicy: 'allow-all' }));
+  const covered = turnReaches(on, 'done');
+  on.send('Edit it.');
+  await covered;
+  assert.equal(on.away.record()?.refused[0]?.count, 2);
+
+  // Back at the desk, the next question waits again and the framing is as it was.
+  on.back();
+  act(on.store, () => on.service.configure({ taskId: on.taskId, permissionPolicy: 'ask' }));
+  const parked = turnReaches(on, 'waiting-permission');
+  on.send('Run it now.');
+  await parked;
+  assert.ok(!adapter.requests.at(-1)?.systemContext.includes(AWAY_CONTEXT));
+  assert.equal(on.notices.at(-1), 'approval-needed');
+  assert.equal(answers.length, 3);
+});
+
+test('leaving refuses the question that is already open', { timeout: 30000 }, async (t) => {
+  const { adapter, answers } = listening(['command']);
+  const on = awayThread(t, adapter);
+  const parked = turnReaches(on, 'waiting-permission');
+  on.send('Run the build.');
+  await parked;
+  on.service.refuseOpenAsks();
+  assert.deepEqual(answers, [], 'a person who is here still has their question');
+  on.leave(1);
+  const done = turnReaches(on, 'done');
+  on.service.refuseOpenAsks();
+  await done;
+  assert.deepEqual(answers, [['deny', AWAY_REPLY]]);
+});
+
+test('a time away has an end, a bound, and outlives the controller', (t) => {
+  const on = awayThread(t, editingAdapter([]));
+  assert.match(on.leave(25) ?? '', /24 hours/);
+  assert.match(on.leave(0) ?? '', /still ahead/);
+  assert.equal(on.away.record(), null);
+  on.leave(2);
+  const since = on.away.current()?.since;
+  // A longer night keeps what the first part of it collected.
+  on.away.refused(on.taskId, 'read', 'Open the page?');
+  on.leave(8);
+  assert.equal(on.away.current()?.since, since);
+  assert.equal(on.away.current()?.refused.length, 1);
+  const later = new Away({ store: on.store, now: on.clock.now });
+  assert.deepEqual(later.current(), on.away.current());
+  const past = new Away({ store: on.store, now: () => on.until(8) });
+  assert.equal(past.current(), null, 'the end has passed');
+  past.refused(on.taskId, 'read', 'Open another page?');
+  assert.equal(past.record()?.refused.length, 1, 'a record that ended takes nothing more');
+});
+
+test('the record keeps the last event of each thread and loop, redacted and bounded', (t) => {
+  const on = awayThread(t, editingAdapter([]));
+  on.leave(8);
+  on.away.heard({ kind: 'limit', taskId: on.taskId, line: '' });
+  on.away.heard({ kind: 'paused', schedule: 'Nightly', line: 'Skipped.' });
+  on.away.heard({ kind: 'finished', taskId: on.taskId, line: 'Crew finished' });
+  on.away.heard({ kind: 'stopped', schedule: 'Nightly', line: `token ghp_${'a'.repeat(36)}` });
+  const events = on.away.record()?.events ?? [];
+  assert.deepEqual(
+    events.map(({ taskId, event }) => [taskId, event]),
+    [
+      [on.taskId, 'finished'],
+      [null, 'stopped'],
+    ],
+  );
+  assert.ok(!events[1]?.line.includes('ghp_'));
+  for (let index = 0; index < 120; index += 1)
+    on.away.refused(on.taskId, 'command', `Run command ${index}?`);
+  assert.equal(on.away.record()?.refused.length, 100);
+  assert.equal(on.away.record()?.moreRefused, 20);
+});
+
+test('a question about the checks is refused as well, and the work goes on without them', {
+  timeout: 30000,
+}, async (t) => {
+  const time = awayFor();
+  const on = await checkCopy(t, {
+    turns: [
+      textReply('Built.'),
+      writes('net.mjs', 'export const net = 1;\n'),
+      textReply('Findings: 0'),
+    ],
+    deps: { away: time.deps },
+  });
+  time.on(on);
+  on.configure({ permissionPolicy: 'allow-edits', checks: { add: 'node --version' } });
+  time.leave(1);
+  const asked = next(
+    on,
+    (event) => event.type === 'chat.thread' && !!(event.payload as ChatThread).checks?.ask,
+  );
+  const ended = next(
+    on,
+    (event) =>
+      event.type === 'conversation.entry' &&
+      /^(Solo|Crew) (finished|stopped)/.test((event.payload as { text: string }).text),
+  );
+  on.send('Change it.');
+  await asked;
+  const line = ((await ended).payload as { text: string }).text;
+  assert.match(line, /^Solo finished/);
+  assert.ok(on.read().messages.some(({ text }) => /^The project checks did not run\./.test(text)));
+  const { thread } = on.read();
+  assert.equal(thread.checks?.ask ?? null, null);
+  assert.deepEqual(thread.checks?.runs ?? [], []);
+  assert.deepEqual(
+    time.away.record()?.refused.map(({ kind, question }) => [kind, question]),
+    [['checks', 'Run the checks: node --version']],
+  );
+});

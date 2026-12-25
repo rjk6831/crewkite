@@ -1031,14 +1031,18 @@ export class PlanRunner {
     if (outcome) this.host.notice(outcome, task, text);
   }
 
-  /** Stop every running plan after a restart. Called with the IDs of threads whose plan runs. */
-  recoverThreads(taskIds: readonly string[]) {
+  /**
+   * Stop every running plan after a restart. Called with the IDs of threads whose plan runs, and
+   * those of them that go on by themselves in a moment, whose plan is only paused.
+   */
+  recoverThreads(taskIds: readonly string[], carried: ReadonlySet<string> = new Set()) {
     for (const taskId of taskIds) {
       this.closing.delete(taskId);
       this.combining.delete(taskId);
       const task = this.host.task(taskId);
-      // Nobody stopped the work, and it does not go on by itself, so it ended as failed.
-      if (task) this.halt(task, 'restarted', true, undefined, 'failed');
+      // Nobody stopped the work. When it does not go on by itself, it ended as failed.
+      const ending = carried.has(taskId) ? 'paused' : 'failed';
+      if (task) this.halt(task, 'restarted', true, undefined, ending);
     }
   }
 

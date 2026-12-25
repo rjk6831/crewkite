@@ -1032,6 +1032,7 @@ function startTurn(
     ask: Ask,
     choice: string,
     by?: Extract<AgentEvent, { type: 'permission.resolved' }>['answeredBy'],
+    reply = 'The user declined this action.',
   ) => {
     const allow = choice === 'allow-once' || choice === 'allow-thread';
     if (choice === 'allow-thread') allowed.add(ask.toolName);
@@ -1043,7 +1044,7 @@ function startTurn(
         request_id: requestId,
         response: allow
           ? { behavior: 'allow', updatedInput: ask.input }
-          : { behavior: 'deny', message: 'The user declined this action.' },
+          : { behavior: 'deny', message: reply },
       },
     });
     send({
@@ -1811,11 +1812,11 @@ function startTurn(
   write({ type: 'user', message: { role: 'user', content: message.content } });
 
   return {
-    respondPermission(requestId, choice) {
+    respondPermission(requestId, choice, reply) {
       const ask = asks.get(requestId);
       if (!ask || settled || terminating) return;
       asks.delete(requestId);
-      answer(requestId, ask, choice);
+      answer(requestId, ask, choice, undefined, reply);
     },
     stop() {
       if (settled) return;
