@@ -22,6 +22,8 @@ The read-only set is `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find`, `s
 
 Balanced starts every builder turn with the client set to ask each time, and the controller answers the safe asks itself. That keeps the Permissions policy from loosening what Balanced asks about.
 
+`rg` reads ignore files that nobody named and prints a line in one that is no valid pattern. A search goes to me when a folder it goes through, or one above it in the copy, holds an ignore file that links out of the copy, or a `.git` of its own. `rg --debug` goes to me as well, and so does a search through more than 20,000 folders. `rg` still reads my global Git ignore file and the ignore files in the folders above the copy, so a broken line there can show in the turn.
+
 ## Permissions policy
 
 | Policy | Client mode at launch | What CrewKite answers | What asks |

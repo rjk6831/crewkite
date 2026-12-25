@@ -117,6 +117,54 @@ test('a read-only command runs without a question only when every path stays in 
   assert.deepEqual(outsidePaths({ command: "ls; bash -c 'cat /etc/x'" }, scratch), ['/etc/x']);
 });
 
+test('a search asks when an ignore file it would read on its own links out of the copy', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'scratch');
+  const deep = join(scratch, 'src', 'deep');
+  mkdirSync(deep, { recursive: true });
+  mkdirSync(join(scratch, 'docs'));
+  for (const file of ['docs/x.md', 'src/app.ts', 'src/deep/a.ts', '.gitignore', 'src/rules'])
+    writeFileSync(join(scratch, file), 'x\n');
+  writeFileSync(join(root, 'secret'), 'x\n');
+  const allowed = (command: string, cwd = scratch) => {
+    const input = { command, cwd };
+    assert.equal(readOnlyCommand(input, scratch), scratchCommand(input, scratch), command);
+    return readOnlyCommand(input, scratch);
+  };
+  const everywhere = ['rg x', 'rg --files', 'rg -n x | head -5', 'rg --no-heading -e x docs'];
+  for (const command of everywhere) assert.equal(allowed(command), true, command);
+  // These print the ignore files, the ones above the copy included.
+  for (const command of ['rg --debug x', 'rg --trace x docs'])
+    assert.equal(allowed(command), false, command);
+
+  // A link that stays in the copy is a file like any other.
+  symlinkSync('rules', join(scratch, 'src', '.ignore'));
+  assert.equal(allowed('rg x src'), true);
+  for (const name of ['.ignore', '.rgignore', '.gitignore']) {
+    const link = join(deep, name);
+    symlinkSync(join(root, 'secret'), link);
+    // Each folder above was read a moment ago, and the new link still counts.
+    for (const command of [...everywhere, 'rg x src', 'rg x docs src/deep', 'rg -g docs x'])
+      assert.equal(allowed(command), false, `${command} with ${name}`);
+    assert.equal(allowed('rg x', deep), false, name);
+    // Nothing on these lines reads that folder.
+    for (const command of ['rg x docs', 'rg x src/deep/a.ts', 'rg x missing', 'grep -rn x src'])
+      assert.equal(allowed(command), true, `${command} with ${name}`);
+    rmSync(link);
+    assert.equal(allowed('rg x'), true, name);
+  }
+  // rg reads the ignore files above the folder it searches as well.
+  symlinkSync(join(root, 'secret'), join(scratch, '.ignore'));
+  assert.equal(allowed('rg x src/deep'), false);
+  assert.equal(allowed('rg x', deep), false);
+  rmSync(join(scratch, '.ignore'));
+  // A `.git` can name an ignore file anywhere.
+  mkdirSync(join(scratch, 'docs', '.git'));
+  assert.equal(allowed('rg x docs'), false);
+  assert.equal(allowed('rg x src'), true);
+});
+
 test('git counts as read-only only while the copy holds no repository of its own', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -253,6 +301,8 @@ test('no spelling of a flag or a name reaches a link out of the copy', (t) => {
     ['file -bM src x', false, true],
     ['file --magic-file=src x', false, true],
     ['file --mime-type x', true, true],
+    ['tree --info', false, true],
+    ['tree -a src', true, true],
   ];
   for (const [command, allowed, readOnlyTurnsOnly] of rows) {
     assert.equal(scratchCommand({ command, cwd }, cwd), allowed, command);

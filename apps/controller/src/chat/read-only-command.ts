@@ -3,6 +3,7 @@ import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { programName } from '@crewkite/client/windows-host';
 import { bareRepository } from '../host/git-ceiling.ts';
+import { readsIgnoreOutside } from './ignore-files.ts';
 import { scratchPath, upFromLink } from './local-tools.ts';
 
 // The read-only command rule (F12, H11). Balanced and Glide run a command from this set without
@@ -140,13 +141,14 @@ const folderOf = (scratch: string, cwd: string | null) =>
 // Flags of one program, alone or joined with others. rg, find, ls, du and tree follow links out of
 // the copy with these, and grep with -R. rg -z starts a program for each packed file, and find and
 // file read a list of paths from a file with theirs. file -m reads through the links in a folder.
+// rg --debug prints the ignore files it reads, and tree --info the notes, links included.
 const FOLLOWS: Record<string, RegExp> = {
-  rg: /^(--follow$|-[\w.]*[Lz])/,
+  rg: /^(--follow$|--debug$|--trace$|-[\w.]*[Lz])/,
   find: /^(-[EHLPXdsx]*[HL][EHLPXdsx]*$|-follow$|-files0-from$)/,
   grep: /^-\w*[RS]/,
   ls: /^-[^-]*L/,
   du: /^-\w*[HLD]/,
-  tree: /^-\w*[lo]/,
+  tree: /^(--info$|-\w*[lo])/,
   file: /^-\w*[fmM]/,
 };
 // Git and the GNU programs take a long flag cut short, so `--dereference-r` counts as well.
@@ -261,27 +263,46 @@ function patternInside(pattern: string, scratch: string, folder: string): boolea
 }
 
 /**
- * Where rg or grep takes the text to search for, or -1. That word names no path, whatever it holds.
- * It counts only when every flag is one known here, since a flag can name the text itself or take
- * the next word, and then this word would be a path.
+ * The places of the words that are neither a flag of rg or grep nor the value of one: the text to
+ * search for, then the paths. Null when a flag is not one known here, since a flag can name the
+ * text itself or take the next word, and then the first of these would be a path.
  */
-function searchText(program: string, words: readonly Word[]): number {
+function operands(program: string, words: readonly Word[]): number[] | null {
   const flags = SEARCH_FLAGS[program];
-  if (!flags || words.some((word) => word.pattern)) return -1;
-  let found = -1;
+  if (!flags || words.some((word) => word.pattern)) return null;
+  const found: number[] = [];
   for (let at = 0; at < words.length; at++) {
     const { text } = words[at];
-    if (!text.startsWith('-')) {
-      if (found < 0) found = at;
-    } else if (flags.takesNext.test(text)) at++;
-    else if (!flags.alone.test(text)) return -1;
+    if (!text.startsWith('-')) found.push(at);
+    else if (flags.takesNext.test(text)) at++;
+    else if (!flags.alone.test(text)) return null;
   }
   return found;
 }
 
 /** Where a program takes text that names no path: what a search looks for, or the lines sed prints. */
 const textAt = (program: string, words: readonly Word[]): number =>
-  program === 'sed' && sedPrints(words.map((word) => word.text)) ? 1 : searchText(program, words);
+  program === 'sed' && sedPrints(words.map((word) => word.text))
+    ? 1
+    : (operands(program, words)?.[0] ?? -1);
+
+/**
+ * Whether rg would read an ignore file outside the copy, or tree when it is told to use them. With
+ * no path on the line rg searches its folder. A line with a flag not known here counts as a search
+ * of the whole copy.
+ */
+function searchesPastCopy(
+  program: string,
+  words: readonly Word[],
+  scratch: string,
+  folder: string,
+) {
+  if (program !== 'rg' && !words.some((word) => word.text === '--gitignore')) return false;
+  const [text, ...paths] = operands(program, words) ?? [];
+  const searched =
+    text === undefined ? [scratch] : paths.length ? paths.map((at) => words[at].text) : ['.'];
+  return searched.some((path) => readsIgnoreOutside(scratch, resolve(folder, path)));
+}
 
 /** Whether one command is from the given programs, only reads and names only paths in the copy. */
 function commandInside(
@@ -296,6 +317,7 @@ function commandInside(
   if (program === 'sed' && !sedPrints(rest)) return false;
   if (program === 'git' && (!READ_ONLY_GIT.has(rest[0]) || repositoryInside(scratch, folder)))
     return false;
+  if (searchesPastCopy(program, words, scratch, folder)) return false;
   const text = textAt(program, words);
   return words.every(
     (word, at) =>
