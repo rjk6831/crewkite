@@ -1483,6 +1483,23 @@ test('a reviewer turn runs read only with the review brief and the ask policy, w
   assert.equal(assistant.readOnly, false);
   assert.equal(reviewer.permissionPolicy, 'ask');
   assert.equal(reviewer.readOnly, true);
+  // Allow all reaches the review only as the project whose installed packages it may read. A
+  // policy changed later counts at the next ask.
+  assert.equal(assistant.dependencyRoot, undefined);
+  const root = reviewer.dependencyRoot?.();
+  assert.ok(root && existsSync(join(root, 'net.mjs')));
+  assert.notEqual(root, reviewer.scratch.directory);
+  for (const [permissionPolicy, open] of [
+    ['allow-edits', false],
+    ['ask', false],
+    ['allow-all', true],
+  ] as const) {
+    assert.equal(
+      (await run('ConfigureChatThread', { permissionPolicy }, task.revision)).outcome,
+      'applied',
+    );
+    assert.equal(reviewer.dependencyRoot?.(), open ? root : null, permissionPolicy);
+  }
   assert.equal(reviewer.session, null);
   // Only the builder's session is resumed, so the other two open no saved session.
   assert.equal(assistant.resumable, true);

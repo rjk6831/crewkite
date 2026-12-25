@@ -10,6 +10,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - Usage stops say what is in force. A provider with no stop shows a blank percent, and a role with none of its own names the thread's stop it runs under. The section opens by saying that a stop acts between turns.
 - Handoff order, formerly Handoff mode, sits beside the automatic handoff switch on both the Crew and Thread tabs. It names the providers that come next with what each had left at its last reading.
 - Permissions says which turns it covers, and says when Balanced decides what asks. Settings > App > General is split into New threads, Appearance and Help.
+- Under Allow all, a Google or Grok turn that only reads can read and search the project's `node_modules` without asking. Every path is checked after links are followed. Anything else outside the scratch copy still asks. [Proposed ADR 0086](docs/adr/0086-a-review-under-allow-all-reads-installed-packages.md)
 - `scripts/release-evidence.mjs` records whether the macOS disk image carries a valid notarization ticket.
 
 ## 1.1.0

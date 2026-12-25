@@ -18,6 +18,7 @@ import {
   type ChatTurnResult,
   chatFailure,
 } from '../../chat/adapter.ts';
+import { CallTrail, dependencyReadAllowed } from '../../chat/dependency-read.ts';
 import { scratchPath } from '../../chat/local-tools.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
 import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
@@ -648,6 +649,8 @@ type Call = {
   /** Paths inside the scratch copy, relative to it. */
   paths: Set<string>;
   outside: boolean;
+  /** Everything the agent said about the call, for the dependency read rule. */
+  trail: CallTrail;
   /** The agent named the call a delete or a move in any update. */
   deletes: boolean;
   diffs: Map<string, { additions: number; deletions: number }>;
@@ -746,7 +749,13 @@ export function googleChatAdapter(deps: {
       // the same kind, title and paths a parent call would be. Bounded like the trace.
       const childCalls = new Map<
         string,
-        { update: ToolUpdate; kind: ChatToolKind; target: EditTarget; deletes: boolean }
+        {
+          update: ToolUpdate;
+          kind: ChatToolKind;
+          target: EditTarget;
+          deletes: boolean;
+          trail: CallTrail;
+        }
       >();
       function subagentFor(session: unknown): string | null {
         if (typeof session !== 'string' || session === '' || session === sessionId) return null;
@@ -904,7 +913,13 @@ export function googleChatAdapter(deps: {
       }
       function upsert(
         observed: ToolUpdate,
-        prior?: { update: ToolUpdate; kind: ChatToolKind; target: EditTarget; deletes: boolean },
+        prior?: {
+          update: ToolUpdate;
+          kind: ChatToolKind;
+          target: EditTarget;
+          deletes: boolean;
+          trail: CallTrail;
+        },
       ): Call {
         const update = prior
           ? { ...prior.update, ...defined(observed), toolCallId: observed.toolCallId }
@@ -926,6 +941,7 @@ export function googleChatAdapter(deps: {
             done: false,
             paths: new Set(),
             outside: false,
+            trail: prior?.trail ?? new CallTrail(),
             deletes: prior?.deletes === true || deletingKinds.has(update.kind ?? ''),
             diffs: new Map(),
             seen: '',
@@ -940,6 +956,7 @@ export function googleChatAdapter(deps: {
           if (update.title?.trim()) call.title = update.title.trim();
           if (update.rawInput !== undefined) call.rawInput = update.rawInput;
         }
+        call.trail.note(observed);
         // The first place the frame names, relative to the scratch copy when it is inside. The
         // copy itself names no place.
         let place: string | null = null;
@@ -1142,10 +1159,14 @@ export function googleChatAdapter(deps: {
             toolCallId: parsed.data.toolCallId,
           };
           const kind = toolKind(update.kind);
+          const trail = known?.trail ?? new CallTrail();
+          // Once the call has a card, the card's own frames keep the same trail.
+          if (!childCards.has(update.toolCallId)) trail.note(parsed.data);
           childCalls.set(parsed.data.toolCallId, {
             update,
             kind,
             target: editTarget(scratch, parsed.data, kind, known),
+            trail,
             deletes: known?.deletes === true || deletingKinds.has(update.kind ?? ''),
           });
         }
@@ -1302,7 +1323,16 @@ export function googleChatAdapter(deps: {
           (call.kind === 'edit' ? verifiedEdit : !call.outside)
             ? (options.find((option) => option.kind === 'allow-thread') ?? allow)
             : undefined;
-        const automatic = refuses ? reject : target === null ? undefined : (granted ?? permitted);
+        // Under Allow all a turn that only reads may read the project's installed packages. Only the
+        // one-time answer is given, so the client keeps nothing.
+        const dependency = dependencyReadAllowed(request, call.trail)
+          ? options.find((option) => option.kind === 'allow-once')
+          : undefined;
+        const automatic = refuses
+          ? reject
+          : target === null
+            ? undefined
+            : (granted ?? permitted ?? dependency);
         const by = refuses ? 'read-only' : granted ? 'thread-grant' : 'policy';
         const requestId = `${turnId}:permission:${++permissionCount}`;
         const detail = permissionDetail(call.rawInput, call.paths, scratch);
