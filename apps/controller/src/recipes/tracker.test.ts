@@ -164,8 +164,8 @@ function harness(t: TestContext, setup: Setup) {
       createScriptedChatAdapter({ family: family as 'openai' | 'anthropic', turns }),
     ]),
   );
-  /** Percent of OpenAI's weekly window left, which a test may change. */
-  const left = { openai: 10 };
+  /** Percent of each provider's weekly window left, which a test may change. */
+  const left = { openai: 10, anthropic: 60 };
   /** Whether Anthropic's reading is old, so a schedule cannot judge a turn there. */
   const stale = { anthropic: false };
   /** When OpenAI's window resets, for a start at reset, and whether OpenAI's model is gone. */
@@ -193,7 +193,7 @@ function harness(t: TestContext, setup: Setup) {
           percent:
             family === 'openai'
               ? (setup.openaiLeft?.(adapters.get('openai')?.requests.length ?? 0) ?? left.openai)
-              : 60,
+              : left.anthropic,
           resetsAt: family === 'openai' ? openai.resetsAt : null,
           observedAt: family === 'anthropic' && stale.anthropic ? '2000-01-01T00:00:00.000Z' : now,
         },
@@ -648,8 +648,8 @@ test('a run that asks waits, and counts again as running once answered', {
   await all;
   assert.deepEqual(parallel.moves, ['asked', 'running', 'ready']);
 
-  // The same two slices, and OpenAI runs out while slice 2 waits: slice 1's review cannot start,
-  // the plan pauses and stops slice 2, and the question goes with that turn. The paused run still
+  // The same two slices, and both providers run out while slice 2 waits: slice 1's review has no
+  // provider to start on, the plan pauses and stops slice 2, and the question goes with that turn. The paused run still
   // waits on the person, and a restart reads it the same.
   const paused = harness(t, {
     crew: {
@@ -680,6 +680,7 @@ test('a run that asks waits, and counts again as running once answered', {
   await paused.until((event) => {
     if (event.type !== 'agent.event' || event.payload.type !== 'permission.requested') return false;
     paused.left.openai = 0;
+    paused.left.anthropic = 0;
     return true;
   });
   const stopped = paused.until(turnIn('stopped'));

@@ -854,6 +854,26 @@ export function localSliceBrief(
     .join('\n\n');
 }
 
+const RESUMED_FILES = 10;
+const RESUMED_BYTES = 1_024;
+
+/**
+ * What a build or a fix reads first when its turn finishes a step that a usage limit cut short
+ * (ADR 0089). `paths` are the files the earlier turn changed in the slice's copy.
+ */
+export function resumedBrief(paths: readonly string[]): string {
+  const more = paths.length - RESUMED_FILES;
+  const files = paths.slice(0, RESUMED_FILES).map((path) => quoted(oneLine(path)));
+  return [
+    'An earlier turn started this step and stopped at a usage limit. Its edits are in this copy, and some may be half done. Read the files it changed, keep what is right and finish the step.',
+    `Files it changed:\n${fitted(files.join('\n'), RESUMED_BYTES)}${more > 0 ? `\nand ${more} more` : ''}`,
+  ].join('\n\n');
+}
+
+/** The same for the turn that finishes a merge in the thread copy. */
+export const resumedResolveBrief =
+  'An earlier turn started this merge and stopped at a usage limit. The scratch copy may already hold part of it, and some may be half done.';
+
 /** The review and repair get the active slice and the titles of completed and dependent work. */
 export function localSliceReviewContext(
   source: Pick<ChatPlan, 'goal' | 'slices'>,

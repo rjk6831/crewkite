@@ -137,6 +137,24 @@ export function prepareLaneCopy(input: {
 
 type Owned = { own: string[]; seen: Record<string, State> };
 
+/** The lane copy now, with the paths that moved since the slice's last recorded step. */
+function stepState(input: { root: string; base: string; folder: string }) {
+  const { root, base, folder } = input;
+  const { lane, startOf, changed } = laneState(root, base, folder);
+  const owned: Owned = existsSync(ownFile(folder))
+    ? (JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned)
+    : { own: [], seen: {} };
+  const was = (path: string) => (path in owned.seen ? owned.seen[path] : startOf(path));
+  const moved = [...new Set([...changed, ...Object.keys(owned.seen)])].filter(
+    (path) => !same(stateOf(lane.get(path)), was(path)),
+  );
+  return { lane, changed, owned, moved };
+}
+
+/** The paths a step changed that ended before it could be recorded, in path order. */
+export const unrecordedPaths = (input: { root: string; base: string; folder: string }): string[] =>
+  stepState(input).moved.sort();
+
 /**
  * Record what one step of a slice's review chain changed in the lane copy. A path the builder or
  * a fixer changed is the slice's own. A path only a review changed is not, and the replay leaves
@@ -150,14 +168,7 @@ export function recordStep(input: {
   syntax?: boolean;
 }): { tree: string; paths: number } {
   const { folder } = input;
-  const { lane, startOf, changed } = laneState(input.root, input.base, folder);
-  const owned: Owned = existsSync(ownFile(folder))
-    ? (JSON.parse(readFileSync(ownFile(folder), 'utf8')) as Owned)
-    : { own: [], seen: {} };
-  const was = (path: string) => (path in owned.seen ? owned.seen[path] : startOf(path));
-  const moved = [...new Set([...changed, ...Object.keys(owned.seen)])].filter(
-    (path) => !same(stateOf(lane.get(path)), was(path)),
-  );
+  const { lane, changed, owned, moved } = stepState(input);
   // A writer that puts a path back where the slice started gives it up, so a later review edit
   // there stays out of the replay.
   const differs = new Set(changed);
