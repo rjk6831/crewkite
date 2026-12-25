@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -83,6 +83,8 @@ async function run(
     permissionPolicy?: ChatTurnRequest['permissionPolicy'];
     /** The person's answer to an ask the policy leaves to them. */
     choice?: string;
+    /** Makes the turn one that only reads, with this project's packages open to it. */
+    dependencyRoot?: string;
   } = {},
 ) {
   mkdirSync(resolve('internal'), { recursive: true });
@@ -128,6 +130,9 @@ async function run(
     environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
     now: () => Date.parse('2026-10-31T12:00:00.000Z'),
     subagents,
+    ...(options.dependencyRoot
+      ? { readOnly: true, dependencyRoot: () => options.dependencyRoot ?? null }
+      : {}),
   };
   const adapter = googleChatAdapter({
     launch: () => ({
@@ -237,5 +242,47 @@ test('a permission request from a subagent session takes the parent policy, and 
       const last = events.findLast((event) => event.type === 'tool.subagents');
       assert.equal(last?.type === 'tool.subagents' && last.agents[0].action, 'Run ls?', row.name);
     }
+  }
+});
+
+test('a subagent of a turn that only reads gets the installed packages, judged on every frame of its call', async () => {
+  mkdirSync(resolve('internal'), { recursive: true });
+  const home = realpathSync(mkdtempSync(resolve('internal/acp-subagent-packages-')));
+  const installed = join(home, 'node_modules/left/index.js');
+  mkdirSync(join(home, 'node_modules/left'), { recursive: true });
+  writeFileSync(installed, '');
+  writeFileSync(join(home, '.env'), '');
+  // The child names each path in a frame of its own, and the request then names only the call.
+  const reading = (paths: string[]) => {
+    const command = `at('child-1', { sessionUpdate: 'tool_call', toolCallId: 'c-1', title: 'Run ls?', kind: 'execute', status: 'pending', rawInput: { command: 'ls' } }),`;
+    const source = asking(true);
+    assert(source.includes(command));
+    return source.replace(
+      command,
+      paths
+        .map(
+          (path) =>
+            `at('child-1', { sessionUpdate: 'tool_call', toolCallId: 'c-1', title: 'Read', kind: 'read', status: 'pending', locations: [{ path: ${JSON.stringify(path)} }] }),`,
+        )
+        .join(''),
+    );
+  };
+  try {
+    for (const [paths, by] of [
+      [[installed], 'policy'],
+      [[join(home, '.env'), installed], undefined],
+    ] as const) {
+      const { events } = await run(undefined, {
+        edit: reading([...paths]),
+        dependencyRoot: home,
+        ...(by ? {} : { choice: 'deny' }),
+      });
+      const resolved = events.find((event) => event.type === 'permission.resolved');
+      assert(resolved?.type === 'permission.resolved');
+      assert.equal(resolved.answeredBy, by);
+      assert.equal(resolved.choice, by ? 'once' : 'deny');
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
