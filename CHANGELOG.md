@@ -2,6 +2,10 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
+## 1.2.0 (in progress)
+
+- CrewKite Captain shows where the threads of every project stand on one page, with the ones that need me first, and answers questions about them on the provider and model I pick. It can suggest a message, a new thread or a thread to open, and each one waits for my click. It is off until I turn it on in Settings > App > Captain. The page names the provider a question goes to before I ask, I can leave a project out, and Captain stops taking questions when its provider has 10% left or the share I set. [Proposed ADR 0088](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md)
+
 ## 1.1.1 (candidate)
 
 - Local has a rail line of its own. A gold bar carries the loaded model's name and context window and ends in an infinity sign where the other lines write a percent. A light runs around the sign while a Local turn is open, and stays still when the system asks for reduced motion. The bar is empty when the server is connected with no model loaded. CrewKite reads the loaded model again when the window gets focus and when a Local turn ends.

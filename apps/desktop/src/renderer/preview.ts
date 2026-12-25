@@ -18,6 +18,7 @@ import {
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { createDemoFixtures, createTestIds, DEMO_TIME } from '@crewkite/testkit';
 import { externalLink } from '../shared/external-link.ts';
+import { captainPreview } from './captain/preview-captain.ts';
 import { designPreview } from './design/preview-design.ts';
 import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
@@ -373,6 +374,11 @@ export function createPreviewSource(): DesktopSource {
     scripts.get(fixtures.task.id)?.patch({ openPushes });
     return { outcome: 'applied' };
   }
+  // A captain- state, such as ?preview=1&state=captain-answer, turns Captain on over four projects.
+  // Every other state answers Captain as off.
+  const captain = captainPreview(named, DEMO_TIME, state, (turnId) =>
+    emit('captain.changed', { turnId }, fixtures.task),
+  );
   // A recipes- state, such as ?preview=1&state=recipes-schedule, answers the Recipes page.
   const recipes = recipesPreview(
     new URLSearchParams(window.location.search).get('state'),
@@ -439,6 +445,11 @@ export function createPreviewSource(): DesktopSource {
         reason: 'project-folder-unavailable',
         next: 'The project folder cannot be read. Restore the folder at /Users/demo/projects/demo-shop, then read Changes again.',
       };
+    const captained = captain.command(
+      (input as { command: string }).command,
+      input.payload as Record<string, unknown>,
+    );
+    if (captained) return captained;
     const designed = design.command(
       (input as { command: string }).command,
       input.payload as Record<string, unknown>,

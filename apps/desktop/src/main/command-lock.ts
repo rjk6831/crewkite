@@ -23,6 +23,12 @@ const SKIPS_BY_NAME = new Set<Command['command']>([
   'DeleteCrew',
   'SetDefaultCrew',
   'ImportSavedCrews',
+  // Captain is its own record. A question answers at once and runs on, so Stop must get through.
+  'SetCaptain',
+  'AskCaptain',
+  'StopCaptain',
+  'AnswerCaptainSuggestion',
+  'ClearCaptain',
   'SetCreditSpending',
   // A sign-in check waits up to 30 s on the connection's own client. It holds no lock, so the
   // window stays usable meanwhile, and it writes no receipt: a repeat only reads again.

@@ -4295,19 +4295,21 @@ export class ChatService {
 
   /**
    * One read-only turn that belongs to no thread, for a command that needs a model's answer, such
-   * as a design system drafted from a description. It runs in an empty folder of its own with no
-   * thread tools, no MCP servers, no subagents and no credit spending. No person watches it, so
-   * every ask it raises is denied. The result comes back once its processes are proven gone.
+   * as a design system drafted from a description or a question to Captain, which belongs to no
+   * project either. It runs in an empty folder of its own with no thread tools, no MCP servers, no
+   * subagents and no credit spending. No person watches it, so every ask it raises is denied. The
+   * result comes back once its processes are proven gone. `signal` stops it.
    * Nothing is journaled: the folder holds nothing to protect, and the command that asked keeps
    * the answer in its receipt.
    */
   async oneTurn(input: {
-    projectId: string;
+    projectId: string | null;
     role: ChatTurn['role'];
     selection: ChatModelSelection;
     systemContext: string;
     prompt: string;
     deadlineMs: number;
+    signal?: AbortSignal;
   }): Promise<ChatTurnResult> {
     const { selection } = input;
     const failed = (message: string): ChatTurnResult => ({
@@ -4315,16 +4317,18 @@ export class ChatService {
       stopReason: 'error',
       failure: chatFailure({ stage: 'launch', kind: 'internal', message }),
     });
-    const project = this.deps.store.get<Project>('project', input.projectId);
+    const project =
+      input.projectId === null ? null : this.deps.store.get<Project>('project', input.projectId);
     const adapter = this.deps.adapters.get(selection.family);
-    if (!project) return failed('The project is no longer registered.');
+    if (project === undefined) return failed('The project is no longer registered.');
     if (!adapter) return failed('No adapter is registered for this provider.');
     // A one-off turn runs on the family's own sign-in, never on a connection.
     if (this.deps.signedOut?.(selection.family)) return failed(signedOutLine(selection.family));
-    if (this.closed) return stoppedResult;
+    if (this.closed || input.signal?.aborted) return stoppedResult;
     const turnId = this.deps.id('trn');
     const folder = join(this.deps.home, 'chat', 'one-turns', turnId);
     const live: Pick<LiveTurn, 'handle' | 'gone'> = { handle: null, gone: new Set() };
+    const stop = () => this.call(() => live.handle?.stop());
     const run = async (): Promise<ChatTurnResult> => {
       let result: ChatTurnResult;
       try {
@@ -4333,8 +4337,9 @@ export class ChatService {
         live.handle = adapter.startTurn(
           {
             turnId,
-            // No thread owns the turn, so the field names the project. No adapter reads it.
-            taskId: input.projectId,
+            // No thread owns the turn, so the field names the project or the turn itself. No
+            // adapter reads it.
+            taskId: input.projectId ?? turnId,
             role: input.role,
             selection,
             prompt: input.prompt,
@@ -4343,7 +4348,11 @@ export class ChatService {
             session: null,
             resumable: false,
             threadTools: false,
-            scratch: { directory: join(folder, 'scratch'), base: '', projectName: project.name },
+            scratch: {
+              directory: join(folder, 'scratch'),
+              base: '',
+              projectName: project?.name ?? '',
+            },
             work: { directory: join(folder, 'work'), home: this.deps.home },
             permissionPolicy: 'ask',
             permissionGrants: [],
@@ -4366,11 +4375,13 @@ export class ChatService {
             );
           },
         );
+        input.signal?.addEventListener('abort', stop, { once: true });
         result = await live.handle.result;
       } catch (error) {
         const reason = error instanceof Error ? error.message.slice(0, 2000) : 'Unknown error.';
         result = failed(`The turn could not start. ${reason}`);
       }
+      input.signal?.removeEventListener('abort', stop);
       const left = await this.quiesce(live);
       try {
         rmSync(folder, { recursive: true, force: true });

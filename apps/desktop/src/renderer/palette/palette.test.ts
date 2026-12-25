@@ -45,6 +45,7 @@ const app = (calls: string[]): PaletteApp => ({
   openSettings: () => calls.push('settings'),
   openSettingsSection: (id) => calls.push(`section:${id}`),
   openRecipes: () => calls.push('recipes'),
+  openCaptain: null,
   about: () => calls.push('about'),
   switchThread: (step) => calls.push(`switch:${step}`),
   addProject: null,
@@ -76,6 +77,13 @@ test('every palette entry runs an action that exists and grants nothing of its o
   byId.get('next-thread')?.run();
   byId.get('open-recipes')?.run();
   assert.deepEqual(calls.splice(0), ['new', 'section:st-card-openai', 'switch:1', 'recipes']);
+
+  // Captain is off until the person turns it on, and the palette offers it only then.
+  assert.equal(byId.has('open-captain'), false);
+  paletteEntries({ ...app(calls), openCaptain: () => calls.push('captain') }, provision, now)
+    .find(({ id }) => id === 'open-captain')
+    ?.run();
+  assert.deepEqual(calls.splice(0), ['captain']);
 
   // The consequential commands are never the one Enter picks after typing.
   for (const id of ['slash-accept', 'slash-push', 'slash-pr', 'export-markdown', 'share-page'])

@@ -86,6 +86,22 @@ const script: ChatScriptStep[][] = [
   ],
   [{ kind: 'text', itemId: 'answer', chunks: ['The shop handles discounts.'] }],
   [
+    {
+      kind: 'text',
+      itemId: 'captain',
+      chunks: [
+        'One thread is quiet and has no open work.\n\n```json\n',
+        JSON.stringify({
+          suggestions: [
+            { kind: 'message', thread: 'T1', text: 'Name the limit.', why: 'It has no name yet.' },
+          ],
+        }),
+        '\n```',
+      ],
+    },
+  ],
+  [{ kind: 'text', itemId: 'named', chunks: ['The limit has a name now.'] }],
+  [
     { kind: 'tool', callId: 'status', toolKind: 'command', title: 'git status' },
     { kind: 'tool', callId: 'diff', toolKind: 'command', title: 'git diff', running: true },
     ...editTurn,
@@ -553,6 +569,33 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await page.reload();
       await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
       await checkSize('16px', '20px');
+    });
+
+    await test.step('Captain stays hidden until it is on, and its message waits for a click', async () => {
+      const open = page.getByRole('button', { name: 'Captain', exact: true });
+      await expect(open).toHaveCount(0);
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await page.getByRole('tab', { name: 'App', exact: true }).click();
+      await page.getByRole('tab', { name: 'Captain', exact: true }).click();
+      const on = page.getByRole('switch', { name: 'Turn Captain on' });
+      await expect(on).toBeDisabled();
+      const card = page.getByRole('region', { name: 'Captain', exact: true });
+      await card.getByLabel('Provider and model').click();
+      await page.getByRole('option', { name: 'Scripted model B', exact: true }).click();
+      await on.click();
+      await open.click();
+      const board = page.getByRole('region', { name: 'Every project', exact: true });
+      await expect(board.getByText(title)).toBeVisible();
+      await page.getByRole('textbox', { name: 'Ask Captain' }).fill('Where does it stand?');
+      await page.getByRole('button', { name: 'Ask', exact: true }).click();
+      await expect(page.getByText('One thread is quiet and has no open work.')).toBeVisible();
+      const suggestion = page.getByRole('region', { name: `Message to ${title}`, exact: true });
+      await suggestion.getByRole('textbox').fill('Name the limit, please.');
+      await suggestion.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect(suggestion.getByText('Sent', { exact: true })).toBeVisible();
+      await suggestion.getByRole('button', { name: 'Open thread', exact: true }).click();
+      await seen('Name the limit, please.');
+      await seen('The limit has a name now.');
     });
 
     const stopped = 'Stop at the ask';
