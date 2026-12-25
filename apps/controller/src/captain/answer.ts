@@ -14,7 +14,10 @@ import type { CaptainRefs } from './brief.ts';
 
 const FENCE = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi;
 
-const words = (value: unknown) => (typeof value === 'string' ? normalizeNoteText(value) : '');
+// The person reads a suggestion and then sends it. A thread can plant text the screen does not
+// draw, such as Unicode tag characters, so nothing invisible stays in what the click would send.
+const words = (value: unknown) =>
+  typeof value === 'string' ? normalizeNoteText(value.replace(/\p{Cf}/gu, '')) : '';
 const line = (value: unknown) => words(value).replaceAll(/\s+/g, ' ');
 
 function suggestion(value: unknown, refs: CaptainRefs): CaptainSuggestion | null {

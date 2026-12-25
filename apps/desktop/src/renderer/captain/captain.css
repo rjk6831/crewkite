@@ -267,7 +267,11 @@
   font-size: 12px;
   line-height: 1.5;
 }
+/* The box grows with its text, so a long message is read whole before it is sent. */
 .cp-suggestion textarea {
+  min-height: 84px;
+  max-height: 360px;
+  field-sizing: content;
   font-size: 13px;
 }
 .cp-suggestion blockquote {
