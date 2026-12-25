@@ -7,6 +7,9 @@ This file lists what changed in each release, newest first. A release is tagged 
 - Local has a rail line of its own. A gold bar carries the loaded model's name and context window and ends in an infinity sign where the other lines write a percent. A light runs around the sign while a Local turn is open, and stays still when the system asks for reduced motion. The bar is empty when the server is connected with no model loaded. CrewKite reads the loaded model again when the window gets focus and when a Local turn ends.
 - The rail's bars and their labels line up from row to row. An OpenAI window reported with no length reads `main` where it read `1st`, the same name its tooltip uses.
 - A Grok failure no longer names Google in its detail. Cancel sits level with Run plan on the plan card.
+- Usage stops say what is in force. A provider with no stop shows a blank percent, and a role with none of its own names the thread's stop it runs under. The section opens by saying that a stop acts between turns.
+- Handoff order, formerly Handoff mode, sits beside the automatic handoff switch on both the Crew and Thread tabs. It names the providers that come next with what each had left at its last reading.
+- Permissions says which turns it covers, and says when Balanced decides what asks. Settings > App > General is split into New threads, Appearance and Help.
 - `scripts/release-evidence.mjs` records whether the macOS disk image carries a valid notarization ticket.
 
 ## 1.1.0

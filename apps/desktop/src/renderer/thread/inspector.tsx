@@ -1,8 +1,10 @@
 import {
   allowsSubagents,
+  type ChatCatalogRead,
   type ChatCrew,
   type ChatCrewChain,
   ChatCrewRoleSchema,
+  type ChatFamily,
   type ChatFlightMode,
   type ChatHandoffMode,
   type ChatMessage,
@@ -44,6 +46,7 @@ import { CrewSelect, NamedBuilders, useCrewChoices } from '../settings/crews-car
 import { modelChoices, SelectionFields } from '../settings/general-card.tsx';
 import { McpThreadMenu } from '../settings/mcp-card.tsx';
 import {
+  BALANCED_PERMISSIONS_NOTE,
   builderSelection,
   choiceNamed,
   crewFromPreset,
@@ -54,6 +57,7 @@ import {
   handoffModes,
   permissionInfo,
   permissionPolicies,
+  READING_ROLES_NOTE,
 } from '../settings/preferences.ts';
 import { useProviderActions } from '../settings/provider-actions.ts';
 import { useCatalog, useConnections, useConnectionsFailed } from '../settings/use-catalog.ts';
@@ -66,6 +70,7 @@ import { ChecksSettings } from './checks-card.tsx';
 import { configureThread, runTests, type ThreadSource } from './commands.ts';
 import type { DraftBillingControls } from './draft-billing.ts';
 import { FamilyMark } from './family-mark.tsx';
+import { nextProviders, type OfferChoice } from './handoff-offer.ts';
 import { modelLine } from './message-list.tsx';
 import { effortMark } from './model-picker.tsx';
 import type { ThreadSettings } from './thread-state.ts';
@@ -465,24 +470,80 @@ function TurnRow({
   );
 }
 
-/** The thread's own automatic handoff setting. Glide turns it on; the person can turn it off. */
-function AutoHandoff({
+/**
+ * The thread's handoff settings, the same on the Crew and Thread tabs: whether it moves by itself,
+ * the order it tries providers in, and which one that order puts next. Glide turns the switch on
+ * and the person can turn it off. The limit offer and the picker rank by the order too, so it stays
+ * open with the switch off.
+ */
+function Handoff({
   thread,
+  catalog,
   onConfigure,
 }: {
   thread: ChatThread | null;
+  /** The accounts this thread runs on, or null until they are read. */
+  catalog: ChatCatalogRead | null;
   onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
+  const mode = handoffModes.find(({ id }) => id === thread?.handoffMode) ?? handoffModes[0];
+  const next = catalog && thread?.selection ? nextProviders(catalog, thread) : null;
   return (
-    <label className="th-toggle">
-      <input
-        type="checkbox"
-        checked={thread?.autoHandoff ?? false}
-        disabled={!thread}
-        onChange={(event) => onConfigure({ autoHandoff: event.target.checked })}
-      />
-      Continue on another provider when a limit is reached
-    </label>
+    <div className="th-handoff">
+      <label className="th-toggle">
+        <input
+          type="checkbox"
+          checked={thread?.autoHandoff ?? false}
+          disabled={!thread}
+          onChange={(event) => onConfigure({ autoHandoff: event.target.checked })}
+        />
+        Continue on another provider when a limit is reached
+      </label>
+      <label>
+        Handoff order
+        <Select
+          value={mode.id}
+          title={mode.title}
+          disabled={!thread}
+          onChange={(event) => onConfigure({ handoffMode: event.target.value as ChatHandoffMode })}
+        >
+          {handoffModes.map((item) => (
+            <option key={item.id} value={item.id} title={item.title}>
+              {item.label}
+            </option>
+          ))}
+        </Select>
+      </label>
+      <p className="th-muted">{mode.title}</p>
+      {next && thread?.selection && (
+        <p className="th-muted">{nextLine(thread.selection.family, next)}</p>
+      )}
+    </div>
+  );
+}
+
+const nextLine = (from: ChatFamily, next: readonly OfferChoice[]) =>
+  next.length === 0
+    ? `After ${familyName(from)}: no other connected provider is known to have allowance left.`
+    : `After ${familyName(from)}, by the last readings: ${next
+        .map(({ family, percent }) =>
+          family === 'local'
+            ? familyName(family)
+            : `${familyName(family)} (${percent === null ? 'allowance unknown' : `${percent}% left`})`,
+        )
+        .join(', then ')}.`;
+
+/** The Permissions control's explanation, the same on the Crew and Thread tabs. */
+function PermissionNotes({ thread }: { thread: ChatThread | null }) {
+  const policy =
+    permissionPolicies.find(({ id }) => id === thread?.permissionPolicy) ?? permissionPolicies[0];
+  return (
+    <>
+      <p className="th-muted">
+        {thread?.flightMode === 'balanced' ? BALANCED_PERMISSIONS_NOTE : policy.title}
+      </p>
+      <p className="th-muted">{READING_ROLES_NOTE}</p>
+    </>
   );
 }
 
@@ -498,6 +559,7 @@ function ThreadTab({
   messages,
   loaded,
   draft,
+  draftBilling,
   onConfigure,
 }: {
   source: ThreadSource;
@@ -509,6 +571,7 @@ function ThreadTab({
   loaded: boolean;
   /** A new thread before its first send. It has no record, sessions or turns yet. */
   draft: boolean;
+  draftBilling?: DraftBillingControls;
   onConfigure: (patch: ThreadSettings, refused?: () => void) => void;
 }) {
   const connections = useConnections(source, header)?.connections ?? [];
@@ -525,7 +588,9 @@ function ThreadTab({
   const accepted = thread?.lastAcceptance;
   const groups = turnGroups(turns, messages);
   const replies = new Map(messages.map((message) => [message.id, message]));
-  const mode = handoffModes.find(({ id }) => id === thread?.handoffMode) ?? handoffModes[0];
+  const billing = useCrewBilling(source, thread, draft, draftBilling);
+  const { catalog: base } = useCatalog(source, null);
+  const catalog = catalogForRole(base, billing.read, billing.set, 'builder', draftBilling?.choices);
   return (
     <div className="th-facts">
       {draft ? (
@@ -585,38 +650,11 @@ function ThreadTab({
           ))}
         </Select>
       </label>
-      <p className="th-muted">
-        {
-          (
-            permissionPolicies.find(({ id }) => id === thread?.permissionPolicy) ??
-            permissionPolicies[0]
-          ).title
-        }
-      </p>
+      <PermissionNotes thread={thread} />
       {!draft && (
         <McpThreadMenu taskId={taskId} permissionPolicy={thread?.permissionPolicy ?? 'ask'} />
       )}
-      <div className="th-handoff">
-        <AutoHandoff thread={thread} onConfigure={onConfigure} />
-        {/* The limit offer and the picker rank by the mode too, so it stays open with the box off. */}
-        <label>
-          Handoff mode
-          <Select
-            value={mode.id}
-            title={mode.title}
-            disabled={!thread}
-            onChange={(event) =>
-              onConfigure({ handoffMode: event.target.value as ChatHandoffMode })
-            }
-          >
-            {handoffModes.map((item) => (
-              <option key={item.id} value={item.id} title={item.title}>
-                {item.label}
-              </option>
-            ))}
-          </Select>
-        </label>
-      </div>
+      <Handoff thread={thread} catalog={catalog} onConfigure={onConfigure} />
       {!draft && (
         <section className="th-turns" aria-labelledby="th-turns-head">
           <h3 id="th-turns-head">Turns</h3>
@@ -657,7 +695,7 @@ const counted = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
 function chainLine(chain: ChatCrewChain | null): string {
-  if (!chain) return 'No chain has run in this thread yet.';
+  if (!chain) return 'The crew has not run in this thread yet.';
   switch (chain.step) {
     case 'review':
       return `Reviewing, round ${chain.reviewRounds + 1}`;
@@ -849,7 +887,7 @@ function CrewTab({
   return (
     <div className="th-facts">
       <dl>
-        <dt>Chain</dt>
+        <dt>Crew steps</dt>
         <dd>{chainLine(thread?.crewChain ?? null)}</dd>
       </dl>
       <label htmlFor={`${idBase}-crew`}>
@@ -1028,7 +1066,7 @@ function CrewTab({
       {crew?.members.some((member) => member.role === 'orchestrator') && (
         <p className="th-muted">
           The orchestrator replaces the single builder turn with a plan of slices. The controller
-          assigns each slice to a connected family and shows the plan before it runs.
+          assigns each slice to a connected provider and shows the plan before it runs.
         </p>
       )}
       <label>
@@ -1074,18 +1112,11 @@ function CrewTab({
           ))}
         </Select>
       </label>
-      <p className="th-muted">
-        {
-          (
-            permissionPolicies.find(({ id }) => id === thread?.permissionPolicy) ??
-            permissionPolicies[0]
-          ).title
-        }
-      </p>
+      <PermissionNotes thread={thread} />
       {crew && mode.id !== 'manual' && (
         <p className="th-muted">Read-only commands in the scratch copy run without asking.</p>
       )}
-      <AutoHandoff thread={thread} onConfigure={onConfigure} />
+      <Handoff thread={thread} catalog={catalog} onConfigure={onConfigure} />
       {stopped ? (
         <ThreadStops
           id={`${idBase}-stops`}
@@ -1366,6 +1397,7 @@ export function Inspector({
             messages={messages}
             loaded={loaded}
             draft={draft}
+            draftBilling={draftBilling}
             onConfigure={onConfigure}
           />
         )}

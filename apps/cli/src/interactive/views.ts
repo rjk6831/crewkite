@@ -688,8 +688,8 @@ export function CrewView({
       Text,
       { color: colors.muted },
       choices.length > 0
-        ? 'Up, Down, Enter or 1-9 apply a crew  F flight mode  P policy  H handoff mode  A automatic handoff'
-        : 'F flight mode  P policy  H handoff mode  A automatic handoff',
+        ? 'Up, Down, Enter or 1-9 apply a crew  F flight mode  P policy  H handoff order  A automatic handoff'
+        : 'F flight mode  P policy  H handoff order  A automatic handoff',
     ),
   );
 }
@@ -946,7 +946,7 @@ export function SettingsView({
     animation: 'Animation',
     selection: 'New threads start on',
     permissionPolicy: 'New thread permission policy',
-    handoffMode: 'New thread handoff mode',
+    handoffMode: 'New thread handoff order',
   };
   return h(
     Box,

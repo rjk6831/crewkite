@@ -54,7 +54,7 @@ export const permissionPolicies: { id: ChatPermissionPolicy; label: string; titl
     id: 'ask',
     label: 'Ask each time',
     title:
-      'Every edit and every command asks first. Allow for this thread covers that kind later, on the same provider and sign-in.',
+      'Every edit and every command asks first. Allow for this thread, on a request, covers that kind of action from then on, on the same provider and sign-in.',
   },
   {
     id: 'allow-edits',
@@ -64,7 +64,8 @@ export const permissionPolicies: { id: ChatPermissionPolicy; label: string; titl
   {
     id: 'allow-all',
     label: 'Allow all',
-    title: 'Commands and edits inside the scratch copy run without asking. Edits outside it ask.',
+    title:
+      'Every command, and every edit inside the scratch copy, runs without asking. Edits outside the copy ask, and so does network access on OpenAI.',
   },
 ];
 
@@ -98,32 +99,39 @@ export const permissionInfo: Record<ChatPermissionPolicy, InfoText> = {
   },
   'allow-all': {
     name: 'Allow all',
-    text: 'Every command and every edit inside the scratch copy runs without asking. An edit outside the copy asks. Network access asks under OpenAI. Reviewer, advisor and challenger turns ignore this setting.',
+    text: 'Every command and every edit inside the scratch copy runs without asking. An edit outside the copy asks. Network access asks under OpenAI. In Balanced, the flight mode decides what asks.',
   },
 };
+
+/** Shown under every Permissions control, since Allow all reads as if it covered every turn. */
+export const READING_ROLES_NOTE =
+  "This covers turns that write. Review, challenge, planning and advice turns only read, and ignore it. On Google and Grok those can still ask to read outside the scratch copy, such as in your project's node_modules.";
+
+/** Shown under Permissions while the flight mode decides instead. */
+export const BALANCED_PERMISSIONS_NOTE =
+  'This thread is in Balanced, which decides what asks. Your choice here applies in Manual and Glide.';
 
 export const handoffModes: { id: ChatHandoffMode; label: string; title: string }[] = [
   {
     id: 'most-left',
     label: 'Most allowance left',
-    title: 'The family with the highest percent remaining on its tightest window.',
+    title: 'The provider with the most left, by the window closest to its limit.',
   },
   {
     id: 'resets-first',
     label: 'Resets soonest',
     title:
-      'The family whose allowance resets first, while it has any left; allowance that expires unused is lost.',
+      'The provider whose allowance resets first, while it has any left. This spends allowance that would expire unused.',
   },
   {
     id: 'even-spend',
     label: 'Even spend',
-    title:
-      'Percent remaining divided by hours until reset, highest first. Each window is spent at the rate it can afford.',
+    title: 'The provider with the most percent left per hour until its reset.',
   },
   {
     id: 'local-first',
     label: 'Local first',
-    title: 'Local when it is connected, otherwise Even spend.',
+    title: 'Local while it is connected, then the Even spend order.',
   },
 ];
 
@@ -470,10 +478,10 @@ export function flightPreset(hasCrew: boolean, mode: ChatFlightMode): CrewPreset
 /** What each preset holds, in the words Settings and the Crew tab show. */
 export const crewPresetHints: Record<CrewPresetName, string> = {
   Solo: 'The builder can review its own changes in Balanced and Glide.',
-  Tandem: 'A builder and a reviewer on another family.',
+  Tandem: 'A builder and a reviewer on another provider.',
   'Full crew': 'Builder, reviewer, challenger and fixer, with an orchestrator that plans the work.',
   'Full crew tiered':
-    "Regular and Heavy share the thread's model. Heavy takes hard slices. The challenger uses a third family when available.",
+    "Regular and Heavy share the thread's model. Heavy takes hard slices. The challenger uses a third provider when available.",
 };
 /**
  * One role of a crew a thread can start from. Null picks the role's model and effort when a
@@ -724,7 +732,7 @@ export function tieredSteps(
     ['Slice review', effort('reviewer') ?? 'medium'],
     ['Slice fix', effort('fixer') ?? 'medium'],
     ['Final review', final?.review.effort ?? 'xhigh'],
-    ['Challenge', final?.challenge.effort ?? 'high or xhigh on a third family'],
+    ['Challenge', final?.challenge.effort ?? 'high or xhigh on a third provider'],
     ['Closing fix', "Last writing builder's effort"],
   ];
 }

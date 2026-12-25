@@ -62,7 +62,7 @@ When a provider stops a turn at its limit, the thread offers the others with wha
 
 To have CrewKite make the move, turn on automatic handoff and choose how it picks the next provider.
 
-| Handoff mode | Where the thread goes |
+| Handoff order | Where the thread goes |
 |--------------|-----------------------|
 | Most allowance left | The provider with the highest percent left on its tightest window |
 | Resets soonest | The provider whose allowance resets first, while it has any left |
