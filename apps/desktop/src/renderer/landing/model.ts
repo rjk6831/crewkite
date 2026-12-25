@@ -182,6 +182,6 @@ export function policyOf(draft: LandingDraft): { policy: LandingPolicy } | { pro
 export function confirmation(policy: LandingPolicy): string | null {
   if (!landingReaches(policy.level, 'merge')) return null;
   const then =
-    policy.level === 'deploy' ? ` and ${policy.workflow} runs with whatever it can reach` : '';
-  return `Changes a model wrote go into ${policy.base} on ${policy.remote} with your GitHub account and no person reading them${then}. The checks GitHub requires there are what stands in between.`;
+    policy.level === 'deploy' ? ` ${policy.workflow} then runs with whatever it can reach.` : '';
+  return `Changes a model wrote go into ${policy.base} on ${policy.remote} with your GitHub account, and no person reads them first.${then} The checks GitHub requires on ${policy.base} are what stands in between.`;
 }

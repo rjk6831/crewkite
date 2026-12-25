@@ -46,7 +46,7 @@ test('landing is off until a level is set, and one that merges needs --confirm',
 
   const unsure = await run('landing', 'set', project, '--level', 'merge');
   assert.deepEqual([unsure.code, unsure.out], [2, '']);
-  assert.match(unsure.err, /with your GitHub account and no person reading them\./);
+  assert.match(unsure.err, /with your GitHub account, and no person reads them first\./);
   assert.match(unsure.err, /Run it again with --confirm to save\.$/m);
   assert.equal((await read()).policy.level, 'off');
 

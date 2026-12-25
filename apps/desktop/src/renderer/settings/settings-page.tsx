@@ -5,6 +5,7 @@ import { moveTabFocus } from '../components.tsx';
 import { useDesignSystems } from '../design/context.ts';
 import { DesignSystemCard } from '../design/system-card.tsx';
 import { GraphsCard, useRecipeGraphs } from '../graphs/graphs-card.tsx';
+import { LandingCard } from '../landing/landing-card.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
 import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
@@ -357,6 +358,16 @@ export function SettingsPage({
                 recipes={recipeGraphs}
                 openPlanOf={openPlanOf}
                 onOpenedPlan={onOpenedPlan}
+                onOpenThread={onOpenThread}
+              />
+            )}
+          </Panel>
+          <Panel id="landing" open={section}>
+            {workspace.source && (
+              <LandingCard
+                key={projectId}
+                source={workspace.source}
+                projectId={projectId}
                 onOpenThread={onOpenThread}
               />
             )}

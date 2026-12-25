@@ -61,10 +61,11 @@ import {
 } from './remote.ts';
 
 // Every write CrewKite makes to a GitHub remote goes through here and the remote_effects table.
-// A write is a proposal until the person confirms it, or a landing the person's policy allows
-// does (ADR 0087). It is journaled as sent before its process starts. A write whose result CrewKite cannot trust stays unknown until a read of the remote
-// settles it, and nothing sends it again on a guess. Each confirmed write also has a row of the
-// same ID in the effect ledger, which moves with this record in the same transaction.
+// A write is a proposal until the person confirms it, or a landing does within the policy the
+// person saved (ADR 0087). It is journaled as sent before its process starts. A write whose result
+// CrewKite cannot trust stays unknown until a read of the remote settles it, and nothing sends it
+// again on a guess. Each confirmed write also has a row of the same ID in the effect ledger, which
+// moves with this record in the same transaction.
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 type Tool = 'git' | 'gh';

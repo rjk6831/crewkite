@@ -51,7 +51,7 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
       id === 'merge' || id === 'deploy',
       id,
     );
-  assert.match(confirmation(policy) ?? '', /release\.yml runs with whatever it can reach/);
+  assert.match(confirmation(policy) ?? '', /release\.yml then runs with whatever it can reach\./);
 });
 
 const landing = (patch: Partial<Landing>): Landing => ({
