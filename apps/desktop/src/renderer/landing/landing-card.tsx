@@ -1,4 +1,4 @@
-import type { LandingPolicy, LandingRead } from '@crewkite/contracts';
+import { type LandingPolicy, type LandingRead, landingReaches } from '@crewkite/contracts';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink } from '../external-link.tsx';
 import { shortTime } from '../format-time.ts';
@@ -36,11 +36,14 @@ const same = (a: LandingPolicy, b: LandingPolicy) =>
 export function LandingCard({
   source,
   projectId,
+  startedElsewhere = false,
   onOpenThread,
 }: {
   source: ThreadSource;
   /** The project picked at the top of the Project scope, or empty when there is none. */
   projectId: string;
+  /** Another program started the controller, so a yes it holds may not be the person's. */
+  startedElsewhere?: boolean;
   onOpenThread?: (taskId: string) => void;
 }) {
   const [read, setRead] = useState<LandingRead | null>(null);
@@ -117,6 +120,7 @@ export function LandingCard({
             key={projectId}
             source={source}
             read={read}
+            startedElsewhere={startedElsewhere}
             onSaved={(next) => setRead(next)}
             onFailed={load}
           />
@@ -132,17 +136,21 @@ export function LandingCard({
 function RulesForm({
   source,
   read,
+  startedElsewhere,
   onSaved,
   onFailed,
 }: {
   source: ThreadSource;
   read: LandingRead;
+  startedElsewhere: boolean;
   onSaved: (read: LandingRead) => void;
   /** Reads the rules again, since an answer that never came may have saved them. */
   onFailed: () => void;
 }) {
   const ids = useId();
   const [draft, setDraft] = useState<LandingDraft>(() => draftOf(read.policy));
+  const latest = useRef(draft);
+  latest.current = draft;
   const [asking, setAsking] = useState<LandingPolicy | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
@@ -161,11 +169,6 @@ function RulesForm({
   const edited = !('policy' in typed) || !same(typed.policy, read.policy);
   // The same rules saved again count from now on, for the repository the remote names now.
   const again = read.unconfirmed !== null || read.remoteMoved !== null;
-  const says = (policy: LandingPolicy) =>
-    confirmation(
-      policy,
-      read.remoteMoved || policy.remote !== read.policy.remote ? null : read.policy.repository,
-    );
 
   async function save(policy: LandingPolicy, confirmed: boolean) {
     setBusy(true);
@@ -184,10 +187,23 @@ function RulesForm({
       requestAnimationFrame(() => saveButton.current?.focus());
     }
   }
-  const submit = () => {
+  const submit = async () => {
     if (!('policy' in typed)) return setNote({ text: typed.problem, failed: true });
-    if (says(typed.policy)) return setAsking(typed.policy);
-    void save(typed.policy, false);
+    const { policy } = typed;
+    const from = draft;
+    if (!landingReaches(policy.level, 'merge')) return save(policy, false);
+    setBusy(true);
+    setNote(null);
+    try {
+      // The question names the repository the remote names right now, and the save holds it to that.
+      const { repository } = await readLanding(source, read.projectId, policy.remote);
+      // An edit made meanwhile is a new question.
+      if (latest.current === from) setAsking({ ...policy, repository });
+    } catch (error) {
+      setNote({ text: said(error, 'The remote could not be read.'), failed: true });
+    } finally {
+      setBusy(false);
+    }
   };
   const area = (name: 'allow' | 'hold' | 'checks', label: string, hint: string, sample: string) => (
     <div className="st-row">
@@ -240,13 +256,26 @@ function RulesForm({
       className="st-rows"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!busy) submit();
+        if (!busy) void submit();
       }}
     >
+      {startedElsewhere &&
+        [read.policy.level, draft.level].some((level) => landingReaches(level, 'merge')) && (
+          <p className="st-error ld-elsewhere" role="status">
+            This window did not start the controller it talks to, so another program may have let
+            changes merge here. A yes from this window does not count there. Quit CrewKite, end that
+            controller where it was started, and open CrewKite again.
+          </p>
+        )}
       {read.unconfirmed && !edited && (
         <div className="st-row ld-again" role="status">
           <p className="st-error">{read.unconfirmed}</p>
-          <button type="button" className="button secondary" disabled={busy} onClick={submit}>
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy}
+            onClick={() => void submit()}
+          >
             Confirm these rules
           </button>
         </div>
@@ -277,8 +306,8 @@ function RulesForm({
                 <span className="st-name">Base</span>
                 <small className="st-hint">
                   The one branch and remote a landing works toward
-                  {read.policy.repository && !read.remoteMoved
-                    ? `, now ${repositoryName(read.policy.repository)}`
+                  {read.repository && draft.remote === read.policy.remote
+                    ? `, now ${repositoryName(read.repository)}`
                     : ''}
                   . The rules hold for that repository alone. Merging needs a check that GitHub
                   requires on this branch.
@@ -434,7 +463,7 @@ function RulesForm({
             aria-labelledby={`${ids}-says`}
             aria-describedby={`${ids}-rules`}
           >
-            <p id={`${ids}-says`}>{says(asking)}</p>
+            <p id={`${ids}-says`}>{confirmation(asking)}</p>
             <p id={`${ids}-rules`} className="ld-rules">
               {rulesLine(asking)}
             </p>

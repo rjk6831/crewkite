@@ -64,7 +64,12 @@ import {
   syncDirectory,
 } from './receipts.ts';
 import { saveResultsFile } from './results-save.ts';
-import { type DesktopController, desktopActor, offlineNotice } from './runtime.ts';
+import {
+  connectionNotice,
+  type DesktopController,
+  desktopActor,
+  offlineNotice,
+} from './runtime.ts';
 import { saveTextFile } from './save-file.ts';
 import { assertSender, openExternalLink } from './security.ts';
 
@@ -909,7 +914,7 @@ export function installBridge(
       await handOver().catch(() => {});
       if (window.isDestroyed()) return;
       client.onConnection((state) => {
-        connection = { kind: 'connection', state, reconnectAvailable: state === 'offline' };
+        connection = connectionNotice(state, controller.startedHere);
         notice(connection);
       });
       client.onReconnectExhausted(() => {

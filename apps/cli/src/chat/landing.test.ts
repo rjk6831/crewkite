@@ -141,6 +141,7 @@ test('the list and the log say where a landing went and why it stopped', () => {
     updatedAt: landing.startedAt,
     paused: { scope: landing.projectId, at: landing.updatedAt, by: 'landing', reason: 'x broke.' },
     remoteMoved: 'origin names someone/else now.',
+    repository: { host: 'github.com', owner: 'someone', name: 'else' },
     unconfirmed: 'Nothing lands here until you save these rules in the CrewKite window.',
     landings: [
       {

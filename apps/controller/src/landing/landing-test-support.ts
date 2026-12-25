@@ -437,12 +437,16 @@ export async function landingWorld(
     checks: ['node verify.mjs'],
     ...options.policy,
   };
-  const save = (next: LandingPolicy = policy, fromWindow = true) =>
-    command(
+  /** Saves as the card does: its question names the repository the remote names right then. */
+  const save = (next: LandingPolicy = policy, fromWindow = true) => {
+    const { data } = command('ReadLanding', { projectId: project.id, remote: next.remote });
+    const repository = data?.kind === 'landing' ? data.repository : null;
+    return command(
       'SetLandingPolicy',
-      { projectId: project.id, policy: next, confirm: 'explicit' },
+      { projectId: project.id, policy: { ...next, repository }, confirm: 'explicit' },
       fromWindow,
     );
+  };
   if (policy.level !== 'off') assert.equal(save().outcome, 'applied', JSON.stringify(save()));
   const configured = act(() =>
     service.configure({

@@ -166,7 +166,10 @@ export class LandingRecords {
       .map((row) => LandingLevelSchema.parse(row.level));
   }
 
-  read(projectId: string, taskId?: string): Omit<LandingRead, 'remoteMoved' | 'unconfirmed'> {
+  read(
+    projectId: string,
+    taskId?: string,
+  ): Omit<LandingRead, 'repository' | 'remoteMoved' | 'unconfirmed'> {
     const rows = this.store.db
       .prepare(
         `SELECT body FROM landings WHERE project_id=?${taskId ? ' AND task_id=?' : ''} ORDER BY started_at DESC,id DESC LIMIT ${MAX_LANDINGS_READ}`,

@@ -335,7 +335,12 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         await page.getByRole('textbox', { name: /^Checks/ }).fill('node --test');
         await save.click();
         await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
+        const elsewhere = page.getByText('This window did not start the controller', {
+          exact: false,
+        });
+        await expect(elsewhere).toHaveCount(0);
         await level('Merge The').check();
+        await expect(elsewhere).toBeVisible();
         await save.click();
         const ask = page.getByRole('alertdialog', { name: /no person reads them first/ });
         await expect(ask.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();

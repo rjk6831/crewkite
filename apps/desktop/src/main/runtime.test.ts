@@ -33,6 +33,7 @@ import {
 import { CommandSchema, DEFAULT_LANDING_POLICY } from '@crewkite/contracts';
 import { programName } from '@crewkite/testkit/program';
 import {
+  connectionNotice,
   DesktopController,
   IncompatibleController,
   offlineNotice,
@@ -291,7 +292,16 @@ test('the controller this app starts lets its window switch merging on, and no o
     await desktop.close();
     rmSync(home, { recursive: true, force: true });
   });
+  assert.equal(desktop.startedHere, false);
   let window = await desktop.connect();
+  assert.equal(desktop.startedHere, true);
+  // A second window finds this controller and did not start it.
+  const other = open();
+  const attached = await other.connect();
+  assert.equal(other.startedHere, false);
+  assert.equal((await attached.snapshot()).projects.length, 1);
+  await other.close();
+  assert.equal(desktop.startedHere, true);
   const script = await connectController({ ...readControllerEndpoint(home), actor: ACTOR });
   t.after(() => script.close());
   const { projects } = await script.snapshot();
@@ -460,6 +470,18 @@ test('a launch that finds the profile in use says which CrewKite holds it', asyn
     await new Promise((closed) => server.close(closed));
     assert.equal(outcome, row.outcome, `schema ${row.schema}, record ${row.record}`);
   }
+});
+
+test('the connection notice says when another program started the controller', () => {
+  const connected = { kind: 'connection', state: 'connected', reconnectAvailable: false };
+  assert.deepEqual(connectionNotice('connected', true), connected);
+  assert.deepEqual(connectionNotice('connected', false), { ...connected, startedElsewhere: true });
+  for (const state of ['connecting', 'offline'] as const)
+    assert.deepEqual(connectionNotice(state, false), {
+      kind: 'connection',
+      state,
+      reconnectAvailable: state === 'offline',
+    });
 });
 
 test('the offline notice carries a reason only for the older controller refusal', () => {

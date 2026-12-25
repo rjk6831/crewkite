@@ -19,13 +19,13 @@ I tested it against throwaway repositories with a scripted model and a pretend G
 1. Open Settings > Project > Landing and pick a level.
 2. Name at least one check, such as `pnpm test`. It runs on the exact commit that would go out, after the thread's own checks. Commands with shell syntax are refused.
 3. Fill in May land with the folders where you would accept a change you have not read. Start narrow, such as `docs/**` or `src/reports/**`.
-4. Save. Merge and deploy ask once more before they are saved. The question lists the rules you agree to.
+4. Save. Merge and deploy ask once more before they are saved. The question names the repository and lists the rules you agree to.
 
 Merge and deploy count until you quit CrewKite. After each start, open Settings > Project > Landing, read the rules and choose Confirm these rules. Until then nothing lands in that project, and a thread with a finished change says so. [Who can loosen the rules](#who-can-loosen-the-rules) explains why.
 
 A check runs code that nobody has read yet, and it runs as you. That code can read your files and use every sign-in on this computer, `gh` included. The review and the rules come first, but neither is a sandbox. Turn landing on where you would run a model's code unread.
 
-The rules hold for the repository the remote names when you save them. If the remote points at another repository later, every landing is held until you save the rules again.
+The rules hold for the repository the remote names when you save them. If the remote points at another repository later, every landing is held until you save the rules again. If it changes while the question is open, the save is refused, because you agreed to the repository the question named.
 
 From a terminal:
 
@@ -65,7 +65,7 @@ When a check fails or the review finds something, CrewKite asks the crew's fixer
 These rules have no switch:
 
 - Files and folders whose names start with a dot, CI workflows, Git hooks, and instruction files that coding agents read
-- What the checks run: test, lint and build settings and the files they load, scripts in `package.json`, and the scripts, local actions and modules that your checks, your workflows and your build files name. CrewKite reads those names on the base, where the change cannot edit them, and follows them from script to script.
+- What the checks run: test, lint and build settings and the files they load, scripts in `package.json`, and the scripts, local actions and modules that your checks, your workflows and your build files name. A tool that is a package of the project counts too when a check calls it by its package or program name, as `npx acme-check` does, or when a lint or test setting loads it. For such a package CrewKite holds the files its `package.json` names as programs and entry points. CrewKite reads all these names on the base, where the change cannot edit them, and follows them from script to script.
 - A package that is added, removed or renamed, and any field of a `package.json` that may change what an install or a check runs, such as its version, programs and entry points. An install links a package of the project under its name, so a new name can put it where a test tool was.
 - Deploy settings, container files, infrastructure folders and database migrations
 - Text shaped like a key or a password, and files with the names keys are kept under. A key that one commit added and a later one removed still counts, because both commits would be pushed.
@@ -109,7 +109,7 @@ Stop is read again right before each write. A write that has already left this c
 
 A model's shell and your own checks run as you, so they can call the same command line you do. Tighter rules, Stop and Pause work from anywhere at any time. Letting more through does not:
 
-- Where changes may merge or deploy, only the CrewKite window can loosen the rules, start a landing or resume. The window marks each of these requests with a secret that it shares with its controller alone. The secret is in no file, and a terminal has none. If you started the controller yourself, no window has it either, and CrewKite asks you to quit and open the app.
+- Where changes may merge or deploy, only the CrewKite window can loosen the rules, start a landing or resume. The window marks each of these requests with a secret that it shares with its controller alone. The secret is in no file, and a terminal has none. If you started the controller yourself, no window has it either, and CrewKite asks you to quit and open the app. When a window finds a controller that it did not start, the Landing settings say so wherever changes may merge, because the program that started it may have given its own yes.
 - Rules that let changes merge count once you confirm them in the window. CrewKite keeps that yes in the memory of the controller it started, for exactly those rules, and in no file. Tighter rules keep the yes, wherever they come from.
 - At the lower levels a terminal can do it while no turn, check, preview or other command of a project runs. The window does not have to wait.
 
@@ -131,5 +131,6 @@ Settings > Project > Landing lists the last landings with every step, the commit
 - A change to the database that loosens a level below merge. The most it can reach is an open pull request.
 - A model that runs `git push` or `gh` itself. A coding client with a shell runs as you, and under Allow all the Anthropic client has no sandbox. Branch protection on GitHub is the boundary that holds there. Keep Allow all off in projects that merge on their own.
 - A script name that is put together while a check runs, or that sits in a language CrewKite does not follow. Add such files under Waits for you.
-- Ordinary source that a check program imports. CrewKite holds the programs and the settings files, and the files those name to run or to load. Past that is the code the checks are there to judge, so holding it would hold most changes. If a helper of your tests sits in a source folder, add it under Waits for you.
+- A tool of the project that is not called by its path or as a package of `package.json`. CrewKite does not follow a program that `pyproject.toml` declares, or one that `cargo run -p` or `cargo run --bin` picks. Add the tool's folder under Waits for you.
+- Ordinary source that a check program imports. CrewKite holds the programs and the settings files, and the files those name to run or to load. Past that is the code the checks are there to judge, so holding it would hold most changes. The same goes for what a `conftest.py` imports, and for the other files of a tool package behind its programs and entry points. If a helper of your tests or a tool of yours sits in a source folder, add it under Waits for you.
 - Text that misleads the reviewer. That is why a clean review is needed and never enough.

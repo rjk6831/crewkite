@@ -208,18 +208,17 @@ export const rulesLine = ({
     `Changed tests: ${waits(tests)}`,
     `Dependencies: ${waits(dependencies)}`,
     `Scheduled runs: ${scheduled ? 'may land' : 'do not land'}`,
-    `At most ${limits.perDay} a day, each up to ${limits.files} files and ${limits.lines.toLocaleString('en-US')} lines.`,
+    `At most ${limits.perDay} a day, each up to ${limits.files} files, ${limits.lines.toLocaleString('en-US')} lines, ${limits.repairs} repairs and ${limits.minutes} minutes`,
+    `Usage kept: ${limits.usageLeft}%.`,
   ].join('. ');
 
 /**
- * What the person agrees to by saving a level that merges. Null for one that does not.
- * `repository` is the one the remote names now, where that is known.
+ * What the person agrees to by saving a level that merges. Null for one that does not. The policy
+ * carries the repository its remote names now, which the controller then holds the save to.
  */
-export function confirmation(
-  policy: LandingPolicy,
-  repository: GitHubRepository | null,
-): string | null {
+export function confirmation(policy: LandingPolicy): string | null {
   if (!landingReaches(policy.level, 'merge')) return null;
+  const { repository } = policy;
   const where = repository ? repositoryName(repository) : policy.remote;
   const then =
     policy.level === 'deploy' ? ` ${policy.workflow} then runs with whatever it can reach.` : '';

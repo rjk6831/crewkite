@@ -48,21 +48,24 @@ test('the form names the first rule to correct', () => {
 test('only a level that merges asks for a yes, and a deploy names its workflow', () => {
   for (const { id } of LEVELS)
     assert.equal(
-      confirmation({ ...policy, level: id }, null) !== null,
+      confirmation({ ...policy, level: id }) !== null,
       id === 'merge' || id === 'deploy',
       id,
     );
-  const says = confirmation(policy, { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' });
+  const says = confirmation({
+    ...policy,
+    repository: { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' },
+  });
   assert.match(says ?? '', /^Changes a model wrote go into main on crew-kite\/demo-shop with your/);
   assert.match(says ?? '', /release\.yml then runs with whatever it can reach\./);
   assert.match(says ?? '', /Your own checks run that code as you/);
-  assert.match(confirmation(policy, null) ?? '', /go into main on origin with your/);
+  assert.match(confirmation(policy) ?? '', /go into main on origin with your/);
 });
 
 test('the question names the rules it is about', () => {
   assert.equal(
     rulesLine(policy),
-    'May land: src/**, docs. Your paths that wait: none. Your checks: pnpm verify. Reviewer: a provider that wrote none of the change. Changed tests: wait. Dependencies: wait. Scheduled runs: do not land. At most 5 a day, each up to 40 files and 1,000 lines.',
+    'May land: src/**, docs. Your paths that wait: none. Your checks: pnpm verify. Reviewer: a provider that wrote none of the change. Changed tests: wait. Dependencies: wait. Scheduled runs: do not land. At most 5 a day, each up to 40 files, 1,000 lines, 2 repairs and 60 minutes. Usage kept: 20%.',
   );
   const looser = { ...policy, allow: [], checks: [], hold: ['src/billing'], reviewer: 'any' };
   assert.equal(
@@ -72,7 +75,7 @@ test('the question names the rules it is about', () => {
       dependencies: 'allow',
       scheduled: true,
     } as LandingPolicy),
-    'May land: any path. Your paths that wait: src/billing. Your checks: only what the thread has. Reviewer: any provider. Changed tests: may land. Dependencies: may land. Scheduled runs: may land. At most 5 a day, each up to 40 files and 1,000 lines.',
+    'May land: any path. Your paths that wait: src/billing. Your checks: only what the thread has. Reviewer: any provider. Changed tests: may land. Dependencies: may land. Scheduled runs: may land. At most 5 a day, each up to 40 files, 1,000 lines, 2 repairs and 60 minutes. Usage kept: 20%.',
   );
 });
 

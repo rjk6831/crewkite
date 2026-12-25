@@ -368,6 +368,7 @@ export function SettingsPage({
                 key={projectId}
                 source={workspace.source}
                 projectId={projectId}
+                startedElsewhere={workspace.startedElsewhere}
                 onOpenThread={onOpenThread}
               />
             )}

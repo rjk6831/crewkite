@@ -8,6 +8,14 @@ import { git, landingWorld, SUM, writes } from './landing-test-support.ts';
 const timeout = 60_000;
 const CHANGE = [writes({ 'src/total.mjs': SUM })];
 type World = Awaited<ReturnType<typeof landingWorld>>;
+const LIMITS = {
+  repairs: 2,
+  minutes: 60,
+  perDay: 5,
+  files: 40,
+  lines: 1000,
+  usageLeft: 20,
+};
 
 /** Runs a landing to its wait on GitHub, does `act`, and lets it look again. */
 async function atChecks(w: World, act: () => unknown) {
@@ -21,37 +29,34 @@ async function atChecks(w: World, act: () => unknown) {
 }
 const merges = (w: World) => w.writes().filter(({ method }) => method === 'PUT').length;
 
-test('anything the person does while a landing waits ends it before the merge', {
-  timeout,
-}, async (t) => {
-  for (const [name, act, state, reason] of [
-    [
-      'stop',
-      (w: World) => w.command('StopLanding', { taskId: w.taskId }),
-      'stopped',
-      /^You stopped it\.$/,
-    ],
-    [
-      'pause',
-      (w: World) => w.command('PauseLanding', { projectId: null }),
-      'held',
-      /^You paused landing\.$/,
-    ],
-    [
-      'tighter rules',
-      (w: World) => w.save({ ...w.policy, level: 'pull-request' }),
-      'held',
-      /^The landing rules changed while this ran\.$/,
-    ],
-    ['a message', (w: World) => w.send('Wait, use cents.'), 'held', /^You wrote in the thread\./],
-  ] as const) {
+for (const [name, act, state, reason] of [
+  [
+    'a stop',
+    (w: World) => w.command('StopLanding', { taskId: w.taskId }),
+    'stopped',
+    /^You stopped it\.$/,
+  ],
+  [
+    'a pause',
+    (w: World) => w.command('PauseLanding', { projectId: null }),
+    'held',
+    /^You paused landing\.$/,
+  ],
+  [
+    'tighter rules',
+    (w: World) => w.save({ ...w.policy, level: 'pull-request' }),
+    'held',
+    /^The landing rules changed while this ran\.$/,
+  ],
+  ['a message', (w: World) => w.send('Wait, use cents.'), 'held', /^You wrote in the thread\./],
+] as const)
+  test(`${name} ends a waiting landing before its merge`, { timeout }, async (t) => {
     const w = await landingWorld(t, { builder: CHANGE });
     const landing = await atChecks(w, () => assert.equal(act(w).outcome, 'applied', name));
     assert.equal(landing.state, state, name);
     assert.match(landing.reason ?? '', reason, name);
     assert.equal(merges(w), 0, name);
-  }
-});
+  });
 
 /** Runs a landing up to its last look at GitHub, does `act` there, and lets the merge go on. */
 async function atLastLook(w: World, part: string, nth: number, act: () => unknown) {
@@ -88,37 +93,42 @@ test('a stop during the very last read is seen before the merge goes out', {
   assert.equal(w.hub().pulls[0].state, 'open');
 });
 
-test('the last look reads the reviews, the required checks and the base once more', {
-  timeout,
-}, async (t) => {
-  for (const [name, change, reason] of [
-    [
-      'changes requested',
-      { reviews: [{ user: { login: 'dana' }, state: 'CHANGES_REQUESTED' }] },
-      /^dana asked for changes on the pull request\.$/,
-    ],
-    ['nothing required any more', { required: [] }, /^GitHub requires no check on the branch/],
-    [
-      'a required check that turned red',
-      { checks: { '*': [{ name: 'verify', conclusion: 'failure' }] } },
-      /^verify failed on GitHub\. The rules allow no repair\.$/,
-    ],
-    [
-      'a required check GitHub skipped',
-      { checks: { '*': [{ name: 'verify', conclusion: 'skipped' }] } },
-      /^GitHub counts verify as green, but it did not run to a pass on this commit\./,
-    ],
-  ] as const) {
+for (const [name, change, reason] of [
+  [
+    'a request for changes',
+    { reviews: [{ user: { login: 'dana' }, state: 'CHANGES_REQUESTED' }] },
+    /^dana asked for changes on the pull request\.$/,
+  ],
+  [
+    'a base that requires nothing any more',
+    { required: [] },
+    /^GitHub requires no check on the branch/,
+  ],
+  [
+    'a required check that turned red',
+    { checks: { '*': [{ name: 'verify', conclusion: 'failure' }] } },
+    /^verify failed on GitHub\. The rules allow no repair\.$/,
+  ],
+  [
+    'a required check GitHub skipped',
+    { checks: { '*': [{ name: 'verify', conclusion: 'skipped' }] } },
+    /^GitHub counts verify as green, but it did not run to a pass on this commit\./,
+  ],
+] as const)
+  test(`the last look before the merge sees ${name}`, { timeout }, async (t) => {
     const w = await landingWorld(t, {
       builder: CHANGE,
       policy: { limits: { ...LIMITS, repairs: 0 } },
     });
     const landing = await atLastLook(w, ...PULL, () => w.hub(change as never));
-    assert.equal(landing.state, 'held', name);
-    assert.match(landing.reason ?? '', reason, name);
-    assert.equal(merges(w), 0, name);
-  }
+    assert.equal(landing.state, 'held');
+    assert.match(landing.reason ?? '', reason);
+    assert.equal(merges(w), 0);
+  });
 
+test('a base that moves during the last look goes into the change before the merge', {
+  timeout,
+}, async (t) => {
   const w = await landingWorld(t, { builder: CHANGE });
   let moved = '';
   const landing = await atLastLook(w, ...PULL, () => {
@@ -130,37 +140,31 @@ test('the last look reads the reviews, the required checks and the base once mor
   assert.equal(merges(w), 1);
 });
 
-test('GitHub has the last word: every rule or person there that says no holds the merge', {
-  timeout,
-}, async (t) => {
-  for (const [name, act, reason] of [
-    [
-      'changes requested',
-      (w: World) => w.hub({ reviews: [{ user: { login: 'dana' }, state: 'CHANGES_REQUESTED' }] }),
-      /^dana asked for changes on the pull request\.$/,
-    ],
-    ['nothing required', (w: World) => w.hub({ required: [] }), /requires? /],
-    [
-      'a required check that was skipped',
-      (w: World) => w.hub({ checks: { '*': [{ name: 'verify', conclusion: 'skipped' }] } }),
-      /^GitHub counts verify as green, but it did not run to a pass on this commit\./,
-    ],
-    [
-      'a review required',
-      (w: World) => w.hub({ mergeable: 'blocked' }),
-      /^GitHub's rules on main want something this landing cannot give/,
-    ],
-    [
-      'closed',
-      (w: World) => w.hub({ pulls: w.hub().pulls.map((pull) => ({ ...pull, state: 'closed' })) }),
-      /^Pull request #7 is not open\.$/,
-    ],
-    [
-      'a check that some account posted',
-      (w: World) => w.hub({ checks: { '*': [] } }),
-      /minutes\.$/,
-    ],
-  ] as const) {
+for (const [name, act, reason] of [
+  [
+    'a request for changes',
+    (w: World) => w.hub({ reviews: [{ user: { login: 'dana' }, state: 'CHANGES_REQUESTED' }] }),
+    /^dana asked for changes on the pull request\.$/,
+  ],
+  ['a base that requires nothing', (w: World) => w.hub({ required: [] }), /requires? /],
+  [
+    'a required check that was skipped',
+    (w: World) => w.hub({ checks: { '*': [{ name: 'verify', conclusion: 'skipped' }] } }),
+    /^GitHub counts verify as green, but it did not run to a pass on this commit\./,
+  ],
+  [
+    'a review required',
+    (w: World) => w.hub({ mergeable: 'blocked' }),
+    /^GitHub's rules on main want something this landing cannot give/,
+  ],
+  [
+    'a closed pull request',
+    (w: World) => w.hub({ pulls: w.hub().pulls.map((pull) => ({ ...pull, state: 'closed' })) }),
+    /^Pull request #7 is not open\.$/,
+  ],
+  ['a check that no app posted', (w: World) => w.hub({ checks: { '*': [] } }), /minutes\.$/],
+] as const)
+  test(`GitHub has the last word on ${name}`, { timeout }, async (t) => {
     const w = await landingWorld(t, {
       builder: CHANGE,
       policy: { limits: { ...LIMITS, minutes: 5 } },
@@ -169,8 +173,7 @@ test('GitHub has the last word: every rule or person there that says no holds th
     assert.equal(landing.state, 'held', name);
     assert.match(landing.reason ?? '', reason, name);
     assert.equal(merges(w), 0, name);
-  }
-});
+  });
 
 test('a commit someone else pushed to the branch is never merged', { timeout }, async (t) => {
   const w = await landingWorld(t, { builder: CHANGE });
@@ -333,12 +336,3 @@ test('a thread the person kept out starts no landing by itself', { timeout }, as
   assert.deepEqual(w.landings(), []);
   assert.deepEqual(w.writes(), []);
 });
-
-const LIMITS = {
-  repairs: 2,
-  minutes: 60,
-  perDay: 5,
-  files: 40,
-  lines: 1000,
-  usageLeft: 20,
-};

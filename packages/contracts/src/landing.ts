@@ -51,15 +51,18 @@ export const LandingLimitsSchema = z.strictObject({
   usageLeft: z.number().int().min(0).max(90),
 });
 
+const remote = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
+
 export const LandingPolicySchema = z
   .strictObject({
     level: LandingLevelSchema,
     /** The one remote and branch a landing may push toward. */
-    remote: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/),
+    remote,
     base: branch,
     /**
      * The GitHub repository the remote named when the person saved these rules. The controller
-     * fills it in, and a remote that names another one since holds every landing.
+     * fills it in, and a remote that names another one since holds every landing. A save that
+     * confirms a level that merges carries the one its question named, and has to match.
      */
     repository: GitHubRepositorySchema.nullable(),
     /** Where a change may land. Empty allows any path the fixed rules do not hold. */
@@ -254,6 +257,8 @@ export const ReadLandingPayloadSchema = z.strictObject({
   projectId: id('prj'),
   /** Only this thread's landings. */
   taskId: id('tsk').optional(),
+  /** The remote to look up in place of the one in the rules, for rules not saved yet. */
+  remote: remote.optional(),
 });
 /** The most landings one read returns, newest first. */
 export const MAX_LANDINGS_READ = 20;
@@ -271,6 +276,8 @@ export const LandingReadSchema = z.strictObject({
    * saves them in the app's window, and only until the controller stops.
    */
   unconfirmed: line.nullable(),
+  /** The GitHub repository the remote names now, or null when it names none. */
+  repository: GitHubRepositorySchema.nullable(),
   /** Why the remote no longer fits the rules, or null. Saving them again takes the remote as it is. */
   remoteMoved: line.nullable(),
   landings: z

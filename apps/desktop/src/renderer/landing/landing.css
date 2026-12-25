@@ -89,6 +89,9 @@
   color: var(--text-dim);
   overflow-wrap: anywhere;
 }
+.ld-elsewhere {
+  margin-bottom: var(--space-7);
+}
 .st-row.ld-again {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-5);

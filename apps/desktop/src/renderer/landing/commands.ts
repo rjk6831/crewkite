@@ -17,16 +17,19 @@ import { read, run, type ThreadSource } from '../thread/commands.ts';
 export const readLanding = (
   source: ThreadSource,
   projectId: string,
-  taskId?: string,
+  remote?: string,
 ): Promise<LandingRead> =>
   read(
     source,
     'ReadLanding',
-    ReadLandingPayloadSchema.parse({ projectId, ...(taskId ? { taskId } : {}) }),
+    ReadLandingPayloadSchema.parse({ projectId, ...(remote ? { remote } : {}) }),
     LandingReadSchema,
   );
 
-/** `confirm` says the person read what a level that merges does. */
+/**
+ * `confirm` says the person read what a level that merges does. The policy then names the
+ * repository that they read, and the controller refuses it when the remote names another by now.
+ */
 export const saveLanding = (
   source: ThreadSource,
   projectId: string,

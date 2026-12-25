@@ -140,6 +140,7 @@ export function landingPreview(
       updatedAt: shown ? time(-200) : null,
       paused,
       unconfirmed,
+      repository: repo,
       remoteMoved: null,
       landings: landings.map((landing) => ({ landing, events: events(landing) })),
     } satisfies LandingRead & { kind: 'landing' },

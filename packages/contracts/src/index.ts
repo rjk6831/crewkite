@@ -1802,6 +1802,8 @@ export const DesktopNoticeSchema = z.discriminatedUnion('kind', [
     reconnectAvailable: z.boolean(),
     /** Why the desktop stays offline when the cause is one the person can act on. */
     reason: z.string().min(1).max(200).optional(),
+    /** True when another program started the controller this window is connected to. */
+    startedElsewhere: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal('history-gap'), after: CursorSchema }),
   /** `command` names the first held change, so the window can say which one has no answer. */

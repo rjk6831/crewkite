@@ -306,18 +306,19 @@ export class LandingService {
     }
   }
 
-  private read({ projectId, taskId }: Payload<'ReadLanding'>): CommandResult {
+  private read({ projectId, taskId, remote }: Payload<'ReadLanding'>): CommandResult {
     if (!this.deps.store.get('project', projectId)) return NO_PROJECT;
-    return this.answer(projectId, taskId);
+    return this.answer(projectId, taskId, remote);
   }
 
-  private answer(projectId: string, taskId?: string): CommandResult {
+  private answer(projectId: string, taskId?: string, remote?: string): CommandResult {
     const read = this.records.read(projectId, taskId);
     const saved = read.updatedAt !== null;
-    const repository = this.repositoryOf(projectId, read.policy.remote);
+    const now = this.repositoryOf(projectId, read.policy.remote);
     const shown: LandingRead = {
       ...read,
-      policy: saved ? read.policy : { ...read.policy, repository },
+      policy: saved ? read.policy : { ...read.policy, repository: now },
+      repository: remote ? this.repositoryOf(projectId, remote) : now,
       unconfirmed: this.unconfirmed(projectId, read.policy),
       remoteMoved:
         saved && landingReaches(read.policy.level, 'pull-request')
@@ -335,7 +336,7 @@ export class LandingService {
   /** Why the remote no longer names the repository the rules were saved for, or null. */
   private moved(projectId: string, { remote, repository }: LandingPolicy): string | null {
     const now = this.repositoryOf(projectId, remote);
-    if (now && repository ? sameRepository(now, repository) : now === repository) return null;
+    if (same(now, repository)) return null;
     return `${remote} names ${named(now)} now, and these rules were saved for ${named(repository)}. Save them again to land there.`;
   }
 
@@ -367,6 +368,12 @@ export class LandingService {
           `This lets changes ${policy.level === 'deploy' ? 'merge and deploy' : 'merge'} with no person reading them. Confirm it to save.`,
         );
     }
+    // The yes is for the repository the question named. The remote can move while it stands open.
+    if (merges && confirm === 'explicit' && !same(policy.repository, asked.repository))
+      return blocked(
+        'landing-repository-changed',
+        `${policy.remote} names ${named(policy.repository)} now, and you were asked about ${named(asked.repository)}. Nothing was saved. Look at the remote, then save again.`,
+      );
     // Tighter rules stand on the yes that the ones before them had, wherever they come from.
     const agreed =
       merges &&
@@ -1680,6 +1687,8 @@ const named = (repository: GitHubRepository | null) =>
   repository
     ? `${repository.host === 'github.com' ? '' : `${repository.host}/`}${repository.owner}/${repository.name}`
     : 'no GitHub repository';
+const same = (left: GitHubRepository | null, right: GitHubRepository | null) =>
+  left && right ? sameRepository(left, right) : left === right;
 /** A write that went out and has no result on record. */
 const unsettled = ({ state }: RemoteEffect) => state === 'sent' || state === 'unknown';
 const ownWrite = (landing: Landing, { confirmation }: RemoteEffect) =>

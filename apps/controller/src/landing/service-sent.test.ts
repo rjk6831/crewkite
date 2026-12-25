@@ -29,29 +29,29 @@ async function whileMerging(w: World, act: () => unknown) {
   return end;
 }
 
-test('a merge that was out when the person stopped it is recorded, counted and can be undone', {
-  timeout,
-}, async (t) => {
-  for (const [name, act, state, reason] of [
-    [
-      'stop',
-      (w: World) => w.command('StopLanding', { taskId: w.taskId }),
-      'stopped',
-      /^You stopped it\. Pull request #7 had merged into main already, at [0-9a-f]{7}\.$/,
-    ],
-    [
-      'pause',
-      (w: World) => w.command('PauseLanding', { projectId: null }),
-      'held',
-      /^You paused landing\. Pull request #7 had merged into main already/,
-    ],
-    [
-      'other rules',
-      (w: World) => w.save({ ...w.policy, hold: ['src/billing'] }),
-      'held',
-      /^The landing rules changed while this ran\. Pull request #7 had merged into main already/,
-    ],
-  ] as const) {
+for (const [name, act, state, reason] of [
+  [
+    'a stop',
+    (w: World) => w.command('StopLanding', { taskId: w.taskId }),
+    'stopped',
+    /^You stopped it\. Pull request #7 had merged into main already, at [0-9a-f]{7}\.$/,
+  ],
+  [
+    'a pause',
+    (w: World) => w.command('PauseLanding', { projectId: null }),
+    'held',
+    /^You paused landing\. Pull request #7 had merged into main already/,
+  ],
+  [
+    'a change of the rules',
+    (w: World) => w.save({ ...w.policy, hold: ['src/billing'] }),
+    'held',
+    /^The landing rules changed while this ran\. Pull request #7 had merged into main already/,
+  ],
+] as const)
+  test(`a merge that was out before ${name} is recorded, counted and can be undone`, {
+    timeout,
+  }, async (t) => {
     const w = await landingWorld(t, {
       builder: CHANGE,
       policy: { level: 'deploy', workflow: 'release.yml' },
@@ -74,8 +74,7 @@ test('a merge that was out when the person stopped it is recorded, counted and c
     const undo = await w.undo({ landingId: landing.id, confirm: 'explicit' });
     assert.equal(undo.outcome, 'applied', undo.next);
     assert.equal(git(w.bare, 'rev-parse', `${w.hub().pulls[1].branch}^{tree}`), before, name);
-  }
-});
+  });
 
 test('the base is still watched after a stop, and a red check pauses the project', {
   timeout,

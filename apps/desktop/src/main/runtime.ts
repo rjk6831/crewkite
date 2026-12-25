@@ -226,6 +226,17 @@ const controllerEnvironment = (given: NodeJS.ProcessEnv) =>
 
 export class IncompatibleController extends Error {}
 
+/** The notice for a state of the connection, which says when another program started the controller. */
+export const connectionNotice = (
+  state: Extract<DesktopNotice, { kind: 'connection' }>['state'],
+  startedHere: boolean,
+): DesktopNotice => ({
+  kind: 'connection',
+  state,
+  reconnectAvailable: state === 'offline',
+  ...(state === 'connected' && !startedHere ? { startedElsewhere: true } : {}),
+});
+
 /** The offline notice for a failed connect. Only this refusal gives a reason the person can act on. */
 export const offlineNotice = (error: unknown): DesktopNotice => ({
   kind: 'connection',
@@ -391,7 +402,7 @@ export class DesktopController {
     return client;
   }
   private start(): Promise<void> {
-    if (this.child && this.child.exitCode === null && this.child.signalCode === null)
+    if (this.startedHere)
       return Promise.reject(new Error('The owned controller is still starting.'));
     const child = spawn(this.paths.node, [this.paths.controller], {
       cwd: this.paths.root,
@@ -420,6 +431,10 @@ export class DesktopController {
     return waitForController(child, this.paths.mode, () => {
       if (this.child === child) this.onLateReady?.();
     });
+  }
+  /** Whether the controller this app started still runs. A home has one controller at a time. */
+  get startedHere(): boolean {
+    return !!this.child && this.child.exitCode === null && this.child.signalCode === null;
   }
   resetClient() {
     this.client?.close();

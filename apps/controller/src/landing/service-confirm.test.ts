@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { LandingPolicy } from '@crewkite/contracts';
-import { landingWorld, SUM, writes } from './landing-test-support.ts';
+import { git, landingWorld, SUM, writes } from './landing-test-support.ts';
 
 // Rules that let changes merge count once the person saved them in the window of the app that runs
 // this controller. The database is a file that every program of this person can write, so nothing
@@ -86,6 +86,51 @@ test('the rules of an earlier yes do not count again once the person lowered the
   plant(w, agreed);
   assert.match(read(w).unconfirmed ?? '', ASKS);
   assert.match(await waits(w), ASKS);
+});
+
+test('a yes counts for the repository its question named and for no other', {
+  timeout,
+}, async (t) => {
+  const w = await landingWorld(t, { builder: CHANGE, policy: { level: 'pull-request' } });
+  const answer = (repository: LandingPolicy['repository'], fromWindow = true) =>
+    w.command(
+      'SetLandingPolicy',
+      {
+        projectId: w.project.id,
+        policy: { ...w.policy, level: 'merge', repository },
+        confirm: 'explicit',
+      },
+      fromWindow,
+    );
+  const asked = read(w).repository;
+  assert.deepEqual(asked, { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' });
+  // The question stands open, and the remote moves under it.
+  git(w.root, 'remote', 'set-url', 'origin', 'https://github.com/someone/else.git');
+  const refused = answer(asked);
+  assert.equal(refused.reason, 'landing-repository-changed');
+  assert.match(
+    refused.next ?? '',
+    /^origin names someone\/else now, and you were asked about crew-kite\/demo-shop\. Nothing was saved\./,
+  );
+  assert.equal(answer(null).reason, 'landing-repository-changed');
+  assert.equal(read(w).policy.level, 'pull-request');
+  assert.deepEqual(read(w).policy.repository, asked);
+
+  const moved = read(w).repository;
+  assert.deepEqual(moved, { host: 'github.com', owner: 'someone', name: 'else' });
+  assert.equal(answer(moved).outcome, 'applied');
+  assert.equal(read(w).unconfirmed, null);
+  // The same rules confirmed again are held to it as well.
+  assert.equal(answer(asked).reason, 'landing-repository-changed');
+  // GitHub takes a name in any case, and so does the answer.
+  assert.equal(answer({ host: 'github.com', owner: 'Someone', name: 'Else' }).outcome, 'applied');
+
+  // Another remote is looked up before its question is asked.
+  git(w.root, 'remote', 'add', 'fork', 'https://github.com/dana/demo-shop.git');
+  const { data } = w.command('ReadLanding', { projectId: w.project.id, remote: 'fork' });
+  assert(data?.kind === 'landing');
+  assert.deepEqual(data.repository, { host: 'github.com', owner: 'dana', name: 'demo-shop' });
+  assert.equal(data.policy.remote, 'origin');
 });
 
 test('tighter rules from a terminal keep the yes, and any other hand on them ends it', {
