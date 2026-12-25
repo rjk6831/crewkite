@@ -204,7 +204,7 @@ import {
   limitPolicy,
   type PolicyLimit,
 } from './adapter.ts';
-import { AWAY_CONTEXT, AWAY_REPLY, type Away, type CutOff } from './away.ts';
+import { AWAY_REPLY, type Away, awayContext, type CutOff, withoutCommands } from './away.ts';
 import type { ChangeCommandHost } from './change-commands.ts';
 import * as changeCommands from './change-commands.ts';
 import * as review from './change-review.ts';
@@ -1310,7 +1310,7 @@ export class ChatService {
       if (live.taskId !== taskId || live.finished) continue;
       const applied = limitPolicy(
         { policy: live.policy, grants: live.grants },
-        launchPolicy(thread, live.role, live.route),
+        this.policyNow(thread, live.role, live.route),
       );
       if (
         applied.policy !== live.applied.policy ||
@@ -5031,21 +5031,23 @@ export class ChatService {
     const work = join(this.deps.home, 'chat', task.id, 'turns', turn.id);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     if (turn.handoffFrom) this.takeHandoff(task);
-    const { policy: permissionPolicy, grants: permissionGrants } = launchPolicy(
+    const route = grantRoute(turn);
+    const { policy: permissionPolicy, grants: permissionGrants } = this.policyNow(
       thread,
       turn.role,
-      grantRoute(turn),
+      route,
     );
+    const away = writesScratch(turn.role) && !!this.deps.away?.current();
+    // The thread lets commands run, and this client can hold them in its own sandbox.
+    const confined =
+      away && family === 'openai' && coversCommands(launchPolicy(thread, turn.role, route));
     const framing = isolated
       ? retryCount
         ? 'Read only. Return only the Findings: N line requested in the message.'
         : this.reviewBrief(turn, project.name, directory, root, thread)
       : this.context(turn, project.name, directory, root, thread, history, notes, section ?? '');
     // Only a turn that writes can ask for something the person would have to allow.
-    const systemContext =
-      writesScratch(turn.role) && this.deps.away?.current()
-        ? `${framing}\n\n${AWAY_CONTEXT}`
-        : framing;
+    const systemContext = away ? `${framing}\n\n${awayContext(confined)}` : framing;
     const localPlan =
       planning && family === 'local' && !this.plans.isReportTurn(turn)
         ? {
@@ -5161,6 +5163,7 @@ export class ChatService {
             },
           }
         : {}),
+      ...(confined ? { confined } : {}),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: googleApi
@@ -5368,7 +5371,13 @@ export class ChatService {
     if (!open || !deny) return false;
     live.permissions.delete(requestId);
     live.answered.set(requestId, 'away');
-    this.deps.away?.refused(live.taskId, permissionKind(live, open) ?? null, open.question);
+    // Clients ask "Run this command?" for all of them, so the title says which one it was.
+    const title = live.calls.get(open.callId ?? '')?.title;
+    this.deps.away?.refused(
+      live.taskId,
+      permissionKind(live, open) ?? null,
+      title && !open.question.includes(title) ? `${open.question} ${title}` : open.question,
+    );
     const respond = () =>
       this.call(() => live.handle?.respondPermission(requestId, deny.id, AWAY_REPLY));
     if (live.handle) respond();
@@ -5376,9 +5385,15 @@ export class ChatService {
     return true;
   }
 
-  /** The person just went away. What waits for their answer is refused, checks included. */
-  refuseOpenAsks() {
-    if (this.closed || !this.deps.away?.current()) return;
+  /**
+   * The person just went away or is back. Every running turn hears what it may do from now on, and
+   * while they are away what waits for their answer is refused, checks included.
+   */
+  awayChanged() {
+    if (this.closed) return;
+    for (const taskId of new Set([...this.live.values()].map((live) => live.taskId)))
+      this.applyPolicy(taskId);
+    if (!this.deps.away?.current()) return;
     for (const live of this.live.values())
       if (!live.finished)
         for (const requestId of [...live.permissions.keys()]) this.refuseAsk(live, requestId);
@@ -5433,6 +5448,12 @@ export class ChatService {
     return `Asked because you allowed ${KIND_WORDS[kind]} on ${where}. Each provider and sign-in asks for itself.`;
   }
 
+  /** What a turn may do without asking, as the thread stands and with nobody here if that is so. */
+  private policyNow(thread: ChatThread, role: ChatTurn['role'], route: ChatGrantRoute) {
+    const limit = launchPolicy(thread, role, route);
+    return this.deps.away?.current() ? withoutCommands(limit) : limit;
+  }
+
   /**
    * The allow option CrewKite picks for an open ask, or null when the person decides. Balanced
    * answers edits inside the scratch copy and read-only commands, whatever the thread allows.
@@ -5453,7 +5474,8 @@ export class ChatService {
     const allow = open?.options.find((option) => option.kind === 'allow-once');
     if (!open || !allow || !writesScratch(live.role)) return null;
     const balanced = thread.flightMode === 'balanced';
-    const policy = thread.permissionPolicy;
+    const day = { policy: thread.permissionPolicy, grants: [] };
+    const { policy } = this.deps.away?.current() ? withoutCommands(day) : day;
     const call = live.calls.get(open.callId ?? '');
     const kind = permissionKind(live, open);
     if (live.google || !kind || kind === 'other') return null;
@@ -10662,6 +10684,9 @@ function launchPolicy(
     ? { policy: thread.permissionPolicy, grants: routeGrants(thread, route) }
     : { policy: 'ask', grants: [] };
 }
+
+const coversCommands = ({ policy, grants }: PolicyLimit) =>
+  policy === 'allow-all' || grants.includes('command');
 
 /** Every refusal on a signed-out family says the same thing. `then` adds the next step that fits. */
 const signedOutLine = (family: ChatFamily, then = '') =>

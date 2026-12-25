@@ -90,6 +90,7 @@ import {
   threadStartParams,
   turnInterruptParams,
   turnStartParams,
+  writableSandbox,
 } from './protocol.ts';
 
 // One chat turn on the app-server: one owned client process, one thread opened or resumed, one
@@ -169,8 +170,11 @@ export function openAiChatAdapter(deps: OpenAiChatDeps): ChatAdapter {
 // command fails in place and is never escalated. The brief keeps the model to read-only commands
 // (readOnlyRules in chat/prompt.ts). serverRequest still denies a question that arrives on a
 // read-only turn.
+//
+// A confined turn writes and runs under `never` as well, since nobody is there to let a command
+// leave the sandbox. turn/start then names the sandbox itself, with the network off.
 const approvalPolicy = (request: ChatTurnRequest) =>
-  request.readOnly
+  request.readOnly || request.confined
     ? 'never'
     : request.permissionPolicy === 'allow-all'
       ? 'on-request'
@@ -1202,7 +1206,9 @@ class OpenAiChatTurn {
       ...(selection.effort === 'default' ? {} : { effort: selection.effort }),
       ...(this.wideSandbox
         ? { sandboxPolicy: READ_ONLY_SANDBOX, approvalPolicy: WIDE_APPROVAL_POLICY }
-        : {}),
+        : this.request.confined && !this.request.readOnly
+          ? { sandboxPolicy: writableSandbox(this.request.scratch.directory) }
+          : {}),
     });
     this.tolerant('turn/start', params, (reply) => {
       if ('error' in reply)

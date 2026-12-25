@@ -4,7 +4,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## 1.1.2 (candidate)
 
-- Away, a page in the sidebar, keeps threads and loops running while nobody is here. I pick the time I am back, at most 24 hours ahead. Until then CrewKite refuses at once whatever the permissions do not cover, tells the model why, and lists each refusal for the morning. [Leaving threads running](docs/away.md) and [Proposed ADR 0090](docs/adr/0090-refuse-at-once-while-nobody-is-here.md)
+- Away, a page in the sidebar, keeps threads and loops running while nobody is here. I pick the time I am back, at most 24 hours ahead. Until then CrewKite refuses at once whatever the permissions do not cover, tells the model why, and lists each refusal for the morning. OpenAI runs commands only inside its sandbox, with no network. The other providers have no sandbox yet, so they edit files and run no commands of their own. [Leaving threads running](docs/away.md) and [Proposed ADR 0090](docs/adr/0090-refuse-at-once-while-nobody-is-here.md)
 - While I am away the computer stays awake for running threads and due loops, closing the window hides it, and Quit asks first. If the controller dies, the app starts it again and each thread goes on from its last finished step, three times at most.
 - Retry connection starts a new controller when the old one has died. Before, it could keep trying the dead one.
 

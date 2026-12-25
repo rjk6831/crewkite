@@ -37,10 +37,11 @@ const keepTime = (time: string) => {
 /** What leaving changes, each a fact a person can check in the morning. */
 const RULES = [
   'What your permissions do not cover is refused at once. The model hears why and goes on without it.',
+  'OpenAI runs commands only inside its sandbox, with no network. The other providers have none yet, so they edit files and their commands are refused.',
   'Your computer stays awake while something runs or a loop is due. A closed lid still puts a laptop to sleep.',
   'You can close the window. Quit asks first, because it ends the work.',
   'After a crash CrewKite starts again, and each thread goes on from its last finished step.',
-  'Leaving allows nothing new. It never accepts, pushes or merges a change.',
+  'Leaving allows nothing new. It accepts, pushes and merges nothing.',
 ];
 
 export function AwayPage({

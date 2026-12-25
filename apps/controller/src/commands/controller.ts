@@ -4121,8 +4121,8 @@ export class Controller {
       case 'SetAway': {
         const refused = this.away.set(command.payload.until);
         if (refused) return { outcome: 'blocked', reason: 'away-time-invalid', next: refused };
-        // What already waits for the person is refused once the switch is saved.
-        if (command.payload.until !== null) queueMicrotask(() => this.chat().refuseOpenAsks());
+        // Turns that run hear of it once the switch is saved.
+        queueMicrotask(() => this.chat().awayChanged());
         return { outcome: 'applied' };
       }
       case 'ReadWebhook':

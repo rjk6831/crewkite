@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
 import type { AwayRecord, ChatThread } from '@crewkite/contracts';
 import type { ChatAdapter } from './adapter.ts';
-import { AWAY_CONTEXT, AWAY_REPLY, Away } from './away.ts';
+import { AWAY_REPLY, Away, awayContext } from './away.ts';
 import {
   act,
   agentEvents,
   awayFor,
   checkCopy,
   editingAdapter,
+  familyEntry,
   next,
+  pick,
   standalone,
   textReply,
   turnReaches,
@@ -79,12 +81,12 @@ test('a question nobody is there to answer is refused at once and kept for the m
     ],
   );
   // The model hears it before its first call too, for a client that takes no words with a no.
-  assert.ok(adapter.requests[0].systemContext.endsWith(AWAY_CONTEXT));
+  assert.ok(adapter.requests[0].systemContext.endsWith(awayContext(false)));
   assert.deepEqual(on.notices, ['finished', 'finished'], 'nobody is told a question waits');
   const { refused, events } = on.away.record() as AwayRecord;
   assert.deepEqual(
     refused.map(({ taskId, kind, question, count }) => [taskId, kind, question, count]),
-    [[on.taskId, 'command', 'Go ahead?', 2]],
+    [[on.taskId, 'command', 'Go ahead? net', 2]],
   );
   assert.deepEqual(
     events.map(({ taskId, event, line }) => [taskId, event, line]),
@@ -104,7 +106,7 @@ test('a question nobody is there to answer is refused at once and kept for the m
   const parked = turnReaches(on, 'waiting-permission');
   on.send('Run it now.');
   await parked;
-  assert.ok(!adapter.requests.at(-1)?.systemContext.includes(AWAY_CONTEXT));
+  assert.ok(!adapter.requests.at(-1)?.systemContext.includes('The person is away'));
   assert.equal(on.notices.at(-1), 'approval-needed');
   assert.equal(answers.length, 3);
 });
@@ -115,13 +117,66 @@ test('leaving refuses the question that is already open', { timeout: 30000 }, as
   const parked = turnReaches(on, 'waiting-permission');
   on.send('Run the build.');
   await parked;
-  on.service.refuseOpenAsks();
+  on.service.awayChanged();
   assert.deepEqual(answers, [], 'a person who is here still has their question');
   on.leave(1);
   const done = turnReaches(on, 'done');
-  on.service.refuseOpenAsks();
+  on.service.awayChanged();
   await done;
   assert.deepEqual(answers, [['deny', AWAY_REPLY]]);
+});
+
+test('no command runs outside a sandbox while the person is away', {
+  timeout: 30000,
+}, async (t) => {
+  // OpenAI's client has a sandbox. Every other one would run the command as the person.
+  for (const family of ['openai', 'anthropic'] as const) {
+    const heard: string[] = [];
+    const inner = editingAdapter([undefined, 'command'] as never, undefined, family);
+    const time = awayFor();
+    const on = standalone(t, {
+      adapters: new Map([
+        [
+          family,
+          {
+            ...inner,
+            startTurn: (request, emit) => ({
+              ...inner.startTurn(request, emit),
+              setPermissionPolicy: (policy) => void heard.push(policy),
+            }),
+          },
+        ],
+      ]),
+      catalog: () => ({ families: [familyEntry(family, 10, null, on.clock.now())] }),
+      away: time.deps,
+    });
+    time.on(on);
+    act(on.store, () => on.service.configure({ taskId: on.taskId, permissionPolicy: 'allow-all' }));
+    time.leave(8);
+    const done = turnReaches(on, 'done');
+    on.send('Run the build.', pick(family));
+    await done;
+    const [night] = inner.requests;
+    assert.equal(night?.permissionPolicy, 'allow-edits');
+    assert.equal(night?.confined, family === 'openai' ? true : undefined);
+    assert.ok(night?.systemContext.endsWith(awayContext(family === 'openai')));
+
+    // Back at the desk the thread has what it had, and leaving takes it from a turn that runs.
+    time.back();
+    const second = turnReaches(on, 'done');
+    on.send('Run it again.', pick(family));
+    while (inner.requests.length < 2) await new Promise((resolve) => setImmediate(resolve));
+    const day = inner.requests[1];
+    assert.equal(day?.permissionPolicy, 'allow-all');
+    assert.equal(day?.confined, undefined);
+    assert.ok(!day?.systemContext.includes('The person is away'));
+    time.leave(8);
+    on.service.awayChanged();
+    time.back();
+    on.service.awayChanged();
+    assert.deepEqual(heard, ['allow-edits', 'allow-all']);
+    await second;
+  }
 });
 
 test('a time away has an end, a bound, and outlives the controller', (t) => {

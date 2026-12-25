@@ -9,6 +9,7 @@ Away tells CrewKite until when nobody is here. It is a page in the sidebar. I pi
 | Before | While I am away |
 |--------|-----------------|
 | A question waits until I answer it. | CrewKite refuses it at once. The model hears that nobody is here and goes on without that step. |
+| Under Allow all, a client runs any command. | OpenAI runs commands inside its sandbox, with no network and no way out of it. The other clients have no sandbox yet, so they edit files and their commands are refused. |
 | A question about the project's checks holds the thread. | The checks do not run, and the thread says so. |
 | The computer sleeps on its own schedule. | It stays awake while a thread runs, or while a loop is due before I am back. The screen can still turn off. |
 | Closing the last window ends the work. | The window hides and the work goes on. Opening CrewKite again shows it. Quit asks first. |
@@ -21,7 +22,13 @@ Leaving gives a thread nothing it did not have. The flight mode, the Permissions
 
 The page says how many of the running threads ask about some steps. Those steps are refused, so a thread on Ask each time does little at night. [Crew and permissions](crew-and-permissions.md) lists what each policy asks about.
 
-Allow all asks the least, and it is the widest permission. Under it only the OpenAI client runs commands inside a sandbox. The other clients run them as I would, with my files and my network. I use it at night only for a project and a request I trust.
+Three things decide what a thread gets done:
+
+- The permission. Under Allow edits and Allow all a thread changes files in its copy without asking.
+- The provider. On OpenAI, a thread on Allow all, or one where I allowed commands, also runs builds and tests in the sandbox. In Balanced and Glide a command that only reads inside the copy still runs on the other providers.
+- The project's checks. CrewKite runs the ones that are on after each reply that writes, and the crew fixes what they find. That is how a thread on Anthropic or Google is tested at night. A check runs outside the sandbox, with my files and my network, and it runs code a model just wrote. I leave checks on at night only for a project where that is fine.
+
+A thread that already runs a command when I leave finishes that command. The rules hold from the next one.
 
 ## What went on after a crash
 
@@ -51,5 +58,6 @@ A [webhook](preview.md) still posts when a thread finishes, fails or stops, so I
 
 - Closing the lid of a laptop puts it to sleep on most systems. So does an empty battery. The work stops there and goes on when the computer wakes.
 - If the computer restarts, CrewKite does not open by itself. When I open it before the time I named, the work goes on. After that time it waits for me.
+- The sandbox of the OpenAI client can still read files outside the copy. It writes only in the copy and the temporary folder, and it has no network to send anything over.
 - A model can hear the refusal and stop early. The Anthropic client passes the reason on with the refusal. The other clients hear it at the start of a turn.
 - There is no command for it in the CLI yet.

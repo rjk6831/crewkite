@@ -9,6 +9,7 @@ import {
 } from '@crewkite/contracts';
 import { noticeLine, oneLine, type WebhookNotice } from '../notices/webhook.ts';
 import type { Store } from '../store/index.ts';
+import type { PolicyLimit } from './adapter.ts';
 
 export type AwayDeps = {
   store: Pick<Store, 'away' | 'setAway' | 'transaction' | 'inTransaction' | 'get'>;
@@ -25,9 +26,22 @@ export type CutOff = Pick<AwayCarry, 'what' | 'turnId' | 'step' | 'slice'>;
 export const AWAY_REPLY =
   'Nobody is here to answer, so CrewKite refused this. Do not ask for it again. Find another way inside the permissions you have, or leave it out and say so in your reply.';
 
-/** The line a turn's framing carries while the person is away. */
-export const AWAY_CONTEXT =
-  'The person is away and cannot answer questions. CrewKite refuses at once whatever the permissions of this thread do not cover. Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.';
+/** What a turn's framing says while the person is away. */
+export const awayContext = (confined: boolean) =>
+  `The person is away and cannot answer questions. CrewKite refuses at once whatever the permissions of this thread do not cover. ${
+    confined
+      ? 'Commands run in a sandbox with no network, and one the sandbox stops cannot be allowed.'
+      : 'It also refuses commands, apart from some that only read, so edit with the file tools and leave the tests to the checks CrewKite runs after your reply.'
+  } Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.`;
+
+/**
+ * What stays allowed without a question while the person is away. A client with no sandbox runs a
+ * command with the person's own files and network, so no thread keeps that through the night.
+ */
+export const withoutCommands = ({ policy, grants }: PolicyLimit): PolicyLimit => ({
+  policy: policy === 'allow-all' ? 'allow-edits' : policy,
+  grants: grants.filter((kind) => kind !== 'command'),
+});
 
 /**
  * The time the person is away. It lives in the store, so a restart keeps it. The record also holds

@@ -114,6 +114,11 @@ export type ChatTurnRequest = Readonly<{
   /** Review and advice turns. The adapter offers no edit or command tool and declines any ask. */
   readOnly?: boolean;
   /**
+   * The person is away and the thread lets commands run. The client runs them inside its sandbox
+   * with no question, and nothing outside it. Set only for a family whose client has a sandbox.
+   */
+  confined?: boolean;
+  /**
    * On a turn that only reads: the project folder whose installed packages it may read without
    * asking, or null while the thread is not on Allow all. An adapter whose client asks before a
    * read calls it at each ask, so a policy changed during the turn counts. Absent means none.
