@@ -729,7 +729,7 @@ export class Controller {
    * first, for a minute at most, so a turn does not start on what was known before the restart.
    */
   private async carryOn() {
-    if (!this.away.waiting().length) return;
+    if (!this.chat().carries) return;
     const bound = Promise.withResolvers<void>();
     const cancel = (this.options.scheduleStarts ?? defaultSchedule)(bound.resolve, LAUNCH_READS_MS);
     await Promise.race([Promise.allSettled([...this.launchReads.values()]), bound.promise]);

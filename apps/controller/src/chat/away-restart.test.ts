@@ -230,6 +230,27 @@ test('a plan a restart cut off keeps the slices that were done', { timeout: 6000
   assert.equal(plan.outcomes.at(-1), 'finished');
 });
 
+test('a person who is back first finds the thread stopped, and what waited behind it goes ahead', {
+  timeout: 30000,
+}, async (t) => {
+  const on = nightThread(t, { openai: [waits, textReply('And the other thing.')] });
+  on.leave(8);
+  const open = answering(on);
+  on.send('Build it.', pick('openai'));
+  await open;
+  on.send('Then do this.', pick('openai'));
+  const service = crash(t, on);
+  on.store.transaction(() => on.away.set(null));
+  assert.equal(on.openai.requests.length, 1, 'the queue waits until it is settled');
+  const done = turnReaches(on, 'done');
+  service.carryOn();
+  await done;
+  assert.equal(on.openai.requests.length, 2);
+  assert.match(on.openai.requests[1]?.prompt ?? '', /Then do this\./);
+  assert.ok(texts(on).some((text) => /did not go on\. The time away was over/.test(text)));
+  assert.equal(on.away.record()?.carried[0]?.state, 'held');
+});
+
 test('work that brings CrewKite down stops after three tries', { timeout: 30000 }, async (t) => {
   const on = nightThread(t, { openai: [waits] });
   on.leave(8);

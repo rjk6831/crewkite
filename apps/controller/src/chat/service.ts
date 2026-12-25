@@ -4262,7 +4262,12 @@ export class ChatService {
    * providers were read.
    */
   carryOn() {
-    for (const { taskId } of this.deps.away?.waiting() ?? []) this.carry(taskId, CARRY_WAITS);
+    for (const taskId of [...this.carrying]) this.carry(taskId, CARRY_WAITS);
+  }
+
+  /** Whether work a restart cut off is due to go on. */
+  get carries(): boolean {
+    return this.carrying.size > 0;
   }
 
   /**
@@ -4274,9 +4279,8 @@ export class ChatService {
     if (this.closed) return;
     const cut = this.deps.away?.waiting().find((entry) => entry.taskId === taskId);
     if (!cut) {
-      // The person is back, and the thread shows them where it stopped.
       this.carrying.delete(taskId);
-      return this.continueQueue(taskId);
+      return this.carryHeld(taskId, 'The time away was over before it could.');
     }
     const effects: Effects = [];
     let refusal: string | null = null;

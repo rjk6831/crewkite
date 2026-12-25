@@ -159,14 +159,17 @@ export class Away {
     return this.current()?.carried.filter((entry) => entry.state === 'waiting') ?? [];
   }
 
-  /** The work goes on, or is held with the reason. */
+  /** The work goes on, or is held with the reason. The person may be back by now. */
   carried(taskId: string, state: 'going' | 'held', line = ''): void {
-    this.write((record) => ({
-      ...record,
-      carried: record.carried.map((entry) =>
-        entry.taskId === taskId ? { ...entry, state, line: oneLine(line, 300) } : entry,
-      ),
-    }));
+    this.write(
+      (record) => ({
+        ...record,
+        carried: record.carried.map((entry) =>
+          entry.taskId === taskId ? { ...entry, state, line: oneLine(line, 300) } : entry,
+        ),
+      }),
+      this.record(),
+    );
   }
 
   private title(taskId: string): string {
@@ -174,9 +177,8 @@ export class Away {
   }
 
   /** A record that cannot be written never reaches the work it is about. */
-  private write(change: (record: AwayRecord) => AwayRecord) {
+  private write(change: (record: AwayRecord) => AwayRecord, record = this.current()) {
     const work = () => {
-      const record = this.current();
       if (record) this.deps.store.setAway(change(record));
     };
     try {
