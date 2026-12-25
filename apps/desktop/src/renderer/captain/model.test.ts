@@ -42,6 +42,7 @@ const turn = (family: string, sent: { threads: number; bytes: number } | null) =
     id: mint('cpt', 1),
     question: 'Where does everything stand?',
     selection: { family, model: 'model-a', effort: 'default' },
+    projects: [],
     state: 'done',
     startedAt: AT,
     endedAt: AT,

@@ -116,8 +116,9 @@ export function CaptainCard({
           <fieldset className="cp-projects">
             <legend className="st-name">Projects Captain reads</legend>
             <small className="st-hint">
-              A project you turn off is left out of the list and of everything Captain sends. A
-              project you add later is read until you turn it off here.
+              A project you turn off is left out of the list and of everything Captain sends. Past
+              questions that covered it are not sent again. A project you add later is read until
+              you turn it off here.
             </small>
             {projects.map(({ id, name }) => (
               <Switch

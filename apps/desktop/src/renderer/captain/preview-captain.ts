@@ -156,6 +156,7 @@ export function captainPreview(
     id: mint('cpt', id),
     question,
     selection: settings.selection ?? SELECTION,
+    projects: board().projects.map(({ projectId }) => projectId),
     state: 'done',
     startedAt: at(-3),
     endedAt: at(-2),
@@ -214,6 +215,9 @@ export function captainPreview(
             settings,
             board: settings.on ? board() : null,
             turns: structuredClone(turns),
+            unsent: turns
+              .filter(({ projects }) => projects.some((id) => settings.hidden.includes(id)))
+              .map(({ id }) => id),
             hold:
               view === 'held'
                 ? 'Anthropic is at 8% left and Captain leaves the last 10% to your threads. Wait for the reset, or pick another model.'

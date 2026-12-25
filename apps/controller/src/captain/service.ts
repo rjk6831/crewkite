@@ -64,6 +64,13 @@ const DEADLINE_MS = 5 * 60_000;
 /** What the turns of one read may take, so the answer fits its frame with the board beside it. */
 const READ_BYTES = 640 * 1024;
 
+/**
+ * A past turn can name anything its brief held, so a later question sends it only while Captain
+ * still reads every project it covered.
+ */
+const sendable = (turn: CaptainTurn, readable: ReadonlySet<string>) =>
+  turn.projects.every((projectId) => readable.has(projectId));
+
 const blocked = (reason: string, next: string): CommandResult => ({
   outcome: 'blocked',
   reason,
@@ -91,8 +98,15 @@ export class Captain {
     return row ? CaptainSettingsSchema.parse(JSON.parse(row.body as string)) : CAPTAIN_OFF;
   }
 
+  /** The projects Captain reads now. */
+  private readable(): Set<string> {
+    const hidden = new Set(this.settings().hidden);
+    return new Set(captainProjects(this.deps.store, hidden).map(({ projectId }) => projectId));
+  }
+
   read(): CaptainRead {
     const settings = this.settings();
+    const readable = this.readable();
     let left = READ_BYTES;
     const turns: CaptainTurn[] = [];
     for (const turn of this.turns().reverse()) {
@@ -106,6 +120,7 @@ export class Captain {
         ? captainBoard(this.deps.store, new Set(settings.hidden), this.deps.now())
         : null,
       turns,
+      unsent: turns.filter((turn) => !sendable(turn, readable)).map(({ id }) => id),
       hold: settings.on ? this.hold(settings) : null,
     };
   }
@@ -159,6 +174,7 @@ export class Captain {
       id: this.deps.id(),
       question: payload.text,
       selection: settings.selection,
+      projects: [...this.readable()],
       state: 'running',
       startedAt: this.deps.now(),
       endedAt: null,
@@ -177,7 +193,7 @@ export class Captain {
     this.deps.changed(turn.id);
     effects.push(() => {
       const abort = new AbortController();
-      const done = this.answer(turn, settings, abort.signal).finally(() => {
+      const done = this.answer(turn, abort.signal).finally(() => {
         this.live = null;
       });
       this.live = { turnId: turn.id, abort, done };
@@ -286,11 +302,14 @@ export class Captain {
       : `${name} is at ${left}% left and Captain leaves the last ${keep}% to your threads. Wait for the reset, or pick another model.`;
   }
 
-  private async answer(turn: CaptainTurn, settings: CaptainSettings, signal: AbortSignal) {
-    const { selection } = turn;
+  private async answer(asked: CaptainTurn, signal: AbortSignal) {
+    const { selection } = asked;
     // The command that asked answers first, so the page shows the question before its turn starts.
     await new Promise((resolve) => setImmediate(resolve));
     if (this.closed) return;
+    // Read again, because a project can be turned off between the question and its brief.
+    const readable = this.readable();
+    const turn = { ...asked, projects: [...readable] };
     const failed = (note: string): CaptainTurn => ({ ...turn, state: 'failed', note });
     let next: CaptainTurn;
     let ran = false;
@@ -301,10 +320,10 @@ export class Captain {
       const brief = captainBrief({
         now,
         question: turn.question,
-        board: captainBoard(store, new Set(settings.hidden), now),
+        board: captainBoard(store, new Set(this.settings().hidden), now),
         quotes: (taskId) => threadQuotes(store, taskId),
         families: this.deps.families(),
-        earlier: this.turns().filter(({ id }) => id !== turn.id),
+        earlier: this.turns().filter((one) => one.id !== turn.id && sendable(one, readable)),
         family: selection.family,
         window: selection.family === 'local' ? this.deps.localContext(selection.model) : null,
         systemBytes: Buffer.byteLength(systemContext),

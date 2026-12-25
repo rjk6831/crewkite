@@ -192,6 +192,7 @@ export function CaptainPage({
                 <Turn
                   key={turn.id}
                   turn={turn}
+                  unsent={value.unsent.includes(turn.id)}
                   board={value.board}
                   modelLabel={label(turn.selection.family, turn.selection.model)}
                   onAnswer={(index, answer) => answerSuggestion(source, turn.id, index, answer)}
@@ -271,6 +272,7 @@ type Answer = Parameters<typeof answerSuggestion>[3];
 
 function Turn({
   turn,
+  unsent,
   board,
   modelLabel,
   onAnswer,
@@ -278,6 +280,8 @@ function Turn({
   onStartThread,
 }: {
   turn: CaptainTurn;
+  /** Later questions leave this one out. */
+  unsent: boolean;
   board: CaptainBoard | null;
   modelLabel: string;
   onAnswer: (index: number, answer: Answer) => Promise<SuggestionResult>;
@@ -324,6 +328,11 @@ function Turn({
               .filter(Boolean)
               .join(' · ')}
           </p>
+          {unsent && (
+            <p className="cp-dim">
+              Captain no longer sends this one, because a project it covered is off or removed.
+            </p>
+          )}
         </>
       )}
     </article>

@@ -1499,6 +1499,17 @@ const captainStates = [
   ],
   ['empty', 'captain-empty', captain()],
   ['answer', 'captain-answer', captain()],
+  [
+    'unsent',
+    'captain-answer',
+    async (page) => {
+      await settingsTab(page, 'Captain');
+      await page.getByRole('switch', { name: 'docs-site' }).click();
+      await captain(async () => {
+        await page.getByText('Captain no longer sends this one').scrollIntoViewIfNeeded();
+      })(page);
+    },
+  ],
   ['running', 'captain-running', captain()],
   ['limit', 'captain-limit', captain()],
   ['held', 'captain-held', captain()],

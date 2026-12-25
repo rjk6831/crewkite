@@ -6,6 +6,7 @@ import {
   type CaptainTurn,
   type ChatCatalogEntry,
   type ChatFamily,
+  type Task,
 } from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
 import { type ChatScriptStep, createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
@@ -135,6 +136,7 @@ test('Captain is off with nothing read until the person turns it on with a model
     settings: { on: false, selection: null, keep: 10, hidden: [] },
     board: null,
     turns: [],
+    unsent: [],
     hold: null,
   });
   assert.equal(start('Hello?').reason, 'captain-off');
@@ -240,6 +242,70 @@ test('a suggestion about a thread or a project that is gone opens nothing and ca
   );
   assert.equal(fx.threadRequests.length, 1, 'nothing was sent');
   assert.equal(fx.click({ kind: 'dismiss' }).outcome, 'applied');
+});
+
+test('a past question goes out again only while every project it covered is still read', async (t) => {
+  const fx = fixture(t, [
+    suggests({ kind: 'open', thread: 'T1', why: 'Read it.' }),
+    textReply('Nothing else runs.'),
+    textReply('Still nothing.'),
+    textReply('All of it.'),
+    textReply('Gone.'),
+  ]);
+  const vault = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  fx.store.transaction(() =>
+    fx.store.put('project', vault, 0, { id: vault, name: 'vault', revision: 0 }),
+  );
+  await fx.work('Fix the export.');
+  const { projectId, title } = fx.store.get<Task>('task', fx.taskId) as Task;
+  const hide = (hidden: boolean) =>
+    assert.equal(fx.set({ project: { projectId, hidden } }).outcome, 'applied');
+  const prompt = () => String((fx.requests.at(-1) as unknown as { prompt: string }).prompt);
+  fx.on();
+  const covered = await fx.ask('Is the export safe?');
+  assert.equal(fx.last().suggestions[0].title, title);
+  assert.deepEqual(fx.read().unsent, []);
+
+  // The first turn named the project's thread in its question, its answer and its suggestion.
+  hide(true);
+  assert.deepEqual(fx.read().unsent, [covered.id]);
+  const apart = await fx.ask('What else runs?');
+  assert.doesNotMatch(prompt(), /export/i);
+  assert.ok(!prompt().includes(title));
+  await fx.ask('And now?');
+  assert.doesNotMatch(prompt(), /export/i);
+  assert.match(prompt(), /Person: What else runs\?\nYou: Nothing else runs\./);
+
+  // Reading the project again brings the first turn back.
+  hide(false);
+  assert.deepEqual(fx.read().unsent, []);
+  await fx.ask('And with everything?');
+  assert.match(prompt(), /Person: Is the export safe\?/);
+
+  // A removed project counts as one that is off.
+  fx.store.db.exec('PRAGMA foreign_keys=OFF');
+  fx.store.db.prepare("DELETE FROM entities WHERE kind='project' AND id=?").run(projectId);
+  assert.ok(fx.read().unsent.includes(covered.id) && !fx.read().unsent.includes(apart.id));
+  await fx.ask('And after that?');
+  assert.doesNotMatch(prompt(), /export/i);
+});
+
+test('a project turned off while Captain answers keeps that answer out of later questions', async (t) => {
+  const fx = fixture(t, [[{ kind: 'wait' }], textReply('Nothing runs.')]);
+  await fx.work('Fix the export.');
+  const { projectId } = fx.store.get<Task>('task', fx.taskId) as Task;
+  fx.on();
+  const done = fx.settled();
+  assert.equal(fx.start('Is the export safe?').outcome, 'applied');
+  while (!fx.requests.length) await new Promise((resolve) => setImmediate(resolve));
+  const { id } = fx.last();
+  fx.set({ project: { projectId, hidden: true } });
+  act(fx.store, (effects) => fx.captain.stop({ turnId: id }, effects));
+  await done;
+  assert.deepEqual(fx.read().unsent, [id]);
+  await new Promise((resolve) => setImmediate(resolve));
+  await fx.ask('What runs?');
+  assert.doesNotMatch(String((fx.requests[1] as unknown as { prompt: string }).prompt), /export/i);
 });
 
 test('Captain starts nothing at its floor or on a provider that is not ready, and never holds on an unknown reading', (t) => {

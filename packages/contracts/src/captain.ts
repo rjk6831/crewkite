@@ -38,7 +38,7 @@ export const CaptainSettingsSchema = z.strictObject({
   selection: ChatModelSelectionSchema.nullable(),
   /** Captain starts no turn when its provider has this percent left or less. Zero is no floor. */
   keep: z.number().int().min(0).max(90),
-  /** Projects left out of the board and of everything Captain sends. */
+  /** Projects left out of the board and of everything Captain sends, past turns included. */
   hidden: z.array(id('prj')).max(1000),
 });
 export type CaptainSettings = z.infer<typeof CaptainSettingsSchema>;
@@ -133,6 +133,8 @@ export const CaptainTurnSchema = z.strictObject({
   id: CaptainTurnIdSchema,
   question: textOf(CAPTAIN_QUESTION_CHARACTERS),
   selection: ChatModelSelectionSchema,
+  /** The projects Captain read for it. Its words can name any of them. */
+  projects: z.array(id('prj')),
   state: z.enum(['running', 'done', 'stopped', 'limit', 'failed']),
   startedAt: timestamp,
   endedAt: timestamp.nullable(),
@@ -159,6 +161,8 @@ export const CaptainReadSchema = z.strictObject({
   board: CaptainBoardSchema.nullable(),
   /** Oldest first. The read keeps the newest that fit one answer. */
   turns: z.array(CaptainTurnSchema).max(CAPTAIN_TURNS_KEPT),
+  /** The turns no later question sends, because a project they covered is off or removed. */
+  unsent: z.array(CaptainTurnIdSchema).max(CAPTAIN_TURNS_KEPT),
   /** Why a question cannot start now, as one line. Null when it can. */
   hold: z.string().min(1).max(600).nullable(),
 });

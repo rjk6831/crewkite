@@ -128,7 +128,7 @@ export function captainBrief(input: {
   board: CaptainBoard;
   quotes: (taskId: string) => Quotes;
   families: readonly ChatCatalogEntry[];
-  /** Oldest first. */
+  /** Oldest first, without the ones that covered a project Captain no longer reads. */
   earlier: readonly CaptainTurn[];
   family: ChatFamily;
   /** The context Local reported. Null for a provider that reports none. */

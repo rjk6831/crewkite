@@ -16,7 +16,7 @@ An orchestrator reports on its own plan. With several projects running I still o
 - An answer can hold up to five suggestions: a message to a thread, a new thread or a thread to open. Each one waits for my click. A message goes through the path the thread's own box uses, so that thread's permissions, account and queue apply. A new thread opens with the text in the box, and I send it. CrewKite refuses a message once when the thread has a newer one than Captain read.
 - Captain cannot answer a permission, run a plan, accept, push, merge or change a setting.
 - Captain stops taking questions when its provider has 10% left, or the share I set. A reading that is unknown or older than its window's reset never stops it. At a limit it shows the reset and waits. It never tries another provider or another account.
-- I can leave a project out. Its name and its threads then reach neither the board nor the brief.
+- I can leave a project out. Its name and its threads then reach neither the board nor the brief. A past question that covered it stays on the page and is not sent again while the project is off.
 
 ## Why
 
@@ -34,5 +34,6 @@ A fixed provider keeps the cost where I put it. A Captain that moved at a limit 
 - A project I add is read until I leave it out, so a private project needs that step.
 - Captain runs on the first account of its provider. A second account cannot be picked for it.
 - Its turns belong to no thread. Analytics, forecasts and usage stops do not count them. The usage they spend still shows in the provider's own reading, which CrewKite asks for after each answer.
-- Deleting a thread does not change what Captain already said about it. Clear deletes the whole conversation, which otherwise keeps the newest 50 questions.
+- A question covers every project that is on. Turning one off, or removing it, therefore makes Captain forget each exchange since it was last on, including what was said about other projects. The page marks those, and turning the project on again brings them back.
+- Deleting a thread does not change what Captain already said about it, and a later question can send that again. Clear deletes the whole conversation, which otherwise keeps the newest 50 questions.
 - The conversation and the settings add migration 040. The command line can carry the commands and has no view for them yet.
