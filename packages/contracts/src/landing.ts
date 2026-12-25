@@ -30,6 +30,13 @@ export const LandingPathSchema = z
   .regex(/^[A-Za-z0-9_@+.,=(){}*?[\] -]+(?:\/[A-Za-z0-9_@+.,=(){}*?[\] -]+)*$/, 'Name a path.')
   .refine((value) => !value.split('/').includes('..'), 'A pattern stays inside the project.');
 
+/**
+ * Whether a pattern names a kind of file, as `data/*.json` does and `data/**` does not. Only such
+ * a pattern lets a kind of file CrewKite does not know land.
+ */
+export const landingNamesKind = (pattern: string): boolean =>
+  /\.[A-Za-z0-9{[]/.test(pattern.slice(pattern.lastIndexOf('/') + 1));
+
 export const LandingLimitsSchema = z.strictObject({
   /** Turns a landing may start to repair, review again or take the base in. */
   repairs: z.number().int().min(0).max(5),
@@ -50,6 +57,11 @@ export const LandingPolicySchema = z
     /** The one remote and branch a landing may push toward. */
     remote: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/),
     base: branch,
+    /**
+     * The GitHub repository the remote named when the person saved these rules. The controller
+     * fills it in, and a remote that names another one since holds every landing.
+     */
+    repository: GitHubRepositorySchema.nullable(),
     /** Where a change may land. Empty allows any path the fixed rules do not hold. */
     allow: z.array(LandingPathSchema).max(64),
     /** Paths that always wait for the person. */
@@ -89,6 +101,7 @@ export const DEFAULT_LANDING_POLICY: LandingPolicy = Object.freeze({
   level: 'off',
   remote: 'origin',
   base: 'main',
+  repository: null,
   allow: [],
   hold: [],
   checks: [],
@@ -110,13 +123,20 @@ export function landingLoosens(now: LandingPolicy, next: LandingPolicy): boolean
   if (now.level === 'off') return true;
   const keeps = (before: readonly string[], after: readonly string[]) =>
     before.every((value) => after.includes(value));
-  // No pattern at all allows every path, so it is the widest list there is.
+  // No pattern at all allows every path, so it is the widest list there is. A pattern that names a
+  // kind of file still adds to it, since only that lets an unknown kind through.
   const narrower =
-    now.allow.length === 0 || (next.allow.length > 0 && keeps(next.allow, now.allow));
+    now.allow.length === 0
+      ? !next.allow.some(landingNamesKind)
+      : next.allow.length > 0 && keeps(next.allow, now.allow);
+  const names = ({ repository }: LandingPolicy) =>
+    repository && [repository.host, repository.owner, repository.name].join('/').toLowerCase();
   return !(
     landingReaches(now.level, next.level) &&
     next.remote === now.remote &&
     next.base === now.base &&
+    // A level that goes no further than a branch names no repository.
+    (!landingReaches(next.level, 'pull-request') || names(next) === names(now)) &&
     narrower &&
     keeps(now.hold, next.hold) &&
     keeps(now.checks, next.checks) &&
@@ -142,6 +162,8 @@ export const LandingRuleSchema = z.enum([
   'automation',
   /** What the checks run: scripts, runner and linter settings, and switches that silence them. */
   'checks',
+  /** A kind of file CrewKite does not know, which may hold settings, or a folder of scripts. */
+  'settings',
   'tests',
   'dependencies',
   'deploy',
@@ -200,6 +222,11 @@ export const LandingSchema = z.strictObject({
     .strictObject({ id: z.string().regex(/^[1-9][0-9]{0,19}$/), url: z.string().max(500) })
     .nullable(),
   reason: line.nullable(),
+  /**
+   * What ends the landing once GitHub has answered what was already sent. A merge that is out
+   * cannot be called back, so its landing stays to record it and to watch the base.
+   */
+  ending: z.strictObject({ state: z.enum(['held', 'stopped']), reason: line }).nullable(),
   findings: z.array(LandingFindingSchema).max(MAX_LANDING_FINDINGS),
   /** The branch and pull request Undo made. */
   undo: z.strictObject({ branch, url: z.string().max(500).nullable() }).nullable(),
@@ -239,6 +266,8 @@ export const LandingReadSchema = z.strictObject({
   updatedAt: timestamp.nullable(),
   /** The pause that holds this project. One for every project comes first. */
   paused: LandingPauseSchema.nullable(),
+  /** Why the remote no longer fits the rules, or null. Saving them again takes the remote as it is. */
+  remoteMoved: line.nullable(),
   landings: z
     .array(
       z.strictObject({

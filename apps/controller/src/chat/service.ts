@@ -138,6 +138,7 @@ import {
   staleReason,
 } from '../host/dependencies.ts';
 import { signalGroup } from '../host/process-group.ts';
+import { projectCodeRuns } from '../host/project-code.ts';
 import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
@@ -3041,6 +3042,7 @@ export class ChatService {
         scratch: this.scratchDirectory(taskId),
         busy,
         newest: this.newestMainTurn(taskId),
+        repair: thread.crewChain?.landing !== undefined,
         copy,
         review: copy && this.landingReview(taskId, turns, copy.stamp),
         writers: turns
@@ -3237,9 +3239,22 @@ export class ChatService {
     return entry ? tightestAllowance(entry, selection.model).percent : null;
   }
 
-  /** Whether a model turn runs in any thread. */
-  turnsRunning(): boolean {
-    return this.live.size > 0;
+  /**
+   * Whether code that a model or a project wrote may run now, in any thread: a turn, a check, an
+   * Accept, a preview, or a process that one of them left behind. All of it runs as the person.
+   */
+  workRunning(): boolean {
+    if (this.live.size || this.shots.size || this.checks.anyRunning() || projectCodeRuns())
+      return true;
+    return this.deps.store.db
+      .prepare(
+        "SELECT task_id FROM chat_threads WHERE json_extract(body,'$.ownershipUnknown') IS NOT NULL",
+      )
+      .all()
+      .some((row) => {
+        const task = this.task(row.task_id as string);
+        return !!task && this.release(task).length > 0;
+      });
   }
 
   /** The push and pull request steps, confirmed by a landing where one is given. */

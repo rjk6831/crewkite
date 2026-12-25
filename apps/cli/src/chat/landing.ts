@@ -6,10 +6,8 @@ import {
   LandingIdSchema,
   type LandingRead,
   LandingReadSchema,
-  landingReaches,
 } from '@crewkite/contracts';
 import {
-  confirmation,
   draftOf,
   type LandingDraft,
   LIMITS,
@@ -17,6 +15,7 @@ import {
   outcomeLine,
   pausedLine,
   policyOf,
+  repositoryName,
   stateLabel,
 } from '../../../desktop/src/renderer/landing/model.ts';
 import { crewkiteHome } from '../settings.ts';
@@ -57,9 +56,15 @@ Rules for set:
   --reviewer other-family|any  --tests hold|allow  --dependencies hold|allow  --scheduled on|off
   --repairs n  --minutes n  --per-day n  --files n  --lines n  --usage-left percent
 
-merge and deploy put changes on your base branch with no person reading them, so set asks for
---confirm. Every command takes --json and --home path. Exit status: 0 done, 1 failed, 2 nothing was
-done.
+merge and deploy put changes on your base branch with no person reading them. A script could run
+this command, so those two levels are switched on, loosened, started and resumed in the CrewKite
+window. Reading, stopping, pausing and tighter rules work here at every level. Looser rules below
+merge wait until no turn and no check runs.
+
+A settings file such as JSON lands once --allow names its kind, as --allow 'src/locales/*.json'
+does. Add --allow '**' to keep every other path.
+
+Every command takes --json and --home path. Exit status: 0 done, 1 failed, 2 nothing was done.
 `;
 
 const ACTIONS = ['show', 'set', 'pause', 'resume', 'start', 'stop', 'log', 'undo'];
@@ -80,7 +85,10 @@ export function landingText(read: LandingRead): string {
   const { policy } = read;
   const rows: string[][] = [
     ['Level', `${policy.level}: ${levelLabel(policy.level)}`],
-    ['Base', `${policy.base} on ${policy.remote}`],
+    [
+      'Base',
+      `${policy.base} on ${policy.remote}${policy.repository ? ` (${repositoryName(policy.repository)})` : ''}`,
+    ],
     ...(policy.workflow ? [['Workflow', policy.workflow]] : []),
     ['May land', listText(policy.allow, 'any path the fixed rules do not hold')],
     ['Held paths', listText(policy.hold, 'none of your own')],
@@ -100,6 +108,7 @@ export function landingText(read: LandingRead): string {
   const lines = rows.map(([name, value]) => `${name.padEnd(width)}  ${value}`);
   const paused = pausedLine(read);
   if (paused) lines.unshift(paused);
+  if (read.remoteMoved) lines.unshift(read.remoteMoved);
   if (read.landings.length)
     lines.push(
       '',
@@ -229,14 +238,7 @@ export async function runLandingCommand(args: string[], io: Io, connect: Connect
         const before = await send('ReadLanding', { projectId });
         if (!applied(before)) return await report('ReadLanding', before, () => '');
         const { policy } = changed(draftOf(parse(before).policy), values);
-        const says = confirmation(policy);
-        if (says && !values.confirm)
-          throw new UsageError(terminalText(`${says} Run it again with --confirm to save.`));
-        const result = await send('SetLandingPolicy', {
-          projectId,
-          policy,
-          ...(landingReaches(policy.level, 'merge') ? { confirm: 'explicit' } : {}),
-        });
+        const result = await send('SetLandingPolicy', { projectId, policy });
         return await report(
           'SetLandingPolicy',
           result,

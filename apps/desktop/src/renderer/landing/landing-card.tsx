@@ -17,6 +17,7 @@ import {
   outcomeLine,
   pausedLine,
   policyOf,
+  repositoryName,
   stateLabel,
 } from './model.ts';
 import './landing.css';
@@ -28,8 +29,8 @@ const same = (a: LandingPolicy, b: LandingPolicy) =>
 
 /**
  * The project's landing rules and what came of them. The rules are typed as a draft and saved
- * whole. A level that merges is saved only after a second step says what it lets through. The
- * controller refuses looser rules while a model turn runs, and its sentence shows here.
+ * whole. A level that merges is saved only after a second step says what it lets through, and the
+ * controller takes one from this window alone. Its refusals show here in its own words.
  */
 export function LandingCard({
   source,
@@ -146,7 +147,13 @@ function RulesForm({
     setNote(null);
   };
   const typed = policyOf(draft);
-  const unchanged = 'policy' in typed && same(typed.policy, read.policy);
+  // The same rules saved again hold for the repository the remote names now.
+  const unchanged = 'policy' in typed && same(typed.policy, read.policy) && !read.remoteMoved;
+  const says = (policy: LandingPolicy) =>
+    confirmation(
+      policy,
+      read.remoteMoved || policy.remote !== read.policy.remote ? null : read.policy.repository,
+    );
 
   async function save(policy: LandingPolicy, confirmed: boolean) {
     setBusy(true);
@@ -166,7 +173,7 @@ function RulesForm({
   }
   const submit = () => {
     if (!('policy' in typed)) return setNote({ text: typed.problem, failed: true });
-    if (confirmation(typed.policy)) return setAsking(typed.policy);
+    if (says(typed.policy)) return setAsking(typed.policy);
     void save(typed.policy, false);
   };
   const area = (name: 'allow' | 'hold' | 'checks', label: string, hint: string, sample: string) => (
@@ -248,9 +255,14 @@ function RulesForm({
               <div className="st-field">
                 <span className="st-name">Base</span>
                 <small className="st-hint">
-                  The one branch and remote a landing works toward. Merging needs a check that
-                  GitHub requires on this branch.
+                  The one branch and remote a landing works toward
+                  {read.policy.repository && !read.remoteMoved
+                    ? `, now ${repositoryName(read.policy.repository)}`
+                    : ''}
+                  . The rules hold for that repository alone. Merging needs a check that GitHub
+                  requires on this branch.
                 </small>
+                {read.remoteMoved && <p className="st-error">{read.remoteMoved}</p>}
               </div>
               <div className="st-controls ld-pair">
                 <label htmlFor={`${ids}-base`}>
@@ -297,13 +309,13 @@ function RulesForm({
           {area(
             'checks',
             'Checks',
-            "One command per line. Each runs on the exact commit, after the thread's own checks. A landing needs at least one check.",
+            "One command per line. Each runs on the exact commit, after the thread's own checks, and runs that code as you before anyone read it. A landing needs at least one check.",
             'pnpm verify',
           )}
           {area(
             'allow',
             'May land',
-            'One path per line. A change that touches anything else waits. Empty allows any path the fixed rules do not hold.',
+            'One path per line. A change that touches anything else waits. Empty allows any path the fixed rules do not hold. A settings file lands once a path here names its kind, as src/locales/*.json does. Add ** to keep every other path.',
             'src/**',
           )}
           {area(
@@ -384,16 +396,18 @@ function RulesForm({
           </fieldset>
           <p className="st-note ld-fixed">
             These always wait for you and have no switch: workflows, hooks and other dot files,
-            agent instructions, what the checks run, deploy settings, database migrations, anything
-            that looks like a key, links and programs, files that are not text, and text with hidden
-            characters.
+            agent instructions, what the checks run and the scripts they name, deploy settings,
+            database migrations, anything that looks like a key, links and programs, files that are
+            not text, and text with hidden characters. Every commit that would be pushed is read, so
+            a key that a later commit took out still counts. A kind of file CrewKite does not know
+            as source, text or style waits too, until a path that may land names the kind.
           </p>
         </>
       )}
       <div className="st-row ld-save">
         {asking ? (
           <div className="ld-confirm" role="alertdialog" aria-labelledby={`${ids}-says`}>
-            <p id={`${ids}-says`}>{confirmation(asking)}</p>
+            <p id={`${ids}-says`}>{says(asking)}</p>
             <div className="st-actions">
               <button
                 type="button"
@@ -572,8 +586,8 @@ function Landings({
                 {shortTime(landing.updatedAt)}
               </time>
             </div>
-            {!landingRuns(landing) && landing.findings.length === 0 && (
-              <p className="ld-outcome">{outcomeLine(landing)}</p>
+            {landing.findings.length === 0 && (!landingRuns(landing) || landing.ending) && (
+              <p className="ld-outcome">{landing.ending?.reason ?? outcomeLine(landing)}</p>
             )}
             {landing.findings.length > 0 && (
               <ul className="ld-findings">

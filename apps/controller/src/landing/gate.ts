@@ -1,18 +1,16 @@
 import { basename, posix } from 'node:path';
-import {
-  type LandingFinding,
-  type LandingPolicy,
-  type LandingRule,
-  MAX_LANDING_FINDINGS,
-} from '@crewkite/contracts';
+import type { LandingFinding, LandingPolicy, LandingRule } from '@crewkite/contracts';
 import { withoutHiddenCharacters } from '../chat/redact.ts';
 import type { ChangedFile, LandingChange } from './change.ts';
+import { BUILD_PROGRAM, extension, isDocument, isPlainWork, namesKind } from './kinds.ts';
+import type { CheckFiles } from './runs.ts';
 
 // The rules that keep a change for the person. They read paths, modes and added lines, never what
 // a model said about them, and they run again on every new commit. Most have no switch: a change
 // to the automation, to what the checks run or to a deploy setting always waits, because it could
-// loosen the next landing or run outside this computer. A rule that is unsure holds. They catch
-// known shapes. A change that is wrong in plain code is the checks' and the review's to find.
+// loosen the next landing or run outside this computer. A rule that is unsure holds, and a kind of
+// file that none of them knows waits too. A change that is wrong in plain code is the checks' and
+// the review's to find.
 
 const seg = (names: string) => new RegExp(`(?:^|/)(?:${names})(?:/|$)`, 'i');
 const file = (names: string) => new RegExp(`(?:^|/)(?:${names})$`, 'i');
@@ -33,17 +31,20 @@ const AUTOMATION = [
   file('mcp\\.json|renovate\\.json5?'),
 ];
 const CHECKS = [
+  file('[^/]+\\.(?:config|conf|workspace|setup|preset|settings)(?:\\.[a-z0-9-]+)*\\.[a-z0-9]+'),
+  file('(?:webpack|rollup|esbuild|vite|vitest|jest|babel|karma)(?:[.-][a-z0-9-]+)+\\.[cm]?[jt]s'),
   file(
-    '(?:jest|vitest|vite|playwright|karma|cypress|ava|mocha|wdio|eslint|prettier|babel|webpack|rollup|rolldown|esbuild|tsup|stylelint|knip)\\.(?:config|conf|workspace|setup)(?:\\.[a-z0-9-]+)*\\.[a-z0-9]+',
+    '(?:setup[-_.]?tests?|tests?[-_.]?setup|(?:spec|rails|test)_helper|manage|settings|sitecustomize|usercustomize)\\.[a-z0-9]+',
   ),
+  BUILD_PROGRAM,
   file(
-    'biome\\.jsonc?|tsconfig[^/]*\\.json|jsconfig\\.json|turbo\\.jsonc?|nx\\.json|lerna\\.json|deno\\.jsonc?',
+    'biome\\.jsonc?|tsconfig[^/]*\\.json|jsconfig\\.json|turbo\\.jsonc?|nx\\.json|lerna\\.json|deno\\.jsonc?|angular\\.json|project\\.json|bunfig\\.toml|phpunit\\.xml(?:\\.dist)?',
   ),
   file(
     'conftest\\.py|pytest\\.ini|tox\\.ini|setup\\.(?:cfg|py)|noxfile\\.py|pyproject\\.toml|ruff\\.toml|mypy\\.ini|pyrightconfig\\.json',
   ),
   file(
-    '(?:gnu)?makefile|[^/]+\\.mk|cmakelists\\.txt|justfile|taskfile\\.ya?ml|rakefile|gulpfile\\.[a-z]+|gruntfile\\.[a-z]+',
+    '(?:gnu)?makefile|[^/]+\\.(?:mk|cmake|bzl|rake)|cmakelists\\.txt|build(?:\\.bazel)?|workspace(?:\\.bazel)?|module\\.bazel|build\\.(?:sbt|xml|zig)|justfile|taskfile\\.ya?ml|rakefile|gulpfile\\.[a-z]+|gruntfile\\.[a-z]+',
   ),
   file('build\\.rs|clippy\\.toml|rustfmt\\.toml|rust-toolchain(?:\\.toml)?|deny\\.toml'),
   file(
@@ -65,8 +66,11 @@ const DEPLOY = [
   ),
   seg('deploy|deployment|deployments|infra|terraform|ansible|k8s|kubernetes|helm'),
 ];
-const MIGRATION = seg('migrations?|alembic|flyway|liquibase');
-const DEPENDENCIES = [
+const MIGRATION = [
+  seg('migrat(?:e|ions?)|alembic|flyway|liquibase|drizzle'),
+  file('schema\\.(?:rb|prisma)|structure\\.sql'),
+];
+const MANIFESTS = [
   file(
     'package-lock\\.json|npm-shrinkwrap\\.json|pnpm-lock\\.yaml|pnpm-workspace\\.yaml|yarn\\.lock|bun\\.lockb?|deno\\.lock',
   ),
@@ -79,13 +83,19 @@ const DEPENDENCIES = [
   file(
     'gradle\\.lockfile|libs\\.versions\\.toml|packages\\.(?:config|lock\\.json)|pubspec\\.(?:yaml|lock)|podfile(?:\\.lock)?|package\\.resolved|flake\\.(?:nix|lock)',
   ),
-  seg('vendor|third_party|node_modules|patches'),
+];
+const DEPENDENCIES = [...MANIFESTS, seg('vendor|third_party|node_modules|patches')];
+const TEST_NAMES = [
+  file(
+    '(?:[^/]+[._-])?(?:tests?|specs?|e2e|cy)\\.[a-z0-9]+|tests?[_-][^/]+\\.[a-z0-9]+|[^/]+\\.snap',
+  ),
+  // The capital is what sets UserTest apart from latest and contest.
+  /[a-z0-9](?:Tests?|TestCase|TestSuite|Specs?)\.[a-z]+$|IT\.(?:java|kt|groovy|scala)$/,
+  /(?:^|\/)Tests?[A-Z][^/]*\.(?:java|kt|groovy|scala|cs|php|swift)$/,
 ];
 const TESTS = [
   seg('tests?|__tests__|specs?|e2e|testdata|fixtures|__snapshots__|snapshots|__fixtures__'),
-  file(
-    '[^/]+[._-](?:test|tests|spec|e2e|cy)\\.[a-z0-9]+|test_[^/]+\\.py|[^/]+(?:Test|Tests|IT|Spec)\\.(?:java|kt|cs|scala|swift)|[^/]+\\.snap',
-  ),
+  ...TEST_NAMES,
 ];
 const SECRET_FILES = [
   file(
@@ -101,6 +111,16 @@ const SILENCED =
   /eslint-disable|biome-ignore|tslint:disable|@ts-(?:nocheck|ignore|expect-error)|(?:istanbul|c8|v8) ignore|\bnolint\b|#\s*noqa\b|#\s*type:\s*ignore|pylint:\s*disable|pragma:\s*no\s*cover|#!?\[(?:allow|cfg_attr)\(|@SuppressWarnings|rubocop:disable|\bnosec\b|\bNOSONAR\b|\bnosemgrep\b|codeql\[/i;
 const SKIPPED =
   /\b(?:describe|context|suite|it|test|bench)(?:\.[a-z]+)*\.(?:skip|only|todo|failing|fails|fixme|skipIf|runIf)\b|\b(?:x(?:it|describe|test|context|specify)|f(?:it|describe))\s*\(|@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.(?:skip|expectedFailure)|Disabled\b|Ignore\b)|\bpytest\.(?:skip|xfail|importorskip)\b|\b[tb]\.Skip(?:f|Now)?\(|#\[ignore\b|\b(?:skip|todo|only)\s*:\s*(?:true|['"`])|\b(?:t|self|this|ctx)\.skip(?:Test)?\(/;
+
+/** A line that begins a test, in whatever file it is. */
+const DECLARED =
+  /(?<![\w.$])(?:it|test|describe|specify|context|suite|scenario|feature)(?:\.[a-z]+)*\s*\(\s*['"`]|^\s*(?:it|test|describe|specify|context|scenario|feature)\s+['"]|\bdef test_|\bfunc(?:tion)? (?:Test|Benchmark|Fuzz|test)[A-Z_]\w*\s*\(|@(?:Parameterized|Repeated)?Test\b|^\s*\[(?:Fact|Theory|Test|TestMethod|TestCase)\b|#\[(?:[\w:]*test\w*\b|cfg\(test\))|^\s*TEST(?:_\w+)?\s*\(|\(deftest\b|^\s*>>> /;
+/** The start of tests that share a file with what they test. */
+const INLINE =
+  /^(\s*)(?:#\[(?:[\w:]*test\w*\b|cfg\(test\))|test\s+["{]|if \(import\.meta\.vitest\))/;
+/** A program that ends here ends well, whatever a check still had to look at. */
+const ENDS =
+  /\b(?:process|Deno)\.(?:exit|reallyExit)\(\s*0?\s*\)|\bprocess\.exitCode\s*=\s*0\b|\b(?:sys\.exit|SystemExit)\(\s*(?:0|None)?\s*\)|\bos\._exit\(\s*0\s*\)|\b(?:os\.Exit|System\.exit|Environment\.Exit|process::exit)\(\s*0\s*\)|(?<![\w.$-])exit(?:!|\s+0\b|\s*\(\s*0?\s*\))/;
 
 // Key shapes a service issues, then a literal given to a name that says secret.
 const SECRETS: readonly [RegExp, string][] = [
@@ -157,10 +177,12 @@ export function secretIn(line: string): string | null {
 const LONG_LINE = 2000;
 const code = (value: string) =>
   `U+${(value.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, '0')}`;
-// Bidirectional controls, zero width and filler characters, tag characters, variation selectors
-// past the emoji ones, and control characters other than tab and carriage return.
+// Characters that show as nothing, or that end a line only for a program: a comment in JavaScript
+// stops at U+2028. Unicode keeps the list, so one that is new to it, or private, is held too.
 const HIDDEN =
-  /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\u00ad\u115f\u1160\u17b4\u17b5\u180e\u3164\uffa0]|\u034f|[\u180b-\u180d]|[\u{e0000}-\u{e0fff}]|(?![\t\r])\p{Cc}/u;
+  /(?!\u200c|\u200d|\ufe0e|\ufe0f)[\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\p{Co}\p{Cn}\ufff9-\ufffb\u2800]|(?!\t|\r$)\p{Cc}/u;
+// A selector that asks for the emoji or the text form means nothing after any other character.
+const SELECTOR = /(?<!(?![0-9#*])\p{Emoji})(?<![0-9#*](?=\ufe0f\u20e3))[\ufe0e\ufe0f]/u;
 // A joiner is part of an emoji or of a script that needs it. Next to ASCII it only hides.
 const JOINER = /[\x21-\x7e][\u200c\u200d]|[\u200c\u200d][\x21-\x7e]/;
 // A Cyrillic letter inside a Latin word reads as the Latin one.
@@ -169,7 +191,7 @@ const MIXED = /[A-Za-z][\u0400-\u04ff]|[\u0400-\u04ff][A-Za-z]/;
 function hiddenIn(line: string, first: boolean): string | null {
   // A byte order mark may start a file.
   const text = first && line.startsWith('\ufeff') ? line.slice(1) : line;
-  const found = HIDDEN.exec(text);
+  const found = HIDDEN.exec(text) ?? SELECTOR.exec(text);
   if (found) return `holds the hidden character ${code(found[0])}`;
   if (JOINER.test(text)) return 'holds a hidden joiner';
   if (MIXED.test(text)) return 'mixes Cyrillic and Latin letters in one word';
@@ -225,65 +247,100 @@ export function pathMatches(pattern: string, path: string): boolean {
   return !pattern.includes('/') && posix.matchesGlob(basename(path), pattern);
 }
 
+/** The lines of a file that hold tests beside the code, each to the brace that closes its block. */
+function inlineTests(text: string): (line: number) => boolean {
+  const lines = text.split('\n');
+  const blocks: [number, number][] = [];
+  for (let at = 0; at < lines.length; at++) {
+    const start = INLINE.exec(lines[at]);
+    if (!start) continue;
+    const end = lines.findIndex((line, index) => index > at && line.startsWith(`${start[1]}}`));
+    blocks.push([at + 1, end < 0 ? lines.length : end + 1]);
+    if (end < 0) break;
+    at = end;
+  }
+  return (line) => blocks.some(([first, last]) => line >= first && line <= last);
+}
+
 const CHECK_TEXT = 'changes what the checks run';
+const count = (lines: number) => `${lines} ${lines === 1 ? 'line' : 'lines'}`;
 
 export type GateInput = {
   change: LandingChange;
   policy: Pick<LandingPolicy, 'allow' | 'hold' | 'tests' | 'dependencies' | 'limits'>;
-  /** Files of the project the landing's checks name in a command or a script. */
-  checkFiles: ReadonlySet<string>;
-  /** Both sides of a package.json, by its object names. */
+  /** The project's files that a check runs. */
+  checks: CheckFiles;
+  /** The text of one side of a file, by its object name. */
   side: (oid: string) => string | null;
+  /** False for one commit of several. Its size and its tests count in the whole change alone. */
+  whole: boolean;
 };
+type Hold = (rule: LandingRule, path: string | null, detail: string) => void;
 
-/**
- * Everything in the change that waits for the person. None means the change may go on to its
- * checks. The list is cut to what a record holds, and `more` counts the rest.
- */
-export function judgeChange(input: GateInput): { findings: LandingFinding[]; more: number } {
-  const { change, policy } = input;
-  const found: LandingFinding[] = [];
-  const seen = new Set<string>();
-  const hold = (rule: LandingRule, path: string | null, detail: string) => {
+/** Everything in the change that waits for the person. None means it may go on to its checks. */
+export function findingsIn(input: GateInput): LandingFinding[] {
+  const { change, policy, whole } = input;
+  const run = new Set([...input.checks.files].map((path) => path.toLowerCase()));
+  const found = new Map<string, LandingFinding>();
+  const hold: Hold = (rule, path, detail) => {
     const key = `${rule}\0${path}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    found.push({ rule, path: path && clean(path, 1024), detail: clean(detail, 300) });
+    if (!found.has(key))
+      found.set(key, { rule, path: path && clean(path, 1024), detail: clean(detail, 300) });
   };
-  if (change.files.length > policy.limits.files)
-    hold(
-      'size',
-      null,
-      `Changes ${change.files.length} files. The limit is ${policy.limits.files}.`,
-    );
-  if (change.lines > policy.limits.lines)
-    hold('size', null, `Changes ${change.lines} lines. The limit is ${policy.limits.lines}.`);
+  if (whole) {
+    const { files, lines } = policy.limits;
+    if (change.files.length > files)
+      hold('size', null, `Changes ${change.files.length} files. The limit is ${files}.`);
+    if (change.lines > lines)
+      hold('size', null, `Changes ${change.lines} lines. The limit is ${lines}.`);
+    if (!input.checks.whole)
+      hold('checks', null, 'The checks run more files than one landing can follow.');
+  }
   for (const entry of change.files) {
     const { path } = entry;
-    holdPath(entry, input, hold);
+    const before = found.size;
+    holdPath(entry, input, run, hold);
+    if (whole) holdTests(entry, input, hold);
     for (const { number, text } of entry.added) {
       const secret = secretIn(text);
       if (secret) hold('secret', path, `Line ${number} looks like ${secret}.`);
       const hidden = hiddenIn(text, number === 1);
       if (hidden) hold('hidden-text', path, `Line ${number} ${hidden}.`);
+      if (isDocument(path)) continue;
       if (SILENCED.test(text)) hold('checks', path, `Line ${number} tells a check to look away.`);
-      if (isTest(path) && SKIPPED.test(text))
-        hold('tests', path, `Line ${number} skips a test or runs only some.`);
+      if (ENDS.test(text))
+        hold(
+          'checks',
+          path,
+          `Line ${number} ends the program as a success, before its checks may.`,
+        );
     }
+    if (found.size === before && !landsAsWork(path, policy.allow))
+      hold('settings', path, unknownKind(path));
   }
-  return {
-    findings: found.slice(0, MAX_LANDING_FINDINGS),
-    more: Math.max(0, found.length - MAX_LANDING_FINDINGS),
-  };
+  return [...found.values()];
 }
+
+/** Plain work, a manifest with a rule of its own, or a kind the project says may land. */
+const landsAsWork = (path: string, allow: readonly string[]) =>
+  isPlainWork(path) ||
+  matches(MANIFESTS, path) ||
+  basename(path).toLowerCase() === 'package.json' ||
+  allow.some((pattern) => namesKind(pattern, path) && pathMatches(pattern, path));
+const unknownKind = (path: string) => {
+  const kind = extension(path);
+  return `This file may be a setting or a tool.${kind ? ` It lands once the project's paths name the kind, as *.${kind} does.` : ''}`;
+};
 
 function holdPath(
   entry: ChangedFile,
-  { policy, checkFiles, side }: GateInput,
-  hold: (rule: LandingRule, path: string, detail: string) => void,
+  { policy, side }: GateInput,
+  /** What the checks run, in lower case. */
+  run: ReadonlySet<string>,
+  hold: Hold,
 ) {
   const { path } = entry;
-  if (HIDDEN.test(path) || MIXED.test(path) || JOINER.test(path))
+  if (HIDDEN.test(path) || SELECTOR.test(path) || MIXED.test(path) || JOINER.test(path))
     hold('hidden-text', path, 'The file name holds hidden or mixed characters.');
   if (policy.allow.length && !policy.allow.some((pattern) => pathMatches(pattern, path)))
     hold('path', path, 'This path is outside the ones the project lets land.');
@@ -302,10 +359,12 @@ function holdPath(
   if (matches(SECRET_FILES, path)) hold('secret', path, 'The name is one keys are kept under.');
   if (DOTTED.test(path) || matches(AUTOMATION, path))
     hold('automation', path, 'This file configures Git, CI, a tool or an agent.');
-  if (matches(CHECKS, path) || checkFiles.has(path))
+  const manifest = matches(MANIFESTS, path) || basename(lower) === 'package.json';
+  // A test and a manifest are often named by a check. Each has a rule of its own below.
+  if (matches(CHECKS, path) || (run.has(lower) && !manifest && !matches(TEST_NAMES, path)))
     hold('checks', path, `This file ${CHECK_TEXT}.`);
   if (matches(DEPLOY, path)) hold('deploy', path, 'This file decides how the project deploys.');
-  if (MIGRATION.test(path))
+  if (matches(MIGRATION, path))
     hold('deploy', path, 'A database migration cannot be taken back with Undo.');
   if (matches(DEPENDENCIES, path) && policy.dependencies === 'hold')
     hold('dependencies', path, 'The change adds, removes or moves a dependency.');
@@ -315,15 +374,23 @@ function holdPath(
       else if (policy.dependencies === 'hold')
         hold('dependencies', path, 'The change adds, removes or moves a dependency.');
   }
-  if (isTest(path)) {
-    if (entry.status === 'D') hold('tests', path, 'A test file was removed.');
-    else if (entry.status !== 'A' && entry.removed.length && policy.tests === 'hold')
-      hold(
-        'tests',
-        path,
-        `${entry.removed.length} ${entry.removed.length === 1 ? 'line' : 'lines'} of an existing test changed.`,
-      );
-  }
+}
+
+/** Tests may grow. One that goes, or that stops looking, waits even where tests may change. */
+function holdTests(entry: ChangedFile, { policy, side }: GateInput, hold: Hold) {
+  const { path, status, removed, added } = entry;
+  const test = isTest(path);
+  if (isDocument(path) && !test) return;
+  if (test && status === 'D') hold('tests', path, 'A test file was removed.');
+  const skipped = added.find(({ text }) => (test ? SKIPPED : /#\[ignore\b/).test(text));
+  if (skipped) hold('tests', path, `Line ${skipped.number} skips a test or runs only some.`);
+  const declared = (lines: ChangedFile['added']) =>
+    lines.filter(({ text }) => DECLARED.test(text)).length;
+  if (declared(removed) > declared(added)) hold('tests', path, 'A test was removed.');
+  if (policy.tests !== 'hold' || !removed.length || status === 'A') return;
+  const within = test ? () => true : inlineTests(side(entry.oldOid) ?? '');
+  const changed = removed.filter(({ number }) => within(number)).length;
+  if (changed) hold('tests', path, `${count(changed)} of an existing test changed.`);
 }
 
 /** Text for a record or a pull request: one line, no hidden characters, cut whole. */
@@ -347,20 +414,4 @@ export function heldLine(findings: readonly LandingFinding[], more: number): str
     `${where}${first.detail}${rest ? ` ${rest} more ${rest === 1 ? 'reason' : 'reasons'}.` : ''}`,
     300,
   );
-}
-
-/**
- * The project files a check's command or script names, such as scripts/test.mjs in
- * `node scripts/test.mjs`. `resolved` is the text a check shows, with the scripts behind it.
- */
-export function namedFiles(texts: readonly string[], paths: Iterable<string>): Set<string> {
-  const words = new Set(
-    texts.flatMap((text) =>
-      text
-        .split(/[\s;&|()"'`=,]+/)
-        .map((word) => posix.normalize(word).replace(/^\.\//, ''))
-        .filter(Boolean),
-    ),
-  );
-  return new Set([...paths].filter((path) => words.has(path)));
 }

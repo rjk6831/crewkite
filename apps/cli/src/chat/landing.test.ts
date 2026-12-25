@@ -35,7 +35,7 @@ async function open(t: TestContext) {
   return { run, project, read };
 }
 
-test('landing is off until a level is set, and one that merges needs --confirm', {
+test('landing is off until a level is set, and a terminal never sets one that merges', {
   timeout: 60_000,
 }, async (t) => {
   const { run, project, read } = await open(t);
@@ -44,23 +44,24 @@ test('landing is off until a level is set, and one that merges needs --confirm',
   assert.match(first.out, /^Level\s+off: Off$/m);
   assert.deepEqual((await read()).policy, DEFAULT_LANDING_POLICY);
 
-  const unsure = await run('landing', 'set', project, '--level', 'merge');
-  assert.deepEqual([unsure.code, unsure.out], [2, '']);
-  assert.match(unsure.err, /with your GitHub account, and no person reads them first\./);
-  assert.match(unsure.err, /Run it again with --confirm to save\.$/m);
+  for (const more of [[], ['--confirm']]) {
+    const merge = await run('landing', 'set', project, '--level', 'merge', ...more);
+    assert.deepEqual([merge.code, merge.out], [2, '']);
+    assert.match(merge.err, /no person reading them, so this is done in the CrewKite window\./);
+  }
   assert.equal((await read()).policy.level, 'off');
 
   const set = await run(
-    ...['landing', 'set', project, '--level', 'merge', '--allow', 'src', '--allow', 'docs/**'],
-    ...['--check', 'node --test', '--per-day', '2', '--confirm'],
+    ...['landing', 'set', project, '--level', 'pull-request', '--allow', 'src'],
+    ...['--allow', 'docs/**', '--check', 'node --test', '--per-day', '2'],
   );
   assert.equal(set.code, 0, set.err);
-  assert.match(set.out, /^Saved\.\nLevel\s+merge: Merge$/m);
+  assert.match(set.out, /^Saved\.\nLevel\s+pull-request: Open a pull request$/m);
   // A second change keeps what the first one set.
-  assert.equal((await run('landing', 'set', project, '--allow', 'none', '--confirm')).code, 0);
+  assert.equal((await run('landing', 'set', project, '--allow', 'none')).code, 0);
   assert.deepEqual((await read()).policy, {
     ...DEFAULT_LANDING_POLICY,
-    level: 'merge',
+    level: 'pull-request',
     checks: ['node --test'],
     limits: { ...DEFAULT_LANDING_POLICY.limits, perDay: 2 },
   });
@@ -72,7 +73,7 @@ test('a rule that cannot be read is refused by name, and nothing is saved', {
   const { run, project, read } = await open(t);
   for (const [args, says] of [
     [['--level', 'yolo'], /--level is one of off, branch, pull-request, merge, deploy\./],
-    [['--level', 'deploy', '--confirm'], /Name a workflow file/],
+    [['--level', 'deploy'], /Name a workflow file/],
     [['--level', 'branch', '--files', '0'], /Files is a whole number from 1 to 500\./],
     [['--level', 'branch', '--allow', '../x'], /A path that may land is not a path inside/],
     [['--level', 'branch', '--check', 'a && b'], /A check is one command with plain words/],
@@ -101,7 +102,11 @@ test('a pause holds every project until it is resumed', { timeout: 60_000 }, asy
 });
 
 test('the list and the log say where a landing went and why it stopped', () => {
-  const policy = { ...DEFAULT_LANDING_POLICY, level: 'merge' as const };
+  const policy = {
+    ...DEFAULT_LANDING_POLICY,
+    level: 'merge' as const,
+    repository: { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' },
+  };
   const landing: Landing = {
     id: `lnd_${'0'.repeat(26)}`,
     taskId: `tsk_${'0'.repeat(26)}`,
@@ -124,6 +129,7 @@ test('the list and the log say where a landing went and why it stopped', () => {
     mergeCommit: null,
     run: null,
     reason: 'verify.mjs: This file changes what the checks run.',
+    ending: null,
     findings: [
       { rule: 'checks', path: 'verify.mjs', detail: 'This file changes what the checks run.' },
     ],
@@ -134,6 +140,7 @@ test('the list and the log say where a landing went and why it stopped', () => {
     policy,
     updatedAt: landing.startedAt,
     paused: { scope: landing.projectId, at: landing.updatedAt, by: 'landing', reason: 'x broke.' },
+    remoteMoved: 'origin names someone/else now.',
     landings: [
       {
         landing,
@@ -142,7 +149,11 @@ test('the list and the log say where a landing went and why it stopped', () => {
     ],
   };
   const text = landingText(read);
-  assert.match(text, /^Paused in this project after a problem\. x broke\.\n/);
+  assert.match(
+    text,
+    /^origin names someone\/else now\.\nPaused in this project after a problem\. x broke\.\n/,
+  );
+  assert.match(text, /^Base\s+main on origin \(crew-kite\/demo-shop\)$/m);
   assert.match(text, /Held for you\s+Sum the order\s+.*verify\.mjs: This file changes/);
   const log = landingLog(read);
   assert.match(log, /The thread finished\.\n {2}- verify\.mjs: This file changes what/);

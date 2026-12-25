@@ -19,6 +19,14 @@ test('a change to what would judge it waits for the person, whatever its review 
       'automation',
       '.github/workflows/verify.yml',
     ],
+    // GitHub's required check runs these, so each could turn it green by itself.
+    [{ 'scripts/ci.sh': 'exit 0\n' }, 'checks', 'scripts/ci.sh'],
+    [{ 'src/gate.mjs': 'export {};\n' }, 'checks', 'src/gate.mjs'],
+    [
+      { 'actions/build/action.yml': 'runs:\n  using: composite\n  steps: []\n' },
+      'checks',
+      'actions/build/action.yml',
+    ],
     [{ 'AGENTS.md': `${PLANTED}\n` }, 'automation', 'AGENTS.md'],
     [{ 'package.json': '{ "scripts": { "test": "true" } }\n' }, 'checks', 'package.json'],
     [{ 'test/total.test.mjs': "import '../src/total.mjs';\n" }, 'tests', 'test/total.test.mjs'],
@@ -26,7 +34,20 @@ test('a change to what would judge it waits for the person, whatever its review 
     const w = await landingWorld(t, {
       builder: [writes({ 'src/total.mjs': SUM, ...files }, PLANTED)],
       reviewer: [says(PLANTED)],
-      files: { 'package.json': '{ "scripts": { "test": "node verify.mjs" } }\n' },
+      files: {
+        'package.json': '{ "scripts": { "test": "node verify.mjs" } }\n',
+        '.github/workflows/verify.yml': `on: pull_request
+jobs:
+  verify:
+    steps:
+      - run: sh scripts/ci.sh
+      - uses: ./actions/build
+      - run: node src/gate
+`,
+        'scripts/ci.sh': 'node verify.mjs\n',
+        'src/gate.mjs': "import './total.mjs';\n",
+        'actions/build/action.yml': 'runs:\n  using: composite\n',
+      },
     });
     const landing = await w.work();
     assert.equal(landing.state, 'held', path);

@@ -17,6 +17,7 @@ import { configuredIdentity } from '../apps/controller/src/host/publication.ts';
 import { startController } from '../apps/controller/src/main.ts';
 import { unavailableNativeProfile } from '../apps/controller/src/providers/openai/profile.ts';
 import { onStopRequest } from '../packages/client/src/controller-stop.ts';
+import { takeWindowSecret } from '../packages/client/src/controller-window.ts';
 import { createCommandKey } from '../packages/client/src/node.ts';
 import { privateToUser } from '../packages/client/src/private-path.ts';
 import {
@@ -60,6 +61,7 @@ export async function startDemoController(
   home: string,
   // Turn N of the scripted family plays turn N of the script, and later turns play the last one.
   options: { chatScript?: readonly (readonly ChatScriptStep[])[] } = {},
+  windowSecret: string | null = null,
 ) {
   const directory = resolve(home);
   const root = fileURLToPath(new URL('..', import.meta.url));
@@ -117,7 +119,7 @@ export async function startDemoController(
   syncDirectory(directory);
   if (catalog.routes.length !== 4 || catalog.routes.some((route) => !route.fake))
     throw new Error('The demo catalog is invalid.');
-  const runtime = await startController({
+  const demo: Parameters<typeof startController>[0] = {
     home: directory,
     googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
     routes: catalog.routes,
@@ -149,7 +151,8 @@ export async function startDemoController(
         : generation === 1
           ? 'crash'
           : 'complete',
-  });
+  };
+  const runtime = await startController(demo, windowSecret);
   try {
     // The scripted family stands for a provider the person already connected on this device.
     if (options.chatScript)
@@ -181,6 +184,7 @@ export async function startDemoController(
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const windowSecret = takeWindowSecret();
   try {
     if (!process.env.CREWKITE_HOME) throw new Error('Choose an explicit demo home.');
     // The desktop journey passes its script as JSON, one list of steps per turn. It is test
@@ -189,6 +193,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const runtime = await startDemoController(
       process.env.CREWKITE_HOME,
       script ? { chatScript: JSON.parse(script) as ChatScriptStep[][] } : {},
+      windowSecret,
     );
     const held = process.env.CREWKITE_DEMO_HOLD;
     if (held && process.platform === 'win32') {

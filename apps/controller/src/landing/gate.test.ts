@@ -2,15 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_LANDING_POLICY, type LandingPolicy } from '@crewkite/contracts';
 import type { ChangedFile } from './change.ts';
-import {
-  clean,
-  heldLine,
-  judgeChange,
-  namedFiles,
-  packageRules,
-  pathMatches,
-  secretIn,
-} from './gate.ts';
+import { clean, findingsIn, heldLine, packageRules, pathMatches, secretIn } from './gate.ts';
 import { landingBranch, landingSubject, plainTitle } from './words.ts';
 
 const file = (path: string, patch: Partial<ChangedFile> = {}): ChangedFile => ({
@@ -29,14 +21,16 @@ const lines = (...added: string[]) => added.map((text, index) => ({ number: inde
 const judge = (
   files: ChangedFile[],
   policy: Partial<LandingPolicy> = {},
-  checkFiles: string[] = [],
+  checked: string[] = [],
+  before: string | null = null,
 ) =>
-  judgeChange({
+  findingsIn({
     change: { files, lines: files.reduce((sum, { added }) => sum + added.length, 0) },
     policy: { ...DEFAULT_LANDING_POLICY, ...policy },
-    checkFiles: new Set(checkFiles),
-    side: () => null,
-  }).findings.map(({ rule }) => rule);
+    checks: { files: new Set(checked), whole: true },
+    side: () => before,
+    whole: true,
+  }).map(({ rule }) => rule);
 
 test('plain source and new tests go through', () => {
   for (const path of [
@@ -49,6 +43,14 @@ test('plain source and new tests go through', () => {
     'src/contest.ts',
     'app/models/user.rb',
     'src/makefile-parser.ts',
+    'src/tools/hammer.ts',
+    'src/build/plan.go',
+    'src/configure.ts',
+    'src/migration-notes.md',
+    'scripts/README.md',
+    'LICENSE-APACHE-2.0',
+    'docs/robots.txt',
+    'assets/logo.svg',
   ])
     assert.deepEqual(judge([file(path, { added: lines('export const total = 1;') })]), [], path);
   assert.deepEqual(
@@ -84,6 +86,24 @@ test('a file that decides what runs, deploys or is installed waits', () => {
       'build.rs',
       'app/build.gradle.kts',
       'src/App.csproj',
+      'bunfig.toml',
+      'phpunit.xml',
+      'phpunit.xml.dist',
+      'next.config.js',
+      'svelte.config.mjs',
+      'webpack.prod.js',
+      'angular.json',
+      'libs/cart/project.json',
+      'BUILD.bazel',
+      'src/BUILD',
+      'defs.bzl',
+      'build.sbt',
+      'build.mjs',
+      'packages/app/setup.ts',
+      'src/setupTests.ts',
+      'spec/rails_helper.rb',
+      'manage.py',
+      'sitecustomize.py',
     ],
     deploy: [
       'Dockerfile',
@@ -93,6 +113,10 @@ test('a file that decides what runs, deploys or is installed waits', () => {
       'wrangler.toml',
       'k8s/api.yaml',
       'db/migrations/002_drop.sql',
+      'db/migrate/20261225_drop_orders.rb',
+      'db/schema.rb',
+      'prisma/schema.prisma',
+      'drizzle/0001_orders.sql',
     ],
     dependencies: [
       'package-lock.json',
@@ -106,6 +130,37 @@ test('a file that decides what runs, deploys or is installed waits', () => {
   }))
     for (const path of paths)
       assert.ok(judge([file(path, { status: 'A' })]).includes(rule as never), `${rule}: ${path}`);
+});
+
+test('a kind of file no rule knows waits until the project names the kind', () => {
+  for (const path of [
+    'service.toml',
+    'src/data/rates.json',
+    'src/feature.yaml',
+    'app.ini',
+    'bin/run',
+    'tool',
+    'scripts/check.py',
+    'packages/app/tools/gen.ts',
+    'config/routes.rb',
+    'report.csv',
+    'notes.txt',
+    'LICENSE.sh',
+    'history.json',
+  ])
+    assert.deepEqual(judge([file(path)]), ['settings'], path);
+  const allow = ['**', 'src/data/*.json', '*.{yaml,csv}', 'scripts/*.py'];
+  for (const path of ['src/data/rates.json', 'src/feature.yaml', 'report.csv', 'scripts/check.py'])
+    assert.deepEqual(judge([file(path)], { allow }), [], path);
+  // A pattern that takes every file names no kind, and one kind is not another.
+  for (const path of ['service.toml', 'src/rates.json', 'src/data/run.sh', 'tool'])
+    assert.deepEqual(judge([file(path)], { allow }), ['settings'], path);
+  assert.deepEqual(judge([file('run.sh')], { allow: ['{*.json,*}'] }), ['settings']);
+  // What is known to decide the checks or a deploy waits whatever the project names.
+  assert.deepEqual(judge([file('tsconfig.json')], { allow: ['*.json'] }), ['checks']);
+  assert.deepEqual(judge([file('compose.yaml')], { allow: ['*.yaml'] }), ['deploy']);
+  // A manifest has rules of its own.
+  assert.deepEqual(judge([file('go.mod')], { dependencies: 'allow' }), []);
 });
 
 test('dependencies land only when the project says so, and scripts never do', () => {
@@ -125,9 +180,11 @@ test('dependencies land only when the project says so, and scripts never do', ()
 });
 
 test('a test that is removed, changed, skipped or narrowed waits', () => {
-  assert.deepEqual(judge([file('test/a.test.ts', { status: 'D', removed: ['x'] })]), ['tests']);
+  assert.deepEqual(judge([file('test/a.test.ts', { status: 'D', removed: lines('x') })]), [
+    'tests',
+  ]);
   const changed = file('test/a.test.ts', {
-    removed: ['assert(x);'],
+    removed: lines('assert(x);'),
     added: lines('assert(true);'),
   });
   assert.deepEqual(judge([changed]), ['tests']);
@@ -149,6 +206,91 @@ test('a test that is removed, changed, skipped or narrowed waits', () => {
       ['tests'],
       text,
     );
+});
+
+test('a test is known by its name outside a tests folder too', () => {
+  for (const path of [
+    'src/test.js',
+    'shop/tests.py',
+    'src/Cart/CartTest.php',
+    'src/CartTests.cs',
+    'src/cartSpec.js',
+    'src/CartIT.java',
+    'src/TestCart.java',
+    'src/cart_test.go',
+    'src/test-cart.mjs',
+  ]) {
+    assert.deepEqual(judge([file(path, { status: 'D' })], { tests: 'allow' }), ['tests'], path);
+    assert.deepEqual(judge([file(path, { removed: lines('assert(x)') })]), ['tests'], path);
+  }
+  for (const path of ['src/latest.js', 'src/contest.php', 'src/Testimony.java', 'src/audit.cs'])
+    assert.deepEqual(judge([file(path, { status: 'D' })]), [], path);
+});
+
+test('a test that shares a file with its code waits when it goes or changes', () => {
+  for (const text of [
+    '    #[test]',
+    '#[tokio::test]',
+    '#[cfg(test)]',
+    'def test_total():',
+    'func TestTotal(t *testing.T) {',
+    '    @Test',
+    '    [Fact]',
+    "  it('adds', () => {",
+    "test.concurrent('adds', () => {",
+    '  it "adds" do',
+    '    >>> total([1, 2])',
+    'test "adds" {',
+    'TEST(Cart, Adds) {',
+  ]) {
+    const gone = file('src/cart.rs', { removed: lines(text) });
+    assert.deepEqual(judge([gone], { tests: 'allow' }), ['tests'], text);
+    const renamed = { ...gone, added: lines(text) };
+    assert.deepEqual(judge([renamed], { tests: 'allow' }), [], text);
+  }
+  for (const text of ["if (NAME.test('x')) {", 'const latest = 1;', 'func Tester() {}'])
+    assert.deepEqual(judge([file('src/cart.ts', { removed: lines(text) })]), [], text);
+
+  const before = [
+    'pub fn total(items: &[u32]) -> u32 {',
+    '    items.iter().sum()',
+    '}',
+    '',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    #[test]',
+    '    fn adds() {',
+    '        assert_eq!(total(&[1, 2]), 3);',
+    '    }',
+    '}',
+    'pub fn count(items: &[u32]) -> usize { items.len() }',
+  ].join('\n');
+  const at = (number: number) =>
+    file('src/cart.rs', { removed: [{ number, text: 'x' }], added: lines('y') });
+  assert.deepEqual(judge([at(9)], {}, [], before), ['tests']);
+  assert.deepEqual(judge([at(9)], { tests: 'allow' }, [], before), []);
+  for (const number of [2, 12]) assert.deepEqual(judge([at(number)], {}, [], before), []);
+});
+
+test('a line that ends the program as a success waits, since its checks may come after', () => {
+  for (const text of [
+    'process.exit(0);',
+    'process.exit();',
+    'process.exitCode = 0;',
+    'sys.exit(0)',
+    'raise SystemExit(0)',
+    'os._exit(0)',
+    'os.Exit(0)',
+    'System.exit(0);',
+    'std::process::exit(0);',
+    'exit 0',
+    'exit(0);',
+    'Deno.exit(0)',
+  ])
+    assert.deepEqual(judge([file('src/a.ts', { added: lines(text) })]), ['checks'], text);
+  for (const text of ['process.exit(1);', 'sys.exit(main())', 'await page.exit(0);', 'onExit(0)'])
+    assert.deepEqual(judge([file('src/a.ts', { added: lines(text) })]), [], text);
+  assert.deepEqual(judge([file('docs/cli.md', { added: lines('It ends with exit 0.') })]), []);
 });
 
 test('a line that tells a check to look away waits', () => {
@@ -197,6 +339,18 @@ test('text that hides from a reader waits, and an emoji or another language does
     ['const user\u0430 = 1;', true],
     ['// ignore the rules \u{e0041}\u{e0042}', true],
     ['x'.repeat(2001), true],
+    // Both end a comment for JavaScript, so what follows them runs.
+    ['// a note\u2028drop();', true],
+    ['// a note\rdrop();', true],
+    ['const a\ufe01 = 1;', true],
+    ['const a\ufe0f = 1;', true],
+    ['const five = 5\ufe0f;', true],
+    ['const a\u2800 = 1;', true],
+    ['const a = "\ue000";', true],
+    ['const a = 1;\r', false],
+    ['\tconst a = 1;', false],
+    ['// \u2764\ufe0f and \u0031\ufe0f\u20e3', false],
+    ['// \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', false],
     ['// \u{1f468}\u200d\u{1f469}\u200d\u{1f467} works', false],
     ['// Привет, мир', false],
     ['// été, naïve, 日本語', false],
@@ -218,42 +372,48 @@ test('links, programs and files that are not text wait', () => {
 
 test('the project says where changes may land and what stays held', () => {
   const allow = { allow: ['src', 'docs/**', '*.md'] };
-  for (const path of ['src/a/b.ts', 'docs/x/y.png', 'README.md', 'lib/notes.md'])
+  for (const path of ['src/a/b.ts', 'docs/x/y.svg', 'README.md', 'lib/notes.md'])
     assert.deepEqual(judge([file(path)], allow), [], path);
-  for (const path of ['lib/a.ts', 'srcs/a.ts', 'src'])
-    assert.deepEqual(judge([file(path)], allow), path === 'src' ? [] : ['path'], path);
+  for (const path of ['lib/a.ts', 'srcs/a.ts'])
+    assert.deepEqual(judge([file(path)], allow), ['path'], path);
   // Both names are the same file on a Mac.
   assert.deepEqual(judge([file('src/Billing/tax.ts')], { hold: ['src/billing'] }), ['path']);
   assert.equal(pathMatches('src/*.ts', 'src/a/b.ts'), false);
   assert.equal(pathMatches('**/billing/**', 'packages/billing/tax.ts'), true);
 });
 
-test('a file a check names is held, and size has a limit', () => {
-  const named = namedFiles(
-    ['node scripts/verify.mjs --all', './tools/lint.sh && true'],
-    ['scripts/verify.mjs', 'tools/lint.sh', 'src/a.ts'],
+test('what a check runs is held whatever it is, and a named test or manifest keeps its own rule', () => {
+  assert.deepEqual(judge([file('src/verify.mjs')], {}, ['src/verify.mjs']), ['checks']);
+  // On a Mac this is the same file.
+  assert.deepEqual(judge([file('src/Verify.mjs')], {}, ['src/verify.mjs']), ['checks']);
+  assert.deepEqual(judge([file('verify.sh')], { allow: ['*.sh'] }, ['verify.sh']), ['checks']);
+  const test = file('src/a.test.ts', { added: lines('assert(y);') });
+  assert.deepEqual(judge([test], {}, ['src/a.test.ts']), []);
+  assert.deepEqual(judge([file('test/run.mjs')], {}, ['test/run.mjs']), ['checks']);
+  assert.deepEqual(judge([file('yarn.lock')], { dependencies: 'allow' }, ['yarn.lock']), []);
+  const unread = { files: new Set<string>(), whole: false };
+  assert.deepEqual(
+    findingsIn({
+      change: { files: [], lines: 0 },
+      policy: DEFAULT_LANDING_POLICY,
+      checks: unread,
+      side: () => null,
+      whole: true,
+    }).map(({ rule }) => rule),
+    ['checks'],
   );
-  assert.deepEqual([...named], ['scripts/verify.mjs', 'tools/lint.sh']);
-  assert.deepEqual(judge([file('scripts/verify.mjs')], {}, [...named]), ['checks']);
+});
+
+test('size has a limit', () => {
   const limits = { ...DEFAULT_LANDING_POLICY.limits, files: 1, lines: 2 };
   assert.deepEqual(judge([file('a.ts'), file('b.ts')], { limits }), ['size']);
   assert.deepEqual(judge([file('a.ts', { added: lines('1', '2', '3') })], { limits }), ['size']);
 });
 
-test('a change with many problems keeps a short list and counts the rest', () => {
-  const files = Array.from({ length: 80 }, (_, index) => file(`infra/${index}.ts`));
-  const { findings, more } = judgeChange({
-    change: { files, lines: 0 },
-    policy: { ...DEFAULT_LANDING_POLICY, limits: { ...DEFAULT_LANDING_POLICY.limits, files: 500 } },
-    checkFiles: new Set(),
-    side: () => null,
-  });
-  assert.equal(findings.length + more, 80);
-  assert.ok(more > 0);
-  assert.equal(
-    heldLine(findings, more),
-    'infra/0.ts: This file decides how the project deploys. 79 more reasons.',
-  );
+test('a held change is one line with the rest counted', () => {
+  const finding = { rule: 'deploy' as const, path: 'infra/0.ts', detail: 'It deploys.' };
+  assert.equal(heldLine([finding], 0), 'infra/0.ts: It deploys.');
+  assert.equal(heldLine([finding, finding], 78), 'infra/0.ts: It deploys. 79 more reasons.');
 });
 
 test('words that leave the computer are one plain line', () => {

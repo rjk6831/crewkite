@@ -4,6 +4,8 @@ import {
   type Landing,
   type LandingEvent,
   LandingEventSchema,
+  type LandingLevel,
+  LandingLevelSchema,
   type LandingPause,
   LandingPauseSchema,
   type LandingPolicy,
@@ -143,7 +145,15 @@ export class LandingRecords {
     this.store.db.prepare('DELETE FROM landing_pauses WHERE scope=?').run(scope);
   }
 
-  read(projectId: string, taskId?: string): LandingRead {
+  /** The level of every project that has saved rules. */
+  levels(): LandingLevel[] {
+    return this.store.db
+      .prepare("SELECT json_extract(body,'$.level') AS level FROM landing_policies")
+      .all()
+      .map((row) => LandingLevelSchema.parse(row.level));
+  }
+
+  read(projectId: string, taskId?: string): Omit<LandingRead, 'remoteMoved'> {
     const rows = this.store.db
       .prepare(
         `SELECT body FROM landings WHERE project_id=?${taskId ? ' AND task_id=?' : ''} ORDER BY started_at DESC,id DESC LIMIT ${MAX_LANDINGS_READ}`,

@@ -47,11 +47,15 @@ test('the form names the first rule to correct', () => {
 test('only a level that merges asks for a yes, and a deploy names its workflow', () => {
   for (const { id } of LEVELS)
     assert.equal(
-      confirmation({ ...policy, level: id }) !== null,
+      confirmation({ ...policy, level: id }, null) !== null,
       id === 'merge' || id === 'deploy',
       id,
     );
-  assert.match(confirmation(policy) ?? '', /release\.yml then runs with whatever it can reach\./);
+  const says = confirmation(policy, { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' });
+  assert.match(says ?? '', /^Changes a model wrote go into main on crew-kite\/demo-shop with your/);
+  assert.match(says ?? '', /release\.yml then runs with whatever it can reach\./);
+  assert.match(says ?? '', /Your own checks run that code as you/);
+  assert.match(confirmation(policy, null) ?? '', /go into main on origin with your/);
 });
 
 const landing = (patch: Partial<Landing>): Landing => ({
@@ -76,6 +80,7 @@ const landing = (patch: Partial<Landing>): Landing => ({
   mergeCommit: 'b'.repeat(40),
   run: null,
   reason: null,
+  ending: null,
   findings: [],
   undo: null,
   ...patch,
@@ -90,6 +95,10 @@ test('a landing says where it went, why it waits, and offers Undo only after a m
   assert.equal(
     landingLine({ state: 'waiting', level: 'merge', reason: null }),
     'Waiting for GitHub. This may go as far as: merge.',
+  );
+  assert.equal(
+    landingLine({ state: 'waiting', level: 'merge', reason: 'You stopped it. It had merged.' }),
+    'You stopped it. It had merged.',
   );
   assert.equal(landingLine({ state: 'held', level: 'merge', reason: 'Read it.' }), 'Read it.');
   const at = '2026-03-02T10:00:00.000Z';

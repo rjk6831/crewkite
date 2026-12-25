@@ -35,6 +35,8 @@ export type LandingFacts = {
   /** The thread runs or waits on something, so nothing may start in it. */
   busy: boolean;
   newest: ChatTurn | undefined;
+  /** The crew's last work was a landing's own repair. */
+  repair: boolean;
   /** The copy now and how many files differ from its base. Null while busy or unreadable. */
   copy: { stamp: CopyStamp; files: number } | null;
   review: LandingReview | null;
@@ -92,8 +94,8 @@ export type LandingThreads = {
   ) => Promise<{ value: Value } | { refused: string }>;
   /** Starts the thread's next change from `to`, a commit with the same files as its base. */
   landingMoveBase: (taskId: string, from: string, to: string) => boolean;
-  /** Whether a model turn runs in any thread. */
-  turnsRunning: () => boolean;
+  /** Whether code that a model or a project wrote may run now, in any thread. */
+  workRunning: () => boolean;
 };
 
 /** The words for one failed check of an Accept, for the turn that fixes it. */

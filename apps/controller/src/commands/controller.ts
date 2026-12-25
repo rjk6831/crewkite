@@ -780,11 +780,14 @@ export class Controller {
     return this.resultsRuntime;
   }
 
+  /** The commands that came through the window of the app that started this controller. */
+  private readonly fromWindow = new WeakSet<Command>();
   private landingRuntime?: LandingService;
   private landing(): LandingService {
     this.landingRuntime ??= new LandingService({
       store: this.store,
       threads: () => this.chat(),
+      workers: () => this.workers.size > 0,
       effects: () => this.remoteEffects(),
       identity: () => this.options.identity,
       projectPath: (projectId) => this.projectPath(projectId),
@@ -807,14 +810,17 @@ export class Controller {
       id: () => this.id('rfx'),
       projectPath: (projectId) => this.projectPath(projectId),
       environment: this.options.gitEnvironment,
-      // The thread hears each change and reads the record again.
-      changed: (taskId, change) =>
+      // The thread hears each change and reads the record again. A landing saves what its own
+      // write came to with the write.
+      changed: (taskId, change) => {
         this.event(
           'remote-effect.updated',
           taskId,
           this.store.get<Task>('task', taskId)?.revision ?? 0,
           change,
-        ),
+        );
+        if (change.state === 'applied') this.landing().wrote(change.id);
+      },
     });
     return this.remoteEffectsRuntime;
   }
@@ -2985,7 +2991,8 @@ export class Controller {
     }
   }
 
-  async execute(input: unknown, principal: string): Promise<CommandResult> {
+  /** `fromWindow` says that the app that started this controller sent exactly this command. */
+  async execute(input: unknown, principal: string, fromWindow = false): Promise<CommandResult> {
     if (this.closed) return { outcome: 'blocked', reason: 'controller-closing' };
     if (principal !== 'local-owner')
       return {
@@ -3001,6 +3008,7 @@ export class Controller {
         next: 'Send a valid protocol 1 command.',
       };
     const command = parsed.data;
+    if (fromWindow) this.fromWindow.add(command);
     if (PENDING_COMMANDS.has(command.command)) return notAvailable();
     // A copy takes real time, so it answers when the copy is done. It writes no receipt: running it
     // again prepares the same copy again.
@@ -4102,7 +4110,7 @@ export class Controller {
       case 'StopLanding':
       case 'PauseLanding':
       case 'ResumeLanding':
-        return this.landing().command(command);
+        return this.landing().command(command, this.fromWindow.has(command));
       case 'ReadRemoteEffects':
         return this.remoteEffects().read(command.payload);
       case 'ProposeRemoteEffect':

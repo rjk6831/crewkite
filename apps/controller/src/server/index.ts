@@ -13,6 +13,7 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { encodeFrame, FrameDecoder, ProtocolError } from '@crewkite/client';
+import { sealedByWindow } from '@crewkite/client/controller-window';
 import {
   controllerProof,
   controllerSocketPlace,
@@ -31,6 +32,8 @@ import { logTiming } from '../diagnostics/timing.ts';
 
 export async function serve(
   controller: Controller,
+  /** The secret of the app that started this controller, where one did. */
+  windowSecret: string | null = null,
 ): Promise<{ close: () => Promise<void>; socketPath: string }> {
   const socketPath = controllerSocketPlace(controller.home);
   const sockets = new Set<Socket>();
@@ -85,10 +88,14 @@ export async function serve(
           throw error;
         }
       };
-      const respond = async (command: Command, received: number) => {
+      const respond = async (command: Command, received: number, seal?: string) => {
         const started = performance.now();
         try {
-          const result = await controller.execute(command, 'local-owner');
+          const result = await controller.execute(
+            command,
+            'local-owner',
+            sealedByWindow(windowSecret, command, seal),
+          );
           logTiming(
             `command ${command.command} wait=${Math.round(started - received)} run=${Math.round(performance.now() - started)}`,
           );
@@ -287,7 +294,7 @@ export async function serve(
                     });
                   return;
                 }
-                await respond(command, received);
+                await respond(command, received, message.seal);
               })
               .catch(() => {
                 socket.destroy();

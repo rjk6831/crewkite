@@ -16,20 +16,24 @@ Some of this is out of reach. A coding client with a shell runs as me. Under All
 
 - Landing is a setting per project. It starts off, and off means nothing changes.
 - It has four levels: accept to a new local branch, open a pull request, merge it, and deploy after the merge. Each level includes the ones before it.
-- The rules live in CrewKite's database. No file in the project can set them or loosen them.
-- Loosening the rules, starting a landing by hand and resuming after a pause are refused while a model turn runs in any thread. Merge and deploy also need an explicit confirmation when I save them.
+- The rules live in CrewKite's database. No file in the project can set them or loosen them. They hold for the GitHub repository the remote named when I saved them, and a remote that names another one holds every landing.
+- Where changes may merge or deploy, only the CrewKite window can loosen the rules, start a landing or resume after a pause. The desktop makes a secret for each controller it starts, hands it over on a pipe, and marks these three commands with it. Merge and deploy also need an explicit confirmation when I save them.
+- Below that, a terminal can do the same while no model turn, check, preview or other command of a project runs. Rules that let less through, Stop and Pause never wait.
 - A landing starts when the thread's work finishes in Balanced or Glide, or when I start it. A run that a loop started lands only where a second switch, also off, says so.
-- The gate reads the change from Git objects against the base. It never reads a model's account of it. These always wait for me, with no switch: files whose names start with a dot, workflows, hooks and agent instructions, whatever the checks run, deploy settings, database migrations, anything shaped like a key, links, programs, files that are not text, hidden characters, comments that silence a check, and a test removed or skipped. Changed tests and dependencies wait unless I say otherwise. So does a change outside the paths I allow, inside the ones I hold, or over the size I set.
+- The gate reads the change from Git objects against the base, and then every commit that would be pushed. It never reads a model's account of it. These always wait for me, with no switch: files whose names start with a dot, workflows, hooks and agent instructions, whatever the checks run, deploy settings, database migrations, anything shaped like a key, links, programs, files that are not text, hidden characters, comments that silence a check, lines that end a program as a success, and a test removed or skipped. Changed tests and dependencies wait unless I say otherwise. So does a change outside the paths I allow, inside the ones I hold, or over the size I set.
+- What the checks run is read from the base: the workflows, the project's own actions, the build files, the scripts of each package and my check commands, and every file they name, followed from script to script.
+- A kind of file the gate does not know as source, documentation, markup or style waits until a path I allow names the kind. Source in a project's own script, tool, build and config folders waits the same way.
 - A landing needs a review of the exact files with no open findings, asked for by CrewKite's own brief. By default the reviewer is a provider that wrote none of the change. It also needs at least one check. The checks run on the exact commit that would go out.
-- A failed check, an open finding or a failed job on GitHub starts a repair, which is a fix and a new review. Repairs, minutes, merges per day, files, lines and the usage a provider must have left all have limits. At a limit the landing is held.
+- A failed check, an open finding or a failed job on GitHub starts a repair, which is a fix and a new review. Repairs, minutes, merges per day, files, lines and the usage a provider must have left all have limits. At a limit the landing is held. The limits count a landing with all its repairs, and a repair starts no landing of its own.
 - Only the commit that passed is pushed. A merge names that commit. It goes out while the base is where the gates read it. A base that moved goes into the change first, and every gate runs again.
-- A merge needs GitHub to require at least one check on the base, and a green run of one from a GitHub app. It takes no state GitHub calls less than clean, asks for no bypass, and stops when anyone asks for changes on the pull request.
-- One merge per project settles at a time. CrewKite watches the checks on the base after it. A red one, or a deploy that fails, pauses landing in the project until I resume it.
+- A merge needs GitHub to require at least one check on the base, and a green run of one from a GitHub app. A required check that GitHub skipped is no pass. It takes no state GitHub calls less than clean, asks for no bypass, and stops when anyone asks for changes on the pull request. All of it is read once more right before the merge.
+- A write that went out is recorded with its result, whatever I press meanwhile. A landing stopped during its merge still records the merge, counts it, watches the base and offers Undo. It starts no deploy.
+- One merge per project settles at a time. CrewKite watches the checks on the base after it. A red one, or a deploy that fails, pauses landing in the project until I resume it. A deploy needs a check that passed on the merge commit.
 - A deploy starts one GitHub workflow that I name. CrewKite holds no deploy key and runs no deploy command.
 - I can stop a thread's landing, pause a project or pause everything at any moment. The rules, the pause, the time limit and my last message are read again right before each write leaves this computer. A message from me holds the landing.
 - Undo opens a pull request that reverts the merge, and I merge that one.
 - Each landing keeps the rules it ran under, its commits, its pull request and one line for each step. The lines are never edited.
-- After a restart, a landing that was only reading GitHub goes on. Any other is held.
+- After a restart, a landing past its push goes on by reading what its own writes came to. Any other is held.
 
 ## Why
 
@@ -37,11 +41,13 @@ I put the decision in code because a review from a model is evidence I cannot fu
 
 The files that always wait are the ones that could change the next decision. A model that edits a workflow can turn off the check that would have caught it. I made these fixed because a switch would be used once for convenience and then forgotten.
 
-I ask GitHub to require a check because everything else runs on the computer the model also ran on. A required check runs on GitHub, on the commit, with its own copy of the workflow. If a model ever got past CrewKite, that check is the boundary that still holds.
+I ask GitHub to require a check because everything else runs on the computer the model also ran on. A required check runs on GitHub, on the commit. If a model ever got past CrewKite, that check still stands. It is only as strong as what it runs, though: the workflow comes from the pull request, and so do its scripts. That is why the gate holds every file a workflow names. The change's ordinary code still runs inside the check, and code can end the program that tests it. I hold the plain forms of that, and I accept that the list is not complete.
+
+No list of settings files is complete either. The first version of this gate named the ones it knew and let any other file through, which missed real ones. Holding every kind it does not know costs a line in the rules for a project whose changes often touch JSON or YAML. I take that cost, because the mistake then falls on the side of asking me.
 
 I chose a named workflow for deploys because GitHub already keeps the deploy keys, records the run and can ask a person to approve its environment. A deploy command on this computer would put those keys where a model with a shell can read them.
 
-Loosening waits for running turns because a model with a shell could call the same command line I do. This closes the easy path. It does not stop a process a model left behind, which is one more reason for the required check.
+Loosening takes the window because a model's shell and the project's own checks run as me and can read the token the command line uses. Waiting for them to end is enough for the lower levels, where I still merge. It is not enough for a merge, since a process that outlives its check can wait for a quiet moment. The secret is in no file, argument or environment variable, so a script cannot find it. It is no sandbox: a program that reads this app's memory or drives its window could still do it, and [SECURITY.md](../../SECURITY.md) already leaves malware that runs as me out of scope.
 
 I ruled out three other designs. GitHub's own auto-merge would keep going after I press Stop here. Letting the reviewer decide would make its words the authority, which [ADR 0002](0002-authority-in-deterministic-code.md) rules out. A file in the repository would let a change grant itself permission.
 
@@ -49,7 +55,9 @@ I ruled out three other designs. GitHub's own auto-merge would keep going after 
 
 - Code reaches the base branch that nobody read. The pull request says so in its first line, and so does the thread.
 - The rules catch known shapes. A bad change in plain code, inside the allowed paths, with passing checks and a review that missed it, will land. The project's own checks decide how often that happens.
-- The gate knows the check commands and the script files they name. It does not follow a script that calls another one deeper down. Hold those paths by hand.
+- Checks run code that nobody read, as me, with my files and my sign-ins in reach. The guide says so where a check is named. A sandbox for checks is a decision of its own.
+- The gate follows the names it can read. A script name put together while a check runs, or one in a language it does not follow, is missed. Hold those paths by hand.
+- A terminal, and so a script of my own, cannot switch merging on. I have to open the app for it.
 - Between the last read of the base and the merge, someone else can push. GitHub merges both. Turning on "Require branches to be up to date before merging" closes that gap.
 - Landing needs a crew with a reviewer from another provider, or the looser reviewer rule. A thread with no crew is Manual and never lands.
 - A repair spends allowance while I am away. Grok reports no plan reading on some accounts, and then a repair on it is held unless I set the usage limit to 0.

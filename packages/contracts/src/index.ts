@@ -4390,7 +4390,12 @@ export const TransportMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('prove'), protocol: z.literal(1), nonce: proofValue }),
   z.strictObject({ type: z.literal('proof'), protocol: z.literal(1), mac: proofValue }),
   z.strictObject({ type: z.literal('welcome'), protocol: z.literal(1), cursor: CursorSchema }),
-  z.strictObject({ type: z.literal('command'), command: CommandSchema }),
+  z.strictObject({
+    type: z.literal('command'),
+    command: CommandSchema,
+    /** Shows that the command came from the app that started this controller. */
+    seal: proofValue.optional(),
+  }),
   z.strictObject({ type: z.literal('result'), key: CommandIdSchema, result: CommandResultSchema }),
   z.strictObject({ type: z.literal('snapshot'), key: CommandIdSchema, snapshot: SnapshotSchema }),
   z.strictObject({ type: z.literal('event'), event: EventSchema }),

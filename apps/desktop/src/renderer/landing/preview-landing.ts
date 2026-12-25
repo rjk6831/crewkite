@@ -13,15 +13,16 @@ import {
 // ?preview=1 answers the landing commands from memory. With &state=landing the project merges on
 // its own and the demo thread waits on GitHub. With &state=landing-held its change is held.
 
+const repo = { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' };
 const MERGES: LandingPolicy = {
   ...DEFAULT_LANDING_POLICY,
   level: 'merge',
+  repository: repo,
   allow: ['src/**', 'test/**'],
   hold: ['src/billing'],
   checks: ['pnpm verify'],
 };
 const COMMIT = '9d3c7a1e5f2b8460c1d7e3a9b5f0c2d4e6a8b1f3';
-const repo = { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' };
 const pull = (number: number) => ({
   repo,
   number,
@@ -35,7 +36,7 @@ export function landingPreview(
 ) {
   const shown = named === 'landing' || named === 'landing-held';
   const time = (minutes: number) => new Date(Date.parse(at) + minutes * 60_000).toISOString();
-  let policy = shown ? MERGES : DEFAULT_LANDING_POLICY;
+  let policy = shown ? MERGES : { ...DEFAULT_LANDING_POLICY, repository: repo };
   let paused: LandingPause | null = null;
   const base = (serial: string, title: string, minutes: number): Landing => ({
     id: `lnd_0${serial.repeat(25)}`,
@@ -58,6 +59,7 @@ export function landingPreview(
     mergeCommit: 'c'.repeat(40),
     run: null,
     reason: null,
+    ending: null,
     findings: [],
     undo: null,
   });
@@ -133,6 +135,7 @@ export function landingPreview(
       policy,
       updatedAt: shown ? time(-200) : null,
       paused,
+      remoteMoved: null,
       landings: landings.map((landing) => ({ landing, events: events(landing) })),
     } satisfies LandingRead & { kind: 'landing' },
   });

@@ -23,10 +23,14 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { encodeFrame, FrameDecoder } from '@crewkite/client';
 import {
+  connectController,
   controllerProof,
   controllerSocketPlace,
+  createCommandKey,
   publishControllerSocket,
+  readControllerEndpoint,
 } from '@crewkite/client/node';
+import { CommandSchema, DEFAULT_LANDING_POLICY } from '@crewkite/contracts';
 import { programName } from '@crewkite/testkit/program';
 import {
   DesktopController,
@@ -39,6 +43,7 @@ import {
 
 const app = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 const node = realpathSync(process.execPath);
+const ACTOR = { id: 'desktop', kind: 'desktop' } as const;
 
 /** An installed Windows runtime names its helper too. The other platforms have none. */
 function writeWindowsHost(runtime: string) {
@@ -264,6 +269,46 @@ test('a source desktop on the real controller starts apps/controller and never t
     () => resolveRuntime(app, { ...environment, CREWKITE_SOURCE_STATE_ROOT: tmpdir() }),
     /must be your home folder/,
   );
+});
+
+test('the controller this app starts lets its window switch merging on, and no other program', {
+  skip: process.versions.node !== '24.22.0',
+}, async (t) => {
+  const root = realpathSync(join(app, '../..'));
+  mkdirSync(join(root, 'internal'), { recursive: true });
+  const home = mkdtempSync(join(root, 'internal/window-'));
+  const desktop = new DesktopController({
+    root,
+    home,
+    profile: join(home, 'profile'),
+    node,
+    mode: 'demo',
+    controller: join(root, 'scripts/demo-controller.ts'),
+  });
+  t.after(async () => {
+    await desktop.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const window = await desktop.connect();
+  const script = await connectController({ ...readControllerEndpoint(home), actor: ACTOR });
+  t.after(() => script.close());
+  const { projects } = await script.snapshot();
+  const merge = () =>
+    CommandSchema.parse({
+      protocol: 1,
+      key: createCommandKey(),
+      actor: ACTOR,
+      command: 'SetLandingPolicy',
+      payload: {
+        projectId: projects[0].id,
+        policy: { ...DEFAULT_LANDING_POLICY, level: 'merge' },
+        confirm: 'explicit',
+      },
+      expectedRevision: 0,
+    });
+  assert.equal((await script.command(merge())).reason, 'landing-window-only');
+  const saved = await window.command(merge());
+  assert.equal(saved.outcome, 'applied', saved.next);
 });
 
 test('the desktop attaches only to a live controller on its own schema and starts none beside another', async (t) => {

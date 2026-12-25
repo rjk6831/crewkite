@@ -51,7 +51,7 @@ test('lines that look like a patch are read as the lines they are', (t) => {
       path,
       status,
       added.map(({ text }) => text),
-      removed,
+      removed.map(({ text }) => text),
     ]),
     [
       ['a.txt', 'M', planted, ['-- old']],
@@ -59,6 +59,18 @@ test('lines that look like a patch are read as the lines they are', (t) => {
     ],
   );
   assert.equal(change.lines, 6);
+});
+
+test('a line that goes is known by its number in the old file', (t) => {
+  const { root, put, commit } = project(t, { 'a.txt': 'one\ntwo\nthree\nfour\n' });
+  const from = commit();
+  put('a.txt', 'zero\none\nthree\n');
+  const [{ added, removed }] = readChange(root, from, commit()).files;
+  assert.deepEqual(added, [{ number: 1, text: 'zero' }]);
+  assert.deepEqual(removed, [
+    { number: 2, text: 'two' },
+    { number: 4, text: 'four' },
+  ]);
 });
 
 test("the project's own attributes, filters and drivers have no say in how it is read", (t) => {
@@ -70,7 +82,10 @@ test("the project's own attributes, filters and drivers have no say in how it is
   git(root, 'config', 'diff.quiet.textconv', 'true');
   git(root, 'config', 'diff.external', '/bin/true');
   const [, file] = readChange(root, from, to).files;
-  assert.deepEqual([file.removed, file.added], [['one'], [{ number: 1, text: 'two' }]]);
+  assert.deepEqual(
+    [file.removed, file.added],
+    [[{ number: 1, text: 'one' }], [{ number: 1, text: 'two' }]],
+  );
 });
 
 test('links, modes, bytes that are not text and moved files are all seen', posix, (t) => {

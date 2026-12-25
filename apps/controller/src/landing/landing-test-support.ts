@@ -83,20 +83,35 @@ export type Hub = {
   race?: string;
   /** Paths gh fails on, as `METHOD path-part`. */
   down: string[];
+  /** The commit's workflow has jobs it has not listed yet. */
+  queued?: boolean;
+  /** A merge GitHub makes and never answers. */
+  silent?: boolean;
 };
 
 const script = `#!${realpathSync(process.execPath)}
-const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
 const argv = process.argv.slice(2);
-const at = argv.indexOf('--input');
-const input = at < 0 ? null : JSON.parse(readFileSync(argv[at + 1], 'utf8'));
+const body = argv.indexOf('--input');
+const input = body < 0 ? null : JSON.parse(readFileSync(argv[body + 1], 'utf8'));
 const method = argv[argv.indexOf('--method') + 1];
 const path = argv.at(-1).replace(/\\?.*$/, '');
 const file = join(__dirname, 'hub.json');
 const hub = JSON.parse(readFileSync(file, 'utf8'));
-appendFileSync(join(__dirname, 'calls.jsonl'), JSON.stringify({ method, path, input }) + '\\n');
+const log = join(__dirname, 'calls.jsonl');
+appendFileSync(log, JSON.stringify({ method, path, input }) + '\\n');
+// The call a test asked to act on: it stops here until the test lets it go on.
+const at = existsSync(join(__dirname, 'stop.json')) ? JSON.parse(readFileSync(join(__dirname, 'stop.json'), 'utf8')) : null;
+const met = at && path.includes(at.part) &&
+  readFileSync(log, 'utf8').split('\\n').slice(at.from).filter((line) => line && JSON.parse(line).path.includes(at.part)).length === at.nth;
+const stop = () => {
+  writeFileSync(join(__dirname, 'here'), '');
+  while (!existsSync(join(__dirname, 'go'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  Object.assign(hub, JSON.parse(readFileSync(file, 'utf8')));
+};
+if (met && method === 'GET') stop();
 const git = (...args) => execFileSync('git', ['--git-dir', hub.bare, ...args], { encoding: 'utf8', env: {
   PATH: process.env.PATH, GIT_AUTHOR_NAME: 'Hub', GIT_AUTHOR_EMAIL: 'hub@example.invalid',
   GIT_COMMITTER_NAME: 'Hub', GIT_COMMITTER_EMAIL: 'hub@example.invalid' } }).trim();
@@ -113,7 +128,7 @@ const rest = path.slice(repo.length + 1).split('/').map(decodeURIComponent);
 const tip = (branch) => git('rev-parse', 'refs/heads/' + branch);
 const save = () => writeFileSync(file, JSON.stringify(hub));
 const show = (pull) => ({
-  number: pull.number, state: pull.state, merged: pull.merged === true, title: pull.title, body: pull.body, draft: false,
+  number: pull.number, state: pull.state, merged: pull.merged === true, merge_commit_sha: pull.merge_commit_sha ?? null, title: pull.title, body: pull.body, draft: false,
   mergeable_state: hub.mergeable, head: { ref: pull.branch, sha: tip(pull.branch) }, base: { ref: pull.base },
   html_url: 'https://github.com/crew-kite/demo-shop/pull/' + pull.number,
 });
@@ -137,7 +152,9 @@ if (rest[0] === 'pulls') {
     const tree = git('merge-tree', '--write-tree', before, input.sha).split('\\n')[0];
     const sha = git('commit-tree', tree, '-p', before, '-m', pull.title);
     git('update-ref', 'refs/heads/' + pull.base, sha, before);
-    pull.state = 'closed'; pull.merged = true; save();
+    pull.state = 'closed'; pull.merged = true; pull.merge_commit_sha = sha; save();
+    if (met) stop();
+    if (hub.silent) fail(502, 'Server Error');
     say({ sha, merged: true, message: 'Pull Request successfully merged' });
   }
   say(show(pull));
@@ -148,6 +165,11 @@ if (rest[0] === 'branches') say({
 });
 if (rest[0] === 'rules') say([]);
 if (rest[0] === 'commits' && rest[2] === 'check-runs') { const list = runs(rest[1]); say({ total_count: list.length, check_runs: list }); }
+if (rest[0] === 'commits' && rest[2] === 'check-suites') {
+  const list = runs(rest[1]);
+  const open = hub.queued || list.some((run) => run.status !== 'completed');
+  say({ total_count: 1, check_suites: [{ id: 1, status: open ? 'in_progress' : 'completed', latest_check_runs_count: list.length }] });
+}
 if (rest[0] === 'commits' && rest[2] === 'status') say({ sha: rest[1], state: 'pending', statuses: [] });
 if (rest[0] === 'actions' && rest[1] === 'jobs') say(hub.log);
 if (rest[0] === 'actions' && rest[3] === 'dispatches') say({ workflow_run_id: 9001, run_url: 'https://api.github.com/x', html_url: 'https://github.com/x' });
@@ -291,6 +313,9 @@ export async function landingWorld(
       HOME: join(directory, 'user'),
       PATH: `${bin}${delimiter}${installedTools(directory, 'git')}`,
     },
+    changed: (_taskId, change) => {
+      if (change.state === 'applied') landing.wrote(change.id);
+    },
   });
   t.after(() => effects.close());
   const openai = createScriptedChatAdapter({ family: 'openai', turns: options.builder });
@@ -360,19 +385,21 @@ export async function landingWorld(
       projectPath: () => root,
       now,
       id: () => ids('msg').slice(4),
+      workers: () => false,
       schedule: (work, milliseconds) => {
         if (milliseconds === THREAD_POLL) return () => {};
         let live = true;
+        const look = () => {
+          if (!live) return;
+          time += milliseconds;
+          work();
+        };
         const go = () => {
           if (!live) return;
-          if (park && landings().at(-1)?.step === park.step) {
-            parked = go;
-            park.here();
-            park = null;
-          } else {
-            time += milliseconds;
-            work();
-          }
+          if (!park || landings().at(-1)?.step !== park.step) return look();
+          parked = look;
+          park.here();
+          park = null;
         };
         const handle = setImmediate(go);
         return () => {
@@ -389,8 +416,15 @@ export async function landingWorld(
     store.close();
   });
 
-  const command = (name: LandingCommand['command'], payload: object): CommandResult =>
-    store.transaction(() => landing.command({ command: name, payload } as LandingCommand));
+  /** A command from the app's window, or with false from a terminal. */
+  const command = (
+    name: LandingCommand['command'],
+    payload: object,
+    fromWindow = true,
+  ): CommandResult =>
+    store.transaction(() =>
+      landing.command({ command: name, payload } as LandingCommand, fromWindow),
+    );
   const act = (work: (effects: (() => void)[]) => CommandResult) => {
     const after: (() => void)[] = [];
     const result = store.transaction(() => work(after));
@@ -403,8 +437,12 @@ export async function landingWorld(
     checks: ['node verify.mjs'],
     ...options.policy,
   };
-  const save = (next: LandingPolicy = policy) =>
-    command('SetLandingPolicy', { projectId: project.id, policy: next, confirm: 'explicit' });
+  const save = (next: LandingPolicy = policy, fromWindow = true) =>
+    command(
+      'SetLandingPolicy',
+      { projectId: project.id, policy: next, confirm: 'explicit' },
+      fromWindow,
+    );
   if (policy.level !== 'off') assert.equal(save().outcome, 'applied', JSON.stringify(save()));
   const configured = act(() =>
     service.configure({
@@ -467,6 +505,11 @@ export async function landingWorld(
     ended,
     finished,
     events: (id: string) => landing.records.events(id).map(({ text }) => text),
+    /** Lets time go by, then has the running landing look at itself. */
+    pass: (minutes: number) => {
+      time += minutes * 60_000;
+      landing.heard({ kind: 'limit', taskId });
+    },
     /** Resolves once the landing waits at `step`, and leaves it there until `release`. */
     parkAt: (step: Landing['step']) =>
       new Promise<void>((resolve) => {
@@ -477,6 +520,7 @@ export async function landingWorld(
     landings,
     main: () => git(bare, 'rev-parse', 'refs/heads/main'),
     notices,
+    now,
     openai,
     anthropic,
     policy,
@@ -497,6 +541,19 @@ export async function landingWorld(
       landing.recover();
     },
     root,
+    /**
+     * Stops gh at the `nth` call from now to a path with `part`, a merge once it is made. Resolves
+     * when it stands there, to what lets it go on.
+     */
+    stopAt: async (part: string, nth = 1): Promise<() => void> => {
+      for (const name of ['here', 'go']) rmSync(join(bin, name), { force: true });
+      writeFileSync(join(bin, 'stop.json'), JSON.stringify({ part, nth, from: calls().length }));
+      while (!existsSync(join(bin, 'here'))) await new Promise((resolve) => setTimeout(resolve, 5));
+      return () => {
+        rmSync(join(bin, 'stop.json'));
+        writeFileSync(join(bin, 'go'), '');
+      };
+    },
     save,
     send,
     service: () => service,

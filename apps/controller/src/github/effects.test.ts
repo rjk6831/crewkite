@@ -503,7 +503,8 @@ test('a merge refuses on a red required check or a moved head and never asks for
 
 // Claim: what a landing reads of a commit's checks and a pull request's reviews errs toward the
 // person: two workflows that share a check name count apart, a rerun replaces only its own run, a
-// list GitHub cut short is no answer, and a comment does not lift a request for changes.
+// skipped check is no pass, a workflow that has not ended is pending while every job it lists is
+// green, a list GitHub cut short is no answer, and a comment does not lift a request for changes.
 test('a landing counts every check and every request for changes', async (t) => {
   const w = world(t);
   const run = (id: number, suite: number, name: string, conclusion: string | null) => ({
@@ -519,8 +520,12 @@ test('a landing counts every check and every request for changes', async (t) => 
     runs: ReturnType<typeof run>[],
     total = runs.length,
     statuses: object[] = [],
+    suites: object[] = [],
   ) => {
     w.answer({
+      [`GET /repos/crew-kite/demo-shop/commits/${head}/check-suites?per_page=100`]: {
+        json: { total_count: suites.length, check_suites: suites },
+      },
       [`GET /repos/crew-kite/demo-shop/commits/${head}/check-runs?per_page=100`]: {
         json: { total_count: total, check_runs: runs },
       },
@@ -537,11 +542,24 @@ test('a landing counts every check and every request for changes', async (t) => 
       3,
       passed,
     ),
-    { total: 3, pending: 1, failed: [] },
+    { passed: 2, pending: 1, failed: [] },
   );
   assert.deepEqual(
     await checks([run(1, 7, 'build', 'failure'), run(2, 8, 'build', 'success')], 2, passed),
-    { total: 3, pending: 0, failed: ['build'] },
+    { passed: 2, pending: 0, failed: ['build'] },
+  );
+  assert.deepEqual(await checks([run(1, 7, 'build', 'skipped')]), {
+    passed: 0,
+    pending: 0,
+    failed: [],
+  });
+  // An app that never reports leaves a suite open with no run in it. That one is no reason to wait.
+  assert.deepEqual(
+    await checks([run(1, 7, 'build', 'success')], 1, passed, [
+      { id: 7, status: 'in_progress', latest_check_runs_count: 1 },
+      { id: 9, status: 'queued', latest_check_runs_count: 0 },
+    ]),
+    { passed: 2, pending: 1, failed: [] },
   );
   assert.deepEqual(await checks([run(1, 7, 'build', 'success')], 120, passed), {
     reason: '7c1e5d2a9f3b has more checks than one read returns.',

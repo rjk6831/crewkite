@@ -8,6 +8,7 @@ import {
   type CommandResult,
   commandWords,
   familyName,
+  type GitHubRepository,
   type Landing,
   type LandingPause,
   type LandingPolicy,
@@ -30,15 +31,21 @@ import {
   type LandingThreads,
 } from '../chat/landing-port.ts';
 import type { ChatService } from '../chat/service.ts';
-import { type LandingConfirmer, landingMerge, type RemoteEffects } from '../github/effects.ts';
+import {
+  type LandingConfirmer,
+  landingMerge,
+  type RemoteEffects,
+  sameRepository,
+} from '../github/effects.ts';
 import { checkCommit, PolicyRefused, repositoryPolicy } from '../github/policy.ts';
 import { commitIdentity, type GitIdentitySource } from '../host/publication.ts';
 import { git } from '../host/source.ts';
 import type { Schedule } from '../host/worker.ts';
 import { checkCommandProblem } from '../recipes/checks.ts';
 import type { Store } from '../store/index.ts';
-import { changeDigest, readChange, sideText } from './change.ts';
-import { clean, heldLine, judgeChange, namedFiles } from './gate.ts';
+import { changeDigest, readChange } from './change.ts';
+import { clean, heldLine } from './gate.ts';
+import { judgePush } from './judge.ts';
 import { LandingRecords, policyDigest } from './records.ts';
 import {
   checksBrief,
@@ -60,7 +67,12 @@ import {
 //
 // One landing runs per thread. Each step reads its record again before it writes, so a stop, a
 // pause or a changed policy ends it wherever it is, and `hold` is asked once more right before a
-// write leaves this computer. What it cannot tell apart from a problem is held for the person.
+// write leaves this computer. A write that has left cannot be called back, so its landing stays
+// until the answer is recorded. What it cannot tell apart from a problem is held for the person.
+//
+// The checks and the models run as the person, with the controller's token in reach. So a command
+// that lets more through waits until none of them runs, and one that lets changes merge has to
+// come through the app's window (packages/client/src/controller-window.ts).
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 export type LandingCommand = Extract<
@@ -91,6 +103,8 @@ const THREAD_POLL_MS = 15_000;
 const GITHUB_POLL_MS = 30_000;
 /** GitHub starts a commit's checks a little after the merge. Before this, none means not yet. */
 const SETTLE_MS = 90_000;
+/** How long a deploy waits for the first check on the merge before it says there is none. */
+const NO_CHECK_MS = 5 * 60_000;
 /** Reads in a row that fail before a landing stops waiting for GitHub to answer. */
 const UNREAD_LIMIT = 5;
 /** GitHub can say blocked for a moment after its checks turn green. This many in a row is an answer. */
@@ -107,8 +121,21 @@ const PAUSED: Record<LandingPause['by'], string> = {
   person: 'Landing is paused.',
   landing: 'Landing is paused after a problem.',
 };
+/** The steps past the last gate. A change that finishes during one of them is the next landing's. */
+const SENT_STEPS: readonly Landing['step'][] = [
+  'push',
+  'open',
+  'checks',
+  'merge',
+  'after',
+  'deploy',
+];
 const WROTE = 'You wrote in the thread. The next finished change starts a new landing.';
 const CHANGED_POLICY = 'The landing rules changed while this ran.';
+const WINDOW_ONLY = blocked(
+  'landing-window-only',
+  'Changes may merge here with no person reading them, so this is done in the CrewKite window. A script can send the same command from a terminal. If this is the window, quit CrewKite, open it again and repeat this.',
+);
 
 export type LandingServiceDeps = {
   store: Store;
@@ -123,6 +150,8 @@ export type LandingServiceDeps = {
   now: () => string;
   /** The end of a new ID, in time order. */
   id: () => string;
+  /** Whether a worker of a run outside the threads is alive. */
+  workers: () => boolean;
   schedule: Schedule;
   notice: (event: { kind: WebhookEventKind; taskId: string; line: string }) => void;
 };
@@ -136,6 +165,10 @@ type Memory = {
   asked?: string;
   /** What the reviewed change does, to know it again on a moved base. */
   reviewed?: string;
+  /** Whether the provider that gave that review wrote none of the change. */
+  independent?: boolean;
+  /** The thread finished other work after this landing's last gate. */
+  next?: boolean;
   facts?: { files: number; lines: number; checks: string[]; independent: boolean };
   unread: number;
   blocked: number;
@@ -167,8 +200,46 @@ export class LandingService {
   heard(event: { kind: WebhookEventKind; taskId: string }) {
     if (this.closed) return;
     const running = this.records.running(event.taskId);
-    if (running) return this.kick(running.id);
+    if (running) {
+      if (event.kind === 'finished' && SENT_STEPS.includes(running.step))
+        this.remember(running.id).next = true;
+      return this.kick(running.id);
+    }
     if (event.kind === 'finished') this.begin(event.taskId, 'thread');
+  }
+
+  /**
+   * Saves what a landing's own write came to, inside the transaction that records the write. It
+   * counts whatever state the landing is in by then: a merge that went out has merged.
+   */
+  wrote(effectId: string) {
+    const effect = this.deps.store.remoteEffect(effectId);
+    const by = effect?.confirmation;
+    const landing = by?.by === 'landing' && this.records.get(by.landingId);
+    const created = effect?.observed?.created;
+    if (!effect || !landing || !created) return;
+    const { repo } = effect.target;
+    const at = this.deps.now();
+    const goes = running(landing);
+    let patch: Partial<Landing>;
+    let text: string;
+    if (effect.kind === 'merge' && created.sha && !landing.mergeCommit) {
+      // A new clock: what follows the merge waits on GitHub alone.
+      const until = later(at, landing.policy.limits.minutes);
+      patch = { mergeCommit: created.sha, ...(goes ? { step: 'after', until } : {}) };
+      text = `GitHub merged pull request #${landing.pr?.number} as ${short(created.sha)}.${goes ? ` The checks on ${landing.policy.base} come next.` : ''}`;
+    } else if (effect.kind === 'pr-open' && created.pr && !landing.pr) {
+      const url = `https://${repo.host}/${repo.owner}/${repo.name}/pull/${created.pr}`;
+      patch = { pr: { repo, number: created.pr, url } };
+      text = `Opened pull request #${created.pr}.`;
+    } else if (effect.kind === 'dispatch' && created.id && !landing.run) {
+      const url = `https://${repo.host}/${repo.owner}/${repo.name}/actions/runs/${created.id}`;
+      patch = { run: { id: created.id, url } };
+      text = `Started ${landing.policy.workflow} as run ${created.id}.`;
+    } else return;
+    const next = { ...landing, ...patch, updatedAt: at };
+    this.records.put(next, clean(text, 600));
+    if (this.records.ofThread(landing.taskId).at(-1)?.id === landing.id) this.show(next);
   }
 
   attemptEnded(attempt: AcceptanceAttempt) {
@@ -178,22 +249,22 @@ export class LandingService {
 
   /** The person deleted the thread. Its record stays with the project. */
   threadGone(taskId: string) {
-    const running = this.records.running(taskId);
-    if (running && !this.deps.store.get('task', taskId))
-      this.end(running.id, 'stopped', { reason: 'The thread was deleted.' });
+    this.deps.store.transaction(() => {
+      const running = this.records.running(taskId);
+      if (running && !this.deps.store.get('task', taskId))
+        this.halt(running, 'stopped', 'The thread was deleted.');
+    });
   }
 
   /**
-   * After a restart only a landing that just reads GitHub goes on. Anything else may have been
-   * cut off halfway, so it is held and the person starts it again.
+   * After a restart a landing past its last gate goes on, since each of those steps first reads
+   * what its own write came to. Any other may have been cut off halfway, so it is held and the
+   * person starts it again.
    */
   recover() {
     for (const landing of this.records.allRunning()) {
-      const reads =
-        landing.step === 'checks' ||
-        landing.step === 'after' ||
-        (landing.step === 'deploy' && landing.run !== null);
-      if (reads) this.wait(landing.id, GITHUB_POLL_MS);
+      if (['checks', 'merge', 'after', 'deploy'].includes(landing.step))
+        this.wait(landing.id, GITHUB_POLL_MS);
       else
         this.end(landing.id, 'held', {
           reason: `CrewKite closed while this was at the ${landing.step} step. Start it again.`,
@@ -209,38 +280,67 @@ export class LandingService {
 
   // Commands. Each runs inside the command's transaction.
 
-  command(command: LandingCommand): CommandResult {
+  /** `fromWindow` says the command came through the window of the app that runs this controller. */
+  command(command: LandingCommand, fromWindow = false): CommandResult {
     switch (command.command) {
       case 'ReadLanding':
         return this.read(command.payload);
       case 'SetLandingPolicy':
-        return this.setPolicy(command.payload);
+        return this.setPolicy(command.payload, fromWindow);
       case 'StartLanding':
-        return this.start(command.payload.taskId);
+        return this.start(command.payload.taskId, fromWindow);
       case 'StopLanding':
         return this.stop(command.payload.taskId);
       case 'PauseLanding':
         return this.pause(command.payload.projectId);
       case 'ResumeLanding':
-        return this.resume(command.payload.projectId);
+        return this.resume(command.payload.projectId, fromWindow);
     }
   }
 
   private read({ projectId, taskId }: Payload<'ReadLanding'>): CommandResult {
     if (!this.deps.store.get('project', projectId)) return NO_PROJECT;
-    return this.answer(this.records.read(projectId, taskId));
+    return this.answer(projectId, taskId);
   }
 
-  private answer(read: LandingRead): CommandResult {
-    return { outcome: 'applied', data: { kind: 'landing', ...read } };
+  private answer(projectId: string, taskId?: string): CommandResult {
+    const read = this.records.read(projectId, taskId);
+    const saved = read.updatedAt !== null;
+    const repository = this.repositoryOf(projectId, read.policy.remote);
+    const shown: LandingRead = {
+      ...read,
+      policy: saved ? read.policy : { ...read.policy, repository },
+      remoteMoved:
+        saved && landingReaches(read.policy.level, 'pull-request')
+          ? this.moved(projectId, read.policy)
+          : null,
+    };
+    return { outcome: 'applied', data: { kind: 'landing', ...shown } };
   }
 
-  private setPolicy({ projectId, policy, confirm }: Payload<'SetLandingPolicy'>): CommandResult {
+  private repositoryOf(projectId: string, remote: string): GitHubRepository | null {
+    const read = this.deps.effects().projectRemote(projectId, remote);
+    return read?.kind === 'github' ? read.repo : null;
+  }
+
+  /** Why the remote no longer names the repository the rules were saved for, or null. */
+  private moved(projectId: string, { remote, repository }: LandingPolicy): string | null {
+    const now = this.repositoryOf(projectId, remote);
+    if (now && repository ? sameRepository(now, repository) : now === repository) return null;
+    return `${remote} names ${named(now)} now, and these rules were saved for ${named(repository)}. Save them again to land there.`;
+  }
+
+  private setPolicy(
+    { projectId, policy: asked, confirm }: Payload<'SetLandingPolicy'>,
+    fromWindow: boolean,
+  ): CommandResult {
     const root = this.deps.projectPath(projectId);
     if (!this.deps.store.get('project', projectId) || !root) return NO_PROJECT;
+    // The rules hold for the repository the remote names now, whatever the request says.
+    const policy = { ...asked, repository: this.repositoryOf(projectId, asked.remote) };
     const { policy: now } = this.records.policy(projectId);
     if (landingLoosens(now, policy)) {
-      const refused = this.whileTurnsRun();
+      const refused = this.mayLoosen(policy.level, fromWindow);
       if (refused) return refused;
       if (landingReaches(policy.level, 'merge') && confirm !== 'explicit')
         return blocked(
@@ -257,32 +357,36 @@ export class LandingService {
     const digest = policyDigest(policy);
     for (const landing of this.records.allRunning())
       if (landing.projectId === projectId && landing.policyDigest !== digest)
-        this.finish(landing, 'held', { reason: CHANGED_POLICY });
-    return this.answer(this.records.read(projectId));
+        this.halt(landing, 'held', CHANGED_POLICY);
+    return this.answer(projectId);
   }
 
   /**
-   * A model with a shell runs as the person, so it could reach the same command. Letting more
-   * through waits until no turn runs. Letting less through never does.
+   * Whether this request may let more through. A model's shell and a project's checks run as the
+   * person, so either could send it. Where changes may merge, only the window of the app counts:
+   * a process that outlives its check could wait for a quiet moment. Below that, the request waits
+   * until none of them runs. Letting less through never waits.
    */
-  private whileTurnsRun(): CommandResult | null {
-    return this.deps.threads().turnsRunning()
+  private mayLoosen(level: LandingPolicy['level'], fromWindow: boolean): CommandResult | null {
+    if (fromWindow) return null;
+    if (landingReaches(level, 'merge')) return WINDOW_ONLY;
+    return this.deps.workers() || this.deps.threads().workRunning()
       ? blocked(
-          'turns-running',
-          'A model turn is running. Let it finish or stop it, then do this again.',
+          'work-running',
+          'A model turn, a check, a preview or another command of a project is running. Let it finish or stop it, then do this again. The CrewKite window does not have to wait.',
         )
       : null;
   }
 
-  private start(taskId: string): CommandResult {
+  private start(taskId: string, fromWindow: boolean): CommandResult {
     const task = this.deps.store.get<Task>('task', taskId);
     if (!task) return blocked('task-not-found', 'Choose a registered task.');
     if (this.records.running(taskId))
       return blocked('landing-running', 'A landing already runs in this thread.');
     return (
-      this.whileTurnsRun() ??
+      this.mayLoosen(this.records.policy(task.projectId).policy.level, fromWindow) ??
       this.open(taskId, 'person') ??
-      this.answer(this.records.read(task.projectId, taskId))
+      this.answer(task.projectId, taskId)
     );
   }
 
@@ -291,7 +395,7 @@ export class LandingService {
     if (!task) return blocked('task-not-found', 'Choose a registered task.');
     const running = this.records.running(taskId);
     const reason = 'You stopped it.';
-    if (running) this.finish(running, 'stopped', { reason });
+    if (running) this.halt(running, 'stopped', reason);
     else {
       const last = this.records.ofThread(taskId).at(-1);
       this.deps.threads().showLanding(taskId, {
@@ -308,7 +412,7 @@ export class LandingService {
         reason: 'You keep this thread out of landing.',
       });
     }
-    return this.answer(this.records.read(task.projectId, taskId));
+    return this.answer(task.projectId, taskId);
   }
 
   private pause(projectId: string | null): CommandResult {
@@ -316,16 +420,21 @@ export class LandingService {
     this.putPause(projectId ?? 'all', 'person', 'You paused landing.');
     for (const landing of this.records.allRunning())
       if (!projectId || landing.projectId === projectId)
-        this.finish(landing, 'held', { reason: 'You paused landing.' });
-    return projectId ? this.answer(this.records.read(projectId)) : { outcome: 'applied' };
+        this.halt(landing, 'held', 'You paused landing.');
+    return projectId ? this.answer(projectId) : { outcome: 'applied' };
   }
 
-  private resume(projectId: string | null): CommandResult {
+  private resume(projectId: string | null, fromWindow: boolean): CommandResult {
     if (projectId && !this.deps.store.get('project', projectId)) return NO_PROJECT;
-    const refused = this.whileTurnsRun();
+    // Every project goes on at once, so the one that goes furthest decides.
+    const levels = projectId
+      ? [this.records.policy(projectId).policy.level]
+      : this.records.levels();
+    const merges = levels.find((level) => landingReaches(level, 'merge'));
+    const refused = this.mayLoosen(merges ?? 'branch', fromWindow);
     if (refused) return refused;
     this.records.clearPause(projectId ?? 'all');
-    return projectId ? this.answer(this.records.read(projectId)) : { outcome: 'applied' };
+    return projectId ? this.answer(projectId) : { outcome: 'applied' };
   }
 
   private putPause(scope: LandingPause['scope'], by: LandingPause['by'], reason: string) {
@@ -368,7 +477,16 @@ export class LandingService {
     if (facts.busy) return blocked('thread-busy', 'Wait for the thread to finish.');
     if (!facts.copy)
       return blocked('no-changes', 'The thread has no copy that reads whole. Ask for a change.');
-    const last = this.records.ofThread(taskId).findLast((entry) => entry.branch !== null);
+    const before = this.records.ofThread(taskId);
+    // A repair ends like any other work, and it belongs to the landing that asked for it. Were it
+    // to start the next one, each would come with a new clock and new repairs.
+    if (
+      by === 'thread' &&
+      facts.repair &&
+      (this.deps.threads().landingWrote(taskId) ?? '') <= (before.at(-1)?.startedAt ?? '')
+    )
+      return blocked('landing-own-work', 'This work belongs to the last landing.');
+    const last = before.findLast((entry) => entry.branch !== null);
     const goesOn =
       last && !last.mergeCommit && last.commit && last.commit === thread.base ? last : null;
     if (!facts.copy.files && !thread.pendingMerge) {
@@ -399,6 +517,7 @@ export class LandingService {
       mergeCommit: null,
       run: null,
       reason: null,
+      ending: null,
       findings: [],
       undo: null,
     };
@@ -418,7 +537,10 @@ export class LandingService {
       state: landing.state,
       level: landing.policy.level,
       at: landing.updatedAt,
-      reason: landing.reason,
+      reason:
+        landing.ending && running(landing)
+          ? clean(`${landing.ending.reason} ${this.stays(landing)}`, 300)
+          : landing.reason,
       commit: landing.mergeCommit ?? landing.commit,
       url: landing.run?.url ?? landing.pr?.url ?? null,
     };
@@ -444,9 +566,47 @@ export class LandingService {
     if (this.closed) return;
     this.deps.store.transaction(() => {
       const current = this.records.get(id);
-      if (current && running(current)) this.finish(current, state, why);
+      if (!current || !running(current)) return;
+      const { ending, mergeCommit, pr, policy } = current;
+      if (!ending) return this.finish(current, state, why);
+      const merged = `Pull request #${pr?.number} had merged into ${policy.base} already, at ${short(mergeCommit)}.`;
+      this.finish(current, ending.state, {
+        ...why,
+        reason: [ending.reason, mergeCommit && merged, why.reason].filter(Boolean).join(' '),
+      });
     });
   }
+
+  /**
+   * Ends a landing from outside its own steps, inside the caller's transaction. What went to
+   * GitHub cannot be called back. The landing then starts nothing more, and it ends once the
+   * answer is recorded and a merge has had its checks read.
+   */
+  private halt(landing: Landing, state: 'held' | 'stopped', reason: string) {
+    if (!this.out(landing)) return this.finish(landing, state, { reason });
+    if (landing.ending) return;
+    const next = {
+      ...landing,
+      ending: { state, reason: clean(reason, 300) },
+      updatedAt: this.deps.now(),
+    };
+    this.records.put(next, clean(`${reason} ${this.stays(next)}`, 600));
+    this.show(next);
+  }
+
+  /** Whether the landing sent GitHub something whose end is not on record yet. */
+  private out(landing: Landing): boolean {
+    if (landing.mergeCommit && (landing.step === 'after' || landing.run)) return true;
+    return this.deps
+      .effects()
+      .list(landing.taskId)
+      .some((effect) => unsettled(effect) && ownWrite(landing, effect));
+  }
+
+  private readonly stays = ({ mergeCommit, pr, run, policy }: Landing) =>
+    mergeCommit
+      ? `Pull request #${pr?.number} had merged already, so this still reads ${run ? `how ${policy.workflow} ends` : `the checks on ${policy.base}`}.`
+      : 'A write was on its way to GitHub already, so this waits for the answer.';
 
   /** Ends a landing inside the caller's transaction, with one line in the thread. */
   private finish(
@@ -460,6 +620,7 @@ export class LandingService {
     const ended: Landing = {
       ...landing,
       state,
+      ending: null,
       updatedAt: this.deps.now(),
       reason: why.reason && clean(why.reason, 300),
       findings: why.findings ?? [],
@@ -485,6 +646,9 @@ export class LandingService {
         taskId: landing.taskId,
         line,
       });
+    // Work that finished while this one waited on GitHub had nothing to start it.
+    if (state === 'landed' && memory?.next)
+      queueMicrotask(() => !this.closed && this.begin(landing.taskId, 'thread'));
   }
 
   // The steps. `kick` runs one landing's next step at a time.
@@ -530,8 +694,21 @@ export class LandingService {
   private async advance(id: string): Promise<void> {
     const landing = this.records.get(id);
     if (!landing || !running(landing)) return;
-    const stop = this.why(landing);
-    if (stop) return this.end(id, 'held', { reason: stop });
+    if (this.deps.now() > landing.until)
+      return this.end(id, 'held', { reason: this.late(landing) });
+    const stop = landing.ending ? null : this.why(landing);
+    if (stop)
+      this.deps.store.transaction(() => {
+        const current = this.records.get(id);
+        if (current && running(current)) this.halt(current, 'held', stop);
+      });
+    const current = stop ? this.records.get(id) : landing;
+    if (current && running(current)) return this.step(current);
+  }
+
+  private async step(landing: Landing): Promise<void> {
+    if (landing.ending && !this.out(landing))
+      return this.end(landing.id, landing.ending.state, { reason: null });
     switch (landing.step) {
       case 'gate':
         return this.gate(landing);
@@ -542,8 +719,9 @@ export class LandingService {
       case 'open':
         return this.openPull(landing);
       case 'checks':
-      case 'merge':
         return this.checks(landing);
+      case 'merge':
+        return this.merging(landing);
       case 'after':
         return this.after(landing);
       case 'deploy':
@@ -551,20 +729,30 @@ export class LandingService {
     }
   }
 
-  /** What ends a landing whatever its step: the policy, a pause, its time or the person. */
+  /** What ends a landing whatever its step: the policy, a pause, the remote or the person. */
   private why(landing: Landing): string | null {
     const { policy } = this.records.policy(landing.projectId);
     if (policyDigest(policy) !== landing.policyDigest) return CHANGED_POLICY;
     const paused = this.records.pause(landing.projectId);
     if (paused) return PAUSED[paused.by];
-    if (this.deps.now() > landing.until)
-      return landing.mergeCommit
-        ? `The merge is done, and ${landing.step === 'deploy' ? 'the deploy' : 'the checks after it'} did not finish in ${landing.policy.limits.minutes} minutes.`
-        : `It took longer than ${landing.policy.limits.minutes} minutes.`;
     if (landing.mergeCommit) return null;
-    const facts = this.deps.threads().landingWrote(landing.taskId);
-    if (facts === null) return 'The thread was deleted.';
-    return facts > landing.startedAt ? WROTE : null;
+    if (landingReaches(policy.level, 'pull-request')) {
+      const moved = this.moved(landing.projectId, policy);
+      if (moved) return moved;
+    }
+    const wrote = this.deps.threads().landingWrote(landing.taskId);
+    if (wrote === null) return 'The thread was deleted.';
+    return wrote > landing.startedAt ? WROTE : null;
+  }
+
+  /** What is left open when a landing's time is up. */
+  private late(landing: Landing): string {
+    const { minutes } = landing.policy.limits;
+    if (landing.mergeCommit)
+      return `The merge is done, and ${landing.step === 'deploy' ? 'the deploy' : 'the checks after it'} did not finish in ${minutes} minutes.`;
+    if (landing.step === 'merge' && this.out(landing))
+      return `GitHub did not say in ${minutes} minutes whether it merged pull request #${landing.pr?.number}. Look at it there.`;
+    return `It took longer than ${minutes} minutes.`;
   }
 
   /** The landing's name on a write, with everything that may stop it read again at the last moment. */
@@ -576,7 +764,8 @@ export class LandingService {
         const current = this.records.get(landing.id);
         if (this.closed || !current || !running(current)) return 'The landing was stopped.';
         if (current.commit !== landing.commit) return 'The landing moved to another commit.';
-        return this.why(current);
+        if (current.ending) return current.ending.reason;
+        return this.deps.now() > current.until ? this.late(current) : this.why(current);
       },
     };
   }
@@ -595,8 +784,7 @@ export class LandingService {
       return this.end(id, 'held', { reason: "The thread's copy could not be read." });
     const remote = landingReaches(policy.level, 'pull-request');
     if (remote) {
-      const read = this.deps.effects().remote(landing.taskId, policy.remote);
-      if (read?.kind !== 'github')
+      if (!policy.repository)
         return this.end(id, 'held', {
           reason: `${policy.remote} is not a GitHub repository, so only landing on a branch works here.`,
         });
@@ -664,15 +852,16 @@ export class LandingService {
         const change = readChange(repository, from.commit, commit);
         const digest = changeDigest(change);
         measured = { files: change.files.length, lines: change.lines, digest };
-        const items = [...facts.checks, ...checks];
-        const judged = judgeChange({
+        const judged = judgePush({
+          repository,
+          from: from.commit,
+          commit,
           change,
           policy,
-          checkFiles: namedFiles(
-            items.flatMap((item) => [item.command, describeCheck(item, facts.scratch).resolved]),
-            change.files.map(({ path }) => path),
-          ),
-          side: (oid) => sideText(repository, oid),
+          commands: [...facts.checks, ...checks].flatMap((item) => [
+            item.command,
+            describeCheck(item, facts.scratch).resolved,
+          ]),
         });
         // What the rules keep for the person costs no turn, so they come before the review.
         if (judged.findings.length) {
@@ -702,11 +891,13 @@ export class LandingService {
     memory.attempt = accepted.attempt.id;
     memory.tip = from.tip;
     memory.reviewed = measured.digest;
+    // On a moved base an unchanged review carries over, and so does who gave it.
+    if (review) memory.independent = !writers.has(review.family);
     memory.facts = {
       files: measured.files,
       lines: measured.lines,
       checks: accepted.attempt.requiredChecks.map(({ label }) => label),
-      independent: !review || !writers.has(review.family),
+      independent: memory.independent === true,
     };
     this.move(
       id,
@@ -874,7 +1065,7 @@ export class LandingService {
       if (last) return this.end(id, 'landed', { reason: null });
       if (landingReaches(landing.policy.level, 'merge') && memory.tip !== moved.onto)
         return this.takeBase(moved);
-      return this.push(moved);
+      return this.step(moved);
     }
     const facts = this.deps.threads().landingFacts(landing.taskId);
     const failed = facts ? attemptRuns(facts.thread, attempt) : [];
@@ -928,13 +1119,14 @@ export class LandingService {
       { step: 'open' },
       `Pushed ${short(landing.commit)} to ${landing.branch} on ${policy.remote}.`,
     );
-    if (moved) return this.openPull(moved);
+    if (moved) return this.step(moved);
   }
 
   private async openPull(landing: Landing): Promise<void> {
     const { id, taskId, policy } = landing;
     const opened = (next: Landing) => {
-      if (!landingReaches(policy.level, 'merge')) return this.end(id, 'landed', { reason: null });
+      if (next.ending || !landingReaches(policy.level, 'merge'))
+        return this.end(id, 'landed', { reason: null });
       this.wait(next.id, GITHUB_POLL_MS);
     };
     if (landing.pr) {
@@ -942,9 +1134,9 @@ export class LandingService {
       if (moved) opened(moved);
       return;
     }
-    const repo = this.deps.effects().remote(taskId, policy.remote);
-    if (repo?.kind !== 'github')
-      return this.end(id, 'held', { reason: `${policy.remote} is no GitHub repository now.` });
+    const repo = policy.repository;
+    if (!repo)
+      return this.end(id, 'held', { reason: `${policy.remote} is not a GitHub repository.` });
     const facts = this.remember(id).facts ?? this.measured(landing);
     const title = landingSubject(
       landing.title,
@@ -953,7 +1145,7 @@ export class LandingService {
     const body = pullRequestText(landing, facts);
     const effect = await this.write(landing, {
       target: {
-        repo: repo.repo,
+        repo,
         branch: landing.branch,
         pr: null,
         headSha: landing.commit,
@@ -965,8 +1157,7 @@ export class LandingService {
       return this.end(id, 'held', {
         reason: `The pull request did not open. ${effect.refused}`,
       });
-    const number = effect.applied.observed?.created?.pr;
-    if (!number)
+    if (!this.records.get(id)?.pr)
       return this.end(id, 'held', { reason: 'GitHub did not say which pull request it opened.' });
     // The Changes tab reads the pull request from the thread's own push record.
     await openChatPullRequest(this.deps.threads().landingHost(), {
@@ -975,12 +1166,7 @@ export class LandingService {
       title,
       body,
     }).catch(() => null);
-    const url = `https://${repo.repo.host}/${repo.repo.owner}/${repo.repo.name}/pull/${number}`;
-    const moved = this.move(
-      id,
-      { state: 'waiting', step: 'checks', pr: { repo: repo.repo, number, url } },
-      `Opened pull request #${number}.`,
-    );
+    const moved = this.move(id, { state: 'waiting', step: 'checks' });
     if (moved) opened(moved);
   }
 
@@ -1014,8 +1200,19 @@ export class LandingService {
         effect?.reason ??
         result.next ??
         'The write has no clear result. Check it under Changes, then start this again.',
-      unknown: effect?.state === 'unknown',
+      unknown: !!effect && unsettled(effect) && ownWrite(landing, effect),
     };
+  }
+
+  /** The landing's own newest write of a kind, read again on GitHub while its result is unknown. */
+  private async sent(landing: Landing, kind: RemoteEffect['kind']): Promise<RemoteEffect | null> {
+    const effects = this.deps.effects();
+    const last = effects
+      .list(landing.taskId)
+      .findLast((effect) => effect.kind === kind && ownWrite(landing, effect));
+    if (!last || !unsettled(last)) return null;
+    await effects.reconcile({ effectId: last.id });
+    return this.deps.store.remoteEffect(last.id) ?? null;
   }
 
   private target(landing: Landing): RemoteEffect['target'] {
@@ -1102,25 +1299,39 @@ export class LandingService {
         expectedHead: landing.commit as string,
       },
     });
-    if ('refused' in effect) {
-      // GitHub or the last look changed its mind. One more round reads why.
-      if (!effect.unknown && ++memory.sent < 2) {
-        this.move(id, { step: 'checks' }, `The merge did not go out. ${effect.refused}`);
-        return again();
-      }
-      return this.end(id, 'held', { reason: `The merge did not go through. ${effect.refused}` });
-    }
-    const mergeCommit = effect.applied.observed?.created?.sha ?? null;
-    if (!mergeCommit)
+    const now = this.records.get(id);
+    if (!now || !running(now)) return;
+    if (now.mergeCommit) return this.wait(id, GITHUB_POLL_MS);
+    if ('applied' in effect)
       return this.end(id, 'held', { reason: 'GitHub did not name the commit it merged.' });
-    const at = this.deps.now();
-    // A new clock: what follows the merge waits on GitHub alone.
-    this.move(
-      id,
-      { step: 'after', mergeCommit, until: later(at, policy.limits.minutes) },
-      `GitHub merged pull request #${landing.pr?.number} as ${short(mergeCommit)}. The checks on ${policy.base} come next.`,
-    );
-    this.wait(id, GITHUB_POLL_MS);
+    if (effect.unknown) {
+      this.move(
+        id,
+        {},
+        `The merge went out and its answer did not come back. ${effect.refused} Nothing is sent again. The pull request says what happened.`,
+      );
+      return this.wait(id, GITHUB_POLL_MS);
+    }
+    // GitHub or the last look changed its mind. One more round reads why.
+    if (!now.ending && ++memory.sent < 2) {
+      this.move(id, { step: 'checks' }, `The merge did not go out. ${effect.refused}`);
+      return again();
+    }
+    this.end(id, 'held', { reason: `The merge did not go through. ${effect.refused}` });
+  }
+
+  /** Reads what a merge with no recorded answer came to. It is never sent again on a guess. */
+  private async merging(landing: Landing): Promise<void> {
+    const { id } = landing;
+    const effect = await this.sent(landing, 'merge');
+    if (!effect) {
+      // Nothing went out before CrewKite closed, so every look starts over.
+      const moved = this.move(id, { step: 'checks' });
+      return moved ? this.step(moved) : undefined;
+    }
+    if (this.records.get(id)?.mergeCommit || unsettled(effect))
+      return this.wait(id, GITHUB_POLL_MS);
+    this.end(id, 'held', { reason: `The merge did not go through. ${effect.reason ?? ''}` });
   }
 
   private async repairRemote(landing: Landing, failed: readonly string[]): Promise<void> {
@@ -1190,25 +1401,33 @@ export class LandingService {
         landing,
         `${read.failed.slice(0, 4).join(', ')} failed on ${policy.base} after the merge at ${short(mergeCommit)}.`,
       );
-    const young = Date.parse(this.deps.now()) - Date.parse(landing.updatedAt) < SETTLE_MS;
-    if (read.pending || young) return this.wait(id, GITHUB_POLL_MS);
+    const age = Date.parse(this.deps.now()) - Date.parse(landing.updatedAt);
+    const deploys = policy.level === 'deploy' && !landing.ending;
+    // A deploy goes out on a green base only, so it gives the first check more time to show up.
+    const settles = deploys && !read.passed ? NO_CHECK_MS : SETTLE_MS;
+    if (read.pending || age < settles) return this.wait(id, GITHUB_POLL_MS);
     // The thread's next change starts from the merge, so its files are never offered twice.
-    await this.deps
-      .threads()
-      .landingFetch(taskId, { remote: policy.remote, base: policy.base }, () => true)
-      .catch(() => null);
+    if (!this.moved(landing.projectId, policy))
+      await this.deps
+        .threads()
+        .landingFetch(taskId, { remote: policy.remote, base: policy.base }, () => true)
+        .catch(() => null);
     try {
       this.deps.threads().landingMoveBase(taskId, landing.commit as string, mergeCommit);
     } catch {
       // The next landing of the thread tries again, and says so when it cannot.
     }
-    if (policy.level !== 'deploy') return this.end(id, 'landed', { reason: null });
+    if (!deploys) return this.end(id, 'landed', { reason: null });
+    if (!read.passed)
+      return this.end(id, 'held', {
+        reason: `The merge is done and ${policy.workflow} did not start. No check passed on ${policy.base} after the merge, so nothing says it works. Start it yourself on GitHub.`,
+      });
     const moved = this.move(
       id,
       { step: 'deploy' },
-      `${read.total ? 'The checks passed' : 'No check runs'} on ${policy.base} after the merge.`,
+      `The checks passed on ${policy.base} after the merge.`,
     );
-    if (moved) return this.deploy(moved);
+    if (moved) return this.step(moved);
   }
 
   private async deploy(landing: Landing): Promise<void> {
@@ -1216,26 +1435,27 @@ export class LandingService {
     const memory = this.remember(id);
     const { repo } = this.target(landing);
     if (!landing.run) {
-      const effect = await this.write(landing, {
-        target: {
-          repo,
-          branch: null,
-          pr: null,
-          headSha: landing.mergeCommit,
-          baseRef: policy.base,
-        },
-        request: { kind: 'dispatch', workflow: policy.workflow as string },
+      const before = await this.sent(landing, 'dispatch');
+      const effect = before
+        ? { refused: before.reason ?? '', unknown: unsettled(before) }
+        : await this.write(landing, {
+            target: {
+              repo,
+              branch: null,
+              pr: null,
+              headSha: landing.mergeCommit,
+              baseRef: policy.base,
+            },
+            request: { kind: 'dispatch', workflow: policy.workflow as string },
+          });
+      if (this.records.get(id)?.run || ('unknown' in effect && effect.unknown))
+        return this.wait(id, GITHUB_POLL_MS);
+      return this.end(id, 'held', {
+        reason:
+          'refused' in effect
+            ? `The merge is done and the deploy did not start. ${effect.refused}`
+            : 'GitHub did not say which run the deploy started.',
       });
-      if ('refused' in effect)
-        return this.end(id, 'held', {
-          reason: `The merge is done and the deploy did not start. ${effect.refused}`,
-        });
-      const run = effect.applied.observed?.created?.id;
-      if (!run)
-        return this.end(id, 'held', { reason: 'GitHub did not say which run the deploy started.' });
-      const url = `https://${repo.host}/${repo.owner}/${repo.name}/actions/runs/${run}`;
-      this.move(id, { run: { id: run, url } }, `Started ${policy.workflow} as run ${run}.`);
-      return this.wait(id, GITHUB_POLL_MS);
     }
     const read = await this.deps.effects().workflowRun(repo, landing.run.id);
     if ('reason' in read) {
@@ -1337,7 +1557,7 @@ export class LandingService {
       this.records.put({ ...current, undo: { branch, url } }, `Opened the undo at ${url}.`);
       threads.landingLine(taskId, `Opened a pull request that takes this change back: ${url}`);
     });
-    return this.answer(this.records.read(landing.projectId, taskId));
+    return this.answer(landing.projectId, taskId);
   }
 
   /**
@@ -1411,6 +1631,14 @@ const LEVEL_WORDS: Record<LandingPolicy['level'], string> = {
   deploy: 'a deploy',
 };
 const running = (landing: Landing) => RUNNING_LANDING.includes(landing.state);
+const named = (repository: GitHubRepository | null) =>
+  repository
+    ? `${repository.host === 'github.com' ? '' : `${repository.host}/`}${repository.owner}/${repository.name}`
+    : 'no GitHub repository';
+/** A write that went out and has no result on record. */
+const unsettled = ({ state }: RemoteEffect) => state === 'sent' || state === 'unknown';
+const ownWrite = (landing: Landing, { confirmation }: RemoteEffect) =>
+  confirmation?.by === 'landing' && confirmation.landingId === landing.id;
 const later = (at: string, minutes: number) =>
   new Date(Date.parse(at) + minutes * 60_000).toISOString();
 

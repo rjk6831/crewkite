@@ -5,6 +5,7 @@ import { git } from '../host/source.ts';
 // text filter or external diff of the project takes part, so nothing in the change can alter how
 // it is read. A change that does not read whole throws, and the landing is held.
 
+export type ChangedLine = { number: number; text: string };
 export type ChangedFile = {
   path: string;
   /** Added, modified, deleted, or a file that turned into a link or back. */
@@ -13,15 +14,16 @@ export type ChangedFile = {
   newMode: string;
   oldOid: string;
   newOid: string;
-  added: { number: number; text: string }[];
-  removed: string[];
+  /** Lines with their number in the new file, and in the old one. */
+  added: ChangedLine[];
+  removed: ChangedLine[];
   /** A byte that is not UTF-8 text, or a NUL. */
   binary: boolean;
 };
 export type LandingChange = { files: ChangedFile[]; lines: number };
 
 const RAW = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([AMDT])$/;
-const HUNK = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const UNREADABLE = 'The change could not be read whole.';
 
 /** Every file that differs between two commits or trees, with the lines each one adds. */
@@ -102,9 +104,10 @@ function readPatch(patch: Buffer, files: ChangedFile[]) {
     if (!hunk) continue;
     const file = files[index];
     if (!file) throw new Error(UNREADABLE);
-    let removed = Number(hunk[1] ?? 1);
-    let added = Number(hunk[3] ?? 1);
-    let number = Number(hunk[2]);
+    let old = Number(hunk[1]);
+    let removed = Number(hunk[2] ?? 1);
+    let number = Number(hunk[3]);
+    let added = Number(hunk[4] ?? 1);
     while (removed || added) {
       if (at >= patch.length) throw new Error(UNREADABLE);
       const body = next();
@@ -114,7 +117,7 @@ function readPatch(patch: Buffer, files: ChangedFile[]) {
         removed--;
         const value = line8(body.subarray(1));
         if (value === null) file.binary = true;
-        file.removed.push(value ?? '');
+        file.removed.push({ number: old++, text: value ?? '' });
       } else if (sign === 0x2b && added) {
         added--;
         const value = line8(body.subarray(1));
@@ -157,10 +160,47 @@ export const changeDigest = (change: LandingChange): string =>
       file.oldMode,
       file.newMode,
       file.binary ? file.newOid : null,
-      file.removed,
+      file.removed.map(({ text }) => text),
       file.added.map(({ text }) => text),
     ]),
   );
+
+/** A commit a push would send, with the commit its own change is read against. */
+export type PushedCommit = { id: string; parent: string; message: string };
+/** The most commits one landing pushes. Each is read whole. */
+const MAX_COMMITS = 50;
+
+/**
+ * Every commit on the way from `from` to `to`, oldest first, or null when there are too many to
+ * read. A merge takes the base in, so it is read against its parent on the base.
+ */
+export function pushedCommits(repository: string, from: string, to: string): PushedCommit[] | null {
+  const rows = text(
+    git(repository, [
+      'rev-list',
+      '--topo-order',
+      '--reverse',
+      '--parents',
+      `--max-count=${MAX_COMMITS + 1}`,
+      `${from}..${to}`,
+    ]),
+  )
+    .split('\n')
+    .filter(Boolean)
+    .map((row) => row.split(' '));
+  if (rows.length > MAX_COMMITS) return null;
+  const own = new Set(rows.map(([id]) => id));
+  return rows.map(([id, ...parents]) => {
+    const outside = parents.filter((parent) => !own.has(parent));
+    const parent =
+      parents.length < 2
+        ? parents[0]
+        : (outside.find((entry) => entry === from) ?? outside.at(-1) ?? parents[0]);
+    if (!parent) throw new Error(UNREADABLE);
+    const body = text(git(repository, ['cat-file', 'commit', id]));
+    return { id, parent, message: body.slice(body.indexOf('\n\n') + 2) };
+  });
+}
 
 /** One file's text on one side, for the manifests a rule reads by field. */
 export function sideText(repository: string, oid: string): string | null {

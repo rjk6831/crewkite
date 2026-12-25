@@ -340,6 +340,10 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
         const ask = page.getByRole('alertdialog', { name: /no person reads them first/ });
         await expect(ask.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
         await ask.getByRole('button', { name: 'Cancel', exact: true }).click();
+        // This journey started the controller itself, so the window has no secret to show it.
+        await save.click();
+        await ask.getByRole('button', { name: 'Let changes merge', exact: true }).click();
+        await expect(page.getByRole('alert')).toContainText('quit CrewKite, open it again');
         await page.getByRole('button', { name: 'Discard', exact: true }).click();
         await expect(level('Open a pull request')).toBeChecked();
         await level('Off').check();

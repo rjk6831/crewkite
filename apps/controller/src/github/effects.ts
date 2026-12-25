@@ -91,6 +91,8 @@ const LOG_CHARS = 6000;
 
 const inFlight: readonly RemoteEffect['state'][] = ['confirmed', 'sent', 'unknown'];
 const greenConclusions = new Set(['success', 'neutral', 'skipped']);
+/** What a landing takes as a pass. A check GitHub skipped says nothing about the commit. */
+const provenConclusions = new Set(['success']);
 const failedRun = (run: Json) =>
   run.status === 'completed' && !greenConclusions.has(String(run.conclusion));
 
@@ -110,8 +112,10 @@ type Read = { ok: true; body: unknown } | { ok: false; reason: string; missing: 
 type Readiness = Pick<MergeReadiness, 'checks' | 'mergeState'> & {
   /** Which of GitHub's answers stopped the merge, for a landing to act on. */
   stop: MergeStop | null;
-  /** How many required checks are green by a check run. Only a GitHub app can write one. */
+  /** How many required checks passed by a check run. Only a GitHub app can write one. */
   appChecks: number;
+  /** Required checks GitHub counts as green although none of them ran to a pass. */
+  unproven: string[];
   /** The commit the base branch was at. */
   tip: string | null;
 } & ({ reason: string; line: null } | { reason: null; line: string });
@@ -239,7 +243,7 @@ const ledgerStates: Record<Exclude<RemoteEffect['state'], 'proposed'>, EffectSta
   refused: 'refused',
   cancelled: 'cancelled',
 };
-const sameRepository = (left: GitHubRepository, right: GitHubRepository) =>
+export const sameRepository = (left: GitHubRepository, right: GitHubRepository) =>
   left.host === right.host &&
   left.owner.toLowerCase() === right.owner.toLowerCase() &&
   left.name.toLowerCase() === right.name.toLowerCase();
@@ -519,7 +523,13 @@ function requiredChecks(branch: unknown, rules: unknown): string[] {
 }
 
 /** Where one required check stands on one commit: green, or the word that says why not. */
-function checkState(name: string, head: string, runs: unknown, statuses: unknown): string {
+function checkState(
+  name: string,
+  head: string,
+  runs: unknown,
+  statuses: unknown,
+  green = greenConclusions,
+): string {
   const listed = object(runs)?.check_runs;
   const run = (Array.isArray(listed) ? listed : [])
     .map(object)
@@ -527,7 +537,7 @@ function checkState(name: string, head: string, runs: unknown, statuses: unknown
     .sort((left, right) => Number(right.id) - Number(left.id))[0];
   if (run) {
     if (run.status !== 'completed') return 'pending';
-    return greenConclusions.has(String(run.conclusion)) ? 'green' : String(run.conclusion);
+    return green.has(String(run.conclusion)) ? 'green' : String(run.conclusion);
   }
   const combined = object(statuses);
   const status =
@@ -538,16 +548,22 @@ function checkState(name: string, head: string, runs: unknown, statuses: unknown
   return 'missing';
 }
 
+/** Whether the newest check run of that name on the commit ended in success, not skipped or neutral. */
+const passedRun = (name: string, head: string, runs: unknown) =>
+  checkState(name, head, runs, null, provenConclusions) === 'green';
+
 /**
  * Why a merge a person could still confirm waits for them in a landing, or null. A landing needs
  * GitHub itself to require a check, and a green run of one, since neither can be written from
  * this computer with the person's sign-in. It also takes no state GitHub calls less than clean.
  */
 export function landingMerge(
-  ready: Pick<Readiness, 'checks' | 'appChecks' | 'mergeState'>,
+  ready: Pick<Readiness, 'checks' | 'appChecks' | 'mergeState' | 'unproven'>,
 ): string | null {
   if (!ready.checks.length)
     return 'GitHub requires no check on the branch this merges into. Add one in its branch protection, or merge it yourself.';
+  if (ready.unproven.length)
+    return `GitHub counts ${ready.unproven.join(', ')} as green, but it did not run to a pass on this commit. Merge it yourself.`;
   if (!ready.appChecks)
     return 'No required check is a check run of a GitHub app, so nothing outside this computer proved it. Merge it yourself.';
   if (ready.mergeState !== 'clean' && ready.mergeState !== 'has_hooks')
@@ -978,14 +994,18 @@ export class RemoteEffects {
         'pull-request-not-open',
         'Open a pull request from this thread, then read what its merge needs.',
       );
-    const { stop: _stop, appChecks: _apps, tip: _tip, ...read } = await this.mergeReadiness(target);
+    // The rest of the read is for a landing.
+    const { checks, mergeState, reason, line } = await this.mergeReadiness(target);
     const parsed = MergeReadinessSchema.safeParse({
       taskId: task.id,
       repo: target.repo,
       pr: target.pr,
       headSha: target.headSha,
       readAt: this.deps.now(),
-      ...read,
+      checks,
+      mergeState,
+      reason,
+      line,
     });
     if (!parsed.success)
       return blocked(
@@ -1034,6 +1054,13 @@ export class RemoteEffects {
   /** What a remote of the thread's project is, or null when the project has no such remote. */
   remote(taskId: string, remote: string): RemoteRead | null {
     const root = this.root(taskId);
+    const url = root ? this.remoteUrl(root, remote) : null;
+    return url ? this.readUrl(url) : null;
+  }
+
+  /** What a remote of one project is, with no thread to name it by. */
+  projectRemote(projectId: string, remote: string): RemoteRead | null {
+    const root = this.deps.projectPath(projectId);
     const url = root ? this.remoteUrl(root, remote) : null;
     return url ? this.readUrl(url) : null;
   }
@@ -1312,9 +1339,16 @@ export class RemoteEffects {
       const ready = await this.mergeReadiness(target);
       if (ready.reason !== null) return ready.reason;
       if (effect.confirmation?.by !== 'landing') return null;
-      return !ready.tip || ready.tip !== landing?.onto
-        ? `${target.baseRef} moved after this change was checked.`
-        : landingMerge(ready);
+      if (!ready.tip || ready.tip !== landing?.onto)
+        return `${target.baseRef} moved after this change was checked.`;
+      const waits = landingMerge(ready);
+      if (waits) return waits;
+      // Last, so a person who asks for changes is heard up to the merge itself.
+      const reviews = await this.changesRequested(target);
+      if ('reason' in reviews) return reviews.reason;
+      return reviews.accounts.length
+        ? `${reviews.accounts.join(', ')} asked for changes on the pull request.`
+        : null;
     }
     const repo = endpoint('repos', target.repo.owner, target.repo.name);
     const get = (path: string) => this.get(target.repo, githubApiArgv(target.repo, 'GET', path));
@@ -1377,6 +1411,7 @@ export class RemoteEffects {
     let checks: Readiness['checks'] = [];
     let mergeState: string | null = null;
     let appChecks = 0;
+    let unproven: string[] = [];
     let tip: string | null = null;
     const no = (reason: string, stop: MergeStop = 'unread'): Readiness => ({
       reason: clip(reason, 1000),
@@ -1385,6 +1420,7 @@ export class RemoteEffects {
       mergeState,
       stop,
       appChecks,
+      unproven,
       tip,
     });
     const open = await this.openAt(target);
@@ -1425,10 +1461,14 @@ export class RemoteEffects {
       checks = states
         .slice(0, MAX_MERGE_CHECKS)
         .map(([name, state]) => ({ name: clip(name, 256), state: clip(state, 64) }));
-      // No status is given here, so what is green is green by a check run.
-      appChecks = required.filter(
-        (name) => checkState(name, head, runs.body, null) === 'green',
-      ).length;
+      appChecks = required.filter((name) => passedRun(name, head, runs.body)).length;
+      unproven = required
+        .filter(
+          (name) =>
+            checkState(name, head, runs.body, statuses.body) === 'green' &&
+            checkState(name, head, runs.body, statuses.body, provenConclusions) !== 'green',
+        )
+        .map((name) => clip(name, 100));
       const red = states.filter(([, state]) => state !== 'green');
       if (red.length)
         return no(
@@ -1450,6 +1490,7 @@ export class RemoteEffects {
           mergeState,
           stop: null,
           appChecks,
+          unproven,
           tip,
         };
       case 'blocked':
@@ -1496,20 +1537,32 @@ export class RemoteEffects {
     };
   }
 
-  /** Every check run and status on one commit, whether a rule asks for it or not. */
+  /**
+   * Every check run and status on one commit, whether a rule asks for it or not. A workflow lists
+   * a job that waits on another only once its turn comes, so a suite that has runs and has not
+   * ended counts as pending on its own. The suites are read first: one read as ended has every
+   * run it will have in the second read.
+   */
   async checksOn(
     repo: GitHubRepository,
     sha: string,
-  ): Promise<{ total: number; pending: number; failed: string[] } | { reason: string }> {
+  ): Promise<{ passed: number; pending: number; failed: string[] } | { reason: string }> {
+    const suites = await this.api(repo, 'commits', sha, 'check-suites');
     const runs = await this.api(repo, 'commits', sha, 'check-runs');
     const statuses = await this.api(repo, 'commits', sha, 'status');
-    if (!runs.ok || !statuses.ok)
+    if (!suites.ok || !runs.ok || !statuses.ok)
       return { reason: `The checks on ${short(sha)} could not be read.` };
+    const grouped = object(suites.body);
+    const open = (Array.isArray(grouped?.check_suites) ? grouped.check_suites : []).map(object);
     const body = object(runs.body);
     const listed = Array.isArray(body?.check_runs) ? body.check_runs.map(object) : [];
     const said = object(statuses.body)?.statuses;
     const plain = (Array.isArray(said) ? said : []).map(object);
-    if (Number(body?.total_count) > listed.length || plain.length >= PAGE)
+    if (
+      Number(grouped?.total_count) > open.length ||
+      Number(body?.total_count) > listed.length ||
+      plain.length >= PAGE
+    )
       return { reason: `${short(sha)} has more checks than one read returns.` };
     // A check that ran again replaces its run before. Two workflows may use one name, so each
     // suite's runs count on their own.
@@ -1527,8 +1580,14 @@ export class RemoteEffects {
     ];
     const failed = [...new Set(red.map((name) => clip(name, 100)))];
     return {
-      total: newest.size + plain.length,
+      passed:
+        [...newest.values()].filter(
+          (run) => run.status === 'completed' && provenConclusions.has(String(run.conclusion)),
+        ).length + plain.filter((status) => status?.state === 'success').length,
       pending:
+        open.filter(
+          (suite) => suite?.status !== 'completed' && Number(suite?.latest_check_runs_count) > 0,
+        ).length +
         [...newest.values()].filter((run) => run.status !== 'completed').length +
         plain.filter((status) => status?.state === 'pending').length,
       failed,

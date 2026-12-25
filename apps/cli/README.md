@@ -162,7 +162,7 @@ pnpm crewkite results --export results.json [--project project-id] [--recipe rec
 
 ```sh
 pnpm crewkite landing show <project-id>
-pnpm crewkite landing set <project-id> [--level off|branch|pull-request|merge|deploy] [rules] [--confirm]
+pnpm crewkite landing set <project-id> [--level off|branch|pull-request|merge|deploy] [rules]
 pnpm crewkite landing pause <project-id|all>
 pnpm crewkite landing resume <project-id|all>
 pnpm crewkite landing start <task-id>
@@ -177,7 +177,7 @@ pnpm crewkite landing undo <landing-id> --confirm
 |------|--------------|
 | `--level` | How far a change goes on its own |
 | `--base branch`, `--remote name` | The one branch and remote it works toward, `main` and `origin` at first |
-| `--allow path`, `--hold path` | Where a change may land, and the paths that wait for you. Repeat either, or give `none` to clear the list. Each list you give replaces the saved one |
+| `--allow path`, `--hold path` | Where a change may land, and the paths that wait for you. Repeat either, or give `none` to clear the list. Each list you give replaces the saved one. A settings file such as JSON lands once a path names its kind, as `src/locales/*.json` does |
 | `--check "command"` | A command that must pass on the exact commit. Repeat it, or give `none` |
 | `--reviewer other-family` or `any` | Whether the review must come from a provider that wrote none of the change |
 | `--tests`, `--dependencies` with `hold` or `allow` | Whether a changed test or dependency waits for you |
@@ -185,7 +185,7 @@ pnpm crewkite landing undo <landing-id> --confirm
 | `--repairs`, `--minutes`, `--per-day`, `--files`, `--lines`, `--usage-left` | The limits. At one of them the change waits for you |
 | `--workflow file.yml` | The GitHub workflow that `deploy` starts |
 
-Saving with the level at `merge` or `deploy` needs `--confirm`, and without it `set` prints what you would allow and saves nothing. `undo` opens a pull request that reverts the merge and merges nothing. `set` refuses looser rules while a model turn runs in any thread, and so do `start` and `resume`.
+A terminal cannot switch `merge` or `deploy` on. A script runs as you and could call this command, so where changes may merge, looser rules, `start` and `resume` are refused here and work in the CrewKite window. Tighter rules, `stop` and `pause` work at every level. Below `merge`, looser rules, `start` and `resume` wait until no model turn, check or other command of a project runs. `undo` opens a pull request that reverts the merge and merges nothing.
 
 ### API connections
 

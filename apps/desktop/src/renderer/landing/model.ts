@@ -1,5 +1,6 @@
 import {
   type ChatLanding,
+  type GitHubRepository,
   type Landing,
   type LandingLevel,
   type LandingPolicy,
@@ -58,6 +59,8 @@ export const landingRuns = (landing: Pick<ChatLanding, 'state'>): boolean =>
 
 /** What the last landing of a thread came to, in one line. */
 export function landingLine(landing: Pick<ChatLanding, 'state' | 'level' | 'reason'>): string {
+  // One that runs has a reason only once something ended it while a write was out.
+  if (landingRuns(landing) && landing.reason) return landing.reason;
   if (landingRuns(landing))
     return `${STATES[landing.state]}. This may go as far as: ${levelLabel(landing.level).toLowerCase()}.`;
   return landing.reason ?? `${STATES[landing.state]}.`;
@@ -178,10 +181,20 @@ export function policyOf(draft: LandingDraft): { policy: LandingPolicy } | { pro
   return { problem: FIELDS[field] ?? 'One of these rules is not valid.' };
 }
 
-/** What the person agrees to by saving a level that merges. Null for one that does not. */
-export function confirmation(policy: LandingPolicy): string | null {
+export const repositoryName = ({ host, owner, name }: GitHubRepository): string =>
+  `${host === 'github.com' ? '' : `${host}/`}${owner}/${name}`;
+
+/**
+ * What the person agrees to by saving a level that merges. Null for one that does not.
+ * `repository` is the one the remote names now, where that is known.
+ */
+export function confirmation(
+  policy: LandingPolicy,
+  repository: GitHubRepository | null,
+): string | null {
   if (!landingReaches(policy.level, 'merge')) return null;
+  const where = repository ? repositoryName(repository) : policy.remote;
   const then =
     policy.level === 'deploy' ? ` ${policy.workflow} then runs with whatever it can reach.` : '';
-  return `Changes a model wrote go into ${policy.base} on ${policy.remote} with your GitHub account, and no person reads them first.${then} The checks GitHub requires on ${policy.base} are what stands in between.`;
+  return `Changes a model wrote go into ${policy.base} on ${where} with your GitHub account, and no person reads them first.${then} The checks GitHub requires on ${policy.base} are what stands in between. Your own checks run that code as you, with your files and sign-ins in reach.`;
 }

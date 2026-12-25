@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_LANDING_POLICY } from '@crewkite/contracts';
-import { CLEAN, git, landingWorld, SUM, says, writes } from './landing-test-support.ts';
+import { CLEAN, git, landingWorld, pick, SUM, says, writes } from './landing-test-support.ts';
 
 const timeout = 60_000;
 const limits = (patch: Partial<typeof DEFAULT_LANDING_POLICY.limits>) => ({
@@ -223,4 +223,50 @@ test('time and the count of merges per day both end a landing', { timeout }, asy
   assert.equal(second.state, 'held');
   assert.equal(second.reason, '1 landing merged today, which is the limit.');
   assert.equal(w.writes().filter(({ method }) => method === 'PUT').length, 1);
+});
+
+test("a landing's repair never starts another landing with a clock and repairs of its own", {
+  timeout,
+}, async (t) => {
+  const w = await landingWorld(t, {
+    builder: [2, 3, 4, 5, 6].map((factor) =>
+      writes({ 'src/total.mjs': `export const total = (items) => items.length * ${factor};\n` }),
+    ),
+    policy: limits({ repairs: 1, minutes: 5 }),
+  });
+  const repairing = w.thread(
+    ({ crewChain, activeTurnId }) => !!crewChain?.landing && !!activeTurnId,
+  );
+  const end = w.ended();
+  w.send('Sum the order.');
+  await repairing;
+  const free = w.thread(({ crewChain }) => crewChain?.step === 'finished');
+  w.pass(6);
+  const landing = await end;
+  assert.equal(landing.state, 'held');
+  assert.equal(landing.reason, 'It took longer than 5 minutes.');
+  await free;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(w.landings().length, 1);
+  assert.equal(w.openai.requests.length, 2);
+
+  // The person's next message is work of its own, and so is a landing they start.
+  const next = await w.work('Count twice.');
+  assert.notEqual(next.id, landing.id);
+});
+
+test('a reviewer that wrote the change is not called independent after the base moved', {
+  timeout,
+}, async (t) => {
+  const w = await landingWorld(t, {
+    builder: [writes({ 'src/total.mjs': SUM }), CLEAN],
+    crew: { name: 'Alone', members: [{ role: 'builder' as const, selection: pick('openai') }] },
+    policy: { reviewer: 'any' },
+  });
+  const moved = w.pushToMain({ 'src/other.mjs': 'export const OTHER = 1;\n' });
+  const landing = await w.work();
+  assert.equal(landing.state, 'landed', landing.reason ?? '');
+  assert.equal(landing.onto, moved);
+  const [pull] = w.hub().pulls;
+  assert.doesNotMatch(pull.body, /wrote none of it/);
 });
