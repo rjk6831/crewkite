@@ -466,8 +466,8 @@ export function xaiChatAdapter(deps: {
                         deletions: (diff.oldText ?? '').split('\n').length,
                         patch: null,
                       });
-                    // An update can also say that the call only started.
-                    if (update.status === 'pending' || update.status === 'in_progress') return;
+                    // An update names only what changed, so one with no status ends nothing.
+                    if (update.status !== 'completed' && update.status !== 'failed') return;
                     const failed = update.status === 'failed';
                     const made = failed ? undefined : diffs.get(callId);
                     if (made) changed.add(made.path);

@@ -348,6 +348,7 @@ export function runGrok106Peer(scenario: Grok106Case) {
           step('tool-2', 'completed');
           call('tool-3', 'execute', 'sleep 60');
           step('tool-3', 'in_progress');
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'tool-3', title: 'Waiting' });
         }
         if (scenario === 'long-reply')
           for (let part = 0; part < 9; part++)
