@@ -37,6 +37,9 @@ Every write to a GitHub remote starts as a proposal. It names the repository, th
 | Ready or draft | `gh pr ready <number> --repo <host>/<owner>/<repo>`, with `--undo` for draft |
 | Rerun | `gh api --method POST .../actions/runs/<run>/rerun-failed-jobs` or `.../rerun` |
 | Merge | `gh api --method PUT .../pulls/<number>/merge` with the method and the head sha |
+| Start a deploy workflow, for a landing only | `gh api --method POST .../actions/workflows/<file>/dispatches` with the base branch |
+
+A project that turns on [Landing](landing.md) confirms its own push, pull request, merge and workflow start inside the rules saved for it. Those writes use the same journal and the same reads before sending. Their record names the landing in the place of the person, and a landing's merge asks for more: a check that GitHub requires, a clean merge state and a base that has not moved.
 
 A pull request with an empty description gets one built from the thread: the plan's goal, each slice with its outcome and the turn that ran it, and the files the branch changes. Before a write to a pull request or a run is sent, a read checks that the head is still the one the person saw. A merge also reads branch protection, the branch rules and the head's check runs and statuses. A required check that is not green, a moved head or a merge state GitHub blocks refuses the merge with the reason, and nothing is sent. The merge call carries the head sha, so GitHub itself refuses any other head. Nothing asks for an administrator bypass. The merge method comes from the repository policy.
 
