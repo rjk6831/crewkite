@@ -84,7 +84,13 @@ const script: ChatScriptStep[][] = [
     { kind: 'tool', toolKind: 'search', title: 'Search cart', callId: 'search' },
     { kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] },
   ],
-  [{ kind: 'text', itemId: 'answer', chunks: ['The shop handles discounts.'] }],
+  [
+    {
+      kind: 'text',
+      itemId: 'answer',
+      chunks: ['The shop handles discounts.\n\n1. Prices\n2. Totals\n\n- Tests'],
+    },
+  ],
   [
     { kind: 'tool', callId: 'status', toolKind: 'command', title: 'git status' },
     { kind: 'tool', callId: 'diff', toolKind: 'command', title: 'git diff', running: true },
@@ -494,6 +500,8 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await message.fill('What does this project do?');
       await send.click();
       await seen('The shop handles discounts.');
+      await expect(thread.locator('.th-md ol').last()).toHaveCSS('list-style-type', 'decimal');
+      await expect(thread.locator('.th-md ul').last()).toHaveCSS('list-style-type', 'disc');
       await expect(thread.locator('.sa-chip').last()).toContainText('Scripted model B');
       expect(before).toBe('Crew · orchestrator Scripted model B');
       await picker.click();

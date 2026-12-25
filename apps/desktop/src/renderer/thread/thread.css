@@ -532,6 +532,10 @@
 .th-md :is(ul, ol) {
   margin: 0;
   padding-left: var(--space-10);
+  list-style: disc;
+}
+.th-md ol {
+  list-style: decimal;
 }
 .th-md li + li {
   margin-top: var(--space-2);
