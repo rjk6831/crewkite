@@ -2,6 +2,12 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
+## 1.1.2 (candidate)
+
+- Away, a page in the sidebar, keeps threads and loops running while nobody is here. I pick the time I am back, at most 24 hours ahead. Until then CrewKite refuses at once whatever the permissions do not cover, tells the model why, and lists each refusal for the morning. [Leaving threads running](docs/away.md) and [Proposed ADR 0090](docs/adr/0090-refuse-at-once-while-nobody-is-here.md)
+- While I am away the computer stays awake for running threads and due loops, closing the window hides it, and Quit asks first. If the controller dies, the app starts it again and each thread goes on from its last finished step, three times at most.
+- Retry connection starts a new controller when the old one has died. Before, it could keep trying the dead one.
+
 ## 1.1.1
 
 - Security: CrewKite checks what a command or an edit opens on the disk before it lets either through without a question. In 1.1.0 and earlier a few spellings of a read-only command could write a file, start a program or read outside the scratch copy, most of them through a link in the copy. A Grok edit through a link out of the copy could pass under Allow edits. Read-only commands joined by a pipe or `&&`, or with a pattern such as `src/*.ts`, now run without a question in Balanced and Glide, and a review that searches for a route such as `/api/users` no longer stops.

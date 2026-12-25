@@ -855,3 +855,14 @@ The table in `apps/controller/src/chat/dependency-read.test.ts` runs the rule on
 The scripted Google and Grok peers then ask on a turn that only reads. The package file gets the one-time yes. A project file, a thread on another policy and a Google turn that writes leave the ask to the person, and an edit or a command is declined. A Google subagent's call is judged on every frame it sent. The reviewer test in `service.test.ts` checks that a review is handed the project folder only while the thread is on Allow all, and that a builder is never handed it.
 
 These are scripted peers. No live Google or Grok review has run under this rule. A folder swapped for a link between the check and the client's read is not covered.
+
+## Threads left running (2026-12-25)
+
+These tests protect what CrewKite does while nobody is here. They run on real SQLite with an injected clock and scripted clients. None of them starts a provider.
+
+- `apps/controller/src/chat/away.test.ts` asks for things the permissions do not cover while the person is away. Each question is refused at once, with the reason, and is in the record once with its count. A question that was open when the person left is refused too, and so is one about the project's checks. The record keeps its end time through a restart, holds no more than its bound and has recognized secrets taken out.
+- `apps/controller/src/chat/away-restart.test.ts` closes the controller in the middle of a reply, a review, the project's checks and a plan, then opens the same home again. Each goes on from its last finished step. It also counts to three and stops, waits for a process from before the restart, and starts nothing when the person is here.
+- `apps/desktop/src/main/night.test.ts` decides when the computer is kept awake and how often a dead controller is started again.
+- `e2e/away.spec.ts` plays one night in the real app. It leaves with a question open, closes the window, tries to quit, kills the controller, brings the window back and reads the summary. The app starts its own controller there. `e2e/thread.spec.ts` starts one for it.
+
+No test covers a computer that really goes to sleep, a closed lid or a live provider.

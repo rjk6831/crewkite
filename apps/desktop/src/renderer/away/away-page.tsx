@@ -1,6 +1,6 @@
 import type { AwayCarry, AwayRead, AwayRecord } from '@crewkite/contracts';
 import { ArrowLeft, Sunrise } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { shortTime } from '../format-time.ts';
 import {
   type AwaySource,
@@ -19,6 +19,7 @@ import './away.css';
 // Leaving, being away and what happened meanwhile, on one page. The controller refuses the
 // questions and keeps the record, and this page shows what it says.
 
+const PAGE_READ_MS = 5_000;
 const BACK_AT_KEY = 'crewkite-back-at-v1';
 const savedTime = () => {
   try {
@@ -57,6 +58,12 @@ export function AwayPage({
   onOpenThread: (id: string) => void;
   onClose: () => void;
 }) {
+  // The rest of the app reads once a minute. A person who looks at this page sees it move.
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), PAGE_READ_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
   return (
     <div className="settings-page aw-page">
       <div className="st-column aw-column">
@@ -227,7 +234,7 @@ function RecordCard({
                 <span className="aw-word">{eventWord(row.event)}</span>
                 <div>
                   {title(row)}
-                  <p>{row.line}</p>
+                  <p>{capital(row.line)}</p>
                 </div>
                 <time dateTime={row.at}>{shortTime(row.at)}</time>
               </li>
@@ -294,7 +301,5 @@ export function carriedLine({ what, step, slice, tries }: AwayCarry): string {
 }
 
 /** The parts of a summary as one sentence. */
-export const sentence = (parts: string[]) => {
-  const line = parts.join(', ');
-  return `${line[0]?.toUpperCase() ?? ''}${line.slice(1)}.`;
-};
+export const sentence = (parts: string[]) => `${capital(parts.join(', '))}.`;
+const capital = (line: string) => `${line[0]?.toUpperCase() ?? ''}${line.slice(1)}`;

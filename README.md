@@ -346,7 +346,7 @@ Raymond J. Kraft
 |-------|-------|
 | Using CrewKite | [Preview walkthrough](docs/preview.md) · [CLI guide](apps/cli/README.md) · [Local models](docs/local-models.md) · [Uninstall](docs/preview.md#uninstall) |
 | Accounts and usage | [Provider routes](docs/providers.md) · [Usage and routing](docs/routing.md) · [Terms](docs/terms.md) |
-| Crews and recovery | [Crew and permissions](docs/crew-and-permissions.md) · [Continuity and recovery](docs/continuity.md) |
+| Crews and recovery | [Crew and permissions](docs/crew-and-permissions.md) · [Leaving threads running](docs/away.md) · [Continuity and recovery](docs/continuity.md) |
 | How it is built | [Architecture](docs/architecture.md) · [Decision records](docs/adr/README.md) · [Testing approach](docs/testing.md) · [Design history](docs/history.md) |
 | Releases | [Changelog](CHANGELOG.md) · [Release ledger](docs/releases.md) · [Roadmap](docs/roadmap.md) |
 

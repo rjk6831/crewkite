@@ -184,8 +184,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     if (!process.env.CREWKITE_HOME) throw new Error('Choose an explicit demo home.');
     // The desktop journey passes its script as JSON, one list of steps per turn. It is test
-    // input, not a command.
-    const script = process.env.CREWKITE_DEMO_CHAT_SCRIPT;
+    // input, not a command. A controller the app starts itself gets no such variable, so it reads
+    // the file a test left in the demo home and writes its process number beside it.
+    const file = join(process.env.CREWKITE_HOME, 'demo-script.json');
+    const script =
+      process.env.CREWKITE_DEMO_CHAT_SCRIPT ??
+      (existsSync(file) ? readFileSync(file, 'utf8') : undefined);
     const runtime = await startDemoController(
       process.env.CREWKITE_HOME,
       script ? { chatScript: JSON.parse(script) as ChatScriptStep[][] } : {},
@@ -197,6 +201,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         while (existsSync(held)) Atomics.wait(still, 0, 0, 20);
       }, 20).unref();
     }
+    if (existsSync(file))
+      writeFileSync(join(process.env.CREWKITE_HOME, 'demo-controller.pid'), `${process.pid}`);
     console.log('CREWKITE_CONTROLLER_READY');
     let closing = false;
     const close = async () => {
