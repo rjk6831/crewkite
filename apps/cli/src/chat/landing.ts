@@ -58,8 +58,9 @@ Rules for set:
 
 merge and deploy put changes on your base branch with no person reading them. A script could run
 this command, so those two levels are switched on, loosened, started and resumed in the CrewKite
-window. Reading, stopping, pausing and tighter rules work here at every level. Looser rules below
-merge wait until no turn and no check runs.
+window. They count until CrewKite closes, and it asks again after each start. Reading, stopping,
+pausing and tighter rules work here at every level. Looser rules below merge wait until no turn
+and no check runs.
 
 A settings file such as JSON lands once --allow names its kind, as --allow 'src/locales/*.json'
 does. Add --allow '**' to keep every other path.
@@ -108,6 +109,7 @@ export function landingText(read: LandingRead): string {
   const lines = rows.map(([name, value]) => `${name.padEnd(width)}  ${value}`);
   const paused = pausedLine(read);
   if (paused) lines.unshift(paused);
+  if (read.unconfirmed) lines.unshift(read.unconfirmed);
   if (read.remoteMoved) lines.unshift(read.remoteMoved);
   if (read.landings.length)
     lines.push(

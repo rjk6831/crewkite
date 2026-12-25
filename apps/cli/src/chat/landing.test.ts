@@ -141,6 +141,7 @@ test('the list and the log say where a landing went and why it stopped', () => {
     updatedAt: landing.startedAt,
     paused: { scope: landing.projectId, at: landing.updatedAt, by: 'landing', reason: 'x broke.' },
     remoteMoved: 'origin names someone/else now.',
+    unconfirmed: 'Nothing lands here until you save these rules in the CrewKite window.',
     landings: [
       {
         landing,
@@ -151,7 +152,7 @@ test('the list and the log say where a landing went and why it stopped', () => {
   const text = landingText(read);
   assert.match(
     text,
-    /^origin names someone\/else now\.\nPaused in this project after a problem\. x broke\.\n/,
+    /^origin names someone\/else now\.\nNothing lands here until you save these rules in the CrewKite window\.\nPaused in this project after a problem\. x broke\.\n/,
   );
   assert.match(text, /^Base\s+main on origin \(crew-kite\/demo-shop\)$/m);
   assert.match(text, /Held for you\s+Sum the order\s+.*verify\.mjs: This file changes/);

@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { MARKED } from '@crewkite/client/controller-window';
 import { createCommandKey } from '@crewkite/client/node';
 import {
   type Command,
@@ -88,11 +89,16 @@ export function dropRemoved(
   }
 }
 
-/** Whether a command keeps a receipt for exact retry: every change except the two sets above. */
+/**
+ * Whether a command keeps a receipt for exact retry. The two sets above need none. A command that
+ * can let changes merge must not have one: any program of this person can write the file, and the
+ * retry would send what it planted. A lost answer there shows in the landing card, which reads again.
+ */
 export const exactRetry = (command: Command) =>
   'expectedRevision' in command &&
   !PROVIDER_SETUP.has(command.command) &&
-  !TURN_ANSWERS.has(command.command);
+  !TURN_ANSWERS.has(command.command) &&
+  !MARKED.includes(command.command);
 
 export class CommandReceipts {
   readonly path: string;
@@ -146,7 +152,8 @@ export class CommandReceipts {
         new Set(commands.map((item) => item.key)).size !== commands.length
       )
         throw new Error('The desktop command receipt identity is invalid.');
-      // A receipt left by an older build for a setup command is not replayed.
+      // A receipt left by an older build for a setup command is not replayed, and one that another
+      // program wrote for a command that may let changes merge is not either.
       this.commands = commands.filter(exactRetry);
     } finally {
       closeSync(file);

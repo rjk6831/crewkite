@@ -302,27 +302,36 @@ test('the rules hold for the repository the remote named when they were saved', 
   assert.equal(read(during).remoteMoved, null);
 });
 
-test('a restart goes on with a landing that waits on GitHub and holds any other', {
-  timeout,
-}, async (t) => {
-  const w = await landingWorld(t, { builder: CHANGE });
-  const parked = w.parkAt('checks');
+test('a restart in the middle of the checks here holds the landing', { timeout }, async (t) => {
+  const marks = mkdtempSync(join(tmpdir(), 'ck-check-'));
+  t.after(() => rmSync(marks, { recursive: true, force: true }));
+  const here = join(marks, 'here');
+  const w = await landingWorld(t, {
+    builder: CHANGE,
+    policy: { level: 'branch', checks: ['node wait.mjs'] },
+    files: {
+      'wait.mjs': `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(here)}, '');
+setInterval(() => {}, 1000);
+`,
+    },
+  });
   w.send('Sum the order.');
-  await parked;
-  const end = w.ended();
+  while (!existsSync(here)) await new Promise((resolve) => setTimeout(resolve, 5));
   await w.restart();
-  const landing = await end;
-  assert.equal(landing.state, 'landed', landing.reason ?? '');
-  assert.equal(merges(w), 1);
+  const landing = w.landings().at(-1);
+  assert.equal(landing?.state, 'held');
+  assert.match(landing?.reason ?? '', /^CrewKite closed while this was at the accept step\./);
+});
 
-  const cut = await landingWorld(t, { builder: CHANGE });
-  const waiting = cut.parkAt('gate');
-  cut.command('StopLanding', { taskId: cut.taskId });
-  void waiting;
-  const publishing = cut.thread((thread) => thread.landing?.state === 'publishing');
-  cut.send('Sum the order.');
-  await Promise.race([publishing, new Promise((resolve) => setTimeout(resolve, 3000))]);
-  assert.equal(cut.landings().length, 0, 'a thread kept out starts none by itself');
+test('a thread the person kept out starts no landing by itself', { timeout }, async (t) => {
+  const w = await landingWorld(t, { builder: CHANGE });
+  assert.equal(w.command('StopLanding', { taskId: w.taskId }).outcome, 'applied');
+  const free = w.finished();
+  w.send('Sum the order.');
+  await free;
+  assert.deepEqual(w.landings(), []);
+  assert.deepEqual(w.writes(), []);
 });
 
 const LIMITS = {

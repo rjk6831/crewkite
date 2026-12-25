@@ -120,6 +120,10 @@ export function landingPreview(
       text,
     }));
   };
+  let unconfirmed =
+    named === 'landing-held'
+      ? 'Nothing lands here until you save these rules in the CrewKite window, under Settings > Project > Landing. CrewKite asks once each time it starts, and when they change outside the window.'
+      : null;
   let landings: Landing[] = !shown
     ? []
     : [
@@ -135,6 +139,7 @@ export function landingPreview(
       policy,
       updatedAt: shown ? time(-200) : null,
       paused,
+      unconfirmed,
       remoteMoved: null,
       landings: landings.map((landing) => ({ landing, events: events(landing) })),
     } satisfies LandingRead & { kind: 'landing' },
@@ -160,9 +165,14 @@ export function landingPreview(
           return answer();
         case 'SetLandingPolicy':
           policy = payload.policy as LandingPolicy;
-          return landingReaches(policy.level, 'merge') && payload.confirm !== 'explicit'
-            ? { outcome: 'blocked', reason: 'landing-not-confirmed', next: 'Confirm it to save.' }
-            : answer();
+          if (landingReaches(policy.level, 'merge') && payload.confirm !== 'explicit')
+            return {
+              outcome: 'blocked',
+              reason: 'landing-not-confirmed',
+              next: 'Confirm it to save.',
+            };
+          unconfirmed = null;
+          return answer();
         case 'PauseLanding':
           paused = {
             scope: (payload.projectId as string | null) ?? 'all',

@@ -184,6 +184,33 @@ export function policyOf(draft: LandingDraft): { policy: LandingPolicy } | { pro
 export const repositoryName = ({ host, owner, name }: GitHubRepository): string =>
   `${host === 'github.com' ? '' : `${host}/`}${owner}/${name}`;
 
+const waits = (rule: 'hold' | 'allow') => (rule === 'hold' ? 'wait' : 'may land');
+
+/**
+ * The rules the person agrees to, in one paragraph beside `confirmation`. Another program can change
+ * what the form was filled from, so the question itself names them.
+ */
+export const rulesLine = ({
+  allow,
+  hold,
+  checks,
+  reviewer,
+  tests,
+  dependencies,
+  scheduled,
+  limits,
+}: LandingPolicy) =>
+  [
+    `May land: ${allow.join(', ') || 'any path'}`,
+    `Your paths that wait: ${hold.join(', ') || 'none'}`,
+    `Your checks: ${checks.join(', ') || 'only what the thread has'}`,
+    `Reviewer: ${reviewer === 'any' ? 'any provider' : 'a provider that wrote none of the change'}`,
+    `Changed tests: ${waits(tests)}`,
+    `Dependencies: ${waits(dependencies)}`,
+    `Scheduled runs: ${scheduled ? 'may land' : 'do not land'}`,
+    `At most ${limits.perDay} a day, each up to ${limits.files} files and ${limits.lines.toLocaleString('en-US')} lines.`,
+  ].join('. ');
+
 /**
  * What the person agrees to by saving a level that merges. Null for one that does not.
  * `repository` is the one the remote names now, where that is known.

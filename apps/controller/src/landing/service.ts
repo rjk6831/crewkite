@@ -132,6 +132,8 @@ const SENT_STEPS: readonly Landing['step'][] = [
 ];
 const WROTE = 'You wrote in the thread. The next finished change starts a new landing.';
 const CHANGED_POLICY = 'The landing rules changed while this ran.';
+const UNCONFIRMED =
+  'Nothing lands here until you save these rules in the CrewKite window, under Settings > Project > Landing. CrewKite asks once each time it starts, and when they change outside the window.';
 const WINDOW_ONLY = blocked(
   'landing-window-only',
   'Changes may merge here with no person reading them, so this is done in the CrewKite window. A script can send the same command from a terminal. If this is the window, quit CrewKite, open it again and repeat this.',
@@ -187,6 +189,12 @@ export class LandingService {
   private readonly working = new Set<string>();
   private readonly again = new Set<string>();
   private readonly undoing = new Set<string>();
+  /**
+   * The rules the person let merge in the app's window, by project. They are kept in memory alone:
+   * the database is a file that any program of this person can write, and an older copy of it can
+   * be put back. So rules that only stand there let nothing merge.
+   */
+  private readonly confirmed = new Map<string, string>();
   private closed = false;
 
   constructor(deps: LandingServiceDeps) {
@@ -310,6 +318,7 @@ export class LandingService {
     const shown: LandingRead = {
       ...read,
       policy: saved ? read.policy : { ...read.policy, repository },
+      unconfirmed: this.unconfirmed(projectId, read.policy),
       remoteMoved:
         saved && landingReaches(read.policy.level, 'pull-request')
           ? this.moved(projectId, read.policy)
@@ -330,6 +339,14 @@ export class LandingService {
     return `${remote} names ${named(now)} now, and these rules were saved for ${named(repository)}. Save them again to land there.`;
   }
 
+  /** Why these rules let nothing merge although they say so, or null. */
+  private unconfirmed(projectId: string, policy: LandingPolicy): string | null {
+    return !landingReaches(policy.level, 'merge') ||
+      this.confirmed.get(projectId) === policyDigest(policy)
+      ? null
+      : UNCONFIRMED;
+  }
+
   private setPolicy(
     { projectId, policy: asked, confirm }: Payload<'SetLandingPolicy'>,
     fromWindow: boolean,
@@ -339,22 +356,30 @@ export class LandingService {
     // The rules hold for the repository the remote names now, whatever the request says.
     const policy = { ...asked, repository: this.repositoryOf(projectId, asked.remote) };
     const { policy: now } = this.records.policy(projectId);
-    if (landingLoosens(now, policy)) {
+    const merges = landingReaches(policy.level, 'merge');
+    const looser = landingLoosens(now, policy);
+    if (looser) {
       const refused = this.mayLoosen(policy.level, fromWindow);
       if (refused) return refused;
-      if (landingReaches(policy.level, 'merge') && confirm !== 'explicit')
+      if (merges && confirm !== 'explicit')
         return blocked(
           'landing-not-confirmed',
           `This lets changes ${policy.level === 'deploy' ? 'merge and deploy' : 'merge'} with no person reading them. Confirm it to save.`,
         );
     }
+    // Tighter rules stand on the yes that the ones before them had, wherever they come from.
+    const agreed =
+      merges &&
+      ((fromWindow && confirm === 'explicit') || (!looser && !this.unconfirmed(projectId, now)));
     for (const command of policy.checks) {
       const problem = checkCommandProblem(command, root);
       if (problem) return blocked('landing-check-refused', `${clean(command, 80)}: ${problem}`);
     }
     this.records.putPolicy(projectId, policy, this.deps.now());
-    // A landing under the old rules ends now, so none goes on past what the person just saved.
     const digest = policyDigest(policy);
+    if (agreed) this.confirmed.set(projectId, digest);
+    else this.confirmed.delete(projectId);
+    // A landing under the old rules ends now, so none goes on past what the person just saved.
     for (const landing of this.records.allRunning())
       if (landing.projectId === projectId && landing.policyDigest !== digest)
         this.halt(landing, 'held', CHANGED_POLICY);
@@ -494,6 +519,22 @@ export class LandingService {
         return blocked('no-changes', 'Nothing in this thread waits to land.');
     }
     const at = this.deps.now();
+    const unconfirmed = this.unconfirmed(task.projectId, policy);
+    if (unconfirmed) {
+      if (by === 'thread') {
+        this.deps.threads().showLanding(taskId, {
+          id: null,
+          state: 'held',
+          level: policy.level,
+          at,
+          reason: unconfirmed,
+          commit: null,
+          url: null,
+        });
+        this.deps.notice({ kind: 'held', taskId, line: unconfirmed });
+      }
+      return blocked('landing-unconfirmed', unconfirmed);
+    }
     const resumed = !facts.copy.files && !thread.pendingMerge;
     const landing: Landing = {
       id: `lnd_${this.deps.id()}`,
@@ -732,9 +773,13 @@ export class LandingService {
   /** What ends a landing whatever its step: the policy, a pause, the remote or the person. */
   private why(landing: Landing): string | null {
     const { policy } = this.records.policy(landing.projectId);
-    if (policyDigest(policy) !== landing.policyDigest) return CHANGED_POLICY;
+    // The steps read the copy of the rules in the landing's own record, so it has to match too.
+    if ([policy, landing.policy].some((rules) => policyDigest(rules) !== landing.policyDigest))
+      return CHANGED_POLICY;
     const paused = this.records.pause(landing.projectId);
     if (paused) return PAUSED[paused.by];
+    const unconfirmed = this.unconfirmed(landing.projectId, policy);
+    if (unconfirmed) return unconfirmed;
     if (landing.mergeCommit) return null;
     if (landingReaches(policy.level, 'pull-request')) {
       const moved = this.moved(landing.projectId, policy);

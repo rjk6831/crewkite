@@ -271,44 +271,66 @@ test('a source desktop on the real controller starts apps/controller and never t
   );
 });
 
-test('the controller this app starts lets its window switch merging on, and no other program', {
+test('the controller this app starts lets its window switch merging on, and no other program or start', {
   skip: process.versions.node !== '24.22.0',
 }, async (t) => {
   const root = realpathSync(join(app, '../..'));
   mkdirSync(join(root, 'internal'), { recursive: true });
   const home = mkdtempSync(join(root, 'internal/window-'));
-  const desktop = new DesktopController({
-    root,
-    home,
-    profile: join(home, 'profile'),
-    node,
-    mode: 'demo',
-    controller: join(root, 'scripts/demo-controller.ts'),
-  });
+  const open = () =>
+    new DesktopController({
+      root,
+      home,
+      profile: join(home, 'profile'),
+      node,
+      mode: 'demo',
+      controller: join(root, 'scripts/demo-controller.ts'),
+    });
+  let desktop = open();
   t.after(async () => {
     await desktop.close();
     rmSync(home, { recursive: true, force: true });
   });
-  const window = await desktop.connect();
+  let window = await desktop.connect();
   const script = await connectController({ ...readControllerEndpoint(home), actor: ACTOR });
   t.after(() => script.close());
   const { projects } = await script.snapshot();
-  const merge = () =>
+  const projectId = projects[0].id;
+  const command = (name: string, payload: object) =>
     CommandSchema.parse({
       protocol: 1,
       key: createCommandKey(),
       actor: ACTOR,
-      command: 'SetLandingPolicy',
-      payload: {
-        projectId: projects[0].id,
-        policy: { ...DEFAULT_LANDING_POLICY, level: 'merge' },
-        confirm: 'explicit',
-      },
-      expectedRevision: 0,
+      command: name,
+      payload,
+      ...(name === 'ReadLanding' ? {} : { expectedRevision: 0 }),
     });
-  assert.equal((await script.command(merge())).reason, 'landing-window-only');
-  const saved = await window.command(merge());
+  const merge = () =>
+    command('SetLandingPolicy', {
+      projectId,
+      policy: { ...DEFAULT_LANDING_POLICY, level: 'merge' },
+      confirm: 'explicit',
+    });
+  const read = async () => {
+    const { data } = await window.command(command('ReadLanding', { projectId }));
+    assert(data?.kind === 'landing');
+    return data;
+  };
+  assert.equal((await script.command(merge(), true)).reason, 'landing-window-only');
+  const saved = await window.command(merge(), true);
   assert.equal(saved.outcome, 'applied', saved.next);
+  assert.equal((await read()).unconfirmed, null);
+
+  // Another program can start a controller too and give itself the window's part in it. The next
+  // start of the app finds the rules it left, as it finds its own, and asks again.
+  script.close();
+  await desktop.close();
+  desktop = open();
+  window = await desktop.connect();
+  assert.equal((await read()).policy.level, 'merge');
+  assert.match((await read()).unconfirmed ?? '', /^Nothing lands here until you save these rules/);
+  assert.equal((await window.command(merge(), true)).outcome, 'applied');
+  assert.equal((await read()).unconfirmed, null);
 });
 
 test('the desktop attaches only to a live controller on its own schema and starts none beside another', async (t) => {

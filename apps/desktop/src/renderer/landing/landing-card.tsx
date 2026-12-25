@@ -18,6 +18,7 @@ import {
   pausedLine,
   policyOf,
   repositoryName,
+  rulesLine,
   stateLabel,
 } from './model.ts';
 import './landing.css';
@@ -90,7 +91,13 @@ export function LandingCard({
         <header className="st-card-head">
           <h2 id="settings-landing">Landing</h2>
           <span className="st-detail">
-            {read ? (read.paused ? 'Paused' : levelLabel(read.policy.level)) : 'Reading'}
+            {read
+              ? read.paused
+                ? 'Paused'
+                : read.unconfirmed
+                  ? 'Waits for you'
+                  : levelLabel(read.policy.level)
+              : 'Reading'}
           </span>
         </header>
         <p className="st-note">
@@ -111,6 +118,7 @@ export function LandingCard({
             source={source}
             read={read}
             onSaved={(next) => setRead(next)}
+            onFailed={load}
           />
         )}
       </section>
@@ -125,10 +133,13 @@ function RulesForm({
   source,
   read,
   onSaved,
+  onFailed,
 }: {
   source: ThreadSource;
   read: LandingRead;
   onSaved: (read: LandingRead) => void;
+  /** Reads the rules again, since an answer that never came may have saved them. */
+  onFailed: () => void;
 }) {
   const ids = useId();
   const [draft, setDraft] = useState<LandingDraft>(() => draftOf(read.policy));
@@ -147,8 +158,9 @@ function RulesForm({
     setNote(null);
   };
   const typed = policyOf(draft);
-  // The same rules saved again hold for the repository the remote names now.
-  const unchanged = 'policy' in typed && same(typed.policy, read.policy) && !read.remoteMoved;
+  const edited = !('policy' in typed) || !same(typed.policy, read.policy);
+  // The same rules saved again count from now on, for the repository the remote names now.
+  const again = read.unconfirmed !== null || read.remoteMoved !== null;
   const says = (policy: LandingPolicy) =>
     confirmation(
       policy,
@@ -165,6 +177,7 @@ function RulesForm({
       setNote({ text: 'Saved.', failed: false });
     } catch (error) {
       setNote({ text: said(error, 'The rules were not saved.'), failed: true });
+      onFailed();
     } finally {
       setAsking(null);
       setBusy(false);
@@ -230,6 +243,14 @@ function RulesForm({
         if (!busy) submit();
       }}
     >
+      {read.unconfirmed && !edited && (
+        <div className="st-row ld-again" role="status">
+          <p className="st-error">{read.unconfirmed}</p>
+          <button type="button" className="button secondary" disabled={busy} onClick={submit}>
+            Confirm these rules
+          </button>
+        </div>
+      )}
       <fieldset className="ld-levels">
         <legend className="st-name">How far a change goes on its own</legend>
         {LEVELS.map(({ id, label, says }) => (
@@ -345,7 +366,7 @@ function RulesForm({
           {choice(
             'dependencies',
             'Dependencies',
-            'A manifest, a lock file or a vendored folder that changed.',
+            'A manifest, a lock file or a vendored folder that changed. Where they may land, a change can also replace a tool your checks use.',
             [
               ['hold', 'Wait for me'],
               ['allow', 'May land'],
@@ -396,18 +417,27 @@ function RulesForm({
           </fieldset>
           <p className="st-note ld-fixed">
             These always wait for you and have no switch: workflows, hooks and other dot files,
-            agent instructions, what the checks run and the scripts they name, deploy settings,
-            database migrations, anything that looks like a key, links and programs, files that are
-            not text, and text with hidden characters. Every commit that would be pushed is read, so
-            a key that a later commit took out still counts. A kind of file CrewKite does not know
-            as source, text or style waits too, until a path that may land names the kind.
+            agent instructions, what the checks run and the scripts they name, a new package or a
+            renamed one, deploy settings, database migrations, anything that looks like a key, links
+            and programs, files that are not text, and text with hidden characters. Every commit
+            that would be pushed is read, so a key that a later commit took out still counts. A kind
+            of file CrewKite does not know as source, text or style waits too, until a path that may
+            land names the kind.
           </p>
         </>
       )}
       <div className="st-row ld-save">
         {asking ? (
-          <div className="ld-confirm" role="alertdialog" aria-labelledby={`${ids}-says`}>
+          <div
+            className="ld-confirm"
+            role="alertdialog"
+            aria-labelledby={`${ids}-says`}
+            aria-describedby={`${ids}-rules`}
+          >
             <p id={`${ids}-says`}>{says(asking)}</p>
+            <p id={`${ids}-rules`} className="ld-rules">
+              {rulesLine(asking)}
+            </p>
             <div className="st-actions">
               <button
                 type="button"
@@ -437,11 +467,11 @@ function RulesForm({
               ref={saveButton}
               type="submit"
               className="button primary"
-              disabled={busy || unchanged}
+              disabled={busy || !(edited || again)}
             >
               {busy ? 'Saving' : 'Save rules'}
             </button>
-            {!unchanged && (
+            {edited && (
               <button
                 type="button"
                 className="button secondary"

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { type Command, CommandSchema } from '@crewkite/contracts';
-import { discardHeld, dropRemoved, removedBy, sendRetained } from './receipts.ts';
+import { type Command, CommandSchema, DEFAULT_LANDING_POLICY } from '@crewkite/contracts';
+import { CommandReceipts, discardHeld, dropRemoved, removedBy, sendRetained } from './receipts.ts';
 
 // A change that keeps its receipt for exact retry.
 const command: Command = CommandSchema.parse({
@@ -91,6 +94,49 @@ test('a Local or Grok connect, a Stop or a permission answer with a lost answer 
     );
     assert.equal(result.outcome, 'outcome-unknown', row.command);
     assert.deepEqual(receipts.commands, [], row.command);
+    assert.deepEqual(announced, [], row.command);
+  }
+});
+
+// Claim: the file of held changes can be written by any program of this person, so a command that
+// may let changes merge is never read from it, and none is ever written to it.
+test('a command that lets changes merge is neither kept to send again nor taken from the file', async (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-receipts-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const projectId = `prj_${'0'.repeat(25)}1`;
+  const taskId = `tsk_${'0'.repeat(25)}1`;
+  const policy = { ...DEFAULT_LANDING_POLICY, level: 'merge' };
+  const landing = [
+    { command: 'SetLandingPolicy', payload: { projectId, policy, confirm: 'explicit' } },
+    { command: 'StartLanding', payload: { taskId } },
+    { command: 'ResumeLanding', payload: { projectId: null } },
+  ].map((row, index) =>
+    CommandSchema.parse({ ...command, ...row, key: `cmd_${'0'.repeat(25)}${index + 2}` }),
+  );
+  const receipts = new CommandReceipts(home, 'profile');
+  writeFileSync(
+    receipts.path,
+    [landing[0], command, landing[1], landing[2]].map((row) => JSON.stringify(row)).join('\n'),
+    { mode: 0o600 },
+  );
+  receipts.load();
+  assert.deepEqual(receipts.commands, [command]);
+
+  for (const row of landing) {
+    const announced: boolean[] = [];
+    const lost = sendRetained(
+      receipts,
+      row,
+      async () => {
+        const kept = new CommandReceipts(home, 'profile');
+        kept.load();
+        assert.deepEqual(kept.commands, [command], row.command);
+        throw new Error('The controller closed the connection.');
+      },
+      (available) => announced.push(available),
+    );
+    await assert.rejects(lost, /closed the connection/);
+    assert.deepEqual(receipts.commands, [command], row.command);
     assert.deepEqual(announced, [], row.command);
   }
 });

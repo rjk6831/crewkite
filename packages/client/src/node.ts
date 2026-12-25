@@ -492,7 +492,8 @@ export class ControllerClient {
     }
   }
 
-  command(input: Command): Promise<CommandResult> {
+  /** `fromWindow` marks a command that the person gave in the app's window just now. */
+  command(input: Command, fromWindow = false): Promise<CommandResult> {
     const command = CommandSchema.parse(input);
     if (this.closed || this.state !== 'connected' || !this.socket)
       return Promise.reject(new Error('Controller is offline.'));
@@ -501,7 +502,7 @@ export class ControllerClient {
     if (this.pending.size >= 128)
       return Promise.reject(new Error('Too many commands are pending.'));
     const socket = this.socket;
-    const seal = sealCommand(this.options.windowSecret, command);
+    const seal = fromWindow ? sealCommand(this.options.windowSecret, command) : undefined;
     const frame = encodeFrame({ type: 'command', command, ...(seal ? { seal } : {}) });
     return new Promise((resolve) => {
       const timer = setTimeout(

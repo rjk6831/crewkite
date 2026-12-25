@@ -9,12 +9,17 @@ import { type Command, canonicalJson } from '@crewkite/contracts';
 // takes more: the app makes a secret for each controller it starts and hands it over on a pipe that
 // no other process has. A command that carries its mark came through the app's window. The secret is
 // in no file, argument or environment variable. It stops a script that calls the controller. It
-// does not stop a program that can read the memory of this person's other programs.
+// does not stop a program that can read the memory of this person's other programs, and it says
+// nothing about what already lies in the database. The landing keeps the person's yes in memory for
+// that (apps/controller/src/landing/service.ts).
 const PIPE = 3;
 const NAMED = 'CREWKITE_WINDOW_PIPE';
 
-/** The commands that can let a change merge, which the app marks as its own. */
-const MARKED: readonly string[] = ['SetLandingPolicy', 'StartLanding', 'ResumeLanding'];
+/**
+ * The commands that can let a change merge, which the app marks as its own. It marks one only as
+ * the person gives it. None is kept to send again, since what is kept lies in a file.
+ */
+export const MARKED: readonly string[] = ['SetLandingPolicy', 'StartLanding', 'ResumeLanding'];
 
 /** The environment variable and the pipe a controller needs to receive the secret. */
 export const windowEnvironment = { [NAMED]: String(PIPE) };

@@ -85,6 +85,16 @@
   font-size: 12px;
   line-height: 1.6;
 }
+.ld-rules {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.st-row.ld-again {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-5);
+  align-items: center;
+  margin-bottom: var(--space-6);
+}
 .ld-landing {
   display: grid;
   gap: var(--space-3);

@@ -266,6 +266,11 @@ export const LandingReadSchema = z.strictObject({
   updatedAt: timestamp.nullable(),
   /** The pause that holds this project. One for every project comes first. */
   paused: LandingPauseSchema.nullable(),
+  /**
+   * Why rules that let changes merge let nothing through yet, or null. They count once the person
+   * saves them in the app's window, and only until the controller stops.
+   */
+  unconfirmed: line.nullable(),
   /** Why the remote no longer fits the rules, or null. Saving them again takes the remote as it is. */
   remoteMoved: line.nullable(),
   landings: z

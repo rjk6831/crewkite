@@ -10,6 +10,7 @@ import {
   outcomeLine,
   pausedLine,
   policyOf,
+  rulesLine,
 } from './model.ts';
 
 const policy: LandingPolicy = {
@@ -56,6 +57,23 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
   assert.match(says ?? '', /release\.yml then runs with whatever it can reach\./);
   assert.match(says ?? '', /Your own checks run that code as you/);
   assert.match(confirmation(policy, null) ?? '', /go into main on origin with your/);
+});
+
+test('the question names the rules it is about', () => {
+  assert.equal(
+    rulesLine(policy),
+    'May land: src/**, docs. Your paths that wait: none. Your checks: pnpm verify. Reviewer: a provider that wrote none of the change. Changed tests: wait. Dependencies: wait. Scheduled runs: do not land. At most 5 a day, each up to 40 files and 1,000 lines.',
+  );
+  const looser = { ...policy, allow: [], checks: [], hold: ['src/billing'], reviewer: 'any' };
+  assert.equal(
+    rulesLine({
+      ...looser,
+      tests: 'allow',
+      dependencies: 'allow',
+      scheduled: true,
+    } as LandingPolicy),
+    'May land: any path. Your paths that wait: src/billing. Your checks: only what the thread has. Reviewer: any provider. Changed tests: may land. Dependencies: may land. Scheduled runs: may land. At most 5 a day, each up to 40 files and 1,000 lines.',
+  );
 });
 
 const landing = (patch: Partial<Landing>): Landing => ({

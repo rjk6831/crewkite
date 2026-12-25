@@ -133,7 +133,10 @@ test('a merge whose answer never came is looked up on GitHub and never sent agai
 });
 
 test('after a restart the landing first reads what its merge came to', { timeout }, async (t) => {
-  const w = await landingWorld(t, { builder: CHANGE });
+  const w = await landingWorld(t, {
+    builder: CHANGE,
+    policy: { level: 'deploy', workflow: 'release.yml' },
+  });
   w.hub({ silent: true });
   const parked = w.parkAt('merge');
   w.send('Sum the order.');
@@ -142,9 +145,16 @@ test('after a restart the landing first reads what its merge came to', { timeout
   const end = w.ended();
   await w.restart();
   const landing = await end;
-  assert.equal(landing.state, 'landed', landing.reason ?? '');
+  // The new start has no yes to its rules yet, so the merge is recorded and no deploy begins.
+  assert.equal(landing.state, 'held');
+  assert.match(
+    landing.reason ?? '',
+    /^Nothing lands here until you save these rules in the CrewKite window.* Pull request #7 had merged into main already, at [0-9a-f]{7}\.$/,
+  );
   assert.equal(landing.mergeCommit, w.main());
+  assert.equal(mergedToday(w), 1);
   assert.equal(sent(w, '/merge').length, 1);
+  assert.deepEqual(sent(w, 'dispatches'), []);
 });
 
 test('a change that finishes while the last merge is watched lands after it', {

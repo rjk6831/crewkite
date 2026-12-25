@@ -241,7 +241,7 @@ test('only the window of the app that started the controller can let changes mer
       windowSecret,
     });
     t.after(() => client.close());
-    return (level: string) =>
+    return (level: string, fromWindow = true) =>
       client.command(
         CommandSchema.parse({
           ...context.command(
@@ -251,6 +251,7 @@ test('only the window of the app that started the controller can let changes mer
           ),
           actor: { id: 'desktop', kind: 'desktop' },
         }),
+        fromWindow,
       );
   };
   const script = await connect();
@@ -258,6 +259,8 @@ test('only the window of the app that started the controller can let changes mer
   const window = await connect(secret);
   assert.equal((await script('merge')).reason, 'landing-window-only');
   assert.equal((await pretender('merge')).reason, 'landing-window-only');
+  // The app marks what the person did in the window, and nothing it sends for another reason.
+  assert.equal((await window('merge', false)).reason, 'landing-window-only');
   assert.equal((await script('branch')).outcome, 'applied');
   assert.equal((await window('merge')).outcome, 'applied');
   assert.equal((await script('off')).outcome, 'applied');

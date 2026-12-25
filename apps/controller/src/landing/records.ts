@@ -29,8 +29,17 @@ export const policyDigest = (policy: LandingPolicy): string => hashCanonical(pol
 
 export class LandingRecords {
   private readonly store: Store;
+  /**
+   * The pauses this controller placed or found when it started. A row that goes from the database
+   * by another hand lifts none of them.
+   */
+  private readonly pauses = new Map<string, LandingPause>();
   constructor(store: Store) {
     this.store = store;
+    for (const { body } of store.db.prepare('SELECT body FROM landing_pauses').all()) {
+      const pause = LandingPauseSchema.parse(JSON.parse(body as string));
+      this.pauses.set(pause.scope, pause);
+    }
   }
 
   /** The project's policy, or the default until the person sets one. */
@@ -123,6 +132,8 @@ export class LandingRecords {
 
   /** What holds the project: a stop for every project, or its own. */
   pause(projectId: string): LandingPause | null {
+    const known = this.pauses.get('all') ?? this.pauses.get(projectId);
+    if (known) return known;
     const row = this.store.db
       .prepare(
         "SELECT body FROM landing_pauses WHERE scope IN ('all',?) ORDER BY scope='all' DESC LIMIT 1",
@@ -133,6 +144,7 @@ export class LandingRecords {
 
   putPause(pause: LandingPause) {
     this.writes();
+    this.pauses.set(pause.scope, pause);
     this.store.db
       .prepare(
         'INSERT INTO landing_pauses(scope,body) VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET body=excluded.body',
@@ -143,6 +155,7 @@ export class LandingRecords {
   clearPause(scope: LandingPause['scope']) {
     this.writes();
     this.store.db.prepare('DELETE FROM landing_pauses WHERE scope=?').run(scope);
+    this.pauses.delete(scope);
   }
 
   /** The level of every project that has saved rules. */
@@ -153,7 +166,7 @@ export class LandingRecords {
       .map((row) => LandingLevelSchema.parse(row.level));
   }
 
-  read(projectId: string, taskId?: string): Omit<LandingRead, 'remoteMoved'> {
+  read(projectId: string, taskId?: string): Omit<LandingRead, 'remoteMoved' | 'unconfirmed'> {
     const rows = this.store.db
       .prepare(
         `SELECT body FROM landings WHERE project_id=?${taskId ? ' AND task_id=?' : ''} ORDER BY started_at DESC,id DESC LIMIT ${MAX_LANDINGS_READ}`,
