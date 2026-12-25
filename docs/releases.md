@@ -4,6 +4,28 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory. On a Mac, a folder with the disk image also gets a notarization line from Apple's `stapler`. I upload the manifest to the release as `release.json`, which the site reads.
 
+## Version 1.1.1
+
+[Version 1.1.1](https://github.com/rjk6831/crewkite/releases/tag/v1.1.1) is tagged `v1.1.1` at `380b369c`, the squash of #260, tree `bda2c2d9`. I built the packages from `25b00699`, which has the same tree. The [changelog](../CHANGELOG.md#111) lists the changes, the security fixes among them. The database stays at schema 39 and the CLI's JSON lines at version 26. [Upgrade from 1.1.0](preview.md#upgrade-from-110) has the steps.
+
+The macOS arm64 app and DMG are signed with Developer ID and carry stapled notarization tickets. The app from the published DMG opened a home made by 1.1.0, its controller reported ready and both threads were there. The DEB and RPM packages come from [Linux run 51835932244](https://github.com/rjk6831/crewkite/actions/runs/51835932244), which passed on attempt 1. They are unsigned. The package headers identify CrewKite 1.1.1 and each architecture, and the digests match the run's receipts.
+
+| Asset | Bytes | SHA-256 |
+|-------|-------|---------|
+| CrewKite-macOS-arm64.dmg | 228,198,814 | `2d76ac404cc738415f4282dd69a97721dbbf5cca2a0c96fb35b0761905d7dd00` |
+| crewkite_amd64.deb | 155,118,982 | `ccebc75b35936e79ec7553c527e903a902ce3a4a508fb97d65fbe627ecb52641` |
+| crewkite_arm64.deb | 154,019,834 | `99eaec3a8b4056d8ffd88a0fe3ab21d7cf460727dc7a65fb0d0714ba631e2179` |
+| crewkite.x86_64.rpm | 204,821,425 | `5bdde18c60f87b4a0f706e76618424a6000fef4767925e47cdb73aba2e5b5157` |
+| crewkite.aarch64.rpm | 204,581,774 | `3646a28dfd3c956d7d0e5297a491b28413dcb22df1ece8b9e864af9fdd5d38a8` |
+
+`SHA256SUMS` on the release page lists the same five digests. Anonymous downloads of the five packages from the latest download links matched it.
+
+`pnpm verify` ran 1,554 tests on `25b00699`: 1,546 passed, none failed and eight that need Windows were skipped. The desktop journey passed. [CI run 51835989543](https://github.com/rjk6831/crewkite/actions/runs/51835989543) passed on attempt 1.
+
+For the stricter command check I also ran about 196,000 random commands the rule allows, in copies full of links on my Mac, and watched the files outside. None was opened. That check is not part of the test suite.
+
+I sent no live prompt from these packages. The move to another provider in the middle of a step has run only against scripted limits. The `node_modules` reads and the check on a Grok edit through a link have run only against scripted clients. The live checks that were open for 1.1.0 are still open, and [Live acceptance](live-acceptance.md) describes them.
+
 ## Version 1.1.0
 
 [Version 1.1.0](https://github.com/rjk6831/crewkite/releases/tag/v1.1.0) is tagged `v1.1.0` at `82f074c5`, the squash of #246, tree `34374c67`. I built the packages from `ab60000c`, which has the same tree. The [changelog](../CHANGELOG.md#110) lists the changes. [Upgrade from 1.0.0](preview.md#upgrade-from-100) covers schema 39 and CLI JSON version 26.
