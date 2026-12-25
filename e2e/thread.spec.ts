@@ -408,7 +408,8 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     await test.step('a side question answers in place and keeps its state across threads', async () => {
       await message.fill('Where is netMinor used?');
       await page.getByRole('button', { name: 'Quick question', exact: true }).click();
-      await page.getByRole('button', { name: 'Send to Anthropic', exact: true }).click();
+      // A double click asks once. The line below is strict, so a second question fails it.
+      await page.getByRole('button', { name: 'Send to Anthropic', exact: true }).dblclick();
       const line = thread.getByRole('button', {
         name: /^Side question · Anthropic · .* · answered/,
       });
