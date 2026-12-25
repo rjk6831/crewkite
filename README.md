@@ -69,18 +69,18 @@ To have CrewKite make the move, turn on automatic handoff and choose how it pick
 | Even spend | The provider with the most percent left per hour until its reset |
 | Local first | Local while it is connected, then the Even spend order |
 
-Automatic handoff never picks your second account at the same provider or a paid API connection. [Usage and routing](docs/routing.md) has the full rules.
+A line under the setting names the providers that come next, with what each had left at its last reading. Automatic handoff never picks your second account at the same provider or a paid API connection. [Usage and routing](docs/routing.md) has the full rules.
 
 ### See what each account has left
 
-The rail shows the percent left on each subscription and names the window closest to its limit: five hours, a week or one model. Hover a row for every window and its reset time. A reading CrewKite could not get shows as unknown. With Google, Grok, two OpenAI accounts and two Anthropic accounts connected you see six gauges. Local has no limit to measure, so its row shows ∞ and no gauge.
+The rail shows the percent left on each subscription and names the window closest to its limit: five hours, a week or one model. Hover a row for every window and its reset time. A reading CrewKite could not get shows as unknown. With Google, Grok, two OpenAI accounts and two Anthropic accounts connected you see six gauges. Local has no limit to measure. Its line shows the loaded model and its context window on a full bar that ends in ∞, and a light runs around that sign while Local works.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/rail-dark.png">
-  <img alt="The rail on sample data. Percentages show what is left. Google has 70 percent of its five-hour window and Grok 55 percent of its week. The first OpenAI and Anthropic accounts show five-hour windows and the second accounts show weekly ones. Local shows an infinity sign and no gauge." src="docs/images/rail-light.png" width="330">
+  <img alt="The rail on sample data. Percentages show what is left. Google has 70 percent of its five-hour window and Grok 55 percent of its week. The first OpenAI and Anthropic accounts show five-hour windows and the second accounts show weekly ones. The Local line reads Qwen3 14B, 32k, in the middle of a full gold bar that ends in an infinity sign." src="docs/images/rail-light.png" width="330">
 </picture>
 
-A usage stop acts before the limit does. Set a percent for a provider and choose whether the thread pauses, hands off or stops there. The turn already running finishes, so a thread can go one turn past your line.
+A usage stop acts before the limit does. Set a percent for a provider and choose whether the thread pauses, hands off or stops there. The turn already running finishes, so a thread can go one turn past your line. A crew role with no stop of its own names the thread's stop it runs under.
 
 ### Use two accounts at one provider
 
@@ -88,7 +88,9 @@ OpenAI and Anthropic can each hold a second subscription, in Preview. Set 1 is y
 
 Once a thread has used a provider, it keeps that provider's account. You can still move it by hand to a different provider in the other set, such as from OpenAI in set 1 to Anthropic in set 2. To use the same provider's other account, start a new thread. It begins without the first thread's history.
 
-A plan splits a change into slices, and you can put each slice on either set before you run it. Two slices can then use both of your OpenAI accounts side by side. A slice keeps its set to the end. Between steps it can hand off to another provider in that set, and it never moves to the same provider's other account. If a provider reaches its limit in the middle of a step, the plan stops and you run that slice again from the plan card.
+A plan splits a change into slices, and you can put each slice on either set before you run it. Two slices can then use both of your OpenAI accounts side by side. A slice keeps its set to the end. It can hand off to another provider in that set, and it never moves to the same provider's other account.
+
+When a provider reaches its limit in the middle of a step, the next provider in the set finishes the step in the same copy, unfinished edits included. The other slices keep running. This needs automatic handoff on. With it off, or with no provider left, the plan stops and you run that slice again from the plan card. I have tested this with scripted limits only. [A limit in the middle of a plan step](docs/crew-and-permissions.md#a-limit-in-the-middle-of-a-plan-step) has the rules.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-sets-dark.png">
@@ -117,6 +119,8 @@ Every review spends a turn, and even a clean plan costs one more read of the who
 | Manual | Nothing runs until you say so | Whatever your permission policy asks |
 | Balanced | Checks, review, up to two fixes and a challenge | Commands outside a read-only set, network access, deletes and work outside the copy |
 | Glide | The same steps, started without waiting for you | Only what your permission policy leaves open |
+
+On a thread set to Allow all, a Google or Grok review can read the project's `node_modules` without asking. A package folder can hold a secret, and a review that reads it sends it to that provider. I have tested this with scripted clients only.
 
 [Crew and permissions](docs/crew-and-permissions.md) lists what each combination answers on its own.
 
@@ -155,6 +159,17 @@ The CLI talks to the same controller as the desktop, so a thread started in one 
 | `crewkite thread list --json` | Lists threads for a script |
 
 On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
+
+## New in 1.1.1
+
+| Change | What to know |
+|--------|--------------|
+| [A plan keeps going at a limit](#use-two-accounts-at-one-provider) | The next provider in the set finishes the step, with automatic handoff on |
+| Local names its model | The rail shows the loaded model and its context window |
+| Clearer settings | Usage stops show what is in force, and Handoff order was called Handoff mode |
+| Reviews read installed packages | Google and Grok only, on a thread set to Allow all |
+| Accept checks the branch first | It refuses to move an accepted branch while you have it checked out, and names the folder |
+| Messages are kept | A refused or failed message goes back into the composer and its saved draft |
 
 ## New in 1.1.0
 
@@ -206,7 +221,7 @@ sudo dnf install ./crewkite.x86_64.rpm
 ```
 
 > [!IMPORTANT]
-> Upgrading from 1.0.0 changes the database, and 1.0.0 cannot open it afterward. Quit CrewKite and [back up its home](docs/preview.md#upgrade-from-100) before you open 1.1.0.
+> Upgrading from 1.0.0 changes the database, and 1.0.0 cannot open it afterward. Quit CrewKite and [back up its home](docs/preview.md#upgrade-from-100) before you open 1.1.1. The database is the same in 1.1.0 and 1.1.1.
 
 CrewKite checks for a newer release once a day and links to its download page. You install updates yourself. The [preview guide](docs/preview.md#uninstall) covers uninstalling and where your data lives.
 
