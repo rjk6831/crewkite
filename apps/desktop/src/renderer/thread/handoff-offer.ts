@@ -24,9 +24,11 @@ export type LimitOffer = {
 /**
  * The offer exists while the newest turn of the main thread is the one that hit a limit. A message
  * being sent or a turn that has started ends it, and so does any turn that is not the newest. A
- * side question runs beside the thread and leaves it standing.
+ * side question runs beside the thread and leaves it standing. A running plan moves its own steps on,
+ * so it offers nothing while one waits for the next provider to be free.
  */
 export function limitOffer(state: ThreadState): LimitOffer | null {
+  if (state.thread?.plan?.phase === 'running') return null;
   const id = newestTurnId(state);
   if (!id || state.pending.length > 0 || activeTurnId(state) !== null) return null;
   const record = state.turns[id];

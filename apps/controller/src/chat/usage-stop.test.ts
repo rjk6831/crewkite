@@ -27,6 +27,7 @@ import { judgeLine } from '../recipes/start-rule.ts';
 import { installedTools } from '../store/controller-fixture.ts';
 import { Store } from '../store/index.ts';
 import { TurnUsageLog, type UsageKey } from '../usage/turn-usage.ts';
+import { chatFailure } from './adapter.ts';
 import { ChatService, type ChatServiceDeps } from './service.ts';
 import {
   pauseLine,
@@ -160,6 +161,19 @@ const planOf = (count: number, difficulties = Array<string>(count).fill('medium'
       })),
     })}\n\`\`\``,
   );
+/** A build whose provider reaches its limit after it wrote a file. */
+const cut = (path: string): ChatScriptStep[] => [
+  ...built(path).slice(0, 1),
+  {
+    kind: 'fail',
+    stopReason: 'limit',
+    failure: chatFailure({
+      stage: 'stream',
+      kind: 'usage-limit',
+      message: 'The weekly limit is reached.',
+    }),
+  },
+];
 /** Slice 1 builds on the crew's builder and slice 2, a hard one, on its fixer. */
 const split = planOf(2, ['medium', 'hard']);
 const planCrew: ChatCrew = {
@@ -1012,6 +1026,94 @@ test('a turn under a stop waits for the first reading after launch and after the
     ],
     [8, 0, 0, true, ["Waiting for Anthropic's usage reading before the next turn.", PAUSED]],
   );
+});
+
+// Claim: a provider that reaches its limit in the middle of a slice's step is past any stop set on
+// it, whatever its last reading says (ADR 0089). Pause holds the step and the plan pauses. Stop
+// ends the plan. Hand off moves the step, with automatic handoff off, onto the copy as the limit
+// left it, and a taker past its own stop is passed over, so the plan pauses there too. A step
+// never moves while its slice's base moved outside the plan.
+test('a limit in the middle of a step acts as the stop on its provider says', {
+  timeout: 60000,
+}, async (t) => {
+  const past = 'Anthropic reached its usage limit, past the stop for this thread at 5% left.';
+  const rest = '1 slice has not run. Run it from the plan card.';
+  const none = 'No other provider can take this step.';
+  const moved = 'The project moved since slice 1 was planned.';
+  const rows: {
+    name: string;
+    stop?: 'pause' | 'handoff' | 'stop';
+    auto: boolean;
+    openai?: number;
+    moved?: true;
+    last: string | RegExp;
+  }[] = [
+    { name: 'pause', stop: 'pause', auto: true, last: `Plan paused: ${past} ${rest}` },
+    { name: 'stop', stop: 'stop', auto: true, last: `Plan stopped: ${past} ${rest}` },
+    { name: 'hand off', stop: 'handoff', auto: false, last: /^Crew finished: 1 slice/ },
+    {
+      name: 'hand off with no taker',
+      stop: 'handoff',
+      auto: false,
+      openai: 70,
+      last: `Plan paused: ${past} ${none} ${rest}`,
+    },
+    {
+      name: 'no stop, and the base moved',
+      auto: true,
+      moved: true,
+      last: `Plan stopped: slice 1 reached a usage limit. ${moved}`,
+    },
+  ];
+  for (const row of rows)
+    await t.test(row.name, async (t) => {
+      const run = stopThread(
+        t,
+        {
+          openai: [planOf(1), built('two.mjs'), reply('Findings: 0')],
+          anthropic: [cut('one.mjs')],
+        },
+        row.moved ? { deps: { sliceBaseMoved: () => moved } } : {},
+      );
+      for (const edit of [
+        {
+          selection: on('anthropic'),
+          crew: planCrew,
+          flightMode: 'glide',
+          permissionPolicy: 'allow-all',
+        },
+        { autoHandoff: row.auto },
+        ...(row.stop
+          ? [{ usageStop: { family: 'anthropic', stop: { left: 5, action: row.stop } } } as const]
+          : []),
+        ...(row.openai
+          ? [
+              {
+                usageStop: { family: 'openai', stop: { left: row.openai, action: 'pause' } },
+              } as const,
+            ]
+          : []),
+      ] as Configure[])
+        assert.equal(run.configure(edit), 'applied');
+      // OpenAI plans on a reading above its stop and has fallen past it when the step would move.
+      if (row.openai) run.left.openai = [80, run.now];
+      assert.equal(run.send('Split the work.', 'assistant', 'openai'), 'applied');
+      await run.until(() => run.turns()[1]?.state === 'running');
+      if (row.openai) run.left.openai = [60, run.now];
+      await run.until(() => ended(run.thread().plan?.phase));
+      await run.settled();
+      const lines = run.lines();
+      if (typeof row.last === 'string') assert.equal(lines.at(-1), row.last);
+      else assert.match(lines.at(-1) ?? '', row.last);
+      const crossed = row.name === 'hand off';
+      assert.deepEqual(
+        lines.filter((line) => line.startsWith('Slice 1 continued')),
+        crossed ? ['Slice 1 continued on OpenAI from Anthropic. Reason: usage limit reached.'] : [],
+      );
+      assert.equal(run.requests('anthropic').length, 1);
+      assert.equal(run.requests('openai').length, crossed ? 3 : 1);
+      if (crossed) assert(run.requests('openai')[1]?.prompt.includes('> one.mjs'));
+    });
 });
 
 // Claim: a stop's handoff never settles or repeats a write that has no settled result. It names
