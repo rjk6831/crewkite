@@ -88,7 +88,10 @@ export class TurnUsageLog {
    * reports another identity. The key holds the provider or connection ID and an epoch, never
    * the identity, since it reaches the results export.
    */
-  account(family: MeteredFamily, connection: Connection | null = null): string {
+  account(
+    family: MeteredFamily,
+    connection: Pick<Connection, 'connectionId'> | null = null,
+  ): string {
     return connection
       ? `${connection.connectionId}#${this.deps.store.signInEpoch(connection.connectionId)}`
       : `${family}#${this.deps.store.usageEpoch(family)}`;
@@ -219,13 +222,15 @@ export class TurnUsageLog {
           });
           continue;
         }
-        if (row.family === 'xai' && row.account !== this.account(row.family)) {
+        // A sign-in to another account since the start: its reading never closes this pair.
+        const connection = connectionOf(row.account);
+        const signedIn = connection ? { connectionId: connection } : null;
+        if (row.account !== this.account(row.family, signedIn)) {
           this.put({ ...row, pair: 'lost' });
           continue;
         }
         const before = row.before as NonNullable<TurnUsage['before']>;
         const end = Date.parse(row.endedAt);
-        const connection = connectionOf(row.account);
         const after =
           row.family === 'xai' && row.after
             ? { ...row.after, windowId: 'weekly', at: Date.parse(row.after.at) }
