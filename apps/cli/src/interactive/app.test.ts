@@ -457,7 +457,7 @@ test('a digit never answers a request that took the place of the one Tab moved t
   await screen.shows('Both answered.');
 });
 
-test('the Changes view never offers the files of the thread that was open before', {
+test('Changes acts only on the list on screen, never on one from the thread open before', {
   timeout: 60_000,
 }, async (t) => {
   const { home, repository } = await startScriptedController(t, [
@@ -476,12 +476,21 @@ test('the Changes view never offers the files of the thread that was open before
   } as unknown as Awaited<ReturnType<ChatClient['readChanges']>>;
   // The first thread's list answers when the test says so, and the second one's never does.
   const answers: (() => void)[] = [];
+  const acted: unknown[] = [];
   const client: ChatClient = {
     ...real,
     readChanges: (taskId) =>
       new Promise((resolve) => {
         if (taskId === first.id) answers.push(() => resolve(listed));
       }),
+    discard: async (taskId, path) => {
+      acted.push([taskId, path]);
+      return { outcome: 'applied' };
+    },
+    accept: async (taskId, _branch, _message, listing) => {
+      acted.push([taskId, listing]);
+      return { outcome: 'applied' };
+    },
   };
   const screen = openApp(t, client, repository);
   await screen.shows('project shop');
@@ -503,6 +512,14 @@ test('the Changes view never offers the files of the thread that was open before
   await submit('/changes ');
   answers.shift()?.();
   await screen.shows('first-thread.mjs');
+  screen.type('d');
+  await screen.shows('Put first-thread.mjs back');
+  screen.type('y');
+  await screen.shows('Discarded first-thread.mjs.');
+  screen.type('a');
+  await screen.shows('New branch');
+  screen.type('\r');
+  await screen.shows('Accepted on ');
   await leaveChanges();
   await submit('/changes ');
   await screen.shows('first-thread.mjs');
@@ -510,11 +527,23 @@ test('the Changes view never offers the files of the thread that was open before
   await submit('/new ');
   await submit('Second thread');
   await screen.shows('In the second thread.');
-  // The first thread's second answer arrives late, after the other thread opened.
-  answers.shift()?.();
   await submit('/changes ');
   await screen.shows('Reading changes.');
-  assert.doesNotMatch(screen.stdout.screen, /first-thread\.mjs/);
+  // The reads after the discard, the accept and the second visit all answer now.
+  assert.equal(answers.length, 3);
+  for (const answer of answers) answer();
+  // Each key is read before the next one. Escape leaves the view only when nothing asked first.
+  for (const key of ['a', 'd', '\u001b']) {
+    await new Promise(setImmediate);
+    screen.type(key);
+  }
+  await screen.hides('Reading changes.');
+  await screen.shows('In the second thread.');
+  assert.doesNotMatch(screen.stdout.screen, /first-thread\.mjs|New branch/);
+  assert.deepEqual(acted, [
+    [first.id, 'first-thread.mjs'],
+    [first.id, listed.listing],
+  ]);
 });
 
 test('a message that was not sent leaves the thread and a gap in the stream reads it again', {

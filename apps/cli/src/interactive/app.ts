@@ -407,23 +407,30 @@ export function App(props: AppProps) {
     return () => clearInterval(timer);
   }, [animation, running]);
 
+  // An answer that lands after another thread opened belongs to the thread that was left.
+  const showChanges = useCallback(
+    async (id: string) => {
+      const read = await client.readChanges(id);
+      if (taskRef.current === id) setChanges(read);
+    },
+    [client],
+  );
+
   // Changes, and CI every thirty seconds while the branch is pushed and the view is open.
   useEffect(() => {
     if (view !== 'changes' || !taskId) return;
-    // An answer that lands after another thread opened belongs to the thread that was left.
-    const here = () => taskRef.current === taskId;
-    void client.readChanges(taskId).then((read) => here() && setChanges(read), say);
+    showChanges(taskId).catch(say);
     const branch = thread?.lastPush?.branch;
     if (!branch) return;
     const poll = () =>
       void client.readBranchStatus(taskId, branch).then(
-        (read) => here() && setBranchStatus(read),
+        (read) => taskRef.current === taskId && setBranchStatus(read),
         () => {},
       );
     poll();
     const timer = setInterval(poll, 30_000);
     return () => clearInterval(timer);
-  }, [client, view, taskId, thread?.lastPush?.branch, say]);
+  }, [client, showChanges, view, taskId, thread?.lastPush?.branch, say]);
 
   // Mentions come from the controller as the person types after an at sign.
   const projectId = projectIndex === null ? null : (projects[projectIndex]?.id ?? null);
@@ -736,14 +743,15 @@ export function App(props: AppProps) {
     if (!id) throw new Error('Start a thread first.');
     const title = threads.list.find((task) => task.id === id)?.title ?? 'changes';
     const accept = async (name: string) => {
-      // The Changes view the person read names the list Accept may publish.
+      // The Changes view the person read names the list Accept may publish. A typed /accept in a
+      // thread whose Changes were never opened reads its own, as `crewkite thread accept` does.
       const result = await client.accept(id, name.trim(), undefined, changes?.listing);
       setNotice(
         applied(result)
           ? (result.next ?? `Accepted on ${name}.`)
           : (result.next ?? result.reason ?? 'Accept was refused.'),
       );
-      setChanges(await client.readChanges(id));
+      await showChanges(id);
     };
     if (branch) void accept(branch).catch(say);
     else setLinePrompt({ label: 'New branch', value: `feat/${slug(title)}`, submit: accept });
@@ -906,12 +914,13 @@ export function App(props: AppProps) {
   function changesKeys(input: string) {
     const id = taskId;
     if (!id) return;
-    const files = changes?.files ?? [];
-    if (input === 'a') return run(() => acceptFlow());
     if (input === 'p') return run(pushFlow);
     if (input === 'o') return run(pullRequestFlow);
-    if (input === 'd' && files[changeIndex]) {
-      const path = files[changeIndex].path;
+    // Accept and Discard act on the list on screen, so they wait until it is there.
+    if (!changes) return;
+    if (input === 'a') return run(() => acceptFlow());
+    if (input === 'd' && changes.files[changeIndex]) {
+      const { path } = changes.files[changeIndex];
       return setConfirm({
         question: `Put ${path} back the way the base has it? Its changes in the scratch copy go. (y/n)`,
         yes: async () => {
@@ -921,7 +930,7 @@ export function App(props: AppProps) {
               ? `Discarded ${path}.`
               : (result.next ?? result.reason ?? 'Discard was refused.'),
           );
-          setChanges(await client.readChanges(id));
+          await showChanges(id);
         },
       });
     }
