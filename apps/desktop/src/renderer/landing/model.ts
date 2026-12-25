@@ -79,6 +79,10 @@ export function outcomeLine(landing: Landing): string {
 export const canUndo = (landing: Landing): boolean =>
   landing.mergeCommit !== null && !landing.undo?.url && !landingRuns(landing);
 
+/** What a save came to. Rules can be saved and still let nothing merge. */
+export const savedNote = ({ unconfirmed }: Pick<LandingRead, 'unconfirmed'>) =>
+  unconfirmed ? { text: unconfirmed, failed: true } : { text: 'Saved.', failed: false };
+
 export const pausedLine = (read: Pick<LandingRead, 'paused'>): string | null => {
   const { paused } = read;
   if (!paused) return null;

@@ -19,6 +19,7 @@ import {
   policyOf,
   repositoryName,
   rulesLine,
+  savedNote,
   stateLabel,
 } from './model.ts';
 import './landing.css';
@@ -177,7 +178,7 @@ function RulesForm({
       const next = await saveLanding(source, read.projectId, policy, confirmed);
       onSaved(next);
       setDraft(draftOf(next.policy));
-      setNote({ text: 'Saved.', failed: false });
+      setNote(savedNote(next));
     } catch (error) {
       setNote({ text: said(error, 'The rules were not saved.'), failed: true });
       onFailed();

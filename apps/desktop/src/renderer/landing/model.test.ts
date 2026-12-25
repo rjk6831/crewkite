@@ -11,6 +11,7 @@ import {
   pausedLine,
   policyOf,
   rulesLine,
+  savedNote,
 } from './model.ts';
 
 const policy: LandingPolicy = {
@@ -60,6 +61,12 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
   assert.match(says ?? '', /release\.yml then runs with whatever it can reach\./);
   assert.match(says ?? '', /Your own checks run that code as you/);
   assert.match(confirmation(policy) ?? '', /go into main on origin with your/);
+});
+
+test('a save says so only when the rules count from now on', () => {
+  assert.deepEqual(savedNote({ unconfirmed: null }), { text: 'Saved.', failed: false });
+  const unconfirmed = 'Nothing lands here until you save these rules in the CrewKite window.';
+  assert.deepEqual(savedNote({ unconfirmed }), { text: unconfirmed, failed: true });
 });
 
 test('the question names the rules it is about', () => {
