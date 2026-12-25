@@ -813,6 +813,7 @@ These tests protect [ADR 0087](adr/0087-a-change-lands-without-me-only-inside-ru
 - `service-stops.test.ts` stops a landing while it waits on GitHub and right before the merge. It also covers a pause, a changed rule, a message from the person, a commit someone else pushed, a GitHub that does not answer, and a restart.
 - "a landing counts every check and every request for changes" in `apps/controller/src/github/effects.test.ts` checks two workflows that share a check name and a list that GitHub cut short.
 - `packages/contracts/src/landing.test.ts` checks that every edit that lets more through counts as looser. `apps/cli/src/chat/landing.test.ts` checks that a level that merges needs `--confirm`.
+- The desktop journey in `e2e/thread.spec.ts` finds landing off, saves a level, and leaves the question a merging level asks with Cancel focused. The saved rule stays as it was.
 
 They cannot show that a live GitHub repository answers as the pretend one does, or how often a live review misses a bad change.
 

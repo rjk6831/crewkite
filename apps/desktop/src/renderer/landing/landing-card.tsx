@@ -134,10 +134,11 @@ function RulesForm({
   const [asking, setAsking] = useState<LandingPolicy | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
-  const confirm = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  // Cancel takes the focus, so an Enter held a moment too long lets nothing through.
   useEffect(() => {
-    if (asking) confirm.current?.focus();
+    if (asking) cancel.current?.focus();
   }, [asking]);
   const set = <Name extends keyof LandingDraft>(name: Name, value: LandingDraft[Name]) => {
     setDraft((now) => ({ ...now, [name]: value }));
@@ -395,7 +396,6 @@ function RulesForm({
             <p id={`${ids}-says`}>{confirmation(asking)}</p>
             <div className="st-actions">
               <button
-                ref={confirm}
                 type="button"
                 className="button primary"
                 disabled={busy}
@@ -404,6 +404,7 @@ function RulesForm({
                 {asking.level === 'deploy' ? 'Let changes merge and deploy' : 'Let changes merge'}
               </button>
               <button
+                ref={cancel}
                 type="button"
                 className="button secondary"
                 disabled={busy}

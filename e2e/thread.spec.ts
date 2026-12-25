@@ -326,6 +326,26 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
           await expect(open).toBeFocused();
         }
       });
+      await test.step('landing starts off, and a level that merges saves only after a second yes', async () => {
+        await page.getByRole('tab', { name: 'Landing', exact: true }).click();
+        const level = (name: string) => page.getByRole('radio', { name: new RegExp(`^${name}`) });
+        const save = page.getByRole('button', { name: 'Save rules', exact: true });
+        await expect(level('Off')).toBeChecked();
+        await level('Open a pull request').check();
+        await page.getByRole('textbox', { name: /^Checks/ }).fill('node --test');
+        await save.click();
+        await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
+        await level('Merge The').check();
+        await save.click();
+        const ask = page.getByRole('alertdialog', { name: /no person reads them first/ });
+        await expect(ask.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+        await ask.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await page.getByRole('button', { name: 'Discard', exact: true }).click();
+        await expect(level('Open a pull request')).toBeChecked();
+        await level('Off').check();
+        await save.click();
+        await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
+      });
       await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
       await expect(message).toHaveValue(refused);
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
