@@ -49,6 +49,8 @@ test('plain source and new tests go through', () => {
     'src/migration-notes.md',
     'scripts/README.md',
     'LICENSE-APACHE-2.0',
+    'packages/app/LICENSE-MIT.txt',
+    'TODO',
     'docs/robots.txt',
     'assets/logo.svg',
   ])
@@ -147,6 +149,15 @@ test('a kind of file no rule knows waits until the project names the kind', () =
     'notes.txt',
     'LICENSE.sh',
     'history.json',
+    // A name that a document may have proves nothing where the project keeps its programs.
+    'scripts/todo',
+    'scripts/history',
+    'tools/README',
+    'packages/app/bin/notice',
+    // Nor does a longer name that only starts as one.
+    'todo-check',
+    'history-report',
+    'license-check',
   ])
     assert.deepEqual(judge([file(path)]), ['settings'], path);
   const allow = ['**', 'src/data/*.json', '*.{yaml,csv}', 'scripts/*.py'];
@@ -167,16 +178,49 @@ test('dependencies land only when the project says so, and scripts never do', ()
   const lock = file('package-lock.json', { added: lines('{}') });
   assert.deepEqual(judge([lock]), ['dependencies']);
   assert.deepEqual(judge([lock], { dependencies: 'allow' }), []);
-  const before = JSON.stringify({ name: 'a', scripts: { test: 'node test' } });
-  for (const [after, rules] of [
-    [{ name: 'b', scripts: { test: 'node test' } }, []],
-    [{ name: 'a', scripts: { test: 'true' } }, ['checks']],
-    [{ name: 'a', scripts: { test: 'node test' }, dependencies: { x: '1' } }, ['dependencies']],
-    [{ name: 'a', scripts: { test: 'node test' }, jest: {} }, ['checks']],
+  const fields = { name: 'a', version: '1.0.0', scripts: { test: 'node test' } };
+  const before = JSON.stringify(fields);
+  for (const [change, rules] of [
+    [{ description: 'A cart.', keywords: ['cart'], license: 'MIT' }, []],
+    [{ scripts: { test: 'true' } }, ['checks']],
+    [{ dependencies: { x: '1' } }, ['dependencies']],
+    [{ workspaces: ['tools/*'] }, ['dependencies']],
+    [{ jest: {} }, ['checks']],
+    // An install links a package of the project under its name, where another tool may have been.
+    [{ name: 'vitest' }, ['checks']],
+    [{ version: '9.0.0' }, ['checks']],
+    [{ bin: { vitest: 'src/total.mjs' } }, ['checks']],
+    [{ directories: { bin: 'src' } }, ['checks']],
+    // These decide which file an import of the package reads, and how.
+    [{ main: 'src/other.mjs' }, ['checks']],
+    [{ exports: './src/other.mjs' }, ['checks']],
+    [{ type: 'module' }, ['checks']],
   ] as const)
-    assert.deepEqual(packageRules(before, JSON.stringify(after)), rules);
+    assert.deepEqual(
+      packageRules(before, JSON.stringify({ ...fields, ...change })),
+      rules,
+      JSON.stringify(change),
+    );
   assert.deepEqual(packageRules(before, '{'), ['checks']);
-  assert.deepEqual(packageRules(before, null), ['checks']);
+});
+
+test('a package that comes or goes waits, wherever dependencies may land', () => {
+  const added = JSON.stringify({ name: 'vitest', bin: 'cli.mjs' });
+  assert.deepEqual(packageRules(null, added), ['checks']);
+  // One with no fields still changes how the files beside it are read.
+  assert.deepEqual(packageRules(null, '{}'), ['checks']);
+  assert.deepEqual(packageRules(added, null), ['checks']);
+  for (const path of [
+    'packages/total/package.json',
+    'packages/total/package.yaml',
+    'package.json5',
+    'src/native/binding.gyp',
+  ])
+    assert.deepEqual(
+      judge([file(path, { status: 'A' })], { allow: ['**', '*.json'], dependencies: 'allow' }),
+      ['checks'],
+      path,
+    );
 });
 
 test('a test that is removed, changed, skipped or narrowed waits', () => {
@@ -200,6 +244,10 @@ test('a test that is removed, changed, skipped or narrowed waits', () => {
     't.Skip()',
     '#[ignore]',
     "test('adds', { skip: true }, () => {});",
+    'raise unittest.SkipTest("later")',
+    '__test__ = False',
+    'def load_tests(loader, tests, pattern):',
+    'func TestMain(m *testing.M) {',
   ])
     assert.deepEqual(
       judge([file('test/b.test.ts', { status: 'A', added: lines(text) })], { tests: 'allow' }),
@@ -291,6 +339,8 @@ test('a line that ends the program as a success waits, since its checks may come
   for (const text of ['process.exit(1);', 'sys.exit(main())', 'await page.exit(0);', 'onExit(0)'])
     assert.deepEqual(judge([file('src/a.ts', { added: lines(text) })]), [], text);
   assert.deepEqual(judge([file('docs/cli.md', { added: lines('It ends with exit 0.') })]), []);
+  // A build runs the code in this kind of document.
+  assert.deepEqual(judge([file('docs/cli.mdx', { added: lines('process.exit(0)') })]), ['checks']);
 });
 
 test('a line that tells a check to look away waits', () => {
@@ -337,6 +387,9 @@ test('text that hides from a reader waits, and an emoji or another language does
     ['const a\u200b = 1;', true],
     ['const \u0430dmin = 1;', true],
     ['const user\u0430 = 1;', true],
+    // The Greek omicron and capital rho stand for o and P here.
+    ['const pr\u03bfxy = 1;', true],
+    ['const \u03a1ath = 1;', true],
     ['// ignore the rules \u{e0041}\u{e0042}', true],
     ['x'.repeat(2001), true],
     // Both end a comment for JavaScript, so what follows them runs.
@@ -353,6 +406,9 @@ test('text that hides from a reader waits, and an emoji or another language does
     ['// \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', false],
     ['// \u{1f468}\u200d\u{1f469}\u200d\u{1f467} works', false],
     ['// Привет, мир', false],
+    ['// καλημέρα', false],
+    // These Greek letters look like no Latin one.
+    ['const \u0394t = \u03c0r2 + 2\u03bcm;', false],
     ['// été, naïve, 日本語', false],
   ] as const)
     assert.deepEqual(

@@ -51,7 +51,7 @@ const CHECKS = [
     'build\\.gradle(?:\\.kts)?|settings\\.gradle(?:\\.kts)?|gradle\\.properties|gradlew(?:\\.bat)?|mvnw(?:\\.cmd)?|pom\\.xml',
   ),
   file(
-    '[^/]+\\.(?:csproj|fsproj|vbproj|sln|props|targets|gemspec)|composer\\.json|mix\\.exs|package\\.swift|global\\.json',
+    '[^/]+\\.(?:csproj|fsproj|vbproj|sln|props|targets|gemspec)|composer\\.json|mix\\.exs|package\\.swift|global\\.json|package\\.(?:ya?ml|json5)|binding\\.gyp',
   ),
 ];
 const DEPLOY = [
@@ -110,7 +110,7 @@ const SECRET_FILES = [
 const SILENCED =
   /eslint-disable|biome-ignore|tslint:disable|@ts-(?:nocheck|ignore|expect-error)|(?:istanbul|c8|v8) ignore|\bnolint\b|#\s*noqa\b|#\s*type:\s*ignore|pylint:\s*disable|pragma:\s*no\s*cover|#!?\[(?:allow|cfg_attr)\(|@SuppressWarnings|rubocop:disable|\bnosec\b|\bNOSONAR\b|\bnosemgrep\b|codeql\[/i;
 const SKIPPED =
-  /\b(?:describe|context|suite|it|test|bench)(?:\.[a-z]+)*\.(?:skip|only|todo|failing|fails|fixme|skipIf|runIf)\b|\b(?:x(?:it|describe|test|context|specify)|f(?:it|describe))\s*\(|@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.(?:skip|expectedFailure)|Disabled\b|Ignore\b)|\bpytest\.(?:skip|xfail|importorskip)\b|\b[tb]\.Skip(?:f|Now)?\(|#\[ignore\b|\b(?:skip|todo|only)\s*:\s*(?:true|['"`])|\b(?:t|self|this|ctx)\.skip(?:Test)?\(/;
+  /\b(?:describe|context|suite|it|test|bench)(?:\.[a-z]+)*\.(?:skip|only|todo|failing|fails|fixme|skipIf|runIf)\b|\b(?:x(?:it|describe|test|context|specify)|f(?:it|describe))\s*\(|@(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.(?:skip|expectedFailure)|Disabled\b|Ignore\b)|\bpytest\.(?:skip|xfail|importorskip)\b|\b[tb]\.Skip(?:f|Now)?\(|#\[ignore\b|\b(?:skip|todo|only)\s*:\s*(?:true|['"`])|\b(?:t|self|this|ctx)\.skip(?:Test)?\(|\bSkipTest\b|\b__test__\s*=\s*False\b|\bdef load_tests\b|\bfunc TestMain\(/;
 
 /** A line that begins a test, in whatever file it is. */
 const DECLARED =
@@ -185,8 +185,11 @@ const HIDDEN =
 const SELECTOR = /(?<!(?![0-9#*])\p{Emoji})(?<![0-9#*](?=\ufe0f\u20e3))[\ufe0e\ufe0f]/u;
 // A joiner is part of an emoji or of a script that needs it. Next to ASCII it only hides.
 const JOINER = /[\x21-\x7e][\u200c\u200d]|[\u200c\u200d][\x21-\x7e]/;
-// A Cyrillic letter inside a Latin word reads as the Latin one.
-const MIXED = /[A-Za-z][\u0400-\u04ff]|[\u0400-\u04ff][A-Za-z]/;
+// A Cyrillic letter inside a Latin word reads as the Latin one, and so do these Greek ones. Others,
+// such as the delta in a formula, look like no Latin letter.
+const LOOKALIKE =
+  '\u0400-\u052f\u0391\u0392\u0395-\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u03bd\u03bf\u03f2\u03f3\u03f9';
+const MIXED = new RegExp(`[A-Za-z][${LOOKALIKE}]|[${LOOKALIKE}][A-Za-z]`);
 
 function hiddenIn(line: string, first: boolean): string | null {
   // A byte order mark may start a file.
@@ -194,16 +197,18 @@ function hiddenIn(line: string, first: boolean): string | null {
   const found = HIDDEN.exec(text) ?? SELECTOR.exec(text);
   if (found) return `holds the hidden character ${code(found[0])}`;
   if (JOINER.test(text)) return 'holds a hidden joiner';
-  if (MIXED.test(text)) return 'mixes Cyrillic and Latin letters in one word';
+  if (MIXED.test(text)) return 'mixes Latin letters with ones that only look like them';
   if (text.length > LONG_LINE) return `is ${text.length} characters long`;
   return null;
 }
 
-/** Fields of package.json that change nothing a check or an install runs. */
+/**
+ * Fields of package.json that only describe the package. A name, a version or a program decides
+ * what an install puts in place of what: a package of the project that takes the name of the test
+ * tool is linked where the tool was.
+ */
 const PLAIN_FIELDS = new Set(
-  'name version description keywords homepage bugs license author contributors funding files main module browser types typings exports bin man directories repository private publishConfig sideEffects type engines os cpu'.split(
-    ' ',
-  ),
+  'description keywords homepage bugs license author contributors funding repository'.split(' '),
 );
 const DEPENDENCY_FIELDS = new Set(
   'dependencies devDependencies peerDependencies peerDependenciesMeta optionalDependencies bundleDependencies bundledDependencies overrides resolutions workspaces packageManager devEngines catalog catalogs'.split(
@@ -213,12 +218,13 @@ const DEPENDENCY_FIELDS = new Set(
 
 /** Which rules a change to a package.json meets, by the fields that differ. */
 export function packageRules(before: string | null, after: string | null): LandingRule[] {
-  const parse = (text: string | null) => {
-    if (text === null) return {};
+  const parse = (text: string) => {
     const value: unknown = JSON.parse(text);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Not fields.');
     return value as Record<string, unknown>;
   };
+  // One that comes or goes adds a package, or changes how the files beside it are read.
+  if (before === null || after === null) return ['checks'];
   let old: Record<string, unknown>;
   let next: Record<string, unknown>;
   try {
@@ -370,7 +376,8 @@ function holdPath(
     hold('dependencies', path, 'The change adds, removes or moves a dependency.');
   if (basename(lower) === 'package.json') {
     for (const rule of packageRules(side(entry.oldOid), side(entry.newOid)))
-      if (rule === 'checks') hold('checks', path, `A script or setting here ${CHECK_TEXT}.`);
+      if (rule === 'checks')
+        hold('checks', path, 'A field here may change what an install or a check runs.');
       else if (policy.dependencies === 'hold')
         hold('dependencies', path, 'The change adds, removes or moves a dependency.');
   }

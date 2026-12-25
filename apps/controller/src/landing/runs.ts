@@ -19,7 +19,7 @@ export type CheckFiles = {
   whole: boolean;
 };
 
-const MOST_FILES = 400;
+const MOST_FILES = 1000;
 const BATCH = 100;
 
 /** Where GitHub and other services read what a push runs, a project's own action, and its hooks. */
@@ -28,6 +28,11 @@ const AUTOMATION =
 /** Build files that a check calls by a target and not by their name. */
 const TARGETS =
   /^(?:(?:gnu)?makefile|justfile|taskfile\.ya?ml|rakefile|gulpfile\.[a-z]+|gruntfile\.[a-z]+|tox\.ini|noxfile\.py|composer\.json|turbo\.jsonc?)$/i;
+/** Settings that a test, lint or build tool loads by itself, wherever they are. */
+const SETTINGS =
+  /(?:^|\/)(?:[^/]+\.(?:config|conf|workspace|setup|preset)\.(?:[cm]?[jt]s|jsonc?)|\.(?:eslint|mocha|babel|nyc|stylelint|swc|jest)rc[^/]*|(?:pytest|tox)\.ini|setup\.cfg|pyproject\.toml|conftest\.py)$/i;
+/** Fields of package.json that hold such settings. */
+const SETTING_FIELDS = ['jest', 'mocha', 'ava', 'nyc', 'eslintConfig', 'babel', 'stylelint'];
 /** Kinds whose names are commands. A tsconfig names files too, and runs none of them. */
 const FOLLOWED =
   /(?:^|\/)[^/.]+$|(?:^|\/)dockerfile[^/]*$|\.(?:ya?ml|sh|bash|zsh|fish|ksh|ps1|psm1|bat|cmd|mk|dockerfile|py|[cm]?[jt]s|rb|pl|php|lua)$/i;
@@ -38,7 +43,16 @@ const INTERPRETER =
 /** A path at the start of a command, which runs that file. */
 const COMMAND =
   /(?:^|[\n;&|(`]|\brun:\s*[|>]?-?)\s*(?:(?:sudo|time|env|exec|nohup|command|[A-Za-z_]\w*=\S*)\s+)*["']?((?:[\w.@*-]*\/)+[\w.@*-]+)/g;
-const MODULE = /(?:^|\s)-m\s+([\w.]+)/g;
+const MODULE = /(?:^|\s)-m\s+([\w.]+)|\bpytest\b[^\n;&|]*?\s-p[\s=]*([\w.]+)/g;
+/** What settings load: an import, and the value of a field or an option that names programs. */
+const IMPORTED = /\b(?:from|import|require(?:\.resolve)?)\s*\(?\s*["'`]([^"'`\n]+)["'`]/g;
+const LOADED =
+  /(?<![\w.])["']?(?:setup\w*|global(?:Setup|Teardown)|(?:test)?[rR]unner|(?:testE|e)nvironment|reporters?|transform|presets?|\w*[pP]lugins?|parser|processor|resolver|snapshotSerializers|provider|extends|require|loader|addopts)["']?\s*[:=]\s*(\[[^\]]{0,2000}\]|\{[^}]{0,2000}\}|[^\n,]{1,300})/g;
+const OPTION =
+  /\s--(?:require|import|loader|config|setup[\w-]*|global-?setup|reporter|environment|plugin|preset|resolver|runner)[\s=]+["']?([^\s"';&|]+)/g;
+const RULES = /\s--rulesdir[\s=]+["']?([^\s"';&|]+)/g;
+/** A loop that runs each file it goes through. */
+const LOOP = /\bfor\s+(\w+)\s+in\s+([^;\n]+)[;\n]([\s\S]{0,1000}?)\bdone\b/g;
 const FOLDER =
   /(?:working-directory:|(?:^|[\s;&|(])(?:cd|pushd|-C)|--(?:prefix|cwd|dir|directory|chdir))[\s=]+["']?([^\s"';&|)]+)/gm;
 const RUNNER =
@@ -46,10 +60,10 @@ const RUNNER =
 /** Scripts a package manager runs by itself around an install. */
 const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepublish', 'prepare', 'prepack'];
 /** A value put in while the check runs. In front of a path it is the project's folder. */
-const VALUE = /\$\{\{[^}]*\}\}|\$\{[^}]*\}|\$\([^()]*\)|\$\w+|%\w+%/g;
+const VALUE = /<rootDir>|\$\{\{[^}]*\}\}|\$\{[^}]*\}|\$\([^()]*\)|\$\w+|%\w+%/g;
 
 const words = (pattern: RegExp, text: string) =>
-  [...text.matchAll(pattern)].map(([, word]) => word);
+  [...text.matchAll(pattern)].map(([, word, other]) => word ?? other);
 const folderOf = (path: string) => {
   const folder = posix.dirname(path);
   return folder === '.' ? '' : folder;
@@ -150,27 +164,40 @@ class Names {
   }
 }
 
-type Text = { text: string; folder: string; source: boolean };
+type Text = { text: string; folder: string; kind: 'commands' | 'source' | 'settings' };
 
-/** The scripts of every package.json, by name. */
-function packageScripts(manifests: ReadonlyMap<string, string>): Map<string, Text[]> {
+/** The scripts of every package.json by name, and the settings of tools that it holds. */
+function packagePrograms(manifests: ReadonlyMap<string, string>) {
   const scripts = new Map<string, Text[]>();
+  const settings: Text[] = [];
   for (const [path, body] of manifests) {
-    let listed: unknown;
+    const folder = folderOf(path);
+    let fields: Record<string, unknown>;
     try {
-      listed = JSON.parse(body)?.scripts;
+      fields = JSON.parse(body) ?? {};
     } catch {
       continue;
     }
+    const listed = fields.scripts;
     for (const [name, text] of Object.entries(listed && typeof listed === 'object' ? listed : {}))
       if (typeof text === 'string')
-        scripts.set(name, [
-          ...(scripts.get(name) ?? []),
-          { text, folder: folderOf(path), source: false },
-        ]);
+        scripts.set(name, [...(scripts.get(name) ?? []), { text, folder, kind: 'commands' }]);
+    for (const name of SETTING_FIELDS)
+      if (fields[name])
+        settings.push({ text: JSON.stringify(fields[name]), folder, kind: 'settings' });
   }
-  return scripts;
+  return { scripts, settings };
 }
+
+/** The files a loop goes through and runs, such as `for f in checks/*.mjs; do node "$f"; done`. */
+const looped = (text: string): string[] =>
+  [...text.matchAll(LOOP)].flatMap(([, name, list, body]) =>
+    new RegExp(
+      `(?:^|[;\\n]|\\bdo\\b|\\b(?:node|tsx|bun|deno|python[\\d.]*|ruby|perl|php|sh|bash|zsh|source))(?:\\s+-\\S+)*\\s*["']?(?:\\./)?\\$\\{?${name}\\b`,
+    ).test(body)
+      ? list.split(/[\s"']+/).filter(Boolean)
+      : [],
+  );
 
 /**
  * Every file of the project that the checks run, or that a program of theirs names. `changed` adds
@@ -186,7 +213,7 @@ export function checkFiles(
     (path) => posix.basename(path) === 'package.json' && !INSTALLED.test(path),
   );
   if (manifests.length > MOST_FILES) return { files, whole: false };
-  const scripts = packageScripts(project.read(manifests));
+  const { scripts, settings } = packagePrograms(project.read(manifests));
   const names = new Names([...project.paths, ...changed]);
   const base = new Set(project.paths);
   const targets = Map.groupBy(
@@ -196,12 +223,19 @@ export function checkFiles(
   const seen = new Set<string>();
   let followed = 0;
   const queue: string[] = [];
-  const texts: Text[] = commands.map((text) => ({ text, folder: '', source: false }));
+  const texts: Text[] = [
+    ...settings,
+    ...commands.map((text): Text => ({ text, folder: '', kind: 'commands' })),
+  ];
 
   const follow = (path: string) => {
     if (seen.has(path) || !base.has(path) || isDocument(path)) return;
     seen.add(path);
-    if (!FOLLOWED.test(path) && !TARGETS.test(posix.basename(path))) return;
+    if (
+      ![FOLLOWED, SETTINGS].some((kind) => kind.test(path)) &&
+      !TARGETS.test(posix.basename(path))
+    )
+      return;
     followed++;
     queue.push(path);
   };
@@ -211,7 +245,8 @@ export function checkFiles(
       follow(path);
     }
   };
-  const read = ({ text, folder, source }: Text) => {
+  const read = ({ text, folder, kind }: Text) => {
+    const source = kind === 'source';
     const plain = text.replace(VALUE, '*');
     const named = words(FOLDER, plain).flatMap((word) => asPath(word) ?? []);
     const folders = [
@@ -228,6 +263,22 @@ export function checkFiles(
     if (!source)
       for (const word of new Set(words(COMMAND, plain)))
         take([...names.find(word, folders, false), ...names.matching(word, folders)]);
+    if (kind === 'settings')
+      for (const word of new Set([
+        ...words(IMPORTED, plain),
+        ...words(LOADED, plain).flatMap((value) => value.split(/[\s"'`,[\]{}()=]+/)),
+      ])) {
+        take(names.find(word, [folder], true));
+        if (/^\w+(?:\.\w+)+$/.test(word))
+          take(names.find(word.replaceAll('.', '/'), [folder], true));
+      }
+    if (!source) {
+      for (const word of words(OPTION, plain)) take(names.find(word, folders, true));
+      for (const word of words(RULES, plain)) take(names.under(asPath(word) ?? 'none'));
+      for (const word of looped(text))
+        take([...names.find(word, folders, false), ...names.matching(word, folders)]);
+    }
+    if (/\bcargo\s+xtask\b/.test(plain)) take(names.under('xtask'));
     // An action in the project is its whole folder.
     for (const word of words(/\buses:\s*["']?(\.\/[^\s"'@]+)/g, plain))
       take(names.under(asPath(word) ?? 'none'));
@@ -249,7 +300,8 @@ export function checkFiles(
     }
   };
 
-  for (const path of project.paths) if (AUTOMATION.test(path)) follow(path);
+  for (const path of project.paths)
+    if (AUTOMATION.test(path) || (SETTINGS.test(path) && !INSTALLED.test(path))) follow(path);
   for (const path of targets.get('') ?? []) follow(path);
   for (;;) {
     for (let next = texts.pop(); next; next = texts.pop()) read(next);
@@ -257,6 +309,10 @@ export function checkFiles(
     if (!batch.length) return { files, whole: true };
     if (followed > MOST_FILES) return { files, whole: false };
     for (const [path, text] of project.read(batch))
-      texts.push({ text, folder: folderOf(path), source: isSource(path) });
+      texts.push({
+        text,
+        folder: folderOf(path),
+        kind: SETTINGS.test(path) ? 'settings' : isSource(path) ? 'source' : 'commands',
+      });
   }
 }

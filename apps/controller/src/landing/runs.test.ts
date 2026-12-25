@@ -121,13 +121,89 @@ test('scripts and targets are followed to the files behind them', () => {
   ]);
 });
 
+test('what the settings of a test or lint tool load is what the checks run', () => {
+  const files = {
+    'vitest.config.ts': `import { local } from './src/vitest-plugin';
+export default { test: { setupFiles: ['./src/testing/prepare.ts'], globalSetup: 'src/testing/once' },
+  plugins: [local()] };
+`,
+    'src/vitest-plugin.ts': '',
+    'src/testing/prepare.ts': "import './fake-clock.ts';\n",
+    'src/testing/fake-clock.ts': '',
+    'src/testing/once.ts': '',
+    'src/testing/unused.ts': '',
+    'packages/a/.eslintrc.cjs': `const rules = require('./src/rules');
+module.exports = { plugins: ['local'], extends: './src/base.js', processor: "local/js" };
+`,
+    'packages/a/src/rules.js': '',
+    'packages/a/src/base.js': '',
+    'packages/b/package.json': JSON.stringify({
+      name: 'b',
+      jest: { setupFilesAfterEnv: ['<rootDir>/src/jest-setup.js'], testRunner: './src/runner.js' },
+      mocha: { require: ['src/hooks.js'] },
+    }),
+    'packages/b/src/jest-setup.js': '',
+    'packages/b/src/runner.js': '',
+    'packages/b/src/hooks.js': '',
+    'pytest.ini': '[pytest]\naddopts = -p src.plugin --strict\n',
+    'src/plugin.py': '',
+    'conftest.py': 'pytest_plugins = ["src.fixtures"]\n',
+    'src/fixtures.py': '',
+    // What the settings only name as the code under test is not theirs.
+    'src/total.ts': '',
+    'src/index.ts': "import './total.ts';\n",
+  };
+  assert.deepEqual(runs(files), [
+    'packages/a/src/base.js',
+    'packages/a/src/rules.js',
+    'packages/b/src/hooks.js',
+    'packages/b/src/jest-setup.js',
+    'packages/b/src/runner.js',
+    'src/fixtures.py',
+    'src/plugin.py',
+    'src/testing/once.ts',
+    'src/testing/prepare.ts',
+    'src/vitest-plugin.ts',
+  ]);
+});
+
+test('a loop, an option, a module and a task crate name what a check runs', () => {
+  const files = {
+    'src/ci/a.mjs': '',
+    'src/ci/b.mjs': '',
+    'src/ci/notes.md': '',
+    'src/reporter.mjs': '',
+    'src/lint/no-any.js': '',
+    'src/lint/no-eval.js': '',
+    'src/hooks.py': '',
+    'src/lib.rs': '',
+    'xtask/src/main.rs': '',
+    'xtask/src/check.rs': '',
+  };
+  for (const [command, paths] of [
+    ['for f in src/ci/*.mjs; do node "$f"; done', ['src/ci/a.mjs', 'src/ci/b.mjs']],
+    [
+      'for f in src/ci/*.mjs\ndo\n  node --check "$f" && node "$f" --all\ndone',
+      ['src/ci/a.mjs', 'src/ci/b.mjs'],
+    ],
+    // A loop that only looks at the files runs none of them.
+    ['for f in src/ci/*.mjs; do wc -l "$f"; done', []],
+    ['vitest run --reporter ./src/reporter.mjs', ['src/reporter.mjs']],
+    ['eslint --rulesdir src/lint src', ['src/lint/no-any.js', 'src/lint/no-eval.js']],
+    ['pytest -q -p src.hooks', ['src/hooks.py']],
+    ['cargo xtask check', ['xtask/src/check.rs', 'xtask/src/main.rs']],
+    ['cargo test', []],
+  ] as const)
+    assert.deepEqual(runs(files, [command]), paths, command);
+});
+
 test('a new file that takes the place a check looks at first counts', () => {
   const files = { 'scripts/check/index.js': '' };
   assert.deepEqual(runs(files, ['node scripts/check'], ['scripts/check.js']), ['scripts/check.js']);
 });
 
 test('checks that run more files than one landing follows are not known whole', () => {
-  const steps = Array.from({ length: 450 }, (_, index) => `ci/${index}.sh`);
+  const steps = Array.from({ length: 1050 }, (_, index) => `ci/${index}.sh`);
   const files: Record<string, string> = {
     ...workflow('run: sh ci/all.sh'),
     'ci/all.sh': steps.map((step) => `sh ${step}`).join('\n'),

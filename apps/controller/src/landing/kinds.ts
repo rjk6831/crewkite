@@ -7,11 +7,12 @@ import { basename } from 'node:path';
 
 const words = (text: string) => new Set(text.split(' '));
 const SOURCE = words(
-  'js mjs cjs jsx ts mts cts tsx vue svelte astro py pyi rb go rs java kt scala swift c h cc cpp cxx hh hpp hxx m mm cs fs vb php dart ex exs erl hrl hs clj cljs cljc elm ml mli jl lua r zig nim sol v sv pl pm cr graphql gql proto css scss sass less styl pcss html htm xhtml hbs handlebars mustache ejs pug jade liquid njk jinja jinja2 j2 twig erb haml slim cshtml razor svg',
+  'js mjs cjs jsx ts mts cts tsx mdx vue svelte astro py pyi rb go rs java kt scala swift c h cc cpp cxx hh hpp hxx m mm cs fs vb php dart ex exs erl hrl hs clj cljs cljc elm ml mli jl lua r zig nim sol v sv pl pm cr graphql gql proto css scss sass less styl pcss html htm xhtml hbs handlebars mustache ejs pug jade liquid njk jinja jinja2 j2 twig erb haml slim cshtml razor svg',
 );
-const DOCUMENTS = words('md mdx markdown rst adoc');
+const DOCUMENTS = words('md markdown rst adoc');
+/** Documents by name alone. A license may name its kind, as LICENSE-APACHE-2.0 does. */
 const NAMED_DOCUMENTS =
-  /(?:^|\/)(?:licen[cs]e|notice|readme|changelog|changes|history|authors|contributors|copying|todo)(?:-[a-z0-9-]+(?:\.\d+)*)?(?:\.txt)?$|^docs?\/.+\.txt$/i;
+  /(?:^|\/)(?:readme|changelog|changes|history|authors|contributors|todo|(?:licen[cs]e|notice|copying)(?:-(?:mit|apache|bsd|isc|mpl|[al]?gpl|cc|ofl|zlib|boost|unlicense|third-party)[a-z0-9-]*(?:\.\d+)*)?)(?:\.txt)?$|^docs?\/.+\.txt$/i;
 
 /** The start of a path inside the project, or inside one package of it. */
 const PACKAGE =
@@ -30,7 +31,7 @@ export const extension = (path: string): string => {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 };
 export const isDocument = (path: string): boolean =>
-  DOCUMENTS.has(extension(path)) || NAMED_DOCUMENTS.test(path);
+  DOCUMENTS.has(extension(path)) || (NAMED_DOCUMENTS.test(path) && !PROGRAMS.test(path));
 /** Code in a language a check may run straight from its file. */
 export const isSource = (path: string): boolean => SOURCE.has(extension(path));
 
