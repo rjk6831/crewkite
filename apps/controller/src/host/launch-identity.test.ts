@@ -4,6 +4,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { assertMode } from '@crewkite/client/path-mode';
 import { GoogleAcpSetupSchema } from '@crewkite/contracts';
 import { OperationStore } from '../commands/operation-store.ts';
 import { fixtureClientHash, nativeSetup } from '../store/controller-fixture.ts';
@@ -126,7 +127,8 @@ test('the reader digests each value with the home key, gives null when a read fa
     assert.deepEqual(readLaunchIdentity(copy, row.reads), seen, row.name);
     assert.deepEqual(readLaunchIdentity(home, row.reads), seen, row.name);
     const key = statSync(join(home, KEY));
-    assert.deepEqual([key.mode & 0o777, key.size], [0o600, 32], row.name);
+    assert.equal(key.size, 32, row.name);
+    assertMode(join(home, KEY), 0o600, row.name);
   }
   assert.deepEqual(
     readLaunchIdentity(join(root, 'missing'), rows[0].reads),

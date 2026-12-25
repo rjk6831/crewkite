@@ -22,12 +22,12 @@ import {
   type IntegrationGitLifecycle,
   type IntegrationGitOptions,
 } from './integration-git.ts';
+import { groupAbsent } from './process-group.ts';
 import { type FileContent, git, treeFromFiles } from './source.ts';
+import { systemProgram } from './system-program.ts';
 
 const runId = `run_${'0'.repeat(26)}`;
-const executable = realpathSync(
-  execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8' }).trim(),
-);
+const executable = realpathSync(systemProgram('git'));
 const pinnedGit = {
   executable,
   sha256: createHash('sha256').update(readFileSync(executable)).digest('hex'),
@@ -97,7 +97,7 @@ test('integration refs preserve exact trees and expected heads', async (t) => {
     },
     quiescent(phase, group) {
       assert.equal(trace.at(-1), `owned:${phase.sequence}`);
-      assert.throws(() => process.kill(-group, 0), { code: 'ESRCH' });
+      assert.equal(groupAbsent(group), true);
       trace.push(`closed:${phase.sequence}`);
     },
   };
@@ -119,7 +119,8 @@ test('integration refs preserve exact trees and expected heads', async (t) => {
     quiescent: true,
   });
   const original = [
-    file('nested/é\tquote"\nfile', 'last line'),
+    // Git refuses a tab, a quote or a line break in a name on Windows.
+    file(process.platform === 'win32' ? 'nested/é file' : 'nested/é\tquote"\nfile', 'last line'),
     file('binary', Buffer.from([0, 255, 13, 10])),
     file('run', 'same\n', '100755'),
     file('ordinary', 'same\n'),
@@ -189,10 +190,16 @@ test('integration refs preserve exact trees and expected heads', async (t) => {
   assert.equal((await host.readHead(options()).result).reason, 'git');
   rmSync(join(repository, 'objects/info/alternates'));
   renameSync(join(repository, 'config'), join(repository, 'config.saved'));
-  execFileSync('mkfifo', [join(repository, 'config')]);
+  // Windows has no named pipe in a folder. A folder where the file should be is refused the same way.
+  if (process.platform === 'win32') mkdirSync(join(repository, 'config'));
+  else execFileSync('mkfifo', [join(repository, 'config')]);
   assert.equal((await host.readHead(options()).result).reason, 'git');
   assert.ok(groups.length > 0);
-  for (const group of groups) assert.throws(() => process.kill(-group, 0), { code: 'ESRCH' });
+  // Every group was proven gone when it closed.
+  assert.equal(trace.filter((entry) => entry.startsWith('closed:')).length, groups.length);
+  // Windows soon gives the number of an ended process to a new one, so an old number proves nothing.
+  if (process.platform !== 'win32')
+    for (const group of groups) assert.equal(groupAbsent(group), true);
 });
 
 test('integration effects require durable ownership and quiescence', async (t) => {

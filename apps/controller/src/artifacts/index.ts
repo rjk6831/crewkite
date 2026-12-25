@@ -16,6 +16,12 @@ import {
 } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import {
+  openNoFollow,
+  openSyncNoFollow,
+  privateToUser,
+  syncFolder,
+} from '@crewkite/client/private-path';
 
 const BUFFER_LIMIT = 64 * 1024 * 1024;
 export const ARTIFACT_CHUNK_BYTES = 65536;
@@ -44,13 +50,12 @@ export class ArtifactFiles {
 
   // The caller must hold the controller's exclusive writer lease before recovering incoming names.
   recoverIncoming(): void {
-    const directory = openSync(
+    const directory = openSyncNoFollow(
       this.directory,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK,
     );
     let entries: ReturnType<typeof opendirSync> | undefined;
     let removed = false;
-    const owner = process.getuid?.();
     const sameEntry = (before: BigIntStats, after: BigIntStats) =>
       before.dev === after.dev &&
       before.ino === after.ino &&
@@ -73,12 +78,7 @@ export class ArtifactFiles {
         )
           throw Error('The artifact directory changed during recovery.');
       };
-      if (
-        owner === undefined ||
-        !root.isDirectory() ||
-        root.uid !== BigInt(owner) ||
-        (root.mode & 0o077n) !== 0n
-      )
+      if (!root.isDirectory() || !privateToUser(this.directory, root))
         throw Error('Artifact recovery requires an owned private directory.');
       currentDirectory();
       entries = opendirSync(this.directory);
@@ -96,15 +96,12 @@ export class ArtifactFiles {
         const before = lstatSync(path, { bigint: true });
         if (
           !before.isFile() ||
-          before.uid !== BigInt(owner) ||
-          (before.mode & 0o7777n) !== 0o600n ||
+          !privateToUser(path, before, undefined, 0o600) ||
+          (before.mode & 0o7000n) !== 0n ||
           (before.nlink !== 1n && before.nlink !== 2n)
         )
           throw Error('An incoming artifact has an unknown ownership or file identity.');
-        const file = openSync(
-          path,
-          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-        );
+        const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
         try {
           if (
             !sameEntry(before, fstatSync(file, { bigint: true })) ||
@@ -120,7 +117,7 @@ export class ArtifactFiles {
       }
     } finally {
       try {
-        if (removed) fsyncSync(directory);
+        if (removed) syncFolder(this.directory);
       } finally {
         try {
           entries?.closeSync();
@@ -175,12 +172,7 @@ export class ArtifactFiles {
         if (!this.read(hash).equals(content))
           throw new Error('Artifact content does not match its hash.');
       }
-      const directory = openSync(this.directory, constants.O_RDONLY);
-      try {
-        fsyncSync(directory);
-      } finally {
-        closeSync(directory);
-      }
+      syncFolder(this.directory);
     } finally {
       unlinkSync(temporary);
     }
@@ -190,7 +182,7 @@ export class ArtifactFiles {
 
   read(hash: string): Buffer {
     const path = this.path(hash);
-    const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
     let content: Buffer;
     try {
       const state = fstatSync(file);
@@ -265,12 +257,7 @@ export class ArtifactFiles {
         if (linked) unlinkSync(this.path(hash));
         throw error;
       }
-      const directory = await open(this.directory, constants.O_RDONLY);
-      try {
-        await directory.sync();
-      } finally {
-        await directory.close();
-      }
+      syncFolder(this.directory);
       return { hash, bytes };
     } finally {
       // Incoming files carry no published authority. Preserve the operation's original failure.
@@ -292,10 +279,7 @@ export class ArtifactFiles {
       limit > ARTIFACT_CHUNK_BYTES
     )
       throw new Error('Artifact range is invalid.');
-    const file = await open(
-      this.path(hash),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const file = await openNoFollow(this.path(hash), constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const before = await file.stat({ bigint: true });
       const totalBytes = regular(before);
@@ -320,10 +304,7 @@ export class ArtifactFiles {
     options: { signal?: AbortSignal } = {},
   ): Promise<{ hash: string; bytes: number }> {
     options.signal?.throwIfAborted();
-    const file = await open(
-      this.path(hash),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const file = await openNoFollow(this.path(hash), constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const before = await file.stat({ bigint: true });
       const bytes = regular(before);
@@ -355,12 +336,7 @@ export class ArtifactFiles {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
-    const directory = openSync(this.directory, constants.O_RDONLY);
-    try {
-      fsyncSync(directory);
-    } finally {
-      closeSync(directory);
-    }
+    syncFolder(this.directory);
   }
 
   private path(hash: string) {

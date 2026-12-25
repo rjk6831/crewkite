@@ -6,14 +6,13 @@ import {
   fsyncSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { appendControllerLog } from './log.ts';
 import { redactDiagnosticText } from './redact.ts';
 
@@ -120,9 +119,9 @@ export function writeCrashRecord(
     const directory = crashDirectory(home, true);
     if (!directory) return null;
     const name = `crash-${now.replace(/[^0-9A-Za-z]/g, '-')}-${options.id?.() ?? randomUUID().slice(0, 8)}.json`;
-    const file = openSync(
+    const file = openSyncNoFollow(
       join(directory, name),
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     );
     try {
@@ -146,7 +145,7 @@ export function writeCrashRecord(
 function readSmall(path: string, limit: number): string | null {
   let file: number;
   try {
-    file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return null;
   }
@@ -193,9 +192,9 @@ export function dismissCrash(home: string, name: string): boolean {
     const directory = crashDirectory(home, true);
     if (!directory) return false;
     temporary = join(directory, `.${DISMISSED}.${process.pid}`);
-    const file = openSync(
+    const file = openSyncNoFollow(
       temporary,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
       0o600,
     );
     try {
@@ -204,7 +203,7 @@ export function dismissCrash(home: string, name: string): boolean {
     } finally {
       closeSync(file);
     }
-    renameSync(temporary, join(directory, DISMISSED));
+    moveOver(temporary, join(directory, DISMISSED));
     return true;
   } catch {
     if (temporary) removeQuietly(temporary);

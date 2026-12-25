@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -14,6 +13,7 @@ import {
 import { userInfo } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
+import { programFile } from '@crewkite/client/windows-host';
 import {
   AnthropicNativeProfileSchema,
   type Approval,
@@ -24,6 +24,7 @@ import {
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createSyntheticRepository, writeChallengeSolution } from '@crewkite/testkit/repository';
 import {
   Controller,
@@ -31,6 +32,7 @@ import {
   type NativePilotAppointment,
 } from '../commands/controller.ts';
 import { spawnCheckChild as spawn } from '../host/check-ownership.ts';
+import { signalGroup } from '../host/process-group.ts';
 import { committedFiles, git, inspectSource } from '../host/source.ts';
 import { groupAbsent } from '../host/worker.ts';
 import { replacementFixture as anthropicFixture } from '../providers/anthropic/replacement-fixture.ts';
@@ -49,20 +51,24 @@ import {
 
 /**
  * A folder for PATH that holds links to these installed tools and nothing else, so a test that
- * runs git through the process owner can never reach an installed gh.
+ * runs git through the process owner can never reach an installed gh. Git for Windows finds its
+ * own parts beside the program it was started as, so there the tools' own folders are the PATH.
  */
 function installedTools(directory: string, ...tools: string[]) {
   const folder = join(directory, 'installed-tools');
-  mkdirSync(folder, { recursive: true });
+  const windows = process.platform === 'win32';
+  const folders = new Set<string>();
+  if (!windows) mkdirSync(folder, { recursive: true });
   for (const tool of tools) {
     const found = (process.env.PATH ?? '')
       .split(delimiter)
-      .map((entry) => join(entry, tool))
+      .map((entry) => join(entry, programFile(tool)))
       .find((path) => existsSync(path));
     assert(found, `${tool} is installed`);
-    symlinkSync(found, join(folder, tool));
+    if (windows) folders.add(dirname(found));
+    else symlinkSync(found, join(folder, tool));
   }
-  return folder;
+  return windows ? [...folders].join(delimiter) : folder;
 }
 
 // A fake gh for GitHub tests. It logs each call with the JSON it was handed, then answers from
@@ -100,8 +106,7 @@ type FakeGhAnswer = {
 function fakeGh(directory: string) {
   const bin = join(directory, 'gh-bin');
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'gh'), fakeGhScript);
-  chmodSync(join(bin, 'gh'), 0o700);
+  writeProgram(join(bin, programName('gh')), fakeGhScript, 0o700);
   return {
     bin,
     answer: (answers: Record<string, FakeGhAnswer>) =>
@@ -603,7 +608,7 @@ async function nativeSetup(
       for (const child of children) {
         if (child.pid && !groupAbsent(child.pid)) {
           try {
-            process.kill(-child.pid, 'SIGKILL');
+            signalGroup(child.pid, 'SIGKILL');
           } catch {}
         }
       }
@@ -625,7 +630,7 @@ async function nativeSetup(
   if (targetPath !== 'net.mjs') {
     const files = [
       { path: targetPath, content: Buffer.from('# Provider notes\nOriginal café notes.\n') },
-      { path: 'docs/nul.txt', content: Buffer.from('text\0tail') },
+      { path: 'docs/zero.txt', content: Buffer.from('text\0tail') },
       { path: 'docs/invalid.txt', content: Buffer.from([0xc3, 0x28]) },
       { path: 'docs/large.txt', content: Buffer.alloc(65_537, 97) },
     ];

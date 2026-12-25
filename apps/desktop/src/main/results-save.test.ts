@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ResultsPageRequest } from '@crewkite/client';
+import { assertMode } from '@crewkite/client/path-mode';
 import type { CommandResult } from '@crewkite/contracts';
 import { saveResultsFile } from './results-save.ts';
 
@@ -63,7 +64,7 @@ test('the Results export writes the same bytes as crewkite results --export, and
       2,
     )}\n`,
   );
-  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assertMode(target, 0o600);
 
   const never = join(directory, 'never.json');
   assert.equal(

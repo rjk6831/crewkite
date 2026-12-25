@@ -10,6 +10,7 @@ import { hashCanonical } from '@crewkite/contracts/hash';
 import { createTestIds } from '@crewkite/testkit';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import { type FileContent, materialize, readFiles } from '../host/source.ts';
+import { systemProgram } from '../host/system-program.ts';
 import { CandidateEvidence } from './index.ts';
 import { evaluatePythonCheck, preparePythonCheck } from './python-check.ts';
 
@@ -53,12 +54,12 @@ test('Python 3.9+ unittest checks bind unchanged tests and post-check source', (
     candidate,
     criteria: ['Adding two numbers returns their sum.'],
     testFiles: ['tests/test_calculator.py'],
-    python: '/usr/bin/python3',
+    python: systemProgram('python3'),
     budget: budget(),
   });
   const version = /^Python 3\.(\d+)\.\d+$/.exec(definition.executable.version);
   assert.ok(version && Number(version[1]) >= 9);
-  assert.notEqual(definition.executable.path, '/usr/bin/python3');
+  if (process.platform !== 'win32') assert.notEqual(definition.executable.path, '/usr/bin/python3');
   assert.deepEqual(definition.unittestArgv.slice(0, 5), ['-I', '-E', '-s', '-B', '-c']);
   assert.equal(definition.unittestArgv.at(-2), '--');
   assert.equal(definition.unittestArgv.at(-1), 'tests/test_calculator.py');
@@ -124,7 +125,7 @@ test('Python 3.9+ unittest checks bind unchanged tests and post-check source', (
           ],
           criteria: definition.criteria,
           testFiles: definition.required.files,
-          python: '/usr/bin/python3',
+          python: systemProgram('python3'),
           budget: budget(),
         }),
       /selected committed Python test changed/,
@@ -163,7 +164,7 @@ test('Python unittest completion cannot be forged by candidate output and early 
     candidate,
     criteria: ['Adding two numbers returns their sum.'],
     testFiles: ['tests/test_calculator.py'],
-    python: '/usr/bin/python3',
+    python: systemProgram('python3'),
     budget: budget(),
   });
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-python-spoof-'));
@@ -211,7 +212,7 @@ test('Python unittest checks reject a selected path resolved through another mod
     candidate: source,
     criteria: ['The selected test file runs.'],
     testFiles: ['tests/test_selected.py'],
-    python: '/usr/bin/python3',
+    python: systemProgram('python3'),
     budget: budget(),
   });
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-python-shadow-'));

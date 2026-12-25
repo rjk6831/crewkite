@@ -14,11 +14,14 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 import { cliRendererModules } from './cli-runtime.ts';
 import { copyPackagePayload } from './package.mjs';
 import { copyRuntimeStore } from './runtime-packages.ts';
+
+// Windows gives a link's target back with its own slashes.
+const link = (path) => readlinkSync(path).split(sep).join('/');
 
 test('runtime package aliases stay contained after copying and relocation', async (t) => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'package-links-')));
@@ -60,11 +63,11 @@ test('runtime package aliases stay contained after copying and relocation', asyn
     symlinkSync(target, alias);
     if (kind === 'escape' || kind === 'excluded target') {
       assert.throws(() => copyPackagePayload(source, destination, ['src']), Error, kind);
-      assert.equal(readlinkSync(alias), target);
+      assert.equal(link(alias), target.split(sep).join('/'));
       continue;
     }
     copyPackagePayload(source, destination, ['src']);
-    assert.equal(readlinkSync(alias), target);
+    assert.equal(link(alias), target.split(sep).join('/'));
     const copied = join(destination, relative(source, alias));
     assert(lstatSync(copied).isSymbolicLink());
     assert(!isAbsolute(readlinkSync(copied)));
@@ -77,7 +80,7 @@ test('runtime package aliases stay contained after copying and relocation', asyn
       require(kind === 'store self alias' ? 'fixture/fixture' : 'fixture/alias.cjs'),
       42,
     );
-    assert(realpathSync(require.resolve('fixture')).startsWith(`${relocated}/`));
+    assert(realpathSync(require.resolve('fixture')).startsWith(`${relocated}${sep}`));
     assert.equal(
       readFileSync(join(relocated, 'node_modules/fixture/lib/value.cjs'), 'utf8'),
       'module.exports = 42;\n',

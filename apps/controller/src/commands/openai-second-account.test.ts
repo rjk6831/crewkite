@@ -65,6 +65,7 @@ const peer = (homes: Record<string, Home>, log: string) =>
     send({ result: { data: [{ ...model, supportedReasoningEfforts: [{ reasoningEffort: 'persistent' }], defaultReasoningEffort: 'persistent' }], nextCursor: null } });
     return;
   }
+  if (message.method === 'account/login/cancel') process.exit(0);
   if (message.method === 'account/read' && own.account) { send({ result: own.account }); return; }
   if (message.method === 'account/rateLimits/read' && own.limits) { send({ result: own.limits }); return; }
   if (message.method === 'account/login/start') {
@@ -84,7 +85,6 @@ async function withHomes(
 ) {
   mkdirSync(resolve('internal'), { recursive: true });
   const person = mkdtempSync(join(resolve('internal'), 'second-account-'));
-  t.after(() => rmSync(person, { recursive: true, force: true }));
   const home = join(person, 'home');
   const log = join(person, 'requests.log');
   const ownProfile = { ...profile, environment: { HOME: person, CREWKITE_HOME: home } };
@@ -116,6 +116,8 @@ async function withHomes(
       return child;
     },
   });
+  // After the controller has closed: Windows keeps a folder a running client is in.
+  t.after(() => rmSync(person, { recursive: true, force: true }));
   const added = await context.controller.execute(
     context.command('AddConnection', { family: 'openai', billingMode: 'subscription' }, 0) as never,
     'local-owner',

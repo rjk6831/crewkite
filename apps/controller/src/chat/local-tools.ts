@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
   closeSync,
   constants,
@@ -29,6 +29,7 @@ import {
   sep,
 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { systemPath } from '@crewkite/client/windows-host';
 import {
   type ChatFileDiffSchema,
   type ChatPlanFileRange,
@@ -45,7 +46,7 @@ import {
 } from '@crewkite/contracts';
 import { z } from 'zod';
 import { withGitCeiling } from '../host/git-ceiling.ts';
-import { groupAbsent } from '../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../host/process-group.ts';
 import type { ThreadReads } from './thread-reader.ts';
 
 // The tools CrewKite runs itself for a model that has no agent loop of its own. Every result is
@@ -662,7 +663,7 @@ function ignoreRules(): string {
   const folder = mkdtempSync(join(tmpdir(), 'crewkite-list-'));
   execFileSync('git', ['init', '--bare', '--quiet', folder], {
     stdio: 'ignore',
-    env: { PATH: process.env.PATH ?? '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1' },
+    env: { PATH: process.env.PATH ?? systemPath(), GIT_CONFIG_NOSYSTEM: '1' },
   });
   emptyRepository = folder;
   return folder;
@@ -823,7 +824,7 @@ function runCommand(command: string, context: ToolContext) {
     const send = (signal: NodeJS.Signals) => {
       if (group > 0 && !groupAbsent(group))
         try {
-          process.kill(-group, signal);
+          signalGroup(group, signal);
         } catch {}
     };
     const finish = () => {

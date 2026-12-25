@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { Grok106Case } from '../../../../../packages/testkit/src/providers/grok-106-peer.ts';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
@@ -23,14 +24,13 @@ type Frame = { id?: unknown; method?: string; params?: Record<string, unknown>; 
 function peer(scenario: Grok106Case) {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = realpathSync(mkdtempSync(resolve('internal/xai-turn-')));
-  const executable = join(home, 'grok');
+  const executable = join(home, programName('grok'));
   const script = fileURLToPath(
     new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
   );
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};runGrok106Peer(${JSON.stringify(scenario)});\n`,
-    { mode: 0o755 },
   );
   const scratch = join(home, 'scratch');
   const work = join(home, 'work');

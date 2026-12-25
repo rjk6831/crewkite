@@ -1,0 +1,220 @@
+name: windows
+
+# The Windows port in progress. This stays apart from the required check until Windows enforces
+# what macOS and Linux enforce.
+on:
+  push:
+    branches: [feat/windows-port]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The native helper alone, so its answer arrives in a minute or two.
+  host:
+    name: windows host layer
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Build the helper
+        run: pnpm windows:helper
+      - name: Process groups, file access and the pipe
+        shell: bash
+        timeout-minutes: 3
+        run: node --test --test-timeout=60000 apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts packages/client/src/private-path.test.ts
+
+  suite:
+    name: windows (shard ${{ matrix.shard }} of 6)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Build the helper
+        run: pnpm windows:helper
+      # A home folder is closed to other users. The build drive is open to every signed-in user, so
+      # the folder the tests keep their homes in gets the access a home folder has. Some machines
+      # let every signed-in user change the checkout too, and CrewKite refuses its own files then.
+      - name: Close the checkout and the test folder to other users
+        shell: pwsh
+        run: |
+          icacls . /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+          New-Item -ItemType Directory -Force internal | Out-Null
+          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+      # An installer gives Node and Python a folder other users cannot change. The runner's tool
+      # folder is open to them, and CrewKite refuses a program others can change.
+      - name: Close the tool folders to other users
+        shell: pwsh
+        run: |
+          foreach ($tool in 'node', 'python', 'python3') {
+            $found = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { continue }
+            $folder = Split-Path $found.Source
+            Write-Output "$tool $folder"
+            icacls $folder /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Select-Object -Last 1
+          }
+      - name: Lint and types
+        if: matrix.shard == 1 && !cancelled()
+        shell: bash
+        run: pnpm lint; pnpm types
+      - name: Desktop build
+        if: matrix.shard == 1 && !cancelled()
+        shell: bash
+        run: pnpm desktop:install && pnpm build
+      - name: Tests
+        if: '!cancelled()'
+        timeout-minutes: 14
+        shell: bash
+        run: pnpm test 2>&1 | tee "$RUNNER_TEMP/windows-output.log"
+        env:
+          CREWKITE_TEST_SHARD: ${{ matrix.shard }}/6
+      - name: Keep the output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-output-${{ matrix.shard }}
+          path: ${{ runner.temp }}/windows-output.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  desktop:
+    name: windows desktop journey
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile && pnpm desktop:install
+      - name: Build
+        shell: bash
+        run: pnpm windows:helper && pnpm build
+      # A home folder is closed to other users. The build drive is open to every signed-in user, so
+      # the folder the tests keep their homes in gets the access a home folder has.
+      - name: Close the test folder to other users
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force internal | Out-Null
+          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+      # An installer gives Node and Python a folder other users cannot change. The runner's tool
+      # folder is open to them, and CrewKite refuses a program others can change.
+      - name: Close the tool folders to other users
+        shell: pwsh
+        run: |
+          foreach ($tool in 'node', 'python', 'python3') {
+            $found = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { continue }
+            $folder = Split-Path $found.Source
+            Write-Output "$tool $folder"
+            icacls $folder /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Select-Object -Last 1
+          }
+      # The app's own output, which says why it did not start.
+      - name: Open the app and run a scripted thread
+        timeout-minutes: 5
+        env:
+          DEBUG: pw:browser
+        run: pnpm test:desktop --trace off
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-desktop
+          path: internal/test-results
+          if-no-files-found: warn
+          retention-days: 14
+
+  package:
+    name: windows installer (unsigned)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile && pnpm desktop:install
+      # Both archives are refused unless they match the digest written here.
+      - name: Fetch the pinned Node runtime and installer compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p internal/tools
+          curl --fail --location --proto '=https' --tlsv1.2 https://nodejs.org/dist/v24.22.0/node-v24.22.0-win-x64.zip -o internal/tools/node.zip
+          curl --fail --location --proto '=https' --tlsv1.2 https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip -o internal/tools/nsis.zip
+          printf '%s  %s\n' f9683a19877e12a9b167305c8db71040d812876359de21f0d2e97c3f321f80c3 internal/tools/node.zip c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1 internal/tools/nsis.zip | sha256sum --check
+          /c/Windows/System32/tar.exe -xf internal/tools/node.zip -C internal/tools
+          /c/Windows/System32/tar.exe -xf internal/tools/nsis.zip -C internal/tools
+          cygpath -w "$PWD/internal/tools/nsis-3.11/makensis.exe" | sed 's/^/CREWKITE_MAKENSIS=/' >> "$GITHUB_ENV"
+      # The build drive is open to every signed-in user, and CrewKite refuses to run from a folder
+      # others can change. An installed copy sits in the home folder, which is closed.
+      - name: Close the build folder to other users
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force internal | Out-Null
+          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+      - name: Build the installer
+        run: node scripts/package.mjs --id windows-x64 --installed
+      - name: Install, open, update and remove
+        timeout-minutes: 10
+        env:
+          DEBUG: pw:browser
+        run: node scripts/package-windows-smoke.mjs --directory internal/packages/d0/windows-x64-installers
+      - name: Keep the installer and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-installer
+          path: |
+            internal/packages/d0/windows-x64-installers
+            internal/evidence/windows
+          if-no-files-found: warn
+          retention-days: 14

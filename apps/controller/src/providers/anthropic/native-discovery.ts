@@ -1,19 +1,22 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   closeSync,
   constants,
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   realpathSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { preparePrivateStateDirectory } from '@crewkite/client/node';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
+import { folderCommandLine } from '@crewkite/contracts';
+import { CLOSE_GRACE_MS, groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import { providerStateRoot } from '../openai/native-discovery.ts';
 import { type AuthMetadata, metadataCommand, projectAuthStatus } from './discovery.ts';
@@ -76,7 +79,8 @@ export function armOwnedCleanup(owner: CleanupOwner, cutoff: number) {
   let killedAt: number | undefined;
   const settleAtCutoff = () => {
     // An exited group can precede delivery of its final stream-close event.
-    if (!owner.closed() && owner.absent()) owner.timers.push(owner.schedule(owner.settle, 0));
+    if (!owner.closed() && owner.absent())
+      owner.timers.push(owner.schedule(owner.settle, CLOSE_GRACE_MS));
     else owner.settle();
   };
   owner.timers.push(
@@ -152,7 +156,12 @@ export const ANTHROPIC_SECOND_ACCOUNT = true;
 
 function loginLine(environment: NodeJS.ProcessEnv, profileId: string, flags: string): string {
   const directory = ownedClaudeConfigDir({ ...environment, CREWKITE_CLAUDE_PROFILE: profileId });
-  return `CLAUDE_CONFIG_DIR='${String(directory).replaceAll("'", "'\\''")}' claude auth login${flags}`;
+  return folderCommandLine(
+    'CLAUDE_CONFIG_DIR',
+    String(directory),
+    `claude auth login${flags}`,
+    process.platform === 'win32',
+  );
 }
 
 /**
@@ -201,7 +210,7 @@ export function nativeAuthEnvironment(
     USER: userInfo().username,
     // A client installed as a script (`#!/usr/bin/env node`) finds node on the person's PATH, as
     // in chatEnvironment. The digest check still binds the client file itself.
-    PATH: source.PATH || '/usr/bin:/bin',
+    PATH: source.PATH || systemPath(),
     LANG: 'C',
     TMPDIR: temporary,
     DISABLE_UPDATES: '1',
@@ -233,7 +242,6 @@ export function startNativeAuthStatus(
     identity?: boolean;
   } = {},
 ) {
-  if (process.platform === 'win32') throw new NativeDiscoveryError('ownership');
   const plan = metadataCommand(options.signOut ? 'auth-logout' : 'auth-status');
   const now = options.now ?? (() => performance.now());
   const started = now();
@@ -265,10 +273,7 @@ export function startNativeAuthStatus(
   try {
     if (!isAbsolute(launch.executable) || !/^[a-f0-9]{64}$/.test(launch.sha256)) throw new Error();
     executable = realpathSync(launch.executable);
-    const fd = openSync(
-      executable,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    const fd = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const file = fstatSync(fd);
       if (!file.isFile() || file.size > 512 * 1024 * 1024) throw new Error();
@@ -289,21 +294,19 @@ export function startNativeAuthStatus(
     if (
       !root.isDirectory() ||
       root.isSymbolicLink() ||
-      root.uid !== process.getuid?.() ||
-      root.mode & 0o022
+      !changedOnlyByUser(launch.repositoryRoot, root)
     )
       throw new Error();
     const path = relative(repository, directory);
     if (!path || path.startsWith('..') || isAbsolute(path)) throw new Error();
     let current = repository;
-    for (const part of path.split('/')) {
+    for (const part of path.split(sep)) {
       current = join(current, part);
       const file = lstatSync(current);
       if (
         !file.isDirectory() ||
         file.isSymbolicLink() ||
-        file.uid !== process.getuid?.() ||
-        file.mode & (current === directory ? 0o077 : 0o022)
+        !(current === directory ? privateToUser : changedOnlyByUser)(current, file)
       )
         throw new Error();
     }
@@ -396,7 +399,7 @@ export function startNativeAuthStatus(
   const signal = (value: NodeJS.Signals) => {
     if (!Number.isSafeInteger(group) || group <= 0 || groupAbsent(group)) return;
     try {
-      process.kill(-group, value);
+      signalGroup(group, value);
     } catch {
       // A failed signal does not prove that the owned group is absent.
     }

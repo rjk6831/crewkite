@@ -1,3 +1,4 @@
+import { sep } from 'node:path';
 import type { ChatFailure, CommandResult, Connection } from '@crewkite/contracts';
 import { z } from 'zod';
 import {
@@ -287,8 +288,11 @@ export class GoogleApi {
         'Remove the attachments to send.',
       );
     // Scratch and attachment paths can include the Mac login. The text route cannot open them.
+    // Windows writes them with either slash.
+    const { home } = request.work;
+    const homes = home ? [`${home}${sep}`, `${home.split(sep).join('/')}/`] : [];
     const part = (text: string) => ({
-      text: request.work.home ? text.replaceAll(`${request.work.home}/`, '[CrewKite]/') : text,
+      text: homes.reduce((left, path) => left.replaceAll(path, '[CrewKite]/'), text),
     });
     const contents = request.history.map((entry) => ({
       role: entry.role === 'assistant' ? 'model' : 'user',

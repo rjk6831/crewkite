@@ -1,4 +1,9 @@
-import { apiKeySignInBlock, type BillingMode } from '@crewkite/contracts';
+import {
+  apiKeySignInBlock,
+  type BillingMode,
+  folderCommandLine,
+  windowsApiKeySignInBlock,
+} from '@crewkite/contracts';
 import { z } from 'zod';
 import type { DiscoveryEnvelope } from './discovery.ts';
 import type { NativeLaunch, NativeTranscript } from './native-discovery.ts';
@@ -49,10 +54,10 @@ export function openAiAccountMode(type: string | null | undefined): BillingMode 
  */
 export function openAiApiLoginLine(environment: NodeJS.ProcessEnv, profileId: string): string {
   const home = crewKiteCodexHome({ ...environment, CREWKITE_CODEX_PROFILE: profileId });
-  return apiKeySignInBlock(
-    'OpenAI API key',
-    `CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login --with-api-key`,
-  );
+  const command = 'codex login --with-api-key';
+  return process.platform === 'win32'
+    ? windowsApiKeySignInBlock('OpenAI API key', 'CODEX_HOME', home, command)
+    : apiKeySignInBlock('OpenAI API key', folderCommandLine('CODEX_HOME', home, command));
 }
 
 /**
@@ -65,7 +70,7 @@ export function openAiSubscriptionLoginLine(
   profileId: string,
 ): string {
   const home = crewKiteCodexHome({ ...environment, CREWKITE_CODEX_PROFILE: profileId });
-  return `CODEX_HOME='${home.replaceAll("'", "'\\''")}' codex login`;
+  return folderCommandLine('CODEX_HOME', home, 'codex login', process.platform === 'win32');
 }
 
 /**

@@ -6,13 +6,13 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import type { ChatExport, ExportFormat } from '@crewkite/contracts';
 import { ExportStage, type SaveChoice } from './export.ts';
 
@@ -73,8 +73,8 @@ test('a share page is saved exactly as previewed, privately and whole, only thro
   assert.equal(await stage.save({ taskId, format: 'html' }), 'cancelled');
 
   // The file is private to the person, and no temporary file is left behind.
-  assert.equal(statSync(join(directory, 'page.html')).mode & 0o777, 0o600);
-  assert.equal(statSync(join(directory, 'notes.md')).mode & 0o777, 0o600);
+  assertMode(join(directory, 'page.html'), 0o600);
+  assertMode(join(directory, 'notes.md'), 0o600);
   assert.deepEqual(readdirSync(directory).sort(), ['notes.md', 'page.html']);
 
   // A link at the chosen path is replaced and never followed, and a file already there is

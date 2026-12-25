@@ -4,7 +4,6 @@ import {
   constants,
   copyFileSync,
   fsyncSync,
-  openSync,
   realpathSync,
   statSync,
   writeFileSync,
@@ -12,6 +11,7 @@ import {
 import { dirname, extname, relative, sep } from 'node:path';
 import { analyticsToCsv, promptsToJson } from '@crewkite/client';
 import { type ControllerClient, createCommandKey, transferArtifact } from '@crewkite/client/node';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   ArtifactSchema,
   ArtifactVerificationSchema,
@@ -180,9 +180,9 @@ export function installBridge(
         notice({ kind: 'export', artifactId: artifact.id, outcome: 'cancelled' });
         return;
       }
-      const file = openSync(
+      const file = openSyncNoFollow(
         choice.filePath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
         0o600,
       );
       try {
@@ -640,9 +640,9 @@ export function installBridge(
     assertSender(event, window);
     if (choice.canceled || !choice.filePath) return 'cancelled';
     try {
-      const file = openSync(
+      const file = openSyncNoFollow(
         choice.filePath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
         0o600,
       );
       try {
@@ -748,9 +748,9 @@ export function installBridge(
     assertSender(event, window);
     if (choice.canceled || !choice.filePath) return 'cancelled';
     try {
-      const file = openSync(
+      const file = openSyncNoFollow(
         choice.filePath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
         0o600,
       );
       try {

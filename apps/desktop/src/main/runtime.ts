@@ -7,13 +7,14 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readSync,
   realpathSync,
 } from 'node:fs';
 import { createConnection } from 'node:net';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { askControllerToStop, controllerInput } from '@crewkite/client/controller-stop';
 import {
   ControllerClient,
   type InstalledState,
@@ -22,6 +23,8 @@ import {
   resolveInstalledState,
   verifyRuntimeIntegrity,
 } from '@crewkite/client/node';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { findWindowsHelperIn, windowsEnvironment } from '@crewkite/client/windows-host';
 import type { DesktopNotice, RuntimeManifest } from '@crewkite/contracts';
 import { prepareStateDirectory } from '../../../../scripts/demo-state.ts';
 import { sourceDesktopState } from '../../../../scripts/desktop-state.ts';
@@ -53,7 +56,7 @@ function contained(root: string, path: string) {
   return actual;
 }
 function readRegular(path: string, limit: number) {
-  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(file, { bigint: true });
     if (!state.isFile() || state.nlink !== 1n || state.size > BigInt(limit))
@@ -101,6 +104,7 @@ export function resolveRuntime(
   let arch: string;
   if (existsSync(join(appRoot, 'runtime'))) {
     root = contained(appRoot, join(appRoot, 'runtime'));
+    findWindowsHelperIn(root);
     stateRoots = [dirname(appRoot)];
     const verified = verifyRuntimeIntegrity(root);
     const manifest = verified.manifest;
@@ -129,6 +133,7 @@ export function resolveRuntime(
   } else {
     requireState();
     root = realpathSync(resolve(appRoot, '../..'));
+    findWindowsHelperIn(root);
     // `pnpm desktop` names the state root of the person's own CrewKite home and runs the real
     // controller. Its state never sits in this checkout's internal folder, which the demo uses.
     const ownState = environment.CREWKITE_SOURCE_STATE_ROOT;
@@ -210,6 +215,9 @@ export function resolveRuntime(
     ),
   };
 }
+
+const controllerEnvironment = (given: NodeJS.ProcessEnv) =>
+  process.platform === 'win32' ? windowsEnvironment(given) : given;
 
 export class IncompatibleController extends Error {}
 
@@ -376,10 +384,10 @@ export class DesktopController {
       return Promise.reject(new Error('The owned controller is still starting.'));
     const child = spawn(this.paths.node, [this.paths.controller], {
       cwd: this.paths.root,
-      env: {
+      env: controllerEnvironment({
         ...checkEnvironment(),
         PATH: controllerPath(process.env.PATH, process.platform),
-        HOME: process.env.HOME,
+        HOME: process.platform === 'win32' ? homedir() : process.env.HOME,
         TMPDIR: process.env.TMPDIR,
         CODEX_HOME: process.env.CODEX_HOME,
         CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
@@ -391,8 +399,8 @@ export class DesktopController {
           this.paths.mode === 'demo' && process.env.CREWKITE_FIXTURE_IDENTITY === '1'
             ? '1'
             : undefined,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+      stdio: [controllerInput, 'pipe', 'pipe'],
     });
     this.child = child;
     console.log(`Controller PID: ${child.pid ?? 'starting'}`);
@@ -416,7 +424,7 @@ export class DesktopController {
         clearTimeout(timer);
         resolveClosed();
       });
-      child.kill('SIGTERM');
+      askControllerToStop(child);
     });
   }
 }

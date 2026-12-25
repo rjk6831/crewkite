@@ -23,6 +23,8 @@ const required = [
   'crewkite.aarch64.rpm',
 ];
 const images = ['CrewKite-linux-x86_64.AppImage', 'CrewKite-linux-arm64.AppImage'];
+// The Windows installer joins the set from the release that first carries one.
+const windows = 'CrewKite-windows-x64-setup.exe';
 const filename = 'SHA256SUMS';
 const identityKeys = ['dev', 'ino', 'size', 'mode', 'nlink', 'mtimeNs', 'ctimeNs'];
 
@@ -49,14 +51,18 @@ function digest(path) {
   }
 }
 
-/** The publication folder holds five required binaries and either both portable images or neither. */
+/** The publication folder holds five required binaries, both portable images or neither, and the Windows installer when it is there. */
 export function releaseChecksums(directory, { check = false } = {}) {
   const root = realpathSync(resolve(directory));
   const entries = readdirSync(root).sort();
   const withImages = images.every((name) => entries.includes(name));
   if (images.some((name) => entries.includes(name)) && !withImages)
     throw new Error('Publish both AppImage architectures or omit both.');
-  const assets = [...required, ...(withImages ? images : [])].sort();
+  const assets = [
+    ...required,
+    ...(withImages ? images : []),
+    ...(entries.includes(windows) ? [windows] : []),
+  ].sort();
   const actual = entries.filter((name) => name !== filename);
   if (JSON.stringify(actual) !== JSON.stringify(assets))
     throw new Error('The publication folder must contain exactly the required release assets.');

@@ -1,4 +1,4 @@
-import { relative } from 'node:path';
+import { relative, sep } from 'node:path';
 import type { TestEvent } from 'node:test/reporters';
 import type { CheckEvent } from '@crewkite/contracts';
 
@@ -84,6 +84,9 @@ function formatError(error: unknown): string {
   return prefix + marker;
 }
 
+/** A file by its project path, which has `/` on every system. */
+const named = (file: string) => relative(process.cwd(), file).split(sep).join('/');
+
 export default async function* report(source: AsyncIterable<TestEvent>) {
   yield encode({ type: 'start', version: 1 });
   for await (const event of source) {
@@ -92,7 +95,7 @@ export default async function* report(source: AsyncIterable<TestEvent>) {
       const { data } = event;
       row = {
         type: 'test',
-        file: data.file ? relative(process.cwd(), data.file) : '',
+        file: data.file ? named(data.file) : '',
         name: data.name,
         kind: data.details.type,
         passed: event.type === 'test:pass',
@@ -103,7 +106,7 @@ export default async function* report(source: AsyncIterable<TestEvent>) {
       const counts = event.data.counts;
       row = {
         type: 'summary',
-        file: event.data.file ? relative(process.cwd(), event.data.file) : null,
+        file: event.data.file ? named(event.data.file) : null,
         success: event.data.success,
         counts: {
           tests: counts.tests,

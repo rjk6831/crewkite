@@ -19,10 +19,12 @@ import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { type ApprovalBinding, type CommandResult, CommandSchema } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
+import { programName, programScript, writeProgram } from '@crewkite/testkit/program';
 import { createTestClock, createTestIds } from '../../../../../../packages/testkit/src/fixtures.ts';
 import type { AcpPeerCase } from '../../../../../../packages/testkit/src/providers/acp-peer.ts';
 import { Controller } from '../../../commands/controller.ts';
 import { spawnCheckChild } from '../../../host/check-ownership.ts';
+import { signalGroup } from '../../../host/process-group.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../../../host/worker.ts';
 import { ANSWERED_CLOSE, FAILED_CLOSE } from '../exit.ts';
 import {
@@ -93,7 +95,7 @@ const environment = {
 function fixture(scenario: AcpPeerCase, optionMetadata = false) {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = mkdtempSync(resolve('internal/acp-peer-'));
-  const executable = join(home, 'peer');
+  const executable = join(home, programName('peer'));
   const peer = fileURLToPath(
     new URL('../../../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url),
   );
@@ -115,10 +117,10 @@ process.stdout.write = function(chunk) {
 };
 `
     : '';
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpPeer} from ${JSON.stringify(new URL(`file://${peer}`).href)};${metadata}runAcpPeer(${JSON.stringify(scenario)});\n`,
-    { mode: 0o500 },
+    0o500,
   );
   writeFileSync(join(home, 'localharness_external'), harness, { mode: 0o500 });
   const client = {
@@ -694,7 +696,7 @@ test('the acp writer binds an imported client and observed configuration before 
           continue;
         }
         if (failure === 'live-at-cutoff')
-          for (const group of row.groups) process.kill(-group, 'SIGKILL');
+          for (const group of row.groups) signalGroup(group, 'SIGKILL');
         if (held) await closed.promise;
         assert.ifError(callbackError);
         assert.equal(result.imported, false, failure);
@@ -726,7 +728,7 @@ test('the acp writer binds an imported client and observed configuration before 
         // A row that fails midway reports its own assertion and leaves no child or directory.
         for (const group of row.groups) {
           try {
-            process.kill(-group, 'SIGKILL');
+            signalGroup(group, 'SIGKILL');
           } catch {}
         }
         await Promise.all(exits);
@@ -1500,7 +1502,7 @@ test('the acp protocol consumes one complete live permission and never treats co
   );
   const schemaFixture = fixture('permission');
   try {
-    const peer = readFileSync(schemaFixture.client.executable, 'utf8');
+    const peer = readFileSync(programScript(schemaFixture.client.executable), 'utf8');
     const rewrite = `
 const emit = process.stdout.write.bind(process.stdout);
 let pending = '';
@@ -1519,7 +1521,7 @@ process.stdout.write = function(chunk) {
 };
 `;
     chmodSync(schemaFixture.client.executable, 0o700);
-    writeFileSync(
+    writeProgram(
       schemaFixture.client.executable,
       peer.replace('runAcpPeer("permission");', `${rewrite}runAcpPeer("permission");`),
     );
@@ -1883,7 +1885,9 @@ test('acp stop settles the original prompt and retains process ownership through
       } else {
         assert.equal(outcome.reason, null, scenario);
         // Any exit code after the reply is clean, so the peer's own failure shows only here.
-        assert.equal(outcome.exitCode, 0, scenario);
+        // Its open child keeps the peer from ending, and a stop signal on Windows gives code 1.
+        const code = scenario === 'descendant' && process.platform === 'win32' ? 1 : 0;
+        assert.equal(outcome.exitCode, code, scenario);
         assert.equal(outcome.metadata?.stopReason, 'end_turn');
       }
       assert.deepEqual(f.phases, ['intent', 'owned', 'quiescent']);
@@ -1902,7 +1906,7 @@ test('acp stop settles the original prompt and retains process ownership through
   ] as const) {
     const f = fixture('complete');
     try {
-      const peer = readFileSync(f.client.executable, 'utf8');
+      const peer = readFileSync(programScript(f.client.executable), 'utf8');
       const rewrite = `
 const diagnosticCase = ${JSON.stringify(scenario)};
 const emit = process.stdout.write.bind(process.stdout); let pending = '';
@@ -1923,7 +1927,7 @@ process.stdout.write = function(chunk) {
 };
 `;
       chmodSync(f.client.executable, 0o700);
-      writeFileSync(
+      writeProgram(
         f.client.executable,
         peer.replace('runAcpPeer("complete");', `${rewrite}runAcpPeer("complete");`),
       );
@@ -1943,10 +1947,12 @@ process.stdout.write = function(chunk) {
     }
   }
   for (const cleanup of ['owned-term', 'unexpected-term', 'hard-kill', 'nonzero'] as const) {
+    // A program on Windows cannot end by a signal, so that end reads as 'nonzero'.
+    if (cleanup === 'unexpected-term' && process.platform === 'win32') continue;
     const f = fixture('complete');
     try {
       chmodSync(f.client.executable, 0o700);
-      writeFileSync(
+      writeProgram(
         f.client.executable,
         `#!${process.execPath}
 const cleanup = ${JSON.stringify(cleanup)};
@@ -1961,8 +1967,8 @@ process.stdin.on('end', () => {
 });
 setInterval(() => {}, 1000);
 `,
+        0o500,
       );
-      chmodSync(f.client.executable, 0o500);
       f.client.sha256 = hash(readFileSync(f.client.executable));
       const outcome = await startGoogleAcpSetup({
         client: f.client,
@@ -1982,7 +1988,12 @@ setInterval(() => {}, 1000);
       assert.equal(outcome.stderrBytes, 0);
       assert.equal(
         outcome.signal,
-        cleanup === 'hard-kill' ? 'SIGKILL' : cleanup === 'nonzero' ? null : 'SIGTERM',
+        // Windows ends a program with an exit code and names no signal.
+        process.platform === 'win32' || cleanup === 'nonzero'
+          ? null
+          : cleanup === 'hard-kill'
+            ? 'SIGKILL'
+            : 'SIGTERM',
       );
       assert.deepEqual(f.phases, ['intent', 'owned', 'quiescent']);
     } finally {
@@ -1996,7 +2007,7 @@ setInterval(() => {}, 1000);
     const f = fixture('complete');
     try {
       chmodSync(f.client.executable, 0o700);
-      writeFileSync(
+      writeProgram(
         f.client.executable,
         `#!${process.execPath}
 process.stderr.write(${name === 'ordinary-stderr' ? JSON.stringify('HTTP status 503\nretrying in 3s\n') : '""'});
@@ -2007,8 +2018,8 @@ process.stdin.on('data', bytes => {
 });
 setInterval(() => {}, 1000);
 `,
+        0o500,
       );
-      chmodSync(f.client.executable, 0o500);
       f.client.sha256 = hash(readFileSync(f.client.executable));
       const outcome = await startGoogleAcpSetup({
         client: f.client,
@@ -2362,7 +2373,14 @@ test('a Google agent that answered and then left late, exited 143 or asked for p
     ],
     [
       'exits 143 on SIGTERM',
-      { reason: null, diagnostic: null, exitCode: 143, signal: null, answered: true },
+      {
+        reason: null,
+        diagnostic: null,
+        // A stop signal on Windows ends the program before its handler runs.
+        exitCode: process.platform === 'win32' ? 1 : 143,
+        signal: null,
+        answered: true,
+      },
     ],
     [
       'asks for permission on its way out',
@@ -2384,7 +2402,7 @@ test('a Google agent that answered and then left late, exited 143 or asked for p
       const f = fixture('complete');
       try {
         chmodSync(f.client.executable, 0o700);
-        writeFileSync(
+        writeProgram(
           f.client.executable,
           `#!${process.execPath}
 const row = ${JSON.stringify(row)};
@@ -2402,8 +2420,8 @@ process.stdin.on('end', () => {
 });
 setInterval(() => {}, 1000);
 `,
+          0o500,
         );
-        chmodSync(f.client.executable, 0o500);
         f.client.sha256 = hash(readFileSync(f.client.executable));
         const outcome = await startGoogleAcpSetup({
           client: f.client,
@@ -2617,7 +2635,7 @@ test('an initialize with no sign-in method retries initialize and a cancelled si
 async function reapAndDispose(f: ReturnType<typeof fixture>) {
   for (const group of f.groups) {
     try {
-      process.kill(-group, 'SIGKILL');
+      signalGroup(group, 'SIGKILL');
     } catch {}
     while (!groupAbsent(group)) await new Promise((resolve) => setImmediate(resolve));
   }

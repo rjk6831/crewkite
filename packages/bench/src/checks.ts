@@ -80,7 +80,7 @@ export async function runChecks(
       const child = spawn(check.command === 'node' ? process.execPath : check.command, check.args, {
         cwd: directory,
         env: environment,
-        detached: true,
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const keep = (chunk: Buffer) => {
@@ -93,8 +93,10 @@ export async function runChecks(
       child.stderr.on('data', keep);
       const timer = setTimeout(() => {
         timedOut = true;
-        // A negative pid signals the whole group, so a test runner's children stop too.
-        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+        // A negative pid signals the whole group, so a test runner's children stop too. Windows has
+        // no such group, and there the program alone is stopped.
+        if (process.platform === 'win32') child.kill('SIGKILL');
+        else if (child.pid) process.kill(-child.pid, 'SIGKILL');
       }, check.timeoutMs);
       child.once('error', (error) => {
         clearTimeout(timer);

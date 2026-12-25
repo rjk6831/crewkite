@@ -4,6 +4,7 @@ import {
   type EffectState,
   OPEN_EFFECT_STATES,
 } from '@crewkite/contracts';
+import { groupAbsent } from '../host/process-group.ts';
 import { git } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
 import {
@@ -121,6 +122,7 @@ export function pushGone(
   signal: (pid: number, signal: 0) => void = process.kill,
 ) {
   if (group === null) return true;
+  if (process.platform === 'win32' && signal === process.kill) return groupAbsent(group);
   try {
     signal(-group, 0);
     return false;

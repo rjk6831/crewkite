@@ -10,15 +10,16 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, normalize } from 'node:path';
 import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
+import { assertMode } from '@crewkite/client/path-mode';
+import { setMode } from '@crewkite/testkit/program';
 import { probeLocal } from '../../local/chat-connect.ts';
 import { importGoogleAcp, signaturePhase } from './import.ts';
 import { googleAcpCacheDirectory, installGoogleAcp } from './install.ts';
@@ -330,7 +331,7 @@ test('a download that stops making progress ends as stalled, and Stop still canc
     new Response(
       new ReadableStream({
         async pull(stream) {
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          await new Promise((resolve) => setTimeout(resolve, 150));
           const part = sample.archive.subarray(sent, sent + 64);
           sent += part.length;
           if (part.length) stream.enqueue(part);
@@ -341,10 +342,10 @@ test('a download that stops making progress ends as stalled, and Stop still canc
   const started = performance.now();
   const result = await installGoogleAcp(
     { home, consent: 'explicit' },
-    { release: sample.release, fetch: slow, stallMs: 120, import: signed },
+    { release: sample.release, fetch: slow, stallMs: 500, import: signed },
   );
   assert.equal(result.reason, 'imported', JSON.stringify(result));
-  assert.ok(performance.now() - started > 120);
+  assert.ok(performance.now() - started > 500);
 });
 
 test('a verified archive in the user cache serves a new home without a download', async (t) => {
@@ -371,8 +372,8 @@ test('a verified archive in the user cache serves a new home without a download'
   assert.equal(downloads, 1);
   const kept = join(cache, `google-acp-${sample.release.sha256}.zip`);
   assert.deepEqual(readFileSync(kept), sample.archive);
-  assert.equal(statSync(cache).mode & 0o777, 0o700);
-  assert.equal(statSync(kept).mode & 0o777, 0o600);
+  assertMode(cache, 0o700);
+  assertMode(kept, 0o600);
   // A new home reuses the copy and still runs both signature checks on what it unpacks.
   const second = await install('second');
   assert.equal(second.reason, 'imported');
@@ -380,16 +381,16 @@ test('a verified archive in the user cache serves a new home without a download'
   // A copy that fails the hash is removed and the install downloads again.
   const tampered = Buffer.from(sample.archive);
   tampered[40] ^= 1;
-  chmodSync(kept, 0o600);
+  setMode(kept, 0o600);
   writeFileSync(kept, tampered);
   assert.equal((await install('third')).reason, 'imported');
   assert.equal(downloads, 2);
   assert.deepEqual(readFileSync(kept), sample.archive);
   // A copy others can read is refused the same way.
-  chmodSync(kept, 0o644);
+  setMode(kept, 0o644);
   assert.equal((await install('fourth')).reason, 'imported');
   assert.equal(downloads, 3);
-  assert.equal(statSync(kept).mode & 0o777, 0o600);
+  assertMode(kept, 0o600);
   // The cache sits outside the home and the home keeps no archive.
   for (const name of ['first', 'second', 'third', 'fourth'])
     assert.deepEqual(readdirSync(join(root, name, 'imports')), []);
@@ -398,15 +399,15 @@ test('a verified archive in the user cache serves a new home without a download'
 test('the cache folder is the per-user cache directory', () => {
   assert.equal(
     googleAcpCacheDirectory({}, '/Users/someone', 'darwin'),
-    '/Users/someone/Library/Caches/CrewKite',
+    normalize('/Users/someone/Library/Caches/CrewKite'),
   );
   assert.equal(
     googleAcpCacheDirectory({ XDG_CACHE_HOME: '/var/cache/someone' }, '/home/someone', 'linux'),
-    '/var/cache/someone/crewkite',
+    normalize('/var/cache/someone/crewkite'),
   );
   assert.equal(
     googleAcpCacheDirectory({}, '/home/someone', 'linux'),
-    '/home/someone/.cache/crewkite',
+    normalize('/home/someone/.cache/crewkite'),
   );
 });
 
@@ -474,7 +475,11 @@ test('a Local connect probe gets its answer while the Google import checks the c
   assert.equal(imported.reason, 'imported', JSON.stringify(imported));
   assert.ok(answers.length >= 3, `${answers.length} probes`);
   assert.deepEqual(new Set(answers), new Set(['token-required']));
-  assert.ok(held < 250, `the event loop was held for ${Math.round(held)} ms`);
+  // Reading an access list on Windows starts a small program, a few times in one import.
+  assert.ok(
+    held < (process.platform === 'win32' ? 1000 : 250),
+    `the event loop was held for ${Math.round(held)} ms`,
+  );
   assert.equal(
     readFileSync(
       join(home, 'providers/google-acp-v1', digest(server), 'agy_acp_server.par'),
@@ -541,7 +546,7 @@ test('the import hashes each client file once from staging and once in the manag
   ]);
   // The only in-place hashes are the two copies. A staged file is never read a second time.
   assert.deepEqual(
-    inPlace.map((path) => path.slice(path.lastIndexOf('/') + 1)),
+    inPlace.map((path) => basename(path)),
     ['agy_acp_server.par', 'localharness_external'],
   );
   for (const path of inPlace) assert.ok(path.startsWith(join(home, 'providers/google-acp-v1')));

@@ -8,17 +8,16 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInflateRaw } from 'node:zlib';
+import { moveOver, openNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { type AcpImportDependencies, type AcpImportResult, importGoogleAcp } from './import.ts';
 import { readGoogleAcpPinAsync, validateAcpDirectory } from './profile.ts';
 
@@ -129,14 +128,13 @@ async function fromCache(
     return false;
   }
   try {
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const file = await openNoFollow(path, constants.O_RDONLY);
     try {
       const state = await file.stat();
       if (
         !state.isFile() ||
         state.nlink !== 1 ||
-        state.uid !== process.getuid?.() ||
-        (state.mode & 0o077) !== 0 ||
+        !privateToUser(path, state) ||
         state.size !== expected.bytes
       )
         throw Error('archive-refused');
@@ -172,7 +170,7 @@ function toCache(cache: string, expected: Release, archive: string) {
     const partial = join(cache, `${name}.partial-${randomBytes(6).toString('hex')}`);
     try {
       copyFileSync(archive, partial, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-      renameSync(partial, join(cache, name));
+      moveOver(partial, join(cache, name));
     } finally {
       rmSync(partial, { force: true });
     }
@@ -208,7 +206,7 @@ async function extract(
   signal: AbortSignal,
   counted: (bytes: number) => void,
 ) {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const file = await openNoFollow(path, constants.O_RDONLY);
   try {
     if ((await file.stat()).size !== expected.bytes) throw Error('archive-refused');
     const read = async (at: number, size: number) => {

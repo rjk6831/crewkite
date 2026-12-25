@@ -30,6 +30,7 @@ import { checkOwner } from '../../../apps/controller/src/host/check-ownership.ts
 import { encodeFrame, FrameDecoder, ProtocolError } from './index.ts';
 import {
   connectController,
+  controllerProof,
   controllerSocketPath,
   ownSocketDirectory,
   publishControllerSocket,
@@ -111,7 +112,16 @@ async function serve(
     const decoder = new FrameDecoder();
     socket.on('error', () => {});
     socket.on('data', (bytes) => {
-      for (const message of decoder.push(bytes)) handler(message, socket, number);
+      for (const message of decoder.push(bytes))
+        if (message.type === 'prove')
+          socket.write(
+            encodeFrame({
+              type: 'proof',
+              protocol: 1,
+              mac: controllerProof(token, socketPath, message.nonce),
+            }),
+          );
+        else handler(message, socket, number);
     });
     socket.on('close', () => sockets.delete(socket));
   });
@@ -3357,7 +3367,9 @@ test('CLI actions preserve controller bindings and validate exported bytes', asy
       continue;
     }
     if (scenario.startsWith('pending-')) {
-      assert.equal(result.code, 0, result.errors);
+      // A stop signal ends a Windows process at once, with no exit code of its own.
+      const stopped = scenario === 'pending-watch' && process.platform === 'win32' ? null : 0;
+      assert.equal(result.code, stopped, result.errors);
       const rows = result.output
         .trim()
         .split('\n')
@@ -3366,7 +3378,7 @@ test('CLI actions preserve controller bindings and validate exported bytes', asy
       assert.equal(rows[0].task.next, task.next);
       if (scenario === 'pending-watch') assert.deepEqual(rows[1].payload, approval);
       const plain = await execute(args, false);
-      assert.equal(plain.code, 0, plain.errors);
+      assert.equal(plain.code, stopped, plain.errors);
       for (const value of [
         approval.approvalId,
         approval.action,

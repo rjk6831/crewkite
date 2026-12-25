@@ -12,17 +12,18 @@ import {
   readdirSync,
   readSync,
   realpathSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
+import { moveOver } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
 import type { ClientVersionStatus } from '@crewkite/contracts';
 import {
   CLIENT_VERSIONS,
@@ -290,7 +291,7 @@ export function machOFiles(folder: string, root = realpathSync(folder)): string[
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
     const path = join(folder, entry.name);
     if (entry.isSymbolicLink()) {
-      if (!realpathSync(path).startsWith(`${root}/`)) throw new Error('link');
+      if (!realpathSync(path).startsWith(`${root}${sep}`)) throw new Error('link');
     } else if (entry.isDirectory()) found.push(...machOFiles(path, root));
     else if (entry.isFile()) {
       const magic = Buffer.alloc(4);
@@ -307,7 +308,7 @@ export function machOFiles(folder: string, root = realpathSync(folder)): string[
 }
 
 const execute = promisify(execFile);
-const TOOL = { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, timeout: 120_000 };
+const TOOL = { env: { PATH: systemPath(), LANG: 'C' }, timeout: 120_000 };
 
 /** Throws once a gzip file inflates past the bound, before tar writes a byte of it. */
 async function gunzipWithin(file: string, signal: AbortSignal) {
@@ -357,7 +358,7 @@ export function writeRecord(root: string, family: ManagedFamily, record: Managed
   const file = managedRecordFile(root, family);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   writeFileSync(`${file}.next`, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-  renameSync(`${file}.next`, file);
+  moveOver(`${file}.next`, file);
 }
 
 /**
@@ -542,7 +543,7 @@ async function fetchFrom(
     const executable = realpathSync(
       join(staging, published.form === 'archive' ? published.cmd : command),
     );
-    if (!executable.startsWith(`${realpathSync(staging)}/`) || !lstatSync(executable).isFile())
+    if (!executable.startsWith(`${realpathSync(staging)}${sep}`) || !lstatSync(executable).isFile())
       return refuse('layout', 'The download holds no client where the package keeps it.', true);
     let programs: string[];
     try {
@@ -578,7 +579,7 @@ async function fetchFrom(
       });
     }
     rmSync(join(folder, version), { recursive: true, force: true });
-    renameSync(staging, join(folder, version));
+    moveOver(staging, join(folder, version));
     const held = managedVersions(options.root, family).sort((left, right) =>
       newerClientVersion(left, right) ? -1 : 1,
     );

@@ -1,16 +1,9 @@
 import assert from 'node:assert/strict';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { forgetClientRecord } from '../client-record.ts';
 import { controllerClientRoot, findClient, readManagedRecord } from '../client-versions.ts';
 import { clearDeviceRefusals } from '../managed-client.ts';
@@ -29,6 +22,9 @@ import {
   resolveAnthropicNativeProfile,
 } from './profile.ts';
 import { PASSED_FLAGS } from './protocol.ts';
+
+// The gate still refuses Windows. The search and the checks behind it are the claim here.
+const mac = { platform: 'darwin', arch: 'arm64' };
 
 test('Anthropic profiles keep the existing default and expose the compact model separately', () => {
   const environment = {};
@@ -58,14 +54,14 @@ test('the writer profiles refuse for the reason chat refuses when chat cannot se
     );
   }
   // The writers stay on macOS on Apple silicon, so another computer reads the platform there.
-  const mac = process.platform === 'darwin' && process.arch === 'arm64';
+  const onMac = process.platform === 'darwin' && process.arch === 'arm64';
   for (const writer of [
     resolveNativeProfile({}),
     resolveRepositoryProfile({}),
     resolveAnthropicNativeProfile({}),
   ]) {
     assert.equal(writer.facts.available, false);
-    assert.equal(writer.facts.reason, mac ? reason : 'unsupported-platform');
+    assert.equal(writer.facts.reason, onMac ? reason : 'unsupported-platform');
     assert.equal(writer.client, undefined);
   }
 });
@@ -74,21 +70,31 @@ test('each writer profile runs the copy its chat search finds, on macOS on Apple
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-writer-profile-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const put = (name: string, line: string) =>
-    writeFileSync(join(root, name), `#!/bin/sh\necho '${line}'\n`, { mode: 0o755 });
+    writeProgram(join(root, programName(name)), `#!/bin/sh\necho '${line}'\n`);
   put('codex', 'codex-cli 0.170.0');
   put('claude', '2.1.330 (Claude Code)');
   // The temporary folder stands in for the account's home, so nothing reads the real one.
   const environment = { HOME: root, CREWKITE_HOME: join(root, '.crewkite'), PATH: root };
   const writers = (host: { platform: string; arch: string }) => [
-    resolveNativeProfile(environment, { directories: [root], host, accountHome: root }),
-    resolveAnthropicNativeProfile(environment, { directories: [root], host, accountHome: root }),
+    resolveNativeProfile(environment, {
+      directories: [root],
+      host,
+      accountHome: root,
+      gateHost: mac,
+    }),
+    resolveAnthropicNativeProfile(environment, {
+      directories: [root],
+      host,
+      accountHome: root,
+      gateHost: mac,
+    }),
   ];
   const ran = writers({ platform: 'darwin', arch: 'arm64' });
   assert.deepEqual(
     ran.map((writer) => [writer.facts.id, writer.facts.available, writer.client?.executable]),
     [
-      ['openai-file-v1', true, join(root, 'codex')],
-      ['anthropic-file-v1', true, join(root, 'claude')],
+      ['openai-file-v1', true, join(root, programName('codex'))],
+      ['anthropic-file-v1', true, join(root, programName('claude'))],
     ],
   );
   for (const writer of writers({ platform: 'darwin', arch: 'x64' })) {
@@ -101,7 +107,6 @@ test('the OpenAI writer names a qualification only for the tested build and wait
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'crewkite-writer-build-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const environment = { HOME: root, CREWKITE_HOME: join(root, '.crewkite'), PATH: root };
-  const mac = { platform: 'darwin', arch: 'arm64' };
   const rows: [string, boolean, string | null, string | null][] = [
     ['0.163.0', true, '2026-10-16', null],
     ['0.170.0', true, null, null],
@@ -117,13 +122,12 @@ test('the OpenAI writer names a qualification only for the tested build and wait
     // for another.
     const folder = join(root, version);
     mkdirSync(folder, { mode: 0o700 });
-    writeFileSync(join(folder, 'codex'), `#!/bin/sh\necho 'codex-cli ${version}'\n`, {
-      mode: 0o755,
-    });
+    writeProgram(join(folder, programName('codex')), `#!/bin/sh\necho 'codex-cli ${version}'\n`);
     const chat = resolveOpenAiChatClient(environment, {
       id: 'openai-file-v1',
       directories: [folder],
       accountHome: root,
+      gateHost: mac,
     });
     // Chat runs each of them. Below the minimum it asks before each command.
     assert.equal(chat.profile?.client?.version, version);
@@ -141,9 +145,8 @@ test('the Anthropic status keeps the newer copy that failed a check beside the c
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const put = (folder: string, line: string, mode: number) => {
     mkdirSync(folder, { recursive: true, mode: 0o755 });
-    writeFileSync(join(folder, 'claude'), `#!/bin/sh\necho '${line}'\n`);
-    chmodSync(join(folder, 'claude'), mode);
-    return join(folder, 'claude');
+    writeProgram(join(folder, programName('claude')), `#!/bin/sh\necho '${line}'\n`, mode);
+    return join(folder, programName('claude'));
   };
   put(join(root, 'bin'), '2.1.316 (Claude Code)', 0o755);
   const newer = put(
@@ -164,9 +167,12 @@ test('the Anthropic status keeps the newer copy that failed a check beside the c
   });
   const chat = anthropicClientResolution(found, { HOME: root }, managed);
   assert.equal(chat.profile?.client?.version, '2.1.316');
+  // The app folder is named by its macOS layout. Elsewhere the line gives the path.
   assert.match(
     chat.status.message,
-    /Claude Code in Claude\.app's own folder failed the file check/,
+    process.platform === 'win32'
+      ? /Claude Code at .+ failed the file check/
+      : /Claude Code in Claude\.app's own folder failed the file check/,
   );
 });
 
@@ -187,10 +193,9 @@ function flagCopies(t: { after(work: () => void): void }) {
       .map((flag) => `  ${flag}  described`)
       .join('\n');
     mkdirSync(join(root, folder), { mode: 0o755 });
-    writeFileSync(
-      join(root, folder, 'claude'),
+    writeProgram(
+      join(root, folder, programName('claude')),
       `#!/bin/sh\nif [ "$1" = "--help" ]; then\ncat <<'HELP'\n${help}\nHELP\nelse\necho '${version} (Claude Code)'\nfi\n`,
-      { mode: 0o755 },
     );
     return join(root, folder);
   };
@@ -202,6 +207,7 @@ function flagCopies(t: { after(work: () => void): void }) {
     resolveAnthropicChatClient(environment, {
       directories: [newer, older],
       accountHome: root,
+      gateHost: mac,
       managed,
     });
   return { root, newer, older, environment, resolve };
@@ -211,7 +217,7 @@ test('the chat search runs the next copy when the newest fails the flag check, a
   const at = flagCopies(t);
   const managed = join(at.root, 'state', 'clients');
   const chat = at.resolve(managed);
-  assert.equal(chat.profile?.client?.executable, join(at.older, 'claude'));
+  assert.equal(chat.profile?.client?.executable, join(at.older, programName('claude')));
   const refused = readManagedRecord(managed, 'anthropic').refused ?? [];
   assert.deepEqual(
     refused.map((entry) => [entry.version, entry.check]),
@@ -234,7 +240,10 @@ test('a copy that fails the flag check never runs, even when its refusal cannot 
   assert.equal(probeClient({ ...client, environment: at.environment, managed: blocked }), false);
   // The help is read once a run, so a second ask must still say no.
   assert.equal(probeClient({ ...client, environment: at.environment, managed: blocked }), false);
-  assert.equal(at.resolve(blocked).profile?.client?.executable, join(at.older, 'claude'));
+  assert.equal(
+    at.resolve(blocked).profile?.client?.executable,
+    join(at.older, programName('claude')),
+  );
 });
 
 test('a controller on another home than the environment names records no refusal in its state folder', (t) => {
@@ -243,6 +252,9 @@ test('a controller on another home than the environment names records no refusal
   assert.equal(controllerClientRoot(state, at.environment, at.root), join(state, 'clients'));
   const bench = controllerClientRoot(join(at.root, 'bench'), at.environment, at.root);
   assert.equal(bench, null);
-  assert.equal(at.resolve(bench).profile?.client?.executable, join(at.older, 'claude'));
+  assert.equal(
+    at.resolve(bench).profile?.client?.executable,
+    join(at.older, programName('claude')),
+  );
   assert.equal(existsSync(state), false);
 });

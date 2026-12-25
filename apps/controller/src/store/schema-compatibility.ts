@@ -4,19 +4,19 @@ import {
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   readdirSync,
   readSync,
 } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 
 const bundledMigrations = fileURLToPath(new URL('../../migrations/', import.meta.url));
 const uncertain = () => new Error('The database schema could not be checked without writes.');
 
 function openExisting(path: string) {
   try {
-    return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    return openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;

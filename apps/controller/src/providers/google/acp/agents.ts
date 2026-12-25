@@ -1,16 +1,17 @@
-import { spawn } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { join, sep } from 'node:path';
+import { neutralFolder, systemPath } from '@crewkite/client/windows-host';
 import type { ClientVersionStatus } from '@crewkite/contracts';
 import { z } from 'zod';
+import { signalGroup, spawn } from '../../../host/process-group.ts';
 import {
   CLIENT_VERSIONS,
   clientCopies,
   clientCopy,
   clientDirectories,
-  clientFileTrust,
+  clientPathTrust,
   clientVersionStatus,
   compareClientVersions,
   inspectClients,
@@ -80,10 +81,10 @@ export async function readAgentHelp(executable: string): Promise<string | null> 
   try {
     return await new Promise<string | null>((resolve) => {
       const child = spawn(executable, ['help', 'acp'], {
-        cwd: '/',
+        cwd: neutralFolder(),
         env: {
           HOME: home,
-          PATH: '/usr/bin:/bin',
+          PATH: systemPath(),
           LANG: 'C',
           NO_COLOR: '1',
           ...CLIENT_VERSIONS.google.environment,
@@ -101,7 +102,7 @@ export async function readAgentHelp(executable: string): Promise<string | null> 
         clearTimeout(timer);
         if (child.pid)
           try {
-            process.kill(-child.pid, 'SIGKILL');
+            signalGroup(child.pid, 'SIGKILL');
           } catch {}
         resolve(value);
       };
@@ -265,12 +266,7 @@ async function fetchedAgent(
     for (const path of programs) {
       if (
         !path.startsWith(`${folder}${sep}`) ||
-        clientFileTrust(
-          lstatSync(path),
-          AcpServerMaximumBytes,
-          process.getuid?.(),
-          lstatSync(dirname(path)),
-        ) !== 'trusted'
+        clientPathTrust(path, AcpServerMaximumBytes) !== 'trusted'
       )
         return;
       digests.push({ path, sha256: fileDigestSync(path) });

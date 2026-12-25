@@ -148,7 +148,7 @@ export async function runDirectClient(options: {
   try {
     child = spawn(client, args, {
       cwd: options.directory,
-      detached: true,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'ignore'],
       env,
     });
@@ -163,7 +163,8 @@ export async function runDirectClient(options: {
     const kill = () => {
       if (!child.pid) return;
       try {
-        process.kill(-child.pid, 'SIGKILL');
+        if (process.platform === 'win32') child.kill('SIGKILL');
+        else process.kill(-child.pid, 'SIGKILL');
       } catch {
         // The group may have exited between the timeout and the signal.
       }

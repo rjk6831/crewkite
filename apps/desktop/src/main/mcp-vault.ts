@@ -1,6 +1,7 @@
-import { closeSync, constants, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, constants, openSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCommandKey } from '@crewkite/client/node';
+import { moveOver } from '@crewkite/client/private-path';
 import {
   type Command,
   CommandResultSchema,
@@ -67,7 +68,7 @@ export class McpVault {
     } finally {
       closeSync(handle);
     }
-    renameSync(next, this.path);
+    moveOver(next, this.path);
   }
 
   private open(server: Stored): Secret | null {

@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -30,6 +29,7 @@ import {
   readControllerEndpoint,
 } from './node.ts';
 import { transferArtifact } from './output.ts';
+import { assertMode } from './path-mode.ts';
 
 test('native output reads verify large retained bytes with cancellation and explicit corruption failure', async (t) => {
   // The home is 120 characters deep and a crashed run left its control socket file behind. The
@@ -46,7 +46,8 @@ test('native output reads verify large retained bytes with cancellation and expl
     'require("node:net").createServer().listen(process.argv[1],()=>process.exit(0))',
     socketPath,
   ]);
-  assert.ok(existsSync(socketPath));
+  // A Windows pipe ends with its process and leaves no file.
+  if (process.platform !== 'win32') assert.ok(existsSync(socketPath));
   const controller = new Controller({
     home,
     nativeProfiles: () => [],
@@ -183,7 +184,8 @@ test('a client finds the controller socket through the home record, and refuses 
   // A macOS temporary directory is long enough that a socket path under it passes the 100 byte
   // bound, and the controller then binds under /tmp as designed. This claim needs the per-user
   // folder under the test's own temporary directory, so the folders stay short on every platform.
-  const base = mkdtempSync('/tmp/ck-record-');
+  const pipes = process.platform === 'win32';
+  const base = mkdtempSync(pipes ? join(tmpdir(), 'ck-record-') : '/tmp/ck-record-');
   const first = join(base, 'first');
   const second = join(base, 'second');
   const real = join(base, 'real');
@@ -201,7 +203,8 @@ test('a client finds the controller socket through the home record, and refuses 
   });
   mkdirSync(join(first, `crewkite-${uid}`), { mode: 0o755 });
   chmodSync(join(first, `crewkite-${uid}`), 0o755);
-  assert.ok(controllerSocketPath(home).startsWith(`${first}/crewkite-${uid}/`), 'the path fits');
+  if (!pipes)
+    assert.ok(controllerSocketPath(home).startsWith(`${first}/crewkite-${uid}/`), 'the path fits');
   assert.equal(controllerSocketPath(home), controllerSocketPath(join(real, 'home')));
   const controller = new Controller({
     home,
@@ -212,9 +215,12 @@ test('a client finds the controller socket through the home record, and refuses 
   const server = await serve(controller);
   t.after(() => server.close());
   // The controller bound in a fresh private folder, and the home records where.
-  assert.ok(server.socketPath.startsWith(`${first}/`));
-  assert.notEqual(dirname(server.socketPath), join(first, `crewkite-${uid}`));
-  assert.equal(lstatSync(dirname(server.socketPath)).mode & 0o777, 0o700);
+  // A Windows pipe has no folder. Its name holds a secret, and the client asks for a proof.
+  if (!pipes) {
+    assert.ok(server.socketPath.startsWith(`${first}/`));
+    assert.notEqual(dirname(server.socketPath), join(first, `crewkite-${uid}`));
+    assertMode(dirname(server.socketPath), 0o700);
+  }
   // The record also names the schema the controller runs: one version per bundled migration.
   assert.deepEqual(JSON.parse(readFileSync(join(real, 'home', 'control-socket'), 'utf8')), {
     socketPath: server.socketPath,
@@ -239,13 +245,15 @@ test('a client finds the controller socket through the home record, and refuses 
     client.close();
   }
   // A folder or socket that is not this user's gets no token.
-  assert.throws(() => checkControllerSocket(server.socketPath, uid + 1), /not private to you/);
-  chmodSync(dirname(server.socketPath), 0o755);
-  assert.throws(() => readControllerEndpoint(home), /not private to you/);
-  chmodSync(dirname(server.socketPath), 0o700);
-  // A cleaner took the socket file while the controller ran.
-  unlinkSync(server.socketPath);
-  assert.throws(() => readControllerEndpoint(home), /Restart CrewKite/);
+  if (!pipes) {
+    assert.throws(() => checkControllerSocket(server.socketPath, uid + 1), /not private to you/);
+    chmodSync(dirname(server.socketPath), 0o755);
+    assert.throws(() => readControllerEndpoint(home), /not private to you/);
+    chmodSync(dirname(server.socketPath), 0o700);
+    // A cleaner took the socket file while the controller ran.
+    unlinkSync(server.socketPath);
+    assert.throws(() => readControllerEndpoint(home), /Restart CrewKite/);
+  }
   // A controller that stops takes its record with it.
   await server.close();
   assert.equal(existsSync(join(real, 'home', 'control-socket')), false);

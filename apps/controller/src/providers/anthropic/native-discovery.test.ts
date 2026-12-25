@@ -3,9 +3,11 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, normalize, resolve } from 'node:path';
 import test from 'node:test';
+import { folderCommandLine } from '@crewkite/contracts';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { metadataCommand } from './discovery.ts';
 import {
@@ -346,7 +348,8 @@ test('authentication metadata waits for bounded owned child and descendant clean
       assert.equal(result.quiescent, true, mode);
       assert.equal(result.reason, 'stopped', mode);
       assert(groupAbsent(handle.group), mode);
-      if (mode === 'late-kill-near-deadline')
+      // Windows ends the group before this check looks, so nothing is left to wait for.
+      if (mode === 'late-kill-near-deadline' && process.platform !== 'win32')
         assert(
           timers.some((timer) => timer.milliseconds === 500),
           `${mode}: the late kill waits only until the deadline`,
@@ -438,7 +441,7 @@ test('authentication metadata waits for bounded owned child and descendant clean
       const group = child.pid;
       if (group && Number.isSafeInteger(group) && !groupAbsent(group)) {
         try {
-          process.kill(-group, 'SIGKILL');
+          signalGroup(group, 'SIGKILL');
         } catch {}
       }
     }
@@ -464,13 +467,18 @@ test('an API connection gets its own configuration folder, sign-in line and sign
   );
   assert.equal(
     environment.CLAUDE_CONFIG_DIR,
-    '/people/.crewkite/providers/anthropic/claude-profiles/anthropic-api-1',
+    normalize('/people/.crewkite/providers/anthropic/claude-profiles/anthropic-api-1'),
   );
   // A folder the person set stays refused on the family's own route.
   assert.throws(() => nativeAuthEnvironment({ ...source, CLAUDE_CONFIG_DIR: '/x' }, '/tmp'));
   assert.equal(
     anthropicApiLoginLine(source, 'anthropic-api-1'),
-    "CLAUDE_CONFIG_DIR='/people/.crewkite/providers/anthropic/claude-profiles/anthropic-api-1' claude auth login --console",
+    folderCommandLine(
+      'CLAUDE_CONFIG_DIR',
+      normalize('/people/.crewkite/providers/anthropic/claude-profiles/anthropic-api-1'),
+      'claude auth login --console',
+      process.platform === 'win32',
+    ),
   );
   assert.deepEqual(metadataCommand('auth-logout').argv, ['auth', 'logout']);
 });

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { neutralFolder } from '@crewkite/client/windows-host';
 import { ConnectionIdSchema, GoogleApiKeySchema } from '@crewkite/contracts';
 import { type LocalInputHelper, resolveLocalInputHelper } from '../local/secure-input.ts';
 
@@ -22,7 +23,7 @@ export function projectKeys(helper?: LocalInputHelper): ProjectKeys {
     try {
       const result = spawnSync(resolveLocalInputHelper(helper), [], {
         env: {},
-        cwd: '/',
+        cwd: neutralFolder(),
         input: frame,
         stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
         timeout: 3000,

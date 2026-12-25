@@ -1,5 +1,6 @@
-import { closeSync, constants, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, constants, openSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 
 export type Rectangle = { x: number; y: number; width: number; height: number };
 export type PlacedBounds = { x?: number; y?: number; width: number; height: number };
@@ -100,7 +101,7 @@ export class BoundsStore {
       } finally {
         closeSync(file);
       }
-      renameSync(next, this.path);
+      moveOver(next, this.path);
     } catch {}
   }
 }

@@ -1,18 +1,19 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
   constants,
   fstatSync,
   lstatSync,
-  openSync,
   readdirSync,
   readSync,
   realpathSync,
 } from 'node:fs';
-import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { devNull, userInfo } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
 import {
   AttemptIdSchema,
   NativeTargetPathSchema,
@@ -21,7 +22,8 @@ import {
 } from '@crewkite/contracts';
 import { verifyHandoff } from '@crewkite/contracts/hash';
 import { z } from 'zod';
-import { groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import type { Schedule } from '../../host/worker.ts';
 import { endedCleanly } from './exit.ts';
 
 const MAX_BYTES = 1_048_576;
@@ -371,20 +373,22 @@ export function projectGoogleCreditSetting(value: unknown): 'disabled' | 'enable
   return parsed.success ? (parsed.data.useG1Credits ? 'enabled' : 'disabled') : 'unknown';
 }
 
+// The device that keeps nothing: /dev/null, or its name on Windows.
+const NOWHERE = devNull;
+
 function ownedDirectory(value: string, root?: string, privateLeaf = false): string {
   if (!isAbsolute(value) || resolve(value) !== value) throw new Error();
   const base = root ?? value;
   const tail = relative(base, value);
   if (tail.startsWith('..') || isAbsolute(tail) || (root && !tail)) throw new Error();
   let current = base;
-  for (const part of ['', ...tail.split('/').filter(Boolean)]) {
+  for (const part of ['', ...tail.split(sep).filter(Boolean)]) {
     if (part) current = join(current, part);
     const info = lstatSync(current);
     if (
       !info.isDirectory() ||
       info.isSymbolicLink() ||
-      info.uid !== process.getuid?.() ||
-      (info.mode & (current === value && privateLeaf ? 0o077 : 0o022)) !== 0
+      !(current === value && privateLeaf ? privateToUser : changedOnlyByUser)(current, info)
     )
       throw new Error();
   }
@@ -393,20 +397,11 @@ function ownedDirectory(value: string, root?: string, privateLeaf = false): stri
 }
 
 function executableHash(path: string): string {
-  const descriptor = openSync(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const descriptor = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const info = fstatSync(descriptor);
     const limit = 512 * 1024 * 1024;
-    if (
-      !info.isFile() ||
-      info.size < 1 ||
-      info.size > limit ||
-      info.uid !== process.getuid?.() ||
-      (info.mode & 0o022) !== 0
-    )
+    if (!info.isFile() || info.size < 1 || info.size > limit || !changedOnlyByUser(path, info))
       throw new Error();
     const digest = createHash('sha256');
     const buffer = Buffer.alloc(65_536);
@@ -530,17 +525,18 @@ function nativeLaunch(options: NativeLaunch, logFile: string) {
     if (
       readdirSync(directory).length ||
       temporary === directory ||
-      temporary.startsWith(`${directory}/`)
+      temporary.startsWith(`${directory}${sep}`)
     )
       throw new Error();
-    if (logFile === '/dev/null') {
-      if (!lstatSync(logFile).isCharacterDevice()) throw new Error();
+    if (logFile === NOWHERE) {
+      if (process.platform !== 'win32' && !lstatSync(logFile).isCharacterDevice())
+        throw new Error();
     } else {
       const logDirectory = ownedDirectory(dirname(logFile), root, true);
       if (
         logDirectory === directory ||
-        logDirectory.startsWith(`${directory}/`) ||
-        logFile !== `${logDirectory}/${logFile.split('/').at(-1)}`
+        logDirectory.startsWith(`${directory}${sep}`) ||
+        logFile !== join(logDirectory, basename(logFile))
       )
         throw new Error();
       try {
@@ -552,7 +548,6 @@ function nativeLaunch(options: NativeLaunch, logFile: string) {
     }
     const source = options.environment ?? process.env;
     if (
-      process.platform === 'win32' ||
       !source.HOME ||
       source.HOME !== userInfo().homedir ||
       !isAbsolute(identity.executable) ||
@@ -566,7 +561,7 @@ function nativeLaunch(options: NativeLaunch, logFile: string) {
         HOME: source.HOME,
         USER: userInfo().username,
         LOGNAME: userInfo().username,
-        PATH: '/usr/bin:/bin',
+        PATH: systemPath(),
         LANG: 'en_US.UTF-8',
         TERM: 'dumb',
         NO_COLOR: '1',
@@ -642,7 +637,7 @@ function ownedNativeCommand(
   const send = (value: NodeJS.Signals) => {
     if (group > 0 && !absent())
       try {
-        (options.signalGroup ?? ((group, signal) => process.kill(-group, signal)))(group, value);
+        (options.signalGroup ?? ((group, signal) => signalGroup(group, signal)))(group, value);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') reason ??= 'not-quiescent';
       }
@@ -853,7 +848,7 @@ export function startGoogleWriter(
     model: allowed.model,
     effort: allowed.effort,
   });
-  const logFile = options.logFile ?? '/dev/null';
+  const logFile = options.logFile ?? NOWHERE;
   const launch = nativeLaunch(options, logFile);
   const reader = new GoogleWriterOutput({
     attemptId: options.attemptId,
@@ -985,7 +980,7 @@ function startGoogleMetadata<T>(
   project: (stdout: Uint8Array) => T,
 ) {
   const clock = nativeClock(options, 20000);
-  const launch = nativeLaunch(options, '/dev/null');
+  const launch = nativeLaunch(options, NOWHERE);
   const chunks: Buffer[] = [];
   let bytes = 0;
   const handle = ownedNativeCommand(
@@ -1001,7 +996,7 @@ function startGoogleMetadata<T>(
       '--print-timeout',
       `${workMs}ms`,
       '--log-file',
-      '/dev/null',
+      NOWHERE,
     ],
     (chunk) => {
       bytes += chunk.length;

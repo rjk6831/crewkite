@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   closeSync,
   constants,
@@ -6,10 +6,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -72,6 +70,23 @@ export function createCommandKey(): string {
 const SOCKET_PATH_BYTES = 100;
 const SOCKET_RECORD = 'control-socket';
 const mine = () => process.getuid?.();
+const windows = process.platform === 'win32';
+
+// Windows keeps every user's pipes in one list with no folder to hold them private. The name has a
+// part nobody can guess before the controller starts, and the controller proves itself after it.
+const PIPE = '\\\\.\\pipe\\';
+const pipeSecret = randomBytes(16).toString('hex');
+const pipeShape = /^\\\\\.\\pipe\\crewkite-[0-9a-f]{12}-[0-9a-f]{32}(-control)?$/;
+
+/**
+ * What a controller answers when a client asks it to prove that it holds the token. The pipe's own
+ * name is part of it, so another pipe cannot pass on the real controller's answer.
+ */
+export function controllerProof(token: string, socketPath: string, nonce: string): string {
+  return createHmac('sha256', Buffer.from(token, 'hex'))
+    .update(`crewkite-controller-v1\n${socketPath}\n${nonce}`)
+    .digest('hex');
+}
 
 /**
  * A short socket path for one controller home: a name from a hash of the home, in this user's own
@@ -92,6 +107,8 @@ export function homeSocketPath(
     real = absolute(home);
   }
   const hash = createHash('sha256').update(real).digest('hex').slice(0, 12);
+  if (windows)
+    return `${PIPE}crewkite-${hash}-${pipeSecret}${kind === 'control' ? '-control' : ''}`;
   const name = kind === 'control' ? `${hash}-control.sock` : `${hash}.sock`;
   const directory = `crewkite-${mine() ?? 'user'}`;
   const path = join(temporary, directory, name);
@@ -104,7 +121,7 @@ export const controllerSocketPath = (home: string, temporary = tmpdir()): string
 
 const privateFolder = (path: string, uid: number | undefined) => {
   const state = lstatSync(path);
-  if (!state.isDirectory() || state.uid !== uid || (state.mode & 0o777) !== 0o700)
+  if (!state.isDirectory() || !privateToUser(path, state, uid, 0o700))
     throw new Error(
       'The controller socket folder is not private to you. CrewKite did not connect.',
     );
@@ -112,6 +129,7 @@ const privateFolder = (path: string, uid: number | undefined) => {
 
 /** Create a socket folder as this user's alone, or refuse one that is a link, not private or not theirs. */
 export function ownSocketDirectory(path: string, uid = mine()): void {
+  if (windows) return;
   try {
     mkdirSync(path, { mode: 0o700 });
   } catch (error) {
@@ -126,6 +144,7 @@ export function ownSocketDirectory(path: string, uid = mine()): void {
  */
 export function controllerSocketPlace(home: string, temporary = tmpdir()): string {
   const preferred = controllerSocketPath(home, temporary);
+  if (windows) return preferred;
   try {
     ownSocketDirectory(dirname(preferred));
     return preferred;
@@ -148,7 +167,7 @@ export function publishControllerSocket(home: string, socketPath: string, schema
   const next = `${file}.${process.pid}`;
   const record = JSON.stringify({ socketPath, schema });
   writeFileSync(next, record, { mode: 0o600, flag: 'w' });
-  renameSync(next, file);
+  moveOver(next, file);
 }
 
 // A controller from before the schema check wrote the bare socket path, so its record has no
@@ -183,10 +202,7 @@ export function withdrawControllerSocket(home: string, socketPath: string): void
 function readSocketRecord(home: string, uid: number | undefined): SocketRecord {
   let file: number;
   try {
-    file = openSync(
-      join(home, SOCKET_RECORD),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
+    file = openSyncNoFollow(join(home, SOCKET_RECORD), constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       throw new Error('The controller is not running.');
@@ -198,8 +214,7 @@ function readSocketRecord(home: string, uid: number | undefined): SocketRecord {
       !state.isFile() ||
       state.nlink !== 1 ||
       state.size > 512 ||
-      (state.mode & 0o777) !== 0o600 ||
-      state.uid !== uid
+      !privateToUser(join(home, SOCKET_RECORD), state, uid, 0o600)
     )
       throw new Error('The controller socket record must be private to its owner.');
     return parseSocketRecord(readFileSync(file, 'utf8'));
@@ -213,6 +228,11 @@ function readSocketRecord(home: string, uid: number | undefined): SocketRecord {
  * mode 0700, and the socket is a socket of this user.
  */
 export function checkControllerSocket(path: string, uid = mine()): void {
+  if (windows) {
+    // `ControllerClient` asks a pipe for its proof before it sends the token.
+    if (!pipeShape.test(path)) throw new Error('The controller socket record is invalid.');
+    return;
+  }
   privateFolder(dirname(path), uid);
   let state: ReturnType<typeof lstatSync>;
   try {
@@ -232,22 +252,17 @@ export function readControllerToken(home: string, uid = mine()): string {
   if (
     !directory.isDirectory() ||
     directory.isSymbolicLink() ||
-    (directory.mode & 0o777) !== 0o700 ||
-    directory.uid !== uid
+    !privateToUser(home, directory, uid, 0o700)
   )
     throw new Error('Controller home must be private to its owner.');
-  const file = openSync(
-    join(home, 'token'),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const file = openSyncNoFollow(join(home, 'token'), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(file);
     if (
       !state.isFile() ||
       state.nlink !== 1 ||
       state.size > 65 ||
-      (state.mode & 0o777) !== 0o600 ||
-      state.uid !== uid
+      !privateToUser(join(home, 'token'), state, uid, 0o600)
     )
       throw new Error('Controller token must be private to its owner.');
     const token = readFileSync(file, 'utf8').trim();
@@ -348,7 +363,7 @@ export class ControllerClient {
       socket.setTimeout(this.options.timeoutMs ?? 5000, () =>
         fail('Controller handshake timed out.'),
       );
-      socket.once('connect', () => {
+      const hello = () => {
         try {
           socket.write(
             encodeFrame({
@@ -361,11 +376,32 @@ export class ControllerClient {
         } catch {
           fail('Controller authentication frame is invalid.');
         }
+      };
+      let nonce = this.options.socketPath.startsWith(PIPE) ? randomBytes(32).toString('hex') : null;
+      socket.once('connect', () => {
+        if (nonce === null) hello();
+        else socket.write(encodeFrame({ type: 'prove', protocol: 1, nonce }));
       });
       socket.on('data', (chunk) => {
         if (this.socket !== socket) return;
         try {
           for (const message of decoder.push(chunk)) {
+            if (nonce !== null) {
+              const { token, socketPath } = this.options;
+              if (
+                message.type !== 'proof' ||
+                !timingSafeEqual(
+                  Buffer.from(message.mac),
+                  Buffer.from(controllerProof(token, socketPath, nonce)),
+                )
+              ) {
+                fail('The controller did not prove its identity. CrewKite did not connect.');
+                return;
+              }
+              nonce = null;
+              hello();
+              continue;
+            }
             if (!welcomed) {
               if (message.type === 'error') {
                 this.closed = true;
@@ -745,6 +781,9 @@ export {
   preparePrivateStateDirectory,
   resolveInstalledState,
 } from './installed-state.ts';
+
+import { moveOver, openSyncNoFollow, privateToUser } from './private-path.ts';
+
 export { transferArtifact } from './output.ts';
 export { verifyRuntimeIntegrity } from './runtime-integrity.ts';
 export { replaceFile } from './whole-file.ts';

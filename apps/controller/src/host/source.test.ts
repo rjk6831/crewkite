@@ -21,11 +21,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate } from 'node:timers';
+import { fileURLToPath } from 'node:url';
+import { assertMode } from '@crewkite/client/path-mode';
+import { programFile } from '@crewkite/client/windows-host';
 import { canonicalJson, ReadDataSchema } from '@crewkite/contracts';
+import { setMode } from '@crewkite/testkit/program';
 import { createSyntheticRepository } from '@crewkite/testkit/repository';
 import { copyRuntimePackages } from '../../../../scripts/runtime-packages.ts';
 import { resolveRuntime } from '../../../desktop/src/main/runtime.ts';
@@ -37,6 +42,7 @@ import {
   type FileContent,
   type FileEntry,
   git,
+  heldLink,
   inspectSource,
   inspectSourceDetails,
   materialize,
@@ -44,6 +50,7 @@ import {
   readFiles,
   scratchPlan,
   treeFromFiles,
+  writeLink,
 } from './source.ts';
 import {
   type CopyBudget,
@@ -51,6 +58,12 @@ import {
   inspectInstalledDependencies,
   inventoryTree,
 } from './toolchain.ts';
+
+// Windows keeps no mode on a file and has no named pipe in a folder, so these rows have no Windows
+// form. Every other row runs there.
+const UNIX_ROWS = ['changed mode', 'target mode drift', 'sibling mode drift', 'special target'];
+const hasUnixFiles = (row: { name: string }) =>
+  process.platform !== 'win32' || !UNIX_ROWS.includes(row.name);
 
 test('source inspection bounds file metadata without running filters or reading special files', async (t) => {
   mkdirSync(resolve('internal'), { recursive: true });
@@ -63,7 +76,9 @@ test('source inspection bounds file metadata without running filters or reading 
   git(source.directory, ['config', 'filter.canary.clean', `touch '${canary}'`]);
   const index = readFileSync(join(source.directory, '.git', 'index'));
   unlinkSync(join(source.directory, 'cli.mjs'));
-  execFileSync('mkfifo', [join(source.directory, 'cli.mjs')]);
+  // Windows has no named pipe in a folder. A link is a changed type there too.
+  if (process.platform === 'win32') symlinkSync('absent', join(source.directory, 'cli.mjs'));
+  else execFileSync('mkfifo', [join(source.directory, 'cli.mjs')]);
   const inspected = inspectSourceDetails(projectId, source.directory);
   assert.deepEqual(inspected.source, inspectSource(projectId, source.directory));
   assert.ok(
@@ -99,8 +114,10 @@ test('source inspection bounds file metadata without running filters or reading 
   ReadDataSchema.parse({ kind: 'source', ...bounded });
   const special = join(directory, 'special');
   mkdirSync(special);
-  execFileSync('mkfifo', [join(special, 'pipe')]);
-  assert.throws(() => readFiles(special), /unsupported|regular/);
+  if (process.platform !== 'win32') {
+    execFileSync('mkfifo', [join(special, 'pipe')]);
+    assert.throws(() => readFiles(special), /unsupported|regular/);
+  }
   assert.equal(existsSync(canary), false);
   assert.deepEqual(readFileSync(join(source.directory, '.git', 'index')), index);
 
@@ -164,7 +181,11 @@ test('source inspection bounds file metadata without running filters or reading 
       'tracked.log',
     ],
   );
-  assert.equal(selected.find((file) => file.path === 'tracked.log')?.mode, '100755');
+  // Windows has no execute bit, so there the file keeps the mode its base has.
+  assert.equal(
+    selected.find((file) => file.path === 'tracked.log')?.mode,
+    process.platform === 'win32' ? '100644' : '100755',
+  );
   assert.equal(
     selected.find((file) => file.path === 'node_modules/tracked.txt')?.content.toString(),
     'changed tracked dependency\n',
@@ -174,13 +195,20 @@ test('source inspection bounds file metadata without running filters or reading 
     'changed ordinary\n',
   );
   // Ignored generated special files are skipped before any content is opened.
-  execFileSync('mkfifo', [join(ignoreScratch, 'node_modules/cache.pipe')]);
+  const pipe = (path: string) => {
+    if (process.platform !== 'win32') execFileSync('mkfifo', [path]);
+  };
+  pipe(join(ignoreScratch, 'node_modules/cache.pipe'));
   assert.deepEqual(readCandidateFiles(ignoreScratch, ignoreRepository, ignoreBase), selected);
-  execFileSync('mkfifo', [join(ignoreScratch, 'selected.pipe')]);
-  assert.throws(() => readCandidateFiles(ignoreScratch, ignoreRepository, ignoreBase), /special/);
-  unlinkSync(join(ignoreScratch, 'selected.pipe'));
+  if (process.platform !== 'win32') {
+    pipe(join(ignoreScratch, 'selected.pipe'));
+    assert.throws(() => readCandidateFiles(ignoreScratch, ignoreRepository, ignoreBase), /special/);
+    unlinkSync(join(ignoreScratch, 'selected.pipe'));
+  }
   assert.deepEqual(git(ignoreRepository, ['for-each-ref']).toString(), '');
 
+  // Git refuses such a name on Windows, where no file can carry it.
+  const awkward = process.platform === 'win32' ? 'é file' : 'é\tquote"\nfile';
   const blobFiles: FileContent[] = [
     { path: '.gitattributes', mode: '100644', content: Buffer.from('*.bin filter=canary\n') },
     {
@@ -193,7 +221,7 @@ test('source inspection bounds file metadata without running filters or reading 
     },
     { path: 'empty', mode: '100644', content: Buffer.alloc(0) },
     { path: 'executable', mode: '100755', content: Buffer.from('same\n') },
-    { path: 'nested/é\tquote"\nfile', mode: '100644', content: Buffer.from('last line') },
+    { path: `nested/${awkward}`, mode: '100644', content: Buffer.from('last line') },
     { path: 'ordinary', mode: '100644', content: Buffer.from('same\n') },
   ].map((file) => ({
     ...file,
@@ -286,6 +314,9 @@ test('source inspection bounds file metadata without running filters or reading 
     'cancel during copy',
   ];
   for (const name of cases) {
+    // Windows keeps no execute bit and no pipes in a folder, so there is nothing to refuse there.
+    if ((name.endsWith(' mode') || name === 'special file') && process.platform === 'win32')
+      continue;
     const donor = join(directory, 'closure', name, 'donor');
     const candidate =
       name === 'nested package copy'
@@ -442,12 +473,14 @@ test('source inspection bounds file metadata without running filters or reading 
     }
     assert.deepEqual(await copyInstalledDependencies(donor, candidate, supplied, limits), expected);
     assert.deepEqual(await inspectInstalledDependencies(donor, [workspace], budget()), expected);
-    assert.equal(lstatSync(join(candidate, executable)).mode & 0o777, 0o751);
+    assertMode(join(candidate, executable), 0o751);
     assert.notEqual(
       lstatSync(join(candidate, executable)).ino,
       lstatSync(join(donor, executable)).ino,
     );
-    assert.equal(readlinkSync(join(candidate, 'node_modules/@tiny/local')), '../../apps/local');
+    // A folder link on Windows holds the whole path. Both forms stay inside the copy.
+    const local = join(candidate, 'node_modules/@tiny/local');
+    assert.equal(resolve(dirname(local), readlinkSync(local)), join(candidate, 'apps/local'));
     assert.ok(
       expected.tree.entries.some(
         (entry) => entry.path === `${workspace}/node_modules/.pnpm-cache/keep`,
@@ -493,7 +526,14 @@ test('source inspection bounds file metadata without running filters or reading 
       recursive: true,
     },
   );
-  const bundledNode = join(runtimeRoot, 'bin/node');
+  // The packaged runtime holds the client package the schema check opens the database with.
+  mkdirSync(join(runtimeRoot, 'node_modules/@crewkite'), { recursive: true });
+  symlinkSync(
+    fileURLToPath(new URL('../../../../packages/client', import.meta.url)),
+    join(runtimeRoot, 'node_modules/@crewkite/client'),
+    'junction',
+  );
+  const bundledNode = join(runtimeRoot, 'bin', programFile('node'));
   copyFileSync(process.execPath, bundledNode);
   chmodSync(bundledNode, 0o700);
   const environment = {
@@ -597,11 +637,13 @@ test('source inspection bounds file metadata without running filters or reading 
     if (row === 'changed node') writeFileSync(join(root, 'bin/node'), 'changed node');
     if (row === 'changed helper') writeFileSync(helper, 'changed helper');
     if (row === 'changed source') writeFileSync(source, 'changed source');
-    if (row === 'writable manifest') chmodSync(manifestPath, 0o666);
+    if (row === 'writable manifest') setMode(manifestPath, 0o666);
     if (row === 'shared helper') linkSync(helper, join(root, 'shared-helper'));
     if (row === 'linked helper' || row === 'special helper') {
       unlinkSync(helper);
       if (row === 'linked helper') symlinkSync(source, helper);
+      // Windows has no named pipe in a folder. A folder is no regular file there either.
+      else if (process.platform === 'win32') mkdirSync(helper);
       else execFileSync('mkfifo', [helper]);
     }
     if (row === 'missing manifest' || row === 'missing capability')
@@ -750,9 +792,9 @@ test('source inspection bounds file metadata without running filters or reading 
       assert.equal(result.compiler.pathsRelativeTo, 'build-source');
       assert.equal(
         result.compiler.args.at(-3),
-        'apps/controller/src/providers/local/secure-input.m',
+        join('apps/controller/src/providers/local/secure-input.m'),
       );
-      assert.equal(result.compiler.args.at(-1), 'build/local-secure-input');
+      assert.equal(result.compiler.args.at(-1), join('build/local-secure-input'));
       assert.equal(JSON.stringify(result.compiler).includes(checkout), false);
       assert.throws(compile, /already exists/);
     }
@@ -969,7 +1011,7 @@ test('replacement checks the full source before writing and preserves mode with 
       },
     },
   ];
-  for (const [index, example] of cases.entries()) {
+  for (const [index, example] of cases.filter(hasUnixFiles).entries()) {
     const root = join(directory, String(index));
     mkdirSync(root);
     writeFileSync(join(root, 'net.mjs'), 'export const total = 123456789;\n');
@@ -992,7 +1034,7 @@ test('replacement checks the full source before writing and preserves mode with 
     if (example.accept) {
       applyReplacement(root, expected, replacement);
       assert.equal(readFileSync(join(root, 'net.mjs'), 'utf8'), replacement.content, example.name);
-      assert.equal(lstatSync(join(root, 'net.mjs')).mode & 0o777, 0o751, example.name);
+      assertMode(join(root, 'net.mjs'), 0o751, example.name);
       assert.deepEqual(snapshot(root)[1], before[1], example.name);
     } else {
       assert.throws(() => applyReplacement(root, expected, replacement), Error, example.name);
@@ -1052,7 +1094,7 @@ test('single-file capture retains only the exact bounded target edit', (t) => {
       },
     },
   ];
-  for (const [index, example] of cases.entries()) {
+  for (const [index, example] of cases.filter(hasUnixFiles).entries()) {
     const root = join(directory, String(index));
     mkdirSync(root);
     const original = Buffer.from('export const original = true;\n');
@@ -1079,8 +1121,10 @@ test('single-file capture retains only the exact bounded target edit', (t) => {
     );
     assert.deepEqual(result.files[1].content, Buffer.from([255, 0]), example.name);
     assert.equal(result.target.baseHash, target.baseHash, example.name);
-    assert.equal(result.target.mode, '100755', example.name);
-    assert.equal(lstatSync(join(root, 'net.mjs')).mode & 0o777, 0o751, example.name);
+    // A Windows file has no execute bit, so the mode stays the one the manifest gives.
+    const mode = process.platform === 'win32' ? manifest[0].mode : '100755';
+    assert.equal(result.target.mode, mode, example.name);
+    assertMode(join(root, 'net.mjs'), 0o751, example.name);
   }
 });
 
@@ -1157,7 +1201,9 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
   mkdirSync(join(probe, 'a/b'), { recursive: true });
   symlinkSync('../..', join(probe, 'a/b/root'));
   symlinkSync('a/b/root/..', join(probe, 'escape'));
-  assert.equal(realpathSync.native(join(probe, 'escape')), realpathSync.native(directory));
+  // Windows reads the `..` as text first, so the same target stays inside there.
+  if (process.platform !== 'win32')
+    assert.equal(realpathSync.native(join(probe, 'escape')), realpathSync.native(directory));
 
   const empty = join(directory, 'refused');
   assert.throws(
@@ -1173,9 +1219,9 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
   materialize(scratch, source.files, source.links);
   const root = realpathSync.native(scratch);
   for (const entry of source.links) {
-    assert.equal(readlinkSync(join(scratch, entry.path)), entry.target);
+    assert.equal(readlinkSync(join(scratch, entry.path)).split(sep).join('/'), entry.target);
     const resolved = realpathSync.native(join(scratch, entry.path));
-    assert.ok(resolved === root || resolved.startsWith(`${root}/`), entry.path);
+    assert.ok(resolved === root || resolved.startsWith(`${root}${sep}`), entry.path);
   }
   for (const { path } of source.skipped) assert.equal(existsSync(join(scratch, path)), false, path);
 
@@ -1252,4 +1298,23 @@ test('a scratch copy holds links that stay inside, skips what it cannot hold and
     .trim();
   const large = git(repository, ['commit-tree', many], 'large\n', identity).toString().trim();
   assert.equal(scratchPlan(repository, large).files.length, 250_001);
+});
+
+test('a computer that refuses links holds the target in a file, and an edit to it shows', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'held-link-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const refuse = () => {
+    throw Object.assign(new Error('no right to make links'), { code: 'EPERM' });
+  };
+  const path = join(directory, 'link');
+  if (process.platform !== 'win32') {
+    assert.throws(() => writeLink('src/a.txt', path, refuse), { code: 'EPERM' });
+    writeFileSync(path, 'src/a.txt');
+    assert.equal(heldLink(path, 'src/a.txt'), 'replaced');
+    return;
+  }
+  writeLink('src/a.txt', path, refuse);
+  assert.equal(heldLink(path, 'src/a.txt'), 'intact');
+  writeFileSync(path, 'src/b.txt');
+  assert.equal(heldLink(path, 'src/a.txt'), 'replaced');
 });

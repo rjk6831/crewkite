@@ -3,13 +3,12 @@ import {
   constants,
   fstatSync,
   fsyncSync,
-  openSync,
   readSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 
 const LIMIT = 256;
 
@@ -26,7 +25,7 @@ export class OnboardingStore {
   finished(): boolean {
     let file: number;
     try {
-      file = openSync(this.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      file = openSyncNoFollow(this.path, constants.O_RDONLY | constants.O_NONBLOCK);
     } catch {
       return false;
     }
@@ -58,9 +57,9 @@ export class OnboardingStore {
     try {
       unlinkSync(next);
     } catch {}
-    const file = openSync(
+    const file = openSyncNoFollow(
       next,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     );
     try {
@@ -69,6 +68,6 @@ export class OnboardingStore {
     } finally {
       closeSync(file);
     }
-    renameSync(next, this.path);
+    moveOver(next, this.path);
   }
 }

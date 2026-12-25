@@ -5,11 +5,11 @@ import {
   openSync,
   readFileSync,
   readSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { moveOver } from '@crewkite/client/private-path';
 import {
   beforeRun,
   type ChatCatalogRead,
@@ -754,8 +754,8 @@ export class PlanRunner {
           : undefined;
       // The folder records who owned this copy. A retry interrupted before launch never owned it.
       if (!prior || prior.taskId !== task.id || prior.slice !== turn.slice)
-        renameSync(folder, `${folder}-${turn.id}`);
-      else if (prior.stopReason === 'limit') renameSync(folder, `${folder}-${prior.id}`);
+        moveOver(folder, `${folder}-${turn.id}`);
+      else if (prior.stopReason === 'limit') moveOver(folder, `${folder}-${prior.id}`);
     }
     if (own?.step === 'build' || !existsSync(laneCopy(folder)))
       prepareLaneCopy({

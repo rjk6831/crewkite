@@ -12,6 +12,7 @@ import {
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { Controller } from '../../commands/controller.ts';
 import { readControllerLogTail } from '../../diagnostics/log.ts';
 import { setup } from '../../store/controller-fixture.ts';
@@ -330,16 +331,15 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
   mkdirSync(resolve('internal'), { recursive: true });
   const directory = realpathSync(mkdtempSync(resolve('internal/xai-plan-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const executable = join(directory, 'grok');
+  const executable = join(directory, programName('grok'));
   const log = join(directory, 'billing.log');
   const missing = join(directory, 'bad-reply');
   const script = fileURLToPath(
     new URL('../../../../../packages/testkit/src/providers/grok-106-peer.ts', import.meta.url),
   );
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {appendFileSync,existsSync} from 'node:fs';import {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};process.stdin.on('data',(chunk)=>{{for(const line of String(chunk).split('\\n'))if(line.includes('"_x.ai/billing"'))appendFileSync(${JSON.stringify(log)},'billing\\n')}});runGrok106Peer(existsSync(${JSON.stringify(missing)})?'billing-changed':'billing');\n`,
-    { mode: 0o755 },
   );
   const found = {
     version: '1.0.112',

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import {
   assertXaiIdentity,
   resolveXaiClient,
@@ -11,11 +12,11 @@ import {
   xaiTurnEnvironment,
 } from './profile.ts';
 
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+const sha = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 function bin(directory: string, body: string, mode = 0o755) {
-  const path = join(directory, 'grok');
-  writeFileSync(path, body, { mode });
+  const path = join(directory, programName('grok'));
+  writeProgram(path, body, mode);
   return path;
 }
 
@@ -36,7 +37,7 @@ test('resolution finds grok, names the computer, and refuses a shared-write copy
     );
     assert.equal(found.client?.executable, path);
     assert.equal(found.client?.version, '1.2.3');
-    assert.equal(found.client?.sha256, sha(script));
+    assert.equal(found.client?.sha256, sha(path));
     assert.equal(
       found.line,
       xaiStatusLine({ installed: true, version: '1.2.3', platform: 'linux' }),
@@ -45,7 +46,7 @@ test('resolution finds grok, names the computer, and refuses a shared-write copy
       xaiStatusLine({ installed: true, version: '1.2.3', platform: 'darwin' }),
       /on this Mac/,
     );
-    chmodSync(path, 0o666);
+    setMode(path, 0o666);
     const shared = resolveXaiClient(
       { HOME: userInfo().homedir, PATH: root },
       { directories: [root], host: { platform: 'darwin', arch: 'arm64' } },

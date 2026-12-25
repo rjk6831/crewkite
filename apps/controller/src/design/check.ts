@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, readSync } from 'node:fs';
 import { join } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   CHECK_TAIL_CHARACTERS,
   type ChatCheckRun,
@@ -648,7 +649,7 @@ function tail(
 function readBounded(path: string, limit: number): { text: string; bytes: number } | null {
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     return null;
   }

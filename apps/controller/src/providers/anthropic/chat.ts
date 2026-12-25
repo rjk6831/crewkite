@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -15,6 +15,8 @@ import {
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { systemPath } from '@crewkite/client/windows-host';
 import {
   type AgentEvent,
   type AnthropicUsageReadingSchema,
@@ -45,7 +47,8 @@ import type { ThreadToolsServer } from '../../chat/thread-tools/broker.ts';
 import { turnTools } from '../../chat/thread-tools/turn.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { GitCeilingError, withGitCeiling } from '../../host/git-ceiling.ts';
-import { defaultSchedule, groupAbsent, type Schedule } from '../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
+import { defaultSchedule, type Schedule } from '../../host/worker.ts';
 import { recordClient } from '../client-record.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import {
@@ -333,7 +336,7 @@ const options: ChatPermissionOption[] = [
 export function verifiedExecutable(path: string, sha256: string) {
   if (!isAbsolute(path) || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('identity');
   const executable = realpathSync(path);
-  const fd = openSync(executable, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(executable, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const file = fstatSync(fd);
     if (!file.isFile() || file.size > 512 * 1024 * 1024 || fileDigestSync(executable) !== sha256)
@@ -357,7 +360,7 @@ export function chatEnvironment(source: NodeJS.ProcessEnv, temporary: string): N
     HOME: source.HOME,
     ...(owned ? { CLAUDE_CONFIG_DIR: owned } : {}),
     USER: userInfo().username,
-    PATH: source.PATH || '/usr/bin:/bin',
+    PATH: source.PATH || systemPath(),
     LANG: source.LANG || 'C',
     TMPDIR: temporary,
     NO_COLOR: '1',
@@ -778,9 +781,9 @@ function startTurn(
         // secrets are never written through a path another process placed.
         let handle: number;
         try {
-          handle = openSync(
+          handle = openSyncNoFollow(
             mcpFile,
-            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
             0o600,
           );
         } catch (error) {
@@ -922,7 +925,7 @@ function startTurn(
   const signal = (value: NodeJS.Signals) => {
     if (group <= 0 || groupAbsent(group)) return;
     try {
-      process.kill(-group, value);
+      signalGroup(group, value);
     } catch {
       // Only an absent group proves a failed signal needs nothing more.
     }

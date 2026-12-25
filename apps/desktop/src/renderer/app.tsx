@@ -587,8 +587,6 @@ export function App() {
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   // What the controller said with a delete or a removal, such as a process it could not stop.
   const [removalSaid, setRemovalSaid] = useState<string | null>(null);
-  const railTasks = (projectId: string) =>
-    (taskPages[projectId]?.tasks ?? []).filter(({ id }) => !removed.has(id));
   useEffect(() => {
     void workspace.selectTask(selected);
   }, [selected, workspace.selectTask]);
@@ -700,6 +698,18 @@ export function App() {
   // A first send can create the thread before the message is accepted. Show that project
   // in the rail while the draft is still open, including when it is the second project.
   const selectedProjectId = task?.projectId ?? projects.find(({ id }) => id === newThread)?.id;
+  // A changed workspace clears every page, and the first and the selected project read theirs again.
+  // Their rows stay until that read lands, so an open row menu or rename is not taken away.
+  const lastPages = useRef(taskPages);
+  lastPages.current = { ...lastPages.current, ...taskPages };
+  const railPage = (projectId: string) =>
+    taskPages[projectId] ??
+    (!workspace.navigationStale &&
+    (projectId === projects[0]?.id || projectId === selectedProjectId)
+      ? lastPages.current[projectId]
+      : undefined);
+  const railTasks = (projectId: string) =>
+    (railPage(projectId)?.tasks ?? []).filter(({ id }) => !removed.has(id));
   // A thread just created opens on its first message while the workspace read catches up.
   const fresh =
     !task && newThread === null && firstSend?.task.id === selected ? firstSend.task : null;
@@ -1124,7 +1134,7 @@ export function App() {
                         activity={attention.activity(
                           value.id,
                           value.chatActivity,
-                          taskPages[project.id].cursor,
+                          railPage(project.id)?.cursor ?? '0',
                         )}
                         unseen={attention.unseen.has(value.id)}
                         current={current}

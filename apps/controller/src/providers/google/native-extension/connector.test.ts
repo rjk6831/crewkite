@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -21,6 +20,7 @@ import {
   type Snapshot,
   SnapshotSchema,
 } from '@crewkite/contracts';
+import { setMode } from '@crewkite/testkit/program';
 import { createDemoFixtures } from '../../../../../../packages/testkit/src/fixtures.ts';
 import {
   BundleSchema,
@@ -647,9 +647,9 @@ test('native results stay single unverified sidecars bound to current unexpired 
     assert.deepEqual(await f.client.snapshot(), before);
     symlinkSync(path, join(directory, 'alias'));
     assert.throws(() => privateFile(join(directory, 'alias'), MAX_MESSAGE_BYTES));
-    chmodSync(path, 0o644);
+    setMode(path, 0o644);
     assert.throws(() => privateFile(path, MAX_MESSAGE_BYTES));
-    chmodSync(path, 0o600);
+    setMode(path, 0o600);
     for (const mode of ['cancelled', 'expired', 'stale', 'closed'] as const) {
       const row = await prepared();
       let now = at;

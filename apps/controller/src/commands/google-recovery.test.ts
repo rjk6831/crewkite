@@ -10,6 +10,7 @@ import {
   CommandSchema,
   type GoogleMetadataRecovery,
 } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createTestClock, createTestIds } from '../../../../packages/testkit/src/fixtures.ts';
 import { spawnCheckChild } from '../host/check-ownership.ts';
 import { groupAbsent } from '../host/worker.ts';
@@ -56,11 +57,11 @@ function googleHome(t: TestContext) {
   const directory = mkdtempSync(resolve('internal/google-recovery-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const peer = new URL('../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url);
-  const executable = join(directory, 'peer');
-  writeFileSync(
+  const executable = join(directory, programName('peer'));
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpPeer} from ${JSON.stringify(peer.href)};runAcpPeer('complete');\n`,
-    { mode: 0o500 },
+    0o500,
   );
   writeFileSync(join(directory, 'localharness_external'), harness, { mode: 0o500 });
   const client = {
@@ -179,11 +180,21 @@ test('recovery settles a Google metadata row only when a zero probe finds its gr
   const controller = open();
   t.after(() => controller.close());
   // The probe is scripted. The numbers lie above any PID macOS or Linux issues, so the process
-  // table holds no entry for them and each scripted answer stands alone.
+  // table holds no entry for them and each scripted answer stands alone. Windows also asks whether
+  // the number names a group of ours, so its present rows name a real child.
+  let live = 1073741826;
+  if (process.platform === 'win32') {
+    const child = spawnProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+    });
+    t.after(() => child.kill());
+    assert(child.pid);
+    live = child.pid;
+  }
   const rows = [
     { kind: 'usage', group: 1073741824, probe: 'ESRCH', hold: 'recoverable' },
     { kind: 'usage', group: 1073741825, probe: 'EPERM', hold: 'owner-unconfirmed' },
-    { kind: 'acp-discover', group: 1073741826, probe: 'present', hold: 'owner-present' },
+    { kind: 'acp-discover', group: live, probe: 'present', hold: 'owner-present' },
     { kind: 'usage', group: null, probe: 'ESRCH', hold: 'no-process-identity' },
     { kind: 'usage', group: 1073741827, probe: 'ESRCH', hold: 'runtime-active', running: true },
     {
@@ -192,7 +203,7 @@ test('recovery settles a Google metadata row only when a zero probe finds its gr
       probe: 'ESRCH',
       hold: 'authentication-needs-person',
     },
-    { kind: 'acp-authenticate', group: 1073741829, probe: 'present', hold: 'owner-present' },
+    { kind: 'acp-authenticate', group: live, probe: 'present', hold: 'owner-present' },
   ] as const;
   for (const row of rows) {
     const key = id('cmd');
@@ -242,7 +253,7 @@ test('recovery settles a Google metadata row only when a zero probe finds its gr
     }
     // The snapshot and the recovery each probe once with signal 0. Rows held before the probe get
     // none at all.
-    const probe = [-(row.group ?? 0), 0];
+    const probe = [process.platform === 'win32' ? (row.group ?? 0) : -(row.group ?? 0), 0];
     const probed = row.group && !('running' in row);
     assert.deepEqual(signals, probed ? [probe, probe] : [], row.hold);
   }
@@ -505,6 +516,8 @@ test('a held row whose process number now belongs to a younger process settles a
       .run(key);
   }
 
+  // Windows has no process table this reads, so there the row waits for the number to be free.
+  if (process.platform === 'win32') return;
   // A read recorded two hours before the process started had ended by then. Startup settles it.
   const key = home.id('cmd');
   hold(key, spawned - 2 * 60 * 60_000);

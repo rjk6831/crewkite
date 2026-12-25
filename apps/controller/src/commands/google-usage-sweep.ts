@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { privateToUser } from '@crewkite/client/private-path';
 
 // Google usage reads create two folders directly under the controller home (see
 // launchGoogleUsage). A read removes its own pair once it settles its row: the client closed with
@@ -24,8 +25,7 @@ function removable(home: string, name: string): boolean {
   return (
     info.isDirectory() &&
     !info.isSymbolicLink() &&
-    info.uid === process.getuid?.() &&
-    (info.mode & 0o077) === 0 &&
+    privateToUser(path, info) &&
     realpathSync(path) === path
   );
 }

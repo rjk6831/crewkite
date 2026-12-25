@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { gitCeiling, withGitCeiling } from './git-ceiling.ts';
 import { OwnedCommand } from './worker.ts';
@@ -70,23 +70,23 @@ test('a repository lookup from a scratch copy under a repository finds none with
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-  assert.equal(lookup(clean), root);
+  assert.equal(resolve(lookup(clean)), root);
   assert.throws(() => lookup(withGitCeiling(clean, copy)));
   // A copy that carries its own repository is still found.
   execFileSync('git', ['init', '--quiet', copy]);
-  assert.equal(lookup(withGitCeiling(clean, copy)), copy);
+  assert.equal(resolve(lookup(withGitCeiling(clean, copy))), copy);
 });
 
-test('a parent folder with a colon in its name is refused with a plain line', (t) => {
+test('a parent folder with the path separator in its name is refused with a plain line', (t) => {
   const root = temporary(t);
-  const copy = join(root, 'home:one', 'copy');
+  const copy = join(root, `home${delimiter}one`, 'copy');
   mkdirSync(copy, { recursive: true });
-  for (const target of [copy, join(root, 'home:one', 'later')])
+  for (const target of [copy, join(root, `home${delimiter}one`, 'later')])
     assert.throws(
       () => withGitCeiling({}, target),
       (error: Error) =>
         error.message.startsWith('CrewKite cannot hold Git to the folder ') &&
-        error.message.includes('home:one') &&
+        error.message.includes(`home${delimiter}one`) &&
         !error.message.includes('\n'),
       target,
     );

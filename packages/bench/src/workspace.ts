@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { neutralFolder } from '@crewkite/client/windows-host';
 import type { Task } from './manifest.ts';
 
 // Everything here works on local files and local git objects. Nothing reaches the network.
@@ -51,7 +52,9 @@ export function exportCommit(repository: string, commit: string, directory: stri
   const archive = join(mkdtempSync(join(tmpdir(), 'bench-archive-')), 'tree.tar');
   try {
     git(repository, ['archive', '--format=tar', '-o', archive, commit]);
-    execFileSync('tar', ['-xf', archive, '-C', directory], { stdio: 'ignore' });
+    // Windows brings its own tar. Another one on the path can read `C:` as a computer's name.
+    const tar = process.platform === 'win32' ? join(neutralFolder(), 'System32', 'tar.exe') : 'tar';
+    execFileSync(tar, ['-xf', archive, '-C', directory], { stdio: 'ignore' });
   } finally {
     rmSync(dirname(archive), { recursive: true, force: true });
   }

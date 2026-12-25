@@ -1,5 +1,5 @@
 import { writeSync } from 'node:fs';
-import { relative } from 'node:path';
+import { relative, sep } from 'node:path';
 import type { CheckEvent } from '@crewkite/contracts';
 import type {
   FullConfig,
@@ -58,7 +58,7 @@ export default class DesktopReporter implements Reporter {
   private matches(test: TestCase): boolean {
     return (
       !!this.expected &&
-      relative(process.cwd(), test.location.file) === this.expected.file &&
+      relative(process.cwd(), test.location.file).split(sep).join('/') === this.expected.file &&
       test.title === this.expected.title
     );
   }

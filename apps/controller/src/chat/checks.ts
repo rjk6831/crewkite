@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { programName } from '@crewkite/client/windows-host';
 import {
   type Artifact,
   ArtifactSchema,
@@ -31,7 +32,7 @@ import {
   type ProjectCommandRecipeName,
   startProjectCommand,
 } from '../commands/project-command.ts';
-import { executablePin } from '../commands/task-operations.ts';
+import { type ExecutablePin, executablePin } from '../commands/task-operations.ts';
 import {
   hashCandidateFiles,
   inspectSource,
@@ -272,7 +273,7 @@ export { type CheckStage, commandWords };
  * fixer cannot be held to.
  */
 export function addedProblem(words: readonly string[], scratch: string): string | null {
-  const program = basename(words[0]).toLowerCase();
+  const program = programName(words[0]);
   if (WRAPPERS.has(program)) return ADDED_RULE;
   if (INTERPRETERS.has(program)) {
     for (const word of words.slice(1)) {
@@ -284,8 +285,11 @@ export function addedProblem(words: readonly string[], scratch: string): string 
   const root = resolve(scratch);
   for (const word of words) {
     const value = word.includes('=') ? word.slice(word.indexOf('=') + 1) : word;
-    if (value.split('/').includes('..')) return ADDED_RULE;
-    if (value.startsWith('/') && !(resolve(value) + sep).startsWith(root + sep)) return ADDED_RULE;
+    const parts = value.split(process.platform === 'win32' ? /[\\/]/ : '/');
+    if (parts.includes('..')) return ADDED_RULE;
+    // On Windows `C:file` names the drive's own folder, which is outside too.
+    const placed = isAbsolute(value) || (process.platform === 'win32' && /^[a-z]:/i.test(value));
+    if (placed && !(resolve(value) + sep).startsWith(root + sep)) return ADDED_RULE;
   }
   return null;
 }
@@ -1113,7 +1117,7 @@ export class ThreadChecks {
     const root = this.host.projectPath(task.projectId);
     if (!root || !thread.base)
       return end({ status: 'failed', reason: 'The project or its base commit is missing.' });
-    let pin: { path: string; sha256: string };
+    let pin: ExecutablePin;
     try {
       pin = executablePin(words[0]);
     } catch {
@@ -1155,7 +1159,7 @@ export class ThreadChecks {
         executable: pin.path,
         executableSha256: pin.sha256,
         executableIdentity: 'verified-prelaunch-sha256',
-        argv: words.slice(1),
+        argv: [...pin.before, ...words.slice(1)],
         // The program gets its own home and temporary folders. PATH stays the controller's.
         environment: {
           CI: '1',

@@ -61,7 +61,7 @@ function FamilyRow({
   // A family this computer cannot run keeps its row, greyed, with nothing to set up (ADR 0053).
   const unavailable = entry?.reason === 'unsupported-platform';
   const state = unavailable
-    ? 'Not on Linux'
+    ? 'Not on this computer'
     : ready
       ? 'Ready'
       : entry

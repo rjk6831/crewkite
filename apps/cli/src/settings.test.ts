@@ -6,13 +6,13 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import type { CliSettings } from '@crewkite/contracts';
 import type { Key } from 'ink';
 import {
@@ -70,9 +70,8 @@ test('installed CLI state refuses another home and newer schemas before creating
   rmSync(database);
   assert.equal(crewkiteHome(), home);
   saveSettings(home, defaultSettings());
-  for (const path of [join(directory, 'state'), home, profile])
-    assert.equal(statSync(path).mode & 0o777, 0o700);
-  assert.equal(statSync(join(home, SETTINGS_FILE)).mode & 0o777, 0o600);
+  for (const path of [join(directory, 'state'), home, profile]) assertMode(path, 0o700);
+  assertMode(join(home, SETTINGS_FILE), 0o600);
 });
 
 test('cli.json is checked with the desktop schemas, saved privately and read by its preference functions', (t) => {
@@ -111,7 +110,7 @@ test('cli.json is checked with the desktop schemas, saved privately and read by 
     },
   };
   current = saveSettings(home, current);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assertMode(file, 0o600);
   assert.deepEqual(loadSettings(home).settings, current);
   assert.throws(() => saveSettings(home, { ...current, theme: 'neon' as never }));
 

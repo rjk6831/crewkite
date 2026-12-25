@@ -84,13 +84,13 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, normalize, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
+import { assertMode } from '@crewkite/client/path-mode';
 import {
   type AgentEvent,
   AgentEventSchema,
@@ -99,6 +99,7 @@ import {
   type ChatSession,
   type ChatToolKind,
 } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { turnNotesBlock } from '../../chat/prompt.ts';
 import { ThreadToolsBroker } from '../../chat/thread-tools/broker.ts';
@@ -452,7 +453,9 @@ function turn(
         }),
       );
       const input = JSON.stringify({ ...options.detail, settings });
-      return spawn(process.execPath, [path, scenario, frames, input], spawnOptions);
+      // A Windows test program is a small starter with its script beside it.
+      const peerPath = path.replace(/(\.cjs)\.exe$/, '$1');
+      return spawn(process.execPath, [peerPath, scenario, frames, input], spawnOptions);
     },
     schedule: options.schedule,
     threadTools: options.threadTools,
@@ -557,13 +560,12 @@ test('a Codex build newer than the tested one, found by version range, launches 
   // One file answers --version as the client would and plays the app-server peer otherwise.
   const bin = join(root, 'newer-bin');
   mkdirSync(bin);
-  const script = join(root, 'codex-newer.cjs');
-  writeFileSync(
+  const script = join(root, programName('codex-newer.cjs'));
+  writeProgram(
     script,
     `#!/usr/bin/env node\nif (process.argv[2] === '--version') { console.log('codex-cli 0.170.2'); process.exit(0); }\n${peer}`,
-    { mode: 0o755 },
   );
-  symlinkSync(script, join(bin, 'codex'));
+  symlinkSync(script, join(bin, programName('codex')));
   const found = findClient('openai', {
     directories: [bin],
     home: root,
@@ -578,7 +580,7 @@ test('a Codex build newer than the tested one, found by version range, launches 
   assert(found.client);
   const run = turn('reply', { client: found.client });
   const result = await run.settled();
-  assert.equal(result.stopReason, 'done');
+  assert.equal(result.stopReason, 'done', JSON.stringify(result));
   assert.equal(result.assistantText, 'Hello.');
 });
 
@@ -1246,7 +1248,7 @@ test("every Codex chat turn runs in CrewKite's own Codex home and leaves the per
   const codexHome = join(run.home, '.crewkite', 'providers', 'openai', 'codex-home');
   assert.equal(run.launchEnvironment().CODEX_HOME, codexHome);
   assert.equal(run.launchEnvironment().OPENAI_API_KEY, undefined);
-  assert.equal(statSync(codexHome).mode & 0o777, 0o700);
+  assertMode(codexHome, 0o700);
   assert.equal(existsSync('/nonexistent/person-codex'), false);
   assert.equal(existsSync(join(run.home, '.codex')), false);
   let before: Buffer | undefined;
@@ -1775,7 +1777,9 @@ test('an API connection turn runs in its own Codex home on an API key sign-in an
   const result = await run.settled();
   assert.equal(result.stopReason, 'done');
   assert(
-    run.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-profiles/openai-api-1'),
+    run
+      .launchEnvironment()
+      .CODEX_HOME?.endsWith(normalize('/providers/openai/codex-profiles/openai-api-1')),
   );
   assert(!run.frames().some((frame) => frame.method === 'account/rateLimits/read'));
   assert.deepEqual(run.proofs, [
@@ -1784,7 +1788,7 @@ test('an API connection turn runs in its own Codex home on an API key sign-in an
   // The family's own route keeps the default home.
   const own = turn('reply');
   await own.settled();
-  assert(own.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-home'));
+  assert(own.launchEnvironment().CODEX_HOME?.endsWith(normalize('/providers/openai/codex-home')));
 });
 
 test('a subscription connection turn runs in its own home and stops before sending on an API key', async () => {
@@ -1796,7 +1800,9 @@ test('a subscription connection turn runs in its own home and stops before sendi
   const run = turn('reply', { connection: account, detail: { account: { type: 'chatgpt' } } });
   assert.equal((await run.settled()).stopReason, 'done');
   assert(
-    run.launchEnvironment().CODEX_HOME?.endsWith('/providers/openai/codex-profiles/account-1'),
+    run
+      .launchEnvironment()
+      .CODEX_HOME?.endsWith(normalize('/providers/openai/codex-profiles/account-1')),
   );
   // The turn's rate-limit frames name its connection, so the first sign-in's reading stays as it was.
   assert(run.usage.length > 0);

@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { neutralFolder, programFile } from '@crewkite/client/windows-host';
 import type { XaiSetup } from '@crewkite/contracts';
 import { z } from 'zod';
-import { clientDirectories, clientFileTrust } from '../client-versions.ts';
+import { clientDirectories, clientPathTrust } from '../client-versions.ts';
 import { fileDigestSync } from '../file-digest.ts';
 import type { XaiClientIdentity } from '../google/acp/client.ts';
 import { type AcpExecutableCheck, acpExecutableCheck } from '../google/acp/profile.ts';
@@ -206,7 +207,7 @@ function runVersion(
     encoding: 'utf8',
     timeout: 5000,
     env: environment,
-    cwd: '/',
+    cwd: neutralFolder(),
   });
   const match = /(\d+\.\d+\.\d+)/.exec(`${ran.stdout ?? ''}\n${ran.stderr ?? ''}`);
   if (ran.error) return { version: match?.[1] ?? null, exitCode: null };
@@ -241,7 +242,7 @@ function openXai(environment: NodeJS.ProcessEnv, search: XaiSearch): Opened {
   };
   let executable: string | null = null;
   for (const directory of directories) {
-    const candidate = join(directory, 'grok');
+    const candidate = join(directory, programFile('grok'));
     try {
       const real = realpathSync(candidate);
       if (lstatSync(real).isFile()) {
@@ -272,14 +273,7 @@ export function resolveXaiClient(
       client: null,
       line: xaiStatusLine({ installed: false, version: null, platform: host.platform }),
     };
-  if (
-    clientFileTrust(
-      lstatSync(executable),
-      MAXIMUM_BYTES,
-      process.getuid?.(),
-      lstatSync(dirname(executable)),
-    ) !== 'trusted'
-  )
+  if (clientPathTrust(executable, MAXIMUM_BYTES) !== 'trusted')
     return { client: null, line: XAI_UNTRUSTED };
   const probe = versionOf(executable, turn);
   if (!probe.version && probe.exitCode !== 0)

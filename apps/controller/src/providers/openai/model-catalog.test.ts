@@ -8,6 +8,7 @@ import { LocalSetupSchema, NativeProfileSchema } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { buildChatCatalog } from '../../chat/catalog.ts';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import { resolveAnthropicNativeProfile } from '../anthropic/profile.ts';
 import {
@@ -283,7 +284,7 @@ test('OpenAI catalog refresh retains only advertised pairs, hidden ones flagged 
       const group = child.pid;
       if (group && !groupAbsent(group)) {
         try {
-          process.kill(-group, 'SIGKILL');
+          signalGroup(group, 'SIGKILL');
         } catch {}
       }
     }

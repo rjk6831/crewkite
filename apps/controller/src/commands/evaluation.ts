@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
@@ -41,6 +42,7 @@ import {
 import { ToolchainVerification } from '../evidence/toolchain-verify.ts';
 import { type CheckOwner, parseCheckOwner } from '../host/check-ownership.ts';
 import { committedFiles, inspectSource } from '../host/source.ts';
+import { systemProgram } from '../host/system-program.ts';
 import type { DependencyInventory } from '../host/toolchain.ts';
 import { localConfiguredConnectionHash } from '../providers/local/connection.ts';
 import {
@@ -445,7 +447,7 @@ export class EvaluationCommands {
             candidate: this.evidence.read(inputs.candidate).files,
             criteria: inputs.task.criteria,
             provenancePattern,
-            git: '/usr/bin/git',
+            git: systemProgram('git'),
             budget: {
               deadline: performance.now() + 60000,
               now: () => performance.now(),
@@ -1057,7 +1059,10 @@ export class EvaluationCommands {
     }
     const attempt = this.jobAttempt(plan.run, route.id);
     const directory = join(this.home, 'verification', attempt.id);
-    const stateRoot = join(realpathSync('/tmp'), `ck-${attempt.id}`);
+    const stateRoot = join(
+      realpathSync(process.platform === 'win32' ? tmpdir() : '/tmp'),
+      `ck-${attempt.id}`,
+    );
     const owner: CheckOwner = {
       version: 1,
       attemptId: attempt.id,

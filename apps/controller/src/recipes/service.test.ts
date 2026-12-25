@@ -455,7 +455,7 @@ test('a check resolves from the committed HEAD, and a save refuses when a check 
 
   // An absolute path is refused in a name=value word too, as the thread's rule reads one.
   assert.throws(
-    () => resolve([`tsc --project=${join(folder, 'tsconfig.json')}`]),
+    () => resolve([`tsc --project=${join(folder, 'tsconfig.json').replaceAll('\\', '/')}`]),
     (failure) =>
       failure instanceof RecipeRefused &&
       failure.next ===

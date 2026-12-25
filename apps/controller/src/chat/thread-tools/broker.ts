@@ -197,14 +197,16 @@ export class ThreadToolsBroker {
 
   async start(): Promise<void> {
     ownSocketDirectory(dirname(this.socketPath));
-    try {
-      const state = lstatSync(this.socketPath);
-      if (!state.isSocket() || state.uid !== process.getuid?.())
-        throw new Error('The thread tools socket path is occupied.');
-      unlinkSync(this.socketPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    // A Windows pipe has no file. Its name is new for each controller process.
+    if (process.platform !== 'win32')
+      try {
+        const state = lstatSync(this.socketPath);
+        if (!state.isSocket() || state.uid !== process.getuid?.())
+          throw new Error('The thread tools socket path is occupied.');
+        unlinkSync(this.socketPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     await new Promise<void>((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(this.socketPath, () => {
@@ -213,7 +215,7 @@ export class ThreadToolsBroker {
       });
     });
     this.listening = true;
-    chmodSync(this.socketPath, 0o600);
+    if (process.platform !== 'win32') chmodSync(this.socketPath, 0o600);
   }
 
   /** A fresh token for one turn of one thread, and the server line a client launches with it. */

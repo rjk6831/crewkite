@@ -7,6 +7,7 @@
 //     {toolCallId, title:"invoke_subagent", kind:"other", rawInput:{model}}.
 //   A subagent's own work may arrive as session/update under another sessionId.
 //   A tool_call without a readable toolCallId still names its title and kind.
+
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
@@ -85,14 +87,14 @@ async function run(
 ) {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = mkdtempSync(resolve('internal/acp-subagents-'));
-  const executable = join(home, 'peer');
+  const executable = join(home, programName('peer'));
   const peer = fileURLToPath(
     new URL('../../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url),
   );
-  writeFileSync(
+  writeProgram(
     executable,
     `#!${process.execPath}\nimport {runAcpChatPeer} from ${JSON.stringify(pathToFileURL(peer).href)};${prelude(options.edit ?? edit)}runAcpChatPeer('chat-stream');\n`,
-    { mode: 0o500 },
+    0o500,
   );
   writeFileSync(join(home, 'localharness_external'), harness, { mode: 0o500 });
   const scratch = join(home, 'scratch');

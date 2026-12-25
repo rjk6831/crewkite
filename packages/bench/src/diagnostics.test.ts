@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { newDiagnostics } from './diagnostics.ts';
 
 function fixture(t: TestContext) {
@@ -17,8 +18,8 @@ function fixture(t: TestContext) {
   const manifest = (cwd: string, scripts: Record<string, string>) =>
     writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts }));
   for (const tool of ['biome', 'tsc']) {
-    writeFileSync(
-      join(bin, tool),
+    writeProgram(
+      join(bin, programName(tool)),
       `#!/usr/bin/env node
 if (process.env.SECRET) process.exit(3);
 const { args, code, output } = JSON.parse(require('node:fs').readFileSync('${tool}', 'utf8'));
@@ -26,7 +27,7 @@ if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(args)) process.exit
 console.log(output);
 process.exitCode = code;
 `,
-      { mode: 0o755 },
+      0o755,
     );
   }
   return { base, work, manifest, check: () => newDiagnostics(base, work, env) };
@@ -40,7 +41,7 @@ test('line shifts preserve existing errors and each duplicate consumes one match
       severity: 'error',
       category: 'lint/style/example',
       message: 'Unexpected value',
-      location: { path: `${cwd}/a.ts`, start: { line } },
+      location: { path: `${cwd}${sep}a.ts`, start: { line } },
     }));
     const all =
       cwd === base

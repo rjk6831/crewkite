@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { startTimingLog } from '../diagnostics/timing.ts';
+import { signalGroup } from '../host/process-group.ts';
 import {
   type NativeProfileResolution,
   unavailableNativeProfile,
@@ -91,7 +92,7 @@ async function launchFixture(t: Parameters<typeof setup>[0], models: Models = { 
     for (const child of clients)
       if (child.pid)
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          signalGroup(child.pid, 'SIGKILL');
         } catch {}
   });
   const context = await setup(t, {

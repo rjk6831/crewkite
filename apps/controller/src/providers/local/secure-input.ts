@@ -1,18 +1,12 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { CommandIdSchema, HashSchema, RevisionSchema } from '@crewkite/contracts';
 import { z } from 'zod';
+import { signalGroup } from '../../host/process-group.ts';
 import { groupAbsent, type Schedule } from '../../host/worker.ts';
 import { localTokenRefusal } from '../platform.ts';
 import {
@@ -155,7 +149,7 @@ export function resolveLocalInputHelper(input: unknown): string {
     const directory = lstatSync(root);
     if (!directory.isDirectory() || realpathSync(root) !== root || realpathSync(path) !== path)
       throw Error('Local input helper is unavailable.');
-    const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const before = fstatSync(file, { bigint: true });
       if (
@@ -314,7 +308,7 @@ export function startLocalSecretInput(
   const signal = (name: NodeJS.Signals) => {
     if (!child || child.group <= 0 || absent()) return;
     try {
-      (options.signal ?? ((group, name) => process.kill(-group, name)))(child.group, name);
+      (options.signal ?? signalGroup)(child.group, name);
     } catch {}
   };
   let killedAt: number | undefined;

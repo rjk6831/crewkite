@@ -6,26 +6,26 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   readSync,
   realpathSync,
-  renameSync,
   rmdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { moveOver, openSyncNoFollow } from '@crewkite/client/private-path';
 import { type ChatChangeEntry, MAX_FILE_HUNKS } from '@crewkite/contracts';
 import {
   blobToFile,
   type CandidateHash,
   type FileContent,
+  fileMode,
   git,
   hashCandidateFiles,
+  heldLink,
   type LinkEntry,
   type PlannedFile,
   readPlannedBlobs,
@@ -281,7 +281,7 @@ export function readSides(
     old: entry.old
       ? { content: readPlannedBlobs(repository, [entry.old])[0], mode: entry.old.mode }
       : undefined,
-    next: entry.next ? readScratchFile(scratch, entry.next.path) : undefined,
+    next: entry.next ? readScratchFile(scratch, entry.next.path, entry.next.mode) : undefined,
   };
 }
 
@@ -417,17 +417,14 @@ function notCompared(entry: ListedChange, size: number, read: number): string {
   );
 }
 
-function readScratchFile(scratch: string, path: string): FileContent {
-  const fd = openSync(
-    join(scratch, path),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+function readScratchFile(scratch: string, path: string, known: FileContent['mode']): FileContent {
+  const fd = openSyncNoFollow(join(scratch, path), constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
     const content = readFileSync(fd);
     return {
       path,
-      mode: state.mode & 0o111 ? '100755' : '100644',
+      mode: fileMode(state, known),
       hash: '',
       bytes: content.length,
       content,
@@ -462,9 +459,8 @@ function linkChange(scratch: string, link: LinkEntry): LinkChange | null {
   );
   if (!names.length) return 'removed';
   if (names.length > 1 || names[0] !== parts.at(-1)) return 'replaced';
-  const at = join(scratch, link.path);
-  if (!lstatSync(at).isSymbolicLink()) return 'replaced';
-  return readlinkSync(at) === link.target ? null : 'changed';
+  const held = heldLink(join(scratch, link.path), link.target);
+  return held === 'intact' ? null : held;
 }
 
 function linkDiff(link: LinkEntry, change: LinkChange): FileDiff {
@@ -546,7 +542,7 @@ export function discardScratchPath(
   try {
     blobToFile(repository, original.oid, temporary);
     chmodSync(temporary, mode);
-    renameSync(temporary, target);
+    moveOver(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
@@ -561,7 +557,7 @@ export function writeDiscardMark(file: string, mark: DiscardMark) {
   const temporary = `${file}.${randomBytes(6).toString('hex')}`;
   try {
     writeFileSync(temporary, JSON.stringify(mark), { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, file);
+    moveOver(temporary, file);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
@@ -583,10 +579,10 @@ export function readDiscardMark(file: string): DiscardMark | null {
 }
 
 function sameFile(file: string, original: PlannedFile) {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd);
-    if ((state.mode & 0o111 ? '100755' : '100644') !== original.mode) return false;
+    if (fileMode(state, original.mode) !== original.mode) return false;
     if (state.size !== original.bytes) return false;
     const hash = createHash(original.oid.length === 64 ? 'sha256' : 'sha1').update(
       `blob ${state.size}\0`,

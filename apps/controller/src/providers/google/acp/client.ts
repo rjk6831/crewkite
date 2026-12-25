@@ -1,11 +1,12 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { Writable } from 'node:stream';
 import { z } from 'zod';
 import { logTiming } from '../../../diagnostics/timing.ts';
-import { groupAbsent, type Schedule } from '../../../host/worker.ts';
+import { groupAbsent, signalGroup, spawn } from '../../../host/process-group.ts';
+import type { Schedule } from '../../../host/worker.ts';
 import { CLIENT_VERSIONS } from '../../client-versions.ts';
 import { ANSWERED_CLOSE, type CloseTiming, endedCleanly, FAILED_CLOSE } from '../exit.ts';
 import {
@@ -759,8 +760,7 @@ export function startAcpProcess<T>(
     options.timeoutMs > limits.maxTimeoutMs
   )
     throw new AcpError('deadline');
-  if (process.platform === 'win32' || !isAbsolute(options.directory))
-    throw new AcpError('identity');
+  if (!isAbsolute(options.directory)) throw new AcpError('identity');
   // The profile hashed this bundle when it resolved. A file whose identity changed since then is
   // hashed again here, so a replaced bundle never runs under the old digest. Another agent gets
   // the same check against the digest its signature was verified on. A named agent uses the
@@ -845,7 +845,7 @@ export function startAcpProcess<T>(
   function kill(value: NodeJS.Signals) {
     if (group > 0 && !groupAbsent(group)) {
       try {
-        process.kill(-group, value);
+        signalGroup(group, value);
         if (value === 'SIGKILL') killedAt ??= now();
         sent.push(value);
       } catch (error) {

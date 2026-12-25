@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, readSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { extname, join } from 'node:path';
 import { TextDecoder } from 'node:util';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 import type { CandidateHash } from '../host/source.ts';
 
 const SOURCE_LIMIT = 8 * 1024 * 1024;
@@ -18,9 +19,9 @@ export function checkSliceSyntax(directory: string, file: CandidateHash) {
   const name = JSON.stringify(file.path);
   if (file.bytes > SOURCE_LIMIT)
     throw new SliceSyntaxError(`${name} is larger than the syntax gate's 8 MiB file limit.`);
-  const fd = openSync(
+  const fd = openSyncNoFollow(
     join(directory, file.path),
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    constants.O_RDONLY | constants.O_NONBLOCK,
   );
   let bytes: Buffer;
   try {

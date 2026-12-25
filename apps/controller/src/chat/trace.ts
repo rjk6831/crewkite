@@ -1,4 +1,5 @@
-import { closeSync, constants, openSync, writeSync } from 'node:fs';
+import { closeSync, constants, writeSync } from 'node:fs';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
 
 /**
  * A bounded JSON lines file in a turn's private work folder, one line per entry with the
@@ -25,9 +26,9 @@ export function frameTrace(now: () => number, limits: { lines: number; bytes: nu
       if (opened) return;
       opened = true;
       try {
-        file = openSync(
+        file = openSyncNoFollow(
           path,
-          constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
           0o600,
         );
       } catch {}

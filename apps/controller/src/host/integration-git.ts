@@ -1,22 +1,16 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
-import { devNull } from 'node:os';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { changedOnlyByUser, openSyncNoFollow, privateToUser } from '@crewkite/client/private-path';
 import { RunIdSchema } from '@crewkite/contracts';
 import { z } from 'zod';
+import { longPaths } from './git-ceiling.ts';
+import { groupAbsent, signalGroup, spawn } from './process-group.ts';
 import { type FileContent, safePath } from './source.ts';
-import { groupAbsent, type Schedule } from './worker.ts';
+import type { Schedule } from './worker.ts';
 
 const childPath = fileURLToPath(import.meta.url);
 const childMode = 'integration-git-child-v1';
@@ -111,23 +105,18 @@ function privateDirectory(directory: string) {
   )
     throw Error('Integration storage must be canonical.');
   const state = lstatSync(directory);
-  if (
-    !state.isDirectory() ||
-    state.isSymbolicLink() ||
-    state.uid !== process.getuid?.() ||
-    (state.mode & 0o077) !== 0
-  )
+  if (!state.isDirectory() || state.isSymbolicLink() || !privateToUser(directory, state))
     throw Error('Integration storage must be private and owned.');
 }
 function regularBytes(path: string, maximum: number, owned = true): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const state = fstatSync(fd, { bigint: true });
     if (
       !state.isFile() ||
-      (owned && (state.uid !== BigInt(process.getuid?.() ?? -1) || state.nlink !== 1n)) ||
+      (owned && state.nlink !== 1n) ||
       state.size > BigInt(maximum) ||
-      (state.mode & 0o022n) !== 0n
+      !changedOnlyByUser(path, state, owned ? undefined : Number(state.uid))
     )
       throw Error('Integration input must be an owned regular file.');
     const bytes = Buffer.alloc(Number(state.size) + 1);
@@ -177,8 +166,7 @@ function repositoryIdentity(repository: string) {
       !state.isDirectory() ||
       state.isSymbolicLink() ||
       realpathSync(path) !== path ||
-      state.uid !== process.getuid?.() ||
-      (state.mode & 0o022) !== 0
+      !changedOnlyByUser(path, state)
     )
       throw Error('Integration repository metadata changed.');
   }
@@ -203,8 +191,7 @@ function repositoryIdentity(repository: string) {
       if (
         !state.isDirectory() ||
         state.isSymbolicLink() ||
-        state.uid !== process.getuid?.() ||
-        (state.mode & 0o022) !== 0 ||
+        !changedOnlyByUser(path, state) ||
         realpathSync(path) !== path
       )
         throw Error('Integration ref storage changed.');
@@ -221,7 +208,7 @@ function repositoryIdentity(repository: string) {
   }
   const config = regularBytes(join(repository, 'config'), 4096).toString('utf8');
   if (
-    !/^\[core\]\n(?:\t(?:repositoryformatversion = 0|filemode = (?:true|false)|bare = true|ignorecase = true|precomposeunicode = true)\n)+$/.test(
+    !/^\[core\]\n(?:\t(?:repositoryformatversion = 0|filemode = (?:true|false)|bare = true|symlinks = (?:true|false)|ignorecase = true|precomposeunicode = true)\n)+$/.test(
       config,
     ) ||
     !config.includes('\tbare = true\n') ||
@@ -233,9 +220,9 @@ function environment(): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH,
     LC_ALL: 'C',
-    HOME: devNull,
+    HOME: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: '1',
     GIT_TERMINAL_PROMPT: '0',
@@ -366,14 +353,15 @@ async function childMain() {
     release.git.executable,
     [
       '--no-optional-locks',
+      ...longPaths,
       '-c',
-      `core.hooksPath=${devNull}`,
+      'core.hooksPath=/dev/null',
       '-c',
       'core.fsmonitor=false',
       '-c',
       'core.untrackedCache=false',
       '-c',
-      `core.attributesFile=${devNull}`,
+      'core.attributesFile=/dev/null',
       '-c',
       'credential.helper=',
       '-c',
@@ -419,7 +407,6 @@ export function createIntegrationGit(
   },
   dependencies: Dependencies = {},
 ) {
-  if (process.platform === 'win32') throw Error('Integration requires Unix process ownership.');
   const binding = ReleaseSchema.omit({ kind: true, input: true, old: true, next: true }).parse({
     version: 1,
     ...input,
@@ -579,7 +566,7 @@ export function createIntegrationGit(
             try {
               (
                 dependencies.signal ??
-                ((ownedGroup, ownedSignal) => process.kill(-ownedGroup, ownedSignal))
+                ((ownedGroup, ownedSignal) => signalGroup(ownedGroup, ownedSignal))
               )(group, value);
             } catch {}
           }

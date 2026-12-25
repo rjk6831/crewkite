@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize, sep } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { AnthropicNativeProfileSchema, type Connection } from '@crewkite/contracts';
+import {
+  AnthropicNativeProfileSchema,
+  type Connection,
+  folderCommandLine,
+} from '@crewkite/contracts';
 import { createTestClock, createTestIds } from '@crewkite/testkit';
 import { Controller } from '../../commands/controller.ts';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
@@ -51,17 +55,24 @@ const profileFor = (directory: string): NativeProfileResolution => ({
 // no flag that picks a sign-in method, while the API line keeps its Console flag.
 test('the subscription login line names the owned folder and picks no method', () => {
   const environment = { HOME: '/people/ray' };
+  const expected = (folder: string) =>
+    folderCommandLine(
+      'CLAUDE_CONFIG_DIR',
+      normalize(folder),
+      'claude auth login',
+      process.platform === 'win32',
+    );
   const line = anthropicSubscriptionLoginLine(environment, 'account-abc');
   assert.equal(
     line,
-    "CLAUDE_CONFIG_DIR='/people/ray/.crewkite/providers/anthropic/claude-profiles/account-abc' claude auth login",
+    expected('/people/ray/.crewkite/providers/anthropic/claude-profiles/account-abc'),
   );
   // A quote and a space in the path stay inside one quoted word.
   assert.equal(
     anthropicSubscriptionLoginLine({ HOME: "/people/o'Brien ray" }, 'account-abc'),
-    "CLAUDE_CONFIG_DIR='/people/o'\\''Brien ray/.crewkite/providers/anthropic/claude-profiles/account-abc' claude auth login",
+    expected("/people/o'Brien ray/.crewkite/providers/anthropic/claude-profiles/account-abc"),
   );
-  assert.ok(anthropicApiLoginLine(environment, 'api-abc').endsWith('claude auth login --console'));
+  assert.ok(anthropicApiLoginLine(environment, 'api-abc').includes('claude auth login --console'));
 });
 
 const usageFrames = readFileSync(new URL('./usage-fixture.jsonl', import.meta.url), 'utf8')
@@ -322,7 +333,7 @@ test('the mode check refuses an API sign-in and the same account twice', async (
   assert.equal(added.outcome, 'applied');
   assert(added.data?.kind === 'connection-added');
   const { connectionId } = added.data.connection;
-  assert.match(added.data.loginLine, / claude auth login$/);
+  assert.match(added.data.loginLine, / claude auth login(;|$)/);
 
   const api = await run('ProveConnection', { connectionId });
   assert.equal(api.outcome, 'blocked');
@@ -373,7 +384,7 @@ test('a new second sign-in populates its gauge and notifies the open window', as
   });
   assert.equal((await run('ProveConnection', { connectionId })).outcome, 'applied');
   assert.equal(seen.length, 1);
-  assert.ok(seen[0]?.endsWith(`/claude-profiles/${profileId}`));
+  assert.ok(seen[0]?.endsWith(`${sep}claude-profiles${sep}${profileId}`));
   await controller.anthropicConnectionUsage().readAll();
   assert.deepEqual(
     controller.store.connectionUsage().map((row) => [row.connectionId, row.windows[0]?.percent]),

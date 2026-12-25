@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,6 +13,7 @@ import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { hashCanonical } from '@crewkite/contracts/hash';
+import { programName, setMode, writeProgram } from '@crewkite/testkit/program';
 import { scanGoogleAgents } from './agents.ts';
 import { importGoogleAcp } from './import.ts';
 import {
@@ -113,9 +113,8 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
     const agent = (name: string, version: string, mode = 0o700) => {
       const folder = join(root, name);
       mkdirSync(folder, { mode: 0o700 });
-      const path = join(folder, 'agy');
-      writeFileSync(path, `#!/bin/sh\necho 'agy ${version}'\n`);
-      chmodSync(path, mode);
+      const path = join(folder, programName('agy'));
+      writeProgram(path, `#!/bin/sh\necho 'agy ${version}'\n`, mode);
       return path;
     };
     const older = agent('older', '1.5.5');
@@ -128,11 +127,11 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
     const fetched = (version: string, args: string[], size: number, helper = false) => {
       const folder = join(managed, 'google', version);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(join(folder, 'agent.json'), JSON.stringify({ cmd: 'agy', args }), {
+      writeFileSync(join(folder, 'agent.json'), JSON.stringify({ cmd: programName('agy'), args }), {
         mode: 0o600,
       });
-      const path = join(folder, 'agy');
-      writeFileSync(path, '#!/bin/sh\n', { mode: 0o700 });
+      const path = join(folder, programName('agy'));
+      writeProgram(path, '#!/bin/sh\n', 0o700);
       truncateSync(path, size);
       if (helper)
         writeFileSync(
@@ -277,10 +276,10 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
       executable: large,
     };
     assert.equal(validateAcpClientIdentity(server, true).executable, large);
-    chmodSync(older, 0o720);
+    setMode(older, 0o720);
     assert.throws(() => validateAcpClientIdentity(identity, true), /Managed executable changed/);
-    chmodSync(older, 0o700);
-    writeFileSync(older, "#!/bin/sh\necho 'agy 1.5.6'\n");
+    setMode(older, 0o700);
+    writeProgram(older, "#!/bin/sh\necho 'agy 1.5.6'\n", 0o700);
     assert.throws(() => validateAcpClientIdentity(identity, true), /Managed executable changed/);
 
     // A copy rewritten in place, as an app update does it, is a new file. The signature checked
@@ -302,7 +301,7 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
         })
       ).agents.map((found) => found.executable);
     assert.deepEqual(await scanned(false), [newest]);
-    writeFileSync(newest, "#!/bin/sh\necho 'agy 1.6.0'\n# rebuilt\n");
+    writeProgram(newest, "#!/bin/sh\necho 'agy 1.6.0'\n# rebuilt\n", 0o700);
     assert.deepEqual(await scanned(true), []);
   } finally {
     rmSync(root, { recursive: true, force: true });

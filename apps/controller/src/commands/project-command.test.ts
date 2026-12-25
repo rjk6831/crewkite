@@ -9,11 +9,12 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { neutralFolder } from '@crewkite/client/windows-host';
+import { programName, writeProgram } from '@crewkite/testkit/program';
 import { createOwnedProjectCommandRunner } from './owned-runner.ts';
 import {
   type OwnedProjectCommandExecution,
@@ -33,11 +34,10 @@ function fixture(t: test.TestContext) {
   const repositoryRoot = join(root, 'source');
   const scratchRoot = join(root, 'scratch');
   const cwd = join(scratchRoot, 'package');
-  const executable = join(root, 'tool');
+  const executable = join(root, programName('tool'));
   mkdirSync(repositoryRoot);
   mkdirSync(cwd, { recursive: true });
-  writeFileSync(executable, '#!/bin/false\n');
-  chmodSync(executable, 0o755);
+  writeProgram(executable, '#!/bin/false\n');
   const executableSha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
   const definition: ProjectCommandDefinition = {
     version: 1,
@@ -89,8 +89,9 @@ test('project command definitions stay bound to their source, scratch, executabl
   const dotted = join(definition.scratchRoot, '..cache');
   // The shell row needs a regular file named like a shell. /bin/sh is a link on Linux, which the
   // identity check refuses before the shell check runs.
-  const shell = join(root, 'sh');
-  copyFileSync('/bin/sh', shell);
+  const windows = process.platform === 'win32';
+  const shell = join(root, windows ? 'cmd.exe' : 'sh');
+  copyFileSync(windows ? join(neutralFolder(), 'System32', 'cmd.exe') : '/bin/sh', shell);
   chmodSync(shell, 0o755);
   symlinkSync(definition.cwd, linked);
   mkdirSync(dotted);

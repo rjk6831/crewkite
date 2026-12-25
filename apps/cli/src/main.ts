@@ -9,6 +9,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -23,6 +24,7 @@ import {
   readControllerEndpoint,
   transferArtifact,
 } from '@crewkite/client/node';
+import { openSyncNoFollow, syncFolder } from '@crewkite/client/private-path';
 import {
   ArtifactSchema,
   CLI_EXIT,
@@ -747,9 +749,9 @@ export async function runCli(
             dirname(resolve(values.output ?? '')),
             `.crewkite-output-${randomUUID()}`,
           );
-          file = openSync(
+          file = openSyncNoFollow(
             temporary,
-            constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW,
+            constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
             0o600,
           );
         }
@@ -779,12 +781,7 @@ export async function runCli(
           linkSync(temporary, destination);
           unlinkSync(temporary);
           temporary = undefined;
-          const directory = openSync(dirname(destination), constants.O_RDONLY);
-          try {
-            fsyncSync(directory);
-          } finally {
-            closeSync(directory);
-          }
+          syncFolder(realpathSync(dirname(destination)));
         }
         if (values.json) await streamWrite(`${JSON.stringify(proof)}\n`);
         else output.err(`Verified ${proof.bytes} bytes, SHA256 ${proof.hash}.\n`);
@@ -930,9 +927,9 @@ export async function runCli(
           )
             throw new Error('The patch checksum changed.');
           savedTo = resolve(values.output);
-          const file = openSync(
+          const file = openSyncNoFollow(
             savedTo,
-            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+            constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
             0o600,
           );
           try {
@@ -2160,7 +2157,7 @@ function approvalText(approvals: Snapshot['approvals']) {
 }
 
 function readOperationJson(path: string): unknown {
-  const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  const file = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(file);
     if (!before.isFile() || before.size > 262144)

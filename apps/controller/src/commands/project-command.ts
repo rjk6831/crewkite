@@ -1,14 +1,8 @@
 import { createHash } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-  realpathSync,
-} from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, readSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { openSyncNoFollow } from '@crewkite/client/private-path';
+import { programName, runnable } from '@crewkite/client/windows-host';
 import { gitCeiling } from '../host/git-ceiling.ts';
 
 const recipeNames = ['lint', 'test', 'build'] as const;
@@ -25,7 +19,6 @@ const environmentNames = new Set([
 const shellNames = new Set([
   'bash',
   'cmd',
-  'cmd.exe',
   'dash',
   'fish',
   'ksh',
@@ -134,7 +127,7 @@ function canonicalDirectory(path: string, label: string): string {
 
 function inside(root: string, path: string): boolean {
   const child = relative(root, path);
-  return child === '' || (child !== '..' && !child.startsWith('../') && !isAbsolute(child));
+  return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child));
 }
 
 function boundedText(value: unknown, label: string, maximum: number): asserts value is string {
@@ -160,10 +153,7 @@ function exactKeys(value: object, keys: readonly string[]): boolean {
 }
 
 function hashExecutable(path: string): string {
-  const descriptor = openSync(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const descriptor = openSyncNoFollow(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(descriptor, { bigint: true });
     if (!before.isFile() || before.size > 256n * 1024n * 1024n)
@@ -247,7 +237,7 @@ export function validateProjectCommandDefinition(value: unknown): ProjectCommand
     !executable.isFile() ||
     executable.isSymbolicLink() ||
     realpathSync(command.executable) !== command.executable ||
-    (executable.mode & 0o111) === 0
+    !runnable(command.executable, executable)
   )
     throw Error('Project command executable identity is invalid.');
   if (
@@ -255,9 +245,7 @@ export function validateProjectCommandDefinition(value: unknown): ProjectCommand
     hashExecutable(command.executable) !== command.executableSha256
   )
     throw Error('Project command executable identity changed.');
-  const executableName = command.executable
-    .slice(command.executable.lastIndexOf('/') + 1)
-    .toLowerCase();
+  const executableName = programName(command.executable);
   if (shellNames.has(executableName))
     throw Error('Project command recipes do not grant shell authority.');
 

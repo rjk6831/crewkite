@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { accessSync, constants, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { programFile } from '@crewkite/client/windows-host';
 import {
   type ChatThread,
   ChatThreadSchema,
@@ -1652,7 +1653,7 @@ export class RemoteEffects {
 
   private pin(tool: Tool) {
     for (const directory of this.searchPath()) {
-      const candidate = join(directory, tool);
+      const candidate = join(directory, programFile(tool));
       try {
         accessSync(candidate, constants.X_OK);
       } catch {

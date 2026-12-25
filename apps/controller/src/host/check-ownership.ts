@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { signalGroup } from './process-group.ts';
 
 const variable = 'CREWKITE_CHECK_OWNER';
 const witnessVariable = 'CREWKITE_CHECK_WORKER_EXIT';
@@ -255,7 +256,8 @@ export function enrollCheckRoot(
       const cleanup = () => {
         if (!child.pid) return;
         try {
-          process.kill(detached ? -child.pid : child.pid, 'SIGKILL');
+          if (detached) signalGroup(child.pid, 'SIGKILL');
+          else process.kill(child.pid, 'SIGKILL');
         } catch {}
       };
       const record = (value: unknown) => {

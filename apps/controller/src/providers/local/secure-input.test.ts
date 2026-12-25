@@ -366,6 +366,8 @@ test('Local secret input returns one current private result after helper cleanup
     assert.equal(refused.connection, null);
     assert(!JSON.stringify(refused).includes(secret));
   }
+  // The rest checks and drives a macOS program. Windows has none.
+  if (process.platform === 'win32') return;
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'local-input-')));
   try {
     mkdirSync(join(directory, 'bin'));
