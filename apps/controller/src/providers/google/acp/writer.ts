@@ -15,6 +15,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
+import { upFromLink } from '../../../chat/local-tools.ts';
 import { withGitCeiling } from '../../../host/git-ceiling.ts';
 import { defaultSchedule } from '../../../host/worker.ts';
 import { parseClientVersion } from '../../client-versions.ts';
@@ -744,7 +745,7 @@ export function decodeAcpPermissionRequest(input: unknown) {
   });
 }
 function scratchPath(root: string, path: string) {
-  if (!isAbsolute(path)) throw new AcpError('permission');
+  if (!isAbsolute(path) || upFromLink(root, path)) throw new AcpError('permission');
   const result = relative(root, path);
   return NativeTargetPathSchema.parse(result);
 }

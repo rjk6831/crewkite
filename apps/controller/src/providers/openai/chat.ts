@@ -29,7 +29,7 @@ import {
   usageWarningShows,
 } from '../../chat/adapter.ts';
 import { ChatClientRefused } from '../../chat/clients.ts';
-import { scratchPath } from '../../chat/local-tools.ts';
+import { scratchPath, upFromLink } from '../../chat/local-tools.ts';
 import {
   attachedLine,
   attachedSection,
@@ -1863,6 +1863,7 @@ class OpenAiChatTurn {
    */
   private local(path: string): string | null {
     const scratch = this.request.scratch.directory;
+    if (upFromLink(scratch, path)) return null;
     const full = resolve(scratch, path);
     for (const root of this.roots) {
       const local = relative(root, full);

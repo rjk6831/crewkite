@@ -39,7 +39,7 @@ import {
   chatFailure,
 } from '../../chat/adapter.ts';
 import { ChatClientRefused } from '../../chat/clients.ts';
-import { scratchPath } from '../../chat/local-tools.ts';
+import { scratchPath, upFromLink } from '../../chat/local-tools.ts';
 import { anthropicMcpEntries, mcpToolAnswer } from '../../chat/mcp-servers.ts';
 import { attachedLine, attachedSection } from '../../chat/prompt.ts';
 import { SubagentTracker } from '../../chat/subagents.ts';
@@ -941,6 +941,7 @@ function startTurn(
   const roots = [...new Set([resolve(scratch), real])];
   /** A path relative to scratch, or null when it leaves through `..` or a link, or lands in .git. */
   const local = (file: string) => {
+    if (upFromLink(scratch, file)) return null;
     const full = resolve(scratch, file);
     for (const root of roots) {
       const inside = relative(root, full);

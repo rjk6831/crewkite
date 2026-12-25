@@ -151,6 +151,27 @@ test('edit can use copied line numbers when the unnumbered text matches once', a
   }
 });
 
+test('a listing never runs a program that the settings in the copy name', async () => {
+  const { root, scratch, context } = fixture();
+  try {
+    const ran = join(root, 'ran');
+    writeFileSync(join(root, 'named.sh'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o700 });
+    writeFileSync(join(scratch, '.gitignore'), 'build/\n');
+    mkdirSync(join(scratch, 'build'));
+    writeFileSync(join(scratch, 'build', 'out.py'), 'def built():\n');
+    writeFileSync(join(scratch, 'main.py'), 'def main():\n');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: scratch, stdio: 'ignore' });
+    git('init', '--quiet');
+    git('add', '--all');
+    git('config', 'core.fsmonitor', join(root, 'named.sh'));
+    const found = await runTool('search', { pattern: '^def ' }, context);
+    assert.equal(found.output, 'main.py:1: def main():');
+    assert.equal(existsSync(ran), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('search lists a copy that sits in an ignored folder of another repository', async () => {
   const { root, scratch, context } = fixture();
   try {
@@ -212,7 +233,15 @@ test('tools refuse paths that leave the scratch copy', async () => {
       ['write', { path: 'dangling.txt', content: 'x' }, /through a link/],
       ['read_range', { path: 'escape/secret.txt', start: 1, end: 1 }, /through a link/],
       ['write', { path: 'escape/new.txt', content: 'x' }, /through a link/],
+      // The same path in full. Other programs would open the file outside.
+      [
+        'read_range',
+        { path: `${scratch}/here/../outside/secret.txt`, start: 1, end: 1 },
+        /through a link/,
+      ],
       ['edit', { path: '.git/config', old: '[core]', new: '[hooks]' }, /inside \.git/],
+      ['write', { path: 'src/.GIT/config', content: 'x' }, /inside \.git/],
+      ['write', { path: 'GIT~1/config', content: 'x' }, /inside \.git/],
     ] as const) {
       // Windows reads the `..` in that target as text, so the link names the decoy there.
       if (process.platform === 'win32' && args.path.startsWith('escape/')) continue;

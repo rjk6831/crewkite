@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { delimiter, dirname, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { delimiter, dirname, join, resolve } from 'node:path';
 
 /**
  * The folder Git must not search from a scratch copy: the copy's parent. A scratch copy has no
@@ -33,8 +33,20 @@ export function gitCeiling(copy: string): string {
   return parent;
 }
 
-/** The turn environment for a process that runs in a scratch copy: the source plus the ceiling. */
+/** A folder Git takes for a repository with no `.git` around it, by the three names it looks for. */
+export const bareRepository = (folder: string): boolean =>
+  ['HEAD', 'objects', 'refs'].every((name) => existsSync(join(folder, name)));
+
+/**
+ * The turn environment for a process that runs in a scratch copy: the source plus the ceiling. A
+ * client runs Git in the copy as it starts, and Git would take its settings, with the programs
+ * they name, from a copy laid out as a repository. Such a copy starts nothing.
+ */
 export function withGitCeiling(environment: NodeJS.ProcessEnv, copy: string): NodeJS.ProcessEnv {
+  if (bareRepository(copy))
+    throw new GitCeilingError(
+      'The scratch copy has HEAD, objects and refs at its top, so Git would read it as a repository. Discard or rename one of them, then send again.',
+    );
   return { ...environment, GIT_CEILING_DIRECTORIES: gitCeiling(copy) };
 }
 

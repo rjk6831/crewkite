@@ -289,6 +289,8 @@ class ToolError extends Error {}
 // when `here` points elsewhere. The kernel resolves `..` against where the link leads, and the
 // kernel is what opens the file, so every containment check uses its answer.
 const kernelPath = realpathSync.native;
+// A disk that ignores case opens `.git` by any spelling, and Windows by its short name as well.
+const GIT_FOLDER = /^(\.git|git~\d+)[. ]*(:.*)?$/i;
 const within = (root: string, path: string) => path === root || path.startsWith(root + sep);
 const escapes = (shown: string) =>
   new ToolError(`${shown} leads outside the project through a link.`);
@@ -319,8 +321,25 @@ function openInside(root: string, full: string, shown: string, flags: number, mo
   }
 }
 
+/**
+ * Whether a path goes up with `..` from a link, or cannot be followed. The disk goes up from the
+ * folder the link leads to, and `resolve` from the link itself, so the two can end at different
+ * files. A program opens the first, and a check on the second says nothing about it.
+ */
+export function upFromLink(folder: string, path: string): boolean {
+  const parts = path.split(process.platform === 'win32' ? /[\\/]/ : '/');
+  const linked = (above: string) =>
+    lstatSync(resolve(folder, above), { throwIfNoEntry: false })?.isSymbolicLink();
+  try {
+    return parts.some((part, at) => part === '..' && linked(parts.slice(0, at).join('/')));
+  } catch {
+    return true;
+  }
+}
+
 /** Resolve a model-supplied path inside scratch. Rejects absolute paths, `..`, .git and escaping symlinks. */
 export function scratchPath(scratch: string, value: string) {
+  if (upFromLink(scratch, value)) throw escapes(value);
   // Models copy the absolute path they were shown. One inside the copy is the same file.
   if (isAbsolute(value) && value.length <= 1024 && !value.includes('\0'))
     for (const base of [scratch, kernelPath(scratch)]) {
@@ -343,7 +362,8 @@ export function scratchPath(scratch: string, value: string) {
     throw new ToolError(
       `${value} is outside the project. Use a path relative to the project root.`,
     );
-  if (parts.includes('.git')) throw new ToolError('Paths inside .git are not available.');
+  if (parts.some((part) => GIT_FOLDER.test(part)))
+    throw new ToolError('Paths inside .git are not available.');
   const root = kernelPath(scratch);
   const full = resolve(root, value);
   const outside = () => escapes(value);
@@ -688,28 +708,23 @@ export function listFiles(scratch: string, environment: NodeJS.ProcessEnv, limit
       .filter(Boolean);
   let paths: string[] | null = null;
   try {
-    // Without the ceiling, Git walks up into the repository that holds the copy and lists nothing
-    // when that repository ignores it, as a checkout ignores a home under internal/.
-    paths = run(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--deduplicate']);
+    // Git lists the copy as a work tree of an empty repository, so build output and other ignored
+    // folders stay out, as they do in a checkout. A chat copy has no .git of its own. One that a
+    // turn made there is never read, because its settings can name a program for Git to run.
+    paths = run([
+      '--git-dir',
+      ignoreRules(),
+      '--work-tree',
+      root,
+      'ls-files',
+      '-z',
+      '--others',
+      '--exclude-standard',
+      // The walk below leaves dependency folders out too, ignored or not.
+      '--exclude=node_modules',
+    ]);
   } catch {
-    try {
-      // A chat copy has no .git of its own. Git lists it as a work tree of an empty repository,
-      // so build output and other ignored folders stay out, as they do in a checkout.
-      paths = run([
-        '--git-dir',
-        ignoreRules(),
-        '--work-tree',
-        root,
-        'ls-files',
-        '-z',
-        '--others',
-        '--exclude-standard',
-        // The walk below leaves dependency folders out too, ignored or not.
-        '--exclude=node_modules',
-      ]);
-    } catch {
-      // Without Git the walk below lists the copy.
-    }
+    // Without Git the walk below lists the copy.
   }
   if (paths === null) {
     const walked: string[] = [];

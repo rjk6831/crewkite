@@ -438,6 +438,7 @@ test('an edit outside the scratch copy asks under a thread grant or allow-all, a
     { tool: 'Write', file: 'src/notes.md', answered: ['allow-thread'] },
     { tool: 'Write', file: '../notes.md', answered: [] },
     { tool: 'Write', file: 'link/notes.md', answered: [] },
+    { tool: 'Write', file: 'link/../notes.md', answered: [] },
     { tool: 'WebFetch', file: null, answered: [] },
     { tool: 'Write', file: '../notes.md', policy: 'allow-all' as const, answered: [] },
     // A person's server follows the policy the controller cut for it. Allow-all and the grants

@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -72,6 +80,7 @@ async function turn(
     /** The ask names this path where the script names net.mjs. */
     askPath?: string;
     answer?: (event: Extract<AgentEvent, { type: 'permission.requested' }>) => string | null;
+    prepare?: (scratch: string) => void;
   } = {},
 ) {
   const rig = peer(
@@ -80,6 +89,7 @@ async function turn(
       ? `const out=process.stdout.write.bind(process.stdout);process.stdout.write=(chunk)=>out(String(chunk).replace(/"path":"[^"]*net[.]mjs"/g,${JSON.stringify(`"path":${JSON.stringify(options.askPath)}`)}));`
       : '',
   );
+  options.prepare?.(rig.scratch);
   const frames: Frame[] = [];
   const events: AgentEvent[] = [];
   const plans: (XaiPlanReading | null)[] = [];
@@ -442,6 +452,29 @@ test('a builder delete or move inside the scratch copy follows the edit policy, 
     assert.deepEqual(
       resolved(out.events).map((event) => event.answeredBy),
       [undefined],
+    );
+  }
+});
+
+test('a builder edit through a link that leads out of the scratch copy goes to the person', async () => {
+  for (const [policy, grants] of [
+    ['allow-edits', []],
+    ['allow-all', []],
+    ['ask', ['edit']],
+  ] as const) {
+    const run = await turn(
+      'ask-edit',
+      { readOnly: false, permissionPolicy: policy, permissionGrants: [...grants] },
+      {
+        answer: () => 'reject-once',
+        // The peer asks to edit this name.
+        prepare: (scratch) => symlinkSync(join(scratch, '..', 'work'), join(scratch, 'net.mjs')),
+      },
+    );
+    assert.deepEqual(
+      resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+      [['reject-once', undefined]],
+      policy,
     );
   }
 });
