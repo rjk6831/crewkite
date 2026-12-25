@@ -559,13 +559,14 @@ export function ChangesPanel({
     focused.current?.scrollIntoView?.({ block: 'nearest' });
   }, [focusPath]);
 
-  if (error)
-    return (
-      <p className="th-error" role="alert">
-        {error}
-      </p>
-    );
-  if (!data) return <p className="th-muted">Reading changes.</p>;
+  const failed = error && (
+    <p className="th-error" role="alert">
+      {error}
+    </p>
+  );
+  // A later read that fails says so above the list, which stays with the message being typed.
+  // Accept names the listing it was read under, so a list that moved since is still refused.
+  if (!data) return failed || <p className="th-muted">Reading changes.</p>;
   const additions = data.files.reduce((sum, file) => sum + file.additions, 0);
   const deletions = data.files.reduce((sum, file) => sum + file.deletions, 0);
   const accept = (
@@ -585,6 +586,7 @@ export function ChangesPanel({
   if (data.files.length === 0)
     return (
       <div className="th-changes">
+        {failed}
         {accept}
         {skipped}
         <p className="th-muted">
@@ -594,6 +596,7 @@ export function ChangesPanel({
     );
   return (
     <div className="th-changes">
+      {failed}
       {accept}
       {skipped}
       <p className="th-muted">
