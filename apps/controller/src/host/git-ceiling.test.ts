@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { gitCeiling, withGitCeiling } from './git-ceiling.ts';
+import { GitCeilingError, gitCeiling, withGitCeiling } from './git-ceiling.ts';
 import { OwnedCommand } from './worker.ts';
 
 const temporary = (t: test.TestContext) => {
@@ -90,6 +90,14 @@ test('a parent folder with the path separator in its name is refused with a plai
         !error.message.includes('\n'),
       target,
     );
+});
+
+test('a copy laid out as a repository starts no client, since Git would run what its settings name', (t) => {
+  const copy = temporary(t);
+  execFileSync('git', ['init', '--quiet', '--bare', copy]);
+  assert.throws(() => withGitCeiling({}, copy), GitCeilingError);
+  rmSync(join(copy, 'HEAD'));
+  assert.doesNotThrow(() => withGitCeiling({}, copy));
 });
 
 test('a node check process of an evaluated copy starts with the ceiling above that copy', async (t) => {

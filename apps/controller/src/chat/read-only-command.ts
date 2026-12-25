@@ -1,5 +1,7 @@
-import { resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { programName } from '@crewkite/client/windows-host';
+import { bareRepository } from '../host/git-ceiling.ts';
 import { scratchPath } from './local-tools.ts';
 
 // The read-only command rule (F12, H11). Balanced and Glide run a command from this set without
@@ -87,12 +89,63 @@ function commandOf(input: unknown): { command: string; cwd: string | null } | nu
 const folderOf = (scratch: string, cwd: string | null) =>
   cwd === null ? scratch : resolve(scratch, cwd);
 
-// rg and find follow links out of the copy with these, and grep with -R.
+// Flags of one program, alone or joined with others. rg, find, ls, du and tree follow links out of
+// the copy with these, and grep with -R. rg -z starts a program for each packed file, and find and
+// file read a list of paths from a file with theirs.
 const FOLLOWS: Record<string, RegExp> = {
-  rg: /^(--follow$|-[A-Za-z]*L)/,
-  find: /^(-L$|-H$|-follow$)/,
-  grep: /^(--dereference-recursive$|-[A-Za-z]*R)/,
+  rg: /^(--follow$|-[A-Za-z]*[Lz])/,
+  find: /^(-[EHLPXdsx]*[HL][EHLPXdsx]*$|-follow$|-files0-from$)/,
+  grep: /^-[A-Za-z]*R/,
+  ls: /^-[A-Za-z]*L/,
+  du: /^-[A-Za-z]*[HLD]/,
+  tree: /^-[A-Za-z]*[lo]/,
+  file: /^-[A-Za-z]*f/,
 };
+// Git and the GNU programs take a long flag cut short, so `--dereference-r` counts as well.
+const CUT_SHORT: Record<string, readonly string[]> = {
+  git: ['--output', '--ext-diff', '--textconv'],
+  grep: ['--dereference-recursive'],
+  ls: ['--dereference'],
+  du: ['--dereference', '--files0-from'],
+  wc: ['--files0-from'],
+  file: ['--files-from'],
+};
+
+/** Whether a word is a flag that writes, runs a program or reads past the paths it is given. */
+function refusedFlag(program: string, word: string): boolean {
+  if (WRITING_FLAGS.test(word) || FOLLOWS[program]?.test(word)) return true;
+  const flag = word.split('=')[0];
+  // `--text` is a whole git flag of its own.
+  if (flag.length < 3 || flag === '--text') return false;
+  return !!CUT_SHORT[program]?.some((long) => long.startsWith(flag));
+}
+
+/** `sed -n` with a line range and only files after it. A later flag could hold a second script. */
+const sedPrints = ([flag, script, ...files]: string[]): boolean =>
+  flag === '-n' && SED_PRINT.test(script ?? '') && !files.some((word) => word.startsWith('-'));
+
+/**
+ * Whether Git would find a repository between the command's folder and the copy root. The copy has
+ * none of its own, so one there is part of the work in it, and its settings can name programs that
+ * Git starts. A folder that cannot be resolved counts too.
+ */
+function repositoryInside(scratch: string, folder: string): boolean {
+  try {
+    const root = realpathSync(scratch);
+    for (let at = realpathSync(folder); ; at = dirname(at)) {
+      if (existsSync(join(at, '.git')) || bareRepository(at)) return true;
+      if (at === root) return false;
+      if (at === dirname(at)) return true;
+    }
+  } catch {
+    return true;
+  }
+}
+
+/** A shell by its bare name or from outside the copy. A file in the copy can carry the same name. */
+const hostShell = (program: string, scratch: string): boolean =>
+  SHELLS.has(programName(program)) &&
+  (!/[\\/]/.test(program) || (isAbsolute(program) && !inScratch(scratch, program)));
 
 /**
  * Whether a word names only paths inside the copy. A relative part starts from the command's
@@ -115,18 +168,19 @@ function readOnlyWords(
 ): boolean {
   if (!words?.length) return false;
   const [program, ...rest] = words;
-  const name = programName(program);
-  if (outer && SHELLS.has(name) && rest.length === 2 && (rest[0] === '-c' || rest[0] === '-lc'))
+  if (
+    outer &&
+    hostShell(program, scratch) &&
+    rest.length === 2 &&
+    (rest[0] === '-c' || rest[0] === '-lc')
+  )
     return readOnlyWords(shellWords(rest[1]), scratch, folder, false);
   const inside = (word: string) => wordInside(word, scratch, folder);
-  if (program === 'sed') {
-    const [flag, script, ...files] = rest;
-    return flag === '-n' && SED_PRINT.test(script ?? '') && files.length > 0 && files.every(inside);
-  }
-  if (program === 'git' ? !READ_ONLY_GIT.has(rest[0] ?? '') : !READ_ONLY_COMMANDS.has(program))
-    return false;
-  const follows = FOLLOWS[program];
-  return rest.every((word) => !WRITING_FLAGS.test(word) && !follows?.test(word) && inside(word));
+  if (program === 'sed') return sedPrints(rest) && rest.length > 2 && rest.slice(2).every(inside);
+  if (program === 'git') {
+    if (!READ_ONLY_GIT.has(rest[0] ?? '') || repositoryInside(scratch, folder)) return false;
+  } else if (!READ_ONLY_COMMANDS.has(program)) return false;
+  return rest.every((word) => !refusedFlag(program, word) && inside(word));
 }
 
 /**
@@ -216,11 +270,15 @@ const SCRATCH_PROGRAMS = new Set([
 ]);
 // The client runs each command through its own shell wrapper, such as `/bin/zsh -lc "..."`. The
 // wrapper is taken off once; a shell inside it could run anything.
-const WRAPPER = /^\s*(?:\/[\w./-]*\/)?(?:sh|bash|zsh)\s+-l?c\s+([\s\S]+)$/;
+const WRAPPER = /^\s*((?:\/[\w./-]*\/)?(?:sh|bash|zsh))\s+-l?c\s+([\s\S]+)$/;
 // Anything that can move the command out of the folder it was given, or run a second program
 // the words do not show: a variable or substitution, a home or parent path, a change of folder,
 // a nested shell or a program that runs its arguments.
 const MOVES = /[$`]|~|\.\./;
+// Outside quotes the shell also writes `..` out of an escape, a brace list or a pattern such as `.?`.
+// The Windows shell reads a backslash as part of a path.
+const QUOTED = /'[^']*'|"(?:[^"\\]|\\[^"])*"/g;
+const EXPANDS = windows ? /\{/ : /[\\{]|(?:^|[\s/])\.[*?[]/;
 const RUNNERS = new Set([
   'cd',
   'pushd',
@@ -241,9 +299,10 @@ const RUNNERS = new Set([
 ]);
 
 /** The script inside the client's shell wrapper, unquoted, or the command when it has none. */
-function unwrapped(command: string): string {
-  const inner = WRAPPER.exec(command)?.[1]?.trim();
-  if (inner === undefined) return command;
+function unwrapped(command: string, scratch: string): string {
+  const [, shell, script] = WRAPPER.exec(command) ?? [];
+  if (!shell || !hostShell(shell, scratch)) return command;
+  const inner = script.trim();
   if (/^'[^']*'$/.test(inner)) return inner.slice(1, -1);
   if (/^"(?:[^"\\]|\\.)*"$/.test(inner)) return inner.slice(1, -1).replace(/\\(["\\])/g, '$1');
   return inner;
@@ -258,8 +317,9 @@ function unwrapped(command: string): string {
 export function scratchCommand(input: unknown, scratch: string): boolean {
   const call = commandOf(input);
   if (!call || call.cwd === null || !inScratch(scratch, call.cwd)) return false;
-  const script = unwrapped(call.command);
-  if (!script.trim() || MOVES.test(script)) return false;
+  const script = unwrapped(call.command, scratch);
+  if (!script.trim() || MOVES.test(script) || EXPANDS.test(script.replace(QUOTED, '')))
+    return false;
   const folder = folderOf(scratch, call.cwd);
   const words = script
     .split(/[\s;&|()<>]+/)
@@ -274,10 +334,11 @@ export function scratchCommand(input: unknown, scratch: string): boolean {
       .map((word) => word.replace(/["']/g, ''));
     if (!program) continue;
     if (!SCRATCH_PROGRAMS.has(program)) return false;
-    if (program === 'git' && !READ_ONLY_GIT.has(rest[0] ?? '')) return false;
+    if (program === 'git')
+      if (!READ_ONLY_GIT.has(rest[0] ?? '') || repositoryInside(scratch, folder)) return false;
     // sed runs programs through its e command, so it counts only as `sed -n` with a line range.
-    if (program === 'sed' && !(rest[0] === '-n' && SED_PRINT.test(rest[1] ?? ''))) return false;
-    if (rest.some((word) => WRITING_FLAGS.test(word) || FOLLOWS[program]?.test(word))) return false;
+    if (program === 'sed' && !sedPrints(rest)) return false;
+    if (rest.some((word) => refusedFlag(program, word))) return false;
   }
   // An absolute path anywhere in a word, such as `--file=/etc/hosts` or `-f/etc/hosts`. Output
   // sent to /dev/null reads nothing.

@@ -196,6 +196,8 @@ test('tools refuse paths that leave the scratch copy', async () => {
       ['read_range', { path: 'escape/secret.txt', start: 1, end: 1 }, /through a link/],
       ['write', { path: 'escape/new.txt', content: 'x' }, /through a link/],
       ['edit', { path: '.git/config', old: '[core]', new: '[hooks]' }, /inside \.git/],
+      ['write', { path: 'src/.GIT/config', content: 'x' }, /inside \.git/],
+      ['write', { path: 'GIT~1/config', content: 'x' }, /inside \.git/],
     ] as const) {
       // Windows reads the `..` in that target as text, so the link names the decoy there.
       if (process.platform === 'win32' && args.path.startsWith('escape/')) continue;

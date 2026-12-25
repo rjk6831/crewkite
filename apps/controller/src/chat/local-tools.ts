@@ -289,6 +289,8 @@ class ToolError extends Error {}
 // when `here` points elsewhere. The kernel resolves `..` against where the link leads, and the
 // kernel is what opens the file, so every containment check uses its answer.
 const kernelPath = realpathSync.native;
+// A disk that ignores case opens `.git` by any spelling, and Windows by its short name as well.
+const GIT_FOLDER = /^(\.git|git~\d+)[. ]*(:.*)?$/i;
 const within = (root: string, path: string) => path === root || path.startsWith(root + sep);
 const escapes = (shown: string) =>
   new ToolError(`${shown} leads outside the project through a link.`);
@@ -343,7 +345,8 @@ export function scratchPath(scratch: string, value: string) {
     throw new ToolError(
       `${value} is outside the project. Use a path relative to the project root.`,
     );
-  if (parts.includes('.git')) throw new ToolError('Paths inside .git are not available.');
+  if (parts.some((part) => GIT_FOLDER.test(part)))
+    throw new ToolError('Paths inside .git are not available.');
   const root = kernelPath(scratch);
   const full = resolve(root, value);
   const outside = () => escapes(value);
