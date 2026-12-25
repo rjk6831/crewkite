@@ -77,9 +77,12 @@ test('a read-only command runs without a question only when every path stays in 
     ['a pattern in the script of a shell', { command: 'bash -c "ls "*' }, false],
     ['a comment', { command: "ls # don't\ncat leak.txt '" }, false],
     ['a program by its zsh path', { command: 'rg x =ls' }, false],
-    // The shell replaces a pattern with names nobody has checked. In quotes it is plain text.
-    ['a pattern', { command: 'wc -l src/*.ts' }, false],
+    // The shell replaces a pattern with names, so it counts as each of them.
+    ['a pattern', { command: 'wc -l src/*.ts' }, true],
     ['a pattern that fits a link', { command: 'cat le*' }, false],
+    ['a pattern through folders', { command: 'cat s*/app.ts' }, true],
+    ['a pattern through a linked folder', { command: 'cat src/*/secret.txt' }, false],
+    ['a pattern that fits a flag', { command: 'rg x *' }, false],
     ['a pattern in quotes', { command: "find . -name '*.ts'" }, true],
     // The text a search looks for names no path. A word after a flag that names the text does.
     ['a route', { command: 'rg -n "/api/users" src' }, true],
@@ -149,7 +152,7 @@ test('a read-only turn on the wide sandbox runs only commands that stay in the c
   symlinkSync(root, join(cwd, 'src', 'my link'));
   const rows: [string, boolean][] = [
     ['cat src/app.ts | head -3', true],
-    [`/bin/zsh -lc "sed -n '1,5p' src/app.ts && ls src"`, true],
+    [`/bin/zsh -lc "sed -n '1,5p' src/app.ts && ls *.json"`, true],
     ["rg 'a\\.b' src", true],
     ["rg -g '*.{ts,tsx}' x src", true],
     // Each of these comes out as `..` once the shell has read it.
@@ -166,7 +169,6 @@ test('a read-only turn on the wide sandbox runs only commands that stay in the c
     ["rg 'x$' src", true],
     ["ls 'src/my link'", false],
     ['ls src/my*', false],
-    ['ls *.json', false],
     ['diff src/app.ts src/app.ts', true],
     ['diff src src', false],
     ['>/dev/null', false],
@@ -245,6 +247,8 @@ test('no spelling of a flag or a name reaches a link out of the copy', (t) => {
     ['diff --from-file=src x', false, true],
     ['diff --to-file src x', false, true],
     ['diff --from-file=src/app.ts x', true, true],
+    ['diff s* t*', false, true],
+    ['diff --from-file=s* x', false, true],
     ['file -m src x', false, true],
     ['file -bM src x', false, true],
     ['file --magic-file=src x', false, true],
@@ -253,5 +257,58 @@ test('no spelling of a flag or a name reaches a link out of the copy', (t) => {
   for (const [command, allowed, readOnlyTurnsOnly] of rows) {
     assert.equal(scratchCommand({ command, cwd }, cwd), allowed, command);
     assert.equal(readOnlyCommand({ command, cwd }, cwd), allowed && !readOnlyTurnsOnly, command);
+  }
+});
+
+test('a pattern counts as every name a shell can fit to it', (t) => {
+  if (process.platform === 'win32') return t.skip('These lines follow the rules of a Unix shell.');
+  const root = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, 'scratch');
+  const outside = join(root, 'outside');
+  for (const folder of ['deep', 'accent', 'sigma', 'names', 'bytes', '--file=deep'])
+    mkdirSync(join(cwd, folder), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'key.txt'), 'x\n');
+  for (const name of ['deep/in.txt', 'names/\u00e9.txt', 'names/a.txt', '--file=deep/leak'])
+    writeFileSync(join(cwd, name), 'x\n');
+  symlinkSync(outside, join(cwd, 'out'));
+  symlinkSync(join(outside, 'key.txt'), join(cwd, 'deep', 'leak'));
+  // An accent stored apart from its letter. zsh joins the two on macOS before it compares.
+  symlinkSync(join(outside, 'key.txt'), join(cwd, 'accent', 'e\u0301-out'));
+  // The small form of the last letter depends on what follows it.
+  symlinkSync(join(outside, 'key.txt'), join(cwd, 'sigma', '\u039f\u03a3\u0391'));
+  const rows: [command: string, allowed: boolean][] = [
+    ['cat dee*/leak', false],
+    ['cat dee*//leak', false],
+    ['cat ./dee*/leak', false],
+    ['cat dee*/./leak', false],
+    ['cat dee*/././leak', false],
+    ['cat d*/./l*', false],
+    ["bash -c 'cat dee*/./leak'", false],
+    ['cat o*/./key.txt', false],
+    ['cat dee*/../out/key.txt', false],
+    ['cat dee*/./in.txt', true],
+    ["bash -c 'cat dee*//in.txt'", true],
+    ["cat accent/'\u00e9'*", false],
+    ['cat accent/*', false],
+    ["cat sigma/'\u039f\u03a3'*", false],
+    ["cat names/'\u00e9'*", true],
+    ['cat names/*.txt', true],
+    // The shell looks in the folder named `--file=deep`, and grep in `deep`.
+    ['grep --file=deep/* x', false],
+    ['grep -rn --include=*.txt x deep', true],
+  ];
+  // A name that is not UTF-8 cannot be written as text, so its path cannot be checked. The disk
+  // of a Mac takes no such name.
+  if (process.platform === 'linux') {
+    const name = (before: string) => Buffer.concat([Buffer.from(before), Buffer.from([0xff])]);
+    symlinkSync(join(outside, 'key.txt'), name(join(cwd, 'bytes', 'n')));
+    mkdirSync(name(join(cwd, 'bytes', 'd')));
+    rows.push(['cat bytes/n*', false], ['cat bytes/n?', false], ['cat bytes/d*/z', false]);
+  }
+  for (const [command, allowed] of rows) {
+    assert.equal(readOnlyCommand({ command, cwd }, cwd), allowed, command);
+    assert.equal(scratchCommand({ command, cwd }, cwd), allowed, command);
   }
 });

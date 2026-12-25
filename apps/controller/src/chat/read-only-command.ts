@@ -1,4 +1,5 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { isAscii, isUtf8 } from 'node:buffer';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { programName } from '@crewkite/client/windows-host';
 import { bareRepository } from '../host/git-ceiling.ts';
@@ -55,6 +56,9 @@ const PATTERN = /^(?:[*?]|\[[\w.-]+\])/;
 // Output that is dropped, or joined to the other output.
 const DROPPED = /^(?:[12]?>>?[ \t]*\/dev\/null|[12]>&[12])(?=[\s;|&]|$)/;
 const BETWEEN = /^(?:&&|\|\||[;|\n])/;
+const PATTERN_MARK = /[*?[]/;
+/** More names than this under one pattern go to the person, so a check stays quick. */
+const PATTERN_NAMES = 5000;
 
 // The flags of rg and grep that leave the search text where it is: alone, or with the next word.
 const LONG_ALONE =
@@ -206,6 +210,57 @@ function wordInside(word: string, scratch: string, folder: string): boolean {
 }
 
 /**
+ * Whether every name a pattern can stand for stays in the copy. The pattern counts as every name
+ * that starts and ends the way it does, so each shell's own rules fit inside that. A shell can
+ * join an accent to its letter or fold a letter in its own way first, so a name or a pattern that
+ * is not plain ASCII always counts. A name with a leading dash would reach the program as a flag.
+ */
+function patternInside(pattern: string, scratch: string, folder: string): boolean {
+  const parts = pattern.split('/');
+  const first = parts.findIndex((part) => PATTERN_MARK.test(part));
+  // shortcut: `**` goes to the person. Walk the folders below when a turn often needs it.
+  if (parts.some((part) => part === '..' || part.includes('**') || /^\.+[*?[]/.test(part)))
+    return false;
+  // The shell looks for `--file=src/*` in a folder named `--file=src`, and the program in `src`.
+  if (parts.length > 1 && pattern.startsWith('-')) return false;
+  let folders = [resolve(folder, pattern.startsWith('/') ? '/' : '', ...parts.slice(0, first))];
+  let seen = 0;
+  try {
+    for (const [at, part] of parts.slice(first).entries()) {
+      const start = part.split(PATTERN_MARK)[0].toLowerCase();
+      const end = (part.split(/[*?\]]/).at(-1) ?? '').toLowerCase();
+      const next: string[] = [];
+      for (const from of folders) {
+        if (!inScratch(scratch, from)) return false;
+        // The disk looks a part with no pattern up itself, `.` and an empty part included.
+        if (!PATTERN_MARK.test(part)) {
+          next.push(join(from, part));
+          continue;
+        }
+        const found = readdirSync(from, { encoding: 'buffer' });
+        // The path of a name that is not UTF-8 cannot be written here, so it cannot be checked.
+        if (!found.every(isUtf8)) return false;
+        const names = found.map(String).filter((name) => {
+          const lower = name.toLowerCase();
+          return (
+            !isAscii(Buffer.from(name + part)) || (lower.startsWith(start) && lower.endsWith(end))
+          );
+        });
+        seen += names.length;
+        if (seen > PATTERN_NAMES) return false;
+        if (first + at === 0 && names.some((name) => name.startsWith('-'))) return false;
+        next.push(...names.map((name) => join(from, name)));
+      }
+      if (!next.every((path) => inScratch(scratch, path))) return false;
+      folders = next.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory());
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Where rg or grep takes the text to search for, or -1. That word names no path, whatever it holds.
  * It counts only when every flag is one known here, since a flag can name the text itself or take
  * the next word, and then this word would be a path.
@@ -236,8 +291,7 @@ function commandInside(
   programs: ReadonlySet<string>,
 ): boolean {
   const program = first.text;
-  // shortcut: a pattern goes to the person. Check each name it can stand for when a turn needs it.
-  if (words.some((word) => word.pattern) || first.pattern || !programs.has(program)) return false;
+  if (first.pattern || !programs.has(program)) return false;
   const rest = words.map((word) => word.text);
   if (program === 'sed' && !sedPrints(rest)) return false;
   if (program === 'git' && (!READ_ONLY_GIT.has(rest[0]) || repositoryInside(scratch, folder)))
@@ -245,16 +299,19 @@ function commandInside(
   const text = textAt(program, words);
   return words.every(
     (word, at) =>
-      at === text ||
+      (at === text && !word.pattern) ||
       (!refusedFlag(program, word.text) &&
         wordInside(word.text, scratch, folder) &&
+        (!word.pattern || patternInside(word.text, scratch, folder)) &&
         // diff reads through the links in a folder it is given.
-        (program !== 'diff' || !namesFolder(word.text, folder))),
+        (program !== 'diff' || !namesFolder(word, folder))),
   );
 }
 
-const namesFolder = (word: string, folder: string): boolean =>
-  pathParts(word).some((part) =>
+// shortcut: a pattern counts as a folder. Look at the names it fits when a turn often needs it.
+const namesFolder = ({ text, pattern }: Word, folder: string): boolean =>
+  pattern ||
+  pathParts(text).some((part) =>
     statSync(resolve(folder, part), { throwIfNoEntry: false })?.isDirectory(),
   );
 
