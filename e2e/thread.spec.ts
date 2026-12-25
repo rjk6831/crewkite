@@ -715,6 +715,13 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       assert.equal(git(source, ['for-each-ref', 'refs/crewkite']).toString(), '');
       assert.equal(git(source, ['status', '--porcelain=v1', '-z']).toString(), checkoutBefore);
     });
+
+    await test.step('Reconnect starts a controller when the last one has ended', async () => {
+      await stop(controller);
+      await page.getByRole('button', { name: 'Reconnect controller', exact: true }).click();
+      await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Collapse cli-shop' })).toBeVisible();
+    });
   } finally {
     await application?.close();
     if (controller.exitCode === null && controller.signalCode === null) release();
