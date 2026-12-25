@@ -14,7 +14,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 - The control socket accepts only authenticated clients of the same version. Workers never receive its address or token.
 - Provider output renders as inert text in a sandboxed, context-isolated renderer.
 - Evidence binds to exact content hashes, so changed content cannot inherit an earlier pass.
-- [Landing](docs/landing.md), which can merge a change nobody read, starts off in every project. Its rules live in CrewKite's database, out of reach of a file in the project. Where changes may merge, only the CrewKite window can loosen them. Changes to workflows and the scripts they run, hooks, check settings, deploy settings and agent instructions always wait for a person, and a merge needs a check that GitHub itself requires.
+- [Landing](docs/landing.md), which can merge a change nobody read, starts off in every project. No file in a project can set its rules. Rules that let changes merge count only after the person confirms them in the CrewKite window, once for each start of the app. That yes is in the memory of the controller the app started and in no file, so a script cannot give it through the command line, the database, a request left for a retry or a controller of its own. Changes to workflows and the scripts they run, hooks, check settings, package names and programs, deploy settings and agent instructions always wait for a person, and a merge needs a check that GitHub itself requires.
 
 ## What it does not claim
 
@@ -22,5 +22,6 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 - Protection against malware running as the same user.
 - Control over what a model does with your sign-ins inside a client that has a shell and no sandbox. Such a client can reach `git` and `gh` as you can. Branch protection on GitHub is the boundary for the base branch, with or without Landing.
 - A sandbox for a project's checks. They run as you, with your files and sign-ins in reach. With Landing on, they run code that nobody has read.
+- Landing's gates against a program that runs as the same user. It can merge with `gh`, send CrewKite the ordinary merge that a click sends, read the app's memory, drive its window, change CrewKite's files, or run a controller of its own. While merging is on, it can also forge the records a landing works from, such as a passed check or a clean review, in CrewKite's database. The check that GitHub requires on the base still has to pass.
 - That a change which passed every landing rule is correct. The rules catch known shapes, and the project's own checks and the review do the rest. A check on GitHub also runs the change's own code, which can try to end it early.
 - Safety guarantees for routes that have not passed qualification. An available client, configured connection, loaded model or selected route does not establish qualification. Available Local or other supervised native profiles can remain qualification-pending under explicit consent and bounded authority. Unsupported or unsafe routes fail closed, but not every unqualified route is disabled.

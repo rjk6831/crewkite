@@ -19,7 +19,9 @@ I tested it against throwaway repositories with a scripted model and a pretend G
 1. Open Settings > Project > Landing and pick a level.
 2. Name at least one check, such as `pnpm test`. It runs on the exact commit that would go out, after the thread's own checks. Commands with shell syntax are refused.
 3. Fill in May land with the folders where you would accept a change you have not read. Start narrow, such as `docs/**` or `src/reports/**`.
-4. Save. Merge and deploy ask once more before they are saved.
+4. Save. Merge and deploy ask once more before they are saved. The question lists the rules you agree to.
+
+Merge and deploy count until you quit CrewKite. After each start, open Settings > Project > Landing, read the rules and choose Confirm these rules. Until then nothing lands in that project, and a thread with a finished change says so. [Who can loosen the rules](#who-can-loosen-the-rules) explains why.
 
 A check runs code that nobody has read yet, and it runs as you. That code can read your files and use every sign-in on this computer, `gh` included. The review and the rules come first, but neither is a sandbox. Turn landing on where you would run a model's code unread.
 
@@ -32,7 +34,7 @@ crewkite landing set <project-id> --level pull-request --allow 'src/**' --allow 
 crewkite landing show <project-id>
 ```
 
-The [CLI guide](../apps/cli/README.md#landing) lists every option. A terminal can set levels up to a pull request. Merge and deploy are switched on in the CrewKite window, as [Who can loosen the rules](#who-can-loosen-the-rules) explains.
+The [CLI guide](../apps/cli/README.md#landing) lists every option. A terminal can set levels up to a pull request. Merge and deploy are switched on in the CrewKite window.
 
 The thread needs a crew in Balanced or Glide. A thread in Manual never lands. By default the reviewer must come from a provider that wrote none of the change, so a crew needs two connected providers.
 
@@ -63,18 +65,19 @@ When a check fails or the review finds something, CrewKite asks the crew's fixer
 These rules have no switch:
 
 - Files and folders whose names start with a dot, CI workflows, Git hooks, and instruction files that coding agents read
-- What the checks run: test, lint and build settings, scripts in `package.json`, and the scripts, local actions and modules that your checks, your workflows and your build files name. CrewKite reads those names on the base, where the change cannot edit them, and follows them from script to script.
+- What the checks run: test, lint and build settings and the files they load, scripts in `package.json`, and the scripts, local actions and modules that your checks, your workflows and your build files name. CrewKite reads those names on the base, where the change cannot edit them, and follows them from script to script.
+- A package that is added, removed or renamed, and any field of a `package.json` that may change what an install or a check runs, such as its version, programs and entry points. An install links a package of the project under its name, so a new name can put it where a test tool was.
 - Deploy settings, container files, infrastructure folders and database migrations
 - Text shaped like a key or a password, and files with the names keys are kept under. A key that one commit added and a later one removed still counts, because both commits would be pushed.
 - Links, submodules, files that became programs, and files that are not text
-- Hidden characters, line breaks only a program sees, and words that mix Latin and Cyrillic letters
+- Hidden characters, line breaks only a program sees, and words that mix Latin letters with Cyrillic or Greek ones that look the same
 - Comments that silence a check, a line that ends a program as a success, and tests that were removed, skipped or narrowed to a few
 
 These wait until you allow them:
 
 - Any kind of file CrewKite does not know as source, documentation, markup or style, such as JSON, YAML, SQL or a file with no extension. It may hold settings. The same goes for source in a project's own `scripts`, `tools`, `bin`, `build` and `config` folders. Name the kind under May land to let it through, as `src/locales/*.json` does. If the list was empty, add `**` too, so every other path stays allowed.
 - Changed lines in existing tests. New tests may land.
-- Added, removed or updated dependencies.
+- Added, removed or updated dependencies. Where you allow them, a change can also replace a tool your checks use, so a green check proves less.
 - Runs that a loop started.
 
 These lists are long and still miss cases. When a rule is unsure, it holds. A held change stays in the thread. Read it there, then accept it yourself, or choose Try again after you fix what held it.
@@ -107,7 +110,12 @@ Stop is read again right before each write. A write that has already left this c
 A model's shell and your own checks run as you, so they can call the same command line you do. Tighter rules, Stop and Pause work from anywhere at any time. Letting more through does not:
 
 - Where changes may merge or deploy, only the CrewKite window can loosen the rules, start a landing or resume. The window marks each of these requests with a secret that it shares with its controller alone. The secret is in no file, and a terminal has none. If you started the controller yourself, no window has it either, and CrewKite asks you to quit and open the app.
+- Rules that let changes merge count once you confirm them in the window. CrewKite keeps that yes in the memory of the controller it started, for exactly those rules, and in no file. Tighter rules keep the yes, wherever they come from.
 - At the lower levels a terminal can do it while no turn, check, preview or other command of a project runs. The window does not have to wait.
+
+The rules themselves are in CrewKite's database, a file that every program of yours can write. A level written there, an older copy of the file put back, or rules saved through a controller that another program started let nothing merge, because the yes is missing. The app never keeps one of these requests to send again, so none can be planted among the ones it does keep. A pause holds while CrewKite runs, even if its row leaves the database.
+
+I pay for this with one confirmation per project at each start. A program could change the rules before you confirm them, so read the ones the question lists.
 
 ## The record
 
@@ -118,7 +126,10 @@ Settings > Project > Landing lists the last landings with every step, the commit
 - A bad change in ordinary code, inside the paths you allowed, that passes your checks and gets past the review. Your checks decide how often that happens.
 - Code that fools its own check. A required check on GitHub runs the workflow and the scripts you reviewed, and those run the change's code. CrewKite holds the plain ways to end a check early. It cannot know every one. A job that tests from outside the changed code, such as one that calls a running build, is harder to fool.
 - What unread code does while a check runs it. It has your files, your network and your sign-ins, so it could push or merge with `gh` by itself.
-- A program that runs as you and reads another program's memory or clicks in its window. The mark on the window's requests stops a script, and it is no sandbox.
+- A program that runs as you and wants more than CrewKite's own switches. It can merge with `gh`, send CrewKite the ordinary merge that your click sends, read the app's memory, click in its window, change CrewKite's files, or start a controller of its own and merge through that one while it runs. The window's yes stops a script that calls CrewKite or edits its database to switch merging on. It is no sandbox.
+- The same program while merging is on. The records a landing works from are in the database: the review, the checks that passed here, the merges counted today and the threads you kept out. Whoever writes there can forge them and bring a change past the gates on this computer. The check that GitHub requires runs on GitHub and still has to pass.
+- A change to the database that loosens a level below merge. The most it can reach is an open pull request.
 - A model that runs `git push` or `gh` itself. A coding client with a shell runs as you, and under Allow all the Anthropic client has no sandbox. Branch protection on GitHub is the boundary that holds there. Keep Allow all off in projects that merge on their own.
 - A script name that is put together while a check runs, or that sits in a language CrewKite does not follow. Add such files under Waits for you.
+- Ordinary source that a check program imports. CrewKite holds the programs and the settings files, and the files those name to run or to load. Past that is the code the checks are there to judge, so holding it would hold most changes. If a helper of your tests sits in a source folder, add it under Waits for you.
 - Text that misleads the reviewer. That is why a clean review is needed and never enough.
