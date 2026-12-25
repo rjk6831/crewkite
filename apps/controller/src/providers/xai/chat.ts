@@ -1,4 +1,4 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import type { AgentEvent, ChatFailure, ChatSession, ChatToolKind } from '@crewkite/contracts';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import {
   type PolicyLimit,
 } from '../../chat/adapter.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
+import { inScratch } from '../../chat/read-only-command.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
   type AcpConnection,
@@ -499,15 +500,9 @@ export function xaiChatAdapter(deps: {
                     paths.length > 0 &&
                     (rawKind !== 'move' ||
                       new Set(paths.map((path) => resolve(scratch, path))).size >= 2) &&
-                    paths.every((path) => {
-                      const rest = relative(scratch, resolve(scratch, path));
-                      return (
-                        rest !== '' &&
-                        rest !== '..' &&
-                        !rest.startsWith(`..${sep}`) &&
-                        !isAbsolute(rest)
-                      );
-                    });
+                    paths.every(
+                      (path) => resolve(scratch, path) !== scratch && inScratch(scratch, path),
+                    );
                   const option = (wanted: string) => options.find((each) => each.kind === wanted);
                   // An automatic answer takes the one-time option only. With no allow_once offered,
                   // the ask goes to the person, so a one-time answer never becomes allow_always.

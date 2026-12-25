@@ -77,12 +77,10 @@ test('a read-only command runs without a question only when every path stays in 
     ['a pattern in the script of a shell', { command: 'bash -c "ls "*' }, false],
     ['a comment', { command: "ls # don't\ncat leak.txt '" }, false],
     ['a program by its zsh path', { command: 'rg x =ls' }, false],
-    // The shell replaces a pattern with names, so it counts as each of them.
-    ['a pattern', { command: 'wc -l src/*.ts' }, true],
+    // The shell replaces a pattern with names nobody has checked. In quotes it is plain text.
+    ['a pattern', { command: 'wc -l src/*.ts' }, false],
     ['a pattern that fits a link', { command: 'cat le*' }, false],
-    ['a pattern through folders', { command: 'cat s*/app.ts' }, true],
-    ['a pattern through a linked folder', { command: 'cat src/*/secret.txt' }, false],
-    ['a pattern that fits a flag', { command: 'rg x *' }, false],
+    ['a pattern in quotes', { command: "find . -name '*.ts'" }, true],
     // The text a search looks for names no path. A word after a flag that names the text does.
     ['a route', { command: 'rg -n "/api/users" src' }, true],
     ['a route after a flag', { command: "rg -g '*.ts' '/api/users' src" }, true],
@@ -151,7 +149,7 @@ test('a read-only turn on the wide sandbox runs only commands that stay in the c
   symlinkSync(root, join(cwd, 'src', 'my link'));
   const rows: [string, boolean][] = [
     ['cat src/app.ts | head -3', true],
-    [`/bin/zsh -lc "sed -n '1,5p' src/app.ts && ls *.json"`, true],
+    [`/bin/zsh -lc "sed -n '1,5p' src/app.ts && ls src"`, true],
     ["rg 'a\\.b' src", true],
     ["rg -g '*.{ts,tsx}' x src", true],
     // Each of these comes out as `..` once the shell has read it.
@@ -168,10 +166,92 @@ test('a read-only turn on the wide sandbox runs only commands that stay in the c
     ["rg 'x$' src", true],
     ["ls 'src/my link'", false],
     ['ls src/my*', false],
+    ['ls *.json', false],
     ['diff src/app.ts src/app.ts', true],
     ['diff src src', false],
     ['>/dev/null', false],
   ];
   for (const [command, allowed] of rows)
     assert.equal(scratchCommand({ command, cwd }, cwd), allowed, command);
+});
+
+test('a path that goes up from a link counts as the file the disk opens', (t) => {
+  if (process.platform === 'win32')
+    return t.skip('Windows drops `..` before it looks at the disk.');
+  const root = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A workspace package linked into the packages of an app, as pnpm leaves it. Its folder sits
+  // higher in the copy than the link, so going up from it passes the top of the copy.
+  const copy = join(root, 'copy');
+  const app = join(copy, 'apps', 'web');
+  mkdirSync(join(app, 'node_modules', '@acme'), { recursive: true });
+  mkdirSync(join(copy, 'packages', 'ui'), { recursive: true });
+  symlinkSync('../../../../packages/ui', join(app, 'node_modules', '@acme', 'ui'));
+  writeFileSync(join(app, 'app.ts'), 'x\n');
+  const up = 'apps/web/node_modules/@acme/ui/../../../../private.txt';
+  const linked = join(app, 'node_modules', '@acme', 'ui');
+  const rows: [command: string, cwd: string, allowed: boolean][] = [
+    [`cat ${up}`, copy, false],
+    [`cat ${copy}/${up}`, copy, false],
+    [`rg --ignore-file=${up} x`, copy, false],
+    ['cat ../../../private.txt', linked, false],
+    ['cat private.txt', `${linked}/../../..`, false],
+    ['ls apps/web/node_modules/@acme/ui/..', copy, false],
+    ['cat apps/web/node_modules/@acme/ui/./../x', copy, false],
+    // Up from a folder of its own, the text and the disk agree.
+    ['cat ../web/app.ts', app, true],
+    ['cat packages/ui/../../apps/web/app.ts', copy, true],
+    ['ls apps/web/node_modules/@acme/ui', copy, true],
+  ];
+  for (const [command, cwd, allowed] of rows) {
+    assert.equal(readOnlyCommand({ command, cwd }, copy), allowed, command);
+    assert.equal(scratchCommand({ command, cwd }, copy), allowed, command);
+  }
+  // A turn that runs commands without a question stops on it.
+  assert.deepEqual(outsidePaths({ command: `cat ${up}`, cwd: copy }, copy), [up]);
+});
+
+test('no spelling of a flag or a name reaches a link out of the copy', (t) => {
+  if (process.platform === 'win32') return t.skip('These lines follow the rules of a Unix shell.');
+  const root = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, 'scratch');
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+  mkdirSync(join(cwd, 'tests'));
+  for (const name of ['x', 'src/app.ts', 'tests/x']) writeFileSync(join(cwd, name), 'x\n');
+  for (const name of ['leak', '-leak', 'a=b', 'src/x']) symlinkSync(root, join(cwd, name));
+  // A flag of the whole set runs in Balanced and Glide as well, and the rest in read-only turns.
+  const rows: [command: string, allowed: boolean, readOnlyTurnsOnly?: true][] = [
+    // Flags joined after one that is a digit or a dot.
+    ['grep -1R x src', false],
+    ['grep -1 x src/app.ts', true],
+    ['grep -1fleak x', false],
+    ['rg -.L x src', false],
+    ['rg -0L x src', false],
+    ['rg -.n x src', true],
+    ['rg -.fleak x', false],
+    ['ls -1L src', false],
+    ['ls -1 src', true],
+    ['du -0L src', false, true],
+    ['file -0fleak', false, true],
+    // A name that starts like a flag, or that holds an equals sign.
+    ['cat -- -leak', false],
+    ['cat -- src/app.ts', true],
+    ['grep -f -leak x', false],
+    ['grep --file=-leak x', false],
+    ['grep --file=a=b x', false],
+    ['grep --file=src/app.ts x', true],
+    // diff and file read through the links in a folder, whichever way it is named.
+    ['diff --from-file=src x', false, true],
+    ['diff --to-file src x', false, true],
+    ['diff --from-file=src/app.ts x', true, true],
+    ['file -m src x', false, true],
+    ['file -bM src x', false, true],
+    ['file --magic-file=src x', false, true],
+    ['file --mime-type x', true, true],
+  ];
+  for (const [command, allowed, readOnlyTurnsOnly] of rows) {
+    assert.equal(scratchCommand({ command, cwd }, cwd), allowed, command);
+    assert.equal(readOnlyCommand({ command, cwd }, cwd), allowed && !readOnlyTurnsOnly, command);
+  }
 });

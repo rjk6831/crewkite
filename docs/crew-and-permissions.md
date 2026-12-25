@@ -18,7 +18,7 @@ The fixer gets my original request with the findings. If I asked it to leave tes
 
 A thread with no crew is Manual. Entering Glide turns automatic handoff on. If I turn it off, Glide stops on a usage limit like the other modes.
 
-The read-only set is `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find`, `sed -n` with lines to print, and the git subcommands `status`, `diff`, `log` and `show`. A line of several, joined by `|`, `&&`, `||` or `;`, counts when each command in it does. CrewKite reads the line word for word, the way a shell does. A line that holds a variable, a substitution, a brace list, a file to write or anything else it does not read goes to me. A pattern such as `src/*.ts` counts as every name it can stand for, so one that fits a link out of the copy goes to me too.
+The read-only set is `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find`, `sed -n` with lines to print, and the git subcommands `status`, `diff`, `log` and `show`. A line of several, joined by `|`, `&&`, `||` or `;`, counts when each command in it does. CrewKite reads the line word for word, the way a shell does. A line that holds a variable, a substitution, a pattern such as `src/*.ts`, a brace list, a file to write or anything else it does not read goes to me. So does a path that goes up with `..` from a link, because the disk goes up from the folder the link leads to.
 
 Balanced starts every builder turn with the client set to ask each time, and the controller answers the safe asks itself. That keeps the Permissions policy from loosening what Balanced asks about.
 

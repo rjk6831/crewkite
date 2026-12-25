@@ -321,8 +321,25 @@ function openInside(root: string, full: string, shown: string, flags: number, mo
   }
 }
 
+/**
+ * Whether a path goes up with `..` from a link, or cannot be followed. The disk goes up from the
+ * folder the link leads to, and `resolve` from the link itself, so the two can end at different
+ * files. A program opens the first, and a check on the second says nothing about it.
+ */
+export function upFromLink(folder: string, path: string): boolean {
+  const parts = path.split(process.platform === 'win32' ? /[\\/]/ : '/');
+  const linked = (above: string) =>
+    lstatSync(resolve(folder, above), { throwIfNoEntry: false })?.isSymbolicLink();
+  try {
+    return parts.some((part, at) => part === '..' && linked(parts.slice(0, at).join('/')));
+  } catch {
+    return true;
+  }
+}
+
 /** Resolve a model-supplied path inside scratch. Rejects absolute paths, `..`, .git and escaping symlinks. */
 export function scratchPath(scratch: string, value: string) {
+  if (upFromLink(scratch, value)) throw escapes(value);
   // Models copy the absolute path they were shown. One inside the copy is the same file.
   if (isAbsolute(value) && value.length <= 1024 && !value.includes('\0'))
     for (const base of [scratch, kernelPath(scratch)]) {

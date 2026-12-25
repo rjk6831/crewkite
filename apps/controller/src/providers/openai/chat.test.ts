@@ -748,6 +748,7 @@ test('a write outside the scratch copy still asks under allow-edits and allow-al
     { detail: { path: 'src/app.ts', delete: true }, answered: ['allow-once'] },
     { detail: { path: '../outside.txt' }, answered: [] },
     { detail: { path: 'link/outside.txt' }, answered: [] },
+    { detail: { path: 'link/../outside.txt' }, answered: [] },
     { detail: { path: 'src/app.ts', movePath: '../outside.ts' }, answered: [] },
     { detail: { path: 'src/app.ts', grantRoot: '..' }, answered: [] },
     { policy: 'allow-all', detail: { path: '../outside.txt' }, answered: [] },

@@ -4,7 +4,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## 1.1.1 (candidate)
 
-- Security: CrewKite reads a command word for word, the way the shell does, before it counts it as read-only. In 1.1.0 and earlier a few rare spellings could write a file, start a program or read outside the scratch copy without a question. Read-only commands joined by a pipe or `&&` now run without one in Balanced and Glide, and a review that searches for a route such as `/api/users` no longer stops.
+- Security: CrewKite checks what a command or an edit opens on the disk before it lets either through without a question. In 1.1.0 and earlier a few spellings of a read-only command could write a file, start a program or read outside the scratch copy, most of them through a link in the copy. A Grok edit through a link out of the copy could pass under Allow edits. Read-only commands joined by a pipe or `&&` now run without a question in Balanced and Glide, and a review that searches for a route such as `/api/users` no longer stops.
 - Local has a rail line of its own. A gold bar carries the loaded model's name and context window and ends in an infinity sign where the other lines write a percent. A light runs around the sign while a Local turn is open, and stays still when the system asks for reduced motion. The bar is empty when the server is connected with no model loaded. CrewKite reads the loaded model again when the window gets focus and when a Local turn ends.
 - The rail's bars and their labels line up from row to row. An OpenAI window reported with no length reads `main` where it read `1st`, the same name its tooltip uses.
 - A Grok failure no longer names Google in its detail. Cancel sits level with Run plan on the plan card.

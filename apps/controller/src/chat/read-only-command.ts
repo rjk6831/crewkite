@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { programName } from '@crewkite/client/windows-host';
 import { bareRepository } from '../host/git-ceiling.ts';
-import { scratchPath } from './local-tools.ts';
+import { scratchPath, upFromLink } from './local-tools.ts';
 
 // The read-only command rule (F12, H11). Balanced and Glide run a command from this set without
 // asking when every path it names stays in the scratch copy. A path outside it, through `~`, an
@@ -55,9 +55,6 @@ const PATTERN = /^(?:[*?]|\[[\w.-]+\])/;
 // Output that is dropped, or joined to the other output.
 const DROPPED = /^(?:[12]?>>?[ \t]*\/dev\/null|[12]>&[12])(?=[\s;|&]|$)/;
 const BETWEEN = /^(?:&&|\|\||[;|\n])/;
-const PATTERN_MARK = /[*?[]/;
-/** More names than this under one pattern go to the person, so a check stays quick. */
-const PATTERN_NAMES = 5000;
 
 // The flags of rg and grep that leave the search text where it is: alone, or with the next word.
 const LONG_ALONE =
@@ -77,7 +74,9 @@ const SEARCH_FLAGS: Record<string, ReturnType<typeof searchFlags>> = {
  * no link that leads out of the copy. The copy itself counts as inside.
  */
 export function inScratch(scratch: string, path: string): boolean {
-  if (resolve(path) === resolve(scratch) || path === '.') return true;
+  if (path === '.') return true;
+  if (upFromLink(scratch, path)) return false;
+  if (resolve(path) === resolve(scratch)) return true;
   try {
     scratchPath(scratch, path);
     return true;
@@ -87,14 +86,15 @@ export function inScratch(scratch: string, path: string): boolean {
 }
 
 /**
- * Every spelling of a path an argument can carry: the word, each part around `=`, and the tail
- * after a short flag written together with its value, such as `-f/etc/passwd`.
+ * Every spelling of a path an argument can carry: the word, each part around `=`, all that follows
+ * the first `=`, and the tail after a short flag written together with its value, such as
+ * `-f/etc/passwd`. A word with a leading dash counts too, since after `--` it is a file.
  */
 function pathParts(word: string): string[] {
-  const parts = [word, ...word.split('=')];
-  const short = /^-([A-Za-z]+)(.+)$/.exec(word);
+  const parts = [word, ...word.split('='), word.slice(word.indexOf('=') + 1)];
+  const short = /^-([\w.]+)(.+)$/.exec(word);
   if (short) for (let at = 1; at <= short[1].length; at++) parts.push(word.slice(at + 1));
-  return parts.filter((part) => part !== '' && !part.startsWith('-'));
+  return parts.filter((part) => part !== '');
 }
 
 /**
@@ -135,15 +135,15 @@ const folderOf = (scratch: string, cwd: string | null) =>
 
 // Flags of one program, alone or joined with others. rg, find, ls, du and tree follow links out of
 // the copy with these, and grep with -R. rg -z starts a program for each packed file, and find and
-// file read a list of paths from a file with theirs.
+// file read a list of paths from a file with theirs. file -m reads through the links in a folder.
 const FOLLOWS: Record<string, RegExp> = {
-  rg: /^(--follow$|-[A-Za-z]*[Lz])/,
+  rg: /^(--follow$|-[\w.]*[Lz])/,
   find: /^(-[EHLPXdsx]*[HL][EHLPXdsx]*$|-follow$|-files0-from$)/,
-  grep: /^-[A-Za-z]*[RS]/,
-  ls: /^-[A-Za-z]*L/,
-  du: /^-[A-Za-z]*[HLD]/,
-  tree: /^-[A-Za-z]*[lo]/,
-  file: /^-[A-Za-z]*f/,
+  grep: /^-\w*[RS]/,
+  ls: /^-[^-]*L/,
+  du: /^-\w*[HLD]/,
+  tree: /^-\w*[lo]/,
+  file: /^-\w*[fmM]/,
 };
 // Git and the GNU programs take a long flag cut short, so `--dereference-r` counts as well.
 const CUT_SHORT: Record<string, readonly string[]> = {
@@ -152,7 +152,7 @@ const CUT_SHORT: Record<string, readonly string[]> = {
   ls: ['--dereference'],
   du: ['--dereference', '--files0-from'],
   wc: ['--files0-from'],
-  file: ['--files-from'],
+  file: ['--files-from', '--magic-file'],
 };
 
 /** Whether a word is a flag that writes, runs a program or reads past the paths it is given. */
@@ -200,46 +200,9 @@ function wordInside(word: string, scratch: string, folder: string): boolean {
     (part) =>
       !part.startsWith('~') &&
       !(windows && (SHELL_PLACE.test(part) || DRIVE_FOLDER.test(part))) &&
+      !upFromLink(folder, part) &&
       inScratch(scratch, resolve(folder, part)),
   );
-}
-
-/**
- * Whether every name a pattern can stand for stays in the copy. The pattern counts as every name
- * that starts and ends the way it does, so each shell's own rules fit inside that. A name with a
- * leading dash would reach the program as a flag.
- */
-function patternInside(pattern: string, scratch: string, folder: string): boolean {
-  const parts = pattern.split('/');
-  const first = parts.findIndex((part) => PATTERN_MARK.test(part));
-  // shortcut: `**` goes to the person. Walk the folders below when a turn often needs it.
-  if (parts.some((part) => part === '..' || part.includes('**') || /^\.+[*?[]/.test(part)))
-    return false;
-  let folders = [resolve(folder, pattern.startsWith('/') ? '/' : '', ...parts.slice(0, first))];
-  let seen = 0;
-  try {
-    for (const [at, part] of parts.slice(first).entries()) {
-      const start = part.split(PATTERN_MARK)[0].toLowerCase();
-      const end = (part.split(/[*?\]]/).at(-1) ?? '').toLowerCase();
-      const next: string[] = [];
-      for (const from of folders) {
-        if (!inScratch(scratch, from)) return false;
-        const names = readdirSync(from).filter((name) => {
-          const lower = name.toLowerCase();
-          return lower.startsWith(start) && lower.endsWith(end);
-        });
-        seen += names.length;
-        if (seen > PATTERN_NAMES) return false;
-        if (first + at === 0 && names.some((name) => name.startsWith('-'))) return false;
-        next.push(...names.map((name) => join(from, name)));
-      }
-      if (!next.every((path) => inScratch(scratch, path))) return false;
-      folders = next.filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory());
-    }
-  } catch {
-    return false;
-  }
-  return true;
 }
 
 /**
@@ -273,25 +236,27 @@ function commandInside(
   programs: ReadonlySet<string>,
 ): boolean {
   const program = first.text;
-  if (first.pattern || !programs.has(program)) return false;
+  // shortcut: a pattern goes to the person. Check each name it can stand for when a turn needs it.
+  if (words.some((word) => word.pattern) || first.pattern || !programs.has(program)) return false;
   const rest = words.map((word) => word.text);
   if (program === 'sed' && !sedPrints(rest)) return false;
   if (program === 'git' && (!READ_ONLY_GIT.has(rest[0]) || repositoryInside(scratch, folder)))
     return false;
-  // diff reads through the links in a folder it is given.
-  if (program === 'diff' && rest.some((word) => isFolder(resolve(folder, word)))) return false;
   const text = textAt(program, words);
   return words.every(
     (word, at) =>
-      (at === text && !word.pattern) ||
+      at === text ||
       (!refusedFlag(program, word.text) &&
         wordInside(word.text, scratch, folder) &&
-        (!word.pattern || patternInside(word.text, scratch, folder))),
+        // diff reads through the links in a folder it is given.
+        (program !== 'diff' || !namesFolder(word.text, folder))),
   );
 }
 
-const isFolder = (path: string) =>
-  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+const namesFolder = (word: string, folder: string): boolean =>
+  pathParts(word).some((part) =>
+    statSync(resolve(folder, part), { throwIfNoEntry: false })?.isDirectory(),
+  );
 
 /**
  * The paths a command line names outside the scratch copy, in any command it runs, so a turn

@@ -1112,6 +1112,7 @@ test('the acp protocol consumes one complete live permission and never treats co
       mode: target.mode,
       content: original,
     });
+    symlinkSync(dirname(hunkFixture.scratch), join(hunkFixture.scratch, 'link'));
     const absolutePath = join(hunkFixture.scratch, target.path);
     const input = { TargetFile: absolutePath, TargetContent: '0', ReplacementContent: '1' };
     const diff = {
@@ -1327,6 +1328,8 @@ test('the acp protocol consumes one complete live permission and never treats co
       { rawInput: { ...input, StartLine: 1 } },
       { rawInput: { ...input, TargetContent: '' } },
       { rawInput: { ...input, TargetFile: '../net.mjs' } },
+      // The text says net.mjs. The disk goes up from where the link leads.
+      { rawInput: { ...input, TargetFile: `${hunkFixture.scratch}/link/../${target.path}` } },
       { rawInput: { ...input, path: target.path } },
       { rawInput: { ...input, ReplacementChunks: [] } },
       { rawInput: { ...input, ReplacementContent: '界'.repeat(1400) } },
