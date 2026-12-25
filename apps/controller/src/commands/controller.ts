@@ -58,6 +58,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { ArtifactFiles } from '../artifacts/index.ts';
+import { Captain, captainCommand, captainMutations } from '../captain/service.ts';
 import type { ChatAdapter, ChatTurnRequest } from '../chat/adapter.ts';
 import { readAnalytics } from '../chat/analytics.ts';
 import { buildChatCatalog } from '../chat/catalog.ts';
@@ -633,6 +634,7 @@ export class Controller {
       this.googleInstallation().recover();
       this.taskOperations().recover();
       this.chat().recover();
+      this.store.transaction(() => this.captain().recover());
       this.remoteEffects().recover();
       // After the GitHub writes, so their ledger rows already read unresolved.
       this.store.transaction(() =>
@@ -918,6 +920,30 @@ export class Controller {
       turn: (input) => this.chat().oneTurn({ ...input, role: 'orchestrator' }),
     });
     return this.recipeDescriptionsRuntime;
+  }
+
+  private captainRuntime?: Captain;
+  private captain(): Captain {
+    this.captainRuntime ??= new Captain({
+      store: this.store,
+      now: this.now,
+      // shortcut: question IDs borrow a message ID's time-ordered suffix, like notes do. Upgrade:
+      // add 'cpt' to IdPrefix and to the testkit ID helper.
+      id: () => `cpt_${this.id('msg').slice(4)}`,
+      timeZone: this.timeZone,
+      families: () => this.withProfiles(() => this.chatCatalog().families),
+      select: (selection, families) => this.chatSelection(selection, [...families]),
+      localContext: (model) => this.localContext(model),
+      turn: (input) => this.chat().oneTurn({ ...input, projectId: null, role: 'ask' }),
+      send: (taskId, text, effects) =>
+        this.chat().sendMessage(
+          { taskId, text, role: 'assistant', attachments: [], files: [] },
+          effects,
+        ),
+      changed: (turnId) => this.event('captain.changed', null, 0, { turnId }),
+      settled: (family) => void this.readAndSweep(family),
+    });
+    return this.captainRuntime;
   }
 
   private recipeRunsRuntime?: RecipeRuns;
@@ -3425,6 +3451,9 @@ export class Controller {
     if (this.planProbe) native.push(this.planProbe);
     const operationClosing = this.taskOperationRuntime?.close();
     if (operationClosing) native.push(operationClosing);
+    // Before the chat service stops the turn, so its result is not written to a closing store.
+    const captainClosing = this.captainRuntime?.close();
+    if (captainClosing) native.push(captainClosing);
     const chatClosing = this.chatRuntime?.close();
     if (chatClosing) native.push(chatClosing);
     const effectsClosing = this.remoteEffectsRuntime?.close();
@@ -3599,6 +3628,8 @@ export class Controller {
     // Saved crews belong to no task. The controller checks names, the limit and the default when
     // it applies the command, and a replayed key answers from its receipt.
     if (crewsMutations.includes(command.command)) return;
+    // Captain belongs to no task. A suggestion checks its own state and the thread it names.
+    if (captainMutations.includes(command.command)) return;
     // A design system belongs to a project. A save checks its own expected version.
     if (designMutations.includes(command.command)) return;
     // A recipe belongs to a project. A save checks its own expected version, and a draft from a
@@ -4127,6 +4158,14 @@ export class Controller {
       case 'SetDefaultCrew':
       case 'ImportSavedCrews':
         return crewsCommand(this.savedCrews(), command);
+      case 'ReadCaptainSettings':
+      case 'ReadCaptain':
+      case 'SetCaptain':
+      case 'AskCaptain':
+      case 'StopCaptain':
+      case 'AnswerCaptainSuggestion':
+      case 'ClearCaptain':
+        return captainCommand(this.captain(), command, effects);
       case 'ReadChatAnalytics': {
         const analytics = readAnalytics(this.store, command.payload, this.now());
         return analytics
