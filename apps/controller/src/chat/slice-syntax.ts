@@ -12,13 +12,32 @@ const SUPPORTED = new Set(['.ts', '.mts', '.js', '.mjs', '.json']);
 
 export class SliceSyntaxError extends Error {}
 
-/** Parse only the bytes the candidate read saw. No project module, config or hook is loaded. */
-export function checkSliceSyntax(directory: string, file: CandidateHash) {
+/**
+ * Parse only the bytes the candidate read saw. No project module, config or hook is loaded. A file
+ * the gate could not read on the base either, such as one with Flow types, is not the slice's
+ * doing, so `before` gives the base's bytes and the project checks judge that file.
+ */
+export function checkSliceSyntax(
+  directory: string,
+  file: CandidateHash,
+  before: () => Buffer | null = () => null,
+) {
   const extension = extname(file.path);
   if (!SUPPORTED.has(extension)) return;
+  const large = file.bytes > SOURCE_LIMIT;
+  if (!large && readable(extension, readCandidate(directory, file))) return;
+  const old = before();
+  if (old && !readable(extension, old)) return;
   const name = JSON.stringify(file.path);
-  if (file.bytes > SOURCE_LIMIT)
-    throw new SliceSyntaxError(`${name} is larger than the syntax gate's 8 MiB file limit.`);
+  throw new SliceSyntaxError(
+    large
+      ? `${name} is larger than the syntax gate's 8 MiB file limit.`
+      : `${name} failed the ${extension === '.json' ? 'JSON' : 'module'} syntax gate.`,
+  );
+}
+
+function readCandidate(directory: string, file: CandidateHash): Buffer {
+  const name = JSON.stringify(file.path);
   const fd = openSyncNoFollow(
     join(directory, file.path),
     constants.O_RDONLY | constants.O_NONBLOCK,
@@ -41,38 +60,63 @@ export function checkSliceSyntax(directory: string, file: CandidateHash) {
     .update(bytes)
     .digest('hex');
   if (oid !== file.oid) throw new Error(`${name} changed before the syntax gate.`);
+  return bytes;
+}
+
+/** Whether the gate can read the bytes. It throws when its own parser is missing or never ends. */
+function readable(extension: string, bytes: Buffer): boolean {
+  if (bytes.length > SOURCE_LIMIT) return false;
   try {
-    let source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (extension === '.json') {
-      JSON.parse(source);
-      return;
-    }
-    if (extension === '.ts' || extension === '.mts') {
-      const { stripTypeScriptTypes } = nodeModule;
-      if (typeof stripTypeScriptTypes !== 'function')
-        throw new SliceSyntaxError('The bundled Node cannot strip TypeScript.');
-      try {
-        source = stripTypeScriptTypes(source, { mode: 'strip' });
-      } catch (error) {
-        if ((error as { code?: string }).code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') throw error;
-        source = stripTypeScriptTypes(source, { mode: 'transform' });
-      }
-    }
-    // Bare --check on a .ts path can return before parsing the module. Check plain JS on stdin.
-    const parsed = spawnSync(process.execPath, ['--check', '--input-type=module'], {
-      env: { ELECTRON_RUN_AS_NODE: '1' },
-      input: source,
-      maxBuffer: 64 * 1024,
-      timeout: 3000,
-      windowsHide: true,
-    });
-    if (parsed.error || parsed.signal)
-      throw new SliceSyntaxError('The module parser did not finish.');
-    if (parsed.status !== 0) throw new SyntaxError('Invalid module syntax.');
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (extension === '.json') return parsesJson(source);
+    if (extension === '.ts' || extension === '.mts') return parses(withoutTypes(source), 'module');
+    // A .js file can be a CommonJS module, where a top level return and sloppy mode are fine.
+    return parses(source, 'module') || (extension === '.js' && parses(source, 'commonjs'));
   } catch (error) {
     if (error instanceof SliceSyntaxError) throw error;
-    throw new SliceSyntaxError(
-      `${name} failed the ${extension === '.json' ? 'JSON' : 'module'} syntax gate.`,
-    );
+    return false;
   }
+}
+
+function withoutTypes(source: string): string {
+  const { stripTypeScriptTypes } = nodeModule;
+  if (typeof stripTypeScriptTypes !== 'function')
+    throw new SliceSyntaxError('The bundled Node cannot strip TypeScript.');
+  try {
+    return stripTypeScriptTypes(source, { mode: 'strip' });
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') throw error;
+    return stripTypeScriptTypes(source, { mode: 'transform' });
+  }
+}
+
+const COMMENTS = /("[^"\\\n]*(?:\\.[^"\\\n]*)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+const LAST_COMMAS = /("[^"\\\n]*(?:\\.[^"\\\n]*)*")|,(?=\s*[}\]])/g;
+
+/** A comment says the file is JSON with comments, as tsconfig.json is, which allows a last comma. */
+function parsesJson(source: string): boolean {
+  const bare = source.replace(COMMENTS, (_, text = ' ') => text);
+  JSON.parse(bare === source ? source : bare.replace(LAST_COMMAS, (_, text = '') => text));
+  return true;
+}
+
+/**
+ * Bare --check on a .ts path can return before parsing the module, so plain JavaScript goes on
+ * stdin. JSX and decorators are syntax a build compiles away. The parser stops at the character
+ * that opens one and can say nothing about the file, so its project checks judge it.
+ */
+function parses(source: string, type: 'module' | 'commonjs'): boolean {
+  const parsed = spawnSync(process.execPath, ['--check', `--input-type=${type}`], {
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+    input: source,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024,
+    timeout: 3000,
+    windowsHide: true,
+  });
+  if (parsed.error || parsed.signal)
+    throw new SliceSyntaxError('The module parser did not finish.');
+  if (parsed.status === 0) return true;
+  const [, line = '', indent = ''] = /^\[stdin\]:\d+\n(.*)\n(\s*)\^/m.exec(parsed.stderr) ?? [];
+  return /^(?:<(?!<)|@)/.test(line.slice(indent.length));
 }
