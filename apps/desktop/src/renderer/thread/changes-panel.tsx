@@ -33,8 +33,6 @@ const refusals: Record<string, string> = {
   'branch-exists': 'That branch already exists. Choose another name.',
   'branch-name-unsupported': BRANCH_NAME_LINE,
   'git-identity-missing': 'Set a Git name and email on this machine, then accept again.',
-  'scratch-unreadable':
-    'The scratch copy holds new links or special files, or a link from the base commit changed. Restore them, then accept again.',
   'branch-not-created': 'The branch was not created. Choose another name and try again.',
   'listing-changed': 'The changes moved since this list was read. Review the list again.',
 };

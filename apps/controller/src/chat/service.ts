@@ -152,7 +152,7 @@ import {
   git,
   type PlannedFile,
   readPlannedBlobs,
-  ScratchTooLarge,
+  ScratchUnreadable,
   scratchPlan,
   treeFromScratch,
 } from '../host/source.ts';
@@ -1799,12 +1799,7 @@ export class ChatService {
         review.currentDecisions(this.deps.store.db, task.id, base, listing),
       ));
     } catch (error) {
-      if (error instanceof ScratchTooLarge) return blocked('scratch-unreadable', error.message);
-      if (/unsupported (symlink|special file|file mode)/.test((error as Error).message))
-        return blocked(
-          'scratch-unreadable',
-          'Remove new links and special files from the scratch copy.',
-        );
+      if (error instanceof ScratchUnreadable) return blocked('scratch-unreadable', error.message);
       return blocked(
         'scratch-unreadable',
         `The scratch copy could not be compared. ${plain(error)}`,
@@ -4007,7 +4002,7 @@ export class ChatService {
           'project-folder-unavailable',
           `${PROJECT_FOLDER_UNREADABLE} Restore the folder at ${root}, then read Changes again.`,
         );
-      if (!(error instanceof ScratchTooLarge)) throw error;
+      if (!(error instanceof ScratchUnreadable)) throw error;
       // The read has no field for a cause, so one entry says why the list is empty.
       return {
         ...empty,
@@ -9013,7 +9008,7 @@ export class ChatService {
       this.unreadable.delete(taskId);
       return changes;
     } catch (error) {
-      if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
+      if (error instanceof ScratchUnreadable) this.unreadable.set(taskId, error.message);
       else this.unreadable.delete(taskId);
       return null;
     }
@@ -9064,13 +9059,13 @@ export class ChatService {
       );
       return { files, stamp: { base, tree: treeDigest(listing.candidates) }, digests };
     } catch (error) {
-      if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
+      if (error instanceof ScratchUnreadable) this.unreadable.set(taskId, error.message);
       else this.unreadable.delete(taskId);
       return { files: null, stamp: null, digests: new Map() };
     }
   }
 
-  // Why the last Changes read of a thread failed when the cause was size, for the prompts.
+  // Why the last Changes read of a thread failed when CrewKite can name the cause, for the prompts.
   private unreadable = new Map<string, string>();
 
   /**

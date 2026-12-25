@@ -79,8 +79,13 @@ const MAX_LINK_EXPANSIONS = 40;
 // BOM handling off, so a name that starts with U+FEFF keeps it.
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-/** A scratch copy holds more files than CrewKite compares. The message names that cause. */
-export class ScratchTooLarge extends Error {}
+/** A scratch copy holds something CrewKite cannot compare. The message names it for the person. */
+export class ScratchUnreadable extends Error {}
+
+const cannotRead = (what: string, path: string) =>
+  new ScratchUnreadable(
+    `${what} in the scratch copy, ${JSON.stringify(path.slice(0, 200))}, keeps CrewKite from reading the changes. Remove it or ask this thread to, then try again.`,
+  );
 
 export function git(
   directory: string,
@@ -962,9 +967,9 @@ function walkScratch<T>(
     const entries = readdirSync(directory)
       .sort()
       .map((name) => {
-        if (name.toLowerCase() === '.git') throw new Error('Scratch Git metadata is unsupported.');
         const file = join(directory, name);
         const path = relative(root, file).split('\\').join('/');
+        if (name.toLowerCase() === '.git') throw cannotRead('A Git folder', path);
         return { file, path, state: lstatSync(file) };
       })
       // Accept takes these paths from the base whatever the copy holds, so a held link the copy
@@ -975,19 +980,19 @@ function walkScratch<T>(
     );
     for (const { file, path, state } of entries) {
       if (excluded?.has(path + (state.isDirectory() ? '/' : ''))) continue;
-      if (state.isSymbolicLink()) throw new Error('Scratch contains an unsupported symlink.');
+      if (state.isSymbolicLink()) throw cannotRead('A new link', path);
       if (state.isDirectory()) {
         visit(file);
         continue;
       }
-      if (!state.isFile()) throw new Error('Scratch contains an unsupported special file.');
+      if (!state.isFile()) throw cannotRead('A special file', path);
       const fd = openSyncNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const opened = fstatSync(fd);
-        if (!opened.isFile() || opened.nlink !== 1 || opened.mode & 0o6000)
-          throw new Error('Scratch contains an unsupported file mode.');
+        if (opened.nlink !== 1) throw cannotRead('A hard link', path);
+        if (!opened.isFile() || opened.mode & 0o6000) throw cannotRead('A special file', path);
         if (files.length >= limit)
-          throw new ScratchTooLarge(
+          throw new ScratchUnreadable(
             `The scratch copy holds more than ${limit.toLocaleString('en-US')} files, the most CrewKite compares.`,
           );
         if (byteLimit !== null && opened.size + total > byteLimit)

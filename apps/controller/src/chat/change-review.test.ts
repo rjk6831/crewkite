@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import type {
@@ -375,6 +383,38 @@ test('hunk commands go through the same ownership and turn checks as discard', {
     'local-owner',
   );
   assert.deepEqual([missing.outcome, missing.reason], ['blocked', 'task-not-found']);
+});
+
+// Claim: an entry a commit cannot take, such as a link or a Git folder a turn made, never hides the
+// changes without a cause. Changes and Accept both name it, and removing it brings both back.
+test('changes and accept name the entry in the copy that keeps them from reading it', {
+  timeout: 30000,
+}, async (t) => {
+  const at = await thread(t, { 'a.txt': numbered });
+  writeFileSync(join(at.scratch, 'a.txt'), edit(numbered, { 2: 'line two' }));
+  mkdirSync(join(at.scratch, 'lib'));
+  const rows: [string, string, (file: string) => void][] = [
+    ['A Git folder', '.git', (file) => mkdirSync(file)],
+    ['A hard link', 'again.txt', (file) => linkSync(join(at.source.directory, 'a.txt'), file)],
+  ];
+  // Windows makes a link only for a person with that right.
+  if (process.platform !== 'win32')
+    rows.push(['A new link', 'lib/link.txt', (file) => symlinkSync('../a.txt', file)]);
+  for (const [what, path, make] of rows) {
+    const file = join(at.scratch, path);
+    make(file);
+    const line = `${what} in the scratch copy, "${path}", keeps CrewKite from reading the changes. Remove it or ask this thread to, then try again.`;
+    const changes = await at.page();
+    assert.deepEqual([changes.listing, changes.files[0].patch], [null, `${line}\n`]);
+    const refused = await at.run('AcceptChatChanges', { branch: 'feat/held' });
+    assert.deepEqual([refused.reason, refused.next], ['scratch-unreadable', line]);
+    rmSync(file, { recursive: true });
+  }
+  assert.deepEqual(
+    (await at.page()).files.map(({ path }) => path),
+    ['a.txt'],
+  );
+  assert.equal((await at.run('AcceptChatChanges', { branch: 'feat/held' })).outcome, 'applied');
 });
 
 // Claim: when the project folder is gone, Changes says so and names the path. Any other failed

@@ -116,7 +116,7 @@ test('source inspection bounds file metadata without running filters or reading 
   mkdirSync(special);
   if (process.platform !== 'win32') {
     execFileSync('mkfifo', [join(special, 'pipe')]);
-    assert.throws(() => readFiles(special), /unsupported|regular/);
+    assert.throws(() => readFiles(special), /special file/);
   }
   assert.equal(existsSync(canary), false);
   assert.deepEqual(readFileSync(join(source.directory, '.git', 'index')), index);
