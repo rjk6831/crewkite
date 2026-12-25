@@ -10,6 +10,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - The CLI writes JSON lines at version 27. A permission ask can now have `away` as its answer.
 - Grok gets what CrewKite writes for every turn: the brief of its role, a review's changes and criteria, the writing rules, the design system, the project notes and the paths of attached files. Before, it got my message alone, so a Grok review did not know it was one.
 - A Grok thread keeps its conversation when I pick another Grok model, after `/i-compact`, or when the client has lost the session. It used to start again with an empty memory. Grok is no longer told of thread tools it does not have.
+- My MCP servers join a Grok turn only while the thread asks for everything, as on Google. Under Allow all, a call to a server set to ask each time could run without a question. [ADR 0046](docs/adr/0046-the-persons-servers-join-a-thread-only-by-the-controllers-config.md)
 
 ## 1.1.1
 

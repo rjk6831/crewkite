@@ -2,6 +2,7 @@ import {
   type ChatFamily,
   type ChatPermissionPolicy,
   type ChatToolKind,
+  familyName,
   MCP_RESERVED_NAME,
   type McpSupply,
   mcpSecrets,
@@ -93,8 +94,8 @@ export function mcpToolAnswer(
   return mcpDecision(server.policy, server.readTools, parsed.tool, hints);
 }
 
-const GOOGLE_NOTE =
-  'Google reports a call by its kind and title, so these servers join only while the thread asks for everything and grants no kind.';
+/** Families that report a call by its kind and title and do not name the server. */
+export const UNNAMED_SERVERS = new Set<ChatFamily>(['google', 'xai']);
 const OFF_NOTE: Partial<Record<ChatFamily, string>> = {
   openai: 'The OpenAI client does not send MCP tool approvals to CrewKite yet.',
   local: 'Local runs no MCP servers.',
@@ -129,23 +130,20 @@ export class McpRegistry {
     if (turn.readOnly) return off('Review and advice turns read only.');
     const unrouted = OFF_NOTE[turn.family];
     if (unrouted) return off(unrouted);
-    // Google reports a call by its kind and title, so CrewKite cannot tell a server's call from
-    // its own. The servers join only where every call asks: the ask policy, with no kind granted.
-    if (
-      turn.family === 'google' &&
-      (turn.permissionPolicy !== 'ask' || (turn.permissionGrants?.length ?? 0) > 0)
-    )
-      return off(GOOGLE_NOTE);
+    // CrewKite cannot tell a server's call from one of the client's own on these families. The
+    // servers join only where every call asks: the ask policy, with no kind granted.
+    const unnamed = UNNAMED_SERVERS.has(turn.family);
+    if (unnamed && (turn.permissionPolicy !== 'ask' || (turn.permissionGrants?.length ?? 0) > 0))
+      return off(
+        `${familyName[turn.family]} reports a call by its kind and title, so these servers join only while the thread asks for everything and grants no kind.`,
+      );
     return {
       servers: on.map((server) => ({
         name: server.name,
         command: server.command,
         args: [...server.args, ...server.secretArgs],
         env: server.env,
-        policy:
-          turn.family === 'google'
-            ? 'ask'
-            : ceiling(chosen[server.name] as McpPolicy, turn.permissionPolicy),
+        policy: unnamed ? 'ask' : ceiling(chosen[server.name] as McpPolicy, turn.permissionPolicy),
         readTools: server.readTools,
       })),
       notes: [],
@@ -168,7 +166,7 @@ export const anthropicMcpEntries = (mcp: ThreadMcp | undefined) =>
     ]),
   );
 
-/** The Google client's `session/new` entries for the servers of a turn. */
+/** The `session/new` entries of an ACP client for the servers of a turn. */
 export const googleMcpEntries = (mcp: ThreadMcp | undefined) =>
   (mcp?.servers ?? []).map((server) => ({
     name: server.name,

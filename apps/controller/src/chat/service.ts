@@ -263,7 +263,7 @@ import {
   toolRunner,
 } from './git.ts';
 import { searchHistory } from './history-search.ts';
-import type { McpRegistry } from './mcp-servers.ts';
+import { type McpRegistry, UNNAMED_SERVERS } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
 import type { PlanInputs } from './plan.ts';
 import { laneChanges, laneCopy, laneFolder, treeDigest } from './plan-lanes.ts';
@@ -624,8 +624,8 @@ type LiveTurn = {
   scratch: string;
   /** The secret values of the person's servers this turn started, scrubbed from its result. */
   secrets: readonly string[];
-  /** A Google turn that carries the person's servers: no policy change answers any of its asks. */
-  google: boolean;
+  /** The turn carries servers its client does not name, so no policy change answers its asks. */
+  unnamedServers: boolean;
   /** Send now stopped this turn. Its queued message starts next with the stopped turn's packet. */
   steered: boolean;
   noticed: boolean;
@@ -4616,7 +4616,7 @@ export class ChatService {
       applied: { policy: 'ask', grants: [] },
       scratch: this.scratchDirectory(turn.taskId),
       secrets: [],
-      google: false,
+      unnamedServers: false,
       steered: false,
       noticed: false,
       started: false,
@@ -4728,7 +4728,8 @@ export class ChatService {
     live.applied = { policy: live.policy, grants: live.grants };
     live.scratch = request.scratch.directory;
     live.secrets = request.mcp?.secrets ?? [];
-    live.google = turn.selection.family === 'google' && (request.mcp?.servers.length ?? 0) > 0;
+    live.unnamedServers =
+      UNNAMED_SERVERS.has(turn.selection.family) && (request.mcp?.servers.length ?? 0) > 0;
     // The first turn copies the project, which takes time. Stop may have arrived meanwhile.
     if (this.closed || live.stopRequested) return stoppedResult;
     this.record(turn, live, {
@@ -5499,7 +5500,7 @@ export class ChatService {
     const { policy } = this.deps.away?.current() ? withoutCommands(day) : day;
     const call = live.calls.get(open.callId ?? '');
     const kind = permissionKind(live, open);
-    if (live.google || !kind || kind === 'other') return null;
+    if (live.unnamedServers || !kind || kind === 'other') return null;
     const words = `${open.question}\n${call?.title ?? ''}`;
     if (/\bnetwork\b/i.test(words)) return null;
     // An adapter that tracks edit targets through permission time supplies the live check.

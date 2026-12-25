@@ -4365,6 +4365,38 @@ test('a policy change leaves ambiguous and persistent-only asks with the person'
   }
 });
 
+test('a policy change answers no call of a Google or Grok turn that carries my servers', async (t) => {
+  for (const family of ['google', 'xai'] as const) {
+    const adapter = editingAdapter(['command'], { command: 'npm i' }, family);
+    const mcp = new McpRegistry();
+    const thread = standalone(t, { mcp, adapters: new Map([[family, adapter]]) });
+    const { store, service, taskId } = thread;
+    t.after(() => service.close());
+    const server = { command: 'notes-server', args: [], secretArgs: [], env: {}, readTools: [] };
+    mcp.set({ servers: [{ name: 'notes', ...server }], threads: { [taskId]: { notes: 'ask' } } });
+    store.transaction(() =>
+      service.configure({ taskId, flightMode: 'manual', permissionPolicy: 'ask' }),
+    );
+    const parked = turnReaches(thread, 'waiting-permission');
+    const idle = settles(thread);
+    thread.send('Go.', pick(family));
+    const turn = await parked;
+    const effects: (() => void)[] = [];
+    store.transaction(() => service.configure({ taskId, permissionPolicy: 'allow-all' }, effects));
+    for (const effect of effects.splice(0)) effect();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(thread.read().turns[0].state, 'waiting-permission', family);
+    store.transaction(() =>
+      service.resolvePermission(
+        { taskId, turnId: turn.id, requestId: 'edit-1', choice: 'deny' },
+        effects,
+      ),
+    );
+    for (const effect of effects) effect();
+    await idle;
+  }
+});
+
 // The person changes the flight mode or the policy while a turn waits on an ask. Each row sends
 // the changes one at a time, as the composer does. The open ask is answered when the new policy
 // covers it, and the adapter hears the narrower policy for the asks still to come.

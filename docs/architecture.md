@@ -441,7 +441,7 @@ The packaged desktop defaults to the normal controller entrypoint. A fresh works
 
 The person's own MCP servers join a turn only when the controller writes them into that turn's config ([ADR 0046](adr/0046-the-persons-servers-join-a-thread-only-by-the-controllers-config.md)). Each server is off for every thread and gets one of three policies per thread: ask each time, allow reads or allow all. A policy never goes past the thread's permission policy. Under allow reads, only the listed read tools run without asking, and a server's own annotations can only narrow that list.
 
-Each family has its own route. Anthropic gets the servers in one strict config and sends every call that is not on its allow list to the controller. Google takes them only while the thread asks for everything, so every call asks. OpenAI and Local run none. Review and advice turns are read-only and get none either. A turn that leaves a server out writes one line to its trace that says why.
+Each family has its own route. Anthropic gets the servers in one strict config and sends every call that is not on its allow list to the controller. Google and Grok take them only while the thread asks for everything, so every call asks. OpenAI and Local run none. Review and advice turns are read-only and get none either. A turn that leaves a server out writes one line to its trace that says why.
 
 Secret arguments and environment values are sealed with `safeStorage`, refused on a device with no keychain and never returned to the window. The controller removes each secret value from the turn's events and failure text. Only the desktop app supplies the servers.
 
