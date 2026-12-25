@@ -221,16 +221,23 @@ test('a package of the project is followed by the names a check calls it', () =>
     'packages/lint/src/other.ts': '',
     'packages/plugin/package.json': JSON.stringify({ name: 'eslint-plugin-acme' }),
     'packages/plugin/index.js': '',
+    'packages/config/package.json': JSON.stringify({ name: 'eslint-config-acme' }),
+    'packages/config/index.js': '',
+    'packages/preset/package.json': JSON.stringify({ name: '@acme/preset' }),
+    'packages/preset/jest-preset.js': '',
     'packages/more/package.json': JSON.stringify({
       name: 'more',
       directories: { bin: 'commands' },
     }),
     'packages/more/commands/more-checks': '',
+    'packages/bare/package.json': JSON.stringify({ bin: 'run.js' }),
+    'packages/bare/run.js': '',
     'packages/shop/package.json': JSON.stringify({ name: '@acme/shop', main: 'src/shop.ts' }),
     'packages/shop/src/shop.ts': '',
   };
   const check = ['packages/check/src/index.js'];
   const lint = ['packages/lint/src/index.ts', 'packages/lint/src/rules/no-any.ts'];
+  const acme = ['packages/config/index.js', 'packages/plugin/index.js'];
   for (const [command, paths] of [
     ['check --all', check],
     ['npx check', check],
@@ -241,11 +248,21 @@ test('a package of the project is followed by the names a check calls it', () =>
     ['node node_modules/@acme/check/src/rules.js', ['packages/check/src/rules.js']],
     ['size-it && size-all', ['packages/size/src/all.js', 'packages/size/src/cli.ts']],
     ['more-checks', ['packages/more/commands/more-checks']],
+    ['pnpm -w check --all', check],
+    ['npm exec -w packages/shop check', check],
+    ['$(npm bin)/check src', check],
+    ['node_modules\\.bin\\check.cmd src', check],
+    ['node packages/check --all', check],
+    ['cd packages/check && node .', check],
+    ['node packages/bare', ['packages/bare/run.js']],
+    ['npx --yes ./packages/check', check],
     ['node --import @acme/lint --test', lint],
-    ['eslint --plugin acme src', ['packages/plugin/index.js']],
+    ['eslint --plugin acme src', acme],
     // A package under test is what the checks judge.
     ['pnpm --filter @acme/check test', []],
     ['pnpm --filter=@acme/shop build', []],
+    ['npm -w @acme/check test', []],
+    ['prettier --check packages/shop', []],
     ['echo checked', []],
   ] as const)
     assert.deepEqual(
@@ -255,7 +272,15 @@ test('a package of the project is followed by the names a check calls it', () =>
     );
   for (const [setting, paths] of [
     ["import rules from '@acme/lint';", lint],
-    ["export default { plugins: ['acme'] };", ['packages/plugin/index.js']],
+    ["export default { plugins: ['acme'] };", acme],
+    ["export default [...compat.extends('other', 'acme')];", acme],
+    [
+      "export default { reporters: [['dot', {}], ['@acme/check/src/rules', {}]] };",
+      ['packages/check/src/rules.js'],
+    ],
+    ["export default { preset: '@acme/preset' };", ['packages/preset/jest-preset.js']],
+    ["import check from '../packages/check';", []],
+    ["import check from './packages/check';", check],
     ["export default { extends: ['plugin:@acme/lint/recommended'] };", lint],
     ["import { other } from '@acme/lint/src/other';", ['packages/lint/src/other.ts']],
     ["import { total } from 'elsewhere';", []],
@@ -265,13 +290,84 @@ test('a package of the project is followed by the names a check calls it', () =>
       paths,
       setting,
     );
-  // A script of the project may start it as a child.
-  assert.deepEqual(
-    runs({ ...files, 'scripts/all.mjs': "spawnSync('check', ['--all']); // size-it later\n" }, [
-      'node scripts/all.mjs',
-    ]),
-    [...check, 'scripts/all.mjs'],
-  );
+  // A list in YAML, a file that is one name, and a field of package.json that is one.
+  for (const [path, text] of [
+    ['.eslintrc.yml', 'root: true\nextends:\n  - other\n  - acme\nrules: {}\n'],
+    ['.prettierrc', '"acme"\n'],
+    ['package.json', '{ "prettier": "acme" }'],
+  ])
+    assert.deepEqual(runs({ ...files, [path]: text }), acme, path);
+  // A script of the project may start it as a child, by itself or in a whole command.
+  for (const [script, paths] of [
+    ["spawnSync('check', ['--all']); // size-it later", check],
+    ["execSync('npx check src');", check],
+    ['execSync("cd packages/shop && CI=1 check src");', check],
+    ['await $`pnpm -w check src`;', check],
+    ["spawnSync('node', ['--import', '@acme/lint', '--test']);", lint],
+    [
+      "spawnSync('node', ['--import', 'eslint-plugin-acme', '--test']);",
+      ['packages/plugin/index.js'],
+    ],
+    ["execSync('pnpm --filter @acme/check test');", []],
+    ["console.log('nothing here'); // check it later", []],
+    ["import { rules } from '@acme/check';", []],
+  ] as const)
+    assert.deepEqual(
+      runs({ ...files, 'scripts/all.mjs': `${script}\n` }, ['node scripts/all.mjs']),
+      [...paths, 'scripts/all.mjs'],
+      script,
+    );
+  for (const [path, text] of [
+    ['scripts/all.py', 'run("""\ncheck src\n""", shell=True)\n'],
+    ['scripts/all.rb', 'puts %x(check src)\n'],
+  ])
+    assert.deepEqual(runs({ ...files, [path]: text }, [`sh -c "./${path}"`]), [...check, path]);
+});
+
+test('a short name that a package gives its own files leads to them', () => {
+  const files = {
+    'package.json': JSON.stringify({
+      imports: {
+        '#lint': './src/lint.js',
+        '#rules/*': { types: './types/*.d.ts', default: './dist/rules/*.js' },
+        '#shared': '@acme/shared',
+        '#self': '#self',
+      },
+    }),
+    'src/lint.js': '',
+    'src/rules/no-any.ts': '',
+    'src/rules/other.ts': '',
+    'packages/shared/package.json': '{ "name": "@acme/shared", "main": "all.js" }',
+    'packages/shared/all.js': '',
+  };
+  for (const [name, paths] of [
+    ['#lint', ['src/lint.js']],
+    ['#rules/no-any', ['src/rules/no-any.ts']],
+    ['#shared', ['packages/shared/all.js']],
+    ['#self', []],
+    ['#lint/other', []],
+  ] as const) {
+    assert.deepEqual(runs({ ...files, 'eslint.config.mjs': `import it from '${name}';\n` }), paths);
+    assert.deepEqual(runs(files, [`node --import "${name}" --test`]), paths);
+  }
+});
+
+test('a recipe that hides its command still names what it runs', () => {
+  const files = {
+    'package.json': '{ "scripts": { "verify": "node src/verify.mjs" } }',
+    'packages/check/package.json': '{ "name": "acme-check", "bin": "src/index.js" }',
+    'packages/check/src/index.js': '',
+    'src/gate.mjs': '',
+    'src/gate.sh': '',
+    'src/verify.mjs': '',
+  };
+  for (const [recipe, path] of [
+    ['@node src/gate.mjs', 'src/gate.mjs'],
+    ['@./src/gate.sh', 'src/gate.sh'],
+    ['@npm run verify', 'src/verify.mjs'],
+    ['@acme-check src', 'packages/check/src/index.js'],
+  ])
+    assert.deepEqual(runs({ ...files, Makefile: `test:\n\t${recipe}\n` }), [path], recipe);
 });
 
 test('a new file that takes the place a check looks at first counts', () => {

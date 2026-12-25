@@ -30,47 +30,94 @@ const TARGETS =
   /^(?:(?:gnu)?makefile|justfile|taskfile\.ya?ml|rakefile|gulpfile\.[a-z]+|gruntfile\.[a-z]+|tox\.ini|noxfile\.py|composer\.json|turbo\.jsonc?)$/i;
 /** Settings that a test, lint or build tool loads by itself, wherever they are. */
 const SETTINGS =
-  /(?:^|\/)(?:[^/]+\.(?:config|conf|workspace|setup|preset)\.(?:[cm]?[jt]s|jsonc?)|\.(?:eslint|mocha|babel|nyc|stylelint|swc|jest)rc[^/]*|(?:pytest|tox)\.ini|setup\.cfg|pyproject\.toml|conftest\.py)$/i;
+  /(?:^|\/)(?:[^/]+\.(?:config|conf|workspace|setup|preset)\.(?:[cm]?[jt]s|jsonc?)|\.(?:eslint|mocha|babel|nyc|stylelint|swc|jest|prettier)rc[^/]*|(?:pytest|tox)\.ini|setup\.cfg|pyproject\.toml|conftest\.py)$/i;
 /** Fields of package.json that hold such settings. */
-const SETTING_FIELDS = ['jest', 'mocha', 'ava', 'nyc', 'eslintConfig', 'babel', 'stylelint'];
+const SETTING_FIELDS = [
+  'jest',
+  'mocha',
+  'ava',
+  'nyc',
+  'eslintConfig',
+  'babel',
+  'stylelint',
+  'prettier',
+];
 /** Kinds whose names are commands. A tsconfig names files too, and runs none of them. */
 const FOLLOWED =
   /(?:^|\/)[^/.]+$|(?:^|\/)dockerfile[^/]*$|\.(?:ya?ml|sh|bash|zsh|fish|ksh|ps1|psm1|bat|cmd|mk|dockerfile|py|[cm]?[jt]s|rb|pl|php|lua)$/i;
 const INSTALLED = /(?:^|\/)(?:node_modules|vendor|third_party)\//;
 
+// A recipe in a Makefile may put `@` in front of its command.
 const INTERPRETER =
-  /(?:^|[\s;&|(`"'/])(?:node(?:js)?|tsx|ts-node|bun|deno|python[\d.]*|pypy[\d.]*|ruby|perl|php|lua|sh|bash|zsh|dash|ksh|fish|pwsh|powershell|source|\.|go run|uses:|main:|pre:|post:|entrypoint:)(?:\.exe)?(?=[ \t"',[(]+([^\n;&|]{0,500}))/gm;
+  /(?:^|[\s;&|(`"'/@])(?:node(?:js)?|tsx|ts-node|bun|deno|python[\d.]*|pypy[\d.]*|ruby|perl|php|lua|sh|bash|zsh|dash|ksh|fish|pwsh|powershell|source|\.|go run|uses:|main:|pre:|post:|entrypoint:)(?:\.exe)?(?=[ \t"',[(]+([^\n;&|]{0,500}))/gm;
 /** A path at the start of a command, which runs that file. */
 const COMMAND =
-  /(?:^|[\n;&|(`]|\brun:\s*[|>]?-?)\s*(?:(?:sudo|time|env|exec|nohup|command|[A-Za-z_]\w*=\S*)\s+)*["']?((?:[\w.@*-]*\/)+[\w.@*-]+)/g;
+  /(?:^|[\n;&|(`]|\brun:\s*[|>]?-?)\s*@?(?:(?:sudo|time|env|exec|nohup|command|[A-Za-z_]\w*=\S*)\s+)*["']?((?:[\w.@*-]*\/)+[\w.@*-]+)/g;
 const MODULE = /(?:^|\s)-m\s+([\w.]+)|\bpytest\b[^\n;&|]*?\s-p[\s=]*([\w.]+)/g;
 /** What settings load: an import, and the value of a field or an option that names programs. */
 const IMPORTED = /\b(?:from|import|require(?:\.resolve)?)\s*\(?\s*["'`]([^"'`\n]+)["'`]/g;
 const LOADED =
-  /(?<![\w.])["']?(?:setup\w*|global(?:Setup|Teardown)|(?:test)?[rR]unner|(?:testE|e)nvironment|reporters?|transform|presets?|\w*[pP]lugins?|parser|processor|resolver|snapshotSerializers|provider|extends|require|loader|addopts)["']?\s*[:=]\s*(\[[^\]]{0,2000}\]|\{[^}]{0,2000}\}|[^\n,]{1,300})/g;
+  /(?<![\w.])["']?(?:setup\w*|global(?:Setup|Teardown)|(?:test)?[rR]unner|(?:testE|e)nvironment|reporters?|transform|presets?|\w*[pP]lugins?|parser|processor|resolver|snapshotSerializers|provider|extends|require|loader|addopts)["']?\s*[:=]\s*(?=\S)|\.(?:extends|plugins)(?=\()/g;
+/** Settings that are one name, as `.prettierrc` may be. */
+const WHOLE = /^\s*["']?([^\s"'{}[\]:]+)["']?\s*$/g;
 const OPTION =
-  /\s--(?:require|import|loader|config|setup[\w-]*|global-?setup|reporter|environment|plugin|preset|resolver|runner)[\s=]+["']?([^\s"';&|]+)/g;
+  /[\s"'`]--(?:require|import|loader|config|setup[\w-]*|global-?setup|reporter|environment|plugin|preset|resolver|runner)["'`,\s=]+([^\s"'`;&|]+)/g;
 const RULES = /\s--rulesdir[\s=]+["']?([^\s"';&|]+)/g;
 /** A loop that runs each file it goes through. */
 const LOOP = /\bfor\s+(\w+)\s+in\s+([^;\n]+)[;\n]([\s\S]{0,1000}?)\bdone\b/g;
 const FOLDER =
   /(?:working-directory:|(?:^|[\s;&|(])(?:cd|pushd|-C)|--(?:prefix|cwd|dir|directory|chdir))[\s=]+["']?([^\s"';&|)]+)/gm;
-/** The packages a runner goes through, which are where it works and not what it runs. */
-const FILTERS = /(?:^|\s)(?:--(?:filter|workspace|scope|project)|-[Fw])(?:=|\s+)["']?[^\s"']+/g;
+/**
+ * The packages a runner goes through, which are where it works and not what it runs. `-w` names one
+ * for npm, and for pnpm it is a switch with no name after it.
+ */
+const FILTERS =
+  /(?:^|\s)(?:--(?:filter|workspace|scope|project)|-F|-w(?<=\bnp[mx]\b[^\n;&|]{0,200}\s-w))(?:=|\s+)["']?[^\s"']+/g;
+/** A folder of the project that a package runner is given in place of a name. */
+const LINKED = /\b(?:npx|pnpx|bunx|dlx)(?:\s+-\S+)*\s+["']?(\.[^\s"';&|]*)/g;
+/** Text inside quotes. In a program, that is where a command for a child process stands. */
+const QUOTED =
+  /"""([\s\S]*?)"""|'''([\s\S]*?)'''|%x[([{]([^)\]}]*)|"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\])*)`/g;
 const RUNNER =
-  /(?:^|[\s;&|("'`])(?:npm|npx|pnpm|yarn|bun|turbo|nx|lerna|rush|moon|npm-run-all2?|run-[sp]|node\s+--run)\b([^\n;&|)]*)/gm;
+  /(?:^|[\s;&|("'`@])(?:npm|npx|pnpm|yarn|bun|turbo|nx|lerna|rush|moon|npm-run-all2?|run-[sp]|node\s+--run)\b([^\n;&|)]*)/gm;
 /** Scripts a package manager runs by itself around an install. */
 const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepublish', 'prepare', 'prepack'];
 /** A value put in while the check runs. In front of a path it is the project's folder. */
 const VALUE = /<rootDir>|\$\{\{[^}]*\}\}|\$\{[^}]*\}|\$\([^()]*\)|\$\w+|%\w+%/g;
 
 const words = (pattern: RegExp, text: string) =>
-  [...text.matchAll(pattern)].map(([, word, other]) => word ?? other);
+  [...text.matchAll(pattern)].map(([, ...found]) => found.find((word) => word !== undefined) ?? '');
 const folderOf = (path: string) => {
   const folder = posix.dirname(path);
   return folder === '.' ? '' : folder;
 };
 const stem = (path: string) => path.replace(/\.[^./]+$/, '');
+
+/** The names in what settings load: a list or a group to the bracket that closes it, or one line. */
+function loaded(text: string): string[] {
+  const found: string[] = [];
+  let read = 0;
+  for (const { 0: key, index } of text.matchAll(LOADED)) {
+    // A key inside a group stands among the names of that group already.
+    if (index < read) continue;
+    const start = index + key.length;
+    const rest = text.slice(start, start + 2000);
+    let depth = 0;
+    let end = 0;
+    if (/^[[{(]/.test(rest)) {
+      do {
+        if (/[[{(]/.test(rest[end])) depth++;
+        else if (/[\]})]/.test(rest[end])) depth--;
+        end++;
+      } while (depth && end < rest.length);
+      read = start + end;
+    }
+    // A list in YAML has one name on each line.
+    else end = /^(?:-\s[^\n]*(?:\n\s*|$))+|^[^\n,]*/.exec(rest)?.[0].length ?? 0;
+    found.push(...rest.slice(0, end).split(/[\s"'`,[\]{}()=]+/));
+  }
+  return found.filter(Boolean);
+}
 
 /** What an interpreter runs: its first plain word, and what comes right after an option. */
 function programs(rest: string): string[] {
@@ -189,8 +236,12 @@ const ROLE =
  */
 class Packages {
   private readonly names: Names;
-  private readonly programs = new Map<string, Set<string>>();
-  private readonly modules = new Map<string, { folder: string; entries: string[] }>();
+  private readonly programs = new Map<string, string[]>();
+  private readonly modules = new Map<string, { folder: string; entries: string[] }[]>();
+  /** What a package's folder starts, for a command that is given the folder. */
+  private readonly folders = new Map<string, string[]>();
+  /** The short names a package has for its own files, such as `#lint` or `#rules/*`. */
+  private readonly own: { name: RegExp; folder: string; files: string[] }[] = [];
   constructor(names: Names, manifests: ReadonlyMap<string, Fields>) {
     this.names = names;
     for (const [path, fields] of manifests) {
@@ -198,33 +249,40 @@ class Packages {
       const name = typeof fields.name === 'string' ? fields.name : null;
       const bins: [string, string][] =
         typeof fields.bin === 'string'
-          ? name
-            ? [[posix.basename(name), fields.bin]]
-            : []
+          ? [[name ? posix.basename(name) : '', fields.bin]]
           : Object.entries(fields.bin ?? {}).filter(([, file]) => typeof file === 'string');
       const [kept] = strings((fields.directories as Fields | undefined)?.bin);
       const folderOfBins = kept && names.under(posix.join(folder, kept));
       for (const file of folderOfBins || []) this.add(posix.basename(file), [file]);
+      const started: string[] = [];
       for (const [command, file] of bins) {
         const files = this.files(folder, file);
+        started.push(...files);
         this.add(command, files);
         if (name) this.add(name, files);
       }
-      if (!name) continue;
       const written = [fields.main, fields.module, fields.exports].flatMap(strings);
-      const entries = (written.length ? written : ['index']).flatMap((file) =>
+      const entries = [...(written.length ? written : ['index']), 'jest-preset'].flatMap((file) =>
         this.files(folder, file),
       );
-      this.modules.set(name, { folder, entries });
-      const short = name.replace(ROLE, '$1').replace(/\/$/, '');
-      if (short && !this.modules.has(short)) this.modules.set(short, { folder, entries });
+      this.folders.set(folder || '.', [...started, ...entries]);
+      for (const [alias, target] of Object.entries(fields.imports ?? {})) {
+        const pattern = alias.split('*').map((part) => part.replace(/[^\w/]/g, '\\$&'));
+        this.own.push({
+          name: new RegExp(`^${pattern.join('(.+)')}$`),
+          folder,
+          files: strings(target),
+        });
+      }
+      if (!name) continue;
+      for (const known of new Set([name, name.replace(ROLE, '$1').replace(/\/$/, '')]))
+        this.modules.set(known, [...(this.modules.get(known) ?? []), { folder, entries }]);
     }
   }
 
   private add(name: string, files: readonly string[]) {
-    const known = this.programs.get(name) ?? new Set();
-    for (const file of files) known.add(file);
-    this.programs.set(name, known);
+    if (!name) return;
+    this.programs.set(name, [...(this.programs.get(name) ?? []), ...files]);
   }
 
   /** The file a manifest names, or the source it is built from. */
@@ -240,29 +298,64 @@ class Packages {
 
   /** The files behind a command, or behind a package that a runner such as npx is given. */
   program(word: string): readonly string[] {
-    return [...(this.programs.get(installed(word)) ?? [])];
+    const name = installed(word);
+    return this.programs.get(name) ?? this.programs.get(name.replace(/^-?@-?/, '')) ?? [];
+  }
+
+  /** What a command starts when it is given the folder of a package. */
+  folder(word: string, folders: readonly string[]): string[] {
+    const path = asPath(word) ?? word;
+    if (!path) return [];
+    return folders.flatMap(
+      (folder) => this.folders.get(posix.join(folder, path).replace(/(?<=.)\/$/, '')) ?? [],
+    );
   }
 
   /** What an import of one of these packages reads, by its name or by a path inside it. */
   module(word: string): string[] {
+    if (word.startsWith('#'))
+      return this.own.flatMap(({ name, folder, files }) => {
+        const found = name.exec(word);
+        return found
+          ? files.flatMap((file) =>
+              file.startsWith('.')
+                ? this.files(folder, file.replaceAll('*', found[1] ?? ''))
+                : file.startsWith('#')
+                  ? []
+                  : this.module(file),
+            )
+          : [];
+      });
     const name = installed(word).replace(/^plugin:/, '');
     for (let end = name.length; end > 0; end = name.lastIndexOf('/', end - 1)) {
       const found = this.modules.get(name.slice(0, end));
       if (!found) continue;
-      const inside = this.names.exact(posix.join(found.folder, name.slice(end + 1)));
-      return inside.length && end < name.length ? inside : found.entries;
+      const inside =
+        end < name.length
+          ? found.flatMap(({ folder }) => this.names.exact(posix.join(folder, name.slice(end + 1))))
+          : [];
+      return inside.length ? inside : found.flatMap(({ entries }) => entries);
     }
     return [];
   }
 }
-/** The name in a path into node_modules, or in a word with a version such as `acme-check@2`. */
+/**
+ * The name in a path into node_modules, in one that starts where a value is put in, such as
+ * `$(npm bin)/acme-check`, or in a word with a version such as `acme-check@2`.
+ */
 const installed = (word: string) =>
   word
-    .replace(/^.*\bnode_modules\/(?:\.bin\/)?/, '')
+    .replace(/^(?:.*\bnode_modules\/(?:\.bin\/)?|.*\/\.bin\/|\*\/)/, '')
     .replace(/(?<=[^/])@[^@/]*$/, '')
     .replace(/\.cmd$/, '');
 
-type Text = { text: string; folder: string; kind: 'commands' | 'source' | 'settings' };
+type Text = {
+  text: string;
+  folder: string;
+  kind: 'commands' | 'source' | 'settings';
+  /** Written in a language where a command stands in quotes, as settings may be too. */
+  quoted?: boolean;
+};
 
 /** The scripts of every package.json by name, and the settings of tools that it holds. */
 function packagePrograms(manifests: ReadonlyMap<string, Fields>) {
@@ -347,7 +440,7 @@ export function checkFiles(
       follow(path);
     }
   };
-  const read = ({ text, folder, kind }: Text) => {
+  const read = ({ text, folder, kind, quoted }: Text) => {
     const source = kind === 'source';
     const plain = text.replace(VALUE, '*');
     const named = words(FOLDER, plain).flatMap((word) => asPath(word) ?? []);
@@ -358,31 +451,47 @@ export function checkFiles(
     const run = [
       ...words(INTERPRETER, plain).flatMap(programs),
       ...words(MODULE, plain).map((name) => name.replaceAll('.', '/')),
-    ];
-    // A command of a package of the project. In source it stands as text of its own, for a spawn.
-    const called = source
-      ? words(/["'`]([\w@][\w@./-]*)["'`]/g, plain)
-      : plain.replace(FILTERS, ' ').split(/[\s;&|()"'`=,<>[\]{}]+/);
-    for (const word of new Set(called)) take(packages.program(word));
-    if (!source) for (const word of new Set(run)) take(packages.module(word));
-    // Source holds prose and names of its own, so a bare word there is no program.
-    for (const word of new Set(source ? run.filter((word) => /[/.]/.test(word)) : run))
-      take([...names.find(word, folders, true), ...names.matching(word, folders)]);
+      ...words(LINKED, plain),
+      // Source holds prose and names of its own, so a bare word there is no program.
+    ].filter((word) => !source || /[/.]/.test(word));
+    // A command of a package of the project. What a program imports stands in quotes and is none.
+    const withoutImports = plain.replace(IMPORTED, ' ');
+    const called = quoted
+      ? [
+          ...words(QUOTED, withoutImports),
+          ...words(/["'`]([\w@][\w@./-]*)/g, withoutImports),
+          ...(plain.match(RUNNER) ?? []),
+        ]
+      : [plain];
+    for (const word of new Set(
+      called.flatMap((part) => part.replace(FILTERS, ' ').split(/[\s;&|()"'`=,<>[\]{}\\]+/)),
+    ))
+      take(packages.program(word));
+    for (const word of new Set([...run, ...words(OPTION, plain)]))
+      take([
+        ...names.find(word, folders, true),
+        ...names.matching(word, folders),
+        ...packages.module(word),
+        ...packages.folder(word, folders),
+      ]);
     if (!source)
       for (const word of new Set(words(COMMAND, plain)))
         take([...names.find(word, folders, false), ...names.matching(word, folders)]);
     if (kind === 'settings')
       for (const word of new Set([
         ...words(IMPORTED, plain),
-        ...words(LOADED, plain).flatMap((value) => value.split(/[\s"'`,[\]{}()=]+/)),
+        ...words(WHOLE, plain),
+        ...loaded(plain),
       ])) {
-        take([...names.find(word, [folder], true), ...packages.module(word)]);
+        take([
+          ...names.find(word, [folder], true),
+          ...packages.module(word),
+          ...packages.folder(word, [folder]),
+        ]);
         if (/^\w+(?:\.\w+)+$/.test(word))
           take(names.find(word.replaceAll('.', '/'), [folder], true));
       }
     if (!source) {
-      for (const word of words(OPTION, plain))
-        take([...names.find(word, folders, true), ...packages.module(word)]);
       for (const word of words(RULES, plain)) take(names.under(asPath(word) ?? 'none'));
       for (const word of looped(text))
         take([...names.find(word, folders, false), ...names.matching(word, folders)]);
@@ -422,6 +531,7 @@ export function checkFiles(
         text,
         folder: folderOf(path),
         kind: SETTINGS.test(path) ? 'settings' : isSource(path) ? 'source' : 'commands',
+        quoted: isSource(path),
       });
   }
 }
