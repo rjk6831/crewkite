@@ -50,7 +50,7 @@ Quit CrewKite and its controller. Back up the [platform state root](distribution
 
 On first open, 1.1.0 upgrades schema 34 to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
 
-Scripts reading [CLI JSON lines](../apps/cli/README.md) need to handle version 26. Version 1.0.0 wrote version 21.
+Scripts reading [CLI JSON lines](../apps/cli/README.md) need to handle version 27. Version 1.1.0 wrote version 26 and version 1.0.0 wrote version 21.
 
 ## Upgrade from 0.4.0
 
