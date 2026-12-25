@@ -17,6 +17,7 @@ import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
 import { programName, writeProgram } from '@crewkite/testkit/program';
 import type { Grok106Case } from '../../../../../packages/testkit/src/providers/grok-106-peer.ts';
 import type { ChatTurnRequest } from '../../chat/adapter.ts';
+import { turnNotesBlock } from '../../chat/prompt.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import type { AcpSpawn } from '../google/acp/client.ts';
@@ -261,6 +262,77 @@ test('a limit after a recovered session/load failure ends as a usage limit in th
   assert.equal(run.result.failure?.kind, 'usage-limit');
   assert.equal(run.result.failure?.providerMessage, 'rate limit exceeded');
   assert.doesNotMatch(JSON.stringify(run.result.failure), /Session not found/);
+});
+
+const saved: ChatTurnRequest['session'] = {
+  family: 'xai',
+  sessionId: 'saved',
+  model: 'grok-4.7',
+  updatedAt: '2026-12-13T00:00:00.000Z',
+};
+/** The text Grok got as its message. */
+const prompted = (frames: Frame[]) => {
+  const sent = frames.find((frame) => frame.method === 'session/prompt')?.params?.prompt;
+  return ((sent ?? []) as { text: string }[]).map((block) => block.text).join('\n\n');
+};
+
+test('a new Grok session reads the instructions once, and a resumed one gets the message alone', async () => {
+  const notes = turnNotesBlock(['Use tabs.'], undefined);
+  const patch: Partial<ChatTurnRequest> = {
+    role: 'reviewer',
+    prompt: `${notes}\n\nReview this.`,
+    systemContext: 'You review the changes.',
+    history: [
+      { role: 'user', text: 'Add a total.' },
+      { role: 'assistant', text: 'Added it.' },
+    ],
+  };
+  const server = { command: 'notes-server', args: [], env: {}, policy: 'ask', readTools: [] };
+  // Grok has no thread tools, and the servers the person turned on do not depend on them.
+  const fresh = await turn('turn', {
+    ...patch,
+    threadTools: false,
+    mcp: { servers: [{ name: 'notes', ...server }], notes: [], secrets: [] },
+  } as Partial<ChatTurnRequest>);
+  const opened = fresh.frames.find((frame) => frame.method === 'session/new')?.params;
+  assert.deepEqual(opened?.mcpServers, [
+    { name: 'notes', command: 'notes-server', args: [], env: [] },
+  ]);
+  assert.equal(prompted(fresh.frames), `You review the changes.\n\n${notes}\n\nReview this.`);
+
+  const resumed = await turn('resumed', { ...patch, session: saved });
+  assert.equal(methods(resumed.frames).includes('session/new'), false);
+  assert.equal(prompted(resumed.frames), `${notes}\n\nReview this.`);
+
+  // The saved session is gone, so the new one reads the conversation, and its instructions already
+  // hold the notes the message carried for the old one.
+  const lost = await turn('turn', { ...patch, session: saved });
+  assert.equal(
+    prompted(lost.frames),
+    'You review the changes.\n\nEarlier in this conversation:\n\nUser: Add a total.\n\nAssistant: Added it.\n\nReview this.',
+  );
+  assert.ok(
+    lost.events.some(
+      (event) => event.type === 'provider.notice' && /could not be resumed/.test(event.message),
+    ),
+  );
+});
+
+test('Grok gets the path of each file attached to the message', async () => {
+  const file = (id: string, name: string) => ({
+    attachment: { id, name, mimeType: 'image/png', bytes: 2048 },
+    path: `/home/files/${id}`,
+  });
+  const run = await turn('turn', {
+    files: [file('art_1', 'screen.png'), { ...file('art_2', 'old.png'), earlier: true }],
+  } as Partial<ChatTurnRequest>);
+  const text = prompted(run.frames);
+  assert.match(
+    text,
+    /Files attached to this message:\nscreen\.png, image\/png, [^\n]*Path: \/home\/files\/art_1$/,
+  );
+  // The packet from the controller lists the files of earlier messages.
+  assert.doesNotMatch(text, /old\.png/);
 });
 
 test('with credit spending off and no listed model, neither set_model nor the prompt is sent', async () => {

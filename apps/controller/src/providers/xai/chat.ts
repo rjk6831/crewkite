@@ -12,6 +12,7 @@ import {
 } from '../../chat/adapter.ts';
 import { CallTrail, dependencyReadAllowed } from '../../chat/dependency-read.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
+import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
 import { inScratch } from '../../chat/read-only-command.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
@@ -23,6 +24,7 @@ import {
   startAcpProcess,
   type XaiClientIdentity,
 } from '../google/acp/client.ts';
+import { historyBlock } from '../google/chat.ts';
 import { permissionDetail } from '../google/permission-detail.ts';
 import {
   planWait,
@@ -637,8 +639,7 @@ export function xaiChatAdapter(deps: {
                     }),
                   );
                 await live.request('authenticate', { methodId });
-                const mcpServers =
-                  request.threadTools === false ? [] : googleMcpEntries(request.mcp);
+                const mcpServers = googleMcpEntries(request.mcp);
                 const prior = request.session?.family === 'xai' ? request.session : null;
                 let offered: string[] | undefined;
                 if (prior && opened.agentCapabilities?.loadSession) {
@@ -666,7 +667,16 @@ export function xaiChatAdapter(deps: {
                   offered ??
                   opened._meta?.modelState?.availableModels?.map((model) => model.modelId) ??
                   (sessionId ? saved : []);
-                if (!sessionId) {
+                const fresh = !sessionId;
+                if (fresh && prior)
+                  send({
+                    type: 'provider.notice',
+                    turnId: request.turnId,
+                    level: 'warning',
+                    message: 'Previous session could not be resumed; started a new one.',
+                    trace: true,
+                  });
+                if (fresh) {
                   const session = sessionReply.parse(
                     await live.request('session/new', { cwd: scratch, mcpServers }),
                   );
@@ -699,11 +709,24 @@ export function xaiChatAdapter(deps: {
                   sessionId,
                   modelId: request.selection.model,
                 });
+                // A new session reads the instructions in front of its first message. One that takes
+                // the place of a lost session reads the conversation too, and its instructions hold
+                // the notes the message carried for the old one.
+                const text = [
+                  ...(fresh ? [request.systemContext] : []),
+                  ...(fresh && prior ? [historyBlock(request.history)] : []),
+                  fresh && prior ? stripTurnNotes(request.prompt) : request.prompt,
+                  attachedSection(
+                    (request.files ?? [])
+                      .filter((file) => !file.earlier)
+                      .map((file) => attachedLine(file.attachment, `Path: ${file.path}`)),
+                  ),
+                ];
                 let reply: unknown;
                 try {
                   reply = await live.request('session/prompt', {
                     sessionId,
-                    prompt: [{ type: 'text', text: request.prompt }],
+                    prompt: [{ type: 'text', text: text.filter(Boolean).join('\n\n') }],
                   });
                 } catch (error) {
                   promptWords =

@@ -413,7 +413,7 @@ function tapFaults(connection: AcpConnection) {
 }
 
 /** The most recent exchanges, newest first into a fixed budget, for a session that is gone. */
-function historyBlock(history: readonly ChatHistoryEntry[]) {
+export function historyBlock(history: readonly ChatHistoryEntry[]) {
   const picked: string[] = [];
   let size = 0;
   for (const entry of [...history].reverse()) {

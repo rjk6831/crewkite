@@ -688,9 +688,12 @@ const EARLIER_FILES = 32;
 const EARLIER_FILE_LINE_BYTES = 8 * 1024;
 const PACKET_ENTRY_CHARACTERS = 8000;
 const isGoogleApi = (turn: ChatTurn) => turn.selection.family === 'google' && !!turn.connectionId;
+// Routes that take no thread tools. Grok asks about every call to a server, so it could only use
+// them by asking the person each time.
+const withoutThreadTools = (turn: ChatTurn) => isGoogleApi(turn) || turn.selection.family === 'xai';
 // Families whose client keeps a native session between turns. Local rebuilds each turn from the
 // thread's history, so it never falls behind the thread.
-const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google']);
+const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google', 'xai']);
 // Tool calls listed per turn in a delta packet.
 const DELTA_TOOL_LINES = 50;
 // What the scratch copy held when a family's session last saw the thread, per changed path.
@@ -4736,7 +4739,11 @@ export class ChatService {
       effort: turn.selection.effort,
       role: turn.role,
     });
-    if (request.threadTools === false && turn.selection.family !== 'local' && !isGoogleApi(turn))
+    if (
+      request.threadTools === false &&
+      turn.selection.family !== 'local' &&
+      !withoutThreadTools(turn)
+    )
       this.toolsDown(turn, live);
     for (const message of request.mcp?.notes ?? [])
       this.record(turn, live, {
@@ -4911,7 +4918,8 @@ export class ChatService {
     // One answer per turn. The packet, the client's MCP config and the notice all follow it.
     // Local reads the thread through functions, and its adapter drops the line when it has no reader.
     const threadTools =
-      !googleApi && (family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.());
+      !withoutThreadTools(turn) &&
+      (family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.());
     const pending = turn.handoffFrom ? this.pendingHandoff(task.id) : null;
     let reason: HandoffReason =
       pending?.reason ?? (asked ? 'ask' : planning ? 'plan' : rerun ? 'rerun' : 'manual');
@@ -4992,10 +5000,10 @@ export class ChatService {
         .run(canonicalJson(value), value.id);
     }
     let turnNotes = session ? turnNotesBlock(notes, session.notesDigest) : '';
-    // Anthropic and Google resume without the system context, so the rules and the design brief go
-    // in front of the message. An Anthropic or Google client can compact a long session and drop
-    // its first message, and the controller does not track when that happens.
-    if (section && session && (family === 'anthropic' || family === 'google'))
+    // Every client but OpenAI's resumes without the system context, so the rules and the design
+    // brief go in front of the message. Such a client can compact a long session and drop its first
+    // message, and the controller does not track when that happens.
+    if (section && session && family !== 'openai' && RESUMING.has(family))
       turnNotes = [turnRulesBlock(section), turnNotes].filter(Boolean).join('\n\n');
     // The thread is the source of truth. A resumed session hears what happened since it last ran,
     // and a session that fell too far behind gives way to a new one with the full packet. Send now

@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
  * billing-changed: `_x.ai/billing` answers with a shape this app does not know.
  * ask-edit, ask-command: the prompt asks before an edit in the session folder, or a command, and
  * reports the answer in its reply.
+ * resumed: session/load opens the saved session.
  * lost-limit: session/load fails, session/new works and session/prompt hits a rate limit.
  * no-models: initialize and session/new list no models.
  * billing-silent: `_x.ai/billing` gets no reply and the pipe stays open.
@@ -38,6 +39,7 @@ export const grok106Cases = [
   'billing-changed',
   'ask-edit',
   'ask-command',
+  'resumed',
   'lost-limit',
   'no-models',
   'billing-silent',
@@ -223,7 +225,8 @@ export function runGrok106Peer(scenario: Grok106Case) {
             : { config: { creditsUsed: '27%' } },
         );
       } else if (message.method === 'session/load') {
-        if (scenario === 'lost-limit') error(-32602, 'Session not found');
+        if (scenario === 'resumed') result({ models });
+        else if (scenario === 'lost-limit') error(-32602, 'Session not found');
         else error(-32601, 'Method not found');
       } else if (message.method === 'session/new') {
         cwd = String(message.params?.cwd ?? '');
