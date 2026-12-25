@@ -57,8 +57,14 @@ export type LandingAccept = {
   checks: readonly ChatCheck[];
   /** The commit the landing's own branch holds, when this change goes on top of it. */
   extend: string | null;
-  /** Reads the commit Accept would write. An answer keeps the change for the person. */
-  judge: (read: { repository: string; commit: string }) => string | null;
+  /**
+   * Reads the commit Accept would write. `held` keeps the change for the person. `first` names a
+   * step the landing takes before it asks again, and leaves no attempt behind.
+   */
+  judge: (read: {
+    repository: string;
+    commit: string;
+  }) => { held: string } | { first: string } | null;
 };
 
 export type LandingAccepted = { attempt: AcceptanceAttempt } | { refused: string; reason: string };

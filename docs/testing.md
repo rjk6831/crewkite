@@ -801,6 +801,21 @@ These tests protect [ADR 0084](adr/0084-a-thread-keeps-the-account-it-has-used.m
 - "the accounts a thread keeps come from its turns" in `apps/desktop/src/renderer/settings/connection-view.test.ts` checks what the chip and the Crew tab show as fixed.
 - "thread new --account 2 puts the thread on set 2 before its first message" in `apps/cli/src/chat/connections.test.ts` checks the order of the commands and that the model comes from that set.
 
+## Landing (2026-12-25)
+
+These tests protect [ADR 0087](adr/0087-a-change-lands-without-me-only-inside-rules-i-saved.md). The service tests run a real chat service, a real SQLite file, real Git and real check processes. The provider is scripted. GitHub is a bare repository behind a small `gh` program that answers from a file, and it does the merge itself, so a test can read what reached the base.
+
+- `apps/controller/src/landing/change.test.ts` reads commits built to mislead a reader: lines that look like a patch, links, mode changes, moved files and bytes that are not text.
+- `gate.test.ts` beside it is a table for each rule: the paths that always wait, secrets by kind, hidden characters, tests that were weakened, and the project's own paths.
+- `service.test.ts` takes one change through each level. It checks that the commit that was reviewed and checked is the commit GitHub merges, that a red check on the base pauses the project, and that Undo leaves in a push that reached the base right before the merge.
+- `service-hostile.test.ts` plays a model or a repository that wants through: a change to its own checks with a clean review, a planted key, a title that would ping an account or skip the checks, and a job log that gives orders.
+- `service-repairs.test.ts` covers the loop and what ends it: failed checks here and on GitHub, a base that moves or conflicts, open findings, and a provider below the usage kept.
+- `service-stops.test.ts` stops a landing while it waits on GitHub and right before the merge. It also covers a pause, a changed rule, a message from the person, a commit someone else pushed, a GitHub that does not answer, and a restart.
+- "a landing counts every check and every request for changes" in `apps/controller/src/github/effects.test.ts` checks two workflows that share a check name and a list that GitHub cut short.
+- `packages/contracts/src/landing.test.ts` checks that every edit that lets more through counts as looser. `apps/cli/src/chat/landing.test.ts` checks that a level that merges needs `--confirm`.
+
+They cannot show that a live GitHub repository answers as the pretend one does, or how often a live review misses a bad change.
+
 ## Live acceptance walk (2026-12-12)
 
 Seven tests in `apps/cli/src/chat/acceptance.test.ts` protect `crewkite acceptance`, which walks the live checks in [Live acceptance](live-acceptance.md). They run the command against scripted peers. They sign in to nothing, read no credential store and use no network.

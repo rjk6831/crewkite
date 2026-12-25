@@ -144,7 +144,6 @@ type Memory = {
 };
 
 type Hold = Pick<Landing, 'reason'> & Partial<Pick<Landing, 'findings'>>;
-const REVIEW_AGAIN = 'review-again';
 const UNCOUNTED =
   'The review of these files did not end with a count of findings, or the copy was too large to date it. Read it in the thread.';
 
@@ -628,25 +627,18 @@ export class LandingService {
     const writers = this.writers(landing, facts);
     const memory = this.remember(id);
     const { review } = facts;
-    if (review?.findings)
-      return this.repair(landing, facts, writers, {
-        kind: 'fix',
-        brief: reviewBrief(review.text),
-        why: `The review left ${review.findings} open ${review.findings === 1 ? 'finding' : 'findings'}`,
-      });
     const waiting = facts.thread.pendingMerge;
     const joins = waiting !== undefined && waiting !== null && waiting.target === landing.branch;
     const carried = joins && !waiting.paths.length ? memory.reviewed : undefined;
-    if (!review && !carried) {
-      // A review of these files that left no usable answer would leave none a second time.
-      if (memory.asked === facts.copy.stamp.tree)
-        return this.end(id, 'held', { reason: UNCOUNTED });
-      return this.repair(landing, facts, writers, {
-        kind: 'review',
-        why: 'No review covers these exact files',
-      });
-    }
-    if (review && policy.reviewer === 'other-family' && writers.has(review.family))
+    // A review of these files that left no usable answer would leave none a second time.
+    if (!review && !carried && memory.asked === facts.copy.stamp.tree)
+      return this.end(id, 'held', { reason: UNCOUNTED });
+    if (
+      review &&
+      !review.findings &&
+      policy.reviewer === 'other-family' &&
+      writers.has(review.family)
+    )
       return this.end(id, 'held', {
         reason: `${familyName[review.family]} reviewed this and also wrote part of it. The rules want a reviewer from another provider.`,
       });
@@ -654,6 +646,7 @@ export class LandingService {
     const branch = landing.branch ?? landingBranch(landing.title, id);
     let findings: Landing['findings'] = [];
     let measured = { files: 0, lines: 0, digest: '' };
+    let first: (LandingStep & { why: string }) | undefined;
     const accepted = threads.landingAccept(landing.taskId, this.deps.identity(), {
       branch,
       ...(joins
@@ -671,7 +664,6 @@ export class LandingService {
         const change = readChange(repository, from.commit, commit);
         const digest = changeDigest(change);
         measured = { files: change.files.length, lines: change.lines, digest };
-        if (!review && digest !== carried) return REVIEW_AGAIN;
         const items = [...facts.checks, ...checks];
         const judged = judgeChange({
           change,
@@ -682,17 +674,29 @@ export class LandingService {
           ),
           side: (oid) => sideText(repository, oid),
         });
-        if (!judged.findings.length) return null;
-        findings = judged.findings;
-        return heldLine(judged.findings, judged.more);
+        // What the rules keep for the person costs no turn, so they come before the review.
+        if (judged.findings.length) {
+          findings = judged.findings;
+          return { held: heldLine(judged.findings, judged.more) };
+        }
+        if (review?.findings)
+          first = {
+            kind: 'fix',
+            brief: reviewBrief(review.text),
+            why: `The review left ${review.findings} open ${review.findings === 1 ? 'finding' : 'findings'}`,
+          };
+        else if (!review && digest !== carried)
+          first = {
+            kind: 'review',
+            why: carried
+              ? 'Taking the base in changed what the review read'
+              : 'No review covers these exact files',
+          };
+        return first ? { first: first.why } : null;
       },
     });
     if ('refused' in accepted) {
-      if (accepted.refused === REVIEW_AGAIN)
-        return this.repair(landing, facts, writers, {
-          kind: 'review',
-          why: 'Taking the base in changed what the review read',
-        });
+      if (first) return this.repair(landing, facts, writers, first);
       return this.end(id, 'held', { reason: accepted.refused, findings });
     }
     memory.attempt = accepted.attempt.id;

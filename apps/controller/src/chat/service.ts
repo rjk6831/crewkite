@@ -1932,15 +1932,19 @@ export class ChatService {
       );
     }
     if (landing) {
-      let held: string | null;
+      let judged: ReturnType<LandingAccept['judge']>;
       try {
-        held = landing.judge({ repository, commit: prepared.commitOid });
+        judged = landing.judge({ repository, commit: prepared.commitOid });
       } catch (error) {
-        held = `The change could not be read whole. ${plain(error)}`;
+        judged = { held: `The change could not be read whole. ${plain(error)}` };
       }
-      if (held) {
+      if (judged && 'first' in judged) {
+        rmSync(repository, { recursive: true, force: true });
+        return blocked('landing-not-ready', judged.first);
+      }
+      if (judged) {
         const refused = { ...attempt, refusal: 'landing-held' as const };
-        const words = held;
+        const words = judged.held;
         return this.refuseAt(refused, repository, () => blocked('landing-held', words));
       }
     }

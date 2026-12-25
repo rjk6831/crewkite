@@ -180,6 +180,26 @@ test('praise with no count of findings starts nothing, and a landing asks for on
   assert.deepEqual(w.writes(), []);
 });
 
+test('a change the rules keep for the person spends no review first', { timeout }, async (t) => {
+  const w = await landingWorld(t, {
+    builder: [writes({ 'src/total.mjs': SUM, Dockerfile: 'FROM scratch\n' })],
+    reviewer: [says('Looks good to me.')],
+  });
+  const stopped = w.thread(({ crewChain }) => crewChain?.step === 'stopped');
+  w.send('Sum the order.');
+  await stopped;
+  const asked = w.anthropic.requests.length;
+  const end = w.ended();
+  assert.equal(w.command('StartLanding', { taskId: w.taskId }).outcome, 'applied');
+  const landing = await end;
+  assert.deepEqual(
+    landing.findings.map(({ rule }) => rule),
+    ['deploy'],
+  );
+  assert.equal(landing.repairs, 0);
+  assert.equal(w.anthropic.requests.length, asked);
+});
+
 test('time and the count of merges per day both end a landing', { timeout }, async (t) => {
   const slow = await landingWorld(t, {
     builder: [writes({ 'src/total.mjs': SUM })],
