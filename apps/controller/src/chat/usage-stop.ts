@@ -122,6 +122,10 @@ export function stopWhy(verdict: Verdict, setting: StopSetting): string {
     : `CrewKite has no current usage reading for ${name}, and ${stop} waits for one.`;
 }
 
+/** The same for a provider that itself reported its limit, whatever the last reading says. */
+export const limitWhy = (setting: StopSetting) =>
+  `${familyName[setting.stop.family]} reached its usage limit, past the stop for ${setting.scope} at ${setting.stop.left}% left.`;
+
 /** The line a pause writes in a thread. */
 export const pauseLine = (family: MeteredFamily) =>
   `Paused. No new turn starts on ${familyName[family]}. Lower or clear the stop in Crew, switch provider, or run it when the window resets.`;
