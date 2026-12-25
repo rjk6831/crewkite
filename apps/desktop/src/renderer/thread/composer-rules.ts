@@ -8,6 +8,10 @@ export function canSend(input: {
   return !input.blocked && !input.adding && (input.text.trim() !== '' || input.files > 0);
 }
 
+/** The box after a send failed: the message, then whatever the person typed while it was going. */
+export const unsentText = (sent: string, typed: string) =>
+  [sent, typed].filter((text) => text.trim() !== '').join('\n\n');
+
 export type Shortcut =
   | 'stop-turn'
   | 'new-thread'

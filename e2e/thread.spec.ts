@@ -475,6 +475,19 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await page.setViewportSize({ width: 1440, height: 900 });
     });
 
+    await test.step('a refused message is still in the box after a visit to another thread', async () => {
+      const refused = 'a'.repeat(CHAT_MESSAGE_TEXT_MAX + 1);
+      await message.fill(refused);
+      await send.click();
+      await expect(page.locator('.th-note[role="status"]')).toContainText('Shorten the message');
+      await expect(message).toHaveValue(refused);
+      await page.getByLabel('New thread', { exact: true }).click();
+      await expect(message).toHaveValue('');
+      await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
+      await expect(message).toHaveValue(refused);
+      await message.fill('');
+    });
+
     await test.step('the composer names the orchestrator that answers in Glide', async () => {
       await page.locator('.th-flight').click();
       const choose = async (name: string, option: string) => {
