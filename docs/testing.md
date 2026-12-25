@@ -722,12 +722,13 @@ The loop's own tests in `start-rule.test.ts` and `scheduler.test.ts` run on the 
 
 ## A limit in the middle of a plan step (2026-12-25)
 
-Eleven tests protect [Proposed ADR 0089](adr/0089-a-step-a-limit-cut-short-moves-to-the-next-provider.md). Nine are in `apps/controller/src/chat/slice-limit.test.ts`. Each one builds the chat service on real SQLite and a real Git repository, runs a plan in Glide and plays every provider from a script that writes into the slice's copy and then reports a usage limit. None reaches a provider client or the network, and none shows how a live client words its limit.
+Twelve tests protect [Proposed ADR 0089](adr/0089-a-step-a-limit-cut-short-moves-to-the-next-provider.md). Ten are in `apps/controller/src/chat/slice-limit.test.ts`. Each one builds the chat service on real SQLite and a real Git repository, runs a plan in Glide and plays every provider from a script that writes into the slice's copy and then reports a usage limit. None reaches a provider client or the network, and none shows how a live client words its limit.
 
 - "the next provider finishes a build that a limit cut short" checks the copy the second turn starts from, the files its brief names, the thread's line and the merged result, with no second run from the card.
 - "a build with nothing written starts over on the next provider" checks that the second brief names no earlier edits and the copy is fresh.
 - "a cut step stays where it is when the person ruled the move out" is a table: automatic handoff off, a message that rules OpenAI out, and a builder on an API connection. Each one ends with the slice failed, no turn on another provider and the line that says how to go on.
 - "a slice never goes back to a provider that ran out on it" has two providers run out on one slice. The third finishes it from the edits of both, a later step of that slice goes straight there, and the next slice still starts on its own provider.
+- "a later step on another model of a provider that ran out still opens there" gives the reviewer a second model on the provider that ran out. The review opens on it, and moves on when that model is out too.
 - "a cut review and a cut fix keep the findings they work from" and "a cut fix passes the failing check on" read the brief the second provider gets and compare it with the first one's findings or check output.
 - "the next provider finishes a merge that a limit cut short" cuts the conflict turn after it wrote two files, one of them left with a conflict marker, and checks the merged files and that the slice's record counts what both turns wrote.
 - "a step waits for a busy taker" holds the taker on another slice, once after a limit and once after the credit switch, and checks that the step opens when the taker is free and the plan never pauses.

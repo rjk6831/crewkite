@@ -15,8 +15,9 @@ ADR 0045 chose that because moving one lane meant moving the thread's pick, whic
 - A step that ends on its provider's usage limit goes back to waiting in its lane, and opens again on the next provider. The step can be a build, a review, a fix, a challenge or the turn that resolves a merge conflict. The other lanes keep running.
 - The thread's switch, Continue on another provider when a limit is reached, decides. With it off, the slice fails and the card runs it again, as before.
 - A usage stop that covers the step is asked first. The provider reported its own limit, so it is past any stop I set there. Pause holds the provider and the plan ends paused. Stop drains the plan. Hand off moves the step, with the switch on or off.
-- The next provider is the one automatic handoff would pick, in the thread's handoff order. It is never one this slice already ran out on, one my message ruled out, one a usage stop holds for that role, or Local when the slice does not fit its window.
+- The next provider is the one automatic handoff would pick, in the thread's handoff order. It is never a provider this slice already ran out on, one my message ruled out, one a usage stop holds for that role, or Local when the slice does not fit its window.
 - The pick stays inside the lane's account set.
+- A limit counts against the model that reached it. A later step of the slice set to that model goes straight to the next provider. A later step my crew gives to another model on the same provider still opens there, and moves on if that model is out too.
 - An unfinished build or fix keeps its files. The next provider works in the same slice copy, and its brief lists the files the earlier turn changed and says to check them first. A build that wrote nothing starts over from a fresh copy. A review, a challenge or a fix works from the same findings or check output as the turn that was cut.
 - A merge conflict turn works in the thread's copy. The merge is still judged against that copy as it stood before the first attempt.
 - A step whose next provider is busy waits for it. This now holds for the credit switch too, which used to pause the whole plan.
@@ -30,7 +31,9 @@ The unfinished edits are work I paid for. A build that reached its limit after n
 
 I kept the pick inside the set. My rule is that work never moves to the same provider's other account, and a different provider in the other set would pass it. Every other automatic handoff stays in the set, the plan card shows each lane's set as fixed after Run, and a lane that crossed over would make that chip wrong. The cost is a plan that can stop while a provider in the other set still has allowance. A plan that has started keeps each slice's set, so using that provider takes a new plan with the lane on the other set before Run.
 
-Each provider gets one try per slice in a run of the plan. Two providers that are both nearly out would otherwise pass a step back and forth.
+A move never returns to a provider the slice ran out on. Two providers that are both nearly out would otherwise pass a step back and forth.
+
+I still open a later step on another model there because a provider can meter one model on its own, and the model for each role is my choice. The cost is one refused turn when the limit covered the whole provider and no reading showed it yet. I ruled out dropping the provider for the rest of the slice. That would take a reviewer I picked off the job for a limit it had not reached.
 
 I ruled out waiting for the reset. A weekly window can be days away. I also ruled out carrying the first provider's conversation across. The files and the findings are the durable facts, as [ADR 0007](0007-recover-from-durable-facts.md) has it.
 

@@ -97,7 +97,7 @@ When a provider reaches its limit during a slice's build, review, fix, challenge
 
 - The switch Continue on another provider when a limit is reached decides. With it off, the slice fails, the plan stops and I run the slice again from the plan card.
 - A usage stop I set for that provider and role is asked first, since a provider at its limit is past any stop. Pause holds the slice and the plan ends paused, Stop ends the plan, and Hand off moves the step with the switch on or off.
-- The next provider comes from the thread's handoff order and stays inside the lane's account set. A slice goes to each provider once in a run of the plan, and never to one my message ruled out. Local takes a build only when it fits the window.
+- The next provider comes from the thread's handoff order and stays inside the lane's account set. A move never goes back to a provider the slice ran out on, or to one my message ruled out. A later step set to another model on that provider still tries it, since a provider can meter one model on its own. Local takes a build only when it fits the window.
 - An unfinished build or fix keeps its files. The next provider works in the same slice copy, and its brief names each file the earlier turn changed so it checks them first. A build that had written nothing starts from a fresh copy.
 - A step waits when its next provider is busy with another turn. With no provider left, the plan stops and the thread says why.
 

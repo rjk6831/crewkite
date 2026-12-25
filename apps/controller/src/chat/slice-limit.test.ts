@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
-import type { ChatCrew, ChatFamily, ChatThreadRead } from '@crewkite/contracts';
+import type { ChatCrew, ChatFamily, ChatModelSelection, ChatThreadRead } from '@crewkite/contracts';
 import { createTestClock } from '@crewkite/testkit';
 import { type ChatScriptStep, createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
 import { git } from '../host/source.ts';
@@ -56,12 +56,13 @@ type SliceRow = {
   readOnly?: boolean;
 };
 type Member = ChatCrew['members'][number]['role'];
+const large = (family: ChatFamily) => ({ ...pick(family), model: `${family}-large` });
 
 /**
  * A plan in Glide, with Allow all and Continue on another provider on. OpenAI plans, and its
  * scripts follow the plan. Anthropic builds unless the row's crew says otherwise. Percents rank
  * the providers: Anthropic 90, OpenAI 40 and Google 30 left, each only when the row gives it a
- * script. `check` is the body of a script the project runs as its one check after each writing
+ * script. Each provider has a second, large model that nothing picks on its own. `check` is the body of a script the project runs as its one check after each writing
  * turn.
  */
 async function plan(
@@ -69,7 +70,7 @@ async function plan(
   row: {
     clients: Partial<Record<ChatFamily, ChatScriptStep[][]>>;
     slices?: SliceRow[];
-    crew?: Partial<Record<Member, ChatFamily>>;
+    crew?: Partial<Record<Member, ChatFamily | ChatModelSelection>>;
     left?: Partial<Record<ChatFamily, number>>;
     request?: string;
     autoHandoff?: boolean;
@@ -106,9 +107,14 @@ async function plan(
     ]),
   );
   const left = { anthropic: 90, openai: 40, google: 30, local: 20, ...row.left };
-  const families = [...adapters.keys()].map((family) =>
-    familyEntry(family, left[family as keyof typeof left] ?? null, null, now),
-  );
+  const families = [...adapters.keys()].map((family) => {
+    const entry = familyEntry(family, left[family as keyof typeof left] ?? null, null, now);
+    const models = entry.models.flatMap((model) => [
+      model,
+      { ...model, model: large(family).model },
+    ]);
+    return { ...entry, models };
+  });
   const notices: string[] = [];
   const thread = standalone(t, {
     adapters,
@@ -133,9 +139,9 @@ async function plan(
       taskId,
       crew: {
         name: 'Plan crew',
-        members: (Object.entries(crew) as [Member, ChatFamily][]).map(([role, family]) => ({
+        members: Object.entries(crew).map(([role, chosen]) => ({
           role,
-          selection: pick(family),
+          selection: typeof chosen === 'string' ? pick(chosen) : chosen,
         })),
       } as ChatCrew,
       flightMode: 'glide',
@@ -280,9 +286,9 @@ test('a cut step stays where it is when the person ruled the move out', {
     });
 });
 
-// Claim: a slice tries each provider once. A second limit passes the step to a third provider with
-// the edits of both, and a later step of the same slice goes straight there without asking a
-// provider that already ran out. Another slice still starts on its own provider.
+// Claim: a slice never moves back to a provider it ran out on. A second limit passes the step to a
+// third provider with the edits of both, and a later step set to a model that ran out goes straight
+// there without asking it again. Another slice still starts on its own provider.
 test('a slice never goes back to a provider that ran out on it', { timeout: 60000 }, async (t) => {
   const run = await plan(t, {
     slices: [{}, { depends: [1] }],
@@ -328,6 +334,40 @@ test('a slice never goes back to a provider that ran out on it', { timeout: 6000
     'three.mjs\n',
     'four.mjs\n',
   ]);
+});
+
+// Claim: a limit counts against the model that reached it. No move takes the slice back to that
+// provider, but a later step the crew gives to another model there still opens on it, since a
+// provider can meter one model on its own. When that model is out too, the step moves on.
+test('a later step on another model of a provider that ran out still opens there', {
+  timeout: 60000,
+}, async (t) => {
+  for (const out of [false, true])
+    await t.test(out ? 'that model is out too' : 'that model has allowance', async (t) => {
+      const run = await plan(t, {
+        crew: { reviewer: large('anthropic') },
+        clients: {
+          anthropic: [[limit], out ? [limit] : clean],
+          openai: [builds('one.mjs'), clean],
+        },
+      });
+      assert.match(await run.ended, /^Crew finished: 1 slice/);
+      assert.deepEqual(
+        run
+          .read()
+          .turns.filter((turn) => turn.slice === 1)
+          .map((turn) => `${turn.role} ${turn.selection.model} ${turn.state}`),
+        [
+          'assistant anthropic-model failed',
+          'assistant openai-model done',
+          ...(out
+            ? ['reviewer anthropic-large failed', 'reviewer openai-model done']
+            : ['reviewer anthropic-large done']),
+        ],
+      );
+      const moved = move(1, 'OpenAI', 'Anthropic');
+      assert.deepEqual(run.moves(), out ? [moved, moved] : [moved]);
+    });
 });
 
 // Claim: a review and a fix that a limit cut short run again on the next provider from what they

@@ -142,7 +142,7 @@ type CheckedLane = {
 type ResolveStart = { base: string; files: CandidateHash[] };
 /**
  * What usage limits did to one slice of a running plan (ADR 0089). `spent` holds each route and
- * model that ran out on it. `passed` holds each provider the slice no longer moves to: one that
+ * model that ran out on it, and a step set to one of them passes it on. `passed` holds each provider the slice no longer moves to: one that
  * ran out, and Local once the slice outgrew it. `open` is the step the limit cut short, until a
  * turn finishes it.
  */
