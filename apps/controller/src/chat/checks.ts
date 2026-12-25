@@ -562,69 +562,12 @@ function readable(text: string): string {
   return redact(plain).trimEnd();
 }
 
-const PENDING_CHUNKS = 64;
-
-/**
- * Start reading a process stream at once and hand its chunks on as the consumer asks. A process
- * that exits before anyone reads has its unread output dropped by Node, and the artifact store
- * opens its file first, so a quick check would lose its output. At most 64 chunks wait, and
- * `abandon` ends the read when the consumer is gone.
- */
-function eager(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Array) => void) {
-  const waiting: Uint8Array[] = [];
-  let ended = false;
-  let abandoned = false;
-  let failure: unknown;
-  let wake: (() => void) | undefined;
-  let drained: (() => void) | undefined;
-  const notify = () => {
-    wake?.();
-    wake = undefined;
-  };
-  const abandon = () => {
-    abandoned = true;
-    waiting.length = 0;
-    drained?.();
-    drained = undefined;
-    notify();
-  };
-  void (async () => {
-    try {
-      for await (const chunk of source) {
-        if (abandoned) break;
-        keep(chunk);
-        waiting.push(chunk);
-        notify();
-        if (waiting.length >= PENDING_CHUNKS && !abandoned)
-          await new Promise<void>((resolve) => (drained = resolve));
-        if (abandoned) break;
-      }
-    } catch (error) {
-      failure = error;
-    } finally {
-      ended = true;
-      notify();
-    }
-  })();
-  const stream: AsyncIterable<Uint8Array> = {
-    async *[Symbol.asyncIterator]() {
-      try {
-        for (;;) {
-          const chunk = waiting.shift();
-          if (chunk) {
-            drained?.();
-            drained = undefined;
-            yield chunk;
-          } else if (failure) throw failure;
-          else if (ended || abandoned) return;
-          else await new Promise<void>((resolve) => (wake = resolve));
-        }
-      } finally {
-        abandon();
-      }
-    },
-  };
-  return { stream, abandon };
+/** Hands each chunk of a process stream to `keep` on its way to the artifact store. */
+async function* keeping(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Array) => void) {
+  for await (const chunk of source) {
+    keep(chunk);
+    yield chunk;
+  }
 }
 
 export function checkFixBrief(runs: readonly Finished[], evidenceBytes?: number): string {
@@ -1242,26 +1185,19 @@ export class ThreadChecks {
           },
         },
         publishStream: async (source, options) => {
-          const feed = eager(source, keep);
-          try {
-            const bytes = await this.host.artifacts.publishStream(feed.stream, {
-              signal: options?.signal,
-            });
-            const artifact = ArtifactSchema.parse({
-              id: this.ids('art'),
-              ...bytes,
-              mediaType: 'text/plain; charset=utf-8',
-            });
-            this.host.store.transaction(() =>
-              this.host.store.put('artifact', artifact.id, 0, artifact),
-            );
-            artifacts.push(artifact);
-            return bytes;
-          } catch (error) {
-            // The store failed: stop reading so the process is not held by a full queue.
-            feed.abandon();
-            throw error;
-          }
+          const bytes = await this.host.artifacts.publishStream(keeping(source, keep), {
+            signal: options?.signal,
+          });
+          const artifact = ArtifactSchema.parse({
+            id: this.ids('art'),
+            ...bytes,
+            mediaType: 'text/plain; charset=utf-8',
+          });
+          this.host.store.transaction(() =>
+            this.host.store.put('artifact', artifact.id, 0, artifact),
+          );
+          artifacts.push(artifact);
+          return bytes;
         },
       });
       entry.stop = execution.stop;
