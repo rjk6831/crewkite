@@ -1,11 +1,13 @@
 import { foldersOf, rankMentions } from '@crewkite/client';
 import {
+  type AwayRecord,
   type ChatCatalogRead,
   type ChatThread,
   type CommandResult,
   type ConnectionsRead,
   canonicalJson,
   type Event,
+  isAway,
   PROJECT_NOTES_BYTES,
   type ProjectPageRequest,
   type RemoteEffect,
@@ -18,6 +20,7 @@ import {
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { createDemoFixtures, createTestIds, DEMO_TIME } from '@crewkite/testkit';
 import { externalLink } from '../shared/external-link.ts';
+import { awayPreview } from './away/preview-away.ts';
 import { designPreview } from './design/preview-design.ts';
 import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
@@ -430,6 +433,7 @@ export function createPreviewSource(): DesktopSource {
     return script.command(name, payload);
   }
   let webhookAddress: string | null = null;
+  let awayRecord: AwayRecord | null = awayPreview(named, fixtures.task.id);
   async function command(input: DesktopCommand): Promise<CommandResult> {
     // ?preview=1&state=changes-folder-gone answers the Changes read as the controller does when
     // the project folder was deleted.
@@ -532,6 +536,34 @@ export function createPreviewSource(): DesktopSource {
         state.tasks.push(created);
         emit('task.created', created, created);
         return { outcome: 'applied', entity: created, revision: created.revision };
+      }
+      case 'ReadAway':
+        return {
+          outcome: 'applied',
+          data: {
+            kind: 'away',
+            active: isAway(awayRecord, new Date().toISOString()),
+            record: awayRecord,
+            work: { running: 2, asking: 1, next: null },
+          },
+        };
+      case 'SetAway': {
+        const until = input.payload.until === null ? null : String(input.payload.until);
+        const now = new Date().toISOString();
+        if (until === null) awayRecord = awayRecord && { ...awayRecord, ended: now };
+        else
+          awayRecord = {
+            since: now,
+            until,
+            ended: null,
+            refused: [],
+            moreRefused: 0,
+            events: [],
+            moreEvents: 0,
+            restarts: 0,
+            carried: [],
+          };
+        return { outcome: 'applied' };
       }
       case 'ReadWebhook':
         return { outcome: 'applied', data: { kind: 'webhook', url: webhookAddress } };

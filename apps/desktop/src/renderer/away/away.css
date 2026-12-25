@@ -1,0 +1,123 @@
+/* The Away page. It takes the Settings page's column and cards, and adds the switch and the two
+   lists of what happened. */
+
+.aw-page .aw-column {
+  max-width: 820px;
+}
+.aw-leave.is-away {
+  border-color: var(--accent);
+}
+.aw-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+.aw-controls > p {
+  flex: 1 1 320px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.aw-controls label {
+  display: inline-flex;
+  flex-direction: row;
+  white-space: nowrap;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: 12px;
+}
+.aw-controls input[type="time"] {
+  min-height: 32px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.aw-controls .button {
+  margin-left: auto;
+}
+.aw-asks {
+  margin-top: var(--space-6);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.aw-rules {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-9) 0 0;
+  padding: var(--space-8) 0 0;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  list-style: none;
+}
+.aw-summary {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.aw-heading {
+  margin-top: var(--space-9);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+.aw-list {
+  display: grid;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.aw-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  gap: var(--space-6);
+  padding: var(--space-5) 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.aw-word {
+  color: var(--text-muted);
+}
+.aw-row.is-failed .aw-word,
+.aw-row.is-limit .aw-word,
+.aw-row.is-stopped .aw-word,
+.aw-row.is-paused .aw-word,
+.aw-row.is-held .aw-word {
+  color: var(--text);
+  font-weight: 600;
+}
+.aw-row p {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.aw-row time {
+  color: var(--text-dim);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.aw-open {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.aw-open:hover {
+  text-decoration: underline;
+}
+@media (max-width: 640px) {
+  .aw-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .aw-word {
+    grid-column: 1 / -1;
+  }
+}

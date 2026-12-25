@@ -19,6 +19,7 @@ import {
   Settings,
   SquarePen,
   Sun,
+  Sunrise,
   X,
 } from 'lucide-react';
 import {
@@ -32,6 +33,10 @@ import {
   useRef,
   useState,
 } from 'react';
+import { AwayBanner } from './away/away-banner.tsx';
+import { AwayPage } from './away/away-page.tsx';
+import { clock } from './away/model.ts';
+import { useAway } from './away/use-away.ts';
 import { Dialog, short, titleCase } from './components.tsx';
 import { DesignContext, type SheetRequest } from './design/context.ts';
 import { DesignPage } from './design/design-page.tsx';
@@ -99,6 +104,8 @@ function writePreference(key: string, value: string) {
 
 const LAST_THREAD_KEY = 'crewkite-last-thread-v1';
 const HIDE_CONNECT_KEY = 'crewkite-hide-connect-v1';
+/** The start of the last time away whose summary the person closed. */
+const AWAY_SEEN_KEY = 'crewkite-away-seen-v1';
 
 // The projects whose thread lists the person folded away in the rail. A value that does not read
 // as a list of IDs counts as none folded.
@@ -565,7 +572,7 @@ export function App() {
         ? 'Controller offline'
         : titleCase(connection);
   const reading = useRef<ReadingPosition | null>(null);
-  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design'>('tasks');
+  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design' | 'away'>('tasks');
   // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
   const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
   // A recipe drafted from a finished plan thread opens the Recipes page on that draft. Each draft
@@ -743,6 +750,18 @@ export function App() {
       : page === 'design' && designGuard.current
         ? designGuard.current(go)
         : go();
+  const leave = useAway(workspace.source, connection === 'connected');
+  const [awaySeen, setAwaySeen] = useState(() => readPreference(AWAY_SEEN_KEY));
+  const closeAwaySummary = (since: string) => {
+    setAwaySeen(since);
+    writePreference(AWAY_SEEN_KEY, since);
+  };
+  const openAway = () =>
+    away(() => {
+      // Opening the page is reading the summary.
+      if (leave.read?.record && !leave.read.active) closeAwaySummary(leave.read.record.since);
+      setPage('away');
+    });
   // The rail button and the palette open the page the same way. Already open, it stays as it
   // is, a draft from a thread included.
   const openRecipes = () => {
@@ -1214,6 +1233,21 @@ export function App() {
         <div className="nav-bottom">
           <button
             type="button"
+            className={`nav-item ${page === 'away' ? 'active' : ''}`}
+            aria-current={page === 'away' ? 'page' : undefined}
+            onClick={openAway}
+            data-tooltip="Away"
+          >
+            <Sunrise size={16} aria-hidden="true" />
+            <span className="nav-text">
+              {leave.read?.active && leave.read.record
+                ? `Away until ${clock(leave.read.record.until)}`
+                : 'Away'}
+            </span>
+            <ChevronRight size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             className={`nav-item ${page === 'recipes' ? 'active' : ''}`}
             aria-current={page === 'recipes' ? 'page' : undefined}
             onClick={openRecipes}
@@ -1309,6 +1343,16 @@ export function App() {
           discard={workspace.discardRetry}
         />
         <CrashBanner source={workspace.source} taskId={task?.id} />
+        {page !== 'away' && (
+          <AwayBanner
+            source={workspace.source}
+            read={leave.read}
+            refresh={leave.refresh}
+            seen={awaySeen}
+            onSeen={closeAwaySummary}
+            onOpen={openAway}
+          />
+        )}
         {removalSaid && (
           <div className="error-banner" role="status">
             <AlertTriangle size={16} />
@@ -1387,6 +1431,15 @@ export function App() {
               </button>
             )}
           </div>
+        ) : page === 'away' && workspace.source ? (
+          <AwayPage
+            source={workspace.source}
+            read={leave.read}
+            refresh={leave.refresh}
+            hasThread={(id) => !removed.has(id)}
+            onOpenThread={openThread}
+            onClose={() => setPage('tasks')}
+          />
         ) : page === 'recipes' && workspace.source ? (
           <RecipesPage
             source={workspace.source}
@@ -1572,6 +1625,7 @@ export function App() {
                   focusSection(id);
                 }),
               openRecipes,
+              openAway,
               about: () => setAbout(true),
               switchThread: (step) => {
                 const next = adjacentThread(keys.current.order, keys.current.current, step);
