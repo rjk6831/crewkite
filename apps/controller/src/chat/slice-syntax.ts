@@ -90,14 +90,66 @@ function withoutTypes(source: string): string {
   }
 }
 
-const COMMENTS = /("[^"\\\n]*(?:\\.[^"\\\n]*)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
-const LAST_COMMAS = /("[^"\\\n]*(?:\\.[^"\\\n]*)*")|,(?=\s*[}\]])/g;
-
-/** A comment says the file is JSON with comments, as tsconfig.json is, which allows a last comma. */
 function parsesJson(source: string): boolean {
-  const bare = source.replace(COMMENTS, (_, text = ' ') => text);
-  JSON.parse(bare === source ? source : bare.replace(LAST_COMMAS, (_, text = '') => text));
+  try {
+    JSON.parse(source);
+  } catch (error) {
+    const bare = withoutComments(source);
+    if (bare === null) throw error;
+    JSON.parse(bare);
+  }
   return true;
+}
+
+/**
+ * JSON without its comments, or null when it holds none. A comment says the file is JSON with
+ * comments, as tsconfig.json is, which allows a last comma, so those go too. It is one pass in
+ * plain steps: the controller waits for the gate, and a pattern can go over a file of up to 8 MiB
+ * again for each quote in it.
+ */
+function withoutComments(source: string): string | null {
+  const kept: string[] = [];
+  let from = 0;
+  let commented = false;
+  const cut = (start: number, end: number) => {
+    kept.push(source.slice(from, start));
+    from = end;
+  };
+  /** Where the blanks and comments that start at `at` end. A comment left open is not one. */
+  const skip = (at: number): number => {
+    let next = at;
+    for (;;) {
+      const char = source[next];
+      if (char === ' ' || char === '\n' || char === '\r' || char === '\t') next++;
+      else if (source.startsWith('//', next)) {
+        const line = source.indexOf('\n', next);
+        next = line < 0 ? source.length : line;
+      } else if (source.startsWith('/*', next)) {
+        const close = source.indexOf('*/', next + 2);
+        if (close < 0) return next;
+        next = close + 2;
+      } else return next;
+    }
+  };
+  for (let at = 0; at < source.length; ) {
+    const char = source[at];
+    if (char === '"') {
+      for (at++; at < source.length && source[at] !== '"'; at++) if (source[at] === '\\') at++;
+      at++;
+    } else if (char === '/') {
+      const next = skip(at);
+      // Anything else that starts with a slash is not JSON, so the parser refuses it.
+      if (next === at) return null;
+      cut(at, next);
+      commented = true;
+      at = next;
+    } else {
+      if (char === ',' && /[}\]]/.test(source[skip(at + 1)] ?? '')) cut(at, at + 1);
+      at++;
+    }
+  }
+  kept.push(source.slice(from));
+  return commented ? kept.join(' ') : null;
 }
 
 /**

@@ -54,6 +54,7 @@ for (const [name, path, source] of [
   ['a cut off .js file', 'app.js', 'module.exports = {\n'],
   ['a last comma in plain JSON', 'en.json', '{ "hello": "Hello", }\n'],
   ['JSON with comments cut short', 'tsconfig.json', '{ // options\n  "strict": true\n'],
+  ['JSON with a comment left open', 'tsconfig.json', '{ "strict": true } /* options\n'],
 ] as const)
   test(`the slice syntax gate refuses ${name}`, () => {
     assert.throws(() => gate(path, source), /syntax gate/);
@@ -63,4 +64,12 @@ test('the slice syntax gate leaves a file it could not read on the base to the p
   assert.throws(() => gate('size.js', flow), /syntax gate/);
   assert.doesNotThrow(() => gate('size.js', `${flow}export const two = 2;\n`, flow));
   assert.throws(() => gate('size.js', 'export const = 2;\n', 'export const two = 2;\n'), /gate/);
+});
+
+// Claim: the controller waits for this gate, so a file cut off inside a string costs one pass.
+test('the slice syntax gate refuses a long cut off JSON file at once', () => {
+  const started = performance.now();
+  for (const start of ['{"a":"', '// options\n{"a":"'])
+    assert.throws(() => gate('fixture.json', start + '\\"'.repeat(128 * 1024)), /syntax gate/);
+  assert.ok(performance.now() - started < 5000);
 });
