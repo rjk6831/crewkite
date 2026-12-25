@@ -387,6 +387,15 @@ test('a merge proposal refuses with the conflicting paths, and CheckChatMerge st
   assert.equal(git(root, 'status', '--porcelain'), files);
   git(root, 'switch', '--quiet', 'main');
 
+  // Git keeps a worktree on its list after its folder is deleted, so the refusal says how to go on.
+  const linked = `${root}-linked`;
+  git(root, 'worktree', 'add', '--quiet', linked, 'feat/net');
+  rmSync(linked, { recursive: true });
+  const listed = await run('AcceptChatChanges', { branch: 'feat/net' });
+  assert.equal(listed.reason, 'branch-checked-out');
+  assert.match(listed.next ?? '', /that folder is gone\. Run git worktree prune/);
+  git(root, 'worktree', 'prune');
+
   assert.equal((await run('AcceptChatChanges', { branch: 'feat/net' })).outcome, 'applied');
   assert.equal((await thread()).pendingMerge, undefined);
 });

@@ -1774,7 +1774,9 @@ export class ChatService {
     if (checkout)
       return blocked(
         'branch-checked-out',
-        `${payload.branch} is checked out in ${checkout}. Switch that folder to another branch, then accept.`,
+        existsSync(checkout)
+          ? `${payload.branch} is checked out in ${checkout}. Switch that folder to another branch, then accept.`
+          : `Git still lists ${payload.branch} as checked out in ${checkout}, and that folder is gone. Run git worktree prune in the project, then accept.`,
       );
     if (!onto && existing !== null)
       return blocked('branch-exists', 'Choose an unused branch name.');
