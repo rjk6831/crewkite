@@ -501,6 +501,96 @@ test('a merge refuses on a red required check or a moved head and never asks for
   );
 });
 
+// Claim: what a landing reads of a commit's checks and a pull request's reviews errs toward the
+// person: two workflows that share a check name count apart, a rerun replaces only its own run, a
+// skipped check is no pass, a workflow that has not ended is pending while every job it lists is
+// green, a list GitHub cut short is no answer, and a comment does not lift a request for changes.
+test('a landing counts every check and every request for changes', async (t) => {
+  const w = world(t);
+  const run = (id: number, suite: number, name: string, conclusion: string | null) => ({
+    id,
+    name,
+    head_sha: head,
+    status: conclusion ? 'completed' : 'in_progress',
+    conclusion,
+    check_suite: { id: suite },
+    app: { id: 15368, slug: 'github-actions' },
+  });
+  const checks = async (
+    runs: ReturnType<typeof run>[],
+    total = runs.length,
+    statuses: object[] = [],
+    suites: object[] = [],
+  ) => {
+    w.answer({
+      [`GET /repos/crew-kite/demo-shop/commits/${head}/check-suites?per_page=100`]: {
+        json: { total_count: suites.length, check_suites: suites },
+      },
+      [`GET /repos/crew-kite/demo-shop/commits/${head}/check-runs?per_page=100`]: {
+        json: { total_count: total, check_runs: runs },
+      },
+      [`GET /repos/crew-kite/demo-shop/commits/${head}/status?per_page=100`]: {
+        json: { statuses },
+      },
+    });
+    return w.effects.checksOn(repo, head);
+  };
+  const passed = [{ context: 'coverage', state: 'success' }];
+  assert.deepEqual(
+    await checks(
+      [run(1, 7, 'build', 'failure'), run(2, 7, 'build', 'success'), run(3, 8, 'lint', null)],
+      3,
+      passed,
+    ),
+    { passed: 2, pending: 1, failed: [] },
+  );
+  assert.deepEqual(
+    await checks([run(1, 7, 'build', 'failure'), run(2, 8, 'build', 'success')], 2, passed),
+    { passed: 2, pending: 0, failed: ['build'] },
+  );
+  assert.deepEqual(await checks([run(1, 7, 'build', 'skipped')]), {
+    passed: 0,
+    pending: 0,
+    failed: [],
+  });
+  // An app that never reports leaves a suite open with no run in it. That one is no reason to wait.
+  assert.deepEqual(
+    await checks([run(1, 7, 'build', 'success')], 1, passed, [
+      { id: 7, status: 'in_progress', latest_check_runs_count: 1 },
+      { id: 9, status: 'queued', latest_check_runs_count: 0 },
+    ]),
+    { passed: 2, pending: 1, failed: [] },
+  );
+  assert.deepEqual(await checks([run(1, 7, 'build', 'success')], 120, passed), {
+    reason: '7c1e5d2a9f3b has more checks than one read returns.',
+  });
+
+  const reviews = async (list: [string, string][]) => {
+    w.answer({
+      [`GET ${pull}/reviews?per_page=100`]: {
+        json: list.map(([login, state]) => ({ user: { login }, state })),
+      },
+    });
+    return w.effects.changesRequested({
+      repo,
+      branch,
+      pr: 42,
+      headSha: head,
+      baseRef: 'main',
+    });
+  };
+  assert.deepEqual(
+    await reviews([
+      ['ada', 'CHANGES_REQUESTED'],
+      ['ada', 'COMMENTED'],
+      ['ada', 'PENDING'],
+      ['lin', 'CHANGES_REQUESTED'],
+      ['lin', 'APPROVED'],
+    ]),
+    { accounts: ['ada'] },
+  );
+});
+
 // Claim: a write whose process dies after sending is unknown, is never sent again, and only a
 // read of the remote settles it: applied when the remote shows it, whole and within the clock
 // skew; refused when the remote shows nothing and the process is proven gone; still unknown while

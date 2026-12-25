@@ -36,6 +36,7 @@ import {
   type ChatGrantRoute,
   type ChatHandoffMode,
   type ChatInstructionsRead,
+  type ChatLanding,
   type ChatMentionsRead,
   type ChatMessage,
   type ChatModelSelection,
@@ -128,7 +129,7 @@ import {
   resolutionBrief,
   writeMerge,
 } from '../github/conflicts.ts';
-import type { RemoteEffects } from '../github/effects.ts';
+import type { LandingConfirmer, RemoteEffects } from '../github/effects.ts';
 import { PolicyRefused, policyBlocked, repositoryPolicy } from '../github/policy.ts';
 import {
   type DependencyPreparer,
@@ -137,6 +138,7 @@ import {
   staleReason,
 } from '../host/dependencies.ts';
 import { signalGroup } from '../host/process-group.ts';
+import { projectCodeRuns } from '../host/project-code.ts';
 import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
@@ -251,9 +253,18 @@ import {
   pushGone,
   readChatBranchStatus,
   reconcilePush,
+  type ToolRunner,
   toolRunner,
 } from './git.ts';
 import { searchHistory } from './history-search.ts';
+import {
+  type LandingAccept,
+  type LandingAccepted,
+  type LandingFacts,
+  type LandingReview,
+  type LandingStep,
+  landingChain,
+} from './landing-port.ts';
 import type { McpRegistry } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
 import type { PlanInputs } from './plan.ts';
@@ -454,6 +465,10 @@ export type ChatServiceDeps = {
   previews?: PreviewHost;
   /** The journal every push and pull request from the Changes tab goes through. */
   remoteEffects: RemoteEffects;
+  /** Runs the git that fetches a base. Tests replace it; the default is the person's own git. */
+  fetches?: ToolRunner;
+  /** Hears each Accept that ended, once its state is saved. A landing waits on it. */
+  attemptEnded?: (attempt: AcceptanceAttempt) => void;
   /**
    * The dependency copy for an Accept's checks. Without it the checks run with none, as they
    * would for a project that declares no dependencies.
@@ -1720,12 +1735,17 @@ export class ChatService {
    * row. `settled` gets the result inside the transaction that wrote the branch, so the controller
    * can put it in the command's receipt. Otherwise it reserves the thread, runs the checks on a
    * copy of the frozen tree and publishes later (acceptance.ts), so the result names the attempt.
+   *
+   * A `landing` accepts in the person's place (ADR 0087). It names the files it read, adds the
+   * project's landing checks, reads the commit before any check runs, and may put a later change
+   * on the branch it made itself.
    */
   accept(
     payload: Payload<'AcceptChatChanges'>,
     identity: GitIdentitySource | undefined,
     effects: Effects = [],
     settled?: (result: CommandResult) => void,
+    landing?: LandingAccept,
   ): CommandResult {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
@@ -1765,7 +1785,8 @@ export class ChatService {
         'branch-moved',
         `${payload.branch} moved since this thread accepted it. Accept to a new branch.`,
       );
-    if (!onto && existing !== null)
+    const extended = !onto && landing?.extend === base && existing === base ? base : undefined;
+    if (!onto && !extended && existing !== null)
       return blocked('branch-exists', 'Choose an unused branch name.');
     const scratch = this.scratchDirectory(task.id);
     let listing: ReturnType<typeof listChanges>;
@@ -1826,6 +1847,14 @@ export class ChatService {
         'conflicts-unresolved',
         `Resolve the conflict markers in ${marked.join(', ')}, then accept.`,
       );
+    const items = [
+      ...stageChecks(thread, this.plans.checkStage(thread, 'accept')),
+      ...(landing?.checks ?? []),
+    ];
+    if (landing) {
+      const held = this.landingHolds(task, thread, landing, listing, partial.length > 0);
+      if (held) return blocked('landing-held', held);
+    }
     const at = this.deps.now();
     const policy = repositoryPolicy(this.deps.store, task.projectId);
     const rebase = policy.mergeMethod === 'rebase';
@@ -1836,7 +1865,6 @@ export class ChatService {
     clearAttemptFolders(this.deps.home, task.id);
     const id = `acc_${this.deps.id('msg').slice(4)}`;
     const { copy, repository } = attemptFolders(this.deps.home, task.id, id);
-    const items = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
     const listed = listingDigest(base, listing);
     let tree: string;
     try {
@@ -1904,6 +1932,23 @@ export class ChatService {
         `The branch could not be built from the scratch copy. ${plain(error)}`,
       );
     }
+    if (landing) {
+      let judged: ReturnType<LandingAccept['judge']>;
+      try {
+        judged = landing.judge({ repository, commit: prepared.commitOid });
+      } catch (error) {
+        judged = { held: `The change could not be read whole. ${plain(error)}` };
+      }
+      if (judged && 'first' in judged) {
+        rmSync(repository, { recursive: true, force: true });
+        return blocked('landing-not-ready', judged.first);
+      }
+      if (judged) {
+        const refused = { ...attempt, refusal: 'landing-held' as const };
+        const words = judged.held;
+        return this.refuseAt(refused, repository, () => blocked('landing-held', words));
+      }
+    }
     const frozen: Frozen = {
       attempt,
       root,
@@ -1915,7 +1960,7 @@ export class ChatService {
       seen: '',
       prepared,
       parents,
-      expected: onto?.accepted,
+      expected: onto?.accepted ?? extended,
       at,
       fileCount,
       line: `${
@@ -1926,6 +1971,7 @@ export class ChatService {
             : `Merged ${onto.remote}/${onto.branch} into ${payload.branch}.`
       }${review.partialLine(partial)}`,
       merge: Boolean(merge),
+      added: landing?.checks ?? [],
     };
     // The design check reads the changed style files of the copy as it stands and keeps its run
     // with the thread's checks. Values that go around the system refuse before any command runs.
@@ -2022,7 +2068,8 @@ export class ChatService {
         if (approve) this.checks.approve(task.id, approve);
         this.runAttempt(frozen);
       });
-    if (!this.checksNeedAsk(thread, assessed)) {
+    // A landing got here only with checks the person allowed, in the thread or in its policy.
+    if (landing || !this.checksNeedAsk(thread, assessed)) {
       this.putAttempt({ ...frozen.attempt, state: 'checking' });
       go(effects, false);
     } else {
@@ -2110,6 +2157,13 @@ export class ChatService {
 
   private putAttempt(attempt: AcceptanceAttempt) {
     this.deps.store.putAcceptanceAttempt(attempt, this.deps.now());
+    const ended = this.deps.attemptEnded;
+    if (!ended || holds(attempt)) return;
+    queueMicrotask(() => {
+      if (this.closed) return;
+      const saved = this.deps.store.acceptanceAttempt(attempt.id);
+      if (saved && !holds(saved)) this.call(() => ended(saved));
+    });
   }
 
   /**
@@ -2297,7 +2351,10 @@ export class ChatService {
     prepared: boolean,
   ): boolean {
     const thread = this.thread(task.id);
-    const items = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
+    const items = [
+      ...stageChecks(thread, this.plans.checkStage(thread, 'accept')),
+      ...frozen.added,
+    ];
     if (commandsDigest(thread, items, frozen.seen) !== attempt.commandsDigest) return true;
     if (choicesDigest(this.deps.store.db, task.id, frozen.listed) !== attempt.choicesDigest)
       return true;
@@ -2648,6 +2705,8 @@ export class ChatService {
     remote?: string;
     base: string;
     head?: string;
+    /** A landing takes a clean merge into the copy as well, and starts one fix on a conflict. */
+    landing?: true;
   }): Promise<CommandResult> {
     const task = this.task(request.taskId);
     if (!task) return blocked('task-not-found');
@@ -2667,7 +2726,7 @@ export class ChatService {
       return blocked('merge-check-running', 'A merge check is already running in this thread.');
     this.merging.add(task.id);
     try {
-      const fetched = await fetchBase(toolRunner(), {
+      const fetched = await fetchBase(this.deps.fetches ?? toolRunner(), {
         root,
         remote: input.remote,
         branch: input.base,
@@ -2784,7 +2843,7 @@ export class ChatService {
     taskId: string,
     accepted: string,
     onto: string,
-    input: { remote: string; base: string },
+    input: { remote: string; base: string; landing?: true },
   ): CommandResult {
     const effects: Effects = [];
     const result = this.deps.store.transaction((): CommandResult => {
@@ -2807,17 +2866,18 @@ export class ChatService {
       const work = mkdtempSync(join(folder, 'merge-'));
       try {
         const merged = mergeOnto({ root, work, scratch, accepted, base: onto, label });
-        if (merged.state === 'clean')
-          return {
-            outcome: 'applied',
-            reason: 'merge-clean',
-            next: `${target} merges cleanly onto ${label} at ${onto.slice(0, 7)}.`,
-            data: { kind: 'chat-merge-check', state: 'clean', base: onto, paths: [] },
-          };
+        const clean: CommandResult = {
+          outcome: 'applied',
+          reason: 'merge-clean',
+          next: `${target} merges cleanly onto ${label} at ${onto.slice(0, 7)}.`,
+          data: { kind: 'chat-merge-check', state: 'clean', base: onto, paths: [] },
+        };
+        if (merged.state === 'clean' && !input.landing) return clean;
         if (merged.state === 'refused')
           return blocked('conflicts-need-checkout', refusedText(merged.refused));
-        const brief = resolutionBrief({ target, label, conflicts: merged.conflicts });
-        const paths = merged.conflicts.map((conflict) => conflict.path);
+        const conflicts = merged.state === 'clean' ? [] : merged.conflicts;
+        const brief = resolutionBrief({ target, label, conflicts });
+        const paths = conflicts.map((conflict) => conflict.path);
         try {
           merged.write();
         } catch (error) {
@@ -2841,6 +2901,14 @@ export class ChatService {
           base: onto,
           pendingMerge: { remote: input.remote, branch: input.base, target, paths },
         });
+        if (merged.state === 'clean') {
+          this.appendEntry(task, {
+            kind: 'chat-system',
+            author: { kind: 'system', turnId: null },
+            text: `The copy took in ${label} at ${onto.slice(0, 7)}. Nothing conflicted.`,
+          });
+          return clean;
+        }
         const count = paths.length === 1 ? '1 file' : `${paths.length} files`;
         this.appendEntry(task, {
           kind: 'chat-system',
@@ -2850,7 +2918,7 @@ export class ChatService {
             16_384,
           ),
         });
-        const started = this.resolveTurn(task, saved, brief, effects);
+        const started = this.resolveTurn(task, saved, brief, effects, input.landing);
         if (started.outcome === 'blocked')
           return blocked(
             started.reason ?? 'fixer-not-started',
@@ -2874,18 +2942,26 @@ export class ChatService {
    * One fixer turn on the merged copy. A crew that reviews runs it as a fix step, so its checks
    * and review follow the way they follow any fix. Otherwise it is a single fixer turn.
    */
-  private resolveTurn(task: Task, thread: ChatThread, brief: string, effects: Effects) {
+  private resolveTurn(
+    task: Task,
+    thread: ChatThread,
+    brief: string,
+    effects: Effects,
+    landing?: true,
+  ) {
     const member = (role: string) =>
       thread.crew?.members.find((entry) => entry.role === role)?.selection;
     const newest = this.newestMainTurn(task.id);
     if (thread.flightMode !== 'manual' && member('reviewer') && newest) {
-      const chain = {
-        builderTurnId: newest.id,
-        step: 'fix',
-        reviewRounds: 0,
-        fixes: 0,
-        reason: null,
-      } as const;
+      const chain = landing
+        ? landingChain(newest.id, 'fix', true, MAX_FIXES)
+        : ({
+            builderTurnId: newest.id,
+            step: 'fix',
+            reviewRounds: 0,
+            fixes: 0,
+            reason: null,
+          } as const);
       this.crewStep(task, thread, chain, effects, undefined, brief);
       return { outcome: 'applied' } as const;
     }
@@ -2902,6 +2978,288 @@ export class ChatService {
       },
       effects,
     );
+  }
+
+  /**
+   * Why a landing's Accept waits for the person before anything is built, or null. The files must
+   * be the ones its gates read. A check the thread would ask about has no answer to give here,
+   * and the project's own landing checks were allowed when the person saved them.
+   */
+  private landingHolds(
+    task: Task,
+    thread: ChatThread,
+    landing: LandingAccept,
+    listing: ReturnType<typeof listChanges>,
+    partial: boolean,
+  ): string | null {
+    if (treeDigest(listing.candidates) !== landing.tree)
+      return 'The copy changed after it was read.';
+    if (partial) return 'You left hunks out of Accept, so the whole change waits for you.';
+    const own = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
+    if (!own.length) return null;
+    const asked = this.checks.assess(task, thread, undefined, this.askItems(task, thread));
+    if (asked.changed.length)
+      return `What ${asked.changed[0]} runs changed since you turned it on.`;
+    return this.checksNeedAsk(thread, asked)
+      ? "The thread's checks need your permission. Allow them for the thread, then start it again."
+      : null;
+  }
+
+  /** What a landing reads of the thread. Only a free thread has its copy read. */
+  landingFacts(taskId: string): LandingFacts | null {
+    const read = (): LandingFacts | null => {
+      const task = this.task(taskId);
+      if (!task) return null;
+      const { thread, left } = this.checkedThread(task);
+      const root = this.deps.projectPath(task.projectId) ?? null;
+      const busy =
+        !!thread.activeTurnId ||
+        left.length > 0 ||
+        crewRole(thread) !== null ||
+        this.plans.holds(thread) ||
+        this.checksBusy(taskId) ||
+        this.merging.has(taskId) ||
+        this.asking(taskId) ||
+        sentMessage(thread);
+      let copy: LandingFacts['copy'] = null;
+      if (!busy && root && thread.base && thread.scratchReady)
+        try {
+          const listing = listChanges(root, this.scratchDirectory(taskId), thread.base);
+          copy = {
+            stamp: { base: thread.base, tree: treeDigest(listing.candidates) },
+            files: listing.files,
+          };
+        } catch {
+          // A copy that does not read whole has no stamp, and nothing lands from it.
+        }
+      const turns = this.turns(taskId);
+      const member = (role: string) =>
+        thread.crew?.members.find((entry) => entry.role === role)?.selection ?? null;
+      return {
+        task,
+        thread,
+        root,
+        scratch: this.scratchDirectory(taskId),
+        busy,
+        newest: this.newestMainTurn(taskId),
+        repair: thread.crewChain?.landing !== undefined,
+        copy,
+        review: copy && this.landingReview(taskId, turns, copy.stamp),
+        writers: turns
+          .filter((turn) => writesScratch(turn.role))
+          .map(({ selection, startedAt }) => ({ family: selection.family, startedAt })),
+        reviewer: member('reviewer'),
+        fixer: member('fixer') ?? member('builder') ?? thread.selection,
+        checks: stageChecks(thread, this.plans.checkStage(thread, 'accept')),
+      };
+    };
+    return this.deps.store.inTransaction ? read() : this.deps.store.transaction(read);
+  }
+
+  /** When the person last wrote in the thread, '' for never, or null once the thread is gone. */
+  landingWrote(taskId: string): string | null {
+    if (!this.task(taskId)) return null;
+    const wrote = this.deps.store.db
+      .prepare(
+        `SELECT json_extract(body,'$.at') AS at FROM conversation_entries WHERE task_id=?
+        AND json_extract(body,'$.kind')='user-message' AND json_extract(body,'$.by') IS NULL
+        ORDER BY sequence DESC LIMIT 1`,
+      )
+      .get(taskId);
+    const queued = this.thread(taskId).queued.at(-1)?.at ?? '';
+    const said = (wrote?.at as string | undefined) ?? '';
+    return queued > said ? queued : said;
+  }
+
+  /**
+   * The newest review of the files the copy holds, asked for by CrewKite's own brief. A message
+   * the person sent the reviewer asks for something else and never counts. A challenge of the
+   * same files that found something after that review stands in its place.
+   */
+  private landingReview(taskId: string, turns: readonly ChatTurn[], now: CopyStamp) {
+    let review: LandingReview | null = null;
+    for (const turn of turns) {
+      if (turn.role !== 'reviewer' && turn.role !== 'challenger') continue;
+      if (turn.state !== 'done' || turn.slice !== undefined) continue;
+      if (turn.copy?.tree !== now.tree || turn.copy.base !== now.base) continue;
+      const request = this.findEntry(taskId, turn.userMessageId);
+      if (request?.kind !== 'user-message' || request.by !== 'crewkite') continue;
+      const said = turn.assistantMessageId
+        ? (this.findEntry(taskId, turn.assistantMessageId)?.text ?? '')
+        : '';
+      const findings = statedFindings(said);
+      if (findings === null || (turn.role === 'challenger' && !findings)) continue;
+      review = {
+        turnId: turn.id,
+        family: turn.selection.family,
+        findings,
+        text: this.findingText(turn),
+      };
+    }
+    return review;
+  }
+
+  /** Accept for a landing, with what follows the command run here. */
+  landingAccept(
+    taskId: string,
+    identity: GitIdentitySource | undefined,
+    landing: LandingAccept,
+  ): LandingAccepted {
+    const effects: Effects = [];
+    const result = this.deps.store.transaction(() =>
+      this.accept(
+        { taskId, branch: landing.branch, message: landing.message },
+        identity,
+        effects,
+        undefined,
+        landing,
+      ),
+    );
+    for (const effect of effects) this.call(effect);
+    const attempt = holdingAttempt(this.deps.store, taskId);
+    return result.outcome === 'applied' && attempt
+      ? { attempt }
+      : {
+          refused: result.next ?? 'Accept did not start.',
+          reason: result.reason ?? 'not-accepted',
+        };
+  }
+
+  /** Starts one crew step for a landing, or says why it could not. */
+  landingRepair(taskId: string, step: LandingStep): string | null {
+    const effects: Effects = [];
+    const refused = this.deps.store.transaction((): string | null => {
+      const task = this.task(taskId);
+      const thread = task && this.checkedThread(task).thread;
+      const builder =
+        this.turns(taskId).findLast((turn) => turn.role === 'assistant') ??
+        this.newestMainTurn(taskId);
+      if (!task || !thread || !builder) return 'The thread has no work to look at.';
+      if (thread.activeTurnId || this.checksBusy(taskId) || this.plans.holds(thread))
+        return 'The thread is busy.';
+      const chain = landingChain(builder.id, step.kind, hasReviewer(thread), MAX_FIXES);
+      this.crewStep(
+        task,
+        thread,
+        chain,
+        effects,
+        undefined,
+        step.kind === 'fix' ? step.brief : undefined,
+      );
+      const after = this.thread(taskId).crewChain;
+      return after?.step === 'stopped' ? (after.reason ?? `The ${step.kind} did not start.`) : null;
+    });
+    for (const effect of effects) this.call(effect);
+    return refused;
+  }
+
+  /** Takes the moved base into the copy, with one fix on a conflict. */
+  landingTakeBase(taskId: string, from: { remote: string; base: string }): Promise<CommandResult> {
+    return this.checkMerge({ taskId, ...from, landing: true });
+  }
+
+  /** Fetch a branch, and read it while the fetched ref still keeps its commits. */
+  async landingFetch<Value>(
+    taskId: string,
+    from: { remote: string; base: string },
+    read: (root: string, tip: string) => Value,
+  ): Promise<{ value: Value } | { refused: string }> {
+    const task = this.task(taskId);
+    const root = task && this.deps.projectPath(task.projectId);
+    if (!root) return { refused: 'The project is gone.' };
+    if (!mergeTarget(from.remote, from.base))
+      return { refused: `${from.remote}/${from.base} is not a branch CrewKite can fetch.` };
+    if (this.merging.has(taskId)) return { refused: 'A merge check is running in this thread.' };
+    this.merging.add(taskId);
+    try {
+      const fetched = await fetchBase(this.deps.fetches ?? toolRunner(), {
+        root,
+        remote: from.remote,
+        branch: from.base,
+        taskId,
+      });
+      if ('reason' in fetched) return { refused: fetched.next };
+      return { value: read(root, fetched.commit) };
+    } catch (error) {
+      return { refused: plain(error) };
+    } finally {
+      this.merging.delete(taskId);
+      dropFetched(root, taskId);
+    }
+  }
+
+  /**
+   * Start the thread's next change from the commit its last one merged as. Both hold the same
+   * files, so the copy stays as it is and only what the change is read against moves.
+   */
+  landingMoveBase(taskId: string, from: string, to: string): boolean {
+    return this.deps.store.transaction(() => {
+      const task = this.task(taskId);
+      const root = task && this.deps.projectPath(task.projectId);
+      const thread = task && this.thread(taskId);
+      if (!task || !root || thread?.base !== from || thread.pendingMerge) return false;
+      if (thread.activeTurnId || this.checksBusy(taskId) || this.plans.holds(thread)) return false;
+      const tree = (commit: string) =>
+        git(root, ['rev-parse', '--verify', `${commit}^{tree}`]).toString();
+      if (tree(from) !== tree(to)) return false;
+      this.pinBase(task, root, to);
+      this.putThread(task, { ...this.thread(taskId), base: to });
+      return true;
+    });
+  }
+
+  /** What the thread shows of its landing. */
+  showLanding(taskId: string, landing: ChatLanding | null) {
+    const task = this.task(taskId);
+    if (!task) return;
+    const { landing: _before, ...thread } = this.thread(taskId);
+    this.putThread(task, landing ? { ...thread, landing } : thread);
+  }
+
+  /** One system line, inside the caller's transaction. */
+  landingLine(taskId: string, text: string) {
+    const task = this.task(taskId);
+    if (task)
+      this.appendEntry(task, {
+        kind: 'chat-system',
+        author: { kind: 'system', turnId: null },
+        text: fitText(text, 16_384),
+      });
+  }
+
+  /**
+   * The percent a provider has left for a turn in this role. Null when no reading says, and 100
+   * where no plan is metered: Local, or a role on an API connection, which has its own budget.
+   */
+  landingRoom(taskId: string, role: ChatRole, selection: ChatModelSelection): number | null {
+    if (selection.family === 'local' || this.route(taskId, role, selection.family)) return 100;
+    const entry = this.catalog(taskId, role).families.find(
+      ({ family }) => family === selection.family,
+    );
+    return entry ? tightestAllowance(entry, selection.model).percent : null;
+  }
+
+  /**
+   * Whether code that a model or a project wrote may run now, in any thread: a turn, a check, an
+   * Accept, a preview, or a process that one of them left behind. All of it runs as the person.
+   */
+  workRunning(): boolean {
+    if (this.live.size || this.shots.size || this.checks.anyRunning() || projectCodeRuns())
+      return true;
+    return this.deps.store.db
+      .prepare(
+        "SELECT task_id FROM chat_threads WHERE json_extract(body,'$.ownershipUnknown') IS NOT NULL",
+      )
+      .all()
+      .some((row) => {
+        const task = this.task(row.task_id as string);
+        return !!task && this.release(task).length > 0;
+      });
+  }
+
+  /** The push and pull request steps, confirmed by a landing where one is given. */
+  landingHost(landing?: LandingConfirmer): ChatGitHost {
+    return { ...this.gitHost(), ...(landing ? { landing } : {}) };
   }
 
   /**
@@ -7285,7 +7643,9 @@ export class ChatService {
     const challenge =
       count === undefined ? '' : `. Challenge: ${count} ${count === 1 ? 'finding' : 'findings'}`;
     const evidence = checkEvidence(thread, this.turn(chain.builderTurnId));
-    const text = `${who} finished: ${rounds}, ${fixes}${challenge}${evidence}`;
+    const text = chain.landing
+      ? `The landing's ${chain.landing === 'fix' ? 'fix and review' : 'review'} finished${evidence}`
+      : `${who} finished: ${rounds}, ${fixes}${challenge}${evidence}`;
     this.appendEntry(task, { kind: 'chat-system', author: { kind: 'system', turnId: null }, text });
     // The chain went on past checks its last gate still found failing, so the work did not pass.
     const failing = this.gateFails.delete(chain.builderTurnId);

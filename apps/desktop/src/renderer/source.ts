@@ -219,6 +219,7 @@ export function useWorkspace() {
   const [error, setError] = useState<string | null>(null);
   const [transportError, setTransportError] = useState<string | null>(null);
   const [offlineReason, setOfflineReason] = useState<string | null>(null);
+  const [startedElsewhere, setStartedElsewhere] = useState(false);
   const [pending, setPending] = useState(0);
   // The first change the window holds with no answer, by command name, or null.
   const [retryHeld, setRetryHeld] = useState<string | null>(null);
@@ -420,6 +421,7 @@ export function useWorkspace() {
       const notice = parsed.data;
       if (notice.kind === 'connection') {
         setOfflineReason(notice.state === 'offline' ? (notice.reason ?? null) : null);
+        setStartedElsewhere(notice.startedElsewhere ?? false);
         changedConnection(notice.state);
       } else if (notice.kind === 'retry')
         setRetryHeld(notice.available ? (notice.command ?? 'Change') : null);
@@ -591,6 +593,8 @@ export function useWorkspace() {
     readTaskPage,
     connection,
     offlineReason,
+    /** Another program started the controller this window is connected to. */
+    startedElsewhere,
     preview,
     pending: pending > 0 || detailStale,
     error: error ?? transportError,

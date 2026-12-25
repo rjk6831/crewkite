@@ -1,0 +1,210 @@
+/* Landing: the rules and the list in Settings, and the strip over the composer. */
+.ld-levels {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0 0 var(--space-7);
+  padding: 0;
+  border: 0;
+}
+.ld-levels legend {
+  margin-bottom: var(--space-4);
+  padding: 0;
+}
+.ld-level {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-4);
+  cursor: pointer;
+}
+.ld-level:hover {
+  background: var(--surface-hover);
+}
+.ld-level.is-on {
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
+}
+.ld-level input {
+  width: auto;
+  margin: var(--space-1) 0 0;
+}
+.ld-level:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.ld-pair label,
+.ld-numbers label {
+  display: grid;
+  gap: var(--space-2);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.ld-limits {
+  min-width: 0;
+  margin: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+}
+.ld-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: var(--space-5);
+}
+.ld-numbers input {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.ld-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ld-fixed {
+  padding: var(--space-6) 0;
+  border-top: 1px solid var(--border);
+}
+.st-row.ld-save {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+}
+.ld-confirm {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-6) var(--space-7);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-4);
+  background: var(--surface-raised);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.ld-rules {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.ld-elsewhere {
+  margin-bottom: var(--space-7);
+}
+.st-row.ld-again {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-5);
+  align-items: center;
+  margin-bottom: var(--space-6);
+}
+.ld-landing {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-6) 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.ld-landing-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-5);
+}
+.ld-landing-head time {
+  margin-left: auto;
+}
+.ld-open {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ld-open:hover {
+  text-decoration: underline;
+}
+.ld-state {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ld-state.is-running {
+  color: var(--accent);
+}
+.ld-state.is-landed {
+  color: var(--green);
+}
+.ld-state.is-held {
+  color: var(--amber);
+}
+.ld-outcome {
+  color: var(--text-muted);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.ld-findings,
+.ld-events ol {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.ld-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+}
+.ld-links:empty {
+  display: none;
+}
+.ld-events summary {
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ld-events ol {
+  margin-top: var(--space-3);
+}
+.ld-events time {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.ld-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  flex-shrink: 0;
+  width: min(760px, calc(100% - 2 * var(--space-12)));
+  margin: 0 auto var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-4);
+  background: var(--surface);
+  font-size: 12px;
+}
+.ld-strip > p {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.ld-strip > .th-error {
+  flex-basis: 100%;
+}
+.ld-strip > .th-button {
+  min-height: 30px;
+  margin: 0;
+  padding: 0 var(--space-6);
+}

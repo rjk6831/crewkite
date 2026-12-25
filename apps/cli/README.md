@@ -158,6 +158,35 @@ pnpm crewkite results --export results.json [--project project-id] [--recipe rec
 
 `--export` writes every recorded step and run as one JSON file and prints `Wrote {n} records to {file}.`. A link at the path, symbolic or hard, is refused. A file already there is replaced, and a new file is created with mode 0600. A path that is a link, a folder, a pipe or a file the CLI cannot open prints `The file could not be written there. Choose another place.` and exits 2. Nothing leaves the device unless you move the file.
 
+### Landing
+
+```sh
+pnpm crewkite landing show <project-id>
+pnpm crewkite landing set <project-id> [--level off|branch|pull-request|merge|deploy] [rules]
+pnpm crewkite landing pause <project-id|all>
+pnpm crewkite landing resume <project-id|all>
+pnpm crewkite landing start <task-id>
+pnpm crewkite landing stop <task-id>
+pnpm crewkite landing log <project-id> [task-id]
+pnpm crewkite landing undo <landing-id> --confirm
+```
+
+[Landing](../../docs/landing.md) takes a finished change to a branch, a pull request, a merge or a deploy with no person in between, inside rules saved per project. It starts off. `show` prints the rules, any pause and the last landings with their IDs. `set` changes the rules you name and keeps the others. `log` prints every recorded step.
+
+| Rule | What it sets |
+|------|--------------|
+| `--level` | How far a change goes on its own |
+| `--base branch`, `--remote name` | The one branch and remote it works toward, `main` and `origin` at first |
+| `--allow path`, `--hold path` | Where a change may land, and the paths that wait for you. Repeat either, or give `none` to clear the list. Each list you give replaces the saved one. A settings file such as JSON lands once a path names its kind, as `src/locales/*.json` does |
+| `--check "command"` | A command that must pass on the exact commit. Repeat it, or give `none` |
+| `--reviewer other-family` or `any` | Whether the review must come from a provider that wrote none of the change |
+| `--tests`, `--dependencies` with `hold` or `allow` | Whether a changed test or dependency waits for you |
+| `--scheduled on` or `off` | Whether a run that a loop started may land |
+| `--repairs`, `--minutes`, `--per-day`, `--files`, `--lines`, `--usage-left` | The limits. At one of them the change waits for you |
+| `--workflow file.yml` | The GitHub workflow that `deploy` starts |
+
+A terminal cannot switch `merge` or `deploy` on. A script runs as you and could call this command, so where changes may merge, looser rules, `start` and `resume` are refused here and work in the CrewKite window. Those two levels count until CrewKite closes, and `show` says when they wait for the window again. Tighter rules, `stop` and `pause` work at every level. Below `merge`, looser rules, `start` and `resume` wait until no model turn, check or other command of a project runs. `undo` opens a pull request that reverts the merge and merges nothing.
+
 ### API connections
 
 ```sh
@@ -197,7 +226,7 @@ Every command, the task commands included, uses one table.
 | 2 | Nothing was done: arguments that do not parse, arguments a thread command or print mode rejects, or a request the controller refused, with its reason printed |
 | 3 | The followed workflow was stopped |
 
-With `--json` every line is one object that `CliJsonLineSchema` in `packages/contracts/src/cli.ts` accepts. `kind` says which: `event` for a thread event (agent events, turn and thread records, stored messages), `result` for the controller's answer to a command with its reason and next step, `turn-end` with the status of the followed turn, `thread` for a thread read, `threads` for the list and `error`. Each line carries the `v` set by [`CLI_JSON_LINE_VERSION`](../../packages/contracts/src/cli.ts). Version 26 identifies built-in tiered crews with the optional `tiered` flag. Version 25 adds the closing steps, findings and check boundary on a turn. Version 24 adds the optional `accountSet` on a plan card's slice and the refusal reasons `budget-reached` and `budget-cap-reached` for a send stopped by an API budget. Version 23 adds the thread's optional `accountSet`, 1 or 2, which a 1.0.0 thread leaves out and reads as set 1, and its optional `setPause` when every provider in the set reached a limit. CrewKite 1.0.0 wrote `v: 21`. CrewKite 0.4.0 wrote `v: 19`. The family list can name Grok. The plan graph pick can now carry the `feature-loop` rule for Long run. A plan slice can carry an `openFinding` when a fix fails the syntax gate and the earlier candidate merges. Scripts that match `v` need to read the new shape before accepting a newer version. A `result` line for a send also carries `admission`: `started` or `handed-on` with the turn ID, `queued` with the message ID, or `refused` with a reason, a message and the next step. A refused send exits 2 and never waits for a turn. That number names one fixed shape, the embedded thread, turn, message and event shapes included: the CLI's schema test pins a hash of the whole shape, so a change to any of them moves `v`.
+With `--json` every line is one object that `CliJsonLineSchema` in `packages/contracts/src/cli.ts` accepts. `kind` says which: `event` for a thread event (agent events, turn and thread records, stored messages), `result` for the controller's answer to a command with its reason and next step, `turn-end` with the status of the followed turn, `thread` for a thread read, `threads` for the list and `error`. Each line carries the `v` set by [`CLI_JSON_LINE_VERSION`](../../packages/contracts/src/cli.ts). Version 27 adds the optional `landing` on a thread and on its crew chain, and the answer to the `landing` commands. Version 26 identifies built-in tiered crews with the optional `tiered` flag. Version 25 adds the closing steps, findings and check boundary on a turn. Version 24 adds the optional `accountSet` on a plan card's slice and the refusal reasons `budget-reached` and `budget-cap-reached` for a send stopped by an API budget. Version 23 adds the thread's optional `accountSet`, 1 or 2, which a 1.0.0 thread leaves out and reads as set 1, and its optional `setPause` when every provider in the set reached a limit. CrewKite 1.0.0 wrote `v: 21`. CrewKite 0.4.0 wrote `v: 19`. The family list can name Grok. The plan graph pick can now carry the `feature-loop` rule for Long run. A plan slice can carry an `openFinding` when a fix fails the syntax gate and the earlier candidate merges. Scripts that match `v` need to read the new shape before accepting a newer version. A `result` line for a send also carries `admission`: `started` or `handed-on` with the turn ID, `queued` with the message ID, or `refused` with a reason, a message and the next step. A refused send exits 2 and never waits for a turn. That number names one fixed shape, the embedded thread, turn, message and event shapes included: the CLI's schema test pins a hash of the whole shape, so a change to any of them moves `v`.
 
 ### Usage analytics
 

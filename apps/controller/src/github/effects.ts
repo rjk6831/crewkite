@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { accessSync, constants, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { programFile } from '@crewkite/client/windows-host';
 import {
   type ChatThread,
@@ -24,10 +25,12 @@ import {
   ReviewCommentsReadSchema,
   type Task,
 } from '@crewkite/contracts';
+import { redact } from '../chat/redact.ts';
 import { createOwnedProjectCommandRunner } from '../commands/owned-runner.ts';
 import type { OwnedProjectCommandExecution } from '../commands/project-command.ts';
 import { executablePin } from '../commands/task-operations.ts';
 import { EffectLedger } from '../effects/ledger.ts';
+import { refValue } from '../host/publication.ts';
 import { git } from '../host/source.ts';
 import { groupAbsent } from '../host/worker.ts';
 import type { Store } from '../store/index.ts';
@@ -58,10 +61,11 @@ import {
 } from './remote.ts';
 
 // Every write CrewKite makes to a GitHub remote goes through here and the remote_effects table.
-// A write is a proposal until the person confirms it. It is journaled as sent before its process
-// starts. A write whose result CrewKite cannot trust stays unknown until a read of the remote
-// settles it, and nothing sends it again on a guess. Each confirmed write also has a row of the
-// same ID in the effect ledger, which moves with this record in the same transaction.
+// A write is a proposal until the person confirms it, or a landing does within the policy the
+// person saved (ADR 0087). It is journaled as sent before its process starts. A write whose result
+// CrewKite cannot trust stays unknown until a read of the remote settles it, and nothing sends it
+// again on a guess. Each confirmed write also has a row of the same ID in the effect ledger, which
+// moves with this record in the same transaction.
 
 type Payload<C extends Command['command']> = Extract<Command, { command: C }>['payload'];
 type Tool = 'git' | 'gh';
@@ -80,9 +84,17 @@ const REASON_CHARS = 300;
 const PREVIEW_BYTES = 32_768;
 const BODY_BYTES = 16_384;
 const LISTED_FILES = 50;
+/** The most entries one GitHub list read returns. */
+const PAGE = 100;
+/** The end of a failed job's log a fixer gets. */
+const LOG_CHARS = 6000;
 
 const inFlight: readonly RemoteEffect['state'][] = ['confirmed', 'sent', 'unknown'];
 const greenConclusions = new Set(['success', 'neutral', 'skipped']);
+/** What a landing takes as a pass. A check GitHub skipped says nothing about the commit. */
+const provenConclusions = new Set(['success']);
+const failedRun = (run: Json) =>
+  run.status === 'completed' && !greenConclusions.has(String(run.conclusion));
 
 /** What one process did. Only a quiescent exit with a code is evidence of a result. */
 type Ran =
@@ -97,8 +109,41 @@ type Seen =
   | { unreadable: string };
 type Read = { ok: true; body: unknown } | { ok: false; reason: string; missing: boolean };
 /** What GitHub asks of a merge at one head: why it cannot go, or what was read when it can. */
-type Readiness = Pick<MergeReadiness, 'checks' | 'mergeState'> &
-  ({ reason: string; line: null } | { reason: null; line: string });
+type Readiness = Pick<MergeReadiness, 'checks' | 'mergeState'> & {
+  /** Which of GitHub's answers stopped the merge, for a landing to act on. */
+  stop: MergeStop | null;
+  /** How many required checks passed by a check run. Only a GitHub app can write one. */
+  appChecks: number;
+  /** Required checks GitHub counts as green although none of them ran to a pass. */
+  unproven: string[];
+  /** The commit the base branch was at. */
+  tip: string | null;
+} & ({ reason: string; line: null } | { reason: null; line: string });
+
+/**
+ * unread: a read failed and may work later. moved: the pull request closed, or its head or base
+ * changed. checks: a required check is not green yet. The rest are GitHub's own merge states.
+ */
+export type MergeStop =
+  | 'unread'
+  | 'moved'
+  | 'checks'
+  | 'blocked'
+  | 'behind'
+  | 'dirty'
+  | 'draft'
+  | 'computing';
+
+/**
+ * A landing that confirms its own writes. `hold` is asked the moment before a write goes out, and
+ * any answer but null keeps it back, so a stop or a changed policy counts up to that moment.
+ */
+export type LandingConfirmer = {
+  landingId: string;
+  /** The base tip a merge was checked on. GitHub's branch must be there still. */
+  onto: string | null;
+  hold: () => string | null;
+};
 
 export type RemoteEffectsDeps = {
   store: Store;
@@ -182,6 +227,8 @@ function ledgerSubject({ target, request }: Pick<RemoteEffect, 'target' | 'reque
       return `${repo} run ${request.runId}`;
     case 'review-reply':
       return `${repo}#${target.pr} comment ${request.commentId}`;
+    case 'dispatch':
+      return `${repo} workflow ${request.workflow} on ${target.baseRef}`;
     default:
       return `${repo}#${target.pr}`;
   }
@@ -196,7 +243,7 @@ const ledgerStates: Record<Exclude<RemoteEffect['state'], 'proposed'>, EffectSta
   refused: 'refused',
   cancelled: 'cancelled',
 };
-const sameRepository = (left: GitHubRepository, right: GitHubRepository) =>
+export const sameRepository = (left: GitHubRepository, right: GitHubRepository) =>
   left.host === right.host &&
   left.owner.toLowerCase() === right.owner.toLowerCase() &&
   left.name.toLowerCase() === right.name.toLowerCase();
@@ -276,6 +323,12 @@ export function remoteWriteCommand(
         merge_method: request.method,
         sha: request.expectedHead,
       });
+    case 'dispatch':
+      return api(
+        'POST',
+        `${repo}${endpoint('actions', 'workflows', request.workflow, 'dispatches')}`,
+        { ref: target.baseRef, return_run_details: true },
+      );
   }
 }
 
@@ -334,6 +387,12 @@ export function remoteWritePreview(
       lines.push(
         `Merge ${pr} by ${request.method}, only while its head is ${request.expectedHead}.`,
         'Branch protection and the required checks for that head are read first. A merge they do not allow is refused here, and nothing asks GitHub to bypass them.',
+      );
+      break;
+    case 'dispatch':
+      lines.push(
+        `Start the workflow ${request.workflow} on ${target.baseRef} of ${where}, only while ${target.baseRef} is at ${target.headSha}.`,
+        'The workflow runs on GitHub with the secrets it holds there. A reviewer its environment asks for still has to approve it.',
       );
       break;
   }
@@ -398,7 +457,9 @@ function made(
   const { request, target } = effect;
   if (request.kind === 'push' || request.kind === 'pr-ready' || request.kind === 'pr-draft')
     return { created: null, reason: null };
-  if (request.kind === 'rerun') return { created: null, reason: null };
+  // An older GitHub server answers a dispatch with no body, as it does a rerun.
+  if (request.kind === 'rerun' || (request.kind === 'dispatch' && !stdout.trim()))
+    return { created: null, reason: null };
   let body: Json | null;
   try {
     body = object(JSON.parse(stdout));
@@ -422,6 +483,12 @@ function made(
     return body.number === target.pr ? { created: null, reason: null } : null;
   if (request.kind === 'review-reply') {
     const id = body.id;
+    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+      ? { created: { id: String(id) }, reason: null }
+      : null;
+  }
+  if (request.kind === 'dispatch') {
+    const id = body.workflow_run_id;
     return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
       ? { created: { id: String(id) }, reason: null }
       : null;
@@ -456,7 +523,13 @@ function requiredChecks(branch: unknown, rules: unknown): string[] {
 }
 
 /** Where one required check stands on one commit: green, or the word that says why not. */
-function checkState(name: string, head: string, runs: unknown, statuses: unknown): string {
+function checkState(
+  name: string,
+  head: string,
+  runs: unknown,
+  statuses: unknown,
+  green = greenConclusions,
+): string {
   const listed = object(runs)?.check_runs;
   const run = (Array.isArray(listed) ? listed : [])
     .map(object)
@@ -464,7 +537,7 @@ function checkState(name: string, head: string, runs: unknown, statuses: unknown
     .sort((left, right) => Number(right.id) - Number(left.id))[0];
   if (run) {
     if (run.status !== 'completed') return 'pending';
-    return greenConclusions.has(String(run.conclusion)) ? 'green' : String(run.conclusion);
+    return green.has(String(run.conclusion)) ? 'green' : String(run.conclusion);
   }
   const combined = object(statuses);
   const status =
@@ -473,6 +546,29 @@ function checkState(name: string, head: string, runs: unknown, statuses: unknown
       : undefined;
   if (status) return status.state === 'success' ? 'green' : String(status.state);
   return 'missing';
+}
+
+/** Whether the newest check run of that name on the commit ended in success, not skipped or neutral. */
+const passedRun = (name: string, head: string, runs: unknown) =>
+  checkState(name, head, runs, null, provenConclusions) === 'green';
+
+/**
+ * Why a merge a person could still confirm waits for them in a landing, or null. A landing needs
+ * GitHub itself to require a check, and a green run of one, since neither can be written from
+ * this computer with the person's sign-in. It also takes no state GitHub calls less than clean.
+ */
+export function landingMerge(
+  ready: Pick<Readiness, 'checks' | 'appChecks' | 'mergeState' | 'unproven'>,
+): string | null {
+  if (!ready.checks.length)
+    return 'GitHub requires no check on the branch this merges into. Add one in its branch protection, or merge it yourself.';
+  if (ready.unproven.length)
+    return `GitHub counts ${ready.unproven.join(', ')} as green, but it did not run to a pass on this commit. Merge it yourself.`;
+  if (!ready.appChecks)
+    return 'No required check is a check run of a GitHub app, so nothing outside this computer proved it. Merge it yourself.';
+  if (ready.mergeState !== 'clean' && ready.mergeState !== 'has_hooks')
+    return 'A check GitHub does not require is failing or still running.';
+  return null;
 }
 
 export class RemoteEffects {
@@ -528,7 +624,10 @@ export class RemoteEffects {
     const thread = this.thread(task.id);
     if (request.kind === 'push') {
       const accepted = thread?.lastAcceptance;
-      if (accepted?.branch !== target.branch || accepted.commit !== request.commit)
+      if (
+        (accepted?.branch !== target.branch || accepted.commit !== request.commit) &&
+        !this.reverts(root, task.id, target.branch, request.commit)
+      )
         return blocked(
           'branch-not-accepted',
           'Push the commit this thread accepted, to the branch it accepted it on.',
@@ -581,7 +680,10 @@ export class RemoteEffects {
    * process starts, then applied or refused, or unknown when the result cannot be trusted. A
    * confirmed write that a restart caught before anything was sent may be confirmed again.
    */
-  confirm(payload: Payload<'ConfirmRemoteEffect'>): Promise<CommandResult> {
+  confirm(
+    payload: Payload<'ConfirmRemoteEffect'>,
+    landing?: LandingConfirmer,
+  ): Promise<CommandResult> {
     return this.exclusive(payload.effectId, async () => {
       const effect = this.deps.store.remoteEffect(payload.effectId);
       if (!effect) return blocked('remote-effect-not-found', 'Read the thread again.');
@@ -595,7 +697,9 @@ export class RemoteEffects {
         confirmed = {
           ...effect,
           state: 'confirmed',
-          confirmation: { at: this.deps.now(), by: 'person' },
+          confirmation: landing
+            ? { at: this.deps.now(), by: 'landing', landingId: landing.landingId }
+            : { at: this.deps.now(), by: 'person' },
         };
         try {
           this.save(confirmed);
@@ -607,12 +711,18 @@ export class RemoteEffects {
           );
         }
       }
-      return this.send(confirmed);
+      return this.send(confirmed, landing);
     });
   }
 
-  /** Proposes and confirms in one step, for the push and pull request buttons that confirm. */
-  async submit(payload: Payload<'ProposeRemoteEffect'>): Promise<CommandResult> {
+  /**
+   * Proposes and confirms in one step, for the push and pull request buttons that confirm, and
+   * for a landing, which confirms its own.
+   */
+  async submit(
+    payload: Payload<'ProposeRemoteEffect'>,
+    landing?: LandingConfirmer,
+  ): Promise<CommandResult> {
     const parsed = ProposeRemoteEffectPayloadSchema.safeParse(payload);
     if (!parsed.success)
       return blocked('invalid-remote-write', 'The write does not name its target.');
@@ -642,7 +752,7 @@ export class RemoteEffects {
       };
     const proposed = this.deps.store.transaction(() => this.propose(parsed.data));
     if (proposed.data?.kind !== 'remote-effect') return proposed;
-    return this.confirm({ effectId: proposed.data.effect.id, confirm: 'explicit' });
+    return this.confirm({ effectId: proposed.data.effect.id, confirm: 'explicit' }, landing);
   }
 
   /** Records a proposal in a transaction of its own, for a button outside the command path. */
@@ -884,14 +994,18 @@ export class RemoteEffects {
         'pull-request-not-open',
         'Open a pull request from this thread, then read what its merge needs.',
       );
-    const read = await this.mergeReadiness(target);
+    // The rest of the read is for a landing.
+    const { checks, mergeState, reason, line } = await this.mergeReadiness(target);
     const parsed = MergeReadinessSchema.safeParse({
       taskId: task.id,
       repo: target.repo,
       pr: target.pr,
       headSha: target.headSha,
       readAt: this.deps.now(),
-      ...read,
+      checks,
+      mergeState,
+      reason,
+      line,
     });
     if (!parsed.success)
       return blocked(
@@ -940,6 +1054,13 @@ export class RemoteEffects {
   /** What a remote of the thread's project is, or null when the project has no such remote. */
   remote(taskId: string, remote: string): RemoteRead | null {
     const root = this.root(taskId);
+    const url = root ? this.remoteUrl(root, remote) : null;
+    return url ? this.readUrl(url) : null;
+  }
+
+  /** What a remote of one project is, with no thread to name it by. */
+  projectRemote(projectId: string, remote: string): RemoteRead | null {
+    const root = this.deps.projectPath(projectId);
     const url = root ? this.remoteUrl(root, remote) : null;
     return url ? this.readUrl(url) : null;
   }
@@ -1089,7 +1210,7 @@ export class RemoteEffects {
     }
   }
 
-  private async send(effect: RemoteEffect): Promise<CommandResult> {
+  private async send(effect: RemoteEffect, landing?: LandingConfirmer): Promise<CommandResult> {
     const end = (patch: Partial<RemoteEffect>) => {
       const ended = { ...effect, ...patch };
       this.save(ended);
@@ -1097,8 +1218,16 @@ export class RemoteEffects {
     };
     const root = this.root(effect.taskId);
     if (!root) return end({ state: 'refused', reason: 'The project is gone. Nothing was sent.' });
-    const stop = await this.preflight(effect);
+    const stop = await this.preflight(effect, landing);
     if (stop) return end({ state: 'refused', reason: clip(stop) });
+    // A landing left confirmed by a restart has nothing here to ask, so it never goes out.
+    const held =
+      effect.confirmation?.by === 'landing'
+        ? landing
+          ? landing.hold()
+          : 'The landing this write belongs to is not running. Nothing was sent.'
+        : null;
+    if (held) return end({ state: 'refused', reason: clip(held) });
     const folder = this.folder();
     const input = join(folder, `${effect.id}.json`);
     const command = remoteWriteCommand(effect, input);
@@ -1134,8 +1263,12 @@ export class RemoteEffects {
       const answer = made(effect, ran.stdout);
       if (answer) {
         let created = answer.created;
-        // A rerun answers with no body. The run itself says which attempt it started.
-        if (effect.request.kind === 'rerun') {
+        // A rerun answers with no body. The run itself says which attempt it started. So does a
+        // dispatch on an older server.
+        if (
+          effect.request.kind === 'rerun' ||
+          (effect.request.kind === 'dispatch' && created === null)
+        ) {
           const seen = await this.observe(effect);
           if ('result' in seen && seen.result === 'applied') created = seen.created;
         }
@@ -1196,12 +1329,38 @@ export class RemoteEffects {
    * never lands on a pull request or run that moved. A merge also reads branch protection and the
    * head's checks. The reason comes back when the write must not be sent.
    */
-  private async preflight(effect: RemoteEffect): Promise<string | null> {
+  private async preflight(
+    effect: RemoteEffect,
+    landing?: LandingConfirmer,
+  ): Promise<string | null> {
     const { target, request } = effect;
     if (request.kind === 'push' || request.kind === 'pr-open') return null;
-    if (request.kind === 'merge') return (await this.mergeReadiness(target)).reason;
+    if (request.kind === 'merge') {
+      const ready = await this.mergeReadiness(target);
+      if (ready.reason !== null) return ready.reason;
+      if (effect.confirmation?.by !== 'landing') return null;
+      if (!ready.tip || ready.tip !== landing?.onto)
+        return `${target.baseRef} moved after this change was checked.`;
+      const waits = landingMerge(ready);
+      if (waits) return waits;
+      // Last, so a person who asks for changes is heard up to the merge itself.
+      const reviews = await this.changesRequested(target);
+      if ('reason' in reviews) return reviews.reason;
+      return reviews.accounts.length
+        ? `${reviews.accounts.join(', ')} asked for changes on the pull request.`
+        : null;
+    }
     const repo = endpoint('repos', target.repo.owner, target.repo.name);
     const get = (path: string) => this.get(target.repo, githubApiArgv(target.repo, 'GET', path));
+    if (request.kind === 'dispatch') {
+      const base = target.baseRef as string;
+      const read = await get(`${repo}${endpoint('branches', base)}`);
+      if (!read.ok) return `${base} could not be read, so nothing was started. ${read.reason}`;
+      const tip = object(object(read.body)?.commit)?.sha;
+      return tip === target.headSha
+        ? null
+        : `${base} moved to ${short(tip)}, so the workflow would not run on ${short(target.headSha)}.`;
+    }
     if (request.kind === 'rerun') {
       const read = await get(`${repo}${endpoint('actions', 'runs', request.runId)}`);
       if (!read.ok)
@@ -1221,20 +1380,22 @@ export class RemoteEffects {
   /** The pull request when it is open at the head the person saw, or why it is not. */
   private async openAt(
     target: RemoteEffect['target'],
-  ): Promise<{ pull: Json } | { reason: string }> {
+  ): Promise<{ pull: Json } | { reason: string; stop: MergeStop }> {
     const path = `${endpoint('repos', target.repo.owner, target.repo.name)}${endpoint('pulls', String(target.pr))}`;
     const read = await this.get(target.repo, githubApiArgv(target.repo, 'GET', path));
     if (!read.ok)
       return {
         reason: `Pull request #${target.pr} could not be read, so nothing was sent. ${read.reason}`,
+        stop: 'unread',
       };
     const pull = object(read.body);
     const seenHead = object(pull?.head)?.sha;
     if (pull?.state !== 'open' || pull.merged === true)
-      return { reason: `Pull request #${target.pr} is not open.` };
+      return { reason: `Pull request #${target.pr} is not open.`, stop: 'moved' };
     if (seenHead !== target.headSha || !target.headSha)
       return {
         reason: `The head of pull request #${target.pr} moved to ${short(seenHead)} after you saw ${short(target.headSha)}. Read it again, then propose again.`,
+        stop: 'moved',
       };
     return { pull };
   }
@@ -1249,14 +1410,21 @@ export class RemoteEffects {
   async mergeReadiness(target: RemoteEffect['target']): Promise<Readiness> {
     let checks: Readiness['checks'] = [];
     let mergeState: string | null = null;
-    const no = (reason: string): Readiness => ({
+    let appChecks = 0;
+    let unproven: string[] = [];
+    let tip: string | null = null;
+    const no = (reason: string, stop: MergeStop = 'unread'): Readiness => ({
       reason: clip(reason, 1000),
       line: null,
       checks,
       mergeState,
+      stop,
+      appChecks,
+      unproven,
+      tip,
     });
     const open = await this.openAt(target);
-    if ('reason' in open) return no(open.reason);
+    if ('reason' in open) return no(open.reason, open.stop);
     const { pull } = open;
     if (typeof pull.mergeable_state === 'string' && pull.mergeable_state)
       mergeState = clip(pull.mergeable_state, 64);
@@ -1267,12 +1435,17 @@ export class RemoteEffects {
     if (typeof base !== 'string')
       return no('GitHub did not say which branch the pull request merges into.');
     if (target.baseRef && base !== target.baseRef)
-      return no(`Pull request #${target.pr} merges into ${base} now, not ${target.baseRef}.`);
+      return no(
+        `Pull request #${target.pr} merges into ${base} now, not ${target.baseRef}.`,
+        'moved',
+      );
     const protection = await get(`${repo}${endpoint('branches', base)}`);
     if (!protection.ok)
       return no(
         `Branch protection on ${base} could not be read, so nothing was merged. ${protection.reason}`,
       );
+    const at = object(object(protection.body)?.commit)?.sha;
+    tip = typeof at === 'string' && /^[a-f0-9]{40}$/.test(at) ? at : null;
     const rules = await get(`${repo}${endpoint('rules', 'branches', base)}?per_page=100`);
     if (!rules.ok && !rules.missing)
       return no(`The rules on ${base} could not be read, so nothing was merged. ${rules.reason}`);
@@ -1288,10 +1461,19 @@ export class RemoteEffects {
       checks = states
         .slice(0, MAX_MERGE_CHECKS)
         .map(([name, state]) => ({ name: clip(name, 256), state: clip(state, 64) }));
+      appChecks = required.filter((name) => passedRun(name, head, runs.body)).length;
+      unproven = required
+        .filter(
+          (name) =>
+            checkState(name, head, runs.body, statuses.body) === 'green' &&
+            checkState(name, head, runs.body, statuses.body, provenConclusions) !== 'green',
+        )
+        .map((name) => clip(name, 100));
       const red = states.filter(([, state]) => state !== 'green');
       if (red.length)
         return no(
           `Required checks are not green on ${short(head)}: ${red.map(([name, state]) => `${name} (${state})`).join(', ')}.`,
+          'checks',
         );
     }
     const passed = required.length
@@ -1306,24 +1488,163 @@ export class RemoteEffects {
           line: clip(`${passed} No review or rule GitHub enforces blocks it.`, 1000),
           checks,
           mergeState,
+          stop: null,
+          appChecks,
+          unproven,
+          tip,
         };
       case 'blocked':
         return no(
           'Branch protection blocks this merge. Get the reviews or checks it asks for, then merge.',
+          'blocked',
         );
       case 'behind':
         return no(
           `The branch is behind ${base}, and protection wants it up to date. Update it, then merge.`,
+          'behind',
         );
       case 'dirty':
-        return no(`The branch conflicts with ${base}. Resolve the conflict, then merge.`);
+        return no(`The branch conflicts with ${base}. Resolve the conflict, then merge.`, 'dirty');
       case 'draft':
-        return no('The pull request is a draft. Mark it ready, then merge.');
+        return no('The pull request is a draft. Mark it ready, then merge.', 'draft');
       default:
         return no(
           'GitHub has not finished checking whether this can merge. Try again in a minute.',
+          'computing',
         );
     }
+  }
+
+  /** The accounts whose latest review asks for changes, whether or not a rule makes it count. */
+  async changesRequested(
+    target: RemoteEffect['target'],
+  ): Promise<{ accounts: string[] } | { reason: string }> {
+    const read = await this.api(target.repo, 'pulls', String(target.pr), 'reviews');
+    if (!read.ok) return { reason: `The reviews could not be read. ${read.reason}` };
+    if (!Array.isArray(read.body) || read.body.length >= PAGE)
+      return { reason: 'The pull request has more reviews than one read returns.' };
+    // Reviews come oldest first. A comment or a draft leaves the account's last decision as it was.
+    const latest = new Map<string, unknown>();
+    for (const entry of read.body.map(object)) {
+      const login = object(entry?.user)?.login;
+      if (typeof login === 'string' && entry?.state !== 'COMMENTED' && entry?.state !== 'PENDING')
+        latest.set(login, entry?.state);
+    }
+    return {
+      accounts: [...latest].flatMap(([login, state]) =>
+        state === 'CHANGES_REQUESTED' ? [clip(login, 64)] : [],
+      ),
+    };
+  }
+
+  /**
+   * Every check run and status on one commit, whether a rule asks for it or not. A workflow lists
+   * a job that waits on another only once its turn comes, so a suite that has runs and has not
+   * ended counts as pending on its own. The suites are read first: one read as ended has every
+   * run it will have in the second read.
+   */
+  async checksOn(
+    repo: GitHubRepository,
+    sha: string,
+  ): Promise<{ passed: number; pending: number; failed: string[] } | { reason: string }> {
+    const suites = await this.api(repo, 'commits', sha, 'check-suites');
+    const runs = await this.api(repo, 'commits', sha, 'check-runs');
+    const statuses = await this.api(repo, 'commits', sha, 'status');
+    if (!suites.ok || !runs.ok || !statuses.ok)
+      return { reason: `The checks on ${short(sha)} could not be read.` };
+    const grouped = object(suites.body);
+    const open = (Array.isArray(grouped?.check_suites) ? grouped.check_suites : []).map(object);
+    const body = object(runs.body);
+    const listed = Array.isArray(body?.check_runs) ? body.check_runs.map(object) : [];
+    const said = object(statuses.body)?.statuses;
+    const plain = (Array.isArray(said) ? said : []).map(object);
+    if (
+      Number(grouped?.total_count) > open.length ||
+      Number(body?.total_count) > listed.length ||
+      plain.length >= PAGE
+    )
+      return { reason: `${short(sha)} has more checks than one read returns.` };
+    // A check that ran again replaces its run before. Two workflows may use one name, so each
+    // suite's runs count on their own.
+    const newest = new Map<string, Json>();
+    for (const run of listed) {
+      const key = `${object(run?.check_suite)?.id ?? object(run?.app)?.id}:${run?.name}`;
+      if (run?.head_sha === sha && Number(run.id) > Number(newest.get(key)?.id ?? 0))
+        newest.set(key, run);
+    }
+    const red = [
+      ...[...newest.values()].filter(failedRun).map((run) => String(run.name)),
+      ...plain.flatMap((status) =>
+        status?.state === 'failure' || status?.state === 'error' ? [String(status.context)] : [],
+      ),
+    ];
+    const failed = [...new Set(red.map((name) => clip(name, 100)))];
+    return {
+      passed:
+        [...newest.values()].filter(
+          (run) => run.status === 'completed' && provenConclusions.has(String(run.conclusion)),
+        ).length + plain.filter((status) => status?.state === 'success').length,
+      pending:
+        open.filter(
+          (suite) => suite?.status !== 'completed' && Number(suite?.latest_check_runs_count) > 0,
+        ).length +
+        [...newest.values()].filter((run) => run.status !== 'completed').length +
+        plain.filter((status) => status?.state === 'pending').length,
+      failed,
+    };
+  }
+
+  /**
+   * The end of the log of each named check that failed on a commit, with secrets taken out. A
+   * check that is no GitHub Actions job, or a log that does not read, has an empty text.
+   */
+  async failedLogs(
+    repo: GitHubRepository,
+    sha: string,
+    names: readonly string[],
+  ): Promise<{ name: string; text: string }[]> {
+    const runs = await this.api(repo, 'commits', sha, 'check-runs');
+    const listed = runs.ok ? object(runs.body)?.check_runs : null;
+    const found: { name: string; text: string }[] = [];
+    for (const name of names.slice(0, 4)) {
+      const run = (Array.isArray(listed) ? listed : [])
+        .map(object)
+        .filter((entry) => entry?.name === name && entry.head_sha === sha && failedRun(entry))
+        .sort((left, right) => Number(right?.id) - Number(left?.id))[0];
+      let text = '';
+      if (object(run?.app)?.slug === 'github-actions' && Number.isSafeInteger(run?.id)) {
+        const path = `${endpoint('repos', repo.owner, repo.name)}${endpoint('actions', 'jobs', String(run?.id), 'logs')}`;
+        const argv = githubApiArgv(repo, 'GET', path);
+        argv.splice(-1, 0, '--allow-escape-sequences');
+        const ran = await this.run('gh', argv, this.folder(), repo, READ_MS);
+        if (ran.kind === 'exited' && ran.code === 0)
+          text = redact(stripVTControlCharacters(ran.stdout)).slice(-LOG_CHARS).toWellFormed();
+      }
+      found.push({ name: clip(name, 100), text });
+    }
+    return found;
+  }
+
+  /** One workflow run as it stands. */
+  async workflowRun(
+    repo: GitHubRepository,
+    runId: string,
+  ): Promise<{ status: string; conclusion: string | null; url: string } | { reason: string }> {
+    const read = await this.api(repo, 'actions', 'runs', runId);
+    const run = read.ok ? object(read.body) : null;
+    if (typeof run?.status !== 'string')
+      return { reason: read.ok ? 'GitHub did not describe the run.' : read.reason };
+    return {
+      status: clip(run.status, 64),
+      conclusion: typeof run.conclusion === 'string' ? clip(run.conclusion, 64) : null,
+      url: `https://${repo.host}/${repo.owner}/${repo.name}/actions/runs/${runId}`,
+    };
+  }
+
+  /** One GET under the repository, as much of a list as one page holds. */
+  private api(repo: GitHubRepository, ...parts: string[]): Promise<Read> {
+    const path = `${endpoint('repos', repo.owner, repo.name)}${endpoint(...parts)}`;
+    return this.get(repo, githubApiArgv(repo, 'GET', `${path}?per_page=${PAGE}`));
   }
 
   /** Reads what the remote holds for one write. It sends nothing. */
@@ -1516,6 +1837,30 @@ export class RemoteEffects {
         return attempt > request.attempt
           ? applied({ attempt })
           : absent(`Run ${request.runId} has no attempt after ${request.attempt}.`);
+      }
+      case 'dispatch': {
+        const read = await get(
+          `${repo}${endpoint('actions', 'workflows', request.workflow, 'runs')}?event=workflow_dispatch&head_sha=${target.headSha}&per_page=30`,
+        );
+        const listed = read.ok ? object(read.body)?.workflow_runs : null;
+        if (!Array.isArray(listed))
+          return { unreadable: read.ok ? 'GitHub did not list the runs.' : read.reason };
+        const since = Date.parse(effect.confirmation?.at ?? '') - CLOCK_SKEW_MS;
+        const runs = listed
+          .map(object)
+          .filter(
+            (run) =>
+              run?.head_sha === target.headSha && Date.parse(String(run?.created_at)) >= since,
+          );
+        // Nothing in a run names the write that started it, so two of them prove neither.
+        if (runs.length > 1)
+          return {
+            unreadable: `${runs.length} runs of ${request.workflow} started for this commit. Check GitHub yourself.`,
+          };
+        const id = runs[0]?.id;
+        return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+          ? applied({ id: String(id) })
+          : absent(`${request.workflow} has no run for ${short(target.headSha)}.`);
       }
     }
   }
@@ -1765,6 +2110,21 @@ export class RemoteEffects {
         });
     } catch {
       return [];
+    }
+  }
+
+  /** Whether Undo of one of the thread's landings made this branch at this commit. */
+  private reverts(root: string, taskId: string, branch: string | null, commit: string) {
+    if (!branch) return false;
+    const made = this.deps.store.db
+      .prepare(
+        "SELECT 1 FROM landings WHERE task_id=? AND json_extract(body,'$.undo.branch')=? LIMIT 1",
+      )
+      .get(taskId, branch);
+    try {
+      return !!made && refValue(root, `refs/heads/${branch}`) === commit;
+    } catch {
+      return false;
     }
   }
 

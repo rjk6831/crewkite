@@ -64,7 +64,12 @@ import {
   syncDirectory,
 } from './receipts.ts';
 import { saveResultsFile } from './results-save.ts';
-import { type DesktopController, desktopActor, offlineNotice } from './runtime.ts';
+import {
+  connectionNotice,
+  type DesktopController,
+  desktopActor,
+  offlineNotice,
+} from './runtime.ts';
 import { saveTextFile } from './save-file.ts';
 import { assertSender, openExternalLink } from './security.ts';
 
@@ -108,11 +113,13 @@ export function installBridge(
   }
   // Keys of commands sent and not yet answered, counted, since a retry can send a key again.
   const inFlight = new Map<string, number>();
-  async function send(command: Command) {
+  /** `fromWindow` is for what the person just did there, never for a command read from a file. */
+  async function send(command: Command, fromWindow = false) {
     const active = client;
     if (!active || (connection.kind === 'connection' && connection.state !== 'connected'))
       throw new Error('The controller is offline. Reconnect before sending a command.');
-    const dispatch = async () => CommandResultSchema.parse(await active.command(command));
+    const dispatch = async () =>
+      CommandResultSchema.parse(await active.command(command, fromWindow));
     inFlight.set(command.key, (inFlight.get(command.key) ?? 0) + 1);
     try {
       if (!('expectedRevision' in command)) return await dispatch();
@@ -197,13 +204,13 @@ export function installBridge(
       notice({ kind: 'export', artifactId: artifact.id, outcome: 'failed' });
     }
   }
-  async function execute(command: Command, assertCurrent: () => void) {
+  async function execute(command: Command, assertCurrent: () => void, fromWindow = false) {
     const exportResult =
       command.command === 'ExportPatch' ||
       (command.command === 'ResolveApproval' &&
         command.payload.decision === 'approved' &&
         command.payload.binding.action === 'export-patch');
-    const result = await send(command);
+    const result = await send(command, fromWindow);
     if (exportResult) await save(result, assertCurrent);
     return result;
   }
@@ -395,7 +402,7 @@ export function installBridge(
         )
           throw new Error('The setup operation changed. Read its current state before stopping.');
       }
-      const result = await execute(command, () => assertSender(event, window));
+      const result = await execute(command, () => assertSender(event, window), true);
       const removed = removedBy(command, result);
       if (removed) {
         dropRemoved(receipts, removed);
@@ -907,7 +914,7 @@ export function installBridge(
       await handOver().catch(() => {});
       if (window.isDestroyed()) return;
       client.onConnection((state) => {
-        connection = { kind: 'connection', state, reconnectAvailable: state === 'offline' };
+        connection = connectionNotice(state, controller.startedHere);
         notice(connection);
       });
       client.onReconnectExhausted(() => {

@@ -17,6 +17,7 @@ export const SETTINGS_SCOPES = [
     label: 'Project',
     sections: [
       { id: 'harness', label: 'Harness' },
+      { id: 'landing', label: 'Landing' },
       { id: 'context', label: 'Context' },
       { id: 'usage', label: 'Usage' },
     ],

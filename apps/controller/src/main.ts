@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { onStopRequest } from '@crewkite/client/controller-stop';
+import { takeWindowSecret } from '@crewkite/client/controller-window';
 import { changedByOthers, openSyncNoFollow } from '@crewkite/client/private-path';
 import { programFile } from '@crewkite/client/windows-host';
 import { RuntimeManifestSchema } from '@crewkite/contracts';
@@ -102,7 +103,11 @@ export function resolvePackagedLocalInput(root: string) {
   };
 }
 
-export async function startController(options: ControllerOptions) {
+export async function startController(
+  options: ControllerOptions,
+  /** The secret of the app that started this controller, where one did. */
+  windowSecret: string | null = null,
+) {
   // CrewKite's own client folder, for a controller on the home the environment names. The bench
   // runs on another home and gets none, so it neither fetches into nor records refusals in the
   // person's real state folder.
@@ -149,7 +154,7 @@ export async function startController(options: ControllerOptions) {
   };
   const controller = new Controller(configuration);
   try {
-    const server = await serve(controller);
+    const server = await serve(controller, windowSecret);
     let closing: Promise<void> | undefined;
     return {
       controller,
@@ -188,6 +193,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.env.PATH = path;
     process.env.HOME = homedir();
   }
+  const windowSecret = takeWindowSecret();
   const home = process.env.CREWKITE_HOME ?? join(homedir(), '.crewkite');
   try {
     assertSchemaCompatibility(join(home, 'state.sqlite'));
@@ -205,7 +211,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     startGpuProbe();
     // Memory is read again at every Local model read. This first reading fills the hardware card.
     void refreshAvailableMemory();
-    const runtime = await startController({ home, identity: () => configuredIdentity(home) });
+    const runtime = await startController(
+      { home, identity: () => configuredIdentity(home) },
+      windowSecret,
+    );
     console.log(`Controller ready at ${runtime.socketPath}`);
     appendControllerLog(home, 'controller ready');
     let closing = false;

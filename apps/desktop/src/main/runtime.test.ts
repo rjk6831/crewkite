@@ -23,12 +23,17 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { encodeFrame, FrameDecoder } from '@crewkite/client';
 import {
+  connectController,
   controllerProof,
   controllerSocketPlace,
+  createCommandKey,
   publishControllerSocket,
+  readControllerEndpoint,
 } from '@crewkite/client/node';
+import { CommandSchema, DEFAULT_LANDING_POLICY } from '@crewkite/contracts';
 import { programName } from '@crewkite/testkit/program';
 import {
+  connectionNotice,
   DesktopController,
   IncompatibleController,
   offlineNotice,
@@ -39,6 +44,7 @@ import {
 
 const app = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 const node = realpathSync(process.execPath);
+const ACTOR = { id: 'desktop', kind: 'desktop' } as const;
 
 /** An installed Windows runtime names its helper too. The other platforms have none. */
 function writeWindowsHost(runtime: string) {
@@ -266,6 +272,77 @@ test('a source desktop on the real controller starts apps/controller and never t
   );
 });
 
+test('the controller this app starts lets its window switch merging on, and no other program or start', {
+  skip: process.versions.node !== '24.22.0',
+}, async (t) => {
+  const root = realpathSync(join(app, '../..'));
+  mkdirSync(join(root, 'internal'), { recursive: true });
+  const home = mkdtempSync(join(root, 'internal/window-'));
+  const open = () =>
+    new DesktopController({
+      root,
+      home,
+      profile: join(home, 'profile'),
+      node,
+      mode: 'demo',
+      controller: join(root, 'scripts/demo-controller.ts'),
+    });
+  let desktop = open();
+  t.after(async () => {
+    await desktop.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  assert.equal(desktop.startedHere, false);
+  let window = await desktop.connect();
+  assert.equal(desktop.startedHere, true);
+  // A second window finds this controller and did not start it.
+  const other = open();
+  const attached = await other.connect();
+  assert.equal(other.startedHere, false);
+  assert.equal((await attached.snapshot()).projects.length, 1);
+  await other.close();
+  assert.equal(desktop.startedHere, true);
+  const script = await connectController({ ...readControllerEndpoint(home), actor: ACTOR });
+  t.after(() => script.close());
+  const { projects } = await script.snapshot();
+  const projectId = projects[0].id;
+  const command = (name: string, payload: object) =>
+    CommandSchema.parse({
+      protocol: 1,
+      key: createCommandKey(),
+      actor: ACTOR,
+      command: name,
+      payload,
+      ...(name === 'ReadLanding' ? {} : { expectedRevision: 0 }),
+    });
+  const merge = () =>
+    command('SetLandingPolicy', {
+      projectId,
+      policy: { ...DEFAULT_LANDING_POLICY, level: 'merge' },
+      confirm: 'explicit',
+    });
+  const read = async () => {
+    const { data } = await window.command(command('ReadLanding', { projectId }));
+    assert(data?.kind === 'landing');
+    return data;
+  };
+  assert.equal((await script.command(merge(), true)).reason, 'landing-window-only');
+  const saved = await window.command(merge(), true);
+  assert.equal(saved.outcome, 'applied', saved.next);
+  assert.equal((await read()).unconfirmed, null);
+
+  // Another program can start a controller too and give itself the window's part in it. The next
+  // start of the app finds the rules it left, as it finds its own, and asks again.
+  script.close();
+  await desktop.close();
+  desktop = open();
+  window = await desktop.connect();
+  assert.equal((await read()).policy.level, 'merge');
+  assert.match((await read()).unconfirmed ?? '', /^Nothing lands here until you save these rules/);
+  assert.equal((await window.command(merge(), true)).outcome, 'applied');
+  assert.equal((await read()).unconfirmed, null);
+});
+
 test('the desktop attaches only to a live controller on its own schema and starts none beside another', async (t) => {
   const root = realpathSync(join(app, '../..'));
   const bundled = readdirSync(join(root, 'apps/controller/migrations')).filter((name) =>
@@ -393,6 +470,18 @@ test('a launch that finds the profile in use says which CrewKite holds it', asyn
     await new Promise((closed) => server.close(closed));
     assert.equal(outcome, row.outcome, `schema ${row.schema}, record ${row.record}`);
   }
+});
+
+test('the connection notice says when another program started the controller', () => {
+  const connected = { kind: 'connection', state: 'connected', reconnectAvailable: false };
+  assert.deepEqual(connectionNotice('connected', true), connected);
+  assert.deepEqual(connectionNotice('connected', false), { ...connected, startedElsewhere: true });
+  for (const state of ['connecting', 'offline'] as const)
+    assert.deepEqual(connectionNotice(state, false), {
+      kind: 'connection',
+      state,
+      reconnectAvailable: state === 'offline',
+    });
 });
 
 test('the offline notice carries a reason only for the older controller refusal', () => {

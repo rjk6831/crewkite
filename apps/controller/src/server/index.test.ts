@@ -16,6 +16,7 @@ import { connectController, readControllerEndpoint } from '@crewkite/client/node
 import {
   type CommandResult,
   CommandSchema,
+  DEFAULT_LANDING_POLICY,
   GoogleAcpProfileSchema,
   RunSchema,
   type Task,
@@ -219,6 +220,52 @@ test('a dependency copy or a design draft holds no command sent after it, and a 
 
 // Claim: a Google start waits on a usage read before it commits, and a stop for that run is
 // answered on the same socket while it waits. The stop aborts the start, which then refuses.
+test('only the window of the app that started the controller can let changes merge', async (t) => {
+  const root = mkdtempSync(join(realpathSync(checkOwner()?.stateRoot ?? tmpdir()), 'ck-line-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const context = await setup(t, {
+    home: join(root, 'home'),
+    googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
+    nativeProfiles: () => [unavailableNativeProfile(), unavailableRepositoryProfile()],
+  });
+  const { controller } = context;
+  const { projectId } = context.draft.payload as { projectId: string };
+  const secret = randomBytes(32).toString('hex');
+  const server = await serve(controller, secret);
+  t.after(() => server.close());
+  const connect = async (windowSecret?: string) => {
+    // Every program of this person can read the token, so each of these connects.
+    const client = await connectController({
+      ...readControllerEndpoint(controller.home),
+      actor: { id: 'desktop', kind: 'desktop' },
+      windowSecret,
+    });
+    t.after(() => client.close());
+    return (level: string, fromWindow = true) =>
+      client.command(
+        CommandSchema.parse({
+          ...context.command(
+            'SetLandingPolicy',
+            { projectId, policy: { ...DEFAULT_LANDING_POLICY, level }, confirm: 'explicit' },
+            0,
+          ),
+          actor: { id: 'desktop', kind: 'desktop' },
+        }),
+        fromWindow,
+      );
+  };
+  const script = await connect();
+  const pretender = await connect(randomBytes(32).toString('hex'));
+  const window = await connect(secret);
+  assert.equal((await script('merge')).reason, 'landing-window-only');
+  assert.equal((await pretender('merge')).reason, 'landing-window-only');
+  // The app marks what the person did in the window, and nothing it sends for another reason.
+  assert.equal((await window('merge', false)).reason, 'landing-window-only');
+  assert.equal((await script('branch')).outcome, 'applied');
+  assert.equal((await window('merge')).outcome, 'applied');
+  assert.equal((await script('off')).outcome, 'applied');
+});
+
 test('a stop for a run is answered while its Google start still waits', {
   skip:
     process.getuid?.() !== statSync(process.execPath).uid &&

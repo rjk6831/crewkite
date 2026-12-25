@@ -19,6 +19,7 @@ import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { createDemoFixtures, createTestIds, DEMO_TIME } from '@crewkite/testkit';
 import { externalLink } from '../shared/external-link.ts';
 import { designPreview } from './design/preview-design.ts';
+import { landingPreview } from './landing/preview-landing.ts';
 import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
 import { settingsPreview } from './settings/preview-data.ts';
@@ -390,6 +391,11 @@ export function createPreviewSource(): DesktopSource {
   const rules = rulesPreview(named);
   const setup = setupThread(named);
   const usage = usageStopsPreview(named, fixtures.task.id);
+  const landing = landingPreview(
+    named,
+    { taskId: fixtures.task.id, projectId: fixtures.task.projectId },
+    DEMO_TIME,
+  );
   function chatCommand(name: string, payload: Record<string, unknown>): CommandResult | null {
     if (!chatCommands.has(name)) return null;
     // The catalog read has no task, and the scripted thread answers it for the demo task.
@@ -426,6 +432,7 @@ export function createPreviewSource(): DesktopSource {
       if (taskId === fixtures.task.id && connections.thread) script.patch(connections.thread);
       if (taskId === fixtures.task.id && setup) script.patch(setup);
       if (taskId === fixtures.task.id && usage.thread) script.patch(usage.thread);
+      if (taskId === fixtures.task.id && landing.thread) script.patch(landing.thread);
     }
     return script.command(name, payload);
   }
@@ -444,6 +451,12 @@ export function createPreviewSource(): DesktopSource {
       input.payload as Record<string, unknown>,
     );
     if (designed) return designed;
+    const landed = landing.command(
+      (input as { command: string }).command,
+      input.payload as Record<string, unknown>,
+      (thread) => scripts.get(fixtures.task.id)?.patch(thread),
+    );
+    if (landed) return landed;
     const recipe = recipes.command(
       (input as { command: string }).command,
       input.payload as Record<string, unknown>,

@@ -24,7 +24,7 @@ import {
 const cursor = z.string().regex(/^(0|[1-9][0-9]{0,19})$/);
 const taskId = z.string().regex(/^tsk_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 /** The `v` of every line. Change it with `CLI_JSON_LINE_SHAPE`. */
-export const CLI_JSON_LINE_VERSION = 26;
+export const CLI_JSON_LINE_VERSION = 27;
 const line = { v: z.literal(CLI_JSON_LINE_VERSION) };
 
 /** One stream event of one thread. A stored message arrives as a `message`. */
@@ -82,7 +82,7 @@ export type CliJsonLine = z.infer<typeof CliJsonLineSchema>;
 
 /** The hash of the shape `CLI_JSON_LINE_VERSION` names. Change them together. */
 export const CLI_JSON_LINE_SHAPE =
-  '997a3de8977d760c56e96e74e3aab9536414fdd3d0b51c3f782c13c03bbb2a1b';
+  '7c508302fcb814f2b5624b6177e8fd188f457056514573451d9d9237806c106b';
 
 /**
  * Exit codes of every CLI command. 0: the request applied, or the followed turn finished. 1: it

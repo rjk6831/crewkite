@@ -543,6 +543,8 @@ function writeName(effect: RemoteEffect): string {
       return `CI rerun for ${target.branch}`;
     case 'merge':
       return `Merge of pull request #${target.pr}`;
+    case 'dispatch':
+      return `Start of ${request.workflow} on ${target.baseRef}`;
   }
 }
 

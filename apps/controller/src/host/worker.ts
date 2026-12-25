@@ -31,6 +31,7 @@ import {
 } from './check-ownership.ts';
 import { gitCeiling } from './git-ceiling.ts';
 import { groupAbsent, signalGroup, spawn as spawnProcess } from './process-group.ts';
+import { runsProjectCode } from './project-code.ts';
 
 export { groupAbsent };
 
@@ -293,6 +294,7 @@ export class OwnedWorker {
     }
     ticket.acknowledge(this.child);
     this.group = this.child.pid ?? 0;
+    runsProjectCode(this.group);
     this.exited = new Promise((resolve) => {
       this.child.once('exit', (code, signal) =>
         resolve({ code, signal, quiescent: this.group > 0 && groupAbsent(this.group) }),
@@ -458,6 +460,11 @@ export class OwnedCommand {
       });
     }
     this.group = this.child.pid ?? 0;
+    // git, gh and the usage reader run CrewKite's own requests. Anything else is the project's.
+    const own =
+      streaming &&
+      (options.usageProfile || ['git', 'gh'].includes(programName(options.executable)));
+    if (!own) runsProjectCode(this.group);
     this.ownsGroup = streaming && this.group > 0;
     // A spawn with no pid created no process. Node reports its error on a later tick.
     if (!this.group) this.recordUnlaunched();

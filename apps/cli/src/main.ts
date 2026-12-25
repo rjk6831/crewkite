@@ -61,6 +61,7 @@ import { runUsageAnalytics } from './chat/analytics.ts';
 import { assertSameSchema, connectChat } from './chat/connect.ts';
 import { runConnectionsCommand } from './chat/connections.ts';
 import { runExportCommand } from './chat/export.ts';
+import { runLandingCommand } from './chat/landing.ts';
 import { runNotesCommand } from './chat/notes.ts';
 import { runProjectRemove } from './chat/project.ts';
 import { runRecipeCommand } from './chat/recipes.ts';
@@ -91,6 +92,7 @@ const help = `Usage: crewkite                     interactive mode in a terminal
        crewkite acceptance <list|run> [--only id[,id...]] (crewkite acceptance --help)
        crewkite recipe <list|show|run> ... (crewkite recipe --help)
        crewkite loop <list|pause|resume|restart> ... (crewkite loop --help)
+       crewkite landing <show|set|pause|resume|start|stop|log|undo> ... (crewkite landing --help)
        crewkite results [--project id] [--recipe r] [--export file] [--json] (crewkite results --help)
        crewkite diagnostics export <folder> [--thread task-id] [--home path]
        crewkite search <text> [--limit 1..50] [--per-thread 1..5] [--json] [--home path]
@@ -181,6 +183,7 @@ export async function runCli(
   if (args[0] === 'connections') return runConnectionsCommand(args.slice(1), output, connect);
   if (args[0] === 'acceptance') return runAcceptanceCommand(args.slice(1), output, connect);
   if (args[0] === 'recipe') return runRecipeCommand(args.slice(1), output, connect);
+  if (args[0] === 'landing') return runLandingCommand(args.slice(1), output, connect);
   if (args[0] === 'loop') return runScheduleCommand(args.slice(1), output, connect);
   if (args[0] === 'results') return runResultsCommand(args.slice(1), output, connect);
   if (args[0] === 'usage' && (args[1] === 'thread' || args[1] === 'project'))

@@ -655,6 +655,41 @@ function blobSizes(path: string, oids: readonly string[]): number[] {
   });
 }
 
+/**
+ * The files of one commit by path, to read the text of a few. Nothing is checked out. A link reads
+ * as the path it holds. A file that is not text, or is over `limit` bytes, is left out.
+ */
+export function committedReader(path: string, base: string, limit: number) {
+  const entries = new Map<string, string>();
+  for (const record of listTree(path, base).toString().split('\0')) {
+    const match = /^1(?:00644|00755|20000) blob ([a-f0-9]+)\t(.+)$/s.exec(record);
+    if (match) entries.set(match[2], match[1]);
+  }
+  return {
+    paths: [...entries.keys()],
+    read(paths: readonly string[]): Map<string, string> {
+      const wanted = paths.flatMap((name) => {
+        const oid = entries.get(name);
+        return oid ? { name, oid } : [];
+      });
+      const sizes = blobSizes(
+        path,
+        wanted.map(({ oid }) => oid),
+      );
+      const small = wanted.filter((_, index) => sizes[index] <= limit);
+      const blobs = readBlobs(
+        path,
+        small.map(({ oid }) => oid),
+      );
+      return new Map(
+        small.flatMap(({ name }, index) =>
+          blobs[index].includes(0) ? [] : [[name, blobs[index].toString()] as const],
+        ),
+      );
+    },
+  };
+}
+
 /** The bytes of some planned files. The caller keeps the total of one call bounded. */
 export function readPlannedBlobs(path: string, files: readonly PlannedFile[]): Buffer[] {
   return readBlobs(

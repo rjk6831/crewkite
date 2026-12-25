@@ -101,10 +101,10 @@ export type ConflictSides = {
   thread: string | null;
   base: string | null;
 };
+/** `write` moves the copy from the accepted commit onto the merge. */
 export type MergeOutcome =
-  | { state: 'clean' }
+  | { state: 'clean'; write: () => void }
   | { state: 'refused'; refused: { path: string; why: string }[] }
-  /** `write` moves the copy from the accepted commit onto the merge. */
   | { state: 'conflicts'; conflicts: ConflictSides[]; write: () => void };
 
 /**
@@ -157,10 +157,10 @@ export function mergeOnto(input: {
     sides[Number(match[3]) - 1] = { mode: match[1], oid: match[2] };
     stages.set(match[4], sides);
   }
-  if (!stages.size) return { state: 'clean' };
   // What the copy gets: every path where the merge differs from the accepted commit. What the
   // thread brings: every path where the merge differs from the base.
   const fromAccepted = treeDiff(work, input.accepted, merged);
+  if (!stages.size) return { state: 'clean', write: () => writeCopy(input, fromAccepted) };
   const fromBase = treeDiff(work, input.base, merged);
   // One reason per path, the first found.
   const refused = new Map<string, string>();
@@ -297,7 +297,8 @@ const PendingMergeSchema = z.strictObject({
   branch: branchName,
   /** The accepted branch the merge goes on. */
   target: branchName,
-  paths: z.array(z.string().min(1).max(4096)).min(1).max(MAX_CONFLICTS),
+  /** The files that conflicted. None when a landing took a clean merge in. */
+  paths: z.array(z.string().min(1).max(4096)).max(MAX_CONFLICTS),
 });
 /** A merge with the pull request's base that waits in the thread's copy for Accept. */
 export type PendingMerge = z.infer<typeof PendingMergeSchema>;

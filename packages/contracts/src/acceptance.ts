@@ -45,6 +45,8 @@ export const AcceptanceRefusalSchema = z.enum([
   'design-system-findings',
   'candidate-unsupported',
   'policy-violation',
+  /** The project's landing rules keep the change for the person (ADR 0087). */
+  'landing-held',
 ]);
 export type AcceptanceRefusal = z.infer<typeof AcceptanceRefusalSchema>;
 

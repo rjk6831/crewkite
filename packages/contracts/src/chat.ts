@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChatLandingSchema } from './chat-landing.ts';
 import {
   ChatCheckRunSchema,
   ChatCheckSchema,
@@ -246,6 +247,8 @@ export const ChatCrewChainSchema = z.strictObject({
   reviewFindings: z.number().int().nonnegative().optional(),
   challengeFindings: z.number().int().nonnegative().optional(),
   retry: z.boolean().optional(),
+  /** One repair of a landing. Its fix count starts high, so nothing follows its one step. */
+  landing: z.enum(['review', 'fix']).optional(),
   reviewRounds: z.number().int().min(0).max(3),
   fixes: z.number().int().min(0).max(2),
   /** Why the chain stopped early, in words for the person. Null while it runs or once it finishes. */
@@ -1119,6 +1122,8 @@ export const ChatThreadSchema = z.strictObject({
     })
     .nullable()
     .optional(),
+  /** The thread's last landing (ADR 0087). Absent while it never started one. */
+  landing: ChatLandingSchema.optional(),
   /** The last push of an accepted branch, made by the person's click with their git credentials. */
   lastPush: z
     .strictObject({
@@ -1168,14 +1173,15 @@ export const ChatThreadSchema = z.strictObject({
     .optional(),
   /**
    * A merge with the pull request's base that waits in the copy: the remote and branch it was
-   * fetched from, the accepted branch it goes on and the files that conflicted. Accept clears it.
+   * fetched from, the accepted branch it goes on and the files that conflicted. A landing takes a
+   * clean merge in the same way, with no file named. Accept clears it.
    */
   pendingMerge: z
     .strictObject({
       remote: z.string().min(1).max(100),
       branch: z.string().min(1).max(200),
       target: z.string().min(1).max(200),
-      paths: z.array(z.string().min(1).max(4096)).min(1).max(16),
+      paths: z.array(z.string().min(1).max(4096)).max(16),
     })
     .nullable()
     .optional(),

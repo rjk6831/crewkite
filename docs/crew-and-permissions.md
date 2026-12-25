@@ -16,6 +16,8 @@ In Balanced and Glide, a crew with an orchestrator sends my message to it first.
 
 The fixer gets my original request with the findings. If I asked it to leave tests alone and the reviewer suggests a new test, the brief tells the fixer to leave that finding open and say why. This instruction does not change which edits the scratch copy permits.
 
+When the chain ends, the change waits for me to accept it. In a project that turns on [Landing](landing.md), a finished change from Balanced or Glide goes on to a branch, a pull request, a merge or a deploy inside the rules I saved there.
+
 A thread with no crew is Manual. Entering Glide turns automatic handoff on. If I turn it off, Glide stops on a usage limit like the other modes.
 
 The read-only set is `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find` and the git subcommands `status`, `diff`, `log` and `show`. A command the check cannot parse as read-only goes to me.

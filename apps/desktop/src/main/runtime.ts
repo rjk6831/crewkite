@@ -16,6 +16,11 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { askControllerToStop, controllerInput } from '@crewkite/client/controller-stop';
 import {
+  giveWindowSecret,
+  windowEnvironment,
+  windowPipe,
+} from '@crewkite/client/controller-window';
+import {
   ControllerClient,
   type InstalledState,
   prepareInstalledState,
@@ -221,6 +226,17 @@ const controllerEnvironment = (given: NodeJS.ProcessEnv) =>
 
 export class IncompatibleController extends Error {}
 
+/** The notice for a state of the connection, which says when another program started the controller. */
+export const connectionNotice = (
+  state: Extract<DesktopNotice, { kind: 'connection' }>['state'],
+  startedHere: boolean,
+): DesktopNotice => ({
+  kind: 'connection',
+  state,
+  reconnectAvailable: state === 'offline',
+  ...(state === 'connected' && !startedHere ? { startedElsewhere: true } : {}),
+});
+
 /** The offline notice for a failed connect. Only this refusal gives a reason the person can act on. */
 export const offlineNotice = (error: unknown): DesktopNotice => ({
   kind: 'connection',
@@ -335,6 +351,8 @@ export class DesktopController {
   readonly paths: RuntimePaths;
   client: ControllerClient | null = null;
   private child: ChildProcess | null = null;
+  /** What shows the controller started here that a command came through this app's window. */
+  private windowSecret: string | null = null;
   private closed = false;
   private starting: Promise<ControllerClient> | null = null;
   constructor(paths: RuntimePaths) {
@@ -352,7 +370,11 @@ export class DesktopController {
   private async endpoint() {
     const { endpoint, refusal } = await homeController(this.paths.home, this.paths.root);
     if (refusal) throw new IncompatibleController(refusal);
-    const client = new ControllerClient({ ...endpoint, actor: desktopActor });
+    const client = new ControllerClient({
+      ...endpoint,
+      actor: desktopActor,
+      windowSecret: this.windowSecret,
+    });
     try {
       await client.connect();
       return client;
@@ -380,7 +402,7 @@ export class DesktopController {
     return client;
   }
   private start(): Promise<void> {
-    if (this.child && this.child.exitCode === null && this.child.signalCode === null)
+    if (this.startedHere)
       return Promise.reject(new Error('The owned controller is still starting.'));
     const child = spawn(this.paths.node, [this.paths.controller], {
       cwd: this.paths.root,
@@ -395,18 +417,24 @@ export class DesktopController {
         CREWKITE_HOME: this.paths.home,
         CREWKITE_PROFILE: this.paths.profile,
         CREWKITE_INSTALLED_STATE_ROOT: this.paths.installedStateRoot,
+        ...windowEnvironment,
         CREWKITE_FIXTURE_IDENTITY:
           this.paths.mode === 'demo' && process.env.CREWKITE_FIXTURE_IDENTITY === '1'
             ? '1'
             : undefined,
       }),
-      stdio: [controllerInput, 'pipe', 'pipe'],
+      stdio: [controllerInput, 'pipe', 'pipe', windowPipe],
     });
     this.child = child;
+    this.windowSecret = giveWindowSecret(child);
     console.log(`Controller PID: ${child.pid ?? 'starting'}`);
     return waitForController(child, this.paths.mode, () => {
       if (this.child === child) this.onLateReady?.();
     });
+  }
+  /** Whether the controller this app started still runs. A home has one controller at a time. */
+  get startedHere(): boolean {
+    return !!this.child && this.child.exitCode === null && this.child.signalCode === null;
   }
   resetClient() {
     this.client?.close();

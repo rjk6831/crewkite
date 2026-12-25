@@ -159,6 +159,16 @@ import {
 } from './github-effects.ts';
 import { GoogleTermsSchema } from './google-terms.ts';
 import { ChatSearchResultSchema, SearchChatHistoryPayloadSchema } from './history-search.ts';
+import {
+  LandingReadSchema,
+  PauseLandingPayloadSchema,
+  ReadLandingPayloadSchema,
+  ResumeLandingPayloadSchema,
+  SetLandingPolicyPayloadSchema,
+  StartLandingPayloadSchema,
+  StopLandingPayloadSchema,
+  UndoLandingPayloadSchema,
+} from './landing.ts';
 import { McpSupplySchema } from './mcp.ts';
 import {
   AddProjectNotePayloadSchema,
@@ -1792,6 +1802,8 @@ export const DesktopNoticeSchema = z.discriminatedUnion('kind', [
     reconnectAvailable: z.boolean(),
     /** Why the desktop stays offline when the cause is one the person can act on. */
     reason: z.string().min(1).max(200).optional(),
+    /** True when another program started the controller this window is connected to. */
+    startedElsewhere: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal('history-gap'), after: CursorSchema }),
   /** `command` names the first held change, so the window can say which one has no answer. */
@@ -3161,6 +3173,13 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ResolveDesignFinding', ResolveDesignFindingPayloadSchema),
   read('ReadRepositoryPolicy', ReadRepositoryPolicyPayloadSchema),
   mutate('SetRepositoryPolicy', SetRepositoryPolicyPayloadSchema),
+  read('ReadLanding', ReadLandingPayloadSchema),
+  mutate('SetLandingPolicy', SetLandingPolicyPayloadSchema),
+  mutate('StartLanding', StartLandingPayloadSchema),
+  mutate('StopLanding', StopLandingPayloadSchema),
+  mutate('PauseLanding', PauseLandingPayloadSchema),
+  mutate('ResumeLanding', ResumeLandingPayloadSchema),
+  mutate('UndoLanding', UndoLandingPayloadSchema),
   read('ReadRemoteEffects', ReadRemoteEffectsPayloadSchema),
   mutate('ProposeRemoteEffect', ProposeRemoteEffectPayloadSchema),
   mutate('ConfirmRemoteEffect', ConfirmRemoteEffectPayloadSchema),
@@ -4102,6 +4121,7 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
     'A design system export fits one frame.',
   ),
   RepositoryPolicyReadSchema.extend({ kind: z.literal('repository-policy') }),
+  LandingReadSchema.extend({ kind: z.literal('landing') }),
   RemoteEffectPreviewSchema.extend({ kind: z.literal('remote-effect') }),
   RemoteEffectsReadSchema.extend({ kind: z.literal('remote-effects') }),
   ReviewCommentsReadSchema.extend({ kind: z.literal('review-comments') }),
@@ -4372,7 +4392,12 @@ export const TransportMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('prove'), protocol: z.literal(1), nonce: proofValue }),
   z.strictObject({ type: z.literal('proof'), protocol: z.literal(1), mac: proofValue }),
   z.strictObject({ type: z.literal('welcome'), protocol: z.literal(1), cursor: CursorSchema }),
-  z.strictObject({ type: z.literal('command'), command: CommandSchema }),
+  z.strictObject({
+    type: z.literal('command'),
+    command: CommandSchema,
+    /** Shows that the command came from the app that started this controller. */
+    seal: proofValue.optional(),
+  }),
   z.strictObject({ type: z.literal('result'), key: CommandIdSchema, result: CommandResultSchema }),
   z.strictObject({ type: z.literal('snapshot'), key: CommandIdSchema, snapshot: SnapshotSchema }),
   z.strictObject({ type: z.literal('event'), event: EventSchema }),
@@ -4417,6 +4442,7 @@ export * from './analytics.ts';
 export { canonicalJson } from './canonical.ts';
 export * from './changes.ts';
 export * from './chat.ts';
+export * from './chat-landing.ts';
 export * from './checks.ts';
 export * from './cli.ts';
 export * from './client-versions.ts';
@@ -4434,6 +4460,7 @@ export * from './google-terms.ts';
 export * from './graph-catalog.ts';
 export * from './graph-policy.ts';
 export * from './history-search.ts';
+export * from './landing.ts';
 export * from './mcp.ts';
 export * from './notes.ts';
 export * from './plan-lanes.ts';

@@ -801,6 +801,7 @@ const acceptanceRefusals: Record<NonNullable<AcceptanceAttempt['refusal']>, stri
   'candidate-unsupported':
     'The base holds links or submodules, so the checks cannot run on a copy.',
   'policy-violation': 'The commit does not meet the repository policy.',
+  'landing-held': 'The landing rules keep this change for you.',
 };
 
 /** Each required check's state while an Accept checks. */

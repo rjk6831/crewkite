@@ -204,7 +204,7 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
   assert.deepEqual(inventory(), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-eight new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its thirty-four new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
@@ -241,6 +241,8 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'api_budget_cap',
         'api_budgets',
         'api_spend',
+        'captain_settings',
+        'captain_turns',
         'chat_plan_slices',
         'connection_assignments',
         'connection_sign_ins',
@@ -251,6 +253,10 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'design_system_versions',
         'design_systems',
         'effect_ledger',
+        'landing_events',
+        'landing_pauses',
+        'landing_policies',
+        'landings',
         'plan_graphs',
         'recipe_folders',
         'recipe_runs',

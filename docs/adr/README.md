@@ -83,6 +83,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0083](0083-show-usage-on-the-connected-account.md) | Show usage on the connected account | Proposed |
 | [0084](0084-a-thread-keeps-the-account-it-has-used.md) | Keep the account a thread has used on each provider | Proposed |
 | [0085](0085-windows-enforces-the-same-ownership.md) | Windows enforces the same ownership through its own mechanisms | Proposed |
+| [0087](0087-a-change-lands-without-me-only-inside-rules-i-saved.md) | Land a change without me only inside rules I saved | Proposed |
 
 ## Writing a new record
 

@@ -697,6 +697,11 @@ export class ThreadChecks {
     return [...this.entries].some((entry) => entry.taskId === taskId && !entry.combined);
   }
 
+  /** A check, an Accept's checks or a plan's run is open in any thread. */
+  anyRunning(): boolean {
+    return this.entries.size > 0;
+  }
+
   /** Any run of this thread is open, a plan's run of the merged copy too. */
   open(taskId: string): boolean {
     return [...this.entries].some((entry) => entry.taskId === taskId && !entry.accept);

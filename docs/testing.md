@@ -801,6 +801,26 @@ These tests protect [ADR 0084](adr/0084-a-thread-keeps-the-account-it-has-used.m
 - "the accounts a thread keeps come from its turns" in `apps/desktop/src/renderer/settings/connection-view.test.ts` checks what the chip and the Crew tab show as fixed.
 - "thread new --account 2 puts the thread on set 2 before its first message" in `apps/cli/src/chat/connections.test.ts` checks the order of the commands and that the model comes from that set.
 
+## Landing (2026-12-25)
+
+These tests protect [ADR 0087](adr/0087-a-change-lands-without-me-only-inside-rules-i-saved.md). The service tests run a real chat service, a real SQLite file, real Git and real check processes. The provider is scripted. GitHub is a bare repository behind a small `gh` program that answers from a file, and it does the merge itself, so a test can read what reached the base.
+
+- `apps/controller/src/landing/change.test.ts` reads commits built to mislead a reader: lines that look like a patch, links, mode changes, moved files and bytes that are not text.
+- `gate.test.ts` beside it is a table for each rule: the paths that always wait, kinds of files no rule knows, the fields of a package, secrets by kind, hidden characters, tests that were weakened, lines that end a program early, and the project's own paths.
+- `runs.test.ts` follows checks to the files they run: names without an ending, Python modules, workflow steps, local actions, package scripts, build targets, loops, what test and lint settings load, and a package of the project under each name a check may call it, also inside a command that a script starts. `judge.test.ts` reads real commits, such as a key that one commit adds and the next removes, and a base merge that plants a file.
+- `service.test.ts` takes one change through each level. It checks that the commit that was reviewed and checked is the commit GitHub merges, that a red check on the base pauses the project, and that Undo leaves in a push that reached the base right before the merge.
+- `service-hostile.test.ts` plays a model or a repository that wants through: a change to its own checks with a clean review, a planted key, a title that would ping an account or skip the checks, and a job log that gives orders.
+- `service-repairs.test.ts` covers the loop and what ends it: failed checks here and on GitHub, a base that moves or conflicts, open findings, and a provider below the usage kept.
+- `service-stops.test.ts` stops a landing while it waits on GitHub and during the very last read before the merge. The pretend `gh` stands still at a named call, so the test acts between that read and the write. It does the same with requested changes, a moved base and required checks that turn red, are skipped or go away. It also covers who may loosen the rules, a check that tries to while it runs, a remote that points elsewhere, and a restart in the middle of the checks.
+- `service-confirm.test.ts` covers the yes that merging needs. It writes a merge level, an older copy of the rules and a landing's own copy straight into the database, deletes a pause there, and restarts the controller. Nothing merges until the window saves the rules, and tighter rules from a terminal keep the yes. It also points the remote at another repository after the question was read, and finds nothing saved.
+- `service-sent.test.ts` stops, pauses and changes the rules after GitHub merged and before its answer arrives. The merge is recorded, counted and can be undone. It also covers an answer that never comes, a restart in between, and a deploy with no check on the merge.
+- `packages/client/src/controller-window.test.ts` hands the window's secret to a real child process and checks that its own children do not get it. A test in `apps/controller/src/server/index.test.ts` sends the same command with and without the mark, and one in `apps/desktop/src/main/runtime.test.ts` starts a real controller from the desktop's code twice, and finds the rules unconfirmed after the second start. That file also checks that a window knows whether it started the controller. `apps/desktop/src/main/receipts.test.ts` plants the three commands in the file of held changes and finds them dropped.
+- "a landing counts every check and every request for changes" in `apps/controller/src/github/effects.test.ts` checks two workflows that share a check name and a list that GitHub cut short.
+- `packages/contracts/src/landing.test.ts` checks that every edit that lets more through counts as looser. `apps/cli/src/chat/landing.test.ts` checks that a terminal cannot set a level that merges.
+- The desktop journey in `e2e/thread.spec.ts` finds landing off, saves a level, and leaves the question a merging level asks with Cancel focused. That journey's controller was started outside the app, so the card says that this window did not start it, saving the merging level is refused, and the saved rule stays as it was.
+
+They cannot show that a live GitHub repository answers as the pretend one does, or how often a live review misses a bad change.
+
 ## Live acceptance walk (2026-12-12)
 
 Seven tests in `apps/cli/src/chat/acceptance.test.ts` protect `crewkite acceptance`, which walks the live checks in [Live acceptance](live-acceptance.md). They run the command against scripted peers. They sign in to nothing, read no credential store and use no network.

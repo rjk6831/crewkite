@@ -19,6 +19,9 @@ export const WebhookEventKindSchema = z.enum([
   'finished',
   'failed',
   'limit',
+  // A change went as far as its project lets it, or it waits for the person (ADR 0087).
+  'landed',
+  'held',
   'paused',
   'stopped',
 ]);
