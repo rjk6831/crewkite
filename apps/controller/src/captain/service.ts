@@ -23,7 +23,7 @@ import { readCaptainAnswer } from './answer.ts';
 import { captainBoard, captainProjects } from './board.ts';
 import { captainBrief, captainInstruction, threadQuotes } from './brief.ts';
 
-// CrewKite Captain (ADR 0086): one conversation over every project, off until the person turns it
+// CrewKite Captain (ADR 0088): one conversation over every project, off until the person turns it
 // on. A question runs one read-only turn that belongs to no thread. Nothing runs without a
 // question, nothing Captain writes takes effect without a click, and a click goes through the same
 // path a message typed in the thread takes, so the thread's own policy and account still decide.

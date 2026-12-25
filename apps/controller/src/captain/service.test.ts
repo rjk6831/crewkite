@@ -216,6 +216,32 @@ test('a message to a thread that moved on is held until the person sends it anyw
   );
 });
 
+test('a suggestion about a thread or a project that is gone opens nothing and can still be dismissed', async (t) => {
+  const fx = fixture(t, [
+    suggests(
+      addTest,
+      { kind: 'open', thread: 'T1', why: 'Read it.' },
+      { kind: 'start', project: 'P1', title: 'Docs', text: 'Write the docs.', why: 'None yet.' },
+    ),
+  ]);
+  await fx.work('Fix the export.');
+  fx.on();
+  await fx.ask('What is left?');
+  assert.equal(fx.last().suggestions.length, 3);
+  fx.store.db.exec('PRAGMA foreign_keys=OFF');
+  fx.store.db.exec("DELETE FROM entities WHERE kind IN ('task','project')");
+  assert.deepEqual(
+    [
+      fx.click({ kind: 'send', text: 'Add a test.', anyway: true }).reason,
+      fx.click({ kind: 'used' }, 1).reason,
+      fx.click({ kind: 'used' }, 2).reason,
+    ],
+    ['task-not-found', 'task-not-found', 'project-not-found'],
+  );
+  assert.equal(fx.threadRequests.length, 1, 'nothing was sent');
+  assert.equal(fx.click({ kind: 'dismiss' }).outcome, 'applied');
+});
+
 test('Captain starts nothing at its floor or on a provider that is not ready, and never holds on an unknown reading', (t) => {
   // Rows: percent left, the floor, when the window resets, then the hold it gives.
   const rows: [number | null, number, string | null, RegExp | null][] = [

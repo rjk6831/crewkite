@@ -4,6 +4,7 @@ import {
   type CaptainBoard,
   type CaptainThread,
   CaptainThreadStateSchema,
+  ChatFamilySchema,
   type ChatPlanState,
   type ChatThread,
   type ChatTurn,
@@ -35,14 +36,36 @@ type Row = {
   turn: ChatTurn;
 };
 
-const OPEN = "('queued','running','waiting-permission')";
 const SIDE = "json_extract(body,'$.role')='ask' AND json_extract(body,'$.slice') IS NULL";
 
 const clip = (text: string, characters: number) =>
   text.length > characters ? `${text.slice(0, characters - 3).toWellFormed()}...` : text;
 
+/**
+ * The threads with an open turn, side questions included, and whether one of them waits for a
+ * permission. An open turn has no end, so the index on each turn's provider and end finds them all
+ * without a scan of every turn there is.
+ */
+function openTurns(store: Store): Map<string, boolean> {
+  const open = new Map<string, boolean>();
+  const families = ChatFamilySchema.options.map((family) => `'${family}'`).join(',');
+  for (const row of store.db
+    .prepare(
+      `SELECT task_id, json_extract(body,'$.state') AS state FROM chat_turns
+        WHERE json_extract(body,'$.selection.family') IN (${families})
+          AND json_extract(body,'$.endedAt') IS NULL
+          AND json_extract(body,'$.state') IN ('queued','running','waiting-permission')`,
+    )
+    .all()) {
+    const taskId = row.task_id as string;
+    open.set(taskId, open.get(taskId) || row.state === 'waiting-permission');
+  }
+  return open;
+}
+
 /** Every thread that has run a turn, with its newest turn. A side question is never the newest. */
 function rows(store: Store): Row[] {
+  const open = openTurns(store);
   return store.db
     .prepare(
       `SELECT t.id, json_extract(t.body,'$.projectId') AS project_id,
@@ -58,10 +81,6 @@ function rows(store: Store): Row[] {
           'startAt', json(json_extract(c.body,'$.startAt')),
           'setPause', json(json_extract(c.body,'$.setPause')),
           'lastAcceptance', json(json_extract(c.body,'$.lastAcceptance'))) AS thread,
-        EXISTS(SELECT 1 FROM chat_turns WHERE task_id=t.id
-          AND json_extract(body,'$.state')='waiting-permission') AS asking,
-        EXISTS(SELECT 1 FROM chat_turns WHERE task_id=t.id
-          AND json_extract(body,'$.state') IN ${OPEN}) AS open,
         EXISTS(SELECT 1 FROM remote_effects WHERE task_id=t.id AND state='unknown') AS unknown_write,
         (SELECT body FROM chat_turns WHERE task_id=t.id AND NOT (${SIDE})
           ORDER BY sequence DESC LIMIT 1) AS turn
@@ -78,8 +97,8 @@ function rows(store: Store): Row[] {
               title: row.title as string,
               plan: row.plan ? (JSON.parse(row.plan as string) as ChatPlanState) : null,
               thread: JSON.parse(row.thread as string) as Row['thread'],
-              asking: row.asking === 1,
-              open: row.open === 1,
+              asking: open.get(row.id as string) === true,
+              open: open.has(row.id as string),
               unknownWrite: row.unknown_write === 1,
               turn: ChatTurnSchema.parse(JSON.parse(row.turn as string)),
             },

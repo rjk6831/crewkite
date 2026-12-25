@@ -15,7 +15,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { formatLocalTime, shortTime } from '../format-time.ts';
+import { shortTime } from '../format-time.ts';
 import { useCatalog } from '../settings/use-catalog.ts';
 import type { ThreadSource } from '../thread/commands.ts';
 import { FamilyMark } from '../thread/family-mark.tsx';
@@ -284,7 +284,7 @@ function Turn({
   onOpenThread: (taskId: string) => void;
   onStartThread: (projectId: string, text: string) => void;
 }) {
-  const reset = turn.state === 'limit' && turn.resetsAt ? formatLocalTime(turn.resetsAt) : null;
+  const reset = turn.state === 'limit' && turn.resetsAt ? shortTime(turn.resetsAt) : null;
   const sent = sentLine(turn);
   return (
     <article className="cp-turn">

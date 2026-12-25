@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ChatModelSelectionSchema } from './chat.ts';
 
-// CrewKite Captain (ADR 0086): one optional conversation over every project. The controller builds
+// CrewKite Captain (ADR 0088): one optional conversation over every project. The controller builds
 // the board from its own records with no model. A question runs one read-only turn on the model the
 // person picked, and a suggestion does nothing until the person clicks it.
 

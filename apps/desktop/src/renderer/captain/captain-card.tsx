@@ -61,7 +61,7 @@ export function CaptainCard({
             <span className="st-name">Provider and model</span>
             <small className="st-hint">
               {family
-                ? `Each question sends ${goesTo(family)} the names of your projects and threads, where each one stands and short quotes from its last messages.`
+                ? `Each question sends ${goesTo(family)} your project and thread names, where each thread stands, short quotes from its last messages, what each provider has left and your recent questions here.`
                 : 'Pick this first. Captain runs on this model alone, on the first account you signed in with.'}
             </small>
           </label>
@@ -80,7 +80,7 @@ export function CaptainCard({
           name="Turn Captain on"
           text={
             settings?.selection
-              ? 'Captain appears in the sidebar. It uses your allowance only when you ask it something.'
+              ? 'Captain appears in the sidebar. The list of threads costs nothing. A question uses the provider you picked.'
               : 'Pick a model first.'
           }
           checked={settings?.on ?? false}
