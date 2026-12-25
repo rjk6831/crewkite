@@ -2,7 +2,7 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
-## 1.1.1 (candidate)
+## 1.1.1
 
 - Security: CrewKite checks what a command or an edit opens on the disk before it lets either through without a question. In 1.1.0 and earlier a few spellings of a read-only command could write a file, start a program or read outside the scratch copy, most of them through a link in the copy. A Grok edit through a link out of the copy could pass under Allow edits. Read-only commands joined by a pipe or `&&`, or with a pattern such as `src/*.ts`, now run without a question in Balanced and Glide, and a review that searches for a route such as `/api/users` no longer stops.
 - Local has a rail line of its own. A gold bar carries the loaded model's name and context window and ends in an infinity sign where the other lines write a percent. A light runs around the sign while a Local turn is open, and stays still when the system asks for reduced motion. The bar is empty when the server is connected with no model loaded. CrewKite reads the loaded model again when the window gets focus and when a Local turn ends.
@@ -26,6 +26,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - Checks can prepare dependencies in a project whose files are group-writable, as they are on many Linux desktops.
 - Replies show bullets and numbers in lists. A thread menu stays open in every opened project while threads reload.
 - In the terminal app, a digit answers only the permission request I moved to with Tab, and Changes never shows another thread's files. `crewkite thread watch` and print mode keep going after a gap in the event stream in a home with many threads.
+- The database stays at schema 39 and the CLI's JSON lines at version 26. [Upgrade from 1.1.0](docs/preview.md#upgrade-from-110) has the steps.
 
 ## 1.1.0
 

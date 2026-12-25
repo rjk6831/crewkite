@@ -36,7 +36,15 @@ AppImages are optional and ship only as a pair. If the release includes them, ch
 
 Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
 
+## Upgrade from 1.1.0
+
+Quit CrewKite and its controller, then install the 1.1.1 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
+
+[CLI JSON lines](../apps/cli/README.md) stay at version 26. Check that the 1.1.0 controller has ended. A controller that still runs keeps serving the new app, and you stay on the old behavior until it stops.
+
 ## Upgrade from 1.0.0
+
+These steps also apply when you go from 1.0.0 straight to 1.1.1.
 
 Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress) before opening 1.1.0. Keep the original backup if you need to return to 1.0.0.
 
