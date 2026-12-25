@@ -4934,6 +4934,12 @@ export class ChatService {
       // A reviewer or advisor reads only, so what the thread allowed does not reach it.
       permissionGrants,
       readOnly: !writer,
+      ...(writer
+        ? {}
+        : {
+            dependencyRoot: () =>
+              this.thread(task.id).permissionPolicy === 'allow-all' ? root : null,
+          }),
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
       subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
       allowanceLeft:

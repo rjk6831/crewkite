@@ -39,7 +39,15 @@ Three things apply to every row:
 
 ## Roles that only read
 
-The reviewer, advisor, challenger, orchestrator, the side question and a read-only slice never write to the scratch copy. They ignore both controls, and allowed kinds never reach them. The Permissions control says so under every policy, because Allow all does not stop a Google or Grok review from asking before it reads outside the scratch copy.
+The reviewer, advisor, challenger, orchestrator, the side question and a read-only slice never write to the scratch copy. They ignore both controls, and allowed kinds never reach them, with one exception for installed packages. The Permissions control says so under every policy, because Allow all does not stop a Google or Grok review from asking before it reads anywhere else outside the scratch copy.
+
+While the thread is on Allow all, CrewKite answers a Google or Grok ask on these turns when it is a plain read or search and every path it names resolves inside `node_modules` at the top of the project. This holds in every flight mode, Balanced included. The ask stays in the thread as allowed by the Permissions policy. These still come to me:
+
+- A path that leaves the folder through a link, such as a workspace package linked to its source.
+- An ask that names one path inside and one outside, a file that does not exist or a value CrewKite cannot place.
+- Every ask when `node_modules` is itself a link.
+
+A package folder can hold a secret, and a review that reads it sends it to that provider. A thread on Ask each time or Allow edits asks first. [Proposed ADR 0086](adr/0086-a-review-under-allow-all-reads-installed-packages.md) records the choice.
 
 - OpenAI runs them under a never-ask policy in a read-only sandbox narrowed to the scratch copy.
 - Anthropic allows Read, Grep and Glob and declines any ask.

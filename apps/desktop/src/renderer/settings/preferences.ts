@@ -99,17 +99,17 @@ export const permissionInfo: Record<ChatPermissionPolicy, InfoText> = {
   },
   'allow-all': {
     name: 'Allow all',
-    text: 'Every command and every edit inside the scratch copy runs without asking. An edit outside the copy asks. Network access asks under OpenAI. In Balanced, the flight mode decides what asks.',
+    text: 'Every command and every edit inside the scratch copy runs without asking. An edit outside the copy asks. Network access asks under OpenAI. In Balanced, the flight mode decides what the builder asks.',
   },
 };
 
 /** Shown under every Permissions control, since Allow all reads as if it covered every turn. */
 export const READING_ROLES_NOTE =
-  "This covers turns that write. Review, challenge, planning and advice turns only read, and ignore it. On Google and Grok those can still ask to read outside the scratch copy, such as in your project's node_modules.";
+  "This covers turns that write. Review, challenge, planning and advice turns only read, and ignore it, with one exception on Google and Grok: under Allow all those turns read your project's node_modules without asking. They still ask to read anything else outside the scratch copy.";
 
 /** Shown under Permissions while the flight mode decides instead. */
 export const BALANCED_PERMISSIONS_NOTE =
-  'This thread is in Balanced, which decides what asks. Your choice here applies in Manual and Glide.';
+  'This thread is in Balanced, which decides what the builder asks. Your choice here covers the builder in Manual and Glide.';
 
 export const handoffModes: { id: ChatHandoffMode; label: string; title: string }[] = [
   {

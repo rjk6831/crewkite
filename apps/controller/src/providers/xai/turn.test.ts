@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -21,7 +21,7 @@ import { connectXai } from './connect.ts';
 
 type Frame = { id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown };
 
-function peer(scenario: Grok106Case) {
+function peer(scenario: Grok106Case, prelude = '') {
   mkdirSync(resolve('internal'), { recursive: true });
   const home = realpathSync(mkdtempSync(resolve('internal/xai-turn-')));
   const executable = join(home, programName('grok'));
@@ -30,7 +30,7 @@ function peer(scenario: Grok106Case) {
   );
   writeProgram(
     executable,
-    `#!${process.execPath}\nimport {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};runGrok106Peer(${JSON.stringify(scenario)});\n`,
+    `#!${process.execPath}\nimport {runGrok106Peer} from ${JSON.stringify(pathToFileURL(script).href)};${prelude}runGrok106Peer(${JSON.stringify(scenario)});\n`,
   );
   const scratch = join(home, 'scratch');
   const work = join(home, 'work');
@@ -69,10 +69,17 @@ async function turn(
     planDue?: boolean;
     signedOutDuringPrompt?: boolean;
     planWaitMs?: number;
+    /** The ask names this path where the script names net.mjs. */
+    askPath?: string;
     answer?: (event: Extract<AgentEvent, { type: 'permission.requested' }>) => string | null;
   } = {},
 ) {
-  const rig = peer(scenario);
+  const rig = peer(
+    scenario,
+    options.askPath
+      ? `const out=process.stdout.write.bind(process.stdout);process.stdout.write=(chunk)=>out(String(chunk).replace(/"path":"[^"]*net[.]mjs"/g,${JSON.stringify(`"path":${JSON.stringify(options.askPath)}`)}));`
+      : '',
+  );
   const frames: Frame[] = [];
   const events: AgentEvent[] = [];
   const plans: (XaiPlanReading | null)[] = [];
@@ -313,6 +320,45 @@ test('a read-only turn under Allow all declines delete, move, other and missing 
 test('a read-only turn lets a read ask follow the policy', async () => {
   const run = await turn('ask-read', { readOnly: true, permissionPolicy: 'allow-all' });
   assert.deepEqual(answered(run.frames), { outcome: 'selected', optionId: 'allow-once' });
+});
+
+// Claim: a review under Allow all reads the project's installed packages without asking. The thread
+// policy reaches it only as the folder it may read, so everything else about the turn still asks.
+test('a read-only turn reads the installed packages without asking and asks for the rest', async () => {
+  mkdirSync(resolve('internal'), { recursive: true });
+  const home = realpathSync(mkdtempSync(resolve('internal/xai-packages-')));
+  const installed = join(home, 'node_modules/left/index.js');
+  mkdirSync(join(home, 'node_modules/left'), { recursive: true });
+  writeFileSync(installed, '');
+  writeFileSync(join(home, '.env'), '');
+  const on = () => home;
+  const rows = [
+    { name: 'a package file', scenario: 'ask-read', path: installed, root: on, by: 'policy' },
+    { name: 'a project file', scenario: 'ask-read', path: join(home, '.env'), root: on, by: null },
+    { name: 'another policy', scenario: 'ask-read', path: installed, root: () => null, by: null },
+    { name: 'an edit', scenario: 'ask-edit', path: installed, root: on, by: 'read-only' },
+    {
+      name: 'a read first named an edit',
+      scenario: 'ask-read-after-edit',
+      path: installed,
+      root: on,
+      by: 'read-only',
+    },
+  ] as const;
+  try {
+    for (const row of rows) {
+      const run = await turn(
+        row.scenario,
+        { dependencyRoot: row.root },
+        { askPath: row.path, answer: () => (row.by === null ? 'reject-once' : null) },
+      );
+      const [answer] = resolved(run.events);
+      assert.equal(answer.answeredBy ?? null, row.by, row.name);
+      assert.equal(answer.choice, row.by === 'policy' ? 'allow-once' : 'reject-once', row.name);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // Claim: a builder's unknown or ambiguous operation goes to the person, even under Allow all.

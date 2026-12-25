@@ -10,6 +10,7 @@ import {
   limitPolicy,
   type PolicyLimit,
 } from '../../chat/adapter.ts';
+import { CallTrail, dependencyReadAllowed } from '../../chat/dependency-read.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
@@ -205,7 +206,7 @@ export function xaiChatAdapter(deps: {
       };
       let asks = 0;
       // What earlier tool_call updates said about each call, for an ask that leaves its kind out.
-      const calls = new Map<string, { kind?: string; paths: string[] }>();
+      const calls = new Map<string, { kind?: string; paths: string[]; trail: CallTrail }>();
       const send = (event: AgentEvent) => {
         if (!closed) emit(event);
       };
@@ -405,6 +406,8 @@ export function xaiChatAdapter(deps: {
                       .safeParse(update).data;
                     if (seen) {
                       const before = calls.get(seen.toolCallId);
+                      const trail = before?.trail ?? new CallTrail();
+                      trail.note(seen);
                       calls.set(seen.toolCallId, {
                         kind:
                           before?.kind && seen.kind && before.kind !== seen.kind
@@ -415,6 +418,7 @@ export function xaiChatAdapter(deps: {
                           ...(seen.locations?.map((location) => location.path) ?? []),
                           ...inputPaths(seen.rawInput),
                         ],
+                        trail,
                       });
                     }
                   }
@@ -527,9 +531,14 @@ export function xaiChatAdapter(deps: {
                     (kind !== 'edit' || inside)
                       ? allow
                       : undefined;
+                  // Under Allow all a turn that only reads may read the project's installed
+                  // packages without asking.
+                  const trail = earlier?.trail ?? new CallTrail();
+                  if (ask.toolCall) trail.note(ask.toolCall);
+                  const dependency = dependencyReadAllowed(request, trail) ? allow : undefined;
                   const automatic = refuses
                     ? options.find((_, i) => ask.options[i]?.kind === 'reject_once')
-                    : (granted ?? (permitted ? allow : undefined));
+                    : (granted ?? (permitted ? allow : dependency));
                   if (!automatic && !refuses)
                     pending.set(requestId, {
                       rpc: id,

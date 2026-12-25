@@ -846,3 +846,11 @@ Over three runs each, the slowest test step fell from 10.8 to 7.2 minutes on mac
 ## Rule delivery across providers
 
 The writing rules test sends the same button task through scripted OpenAI, Anthropic, Google and xAI peers. Each request must carry the full enabled rules and the same saved design brief, even after the file changes on disk. I check the recorded rule digest and design version on each completed turn. I read each saved reply back, check the label against the sentence case example and scan its CSS for token violations. It cannot measure how a live model follows the instructions.
+
+## Installed packages on a turn that only reads (2026-12-25)
+
+The table in `apps/controller/src/chat/dependency-read.test.ts` runs the rule on a real folder tree. A read or search passes only when every path resolves inside `node_modules`: a workspace link, a link to a secret, a `..` segment, a missing file, one path outside among others, an earlier frame that named another path and a search glob that names a folder all fail. A `node_modules` that is a link fails whole.
+
+The scripted Google and Grok peers then ask on a turn that only reads. The package file gets the one-time yes. A project file, a thread on another policy and a Google turn that writes leave the ask to the person, and an edit or a command is declined. A Google subagent's call is judged on every frame it sent. The reviewer test in `service.test.ts` checks that a review is handed the project folder only while the thread is on Allow all, and that a builder is never handed it.
+
+These are scripted peers. No live Google or Grok review has run under this rule. A folder swapped for a link between the check and the client's read is not covered.
