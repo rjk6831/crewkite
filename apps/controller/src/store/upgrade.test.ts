@@ -241,6 +241,8 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'api_budget_cap',
         'api_budgets',
         'api_spend',
+        'captain_settings',
+        'captain_turns',
         'chat_plan_slices',
         'connection_assignments',
         'connection_sign_ins',

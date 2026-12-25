@@ -67,6 +67,18 @@ import {
 
 export { XAI_TURNS_KEPT, type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
 
+import {
+  AnswerCaptainSuggestionPayloadSchema,
+  AskCaptainPayloadSchema,
+  CaptainChangedSchema,
+  CaptainReadSchema,
+  CaptainSettingsReadSchema,
+  ClearCaptainPayloadSchema,
+  ReadCaptainPayloadSchema,
+  ReadCaptainSettingsPayloadSchema,
+  SetCaptainPayloadSchema,
+  StopCaptainPayloadSchema,
+} from './captain.ts';
 import { ReleaseChatCheckPayloadSchema } from './checks.ts';
 import { CheckProviderClientPayloadSchema, ClientVersionStatusSchema } from './client-versions.ts';
 import {
@@ -2868,6 +2880,13 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('DeleteCrew', DeleteCrewPayloadSchema),
   mutate('SetDefaultCrew', SetDefaultCrewPayloadSchema),
   mutate('ImportSavedCrews', ImportSavedCrewsPayloadSchema),
+  read('ReadCaptainSettings', ReadCaptainSettingsPayloadSchema),
+  read('ReadCaptain', ReadCaptainPayloadSchema),
+  mutate('SetCaptain', SetCaptainPayloadSchema),
+  mutate('AskCaptain', AskCaptainPayloadSchema),
+  mutate('StopCaptain', StopCaptainPayloadSchema),
+  mutate('AnswerCaptainSuggestion', AnswerCaptainSuggestionPayloadSchema),
+  mutate('ClearCaptain', ClearCaptainPayloadSchema),
   mutate('RefreshChatModels', RefreshChatModelsPayloadSchema),
   mutate('SetCreditSpending', SetCreditSpendingPayloadSchema),
   mutate('SetXaiPreview', SetXaiPreviewPayloadSchema),
@@ -4081,6 +4100,9 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   ProjectNotesReadSchema.extend({ kind: z.literal('project-notes') }),
   ProjectNotesChangedSchema.extend({ kind: z.literal('project-notes-changed') }),
   SavedCrewsReadSchema.extend({ kind: z.literal('saved-crews') }),
+  CaptainSettingsReadSchema.extend({ kind: z.literal('captain-settings') }),
+  CaptainReadSchema.extend({ kind: z.literal('captain') }),
+  CaptainChangedSchema.extend({ kind: z.literal('captain-changed') }),
   ChatExportSchema.extend({ kind: z.literal('chat-export') }),
   WritingRulesReadSchema.extend({ kind: z.literal('writing-rules') }),
   WritingRulesExportSchema.extend({ kind: z.literal('writing-rules-export') }),
@@ -4272,6 +4294,7 @@ export const EventSchema = z.discriminatedUnion('type', [
   event('chat.catalog', ChatCatalogChangeSchema),
   event('extension.event', ExtensionEventSchema),
   event('recipes.changed', PlanRecipesChangedSchema),
+  event('captain.changed', CaptainChangedSchema),
   event('task.created', TaskSchema),
   event('task.updated', TaskSchema),
   // A deleted thread's task is gone. Views drop it from the rail.
@@ -4415,6 +4438,7 @@ export type FakeWorkerEvent = z.infer<typeof FakeWorkerEventSchema>;
 export * from './acceptance.ts';
 export * from './analytics.ts';
 export { canonicalJson } from './canonical.ts';
+export * from './captain.ts';
 export * from './changes.ts';
 export * from './chat.ts';
 export * from './checks.ts';
