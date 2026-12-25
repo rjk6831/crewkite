@@ -91,6 +91,8 @@ const LOG_CHARS = 6000;
 
 const inFlight: readonly RemoteEffect['state'][] = ['confirmed', 'sent', 'unknown'];
 const greenConclusions = new Set(['success', 'neutral', 'skipped']);
+const failedRun = (run: Json) =>
+  run.status === 'completed' && !greenConclusions.has(String(run.conclusion));
 
 /** What one process did. Only a quiescent exit with a code is evidence of a result. */
 type Ran =
@@ -1480,11 +1482,11 @@ export class RemoteEffects {
     if (!read.ok) return { reason: `The reviews could not be read. ${read.reason}` };
     if (!Array.isArray(read.body) || read.body.length >= PAGE)
       return { reason: 'The pull request has more reviews than one read returns.' };
-    // Reviews come oldest first. A comment leaves the account's last decision as it was.
+    // Reviews come oldest first. A comment or a draft leaves the account's last decision as it was.
     const latest = new Map<string, unknown>();
     for (const entry of read.body.map(object)) {
       const login = object(entry?.user)?.login;
-      if (typeof login === 'string' && entry?.state !== 'COMMENTED')
+      if (typeof login === 'string' && entry?.state !== 'COMMENTED' && entry?.state !== 'PENDING')
         latest.set(login, entry?.state);
     }
     return {
@@ -1503,24 +1505,27 @@ export class RemoteEffects {
     const statuses = await this.api(repo, 'commits', sha, 'status');
     if (!runs.ok || !statuses.ok)
       return { reason: `The checks on ${short(sha)} could not be read.` };
-    const listed = object(runs.body)?.check_runs;
-    // A check that ran again replaces the run before it.
-    const newest = new Map<string, Json>();
-    for (const run of (Array.isArray(listed) ? listed : []).map(object)) {
-      const name = String(run?.name);
-      if (run?.head_sha === sha && Number(run.id) > Number(newest.get(name)?.id ?? 0))
-        newest.set(name, run);
-    }
+    const body = object(runs.body);
+    const listed = Array.isArray(body?.check_runs) ? body.check_runs.map(object) : [];
     const said = object(statuses.body)?.statuses;
     const plain = (Array.isArray(said) ? said : []).map(object);
-    const failed = [
-      ...[...newest].flatMap(([name, run]) =>
-        run.status === 'completed' && !greenConclusions.has(String(run.conclusion)) ? [name] : [],
-      ),
+    if (Number(body?.total_count) > listed.length || plain.length >= PAGE)
+      return { reason: `${short(sha)} has more checks than one read returns.` };
+    // A check that ran again replaces its run before. Two workflows may use one name, so each
+    // suite's runs count on their own.
+    const newest = new Map<string, Json>();
+    for (const run of listed) {
+      const key = `${object(run?.check_suite)?.id ?? object(run?.app)?.id}:${run?.name}`;
+      if (run?.head_sha === sha && Number(run.id) > Number(newest.get(key)?.id ?? 0))
+        newest.set(key, run);
+    }
+    const red = [
+      ...[...newest.values()].filter(failedRun).map((run) => String(run.name)),
       ...plain.flatMap((status) =>
         status?.state === 'failure' || status?.state === 'error' ? [String(status.context)] : [],
       ),
-    ].map((name) => clip(name, 100));
+    ];
+    const failed = [...new Set(red.map((name) => clip(name, 100)))];
     return {
       total: newest.size + plain.length,
       pending:
@@ -1545,7 +1550,7 @@ export class RemoteEffects {
     for (const name of names.slice(0, 4)) {
       const run = (Array.isArray(listed) ? listed : [])
         .map(object)
-        .filter((entry) => entry?.name === name && entry.head_sha === sha)
+        .filter((entry) => entry?.name === name && entry.head_sha === sha && failedRun(entry))
         .sort((left, right) => Number(right?.id) - Number(left?.id))[0];
       let text = '';
       if (object(run?.app)?.slug === 'github-actions' && Number.isSafeInteger(run?.id)) {

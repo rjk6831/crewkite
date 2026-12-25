@@ -1336,14 +1336,32 @@ export class LandingService {
     return this.answer(this.records.read(landing.projectId, taskId));
   }
 
+  /**
+   * The commit whose files the merge changed by this landing alone. It is the merge's parent, or
+   * the base the gates read when GitHub rebased several commits. Someone's push can slip in right
+   * before the merge, and an undo must leave that push in.
+   */
+  private beforeMerge(landing: Landing, root: string, parent: string): string {
+    const onto = landing.onto as string;
+    try {
+      const own = changeDigest(readChange(root, onto, landing.commit as string));
+      for (const commit of new Set([parent, onto]))
+        if (changeDigest(readChange(root, commit, landing.mergeCommit as string)) === own)
+          return commit;
+    } catch {
+      // The landed commit is gone with its branch, or a side does not read.
+    }
+    throw new Error('The merge cannot be matched to what this landing changed. Revert it by hand.');
+  }
+
   /** The commit on the base's tip with the landing's change taken out, on a new local branch. */
   private revertCommit(landing: Landing, root: string, tip: string, branch: string) {
     const merge = landing.mergeCommit as string;
-    const before = landing.onto as string;
     const say = (args: string[], input?: string, identity?: Parameters<typeof git>[3]) =>
       git(root, args, input, identity).toString().trim();
     if (say(['merge-base', merge, tip]) !== merge)
       throw new Error(`${landing.policy.base} does not hold the merge any more.`);
+    const before = this.beforeMerge(landing, root, say(['rev-parse', `${merge}^1`]));
     let tree: string;
     try {
       tree = say([

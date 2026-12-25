@@ -79,6 +79,8 @@ export type Hub = {
   }[];
   run: { status: string; conclusion: string | null };
   log: string;
+  /** A commit that reaches the base right before the next merge. */
+  race?: string;
   /** Paths gh fails on, as `METHOD path-part`. */
   down: string[];
 };
@@ -130,6 +132,7 @@ if (rest[0] === 'pulls') {
   if (rest[2] === 'reviews') say(hub.reviews);
   if (rest[2] === 'merge') {
     if (input.sha !== tip(pull.branch)) fail(409, 'Head branch was modified. Review and try the merge again.');
+    if (hub.race) git('update-ref', 'refs/heads/' + pull.base, hub.race);
     const before = tip(pull.base);
     const tree = git('merge-tree', '--write-tree', before, input.sha).split('\\n')[0];
     const sha = git('commit-tree', tree, '-p', before, '-m', pull.title);

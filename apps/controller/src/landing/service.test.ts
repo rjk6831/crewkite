@@ -147,6 +147,27 @@ test('a check that turns red on the base after the merge pauses the project, and
   );
 });
 
+test('Undo leaves in what reached the base right before the merge', { timeout }, async (t) => {
+  const w = await landingWorld(t, { builder: CHANGE });
+  const parked = w.parkAt('checks');
+  const end = w.ended();
+  w.send('Sum the order.');
+  await parked;
+  const race = w.pushToMain({ 'src/other.mjs': 'export const other = 1;\n' });
+  git(w.bare, 'update-ref', 'refs/heads/main', `${race}^`);
+  w.hub({ race });
+  w.release();
+  const landing = await end;
+  assert.equal(landing.state, 'landed', landing.reason ?? '');
+  assert.equal(git(w.bare, 'rev-parse', `${landing.mergeCommit}^`), race);
+  const undo = await w.undo({ landingId: landing.id, confirm: 'explicit' });
+  assert.equal(undo.outcome, 'applied', undo.next);
+  assert.equal(
+    git(w.bare, 'rev-parse', `${w.hub().pulls[1].branch}^{tree}`),
+    git(w.bare, 'rev-parse', `${race}^{tree}`),
+  );
+});
+
 test('the next change of a thread that merged starts from the merge, on a branch of its own', {
   timeout,
 }, async (t) => {
