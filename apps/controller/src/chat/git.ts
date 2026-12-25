@@ -194,8 +194,9 @@ function runTool(
       finish(`${basename(executable)} did not finish within two minutes.`);
     }, RUN_MS);
     limit.unref();
-    child.stdout.on('data', (chunk: Buffer) => stdout.add(chunk.toString('utf8')));
-    child.stderr.on('data', (chunk: Buffer) => stderr.add(chunk.toString('utf8')));
+    // The stream decodes, so a character split across two reads stays whole.
+    child.stdout.setEncoding('utf8').on('data', stdout.add);
+    child.stderr.setEncoding('utf8').on('data', stderr.add);
     child.once('error', (error) => finish(error.message));
     child.once('exit', (status) => {
       code = status;

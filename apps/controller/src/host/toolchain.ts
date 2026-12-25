@@ -196,6 +196,20 @@ async function file(root: string, path: string, budget: CopyBudget): Promise<Fil
     await handle.close();
   }
 }
+/**
+ * One of the project's own files. Git keeps only its execute bit, so a copy made from a commit has
+ * 0644 or 0755 whatever the project's folder has, such as 0664 where people share a group. A
+ * caller with a shape compares the two folders, so it goes by what Git keeps.
+ */
+async function projectFile(
+  root: string,
+  path: string,
+  budget: CopyBudget,
+  shape?: DependencyShape,
+): Promise<FileEntry> {
+  const entry = await file(root, path, budget);
+  return shape ? Object.freeze({ ...entry, mode: entry.mode & 0o111 ? 0o755 : 0o644 }) : entry;
+}
 async function scan(
   root: string,
   paths: readonly string[],
@@ -291,7 +305,7 @@ export async function inspectInstalledDependencies(
     ...(shape?.files ?? ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']),
     ...workspaces.map((path) => `${path}/package.json`),
   ])
-    projectFiles.push(await file(root, path, budget));
+    projectFiles.push(await projectFile(root, path, budget, shape));
   const buildDependencies: { name: string; version: string; manifest: string }[] = [];
   const manifests: FileEntry[] = [];
   for (const workspace of ['.', ...workspaces]) {
@@ -328,8 +342,8 @@ export async function inspectInstalledDependencies(
     tree: await scan(root, paths, budget, workspaces),
   };
   // Metadata reads must describe the same files as the final dependency inventory.
-  for (const entry of [...projectFiles, ...manifests])
-    same(await file(root, entry.path, budget), entry);
+  for (const entry of projectFiles) same(await projectFile(root, entry.path, budget, shape), entry);
+  for (const entry of manifests) same(await file(root, entry.path, budget), entry);
   return Object.freeze({
     ...result,
     hash: await digest(
@@ -423,7 +437,8 @@ export async function copyInstalledDependencies(
     }
   }
   expected = pinned;
-  for (const entry of expected.projectFiles) same(await file(candidate, entry.path, budget), entry);
+  for (const entry of expected.projectFiles)
+    same(await projectFile(candidate, entry.path, budget, shape), entry);
   // Exclusive roots prevent a partial copy from being reused after refusal.
   for (const path of paths) {
     check(budget);

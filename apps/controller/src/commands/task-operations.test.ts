@@ -31,7 +31,7 @@ test('explicit task operations retain local output and fixed GitHub reads withou
   writeFileSync(join(repo, 'source.txt'), 'committed source\n');
   writeFileSync(
     join(repo, 'check.mjs'),
-    "import {writeFileSync} from 'node:fs'; writeFileSync('ready','ready'); console.log('retained command output'); setInterval(()=>{},1000);\n",
+    "import {writeFileSync} from 'node:fs'; writeFileSync('ready','ready'); console.log('retained command output, token=fixture1'); console.log('still running '.repeat(10_000)); setInterval(()=>{},1000);\n",
   );
   git(repo, ['add', '.']);
   git(repo, [
@@ -61,10 +61,8 @@ test('explicit task operations retain local output and fixed GitHub reads withou
   artifacts.publishStream = (source, options) =>
     publish(
       (async function* () {
-        let tail = '';
         for await (const chunk of source) {
-          tail = (tail + Buffer.from(chunk).toString('utf8')).slice(-128);
-          if (tail.includes('retained command output')) outputReady.resolve();
+          outputReady.resolve();
           yield chunk;
         }
       })(),
@@ -148,7 +146,8 @@ test('explicit task operations retain local output and fixed GitHub reads withou
     },
   });
   const started = operations.execute(start);
-  // Observe the actual owned stdout stream, without filesystem watchers or a delay.
+  // Observe the actual owned stdout stream, without filesystem watchers or a delay. The last part of
+  // the output waits for what follows it, so the program prints more than that and keeps running.
   await outputReady.promise;
   assert.equal(readFileSync(join(definition.scratchRoot, 'ready'), 'utf8'), 'ready');
   assert.equal(
@@ -171,7 +170,10 @@ test('explicit task operations retain local output and fixed GitHub reads withou
   assert.equal(terminal.data.operation.state, 'cancelled');
   const stdout = terminal.data.operation.stdout;
   assert(stdout);
-  assert.match(artifacts.read(stdout.hash).toString('utf8'), /retained command output/);
+  assert.match(
+    artifacts.read(stdout.hash).toString('utf8'),
+    /^retained command output, token=\[redacted\]\nstill running /,
+  );
   const journal = JSON.parse(
     store.db.prepare('SELECT body FROM task_operations WHERE operation_id=?').get(definition.id)
       ?.body as string,

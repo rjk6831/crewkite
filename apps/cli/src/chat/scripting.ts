@@ -501,9 +501,13 @@ export function followThread(
         // follows the request it means.
         follow.tap?.event?.(event);
       },
-      () => {
-        follow.tap?.resync?.();
-        resynced();
+      undefined,
+      {
+        resync: 'workspace',
+        onResync: () => {
+          follow.tap?.resync?.();
+          resynced();
+        },
       },
     )
     .then(

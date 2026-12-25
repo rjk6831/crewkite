@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { test } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { render } from 'ink';
 import { createElement as h } from 'react';
 import type { ThreadItem } from '../../../desktop/src/renderer/thread/thread-state.ts';
 import { blankTurn, type TurnView } from '../../../desktop/src/renderer/thread/turn-fold.ts';
+import type { ChatClient } from '../chat/client.ts';
 import { connectChat } from '../chat/connect.ts';
 import { startScriptedController } from '../scripted-controller.ts';
 import { defaultSettings } from '../settings.ts';
@@ -393,6 +394,215 @@ test('the interactive /crew list offers the presets and the crews saved in the d
 
 // Claim: an ask a side question waits on is the one Tab and the digits answer, and a side question
 // retried after later rows printed shows once below them and prints once more when it ends.
+/** The app in a terminal that started inside `repository`, with a provider picked. */
+function openApp(t: TestContext, client: ChatClient, repository: string) {
+  const screen = terminal();
+  const app = render(
+    h(App, {
+      client,
+      settings: {
+        ...defaultSettings(),
+        selection: { family: 'anthropic', model: 'fixture-model', effort: 'default' },
+      },
+      settingsProblem: null,
+      saveSettings: (next) => next,
+      animation: 'off',
+      env: { NO_COLOR: '1', PATH: process.env.PATH, INIT_CWD: repository },
+    }),
+    {
+      stdin: screen.stdin as never,
+      stdout: screen.stdout as never,
+      debug: true,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    },
+  );
+  t.after(() => app.unmount());
+  return screen;
+}
+
+test('a digit never answers a request that took the place of the one Tab moved to', {
+  timeout: 60_000,
+}, async (t) => {
+  const { home, repository } = await startScriptedController(t, [
+    [
+      { kind: 'permission', requestId: 'edit-1', question: 'Edit one.mjs?' },
+      { kind: 'permission', requestId: 'edit-2', question: 'Edit two.mjs?' },
+      { kind: 'text', itemId: 'done', chunks: ['Both answered.'] },
+    ],
+  ]);
+  const client = await connectChat(home);
+  t.after(() => client.transport.close());
+  await client.send('RegisterProject', { path: repository });
+  const screen = openApp(t, client, repository);
+  await screen.shows('project shop');
+  screen.type('Edit both');
+  await screen.shows('│ Edit both');
+  screen.type('\r');
+  await screen.shows('Edit one.mjs?');
+  screen.type('\t');
+  await screen.shows('Press 1 or 2 to answer');
+  // The desktop answers the first request while the terminal still has the focus on it.
+  const [thread] = (await client.listThreads()).threads;
+  const { activeTurnId } = (await client.readThread(thread.id)).thread;
+  assert(activeTurnId);
+  await client.resolvePermission(thread.id, activeTurnId, 'edit-1', 'allow-once');
+  await screen.shows('Edit two.mjs?');
+  await screen.shows('Press Tab to answer.');
+  screen.type('1');
+  await screen.shows('│ 1');
+  screen.type('\t');
+  await screen.shows('Press 1 or 2 to answer');
+  screen.type('1');
+  await screen.shows('Both answered.');
+});
+
+test('Changes acts only on the list on screen, never on one from the thread open before', {
+  timeout: 60_000,
+}, async (t) => {
+  const { home, repository } = await startScriptedController(t, [
+    [{ kind: 'text', itemId: 'done', chunks: ['In the second thread.'] }],
+  ]);
+  const real = await connectChat(home);
+  t.after(() => real.transport.close());
+  await real.run('RegisterProject', { path: repository });
+  const [project] = await real.listProjects();
+  const first = await real.createThread(project.id, 'First thread');
+  const listed = {
+    ...(await real.readChanges(first.id)),
+    files: [
+      { path: 'first-thread.mjs', status: 'modified', additions: 1, deletions: 0, hunks: [] },
+    ],
+  } as unknown as Awaited<ReturnType<ChatClient['readChanges']>>;
+  // The first thread's list answers when the test says so, and the second one's never does.
+  const answers: (() => void)[] = [];
+  const acted: unknown[] = [];
+  const client: ChatClient = {
+    ...real,
+    readChanges: (taskId) =>
+      new Promise((resolve) => {
+        if (taskId === first.id) answers.push(() => resolve(listed));
+      }),
+    discard: async (taskId, path) => {
+      acted.push([taskId, path]);
+      return { outcome: 'applied' };
+    },
+    accept: async (taskId, _branch, _message, listing) => {
+      acted.push([taskId, listing]);
+      return { outcome: 'applied' };
+    },
+  };
+  const screen = openApp(t, client, repository);
+  await screen.shows('project shop');
+  // The space ends a command name, so Enter runs it and completes nothing.
+  const submit = async (text: string) => {
+    screen.type(text);
+    await screen.shows(`│ ${text.trim()}`);
+    screen.type('\r');
+    await screen.hides(`│ ${text.trim()}`);
+  };
+  const leaveChanges = async () => {
+    screen.type('\u001b');
+    await screen.hides('first-thread.mjs');
+  };
+  screen.type('\u0014');
+  await screen.shows('First thread');
+  screen.type('\r');
+  await screen.hides('First thread');
+  await submit('/changes ');
+  answers.shift()?.();
+  await screen.shows('first-thread.mjs');
+  screen.type('d');
+  await screen.shows('Put first-thread.mjs back');
+  screen.type('y');
+  await screen.shows('Discarded first-thread.mjs.');
+  screen.type('a');
+  await screen.shows('New branch');
+  screen.type('\r');
+  await screen.shows('Accepted on ');
+  await leaveChanges();
+  await submit('/changes ');
+  await screen.shows('first-thread.mjs');
+  await leaveChanges();
+  await submit('/new ');
+  await submit('Second thread');
+  await screen.shows('In the second thread.');
+  await submit('/changes ');
+  await screen.shows('Reading changes.');
+  // The reads after the discard, the accept and the second visit all answer now.
+  assert.equal(answers.length, 3);
+  for (const answer of answers) answer();
+  // Each key is read before the next one. Escape leaves the view only when nothing asked first.
+  for (const key of ['a', 'd', '\u001b']) {
+    await new Promise(setImmediate);
+    screen.type(key);
+  }
+  await screen.hides('Reading changes.');
+  await screen.shows('In the second thread.');
+  assert.doesNotMatch(screen.stdout.screen, /first-thread\.mjs|New branch/);
+  assert.deepEqual(acted, [
+    [first.id, 'first-thread.mjs'],
+    [first.id, listed.listing],
+  ]);
+});
+
+test('a message that was not sent leaves the thread and a gap in the stream reads it again', {
+  timeout: 60_000,
+}, async (t) => {
+  const { home, repository } = await startScriptedController(t, [
+    [{ kind: 'text', itemId: 'done', chunks: ['Read after the gap.'] }],
+  ]);
+  const real = await connectChat(home);
+  t.after(() => real.transport.close());
+  await real.run('RegisterProject', { path: repository });
+  const [project] = await real.listProjects();
+  const task = await real.createThread(project.id, 'Gap thread');
+  // This connection delivers no event, as if the controller had dropped them all.
+  let resync = () => {};
+  const client: ChatClient = {
+    ...real,
+    sendMessage: async () => {
+      throw new Error('The controller refused this message.');
+    },
+    // The socket client is a class, so its methods come through the prototype.
+    transport: Object.assign(Object.create(real.transport) as ChatClient['transport'], {
+      subscribe: async (_after, _onEvent, _snapshot, options) => {
+        resync = options?.onResync ?? resync;
+        return () => {};
+      },
+    } satisfies Partial<ChatClient['transport']>),
+  };
+  const screen = openApp(t, client, repository);
+  await screen.shows('project shop');
+  screen.type('\u0014');
+  await screen.shows('Gap thread');
+  screen.type('\r');
+  await screen.hides('Gap thread');
+  await screen.shows('A fixture-model');
+  screen.type('Lost message');
+  await screen.shows('│ Lost message');
+  screen.type('\r');
+  await screen.shows('The controller refused this message.');
+  await screen.hides('› Lost message');
+
+  const read = await real.readThread(task.id);
+  const ended = Promise.withResolvers<void>();
+  t.after(
+    await real.transport.subscribe(read.cursor, (event) => {
+      if (event.type === 'agent.event' && event.payload.type === 'turn.completed') ended.resolve();
+    }),
+  );
+  await real.sendMessage({
+    taskId: task.id,
+    text: 'Sent elsewhere',
+    selection: { family: 'anthropic', model: 'fixture-model', effort: 'default' },
+  });
+  await ended.promise;
+  assert.doesNotMatch(screen.stdout.screen, /Read after the gap/);
+  resync();
+  await screen.shows('Read after the gap.');
+});
+
 test('a side question can be answered and never prints a row twice', () => {
   const ask = {
     kind: 'permission' as const,

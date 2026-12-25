@@ -1266,6 +1266,49 @@ test('a capped slice never lands on the sibling of an account the thread ran on'
   }
 });
 
+// Claim: a step that a limit cuts short stays on its lane's account set and never lands on the same
+// provider's other account (ADR 0089). A slice on set 2 whose OpenAI account runs out while it
+// reads moves to Anthropic account 2. OpenAI's first sign-in has allowance left and takes nothing.
+// When the thread ran on Anthropic's first sign-in, the plan stops and says that nobody can take it.
+test('a slice a limit cut short moves inside its own set and never to a sibling', {
+  timeout: 30000,
+}, async (t) => {
+  const capped: ChatScriptStep[] = [{ kind: 'fail', stopReason: 'limit', failure: limit(null) }];
+  for (const ranOnAnthropic of [true, false]) {
+    const run = home(t, {
+      families: [entry('openai', 80), entry('anthropic', 80)],
+      clients: {
+        openai: ranOnAnthropic ? [capped] : [planReply(1), capped],
+        anthropic: ranOnAnthropic ? [planReply(1)] : [reply('Read it.')],
+      },
+      accounts: [
+        [connection(OPENAI_2, 'openai', 'subscription'), weekly(80)],
+        [connection(ANTHROPIC_2, 'anthropic', 'subscription'), weekly(80)],
+      ],
+    });
+    const plan = await proposed(run, ranOnAnthropic ? 'anthropic' : 'openai');
+    assert.equal(setSlice(run, plan, 1, 2).outcome, 'applied');
+    run.act((effects) => run.service.configure({ taskId: run.taskId, autoHandoff: true }, effects));
+    await runPlan(run);
+    const label = ranOnAnthropic ? 'after the thread ran on Anthropic 1' : 'on a fresh thread';
+    assert.deepEqual(
+      sliceTurns(run),
+      ranOnAnthropic
+        ? [[1, 'openai', OPENAI_2]]
+        : [
+            [1, 'openai', OPENAI_2],
+            [1, 'anthropic', ANTHROPIC_2],
+          ],
+      label,
+    );
+    assert.equal(run.read().thread.plan?.phase, ranOnAnthropic ? 'stopped' : 'finished', label);
+    const said = run
+      .read()
+      .messages.some((message) => message.text.includes('no other provider can take it'));
+    assert.equal(said, ranOnAnthropic, label);
+  }
+});
+
 // Claim: a recipe's thread starts on the recipe's set and its lanes follow the thread. A run on
 // set 2 proposes lanes with no set of their own, and each runs on OpenAI account 2.
 test("a recipe's lanes follow the thread onto the recipe's set", {

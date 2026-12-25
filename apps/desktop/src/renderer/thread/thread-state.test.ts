@@ -21,7 +21,7 @@ import type {
   ChatTurnStats,
 } from '@crewkite/contracts';
 import { configureThread, readThread, sendMessage, type ThreadSource } from './commands.ts';
-import { adjacentThread, canSend, shortcutFor } from './composer-rules.ts';
+import { adjacentThread, canSend, shortcutFor, unsentText } from './composer-rules.ts';
 import { acceptsType, deliveryNote, deliveryOf, tryWithChoices } from './file-fit.ts';
 import { limitOffer, nextProviders, offerChoices } from './handoff-offer.ts';
 import { outputLimitLine, outputSplit, statsSplit } from './output-limit.ts';
@@ -891,12 +891,12 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
     crewChain: null,
     queued: [],
   };
-  const reopened = (turns: ChatTurn[]) =>
+  const reopened = (turns: ChatTurn[], plan: ChatPlanState | null = null) =>
     limitOffer(
       reduceThread(initialThreadState(task), {
         type: 'loaded',
         read: {
-          thread,
+          thread: { ...thread, plan },
           turns,
           messages: [user(10, 'Add the guard'), user(20, 'Try again')].map(
             (event) => event.payload as ChatMessage,
@@ -913,6 +913,29 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
   // A stored stop reason decides before the failure kind. Turns without one keep the fallback above.
   assert.equal(reopened([stored(1, 'failed', 'client-exit', 'limit')])?.family, 'anthropic');
   assert.equal(reopened([stored(1, 'failed', 'usage-limit', 'error')]), null);
+  // A running plan passes the step on itself. Once it stops, the person chooses.
+  const plan = (phase: ChatPlanState['phase']): ChatPlanState => ({
+    planId: 'p1',
+    orchestratorTurnId: id('trn', 9),
+    goal: 'Add the guard.',
+    phase,
+    slices: [
+      {
+        id: 1,
+        title: 'Guard',
+        difficulty: 'easy',
+        depends: [],
+        readOnly: false,
+        status: phase === 'running' ? 'running' : 'failed',
+        assignment: null,
+        candidates: [],
+        turnId: first.id,
+      },
+    ],
+  });
+  const cut = { ...first, slice: 1 };
+  assert.equal(reopened([cut], plan('running')), null);
+  assert.equal(reopened([cut], plan('stopped'))?.family, 'anthropic');
   // A side question asked after the limit runs beside the thread and leaves the offer standing.
   const aside = { ...stored(2, 'done', 'usage-limit'), role: 'ask' as const };
   assert.equal(reopened([first, aside])?.turnId, first.id);
@@ -2111,6 +2134,13 @@ test('each shortcut asks for its action only where it applies, and Send needs te
     ],
     [false, false, true, true, false, false],
   );
+});
+
+test('a message that was not sent comes back ahead of what the person typed since', () => {
+  assert.equal(unsentText('Fix the total', ''), 'Fix the total');
+  assert.equal(unsentText('Fix the total', 'And add a test'), 'Fix the total\n\nAnd add a test');
+  // A message of files alone has no text to bring back.
+  assert.equal(unsentText('', 'And add a test'), 'And add a test');
 });
 
 test('the plan card offers what the flight mode allows and sends only the picks that differ', () => {

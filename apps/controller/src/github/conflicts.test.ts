@@ -376,6 +376,26 @@ test('a merge proposal refuses with the conflicting paths, and CheckChatMerge st
   assert.deepEqual((await thread()).pendingMerge, waiting);
   assert.equal((await run('ProposeRemoteEffect', merge)).reason, 'merge-in-copy');
   writeFileSync(join(adapter.requests[1].scratch.directory, 'net.mjs'), net("  return 'both';"));
+
+  // The person switched to the branch, as the Changes tab offers. Moving it now would leave their
+  // files behind it, and their next commit would undo the merge.
+  git(root, 'switch', '--quiet', 'feat/net');
+  const files = git(root, 'status', '--porcelain');
+  const held = await run('AcceptChatChanges', { branch: 'feat/net' });
+  assert.deepEqual([held.outcome, held.reason], ['blocked', 'branch-checked-out']);
+  assert.equal(git(root, 'rev-parse', 'refs/heads/feat/net'), commit);
+  assert.equal(git(root, 'status', '--porcelain'), files);
+  git(root, 'switch', '--quiet', 'main');
+
+  // Git keeps a worktree on its list after its folder is deleted, so the refusal says how to go on.
+  const linked = `${root}-linked`;
+  git(root, 'worktree', 'add', '--quiet', linked, 'feat/net');
+  rmSync(linked, { recursive: true });
+  const listed = await run('AcceptChatChanges', { branch: 'feat/net' });
+  assert.equal(listed.reason, 'branch-checked-out');
+  assert.match(listed.next ?? '', /that folder is gone\. Run git worktree prune/);
+  git(root, 'worktree', 'prune');
+
   assert.equal((await run('AcceptChatChanges', { branch: 'feat/net' })).outcome, 'applied');
   assert.equal((await thread()).pendingMerge, undefined);
 });

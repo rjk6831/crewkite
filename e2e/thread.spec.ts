@@ -84,7 +84,13 @@ const script: ChatScriptStep[][] = [
     { kind: 'tool', toolKind: 'search', title: 'Search cart', callId: 'search' },
     { kind: 'text', itemId: 'next', chunks: ['Added a test for a large discount.'] },
   ],
-  [{ kind: 'text', itemId: 'answer', chunks: ['The shop handles discounts.'] }],
+  [
+    {
+      kind: 'text',
+      itemId: 'answer',
+      chunks: ['The shop handles discounts.\n\n1. Prices\n2. Totals\n\n- Tests'],
+    },
+  ],
   [
     { kind: 'tool', callId: 'status', toolKind: 'command', title: 'git status' },
     { kind: 'tool', callId: 'diff', toolKind: 'command', title: 'git diff', running: true },
@@ -402,7 +408,8 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
     await test.step('a side question answers in place and keeps its state across threads', async () => {
       await message.fill('Where is netMinor used?');
       await page.getByRole('button', { name: 'Quick question', exact: true }).click();
-      await page.getByRole('button', { name: 'Send to Anthropic', exact: true }).click();
+      // A double click asks once. The line below is strict, so a second question fails it.
+      await page.getByRole('button', { name: 'Send to Anthropic', exact: true }).dblclick();
       const line = thread.getByRole('button', {
         name: /^Side question · Anthropic · .* · answered/,
       });
@@ -469,6 +476,19 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await page.setViewportSize({ width: 1440, height: 900 });
     });
 
+    await test.step('a refused message is still in the box after a visit to another thread', async () => {
+      const refused = 'a'.repeat(CHAT_MESSAGE_TEXT_MAX + 1);
+      await message.fill(refused);
+      await send.click();
+      await expect(page.locator('.th-note[role="status"]')).toContainText('Shorten the message');
+      await expect(message).toHaveValue(refused);
+      await page.getByLabel('New thread', { exact: true }).click();
+      await expect(message).toHaveValue('');
+      await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
+      await expect(message).toHaveValue(refused);
+      await message.fill('');
+    });
+
     await test.step('the composer names the orchestrator that answers in Glide', async () => {
       await page.locator('.th-flight').click();
       const choose = async (name: string, option: string) => {
@@ -494,6 +514,8 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await message.fill('What does this project do?');
       await send.click();
       await seen('The shop handles discounts.');
+      await expect(thread.locator('.th-md ol').last()).toHaveCSS('list-style-type', 'decimal');
+      await expect(thread.locator('.th-md ul').last()).toHaveCSS('list-style-type', 'disc');
       await expect(thread.locator('.sa-chip').last()).toContainText('Scripted model B');
       expect(before).toBe('Crew · orchestrator Scripted model B');
       await picker.click();
@@ -649,7 +671,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       // The first project loads at launch. Return to the second one for its saved threads.
       await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
       await expect(threadRow).toBeVisible();
-      // The rail reads its threads again when the project arrives. An open row menu stays open.
+      // The rail reads its threads again when a project arrives. An open row menu stays open, in a
+      // project that is neither the first nor the selected one too.
+      await page.getByRole('button', { name: 'New thread in picked-shop', exact: true }).click();
       await threadRow.click();
       const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
       await expect(rename).toBeVisible();
@@ -704,6 +728,13 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await expect.poll(threadFolders).toBe(0);
       assert.equal(git(source, ['for-each-ref', 'refs/crewkite']).toString(), '');
       assert.equal(git(source, ['status', '--porcelain=v1', '-z']).toString(), checkoutBefore);
+    });
+
+    await test.step('Reconnect starts a controller when the last one has ended', async () => {
+      await stop(controller);
+      await page.getByRole('button', { name: 'Reconnect controller', exact: true }).click();
+      await expect(page.getByText('Controller connected', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Collapse cli-shop' })).toBeVisible();
     });
   } finally {
     await application?.close();

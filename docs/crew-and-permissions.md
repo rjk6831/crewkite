@@ -39,7 +39,15 @@ Three things apply to every row:
 
 ## Roles that only read
 
-The reviewer, advisor, challenger, orchestrator, the side question and a read-only slice never write to the scratch copy. They ignore both controls, and allowed kinds never reach them. The Permissions control says so under every policy, because Allow all does not stop a Google or Grok review from asking before it reads outside the scratch copy.
+The reviewer, advisor, challenger, orchestrator, the side question and a read-only slice never write to the scratch copy. They ignore both controls, and allowed kinds never reach them, with one exception for installed packages. The Permissions control says so under every policy, because Allow all does not stop a Google or Grok review from asking before it reads anywhere else outside the scratch copy.
+
+While the thread is on Allow all, CrewKite answers a Google or Grok ask on these turns when it is a plain read or search and every path it names resolves inside `node_modules` at the top of the project. This holds in every flight mode, Balanced included. The ask stays in the thread as allowed by the Permissions policy. These still come to me:
+
+- A path that leaves the folder through a link, such as a workspace package linked to its source.
+- An ask that names one path inside and one outside, a file that does not exist or a value CrewKite cannot place.
+- Every ask when `node_modules` is itself a link.
+
+A package folder can hold a secret, and a review that reads it sends it to that provider. A thread on Ask each time or Allow edits asks first. [Proposed ADR 0086](adr/0086-a-review-under-allow-all-reads-installed-packages.md) records the choice.
 
 - OpenAI runs them under a never-ask policy in a read-only sandbox narrowed to the scratch copy.
 - Anthropic allows Read, Grep and Glob and declines any ask.
@@ -83,10 +91,22 @@ A grant from Allow for this thread stays with the account it was given on, so th
 
 ## Handoff
 
-A thread moves to another provider when I switch, on a usage limit, on a usage stop set to hand off, or when credit spending is off. A missing provider moves a plan slice by the plan's handoff rule. What I set for the thread moves with it: the flight mode, the Permissions policy, my MCP servers' settings and the project checks I allowed. Each is read again when the next turn starts. What I allowed in answer to a provider's ask stays with that provider and its sign-in, so the provider that takes over asks again ([ADR 0067](adr/0067-allow-for-this-thread-stays-with-the-provider-and-sign-in-it-was-given-on.md)).
+A thread moves to another provider when I switch, on a usage limit, on a usage stop set to hand off, or when credit spending is off. A missing provider moves a plan slice by the plan's handoff rule. A limit in the middle of a plan step moves [that step](#a-limit-in-the-middle-of-a-plan-step). What I set for the thread moves with it: the flight mode, the Permissions policy, my MCP servers' settings and the project checks I allowed. Each is read again when the next turn starts. What I allowed in answer to a provider's ask stays with that provider and its sign-in, so the provider that takes over asks again ([ADR 0067](adr/0067-allow-for-this-thread-stays-with-the-provider-and-sign-in-it-was-given-on.md)).
 
 Before a turn starts, after any wait, CrewKite checks the sign-in it runs under. A provider I signed out of in Settings refuses the turn and the move to it until I press Connect. A turn assigned to an API connection is checked by the connection's own state, so a disconnected or forgotten connection refuses its turn and the provider's own sign-out does not. Signing a provider out, disconnecting Local or moving it to another endpoint, and disconnecting or forgetting a connection each drop what threads allowed on it. So do a new OpenAI or Google sign-in, an Anthropic sign-in check or a Google step that finds the family signed out, and a check that finds a connection signed in to another billing mode. A turn already running when I sign out runs to its end with what it was allowed at launch, and an Allow for this thread I give in it covers only that ask.
 
 Allow all differs by provider. OpenAI runs inside its sandbox under it and Anthropic runs with none, so an automatic handoff from OpenAI to Anthropic under Allow all lets more run without asking.
 
 Ask each time chosen during a turn narrows what CrewKite answers from then on. An Allow for this thread I gave earlier in that same turn can still answer on Anthropic, Google and Local until the turn ends.
+
+### A limit in the middle of a plan step
+
+When a provider reaches its limit during a slice's build, review, fix, challenge or merge fix, the step waits in its lane and opens again on the next provider: "Slice 2 continued on OpenAI from Anthropic. Reason: usage limit reached." The other lanes keep running ([Proposed ADR 0089](adr/0089-a-step-a-limit-cut-short-moves-to-the-next-provider.md)).
+
+- The switch Continue on another provider when a limit is reached decides. With it off, the slice fails, the plan stops and I run the slice again from the plan card.
+- A usage stop I set for that provider and role is asked first, since a provider at its limit is past any stop. Pause holds the slice and the plan ends paused, Stop ends the plan, and Hand off moves the step with the switch on or off.
+- The next provider comes from the thread's handoff order and stays inside the lane's account set. A move never goes back to a provider the slice ran out on, or to one my message ruled out. A later step set to another model on that provider still tries it, since a provider can meter one model on its own. Local takes a build only when it fits the window.
+- An unfinished build or fix keeps its files. The next provider works in the same slice copy, and its brief names each file the earlier turn changed so it checks them first. A build that had written nothing starts from a fresh copy.
+- A step waits when its next provider is busy with another turn. With no provider left, the plan stops and the thread says why.
+
+A step a loop's own limit kept back, a feature of a Long run and a turn on an API connection do not move this way. They fail or stop as they did before.

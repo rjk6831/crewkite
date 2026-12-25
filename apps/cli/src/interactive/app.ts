@@ -9,6 +9,7 @@ import {
   type ChatModelSelection,
   type ChatThread,
   type CliSettings,
+  type CommandResult,
   type Event,
   GOOGLE_NOTICE,
   rankFamilies,
@@ -88,6 +89,7 @@ import {
   ModelListView,
   PlanCardView,
   policyLabels,
+  requestKey,
   SettingsView,
   settingsFields,
   ThreadListView,
@@ -224,7 +226,8 @@ export function App(props: AppProps) {
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   /** Null until the checkout matches one project, or the person picks one. */
   const [projectIndex, setProjectIndex] = useState<number | null>(null);
-  const [promptFocus, setPromptFocus] = useState(false);
+  /** The permission request the digit keys answer. A later request needs its own Tab. */
+  const [promptFocus, setPromptFocus] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   // The family and model picked with /provider or /model before the first message. The first
   // turn uses it, and the thread's own selection takes over from there.
@@ -293,6 +296,52 @@ export function App(props: AppProps) {
     };
   }, [readChoices, ready, say, taskId]);
 
+  // Reads a thread and each finished turn's stored events, before its rows print.
+  const loadThread = useCallback(
+    async (id: string) => {
+      setReady(false);
+      try {
+        const read = await client.readThread(id);
+        dispatch({ type: 'loaded', read });
+        const loaded = reduceThread(initialThreadState(id), { type: 'loaded', read });
+        for (const turnId of historyWanted(loaded)) {
+          const events = [];
+          let after: string | undefined;
+          try {
+            for (let page = 0; page < 20; page++) {
+              const turn = await client.readTurnEvents(id, turnId, after);
+              events.push(...turn.events);
+              if (!turn.nextAfterCursor) break;
+              after = turn.nextAfterCursor;
+            }
+            dispatch({ type: 'history', turnId, events });
+          } catch {
+            dispatch({ type: 'history-note', turnId, note: 'This turn could not be read.' });
+          }
+        }
+      } finally {
+        if (taskRef.current === id) setReady(true);
+      }
+    },
+    [client],
+  );
+  const openThread = useCallback(
+    async (id: string) => {
+      setTaskId(id);
+      setAssigned(null);
+      setFirstChoice(null);
+      // Discard and Accept act on the list on screen, so another thread's list never stays there.
+      setChanges(null);
+      setChangeIndex(0);
+      setBranchStatus(null);
+      taskRef.current = id;
+      setView('thread');
+      dispatch({ type: 'reset', taskId: id });
+      await loadThread(id);
+    },
+    [loadThread],
+  );
+
   // The first read: providers, threads and projects, then the event stream from that point.
   useEffect(() => {
     let stop: (() => void) | null = null;
@@ -314,19 +363,32 @@ export function App(props: AppProps) {
         if (here.length === 1)
           setProjectIndex(listed.findIndex((project) => project.id === here[0].id));
         if (cancelled) return;
-        stop = await client.transport.subscribe(header.cursor, (event: Event) => {
+        const readThreads = () =>
+          void client.listThreads().then(
+            (listed) => setThreads({ list: listed.threads, complete: listed.complete }),
+            () => {},
+          );
+        const readDefaults = () => void client.readCatalog().then(setDefaults, () => {});
+        const onEvent = (event: Event) => {
           if (
             event.taskId &&
             event.taskId === taskRef.current &&
             ['agent.event', 'chat.turn', 'chat.thread', 'conversation.entry'].includes(event.type)
           )
             dispatch({ type: 'events', events: [event] });
-          if (event.type === 'chat.catalog') void client.readCatalog().then(setDefaults, () => {});
+          if (event.type === 'chat.catalog') readDefaults();
           if (['task.created', 'task.updated', 'task.removed', 'chat.thread'].includes(event.type))
-            void client.listThreads().then(
-              (listed) => setThreads({ list: listed.threads, complete: listed.complete }),
-              () => {},
-            );
+            readThreads();
+        };
+        // After a gap the missed events never come, so what they would have changed is read again.
+        const onResync = () => {
+          readThreads();
+          readDefaults();
+          if (taskRef.current) loadThread(taskRef.current).catch(say);
+        };
+        stop = await client.transport.subscribe(header.cursor, onEvent, undefined, {
+          resync: 'workspace',
+          onResync,
         });
       } catch (failure) {
         say(failure);
@@ -336,7 +398,7 @@ export function App(props: AppProps) {
       cancelled = true;
       stop?.();
     };
-  }, [client, say, props.env, props.cwd]);
+  }, [client, loadThread, say, props.env, props.cwd]);
 
   // The spinner turns only while a reply runs and motion is allowed.
   useEffect(() => {
@@ -345,35 +407,11 @@ export function App(props: AppProps) {
     return () => clearInterval(timer);
   }, [animation, running]);
 
-  // A reopened thread reads each finished turn's stored events once, before its rows print.
-  const openThread = useCallback(
+  // An answer that lands after another thread opened belongs to the thread that was left.
+  const showChanges = useCallback(
     async (id: string) => {
-      setTaskId(id);
-      setAssigned(null);
-      setFirstChoice(null);
-      taskRef.current = id;
-      setReady(false);
-      setView('thread');
-      dispatch({ type: 'reset', taskId: id });
-      const read = await client.readThread(id);
-      dispatch({ type: 'loaded', read });
-      const loaded = reduceThread(initialThreadState(id), { type: 'loaded', read });
-      for (const turnId of historyWanted(loaded)) {
-        const events = [];
-        let after: string | undefined;
-        try {
-          for (let page = 0; page < 20; page++) {
-            const turn = await client.readTurnEvents(id, turnId, after);
-            events.push(...turn.events);
-            if (!turn.nextAfterCursor) break;
-            after = turn.nextAfterCursor;
-          }
-          dispatch({ type: 'history', turnId, events });
-        } catch {
-          dispatch({ type: 'history-note', turnId, note: 'This turn could not be read.' });
-        }
-      }
-      if (taskRef.current === id) setReady(true);
+      const read = await client.readChanges(id);
+      if (taskRef.current === id) setChanges(read);
     },
     [client],
   );
@@ -381,14 +419,18 @@ export function App(props: AppProps) {
   // Changes, and CI every thirty seconds while the branch is pushed and the view is open.
   useEffect(() => {
     if (view !== 'changes' || !taskId) return;
-    void client.readChanges(taskId).then(setChanges, say);
+    showChanges(taskId).catch(say);
     const branch = thread?.lastPush?.branch;
     if (!branch) return;
-    const poll = () => void client.readBranchStatus(taskId, branch).then(setBranchStatus, () => {});
+    const poll = () =>
+      void client.readBranchStatus(taskId, branch).then(
+        (read) => taskRef.current === taskId && setBranchStatus(read),
+        () => {},
+      );
     poll();
     const timer = setInterval(poll, 30_000);
     return () => clearInterval(timer);
-  }, [client, view, taskId, thread?.lastPush?.branch, say]);
+  }, [client, showChanges, view, taskId, thread?.lastPush?.branch, say]);
 
   // Mentions come from the controller as the person types after an at sign.
   const projectId = projectIndex === null ? null : (projects[projectIndex]?.id ?? null);
@@ -454,13 +496,21 @@ export function App(props: AppProps) {
           },
         });
     }
+    const localId = `local-${now()}`;
     dispatch({
       type: 'sending',
-      pending: { localId: `local-${now()}`, text, files: [], at: new Date(now()).toISOString() },
+      pending: { localId, text, files: [], at: new Date(now()).toISOString() },
     });
-    const files = [];
-    for (const path of paths) files.push(await client.importAttachment(id, path));
-    const result = await client.sendMessage({ taskId: id, text, selection, files });
+    let result: CommandResult;
+    try {
+      const files = [];
+      for (const path of paths) files.push(await client.importAttachment(id, path));
+      result = await client.sendMessage({ taskId: id, text, selection, files });
+    } catch (failure) {
+      // The message never reached the thread. Up brings it back into the box.
+      dispatch({ type: 'dismiss', localId });
+      throw failure;
+    }
     if (result.next) setNotice(result.next);
   }
 
@@ -693,14 +743,15 @@ export function App(props: AppProps) {
     if (!id) throw new Error('Start a thread first.');
     const title = threads.list.find((task) => task.id === id)?.title ?? 'changes';
     const accept = async (name: string) => {
-      // The Changes view the person read names the list Accept may publish.
+      // The Changes view the person read names the list Accept may publish. A typed /accept in a
+      // thread whose Changes were never opened reads its own, as `crewkite thread accept` does.
       const result = await client.accept(id, name.trim(), undefined, changes?.listing);
       setNotice(
         applied(result)
           ? (result.next ?? `Accepted on ${name}.`)
           : (result.next ?? result.reason ?? 'Accept was refused.'),
       );
-      setChanges(await client.readChanges(id));
+      await showChanges(id);
     };
     if (branch) void accept(branch).catch(say);
     else setLinePrompt({ label: 'New branch', value: `feat/${slug(title)}`, submit: accept });
@@ -781,18 +832,19 @@ export function App(props: AppProps) {
 
   function threadKeys(input: string, key: Key) {
     // Tab moves focus to an open request, and only then do the digit keys answer it.
-    if (request && promptFocus) {
-      if (key.tab || key.escape) return setPromptFocus(false);
+    const asked = request && requestKey(request.turnId, request.block.requestId);
+    if (request && promptFocus === asked) {
+      if (key.tab || key.escape) return setPromptFocus(null);
       const option = /^[1-9]$/.test(input) ? request.block.options[Number(input) - 1] : null;
       if (option && taskId) {
-        setPromptFocus(false);
+        setPromptFocus(null);
         run(() =>
           client.resolvePermission(taskId, request.turnId, request.block.requestId, option.id),
         );
       }
       return;
     }
-    if (request && key.tab && !composer.completion) return setPromptFocus(true);
+    if (request && key.tab && !composer.completion) return setPromptFocus(asked);
     if (key.meta && taskId) {
       if (input === 'r' && failedTurn?.kind === 'failure')
         return run(() => client.retry({ taskId, turnId: failedTurn.turnId, mode: 'retry' }));
@@ -862,12 +914,13 @@ export function App(props: AppProps) {
   function changesKeys(input: string) {
     const id = taskId;
     if (!id) return;
-    const files = changes?.files ?? [];
-    if (input === 'a') return run(() => acceptFlow());
     if (input === 'p') return run(pushFlow);
     if (input === 'o') return run(pullRequestFlow);
-    if (input === 'd' && files[changeIndex]) {
-      const path = files[changeIndex].path;
+    // Accept and Discard act on the list on screen, so they wait until it is there.
+    if (!changes) return;
+    if (input === 'a') return run(() => acceptFlow());
+    if (input === 'd' && changes.files[changeIndex]) {
+      const { path } = changes.files[changeIndex];
       return setConfirm({
         question: `Put ${path} back the way the base has it? Its changes in the scratch copy go. (y/n)`,
         yes: async () => {
@@ -877,7 +930,7 @@ export function App(props: AppProps) {
               ? `Discarded ${path}.`
               : (result.next ?? result.reason ?? 'Discard was refused.'),
           );
-          setChanges(await client.readChanges(id));
+          await showChanges(id);
         },
       });
     }

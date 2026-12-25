@@ -10,6 +10,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import type { ArtifactFiles } from '../artifacts/index.ts';
 import { addedProblem, commandWords } from '../chat/checks.ts';
+import { redactOutput } from '../chat/redact.ts';
 import { liveOperations } from '../commands/live-operations.ts';
 import { OperationStore } from '../commands/operation-store.ts';
 import { createOwnedProjectCommandRunner } from '../commands/owned-runner.ts';
@@ -306,7 +307,9 @@ function launcher(host: OwnedHost): PreviewStart {
             unlaunched: () => void journal.unlaunched(operationId, 'command'),
           },
           publishStream: async (source, options) => {
-            const bytes = await host.artifacts.publishStream(source, { signal: options?.signal });
+            const bytes = await host.artifacts.publishStream(redactOutput(source), {
+              signal: options?.signal,
+            });
             const artifact = ArtifactSchema.parse({
               id: ids('art'),
               ...bytes,

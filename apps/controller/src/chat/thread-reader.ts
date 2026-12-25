@@ -22,7 +22,7 @@ import {
   ThreadTurnsResultSchema,
 } from '@crewkite/contracts';
 import type { z } from 'zod';
-import { ScratchTooLarge } from '../host/source.ts';
+import { ScratchUnreadable } from '../host/source.ts';
 import type { Store } from '../store/index.ts';
 import { listChanges, STAMP_LISTING_MS, scratchChanges } from './changes.ts';
 import { laneChanges, treeDigest } from './plan-lanes.ts';
@@ -335,7 +335,7 @@ export function createThreadReader(
           ? laneChanges(project, commit, source.lane)
           : scratchChanges(project, scratch, commit);
       } catch (error) {
-        if (!(error instanceof ScratchTooLarge)) throw error;
+        if (!(error instanceof ScratchUnreadable)) throw error;
         return ThreadDiffResultSchema.parse({ diff: `${error.message}\n`, more: null });
       }
       const files = all

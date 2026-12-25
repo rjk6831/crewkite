@@ -114,6 +114,12 @@ export type ChatTurnRequest = Readonly<{
   /** Review and advice turns. The adapter offers no edit or command tool and declines any ask. */
   readOnly?: boolean;
   /**
+   * On a turn that only reads: the project folder whose installed packages it may read without
+   * asking, or null while the thread is not on Allow all. An adapter whose client asks before a
+   * read calls it at each ask, so a policy changed during the turn counts. Absent means none.
+   */
+  dependencyRoot?: () => string | null;
+  /**
    * The plan slice whose lane opened the turn. A Local slice that cannot fit fails, so the plan
    * can hand it on. Absent for every other turn.
    */

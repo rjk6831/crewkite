@@ -698,16 +698,12 @@ export function App() {
   // A first send can create the thread before the message is accepted. Show that project
   // in the rail while the draft is still open, including when it is the second project.
   const selectedProjectId = task?.projectId ?? projects.find(({ id }) => id === newThread)?.id;
-  // A changed workspace clears every page, and the first and the selected project read theirs again.
-  // Their rows stay until that read lands, so an open row menu or rename is not taken away.
+  // A changed workspace clears every page, and each project whose threads were shown reads its page
+  // again. Its rows stay until that read lands, so an open row menu or rename is not taken away.
   const lastPages = useRef(taskPages);
   lastPages.current = { ...lastPages.current, ...taskPages };
   const railPage = (projectId: string) =>
-    taskPages[projectId] ??
-    (!workspace.navigationStale &&
-    (projectId === projects[0]?.id || projectId === selectedProjectId)
-      ? lastPages.current[projectId]
-      : undefined);
+    taskPages[projectId] ?? (workspace.navigationStale ? undefined : lastPages.current[projectId]);
   const railTasks = (projectId: string) =>
     (railPage(projectId)?.tasks ?? []).filter(({ id }) => !removed.has(id));
   // A thread just created opens on its first message while the workspace read catches up.
@@ -726,6 +722,11 @@ export function App() {
     if (selectedProjectId && !taskPages[selectedProjectId])
       void workspace.loadTasks(selectedProjectId);
   }, [selectedProjectId, taskPages, workspace.loadTasks]);
+  // One page is read at a time, after the two above, and each one that lands starts the next.
+  useEffect(() => {
+    const cleared = projects.find(({ id }) => !taskPages[id] && lastPages.current[id]);
+    if (cleared && !workspace.navigationStale) void workspace.loadTasks(cleared.id);
+  }, [projects, taskPages, workspace.navigationStale, workspace.loadTasks]);
   // The Recipes page holds an unsaved draft in its own state. While it is open, the rail, the
   // shortcuts, the palette, a notification and the Schedules view's run link change the page
   // through `away`, which asks that page first, and a draft from a thread asks it through the
@@ -1145,7 +1146,7 @@ export function App() {
                     ) : null;
                   })}
                   {project.taskCount === 0 && <p className="nav-empty">No threads yet</p>}
-                  {project.taskCount > 0 && !taskPages[project.id] && (
+                  {project.taskCount > 0 && !railPage(project.id) && (
                     <button
                       type="button"
                       className="task-link"

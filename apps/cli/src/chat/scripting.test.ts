@@ -18,7 +18,7 @@ import { printRequested, runCli } from '../main.ts';
 import { startScriptedController } from '../scripted-controller.ts';
 import type { ChatClient } from './client.ts';
 import { connectChat } from './connect.ts';
-import { runPrint, waitingQueueLine } from './scripting.ts';
+import { followThread, runPrint, waitingQueueLine } from './scripting.ts';
 
 const failure = {
   stage: 'stream' as const,
@@ -627,6 +627,39 @@ test('thread watch prints a permission request before the line that waits on it'
       row.name,
     );
   }
+});
+
+test('following a thread goes on after a gap when the home holds more threads than one answer can carry', {
+  timeout: 60_000,
+}, async (t) => {
+  const { home, repository } = await startScriptedController(t, [
+    [{ kind: 'text', itemId: 'reply', chunks: ['After the gap.'] }],
+  ]);
+  const client = await connectChat(home);
+  t.after(() => client.transport.close());
+  await client.run('RegisterProject', { path: repository });
+  const [project] = await client.listProjects();
+  // The titles alone pass the 1 MiB that one answer may hold.
+  for (let i = 0; i < 270; i++) await client.createThread(project.id, `${i} ${'x'.repeat(4090)}`);
+  const task = await client.createThread(project.id, 'Follow me');
+  // A cursor the event log never reached makes the controller report a gap at once.
+  const read = { ...(await client.readThread(task.id)), cursor: '999999999' };
+  const caughtUp = Promise.withResolvers<void>();
+  const run = capture();
+  const follow = followThread(client, read, run.output, {
+    text: 'Go on',
+    json: false,
+    tap: { resync: caughtUp.resolve },
+  });
+  t.after(follow.stop);
+  await caughtUp.promise;
+  await client.sendMessage({
+    taskId: task.id,
+    text: 'Go on',
+    selection: { family: 'anthropic', model: 'fixture-model', effort: 'default' },
+  });
+  assert.equal((await follow.done).status, 'done');
+  assert.match(run.io.out, /After the gap\./);
 });
 
 // Claim: with --json, an option that does not parse still ends in a JSON error line.

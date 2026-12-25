@@ -183,6 +183,24 @@ test('a provider connected once reconnects at every later launch with no command
   assert.equal(controller.store.signedOut('openai'), true);
 });
 
+test('a quota read that crosses a sign-out shows nothing, and the next sign-in reads its own at once', async (t) => {
+  const context = await launchFixture(t);
+  const { controller } = context;
+  const seeded = controller.store.list('window').length;
+  const windows = () => controller.store.list('window').length - seeded;
+  const reads = () => context.started.filter((start) => start === 'usage app-server').length;
+  controller.store.transaction(() => controller.store.markConnectedOnce('openai'));
+  const crossed = controller.refreshOpenAiUsage('manual');
+  controller.store.transaction(() => controller.signedOutNow('openai'));
+  await crossed;
+  assert.deepEqual([reads(), windows()], [1, 0], 'the old account answered after the sign-out');
+  controller.connectedNow('openai');
+  await controller.openAiUsageRead?.done;
+  assert.deepEqual([reads(), windows()], [2, 1], 'the cooldown did not hold the new account');
+  await new Promise((resolve) => setImmediate(resolve));
+  await controller.openAiModelReadSettled();
+});
+
 test('a launch reconnect writes one connect line with its time, for the provider connected once only', async (t) => {
   const context = await launchFixture(t);
   const { controller } = context;

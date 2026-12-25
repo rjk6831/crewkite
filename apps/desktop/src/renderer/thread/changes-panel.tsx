@@ -33,8 +33,6 @@ const refusals: Record<string, string> = {
   'branch-exists': 'That branch already exists. Choose another name.',
   'branch-name-unsupported': BRANCH_NAME_LINE,
   'git-identity-missing': 'Set a Git name and email on this machine, then accept again.',
-  'scratch-unreadable':
-    'The scratch copy holds new links or special files, or a link from the base commit changed. Restore them, then accept again.',
   'branch-not-created': 'The branch was not created. Choose another name and try again.',
   'listing-changed': 'The changes moved since this list was read. Review the list again.',
 };
@@ -561,13 +559,14 @@ export function ChangesPanel({
     focused.current?.scrollIntoView?.({ block: 'nearest' });
   }, [focusPath]);
 
-  if (error)
-    return (
-      <p className="th-error" role="alert">
-        {error}
-      </p>
-    );
-  if (!data) return <p className="th-muted">Reading changes.</p>;
+  const failed = error && (
+    <p className="th-error" role="alert">
+      {error}
+    </p>
+  );
+  // A later read that fails says so above the list, which stays with the message being typed.
+  // Accept names the listing it was read under, so a list that moved since is still refused.
+  if (!data) return failed || <p className="th-muted">Reading changes.</p>;
   const additions = data.files.reduce((sum, file) => sum + file.additions, 0);
   const deletions = data.files.reduce((sum, file) => sum + file.deletions, 0);
   const accept = (
@@ -587,6 +586,7 @@ export function ChangesPanel({
   if (data.files.length === 0)
     return (
       <div className="th-changes">
+        {failed}
         {accept}
         {skipped}
         <p className="th-muted">
@@ -596,6 +596,7 @@ export function ChangesPanel({
     );
   return (
     <div className="th-changes">
+      {failed}
       {accept}
       {skipped}
       <p className="th-muted">

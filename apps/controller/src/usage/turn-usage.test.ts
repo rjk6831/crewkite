@@ -519,6 +519,18 @@ test('a second account signed in to another identity counts no percent from the 
     ],
     'five-hour',
   ]);
+
+  // The other account's reading arrives after a turn that started on the one before.
+  reading(at(19), 80);
+  f.clock.now = at(20);
+  const crossed = f.turn(at(20), { connectionId: two.connectionId });
+  f.log.opened(crossed, projectId, facts(crossed.id));
+  signedIn('third@example.test');
+  f.clock.now = at(22);
+  f.end(crossed, at(22), { input: 300, output: 0, cacheRead: null, cacheWrite: null });
+  reading(at(23), 70);
+  f.log.settled(crossed.id);
+  assert.equal(f.row(crossed.id)?.pair, 'lost');
 });
 
 test('a weekly preview pair needs two readings on the same sign-in', (t) => {

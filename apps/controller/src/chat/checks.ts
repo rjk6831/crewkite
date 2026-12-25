@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 import { programName } from '@crewkite/client/windows-host';
 import {
   type Artifact,
@@ -45,7 +44,7 @@ import type { LaunchIdentity, Store } from '../store/index.ts';
 import { fitBytes } from './local-tools.ts';
 import { treeDigest } from './plan-lanes.ts';
 import { oneLine, quoted } from './prompt.ts';
-import { redact } from './thread-reader.ts';
+import { readableOutput, redactOutput } from './redact.ts';
 
 // Project checks in the loop (ADR 0038 chain, ADR 0002 authority). The controller detects the
 // checks and the person switches them on. A run needs the person's answer to a permission
@@ -554,77 +553,12 @@ type Finished = { run: ChatCheckRun; output: string; nonzeroExit: boolean };
 const clip = (text: string, characters: number) =>
   text.length > characters ? text.slice(-characters).replace(/^[\udc00-\udfff]/, '') : text;
 
-/** Output as text a person reads: no colour codes or control bytes, no secrets, a whole last line. */
-function readable(text: string): string {
-  const plain = [...stripVTControlCharacters(text).replace(/\r\n?/g, '\n')]
-    .filter((char) => char === '\n' || char === '\t' || char.charCodeAt(0) >= 32)
-    .join('');
-  return redact(plain).trimEnd();
-}
-
-const PENDING_CHUNKS = 64;
-
-/**
- * Start reading a process stream at once and hand its chunks on as the consumer asks. A process
- * that exits before anyone reads has its unread output dropped by Node, and the artifact store
- * opens its file first, so a quick check would lose its output. At most 64 chunks wait, and
- * `abandon` ends the read when the consumer is gone.
- */
-function eager(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Array) => void) {
-  const waiting: Uint8Array[] = [];
-  let ended = false;
-  let abandoned = false;
-  let failure: unknown;
-  let wake: (() => void) | undefined;
-  let drained: (() => void) | undefined;
-  const notify = () => {
-    wake?.();
-    wake = undefined;
-  };
-  const abandon = () => {
-    abandoned = true;
-    waiting.length = 0;
-    drained?.();
-    drained = undefined;
-    notify();
-  };
-  void (async () => {
-    try {
-      for await (const chunk of source) {
-        if (abandoned) break;
-        keep(chunk);
-        waiting.push(chunk);
-        notify();
-        if (waiting.length >= PENDING_CHUNKS && !abandoned)
-          await new Promise<void>((resolve) => (drained = resolve));
-        if (abandoned) break;
-      }
-    } catch (error) {
-      failure = error;
-    } finally {
-      ended = true;
-      notify();
-    }
-  })();
-  const stream: AsyncIterable<Uint8Array> = {
-    async *[Symbol.asyncIterator]() {
-      try {
-        for (;;) {
-          const chunk = waiting.shift();
-          if (chunk) {
-            drained?.();
-            drained = undefined;
-            yield chunk;
-          } else if (failure) throw failure;
-          else if (ended || abandoned) return;
-          else await new Promise<void>((resolve) => (wake = resolve));
-        }
-      } finally {
-        abandon();
-      }
-    },
-  };
-  return { stream, abandon };
+/** Hands each chunk of a process stream to `keep` on its way to the saved copy. */
+async function* keeping(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Array) => void) {
+  for await (const chunk of source) {
+    keep(chunk);
+    yield chunk;
+  }
 }
 
 export function checkFixBrief(runs: readonly Finished[], evidenceBytes?: number): string {
@@ -1097,7 +1031,7 @@ export class ThreadChecks {
     };
     const artifacts: Artifact[] = [];
     const end = (patch: Partial<ChatCheckRun>, nonzeroExit = false): Finished => {
-      const output = readable(kept.toString('utf8'));
+      const output = readableOutput(kept.toString('utf8')).trimEnd();
       const done: ChatCheckRun = {
         ...run,
         ...(copy ? { copy } : {}),
@@ -1242,26 +1176,22 @@ export class ThreadChecks {
           },
         },
         publishStream: async (source, options) => {
-          const feed = eager(source, keep);
-          try {
-            const bytes = await this.host.artifacts.publishStream(feed.stream, {
+          const bytes = await this.host.artifacts.publishStream(
+            redactOutput(keeping(source, keep)),
+            {
               signal: options?.signal,
-            });
-            const artifact = ArtifactSchema.parse({
-              id: this.ids('art'),
-              ...bytes,
-              mediaType: 'text/plain; charset=utf-8',
-            });
-            this.host.store.transaction(() =>
-              this.host.store.put('artifact', artifact.id, 0, artifact),
-            );
-            artifacts.push(artifact);
-            return bytes;
-          } catch (error) {
-            // The store failed: stop reading so the process is not held by a full queue.
-            feed.abandon();
-            throw error;
-          }
+            },
+          );
+          const artifact = ArtifactSchema.parse({
+            id: this.ids('art'),
+            ...bytes,
+            mediaType: 'text/plain; charset=utf-8',
+          });
+          this.host.store.transaction(() =>
+            this.host.store.put('artifact', artifact.id, 0, artifact),
+          );
+          artifacts.push(artifact);
+          return bytes;
         },
       });
       entry.stop = execution.stop;

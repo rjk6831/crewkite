@@ -140,6 +140,7 @@ import { signalGroup } from '../host/process-group.ts';
 import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
+  checkoutOf,
   commitIdentity,
   type GitIdentitySource,
   preparePublication,
@@ -151,7 +152,7 @@ import {
   git,
   type PlannedFile,
   readPlannedBlobs,
-  ScratchTooLarge,
+  ScratchUnreadable,
   scratchPlan,
   treeFromScratch,
 } from '../host/source.ts';
@@ -316,6 +317,7 @@ import {
   ACCEPTING_WHY,
   editStops,
   keepStops,
+  limitWhy,
   NO_TAKER,
   openEffectsLine,
   pauseLine,
@@ -680,6 +682,8 @@ const DELTA_TOOL_LINES = 50;
 // What the scratch copy held when a family's session last saw the thread, per changed path.
 const SeenSchema = z.object({
   sequence: z.number().int(),
+  /** The base commit then. A record from an earlier version has none. */
+  base: z.string().optional(),
   files: z.record(z.string(), z.string()),
 });
 // The message Continue sends after a reply stopped at the output limit.
@@ -1765,6 +1769,16 @@ export class ChatService {
         'branch-moved',
         `${payload.branch} moved since this thread accepted it. Accept to a new branch.`,
       );
+    // Git moves no files with a branch that is moved from outside. The checkout would show the
+    // merge undone, and the next commit there would undo it.
+    const checkout = onto && checkoutOf(root, ref);
+    if (checkout)
+      return blocked(
+        'branch-checked-out',
+        existsSync(checkout)
+          ? `${payload.branch} is checked out in ${checkout}. Switch that folder to another branch, then accept.`
+          : `Git still lists ${payload.branch} as checked out in ${checkout}, and that folder is gone. Run git worktree prune in the project, then accept.`,
+      );
     if (!onto && existing !== null)
       return blocked('branch-exists', 'Choose an unused branch name.');
     const scratch = this.scratchDirectory(task.id);
@@ -1788,12 +1802,7 @@ export class ChatService {
         review.currentDecisions(this.deps.store.db, task.id, base, listing),
       ));
     } catch (error) {
-      if (error instanceof ScratchTooLarge) return blocked('scratch-unreadable', error.message);
-      if (/unsupported (symlink|special file|file mode)/.test((error as Error).message))
-        return blocked(
-          'scratch-unreadable',
-          'Remove new links and special files from the scratch copy.',
-        );
+      if (error instanceof ScratchUnreadable) return blocked('scratch-unreadable', error.message);
       return blocked(
         'scratch-unreadable',
         `The scratch copy could not be compared. ${plain(error)}`,
@@ -2360,7 +2369,7 @@ export class ChatService {
         expected: frozen.expected,
       });
     } catch (error) {
-      const conflict = /already exists|moved since/.test((error as Error).message);
+      const conflict = /already exists|moved since|checked out/.test((error as Error).message);
       ledger.advance(attempt.id, conflict ? 'refused' : 'unresolved', plain(error));
       this.endAttempt(
         task,
@@ -3823,7 +3832,9 @@ export class ChatService {
       challengeBrief: CREW_CHALLENGE,
       creditsPaused: (taskId, selection, role, slice) =>
         this.creditsPausedOn(taskId, selection, role, slice),
-      nextFamily: (taskId, from, role, facts) => this.nextFamily(taskId, from, [role], facts),
+      nextFamily: (taskId, from, role, facts, except) =>
+        this.nextFamily(taskId, from, [role], facts, except),
+      onApi: (turn) => this.onApi(turn),
       assigned: (taskId, family, role) => {
         const connection = this.route(taskId, role, family);
         if (!connection) return null;
@@ -3919,8 +3930,8 @@ export class ChatService {
       },
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
-      usageStop: (taskId, selection, role, builder, slice) =>
-        this.stopNow(taskId, selection, role, builder, slice),
+      usageStop: (taskId, selection, role, builder, slice, limited) =>
+        this.stopNow(taskId, selection, role, builder, slice, limited),
       stopScope: (taskId, family, role, facts) =>
         stopFor(this.thread(taskId), { role, ...facts }, family)?.scope ?? null,
       stoppedBy: (turnId) => this.stopKept.get(turnId),
@@ -3996,7 +4007,7 @@ export class ChatService {
           'project-folder-unavailable',
           `${PROJECT_FOLDER_UNREADABLE} Restore the folder at ${root}, then read Changes again.`,
         );
-      if (!(error instanceof ScratchTooLarge)) throw error;
+      if (!(error instanceof ScratchUnreadable)) throw error;
       // The read has no field for a cause, so one entry says why the list is empty.
       return {
         ...empty,
@@ -4931,6 +4942,12 @@ export class ChatService {
       // A reviewer or advisor reads only, so what the thread allowed does not reach it.
       permissionGrants,
       readOnly: !writer,
+      ...(writer
+        ? {}
+        : {
+            dependencyRoot: () =>
+              this.thread(task.id).permissionPolicy === 'allow-all' ? root : null,
+          }),
       ...(turn.slice === undefined ? {} : { slice: turn.slice }),
       subagents: turnAllowsSubagents(thread.crew, turn.role, turn.selection.family, turn.builder),
       allowanceLeft:
@@ -5533,7 +5550,7 @@ export class ChatService {
     try {
       const turn = this.turn(turnId);
       const task = turn && this.task(turn.taskId);
-      // A plan slice that reaches a limit fails, and the card runs it again.
+      // A plan slice's step moves on inside its own plan (ADR 0089).
       if (!turn || !task || turn.state !== 'failed' || turn.slice !== undefined) return false;
       // The person gave this role an API connection, so nothing moves it to another one on its
       // own. The limit card still offers the switch. A second subscription account behaves like
@@ -7732,7 +7749,7 @@ export class ChatService {
     }
     // The person turned credit spending off and the included allowance is used up. The turn
     // starts on the next family, the way a limit stop moves on, and a side question gets
-    // the line. A plan slice keeps its lane, and its own limit failure hands it on.
+    // the line. A plan slice passes this switch in its plan, before its turn opens.
     if (slice === undefined && this.creditsPausedOn(task.id, selection, role)) {
       const next = role === 'ask' ? null : this.nextFamily(task.id, selection.family, [role]);
       if (!next) {
@@ -7918,13 +7935,15 @@ export class ChatService {
    * qualify: a limit never moves work onto API billing (ADR 0056). A move that changes the
    * thread's pick names the builder's role too, since the builder runs there next. `facts` are
    * the slice and the named builder of the turn that moves, so a family past the stop that turn
-   * would run under is passed over (ADR 0069).
+   * would run under is passed over (ADR 0069). `except` names more families to pass over, such as
+   * the ones a plan slice already ran out on (ADR 0089).
    */
   private nextFamily(
     taskId: string,
     stopped: ChatFamily,
     roles: readonly ChatRole[],
     facts: StopFacts = {},
+    except: readonly ChatFamily[] = [],
   ): ChatModelSelection | null {
     const all = this.turns(taskId);
     const turns = [...all].reverse();
@@ -7948,7 +7967,7 @@ export class ChatService {
     const { families } = this.catalog(taskId, roles[0], facts.slice);
     const ranked = rankFamilies(
       families,
-      [stopped],
+      [stopped, ...except],
       (entry) => pick(entry).model ?? null,
       this.thread(taskId).handoffMode,
       Date.parse(this.deps.now()),
@@ -8045,7 +8064,8 @@ export class ChatService {
   /**
    * A usage stop's answer for a plan step about to open on `selection`, from the current
    * reading: the stop's action and why when the reading is known at or below the line, or null.
-   * An unknown reading opens the step, and its launch waits for a reading and judges it.
+   * An unknown reading opens the step, and its launch waits for a reading and judges it. `limited`
+   * says the provider reported its limit to this slice, which is past the line with no reading.
    */
   private stopNow(
     taskId: string,
@@ -8053,6 +8073,7 @@ export class ChatService {
     role: ChatRole,
     builder: string | undefined,
     slice: number,
+    limited = false,
   ): (StopKept & { family: MeteredFamily }) | null {
     const setting = stopFor(
       this.thread(taskId),
@@ -8066,14 +8087,15 @@ export class ChatService {
       this.families(taskId, role, slice),
       this.deps.now(),
     );
-    if (verdict.kind !== 'over') return null;
+    const past = verdict.kind === 'over';
+    if (!past && !limited) return null;
     return {
       family: setting.stop.family,
       left: setting.stop.left,
       action: setting.stop.action,
       scope: setting.scope,
       unknown: false,
-      why: stopWhy(verdict, setting),
+      why: past ? stopWhy(verdict, setting) : limitWhy(setting),
     };
   }
 
@@ -9002,7 +9024,7 @@ export class ChatService {
       this.unreadable.delete(taskId);
       return changes;
     } catch (error) {
-      if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
+      if (error instanceof ScratchUnreadable) this.unreadable.set(taskId, error.message);
       else this.unreadable.delete(taskId);
       return null;
     }
@@ -9053,13 +9075,13 @@ export class ChatService {
       );
       return { files, stamp: { base, tree: treeDigest(listing.candidates) }, digests };
     } catch (error) {
-      if (error instanceof ScratchTooLarge) this.unreadable.set(taskId, error.message);
+      if (error instanceof ScratchUnreadable) this.unreadable.set(taskId, error.message);
       else this.unreadable.delete(taskId);
       return { files: null, stamp: null, digests: new Map() };
     }
   }
 
-  // Why the last Changes read of a thread failed when the cause was size, for the prompts.
+  // Why the last Changes read of a thread failed when CrewKite can name the cause, for the prompts.
   private unreadable = new Map<string, string>();
 
   /**
@@ -9399,7 +9421,7 @@ export class ChatService {
       let stamp: CopyStamp | null;
       if (seen) {
         const read = this.readCopy(turn.taskId, root, base);
-        this.markSeen(turn, read.files, read.digests);
+        this.markSeen(turn, base, read.files, read.digests);
         stamp = read.stamp;
       } else {
         // The listing runs on the event loop and the controller answers nothing meanwhile. A
@@ -9666,7 +9688,7 @@ export class ChatService {
       return null;
     const read = this.readCopy(taskId, root, base);
     const now = read.stamp;
-    const changes = this.deltaChanges(taskId, family, seen, read.files, read.digests);
+    const changes = this.deltaChanges(taskId, family, seen, base, read.files, read.digests);
     if (!unseen.length && (!now || last?.copy?.tree === now.tree || changes.same)) return null;
     // Each message appears once. The new message goes last under its own heading.
     const shown = new Set([turn.userMessageId]);
@@ -9769,12 +9791,14 @@ export class ChatService {
   /**
    * What changed in the scratch copy since the family's session last saw the thread, from the
    * record `markSeen` wrote then. Without a record for that turn, the list covers every change
-   * against the base commit.
+   * against the base commit. An Accept or a merge moves the base, so a file the session changed can
+   * match it because the work is in it now. The session hears that, or it would read as undone.
    */
   private deltaChanges(
     taskId: string,
     family: ChatFamily,
     seen: number,
+    base: string,
     now: FileDiff[] | null,
     digests: ReadonlyMap<string, string>,
   ): { lines: string[]; changed: FileDiff[]; same: boolean } {
@@ -9797,14 +9821,23 @@ export class ChatService {
     );
     if (!changed.length && !back.length)
       return { lines: ['No files changed in the scratch copy since then.'], changed, same: true };
+    const moved = record.base !== undefined && record.base !== base;
     return {
       same: false,
       lines: [
+        ...(moved
+          ? [
+              'The base commit moved since then, because the person accepted work or merged another branch in. Accepted work is part of the new base and is still in the copy.',
+            ]
+          : []),
         'Files changed in the scratch copy since then, with counts against the base commit:',
         ...(changed.length ? changeList(changed) : []),
         ...back
           .slice(0, LISTED_FILES)
-          .map((path) => `- ${oneLine(path)} matches the base commit again`),
+          .map(
+            (path) =>
+              `- ${oneLine(path)} matches the ${moved ? 'new base commit' : 'base commit again'}`,
+          ),
       ],
       changed,
     };
@@ -9837,7 +9870,12 @@ export class ChatService {
    * delta for that family can tell what changed since. A copy that could not be read, or a failed
    * write, leaves the next delta listing every change against the base.
    */
-  private markSeen(turn: ChatTurn, files: FileDiff[] | null, digests: ReadonlyMap<string, string>) {
+  private markSeen(
+    turn: ChatTurn,
+    base: string,
+    files: FileDiff[] | null,
+    digests: ReadonlyMap<string, string>,
+  ) {
     if (!files) return;
     try {
       const file = this.seenFile(turn.taskId, turn.selection.family);
@@ -9846,6 +9884,7 @@ export class ChatService {
         file,
         JSON.stringify({
           sequence: turn.sequence,
+          base,
           files: Object.fromEntries(files.map((entry) => [entry.path, digests.get(entry.path)])),
         }),
       );

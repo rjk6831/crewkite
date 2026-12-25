@@ -35,7 +35,7 @@ const buildLog = [
 // failing build keeps its exit code, and its 200 KiB of output is saved whole: the artifact's hash
 // matches the bytes the build wrote, across the 64 KiB frame a 4-byte character straddles. The
 // tail a person reads has no colour codes, bell or carriage returns, redacts a token, and starts
-// at a whole character, and so does the fix message. Each check gets HOME and TMPDIR in its own
+// at a whole character, and so does the fix message. The saved output holds no token either. Each check gets HOME and TMPDIR in its own
 // operation folder.
 test('lint, test and build checks keep exit codes, whole output and a clean tail, each in its own folders', {
   timeout: 60000,
@@ -106,6 +106,12 @@ test('lint, test and build checks keep exit codes, whole output and a clean tail
     lint.tail,
     /found API_KEY \[redacted\] in \.env\.example\nlint: 3 files, 1 warning$/,
   );
+  // The saved copy of that output holds no token either, and keeps every other line as printed.
+  assert(lint.stdout);
+  const kept = artifacts.read(lint.stdout.hash).toString('utf8');
+  assert.ok(kept.includes('checking 1/3\rchecking 2/3\rchecking 3/3\n'));
+  assert.ok(kept.includes('\u001b[33mwarning\u001b[0m \u0007unused import'));
+  assert.ok(kept.endsWith('found API_KEY [redacted] in .env.example\nlint: 3 files, 1 warning\n'));
   assert.match(tests.tail, /✔ prices round to the cent \(0\.4 ms\)$/);
 
   // The build's output is whole in its artifact, byte for byte.

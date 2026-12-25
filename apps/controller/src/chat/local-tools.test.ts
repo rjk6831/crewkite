@@ -185,6 +185,23 @@ test('search lists a copy that sits in an ignored folder of another repository',
   }
 });
 
+test('a command keeps a character whole when its output arrives in pieces', async () => {
+  const { root, context } = fixture();
+  try {
+    // One byte first, so every two-byte character sits across an even read size.
+    writeFileSync(join(root, 'print.mjs'), "process.stdout.write('a' + '\u00e9'.repeat(200_000));");
+    let output = '';
+    await runTool(
+      'run',
+      { command: `'${process.execPath}' '${join(root, 'print.mjs')}'` },
+      { ...context, permitted: true, onOutput: (text: string) => (output += text) },
+    );
+    assert.equal(output === `a${'\u00e9'.repeat(200_000)}`, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('tools refuse paths that leave the scratch copy', async () => {
   const { root, scratch, outside, context } = fixture();
   try {

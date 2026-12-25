@@ -38,6 +38,32 @@ function regular(state: BigIntStats): number {
   return Number(state.size);
 }
 
+/**
+ * Asks a source for its first chunk now and hands every chunk on in order. Node drops the output of
+ * a process that exits before anyone reads it. A read that waited for the file to open would keep
+ * an empty log and call it whole.
+ */
+function startReading(source: AsyncIterable<Uint8Array>) {
+  const reader = source[Symbol.asyncIterator]();
+  let first: Promise<IteratorResult<Uint8Array>> | undefined = reader.next();
+  // The loop that asks for the first chunk gets its failure. This keeps it handled until then.
+  first.catch(() => {});
+  return {
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    next() {
+      const next = first ?? reader.next();
+      first = undefined;
+      return next;
+    },
+    async return() {
+      await reader.return?.();
+      return { done: true as const, value: undefined };
+    },
+  };
+}
+
 export class ArtifactFiles {
   readonly directory: string;
   constructor(directory: string) {
@@ -203,17 +229,22 @@ export class ArtifactFiles {
     options: { signal?: AbortSignal } = {},
   ): Promise<{ hash: string; bytes: number }> {
     options.signal?.throwIfAborted();
+    const chunks = startReading(source);
     const temporary = join(this.directory, `.incoming-${randomUUID()}`);
     const file = await open(
       temporary,
       constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
       0o600,
-    );
+    ).catch((error: unknown) => {
+      // Not awaited: a quiet process ends only once the caller hears of this failure and stops it.
+      void chunks.return().catch(() => {});
+      throw error;
+    });
     const digest = createHash('sha256');
     let bytes = 0;
     try {
       try {
-        for await (const chunk of source) {
+        for await (const chunk of chunks) {
           options.signal?.throwIfAborted();
           if (!(chunk instanceof Uint8Array) || chunk.byteLength > ARTIFACT_CHUNK_BYTES)
             throw new Error('Artifact publication needs bounded byte chunks.');

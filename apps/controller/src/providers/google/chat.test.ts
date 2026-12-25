@@ -776,6 +776,51 @@ test('a permission request parks the turn until answered, and the policy answers
   }
 });
 
+test('a turn that only reads takes a one-time yes for the installed packages under Allow all, and asks for the rest', async () => {
+  // Every row sends the peer's one call as this kind, at this path.
+  const recast = (kind: string, path: string) =>
+    rewrite(
+      `(line)=>{const frame=JSON.parse(line);const update=frame.params?.update;if(update?.toolCallId==='tool-1'&&update.sessionUpdate==='tool_call'){update.kind=${JSON.stringify(kind)};update.locations=[{path:${JSON.stringify(path)}}];update.rawInput={AbsolutePath:${JSON.stringify(path)}};}return [JSON.stringify(frame)];}`,
+    );
+  const home = realpathSync(mkdtempSync(resolve('internal/acp-packages-')));
+  const installed = join(home, 'node_modules/left/index.js');
+  mkdirSync(join(home, 'node_modules/left'), { recursive: true });
+  writeFileSync(installed, '');
+  writeFileSync(join(home, '.env'), '');
+  const on = () => home;
+  const rows = [
+    { name: 'a package file', kind: 'read', path: installed, root: on, by: 'policy' },
+    { name: 'a project file', kind: 'read', path: join(home, '.env'), root: on, by: null },
+    { name: 'another policy', kind: 'read', path: installed, root: () => null, by: null },
+    { name: 'no project named', kind: 'read', path: installed, root: undefined, by: null },
+    { name: 'an edit', kind: 'edit', path: installed, root: on, by: 'read-only' },
+    { name: 'a command', kind: 'execute', path: installed, root: on, by: 'read-only' },
+    { name: 'a turn that writes', kind: 'read', path: installed, root: on, by: null, writes: true },
+  ];
+  try {
+    for (const row of rows) {
+      const f = rig('chat-permission', recast(row.kind, row.path));
+      try {
+        const patch = {
+          readOnly: !row.writes,
+          ...(row.root ? { dependencyRoot: row.root } : {}),
+        };
+        const turn = await run(f, request(f, patch), (event, handle) => {
+          if (event.type === 'permission.requested' && row.by === null)
+            setImmediate(() => handle.respondPermission(event.requestId, 'deny'));
+        });
+        const [resolved] = of(turn.events, 'permission.resolved');
+        assert.equal(resolved.answeredBy ?? null, row.by, row.name);
+        assert.equal(resolved.choice, row.by === 'policy' ? 'once' : 'deny', row.name);
+      } finally {
+        f.dispose();
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('an edit ask exposes one consistent scratch target', async () => {
   for (const row of [
     { name: 'same target', patch: {}, target: 'net.mjs' },
