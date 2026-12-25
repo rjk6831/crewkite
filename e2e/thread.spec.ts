@@ -649,7 +649,9 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       // The first project loads at launch. Return to the second one for its saved threads.
       await page.getByRole('button', { name: 'New thread in demo-shop', exact: true }).click();
       await expect(threadRow).toBeVisible();
-      // The rail reads its threads again when the project arrives. An open row menu stays open.
+      // The rail reads its threads again when a project arrives. An open row menu stays open, in a
+      // project that is neither the first nor the selected one too.
+      await page.getByRole('button', { name: 'New thread in picked-shop', exact: true }).click();
       await threadRow.click();
       const rename = page.getByRole('menuitem', { name: 'Rename', exact: true });
       await expect(rename).toBeVisible();
