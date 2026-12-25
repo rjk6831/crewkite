@@ -140,6 +140,7 @@ import { signalGroup } from '../host/process-group.ts';
 import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
+  checkoutOf,
   commitIdentity,
   type GitIdentitySource,
   preparePublication,
@@ -1765,6 +1766,14 @@ export class ChatService {
         'branch-moved',
         `${payload.branch} moved since this thread accepted it. Accept to a new branch.`,
       );
+    // Git moves no files with a branch that is moved from outside. The checkout would show the
+    // merge undone, and the next commit there would undo it.
+    const checkout = onto && checkoutOf(root, ref);
+    if (checkout)
+      return blocked(
+        'branch-checked-out',
+        `${payload.branch} is checked out in ${checkout}. Switch that folder to another branch, then accept.`,
+      );
     if (!onto && existing !== null)
       return blocked('branch-exists', 'Choose an unused branch name.');
     const scratch = this.scratchDirectory(task.id);
@@ -2360,7 +2369,7 @@ export class ChatService {
         expected: frozen.expected,
       });
     } catch (error) {
-      const conflict = /already exists|moved since/.test((error as Error).message);
+      const conflict = /already exists|moved since|checked out/.test((error as Error).message);
       ledger.advance(attempt.id, conflict ? 'refused' : 'unresolved', plain(error));
       this.endAttempt(
         task,
