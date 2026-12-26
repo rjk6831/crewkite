@@ -18,7 +18,6 @@ import { scanGoogleAgents } from './agents.ts';
 import { importGoogleAcp } from './import.ts';
 import {
   type AcpReviewMapping,
-  AcpServerMaximumBytes,
   type AcpSetupProof,
   googleAcpDeveloperIdRequirement,
   resolveGoogleAcpProfile,
@@ -144,10 +143,10 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
         );
       return path;
     };
-    const large = fetched('1.7.0', ['acp'], 300 * 1024 * 1024);
+    const large = fetched('1.7.0', ['acp'], 400 * 1024 * 1024);
     fetched('1.8.0', ['acp'], 1024, true);
     fetched('1.9.0', ['--sandbox'], 1024);
-    fetched('2.0.0', ['acp'], AcpServerMaximumBytes + 1);
+    fetched('2.0.0', ['acp'], 512 * 1024 * 1024 + 1);
     const unsignedHelper = join(managed, 'google/1.8.0/helper');
     const rows: {
       name: string;
