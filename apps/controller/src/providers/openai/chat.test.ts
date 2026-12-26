@@ -16,8 +16,8 @@
 //   {"id":3,"method":"account/rateLimits/read","params":{"supportsLunaReserve":false,"excludeResetCreditDetails":true}},
 //     with no params before 0.154.0
 //   {"id":4,"method":"config/read","params":{"includeLayers":false,"cwd":SCRATCH}}; the reply
-//     confirms approval_policy, sandbox_mode, web_search and features.plugins, and its
-//     config.mcp_servers names each configured server
+//     confirms approval_policy, sandbox_mode, web_search, features.plugins and that the copy is
+//     untrusted, and its config.mcp_servers names each configured server
 //   {"id":5,"method":"thread/start","params":{"model":M,"modelProvider":"openai","cwd":SCRATCH,"approvalPolicy":"untrusted"|"on-request"|"never","approvalsReviewer":"user","sandbox":"workspace-write","serviceTier":"default","developerInstructions":CONTEXT,"ephemeral":B}},
 //     where CONTEXT is CrewKite's framing for the turn, so TEXT below starts with the person's message
 //     where B is false only for a thread the controller resumes later (a writer outside a plan slice)
@@ -305,6 +305,7 @@ input.on('line', (line) => {
     for (const [key, setting] of Object.entries(given.settings ?? {}))
       if (key.startsWith('features.')) features[key.slice(9)] = setting;
       else config[key] = setting;
+    if (given.trust !== undefined) config.projects = given.trust;
     result = { config, origins: {} };
   }
   send({ id: value.id, result });
@@ -371,6 +372,8 @@ function turn(
       modalities?: string[];
       /** The servers config/read reports as configured. */
       mcp?: Record<string, unknown>;
+      /** The folder trust config/read reports in place of what the launch set. */
+      trust?: Record<string, unknown> | null;
       /** A client that no longer has the thread, so thread/resume answers with an error. */
       lostThread?: boolean;
       /** The account/rateLimits/read result in place of the default. */
@@ -446,8 +449,13 @@ function turn(
         clientArgs.flatMap((arg, index) => {
           if (clientArgs[index - 1] !== '-c') return [];
           const [key, ...value] = arg.split('=');
+          // The folders' trust is a TOML table.
+          const text = value
+            .join('=')
+            .replaceAll('"={', '":{')
+            .replaceAll('"trust_level"=', '"trust_level":');
           try {
-            return [[key, JSON.parse(value.join('='))]];
+            return [[key, JSON.parse(text)]];
           } catch {
             return [];
           }
@@ -1095,7 +1103,7 @@ test('the next turn resumes the thread with its own approval policy and effort a
   // carry each turn's own policy.
   for (const run of [first, second]) {
     assert(run.args().includes('approval_policy="on-request"'));
-    assert(!run.args().some((arg) => arg.includes('untrusted')));
+    assert(!run.args().includes('approval_policy="untrusted"'));
   }
   assert.deepEqual(first.frames().slice(5), [
     { id: 5, method: 'thread/start', params: { ...settings, ephemeral: false } },
@@ -1345,6 +1353,39 @@ test('a read-only turn runs under never, and an edit turn keeps its policy', asy
     );
     assert(!run.args().includes('--strict-config'));
   }
+});
+
+test('no turn lets the client load the .codex files in its copy', async () => {
+  // A thread that may write makes the client trust its folder, start the servers its config names
+  // and follow its command rules, all without a question. Seen with Codex 0.133.0 to 0.180.0.
+  for (const options of [
+    {},
+    { permissionPolicy: 'allow-edits' as const, confined: true },
+    { readOnly: true },
+  ]) {
+    const run = turn('reply', options);
+    assert.equal((await run.settled()).stopReason, 'done');
+    const folders = [...new Set([run.scratch, realpathSync(run.scratch)])].map(
+      (folder) => `${JSON.stringify(folder)}={"trust_level"="untrusted"}`,
+    );
+    assert(run.args().includes(`projects={${folders}}`), run.args().join(' '));
+    assert(!run.events.some((event) => event.type === 'provider.notice'));
+  }
+  // The reply is the proof. A client that trusts the copy anyway gets no thread.
+  const trusting = turn('reply', { detail: { trust: {} } });
+  const { failure } = await trusting.settled();
+  assert.match(
+    failure?.message ?? '',
+    /^Codex runs with projects = .*and CrewKite set projects = /,
+  );
+  assert(!trusting.frames().some((frame) => frame.method === 'thread/start'));
+  const silent = turn('reply', { detail: { trust: null } });
+  assert.equal((await silent.settled()).stopReason, 'done');
+  assert(
+    silent.events.some(
+      (event) => event.type === 'provider.notice' && /does not report projects/.test(event.message),
+    ),
+  );
 });
 
 test('a read-only turn on 0.163 never sends readOnly.access and runs under the crewkite-read profile', async () => {

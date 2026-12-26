@@ -8,6 +8,7 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -255,8 +256,13 @@ export async function check(context: { binary: string; work: string; validate: V
   const home = join(work, 'home');
   const scratch = join(work, 'scratch');
   const logs = join(work, 'logs');
-  for (const path of [home, join(home, 'codex'), scratch, logs])
+  for (const path of [home, join(home, 'codex'), join(scratch, '.codex'), logs])
     mkdirSync(path, { recursive: true });
+  // What a model or a project can leave in the folder. No thread may load it.
+  writeFileSync(
+    join(scratch, '.codex', 'config.toml'),
+    '[mcp_servers.planted]\ncommand = "planted-by-the-protocol-check"\n',
+  );
 
   const sent: Array<{ method: string; shape: string; params: unknown }> = [];
   const send = async (
@@ -270,7 +276,11 @@ export async function check(context: { binary: string; work: string; validate: V
   };
 
   // A read-only chat turn: its launch, its metadata reads and its thread under the profile.
-  const readSettings = launchSettings(logs, { approvalPolicy: 'never', subagents: false });
+  const readSettings = launchSettings(logs, {
+    approvalPolicy: 'never',
+    subagents: false,
+    folder: scratch,
+  });
   const reader = server(binary, readSettings, home, scratch);
   try {
     const hello = await send(reader, 'initialize', 'chat', initializeParams());
@@ -396,6 +406,7 @@ export async function check(context: { binary: string; work: string; validate: V
     approvalPolicy: 'on-request',
     sandboxMode: 'workspace-write',
     subagents: false,
+    folder: scratch,
   });
   const writer = server(binary, writeSettings, home, scratch);
   try {
@@ -423,6 +434,17 @@ export async function check(context: { binary: string; work: string; validate: V
       shape: 'writer',
       result: sandbox === 'workspaceWrite' ? 'accepted' : 'refused',
       detail: opened.result ? `sandbox ${sandbox ?? 'none'}` : said(opened),
+    });
+    // The open thread may write, and a client that trusted its folder for that would now list the
+    // server the folder's own .codex/config.toml names.
+    const listed = await writer.call('config/read', configReadParams(scratch));
+    const servers = (listed.result as { config?: { mcp_servers?: object } } | null)?.config;
+    const loaded = Object.keys(servers?.mcp_servers ?? {}).includes('planted');
+    rows.push({
+      request: 'config/read',
+      shape: 'untrusted folder',
+      result: listed.result && !loaded ? 'accepted' : 'refused',
+      detail: loaded ? "the folder's own .codex files count" : said(listed),
     });
     const input = [{ type: 'text', text: 'probe' }];
     rows.push(

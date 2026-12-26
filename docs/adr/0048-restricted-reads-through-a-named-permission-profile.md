@@ -37,3 +37,13 @@ Without `--strict-config` an unknown key no longer kills the process, so `config
 - The card no longer refuses a new major version of this client. A new major that changes the protocol fails at the connect-time read or the first request, with the request named.
 - Release boundaries in `features(version)` come from probes of published builds. A boundary I have not probed is assumed present, and the replies decide.
 - The live check is on macOS: one review turn, one ask turn, and a read of the client's sign-in file from the model's shell that the profile refuses.
+
+## Amendment, 2026-12-26: the scratch copy is never a trusted project
+
+The client keeps a trust level per folder. A folder's own `.codex` files count only when it is trusted. I assumed CrewKite's scratch copies never were. The client trusts a folder by itself when a thread that may write opens there, saves that in its home and loads the folder's files at once. In builds 0.133.0, 0.151.0, 0.163.0 and 0.180.0 a server named in the copy's `.codex/config.toml` started with the thread, as my own user and outside the sandbox. Later turns in that copy started it again, read-only turns too. In 0.180.0 a rule file in `.codex/rules` let a command out of the sandbox without a question.
+
+Every launch that works in a scratch copy now passes `projects` with the copy as `untrusted`, under its given and its real path. The client then loads none of those files and saves no trust, and an earlier saved trust loses to the launch. `config/read` confirms it like the other settings that decide access.
+
+An untrusted copy also keeps the client from reading `AGENTS.md` itself. Chat already sends that file in its framing. The repository writer's prompt now tells the model to read it.
+
+`pnpm protocol:check` opens a writing thread in a folder that holds such a config and fails when the client lists its server.

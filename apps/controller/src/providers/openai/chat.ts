@@ -204,6 +204,7 @@ function chatLaunchSettings(directory: string, request: ChatTurnRequest): Launch
     // choice holds for exactly this turn. It stays off unless the role turned it on, since child
     // approvals rely on the client passing this turn's approval policy to each child.
     subagents: request.subagents === true,
+    folder: resolve(request.scratch.directory),
   });
 }
 

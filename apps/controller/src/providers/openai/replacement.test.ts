@@ -2386,6 +2386,15 @@ test('native task submission and interruption share one deadline through owned c
           repositoryCeilings.push(options.env?.GIT_CEILING_DIRECTORIES);
           const phase =
             args.at(-1) === 'list' ? 'features' : ++repositoryPhases === 1 ? 'prepare' : 'task';
+          // The task writes in the scratch copy, and the client loads no .codex file from there.
+          if (phase === 'task')
+            assert(
+              args.some(
+                (arg) =>
+                  arg.startsWith('projects=') &&
+                  arg.includes(`${JSON.stringify(scratchPath)}={"trust_level"="untrusted"}`),
+              ),
+            );
           const child = spawn(
             executable,
             [
