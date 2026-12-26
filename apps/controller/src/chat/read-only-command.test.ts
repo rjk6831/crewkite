@@ -122,6 +122,44 @@ test('a read-only command runs without a question only when every path stays in 
   assert.deepEqual(outsidePaths({ command: "ls; bash -c 'cat /etc/x'" }, scratch), ['/etc/x']);
 });
 
+// Claim: a review that leaves .git out of a search goes on, and one that opens a path stops.
+test('a search that only keeps .git out names no path outside the copy', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'scratch');
+  mkdirSync(join(scratch, '!deep'), { recursive: true });
+  mkdirSync(join(root, 'outside'));
+  symlinkSync(join(root, 'outside'), join(scratch, '!deep', '.git'));
+  const outside = (command: string) => outsidePaths({ command }, scratch);
+  for (const command of [
+    String.raw`rg -n x . -g '!\.git/**'`,
+    String.raw`/bin/zsh -lc "rg --files --hidden -g '!\.git/**' | head"`,
+    "rg -n x . --glob='!**/.git/**' -g'!**/.git'",
+    "grep -rn x . --exclude='.git/*' --exclude-dir=.git",
+    "find . -not -path './.git/*' -name '*.ts'",
+    'find . -path ./.git -prune -o -print',
+    // Lines CrewKite does not read word for word.
+    "find . -type f ! -path '*/.git/*' -print",
+    String.raw`rg -n "x$" . -g '!\.git/**' --iglob='!**/.git/**'`,
+  ])
+    assert.deepEqual(outside(command), [], command);
+
+  for (const [command, path] of [
+    ["rg -n x . -g '**/.git/**'", '**/.git/**'],
+    ["rg -n x '!src/.git/config' .git/config", '.git/config'],
+    ["rg -n x . -g '!**/.git/**' /etc/x", '/etc/x'],
+    ["cat -g '!**/.git/x'", '!**/.git/x'],
+    ["rg x -f -g '!deep/.git'", '!deep/.git'],
+    ["find . -path '../.git/*'", '../.git/*'],
+    ["find . -path '/etc/.git/*'", '/etc/.git/*'],
+    ['find . ! -path ./.git/*', './.git/*'],
+    ['find . -path ./.git/*', './.git/*'],
+    ['find ./.git -path x', './.git'],
+    ['rg x -g "!$HOME/.git/x"', '!$HOME/.git/x'],
+  ])
+    assert.ok(outside(command).includes(path), command);
+});
+
 test('a search asks when an ignore file it would read on its own links out of the copy', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
