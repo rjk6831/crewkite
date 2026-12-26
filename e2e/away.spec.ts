@@ -111,19 +111,20 @@ test('a thread left for the night outlives the window and the controller', async
     });
 
     await test.step('closing the window hides it, and Quit asks before it ends the work', async () => {
-      const asked = await application.evaluateHandle(({ BrowserWindow, app, dialog }) => {
+      const asked = await application.evaluateHandle(({ app, dialog }) => {
         const messages: string[] = [];
         dialog.showMessageBox = (async (options: Electron.MessageBoxOptions) => {
           messages.push(options.message);
           return { response: 0, checkboxChecked: false };
         }) as typeof dialog.showMessageBox;
         app.quit();
-        BrowserWindow.getAllWindows()[0]?.close();
         return messages;
       });
       await expect
         .poll(() => asked.evaluate((messages) => messages))
         .toEqual(['CrewKite is still working.']);
+      // The question brings the window back, so the window closes once it is answered.
+      await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
       await expect.poll(async () => (await app()).visible).toEqual([false]);
     });
 
