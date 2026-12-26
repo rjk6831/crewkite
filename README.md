@@ -144,6 +144,20 @@ Five words name the parts of a project's setup. Settings > Project > Harness sho
 
 A recipe saves a graph with its hooks and its loop as one JSON file in the project. A [long run](docs/preview.md#run-a-feature-loop) works through up to 24 features, each in its own copy, and leaves every Accept to you.
 
+### Leave threads running
+
+Open Away in the sidebar, set the time you are back, at most 24 hours ahead, and choose Leave. Until then threads and loops keep running. A question your permissions leave open is refused at once, because one question at eleven at night used to hold a thread until morning. The model hears why and goes on without that step.
+
+The computer stays awake while a thread runs or a loop is due, and the app starts its controller again after a crash. Closing a laptop's lid still puts most computers to sleep. CrewKite accepts, pushes and merges nothing while you are away.
+
+| Provider | While you are away |
+|----------|--------------------|
+| OpenAI | Edits files, and runs commands you allow inside its client's own sandbox, with no network |
+| Anthropic and Local | Edit files. The only commands they run are ones that read the copy, in Balanced and Glide |
+| Google and Grok | Take no turns yet. If the thread allows handoffs, another provider that can take the work goes on with it |
+
+The project's checks you turned on still run, outside a sandbox, with your files and your network. They run code a model just wrote, so leave them on only where that is fine. [Leaving threads running](docs/away.md) has the full rules.
+
 ### Use a local model
 
 Local connects to LM Studio on your computer and costs nothing beyond your hardware. In a crew it takes a slice only when the slice fits the context window of the loaded model. Ollama, llama.cpp and other servers with an OpenAI-compatible API connect too. I have tested those against scripted servers only. [Local models](docs/local-models.md) covers setup and small context windows.
@@ -159,6 +173,19 @@ The CLI talks to the same controller as the desktop, so a thread started in one 
 | `crewkite thread list --json` | Lists threads for a script |
 
 On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
+
+## New in 1.1.2
+
+| Change | What to know |
+|--------|--------------|
+| [Away](#leave-threads-running) | Threads and loops keep running until the time you set. Finished work waits for your Accept |
+| Recovery after a crash | The app starts its controller again. While you are away, replies, crews and plans it cut off go on from the last finished step, three times each at most |
+| Grok gets its instructions | Its role, the review criteria, your writing rules, your project notes and the paths of attached files |
+| Grok keeps its conversation | A thread no longer starts over when you pick another Grok model |
+| Security fixes | The [changelog](CHANGELOG.md) describes them. I recommend this update to everyone |
+
+> [!NOTE]
+> Three things are off for now, until I can turn them on safely. Google and Grok take no turns while you are away yet. A project's own `.codex` settings do not count in CrewKite, and its `AGENTS.md` still does. Google's client does not start yet on a project that has its own Google hooks, servers or plugins committed. It will once CrewKite can ask you about them.
 
 ## New in 1.1.1
 
@@ -221,7 +248,7 @@ sudo dnf install ./crewkite.x86_64.rpm
 ```
 
 > [!IMPORTANT]
-> Upgrading from 1.0.0 changes the database, and 1.0.0 cannot open it afterward. Quit CrewKite and [back up its home](docs/preview.md#upgrade-from-100) before you open 1.1.1. The database is the same in 1.1.0 and 1.1.1.
+> Upgrading from 1.0.0 changes the database, and 1.0.0 cannot open it afterward. Quit CrewKite and [back up its home](docs/preview.md#upgrade-from-100) before you open 1.1.2. The database is the same in 1.1.0, 1.1.1 and 1.1.2.
 
 CrewKite checks for a newer release once a day and links to its download page. You install updates yourself. The [preview guide](docs/preview.md#uninstall) covers uninstalling and where your data lives.
 
@@ -313,6 +340,7 @@ I ruled out a quick Windows port. CrewKite relies on POSIX process groups to sto
 - Local has not finished my multi-file coding task repeatably with the 20B model I tested at 8K context.
 - Second accounts stay in Preview until I finish the [live checks](docs/live-acceptance.md). Anthropic API key isolation and the Linux sign-in checks are still open.
 - An Anthropic API sign-in could sign out your Anthropic subscriptions on the same computer. CrewKite guards against it, and I have not tested that guard on the real client.
+- Google and Grok take no turns while you are away, and commands on Anthropic and Local stop at reading the copy. A sandbox for commands and checks is next.
 - Linux is a preview. Google, task writers, formatting and verification run on macOS only.
 - Windows and Intel Macs have no package. WSL2 is untested.
 

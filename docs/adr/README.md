@@ -86,6 +86,7 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0086](0086-a-review-under-allow-all-reads-installed-packages.md) | Let a review under Allow all read installed packages | Proposed |
 | [0089](0089-a-step-a-limit-cut-short-moves-to-the-next-provider.md) | Move a step a limit cut short to the next provider | Proposed |
 | [0090](0090-refuse-at-once-while-nobody-is-here.md) | Refuse at once while nobody is here | Proposed |
+| [0105](0105-hold-a-release-for-security-and-switch-off-what-is-not-ready.md) | Hold a release for security and switch off what is not ready | Accepted |
 
 ## Writing a new record
 
