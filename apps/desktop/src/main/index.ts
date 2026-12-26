@@ -75,17 +75,28 @@ async function start() {
     app.on('activate', bringBack);
     let night: NightWatch | null = null;
     let quits = false;
+    let asking = false;
     // Quitting ends the work the person left running, so it asks first. A shutdown never waits.
     app.on('before-quit', (event) => {
-      if (quits || !night?.away() || !night.running()) {
+      const watch = night;
+      if (quits || !watch?.away()) {
         quits = true;
         return;
       }
       event.preventDefault();
-      bringBack();
-      void askToQuit(night.running()).then((sure) => {
-        quits = sure;
-        if (sure) app.quit();
+      if (asking) return;
+      asking = true;
+      void (async () => {
+        const running = await watch.runningNow();
+        // A controller that does not answer may still have work, so the person decides.
+        if (watch.away() && running !== 0) {
+          bringBack();
+          if (!(await askToQuit(running)) && !quits) return;
+        }
+        quits = true;
+        app.quit();
+      })().finally(() => {
+        asking = false;
       });
     });
     // Let the renderer finish sending commands before closing its controller.
@@ -208,11 +219,17 @@ async function start() {
   }
 }
 /** Whether the person ends the work that runs while they are away. */
-async function askToQuit(running: number): Promise<boolean> {
+async function askToQuit(running: number | null): Promise<boolean> {
+  const runs =
+    running === null
+      ? 'It could not read what runs now'
+      : running === 1
+        ? 'One thread runs'
+        : `${running} threads run`;
   const { response } = await dialog.showMessageBox({
     type: 'question',
-    message: 'CrewKite is still working.',
-    detail: `${running === 1 ? 'One thread runs' : `${running} threads run`}. Quit stops the work. Close the window to leave it running.`,
+    message: running === null ? 'CrewKite may still be working.' : 'CrewKite is still working.',
+    detail: `${runs}. Quit stops the work. Close the window to leave it running.`,
     buttons: ['Keep working', 'Quit'],
     defaultId: 0,
     cancelId: 0,
