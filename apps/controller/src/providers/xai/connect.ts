@@ -14,6 +14,7 @@ import { planWait, readXaiBilling, type XaiPlanMiss, type XaiPlanReading } from 
 import {
   assertXaiIdentity,
   XAI_LAUNCH_ARGS,
+  XAI_LAUNCH_ENVIRONMENT,
   xaiAuthMethod,
   xaiConnectFailure,
   xaiTurnEnvironment,
@@ -73,7 +74,11 @@ export async function connectXai(options: {
     const running = startAcpProcess(
       {
         client: options.client,
-        launch: { args: XAI_LAUNCH_ARGS, environment: {}, identity: assertXaiIdentity },
+        launch: {
+          args: XAI_LAUNCH_ARGS,
+          environment: XAI_LAUNCH_ENVIRONMENT,
+          identity: assertXaiIdentity,
+        },
         directory,
         environment,
         lifecycle: {

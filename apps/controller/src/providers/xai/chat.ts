@@ -38,6 +38,7 @@ import {
   assertXaiIdentity,
   XAI_EXPIRED,
   XAI_LAUNCH_ARGS,
+  XAI_LAUNCH_ENVIRONMENT,
   XAI_MISSING,
   XAI_SIGN_IN,
   XAI_SIGN_IN_NEXT,
@@ -355,7 +356,7 @@ export function xaiChatAdapter(deps: {
               client,
               launch: {
                 args: XAI_LAUNCH_ARGS,
-                environment: {},
+                environment: XAI_LAUNCH_ENVIRONMENT,
                 identity: assertXaiIdentity,
               },
               directory: request.work.directory,

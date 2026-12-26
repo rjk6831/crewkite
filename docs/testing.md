@@ -864,6 +864,10 @@ These are scripted peers. No live Google or Grok review has run under this rule.
 
 The scripted agent follows what Google's client 1.6.4 did on Linux, offline. A file that changes between the check and the agent's own read is not covered.
 
+## Grok's own settings (2026-12-26)
+
+`providers/xai/chat.test.ts` checks the words and the environment the client starts with. The scripted peer does not act on them. What they do was tried by hand with the real client, 1.0.90 to 1.0.120, on Linux, offline. Not tried: macOS and a real sign-in.
+
 ## Threads left running (2026-12-25)
 
 These tests protect what CrewKite does while nobody is here. They run on real SQLite with an injected clock and scripted clients. None of them starts a provider.

@@ -323,7 +323,7 @@ Each fact is recorded as supported, unsupported or unknown. Discovery spends no 
 
 Dated December 2026. Grok is an optional provider like the others ([ADR 0074](adr/0074-a-second-provider-in-the-g-row.md)). I reviewed the [terms](terms.md) on 13 December, and nothing in them forbids this kind of client. Live qualification on macOS and Linux is still open. The route stays off until I enable it in Settings.
 
-Grok runs through `grok agent stdio` on your own Grok sign-in. CrewKite looks for `grok` on PATH, then in `~/.grok/bin`, where the official installer puts it. Grok 1.0.106 rejects `--no-auto-update`, so the launch passes only those two words. The child environment carries your real `HOME` and the search PATH, so the client can find its sign-in. `XAI_API_KEY`, `GROK_*`, and the other provider keys do not cross. Your `~/.grok/config.toml` still applies to the client.
+Grok runs through `grok agent stdio` on your own Grok sign-in, with the three settings [below](#groks-own-settings). CrewKite looks for `grok` on PATH, then in `~/.grok/bin`, where the official installer puts it. Grok 1.0.106 rejects `--no-auto-update`, so the launch leaves its updater alone. The child environment carries your real `HOME` and the search PATH, so the client can find its sign-in. `XAI_API_KEY`, your own `GROK_*` variables, and the other provider keys do not cross.
 
 CrewKite authenticates with a method the client lists on initialize. It picks `grok.com` when listed, then `cached_token`, and never `xai.api_key`. On grok 1.0.106 a signed-out client lists only `grok.com`, and a signed-in one lists `cached_token` and `grok.com`. CrewKite does not read `~/.grok/auth.json`. When no usable method is listed, the turn ends with the methods the client named and the next step: run `grok login` in a terminal, then Connect Grok.
 
@@ -342,6 +342,16 @@ Connect saves the digest and the proof id of the copy that passed. A changed gro
 A new Grok session reads CrewKite's instructions in front of its first message: what the role does, the review or plan brief, the writing rules, the saved design system and the project notes. A resumed session gets the rules with each message, and the notes when they change. Another model, `/i-compact` or a session the client can no longer open starts a new session, which reads the thread so far. A file attached to the message goes as its path.
 
 Builder turns run in the scratch copy. Allow edits covers edits and deletions inside the copy. A move needs both ends inside it. Allow all also covers reads, searches and commands. An automatic approval uses the client's one-time option, even when a thread grant covers the action. If that option is missing or the operation is unclear, the builder asks you. Review and advice turns decline anything except a clear read or search. While the thread is on Allow all, a read or search that stays inside the project's own `node_modules` runs without asking ([Proposed ADR 0086](adr/0086-a-review-under-allow-all-reads-installed-packages.md)). A read that the client first described as an edit counts as unclear.
+
+### Grok's own settings
+
+Your `~/.grok/config.toml` still applies to the client, apart from three settings CrewKite starts it with:
+
+- `--permission-mode default`. The client asks before it acts, also when your file says `permission_mode = "always-approve"`. CrewKite then answers as the thread's permissions say.
+- `--no-leader`. With `use_leader` in your file, a turn would run in a shared process that started without these settings.
+- `GROK_FOLDER_TRUST=1`. The client runs no hook, server or plugin of a folder you have not trusted, and a scratch copy is never one you trusted, even when you trusted the project itself.
+
+An allow rule you wrote yourself, in `~/.grok/config.toml` or in `~/.claude/settings.json`, which the client reads too, still counts. A command it covers runs without a question on every turn, a review included. I found no setting that leaves those rules out. The client also creates empty files and folders with `touch` and `mkdir` without asking.
 
 A failed sign-in or a plan limit keeps the client's own words on the turn's failure. The Grok adapter asks the shared ACP client to keep the message of a JSON-RPC error, cut at 500 characters, and to record a notification no handler takes. Google does not ask, so its diagnostics keep only the code and an unknown notification still fails it. Words that name a limit end the turn as a usage limit.
 

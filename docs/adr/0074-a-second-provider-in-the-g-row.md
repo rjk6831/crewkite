@@ -2,7 +2,7 @@
 
 - Status: Proposed
 - Date: 2026-12-07
-- Updated: 2026-12-20, Grok is an ordinary provider with no Preview label or acknowledgment
+- Updated: 2026-12-20, Grok is an ordinary provider with no Preview label or acknowledgment. 2026-12-26, three of the client's own settings no longer count in a thread
 
 ## Context
 
@@ -36,3 +36,9 @@ A weekly reading tells me how much of the plan is left. It tells me nothing abou
 - A saved setup from an older build may still carry the acknowledgment flag. It is accepted and ignored, and the next switch change drops it.
 - Recipes that name Grok no longer wait on an acknowledgment. They wait only on Connect and a listed model, like the other providers.
 - Live qualification on macOS and Linux is still to do, as it is for any provider route. A working handshake proves only that the client answered.
+
+## Amendment, 2026-12-26
+
+I keep the real home, and my `~/.grok/config.toml` still applies. Three of its settings no longer count in a thread, because each took a decision away from CrewKite. `permission_mode = "always-approve"` answered every question before CrewKite saw it, on reviews too. `use_leader` handed the turn to a shared process with settings of its own. `[folder_trust] enabled = false` let a hook or a server start from the scratch copy, where a model may have written it. CrewKite now starts the client with `--permission-mode default`, `--no-leader` and `GROK_FOLDER_TRUST=1`. A thread on Allow all still runs without stopping for me, since CrewKite gives the answers.
+
+I tried this offline with Grok 1.0.90, 1.0.106, 1.0.116 and 1.0.120 on Linux and a pretend model. My own allow rules still count. I found no setting that leaves them out, and a deny rule on commands would also stop `git diff` and the other plain reads a review needs.

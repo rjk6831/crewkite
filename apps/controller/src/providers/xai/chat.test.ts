@@ -115,12 +115,17 @@ async function run(
 
 const methods = (frames: { method?: string }[]) => frames.map((frame) => frame.method);
 
+test('the client starts with its questions and its folder trust on, whatever its own settings say', async () => {
+  const { args, launched, result } = await run('xai-turn');
+  assert.deepEqual(args, ['--permission-mode', 'default', 'agent', '--no-leader', 'stdio']);
+  assert.equal(launched.GROK_FOLDER_TRUST, '1');
+  assert.equal(result.stopReason, 'done');
+});
+
 test('a read-only turn authenticates with the listed cached_token and keeps provider keys out of the child', async () => {
   for (const key of keys) process.env[key] = 'secret';
   try {
-    const { events, frames, result, args, launched } = await run('xai-turn');
-    assert.deepEqual(args, ['agent', 'stdio']);
-    assert.equal(args.includes('--always-approve'), false);
+    const { events, frames, result, launched } = await run('xai-turn');
     for (const key of keys) assert.equal(launched[key], undefined, key);
     assert.equal(launched.HOME, userInfo().homedir);
     const initialize = frames.find((frame) => frame.method === 'initialize');
