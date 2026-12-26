@@ -868,6 +868,8 @@ The scripted agent follows what Google's client 1.6.4 did on Linux, offline. A f
 
 `providers/xai/chat.test.ts` checks the words and the environment the client starts with. The scripted peer does not act on them. What they do was tried by hand with the real client, 1.0.90 to 1.0.120, on Linux, offline. Not tried: macOS and a real sign-in.
 
+`providers/xai/turn.test.ts` has the peer ask for an edit behind a space, which goes to the person under every policy. The list of characters in `chat/read-only-command.test.ts` comes from a run of the real client 1.0.120 over 95 spellings of a path outside the copy. The clients of Google (1.6.4) and Anthropic (2.1.358) name the file they open in the question, so the same run found nothing there.
+
 ## Threads left running (2026-12-25)
 
 These tests protect what CrewKite does while nobody is here. They run on real SQLite with an injected clock and scripted clients. None of them starts a provider.

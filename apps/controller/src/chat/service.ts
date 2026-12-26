@@ -313,7 +313,7 @@ import {
   withAttachments,
   withNotes,
 } from './prompt.ts';
-import { inScratch, readOnlyCommand } from './read-only-command.ts';
+import { fileInScratch, readOnlyCommand } from './read-only-command.ts';
 import { failedByRestart, restartFailure, unconfirmedOwner } from './restart-failure.ts';
 import { soloReview } from './saved-crews.ts';
 import { copyScratch } from './scratch-copy.ts';
@@ -5526,7 +5526,7 @@ export class ChatService {
     if (open.editTarget && (kind !== 'edit' || !target)) return null;
     const scratch = live.scratch;
     const editInside = () =>
-      target ? inScratch(scratch, target) : editsInside(call?.input, scratch);
+      target ? fileInScratch(scratch, target) : editsInside(call?.input, scratch);
     // Balanced and Glide run a read-only command inside the scratch copy without asking, on every
     // family and under every policy. Other commands follow the policy.
     const mode = { choice: allow.id, by: 'flight-mode' } as const;
@@ -10782,7 +10782,7 @@ function editsInside(input: unknown, scratch: string): boolean {
   const paths = editPathValues(input);
   return (
     paths.length > 0 &&
-    paths.every((path) => typeof path === 'string' && path !== '' && inScratch(scratch, path))
+    paths.every((path) => typeof path === 'string' && path !== '' && fileInScratch(scratch, path))
   );
 }
 

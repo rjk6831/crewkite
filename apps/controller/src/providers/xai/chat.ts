@@ -13,7 +13,7 @@ import {
 import { CallTrail, dependencyReadAllowed } from '../../chat/dependency-read.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
 import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
-import { inScratch } from '../../chat/read-only-command.ts';
+import { fileInScratch } from '../../chat/read-only-command.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
   type AcpConnection,
@@ -539,7 +539,7 @@ export function xaiChatAdapter(deps: {
                     (rawKind !== 'move' ||
                       new Set(paths.map((path) => resolve(scratch, path))).size >= 2) &&
                     paths.every(
-                      (path) => resolve(scratch, path) !== scratch && inScratch(scratch, path),
+                      (path) => resolve(scratch, path) !== scratch && fileInScratch(scratch, path),
                     );
                   const option = (wanted: string) => options.find((each) => each.kind === wanted);
                   // An automatic answer takes the one-time option only. With no allow_once offered,

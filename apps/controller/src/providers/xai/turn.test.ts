@@ -551,6 +551,26 @@ test('a builder edit through a link that leads out of the scratch copy goes to t
   }
 });
 
+// Claim: the client trims a path before it opens the file, so a space cannot make one look inside.
+test('a builder edit behind a space goes to the person under every policy', async () => {
+  for (const [policy, grants] of [
+    ['allow-edits', []],
+    ['allow-all', []],
+    ['ask', ['edit']],
+  ] as const) {
+    const run = await turn(
+      'ask-edit-spaced',
+      { readOnly: false, permissionPolicy: policy, permissionGrants: [...grants] },
+      { answer: () => 'reject-once' },
+    );
+    assert.deepEqual(
+      resolved(run.events).map((event) => [event.choice, event.answeredBy]),
+      [['reject-once', undefined]],
+      policy,
+    );
+  }
+});
+
 // Claim: an optional plan lookup that never answers cannot fail a turn that already finished.
 test('a billing request the client never answers leaves the finished turn done, counted and without a reading', async () => {
   for (const scenario of ['billing-silent', 'billing-silent-late'] as const) {

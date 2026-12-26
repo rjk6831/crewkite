@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { outsidePaths, readOnlyCommand, scratchCommand } from './read-only-command.ts';
+import {
+  fileInScratch,
+  outsidePaths,
+  readOnlyCommand,
+  scratchCommand,
+} from './read-only-command.ts';
 
 // The commands an OpenAI read-only turn ran on a memory file outside the copy (H11), with the
 // client's folder name swapped for a neutral one. providers/openai/chat.test.ts keeps the exact path.
@@ -259,6 +264,33 @@ test('a path that goes up from a link counts as the file the disk opens', (t) =>
   }
   // A turn that runs commands without a question stops on it.
   assert.deepEqual(outsidePaths({ command: `cat ${up}`, cwd: copy }, copy), [up]);
+});
+
+// The list holds every end that Grok's real client 1.0.120 dropped when it was asked to write there.
+test('a file name that a client could trim counts as outside the copy', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'crewkite-readonly-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const ends = [
+    ' ',
+    '\t',
+    '\n',
+    '\v',
+    '\f',
+    '\r',
+    '\u0085',
+    '\u00a0',
+    '\u202f',
+    '\u3000',
+    '\u2028',
+  ];
+  for (const end of [...ends, '\ufeff', '\u200b', '"', "'"])
+    for (const path of ['/outside/a.ts', '../outside/a.ts', join(scratch, 'a.ts')]) {
+      assert.equal(fileInScratch(scratch, end + path), false, JSON.stringify(end + path));
+      assert.equal(fileInScratch(scratch, path + end), false, JSON.stringify(path + end));
+    }
+  for (const path of ['a.ts', 'a b.ts', "it's here/a.ts", join(scratch, 'a.ts')])
+    assert.equal(fileInScratch(scratch, path), true, path);
+  assert.equal(fileInScratch(scratch, '~/a.ts'), false);
 });
 
 test('no spelling of a flag or a name reaches a link out of the copy', (t) => {

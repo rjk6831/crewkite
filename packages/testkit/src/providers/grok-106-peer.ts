@@ -24,7 +24,8 @@ import assert from 'node:assert/strict';
  * ask-*: permission asks. After the dash: the kind on the ask (`none` leaves it out), then
  * `after-edit` when the ask leaves the kind out after an edit tool_call with the same id, then
  * `always-only` when the client offers allow_always and reject_once with no allow_once, then
- * `outside` when a move names a second path outside the session folder. The peer only reports
+ * `outside` when a move names a second path outside the session folder, or `spaced` when an edit
+ * names one behind a space, as the client passes on what the model wrote. The peer only reports
  * the answer. It never edits, deletes or moves a file.
  * unreadable-ask: a permission ask with no choices.
  * tool-steps: a command whose title is longer than a title may be, which starts and ends, then a
@@ -56,6 +57,7 @@ export const grok106Cases = [
   'ask-none',
   'ask-none-after-edit',
   'ask-edit-always-only',
+  'ask-edit-spaced',
   'ask-move-outside',
   'ask-move-incomplete',
   'ask-read',
@@ -301,15 +303,17 @@ export function runGrok106Peer(scenario: Grok106Case) {
                 toolCallId: 'tool-1',
                 title: edit ? 'search_replace' : 'run_terminal_command',
                 ...(askKind ? { kind: askKind } : {}),
-                ...(edit
-                  ? {
-                      locations: [
-                        { path: `${cwd}/net.mjs` },
-                        ...(scenario === 'ask-move' ? [{ path: `${cwd}/renamed.mjs` }] : []),
-                        ...(outside ? [{ path: `${cwd}/../elsewhere.mjs` }] : []),
-                      ],
-                    }
-                  : { rawInput: { command: 'node --test' } }),
+                ...(flags.includes('spaced')
+                  ? { rawInput: { variant: 'Write', file_path: ' /elsewhere.mjs', content: 'x' } }
+                  : edit
+                    ? {
+                        locations: [
+                          { path: `${cwd}/net.mjs` },
+                          ...(scenario === 'ask-move' ? [{ path: `${cwd}/renamed.mjs` }] : []),
+                          ...(outside ? [{ path: `${cwd}/../elsewhere.mjs` }] : []),
+                        ],
+                      }
+                    : { rawInput: { command: 'node --test' } }),
               },
               options: [
                 ...(alwaysOnly

@@ -91,6 +91,19 @@ export function inScratch(scratch: string, path: string): boolean {
 }
 
 /**
+ * Space, a quote or a mark nobody sees at either end of a path. Grok's client drops these before it
+ * opens the file, so what looks like a folder named with a space here is a full path there.
+ */
+const TRIMMED = /^[\s\p{C}\p{Z}"']|[\s\p{C}\p{Z}"']$/u;
+
+/**
+ * Whether the file a client's tool names stays in the scratch copy. A path the client could trim
+ * counts as outside. A shell opens the name as it is written, so commands use inScratch alone.
+ */
+export const fileInScratch = (scratch: string, path: string): boolean =>
+  !TRIMMED.test(path) && inScratch(scratch, path);
+
+/**
  * Every spelling of a path an argument can carry: the word, each part around `=`, all that follows
  * the first `=`, and the tail after a short flag written together with its value, such as
  * `-f/etc/passwd`. A word with a leading dash counts too, since after `--` it is a file.
