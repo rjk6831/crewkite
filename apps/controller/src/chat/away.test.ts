@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
 import type { AwayRecord, ChatFamily, ChatThread } from '@crewkite/contracts';
 import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
-import { type ChatAdapter, chatFailure } from './adapter.ts';
+import { type ChatAdapter, type ChatTurnResult, chatFailure } from './adapter.ts';
 import { AWAY_REPLY, Away, awayContext } from './away.ts';
 import {
   act,
@@ -110,6 +110,89 @@ test('a question nobody is there to answer is refused at once and kept for the m
   assert.ok(!adapter.requests.at(-1)?.systemContext.includes('The person is away'));
   assert.equal(on.notices.at(-1), 'approval-needed');
   assert.equal(answers.length, 3);
+});
+
+/** Answers its own ask in the tick it sends it, as a client does for an edit its rules cover. */
+function answersItself(family: ChatFamily, open: boolean) {
+  const heard: string[] = [];
+  const adapter: ChatAdapter = {
+    family,
+    startTurn(request, emit) {
+      const { turnId } = request;
+      const waiting = new Set<string>();
+      const answer = (choice: string, by?: 'policy') => {
+        heard.push(choice);
+        emit({
+          type: 'permission.resolved',
+          turnId,
+          requestId: 'edit-1',
+          choice,
+          ...(by ? { answeredBy: by } : {}),
+        });
+      };
+      const result = (async (): Promise<ChatTurnResult> => {
+        await Promise.resolve();
+        // OpenAI's adapter opens an ask it is about to answer, and Anthropic's keeps it to itself.
+        if (open) waiting.add('edit-1');
+        emit({
+          type: 'permission.requested',
+          turnId,
+          requestId: 'edit-1',
+          callId: null,
+          kind: 'edit',
+          question: 'Change net.mjs?',
+          detail: null,
+          options: [
+            { id: 'allow-once', label: 'Allow once', kind: 'allow-once' },
+            { id: 'deny', label: 'Deny', kind: 'deny' },
+          ],
+        });
+        if (!open || waiting.delete('edit-1')) answer('allow-once', 'policy');
+        emit({ type: 'turn.completed', turnId, stopReason: 'done', failure: null });
+        return {
+          stopReason: 'done',
+          failure: null,
+          assistantText: '',
+          session: null,
+          usage: null,
+          changedPaths: [],
+        };
+      })();
+      return {
+        respondPermission: (id, choice) => {
+          if (waiting.delete(id)) answer(choice);
+        },
+        stop() {},
+        groups: [],
+        result,
+      };
+    },
+  };
+  return { adapter, heard };
+}
+
+test('an edit the permissions cover stands at night and is not listed as refused', {
+  timeout: 30000,
+}, async (t) => {
+  for (const open of [true, false]) {
+    const { adapter, heard } = answersItself('openai', open);
+    const on = awayThread(t, adapter);
+    act(on.store, () =>
+      on.service.configure({ taskId: on.taskId, permissionPolicy: 'allow-edits' }),
+    );
+    on.leave(8);
+    const done = turnReaches(on, 'done');
+    on.send('Edit it.');
+    await done;
+    assert.deepEqual(heard, ['allow-once']);
+    assert.deepEqual(
+      agentEvents(on).flatMap((event) =>
+        event.type === 'permission.resolved' ? [[event.choice, event.answeredBy]] : [],
+      ),
+      [['allow-once', 'policy']],
+    );
+    assert.deepEqual(on.away.record()?.refused, []);
+  }
 });
 
 test('leaving refuses the question that is already open', { timeout: 30000 }, async (t) => {

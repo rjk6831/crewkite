@@ -5365,13 +5365,15 @@ export class ChatService {
         // An ask emitted before startTurn returned has no handle yet. It has one a tick later.
         if (live.handle) respond();
         else queueMicrotask(respond);
-      } else if (this.deps.away?.current() && this.refuseAsk(live, event.requestId)) return;
-      // The person decides this one. An adapter that answers it on its own in the same tick
-      // takes it off the open asks first, and then nothing is said.
+      }
+      // The person decides this one, and while they are away it is refused. An adapter that answers
+      // it on its own in the same tick takes it off the open asks first. Its answer stands, and
+      // nothing is said.
       else {
         queueMicrotask(() => {
-          if (!this.closed && !live.finished && live.permissions.has(event.requestId))
-            this.observe(turn.taskId, { kind: 'asked', question: 'permission' });
+          if (this.closed || live.finished || !live.permissions.has(event.requestId)) return;
+          if (this.deps.away?.current() && this.refuseAsk(live, event.requestId)) return;
+          this.observe(turn.taskId, { kind: 'asked', question: 'permission' });
         });
         this.notice(
           'approval-needed',
