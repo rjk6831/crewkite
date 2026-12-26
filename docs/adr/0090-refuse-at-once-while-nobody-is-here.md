@@ -17,7 +17,7 @@ A person who meets this turns on Allow all and hopes. I did not want waiting to 
 A person says until when they are away. Until then the controller refuses every question that the thread's permissions do not cover. It answers at once, tells the model why, and writes the question down for the morning.
 
 - Away only takes answers away. No rule reads it to allow something. A program that turned it on by itself would gain refusals and nothing else.
-- No command a model asks for runs outside a sandbox. OpenAI's client has one, so a thread that lets commands run keeps them there. Its client is told never to ask, and the turn names a sandbox with the network off. The other clients have none, so for them Allow all covers edits alone until the person is back. Balanced and Glide still run a command that only reads the copy, as they do by day.
+- OpenAI's client has a sandbox, so a thread that lets commands run keeps them there. Its client is told never to ask, and the turn names a sandbox with the network off. The other clients have none, so for them Allow all covers edits alone until the person is back. Balanced and Glide still run a command that only reads the copy, as they do by day.
 - Google and Grok take no turns at night yet. A step meant for one of them goes to the next provider that can take it when the thread allows handoffs. Otherwise it stops and waits for the person's Retry.
 - The time is at most 24 hours ahead. After it, questions wait again.
 - The record is in the controller's database, so a restart keeps it. The record names each question, how often it was asked, and how each thread ended.
