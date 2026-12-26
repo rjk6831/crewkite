@@ -25,6 +25,7 @@ import {
   repositoryFixture,
   running,
   threadResult,
+  untrusted,
 } from './replacement-fixture.ts';
 import {
   type RepositoryActivity,
@@ -257,7 +258,11 @@ function metadata(
       .map((line) => JSON.parse(line));
     const asked = messages.find((value) => value.id);
     if (asked.method === 'thread/start') return asked;
-    reader.push(bytes({ id: asked.id, result: overrides[asked.method] ?? replies[asked.method] }));
+    const read = asked.method === 'config/read';
+    const usual = read
+      ? { config: { ...configuration, projects: untrusted(asked.params.cwd) } }
+      : replies[asked.method];
+    reader.push(bytes({ id: asked.id, result: overrides[asked.method] ?? usual }));
   }
 }
 
@@ -1248,8 +1253,7 @@ test('native proposals and reviews require one matching completed turn and bound
   assert.equal(repositoryInput.creditPolicy, 'ordinary');
   assert.equal(resolveRepositoryProfile({}).facts.id, 'openai-repository-v1');
   assert.throws(
-    () =>
-      new RepositoryTranscript(repositoryInput, { now: () => 1, timeoutMs: 600_001, directory }),
+    () => new RepositoryTranscript(repositoryInput, { now: () => 1, timeoutMs: 600_001 }),
     /Repository task deadline is invalid/,
   );
   for (const invalid of [
@@ -1300,7 +1304,6 @@ test('native proposals and reviews require one matching completed turn and bound
     const native = new RepositoryTranscript(repositoryInput, {
       now: () => clock,
       timeoutMs: 600_000,
-      directory,
       onActivity: (activity) => {
         activities.push(activity);
         if (mode === 'activity-throw') throw new Error('private-repository-canary');
@@ -1746,7 +1749,6 @@ test('a writer on an untested build refuses a sandbox key or a permission profil
       const reader = new RepositoryTranscript(repositoryTask(directory), {
         now: () => 1,
         timeoutMs: 300_000,
-        directory,
       });
       metadata(reader);
       return {
@@ -1847,7 +1849,6 @@ test('both task transcripts refuse every notice that carries authority', () => {
       const reader = new RepositoryTranscript(repositoryTask(directory), {
         now: () => 1,
         timeoutMs: 300_000,
-        directory,
       });
       metadata(reader);
       reader.push(
@@ -1916,7 +1917,6 @@ test('both task transcripts ignore an unrelated advisory thread status', () => {
   const repository = new RepositoryTranscript(repositoryTask(directory), {
     now: () => 1,
     timeoutMs: 300_000,
-    directory,
   });
   metadata(repository);
   repository.push(
@@ -1952,6 +1952,27 @@ test('both task transcripts ignore an unrelated advisory thread status', () => {
     );
 });
 
+test('a repository task opens no thread until the client says its scratch copy is untrusted', () => {
+  const task = repositoryTask(resolve('internal/replacement-fixture'));
+  const copy = task.scratchPath;
+  const answer = (projects: unknown) => ({ config: { ...configuration, projects } });
+  const start = (reply?: unknown) =>
+    metadata(
+      new RepositoryTranscript(task, { now: () => 1, timeoutMs: 300_000 }),
+      reply ? { 'config/read': reply } : {},
+    );
+  assert.equal(start().params.cwd, copy);
+  for (const projects of [
+    undefined,
+    null,
+    {},
+    { [copy]: null },
+    { [copy]: { trust_level: 'trusted' } },
+    { [resolve(copy, '..')]: { trust_level: 'untrusted' } },
+  ])
+    assert.throws(() => start(answer(projects)), /invalid-message/, JSON.stringify(projects));
+});
+
 test('repository item handling accepts passive subagent activity and identifies refused schemas', () => {
   const directory = resolve('internal/replacement-fixture');
   const scratch = resolve(directory, 'scratch');
@@ -1959,7 +1980,6 @@ test('repository item handling accepts passive subagent activity and identifies 
     const reader = new RepositoryTranscript(repositoryTask(directory), {
       now: () => 1,
       timeoutMs: 300_000,
-      directory,
     });
     metadata(reader);
     reader.push(
@@ -2123,7 +2143,6 @@ test('transcripts pass rate-limit reads and updates to the usage hook without ch
     const native = new RepositoryTranscript(repositoryInput, {
       now: () => 1,
       timeoutMs: 300_000,
-      directory,
       onUsage,
     });
     metadata(native, { 'account/rateLimits/read': usageRead });

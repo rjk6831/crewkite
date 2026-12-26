@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 export const configuration = {
   model_provider: 'openai',
   service_tier: 'default',
@@ -30,6 +31,14 @@ export const replies: Record<string, unknown> = {
     nextCursor: null,
   },
 };
+/** What the client says of the folder it was asked about, after a launch that holds it untrusted. */
+export const untrusted = (cwd: string) => {
+  let real = cwd;
+  try {
+    real = realpathSync(cwd);
+  } catch {}
+  return { [cwd]: { trust_level: 'untrusted' }, [real]: { trust_level: 'untrusted' } };
+};
 export const threadResult = (directory: string) => ({
   thread: { id: 'thread-1', ephemeral: true },
   model: 'gpt-6.1-sol',
@@ -48,6 +57,8 @@ export const fixtureContent = (path: string) =>
     : 'export function netMinor() { return 0; }\n';
 export const fixture = `
 const { createInterface } = require('node:readline');
+const { realpathSync } = require('node:fs');
+const untrusted = ${untrusted.toString()};
 const mode = process.argv[1], phase = process.argv[2];
 if (phase === 'features') {
   process.stdout.write(['plugins','remote_plugin','apps','hooks','multi_agent'].map(k => k+' stable false').join('\\n')+'\\n');
@@ -66,7 +77,7 @@ input.on('line', line => {
     return;
   }
   let result = replies[message.method];
-  if (message.method === 'config/read') result = {config:{...replies['config/read'].config,mcp_servers:{fixture_server:{enabled:phase === 'prepare',command:'private-diagnostic-canary',env:{secret:'private-diagnostic-canary'}},...(mode === 'mcp-drift' && phase === 'task' ? {new_server:{enabled:true}} : {})}}};
+  if (message.method === 'config/read') result = {config:{...replies['config/read'].config,projects:untrusted(message.params.cwd),mcp_servers:{fixture_server:{enabled:phase === 'prepare',command:'private-diagnostic-canary',env:{secret:'private-diagnostic-canary'}},...(mode === 'mcp-drift' && phase === 'task' ? {new_server:{enabled:true}} : {})}}};
   if (message.method === 'thread/start') result = thread(process.cwd());
   if (message.method === 'thread/start' && mode === 'profile-drift') result = {...result,activePermissionProfile:{id:':workspace'}};
   if (message.method === 'turn/start' && mode === 'rpc-error') {

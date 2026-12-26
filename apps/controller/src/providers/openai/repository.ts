@@ -173,7 +173,6 @@ export class RepositoryTranscript {
     privateOptions: {
       now: () => number;
       timeoutMs: number;
-      directory: string;
       onActivity?: ActivityHook;
       onUsage?: OpenAiUsageHook;
     },
@@ -195,7 +194,10 @@ export class RepositoryTranscript {
       timeoutMs: Math.min(60000, privateOptions.timeoutMs),
       readConfiguration: true,
       readMcpConfiguration: true,
-      configurationDirectory: resolve(privateOptions.directory),
+      // The settings the client uses in the scratch copy. No thread opens until the reply says the
+      // copy is untrusted (ADR 0048).
+      configurationDirectory: this.plan.scratchPath,
+      untrustedFolder: this.plan.scratchPath,
       onUsage: privateOptions.onUsage,
     });
   }
@@ -717,7 +719,6 @@ export function startRepository(
       reader = new RepositoryTranscript(trusted, {
         now,
         timeoutMs: remaining,
-        directory: launch.directory,
         onActivity: options.onActivity,
         onUsage: options.onUsage,
       });

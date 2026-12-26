@@ -4,10 +4,12 @@ import { z } from 'zod';
 import {
   accountReadParams,
   configReadParams,
+  confirmSettings,
   features,
   initializeParams,
   modelListParams,
   rateLimitsParams,
+  untrustedFolder,
 } from './protocol.ts';
 
 const MAX_LINE_BYTES = 65_536;
@@ -715,6 +717,7 @@ export class OpenAiDiscovery {
   private requirementsRequested = false;
   private requirements?: DiscoveryMetadata['requirements'];
   private readonly configurationDirectory?: string;
+  private readonly untrustedFolder?: string;
   private readonly includeHidden: boolean;
   private readonly modelPages: DiscoveryMetadata['models'][] = [];
   // Set once a full first page with hidden models names a next page.
@@ -729,6 +732,8 @@ export class OpenAiDiscovery {
     readConfiguration?: boolean;
     readMcpConfiguration?: boolean;
     configurationDirectory?: string;
+    /** The folder a writing task works in. Its reply has to say the client holds it untrusted. */
+    untrustedFolder?: string;
     onUsage?: OpenAiUsageHook;
     /** List the models the client keeps out of its picker, flagged hidden. */
     includeHidden?: boolean;
@@ -749,6 +754,9 @@ export class OpenAiDiscovery {
     if (this.readMcpConfiguration && !this.readConfiguration)
       throw new DiscoveryError('invalid-message');
     this.configurationDirectory = options.configurationDirectory;
+    this.untrustedFolder = options.untrustedFolder;
+    if (this.untrustedFolder !== undefined && !this.readConfiguration)
+      throw new DiscoveryError('invalid-message');
     if (this.readConfiguration && !text(4096).safeParse(this.configurationDirectory).success)
       throw new DiscoveryError('invalid-message');
     this.includeHidden = options.includeHidden ?? false;
@@ -884,6 +892,11 @@ export class OpenAiDiscovery {
         }
         if (this.configurationRequested) {
           this.configuration = configuration.parse(value.result);
+          if (this.untrustedFolder !== undefined) {
+            const wanted = untrustedFolder(this.untrustedFolder);
+            const { missing, different } = confirmSettings(wanted, value.result);
+            if (missing.length || different.length) this.fail('invalid-message');
+          }
           if (this.readMcpConfiguration) this.mcpServers = mcpConfiguration.parse(value.result);
           this.configurationRequested = false;
           this.awaiting = false;
