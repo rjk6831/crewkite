@@ -2,7 +2,7 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
-## 1.1.2 (candidate)
+## 1.1.2
 
 - Security: the OpenAI client no longer loads a `.codex` folder in a scratch copy. In 1.1.1 and earlier a turn that edits made the client trust the copy. A server named in `.codex/config.toml` then started as my own user, outside the sandbox and with no question, and a rule file there could let commands out of the sandbox. A model can write such a file under Allow edits, and a project can commit one. A project that relies on its own `.codex` folder loses those settings in CrewKite for now, servers it names included, and the thread says which servers did not start. Its `AGENTS.md` still counts.
 - Security: Google's client does not start on a scratch copy that holds a hook, a server or a plugin its client would run by itself. In 1.1.1 and earlier such a file, left there by a model of any provider under Allow edits or committed by the project, ran as my own user at the next Google turn. Google's client takes no turns in a project that commits one until CrewKite can ask about it. Google's edit of such a file now asks me under every policy and in every flight mode. [Google's own rules and files](docs/providers.md#googles-own-rules-and-files)

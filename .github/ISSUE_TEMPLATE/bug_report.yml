@@ -11,7 +11,7 @@ body:
     attributes:
       label: CrewKite version
       description: Run `crewkite --version` and paste the output.
-      placeholder: "1.1.1"
+      placeholder: "1.1.2"
     validations:
       required: true
   - type: input

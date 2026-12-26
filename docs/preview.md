@@ -36,15 +36,21 @@ AppImages are optional and ship only as a pair. If the release includes them, ch
 
 Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
 
+## Upgrade from 1.1.1
+
+Quit CrewKite and its controller, then install the 1.1.2 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
+
+[CLI JSON lines](../apps/cli/README.md) move to version 27, because a permission ask can now have `away` as its answer. Check that the 1.1.1 controller has ended. A controller that still runs keeps serving the new app, and you stay on the old behavior until it stops.
+
+A project that relies on its own `.codex` folder loses those settings in CrewKite for now. Its `AGENTS.md` still counts. Google does not start yet on a project that has its own Google hooks, servers or plugins committed. [Google's own rules and files](providers.md#googles-own-rules-and-files) names the files.
+
 ## Upgrade from 1.1.0
 
-Quit CrewKite and its controller, then install the 1.1.1 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
-
-[CLI JSON lines](../apps/cli/README.md) stay at version 26. Check that the 1.1.0 controller has ended. A controller that still runs keeps serving the new app, and you stay on the old behavior until it stops.
+The steps from 1.1.1 apply as they are. 1.1.0 has the same database and wrote the same CLI JSON lines, version 26.
 
 ## Upgrade from 1.0.0
 
-These steps also apply when you go from 1.0.0 straight to 1.1.1.
+These steps also apply when you go from 1.0.0 straight to 1.1.2.
 
 Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress) before opening 1.1.0. Keep the original backup if you need to return to 1.0.0.
 
