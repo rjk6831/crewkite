@@ -158,6 +158,7 @@ import {
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
 import { usageNotice } from '../providers/anthropic/usage-notice.ts';
+import { runsUnseen } from '../providers/google/copy-files.ts';
 import { localEvidenceBytes, localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
@@ -4732,6 +4733,20 @@ export class ChatService {
       UNNAMED_SERVERS.has(turn.selection.family) && (request.mcp?.servers.length ?? 0) > 0;
     // The first turn copies the project, which takes time. Stop may have arrived meanwhile.
     if (this.closed || live.stopRequested) return stoppedResult;
+    const left =
+      turn.selection.family === 'google' && !isGoogleApi(turn) && this.leftToRun(turn, request);
+    if (left)
+      return {
+        ...stoppedResult,
+        stopReason: 'error',
+        failure: chatFailure({
+          stage: 'launch',
+          kind: 'internal',
+          message: `Google did not start. Its client runs ${left} with no question, and the one in this thread's copy is not the one the project committed.`,
+          nextAction:
+            'Read that file first, then accept or discard it in Changes. Or pick another provider.',
+        }),
+      };
     this.record(turn, live, {
       type: 'turn.started',
       turnId: turn.id,
@@ -8417,6 +8432,13 @@ export class ChatService {
   /** Why this provider takes no turn now that the person is away, or null. */
   private heldAway(family: ChatFamily) {
     return this.deps.away?.current() ? awayRefusal(family) : null;
+  }
+
+  /** The file a model left in the copy that Google's client would run by itself, or null. */
+  private leftToRun(turn: ChatTurn, { scratch }: ChatTurnRequest): string | null {
+    const task = this.deps.store.get<Task>('task', turn.taskId) as Task;
+    const root = this.deps.projectPath(task.projectId) as string;
+    return runsUnseen(scratch.directory, () => scratchPlan(root, scratch.base));
   }
 
   /** What held a step back before its provider received it. */

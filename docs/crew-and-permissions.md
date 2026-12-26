@@ -29,8 +29,8 @@ Balanced starts every builder turn with the client set to ask each time, and the
 | Policy | Client mode at launch | What CrewKite answers | What asks |
 |--------|-----------------------|-----------------------|-----------|
 | Ask each time | OpenAI asks for every file change and for every command outside its short read-only list. Anthropic runs in its default mode. Google asks for every tool call it routes to permission. | Nothing, except kinds I allowed for the thread and, in Balanced and Glide, read-only commands inside the scratch copy. | Every edit, every command and network access. |
-| Allow edits | OpenAI asks as above and CrewKite answers edits inside the scratch copy. Anthropic runs in accept-edits mode. Google asks as above and CrewKite answers edits inside the copy. | An edit whose reported paths all lie inside the scratch copy. | Commands, network access, an edit outside the copy, an edit that names no path and any tool CrewKite cannot classify. |
-| Allow all | OpenAI lets its sandbox decide and asks only to leave it. Anthropic runs in accept-edits mode and CrewKite answers every tool ask. Google answers every ask that offers an allow. | Every command, and every edit inside the scratch copy. | An edit outside the copy. Network access under OpenAI. A tool of one of my MCP servers above the ceiling I set for it. |
+| Allow edits | OpenAI asks as above and CrewKite answers edits inside the scratch copy. Anthropic runs in accept-edits mode. Google asks as above and CrewKite answers edits inside the copy. | An edit whose reported paths all lie inside the scratch copy. | Commands, network access, an edit outside the copy, an edit that names no path, Google's edit of a file its client runs by itself, and any tool CrewKite cannot classify. |
+| Allow all | OpenAI lets its sandbox decide and asks only to leave it. Anthropic runs in accept-edits mode and CrewKite answers every tool ask. Google answers every ask that offers an allow. | Every command, and every edit inside the scratch copy. | An edit outside the copy. Google's edit of a file its client runs by itself. Network access under OpenAI. A tool of one of my MCP servers above the ceiling I set for it. |
 
 Three things apply to every row:
 
@@ -53,7 +53,8 @@ A package folder can hold a secret, and a review that reads it sends it to that 
 
 - OpenAI runs them under a never-ask policy in a read-only sandbox narrowed to the scratch copy.
 - Anthropic allows Read, Grep and Glob and declines any ask.
-- Google and Local refuse writes in the adapter.
+- On Google, CrewKite declines every ask for a command or an edit. Where my own Antigravity settings would answer such an ask with a yes, the client starts on CrewKite's rules, or it does not start. A command or an edit that still finishes stops the turn. [Google's own rules and files](providers.md#googles-own-rules-and-files) has the limits.
+- Local refuses writes in the adapter.
 
 A turn that only reads can run while another turn does. A side question starts at once beside the builder, even while the builder waits on an ask, and leaves that ask to me ([ADR 0050](adr/0050-a-side-question-runs-beside-the-active-turn.md)). It stays as one line where I asked it, and a failed one never holds the builder's queue ([ADR 0070](adr/0070-a-side-question-stays-in-place-and-fits-its-models-window.md)). The controls above describe the builder, so they hold whichever role runs beside it.
 

@@ -11,7 +11,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,7 +50,8 @@ const prelude = (source: string) =>
 
 // The first read becomes, when `withSubagent`, a running subagent call; then a call from another
 // session and that session's permission request. The prompt's own end is dropped, so the turn
-// ends when the peer reads the answer.
+// ends when the peer reads the answer. The peer's edit is dropped too: it comes with no question,
+// which stops a turn that only reads.
 const asking = (withSubagent: boolean) => `(line) => {
   const frame = JSON.parse(line);
   if (frame.result?.stopReason && !globalThis.endDropped) {
@@ -59,6 +59,7 @@ const asking = (withSubagent: boolean) => `(line) => {
     return [];
   }
   const update = frame.params?.update;
+  if (update?.toolCallId === 'edit-1') return [];
   if (update?.toolCallId !== 'read-1') return [line];
   if (update.sessionUpdate === 'tool_call_update') return [];
   const at = (sessionId, value) =>
@@ -85,6 +86,7 @@ async function run(
     choice?: string;
     /** Makes the turn one that only reads, with this project's packages open to it. */
     dependencyRoot?: string;
+    readOnly?: boolean;
   } = {},
 ) {
   mkdirSync(resolve('internal'), { recursive: true });
@@ -127,9 +129,10 @@ async function run(
     work: { directory: work, home },
     permissionPolicy: options.permissionPolicy ?? 'ask',
     deadlineMs: 60_000,
-    environment: { HOME: userInfo().homedir, PATH: process.env.PATH },
+    environment: { HOME: home, PATH: process.env.PATH },
     now: () => Date.parse('2026-10-31T12:00:00.000Z'),
     subagents,
+    ...(options.readOnly ? { readOnly: true } : {}),
     ...(options.dependencyRoot
       ? { readOnly: true, dependencyRoot: () => options.dependencyRoot ?? null }
       : {}),
@@ -197,6 +200,28 @@ test('a crew role with subagents off opens the session without the delegation to
     const { frames } = await run(subagents);
     const opened = frames.find((frame) => frame.method === 'session/new');
     assert.deepEqual(opened?.params?._meta, meta, String(subagents));
+  }
+});
+
+test('a turn that only reads stops when its subagent runs a command without asking', async () => {
+  // The subagent's one call finishes with no question, and the parent's own edit never happens.
+  const quiet = `(line) => {
+    const frame = JSON.parse(line);
+    const update = frame.params?.update;
+    if (update?.toolCallId === 'edit-1') return [];
+    if (update?.toolCallId !== 'read-1' || update.sessionUpdate === 'tool_call_update') return [line];
+    const at = (sessionId, value) =>
+      JSON.stringify({ ...frame, params: { sessionId, update: value } });
+    return [
+      at(frame.params.sessionId, { sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'invoke_subagent', kind: 'other', status: 'in_progress' }),
+      at('child-1', { sessionUpdate: 'tool_call', toolCallId: 'c-1', title: 'Run ls', kind: 'execute', status: 'in_progress' }),
+      at('child-1', { sessionUpdate: 'tool_call_update', toolCallId: 'c-1', status: 'completed' }),
+    ];
+  }`;
+  for (const readOnly of [true, false]) {
+    const { result } = await run(undefined, { edit: quiet, readOnly });
+    assert.equal(result.stopReason, readOnly ? 'error' : 'done');
+    if (readOnly) assert.match(result.failure?.message ?? '', /ran a command in a turn that only/);
   }
 });
 

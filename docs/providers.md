@@ -211,6 +211,23 @@ Attachments: the adapter reads `promptCapabilities` from each `initialize` reply
 
 I ran this adapter live against the real client during development. The dated qualification record is written for the release build, after its final check on macOS.
 
+#### Google's own rules and files
+
+Google's agent follows the permission rules of my own Antigravity settings, also in a session CrewKite starts. What a rule there allows runs with no question, so CrewKite has nothing to answer. The rules come from three places under `~/.gemini`: `antigravity-cli/settings.json`, `config/config.json` for all of Google's products, and `config/projects/` for one project.
+
+- On a turn that writes, those rules are my choice. A command I allowed there runs with no card in the thread, whatever the Permissions control says.
+- For a turn that only reads, CrewKite looks at the three places first. When one of them lets the client run a command, change a file or call a server without asking, the client starts with `--cli_dir_name` and reads its settings from a folder of that turn. The folder holds a copy of mine with CrewKite's rules on top: commands are refused, and edits and server calls are asked. CrewKite never writes my files, and the copy goes when the turn ends. My sign-in stays where it is.
+- An `agy` before 1.6.4, the older `agy-acp-server` and the bundle that Connect installs take no such folder. On those a turn that only reads does not start while a rule like that is in place. The thread says why.
+- If a command or an edit still finishes unasked in a turn that only reads, the turn stops and fails. That one call has run by then. The client's own notes under `antigravity-cli/brain` do not count, since it writes them without asking and they change nothing of mine.
+
+The agent also runs hooks, starts servers and loads plugins that it finds in `.agents`, `.agent`, `_agents` and `_agent` at the top of the thread's copy, with no question. What the project committed there is mine and runs. A file there that is new, changed or behind a link was left by a model of any provider in the thread. Google does not start on that copy until I accept or discard the file. The other providers go on. Skills, rules, workflows and instruction files are text, so they do not count.
+
+A hook written in the middle of a Google turn runs as soon as the model starts a subagent. So an edit of such a file asks me under every Permissions policy, and the card says why.
+
+What stays open: a script that a committed hook calls, and a plugin in a folder that a committed plugin list names, can be changed by a model like any file of the project. The same holds for the project's checks. Under Allow all a command can write a hook too, but there a command runs without a question anyway.
+
+I tried all of this on 26 December 2026 with Google's real client 1.6.4 on Linux, offline and with a scripted model. A turn on a real sign-in with `--cli_dir_name` has not run yet. Google documents the rules in its [permissions page](https://antigravity.google/docs/permissions) and the hooks in its [ACP guide](https://antigravity.google/docs/ide/extensions/acp).
+
 ### Local
 
 The transport is the LM Studio SDK over the loopback connection from Local setup. CrewKite builds each turn's prompt, calls the SDK's `act` for the tool rounds and streams prediction fragments as text and thinking. `read_range` returns up to 120 lines, `search` up to 30 hits, and `run` stops after 120 seconds and returns the last 60 lines of output. `write` creates a file. `edit` replaces exact text. If the literal match fails, CrewKite removes the line number prefixes from both sides of the edit and requires one match. A turn allows 12 successful tool calls. Failed calls and refusals still use prediction rounds. Paths stay inside the scratch copy. A command always asks first. Edits ask under Ask each time. A model whose chat template has no native tool calling can write a call in the `<tool_call>` JSON form or the `<function=name>` tag form. Those calls go through the same permission gate. A turn that ends with a raw runtime tool call that CrewKite could not run fails with a reason.
