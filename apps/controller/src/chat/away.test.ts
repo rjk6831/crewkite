@@ -210,7 +210,7 @@ test('leaving refuses the question that is already open', { timeout: 30000 }, as
   assert.deepEqual(answers, [['deny', AWAY_REPLY]]);
 });
 
-test('no command runs outside a sandbox while the person is away', {
+test('Allow all covers edits alone while the person is away, and only OpenAI keeps its sandbox', {
   timeout: 30000,
 }, async (t) => {
   // OpenAI's client has a sandbox. Every other one would run the command as the person.

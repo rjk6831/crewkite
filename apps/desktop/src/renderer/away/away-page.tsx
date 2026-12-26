@@ -37,11 +37,11 @@ const keepTime = (time: string) => {
 /** What leaving changes, each a fact a person can check in the morning. */
 const RULES = [
   'What your permissions do not cover is refused at once. The model hears why and goes on without it.',
-  'OpenAI runs commands only inside its sandbox, with no network. The other providers have none yet, so they edit files and their commands are refused.',
-  'Google and Grok take no turns at night yet. The next provider takes the work where a thread allows handoffs.',
+  'OpenAI runs commands only inside its sandbox, with no network. The other providers have none yet. They edit files, and in Balanced and Glide they run commands that only read the copy. Every other command is refused.',
+  'Google and Grok take no turns while you are away yet. Where a thread allows handoffs, another provider that can take the work goes on with it. If none can, the turn stops and waits for your Retry.',
   'Your computer stays awake while something runs or a loop is due. A closed lid still puts a laptop to sleep.',
   'You can close the window. Quit asks first, because it ends the work.',
-  'After a crash CrewKite starts again, and each thread goes on from its last finished step.',
+  'After a crash CrewKite starts again. Replies, crews and plans it cut off go on from the last finished step, and this page says when one cannot.',
   'Leaving allows nothing new. It accepts, pushes and merges nothing.',
 ];
 
