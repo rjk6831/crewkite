@@ -4,6 +4,30 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory. On a Mac, a folder with the disk image also gets a notarization line from Apple's `stapler`. I upload the manifest to the release as `release.json`, which the site reads.
 
+## Version 1.1.2
+
+[Version 1.1.2](https://github.com/rjk6831/crewkite/releases/tag/v1.1.2) is tagged `v1.1.2` at `11b1e62b`, the squash of #263, tree `41e3c11d`. I built the packages from `3058322c`, which has the same tree. The [changelog](../CHANGELOG.md#112) lists the changes. The [security advisory](https://github.com/rjk6831/crewkite/security/advisories/GHSA-8qmf-qx8h-3qff) covers the gaps this version closes, and [ADR 0105](adr/0105-hold-a-release-for-security-and-switch-off-what-is-not-ready.md) says what is off for now. The database stays at schema 39 and the CLI's JSON lines move to version 27. [Upgrade from 1.1.1](preview.md#upgrade-from-111) has the steps.
+
+The macOS arm64 app and DMG are signed with Developer ID and carry stapled notarization tickets. The DEB and RPM packages come from [Linux run 51962897079](https://github.com/rjk6831/crewkite/actions/runs/51962897079), which passed on attempt 1. They are unsigned. The package headers identify CrewKite 1.1.2 and each architecture, and the digests match the run's receipts.
+
+| Asset | Bytes | SHA-256 |
+|-------|-------|---------|
+| CrewKite-macOS-arm64.dmg | 228,380,050 | `acfb9c7e470c30326e874562d68f199164877a9eac667e8fa118f6a3293ade9f` |
+| crewkite_amd64.deb | 155,115,644 | `c80feb90416c3a3f9f5a3000ac9fcc874c7e3c7979ae4f2c9b50106eda6f12c2` |
+| crewkite_arm64.deb | 154,059,850 | `0cf8b46a69008d5891891cfe429e148218f7aec117ddd29f6e0f06a2958d3113` |
+| crewkite.x86_64.rpm | 204,865,647 | `265656b4355fd5c6c13bd0401577b3e34761b6e244d47a7fb0b7b4678ca0bbc5` |
+| crewkite.aarch64.rpm | 204,628,566 | `bc4f2033038fb7e3a12bf1d578387fd58c4265051b2eeef783cb0d28b5a21d19` |
+
+`SHA256SUMS` on the release page lists the same five digests. Anonymous downloads of the five packages matched it.
+
+`pnpm verify` ran 1,602 tests on `3058322c`: 1,594 passed, none failed and eight that need Windows were skipped. Both desktop tests passed. [CI run 51962959506](https://github.com/rjk6831/crewkite/actions/runs/51962959506) passed on attempt 1.
+
+Before signing I opened the packaged Mac app on a home that 1.1.1 had opened. I left on the Away page with nothing running, ended the controller, came back and quit. 1.1.1 then opened the same home again. No question was refused while away in that check, and 1.1.1 cannot read such an event.
+
+I ran an earlier build, `70db55bb`, for three hours with OpenAI and Anthropic. The window stayed open, and about 18 minutes had active turns. I ended the controller once with two reviews open. The first and third threads finished after that, and a loop made its three runs. The plan in the second thread stopped in review, because CrewKite read a search pattern that leaves `.git` out as a path outside the copy. It stayed stopped. `3058322c` has the fix, and an offline test accepts the same pattern. That plan has not run again.
+
+I have not run a whole night, and I sent no live prompt from these packages. No turn was held at a usage stop in the three hours. Google's client 1.6 has not run in CrewKite on a Mac. The live checks that were open for 1.1.1 are still open, and [Live acceptance](live-acceptance.md) describes them.
+
 ## Version 1.1.1
 
 [Version 1.1.1](https://github.com/rjk6831/crewkite/releases/tag/v1.1.1) is tagged `v1.1.1` at `380b369c`, the squash of #260, tree `bda2c2d9`. I built the packages from `25b00699`, which has the same tree. The [changelog](../CHANGELOG.md#111) lists the changes, the security fixes among them. The database stays at schema 39 and the CLI's JSON lines at version 26. [Upgrade from 1.1.0](preview.md#upgrade-from-110) has the steps.
