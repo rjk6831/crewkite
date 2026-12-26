@@ -190,7 +190,16 @@ export const RATE_LIMITS_PARAMS = {
 } as const;
 export const rateLimitsParams = (codex: CodexFeatures) =>
   codex.rateLimitsParams ? RATE_LIMITS_PARAMS : null;
-export const configReadParams = (cwd: string) => ({ includeLayers: false, cwd });
+export const configReadParams = (cwd: string, includeLayers = false) => ({ includeLayers, cwd });
+/** What the folder's own config.toml says, in a config/read reply with layers. Trusted or not. */
+export function folderConfig(reply: unknown): Record<string, unknown> {
+  const layers = (reply as { layers?: unknown } | null)?.layers;
+  const own = (Array.isArray(layers) ? layers : []).find(
+    (layer: { name?: { type?: unknown } } | null) => layer?.name?.type === 'project',
+  )?.config;
+  return own && typeof own === 'object' ? own : {};
+}
+
 export const modelListParams = (limit: number, includeHidden: boolean, cursor?: string | null) => ({
   limit,
   includeHidden,

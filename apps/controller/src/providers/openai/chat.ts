@@ -73,6 +73,7 @@ import {
   confirmSettings,
   type Decision,
   features,
+  folderConfig,
   initializeParams,
   type LaunchSettings,
   launchArguments,
@@ -912,7 +913,8 @@ class OpenAiChatTurn {
   private readConfig() {
     const next = () => (this.media.length ? this.listModels(null, 1) : this.openThread());
     const tools = this.threadTools;
-    this.call('config/read', configReadParams(this.request.scratch.directory), (reply) => {
+    const { scratch, readOnly, session } = this.request;
+    this.call('config/read', configReadParams(scratch.directory, !readOnly), (reply) => {
       if ('error' in reply)
         return this.fail(
           chatFailure({
@@ -947,6 +949,15 @@ class OpenAiChatTurn {
         this.notice(
           'warning',
           `${this.codexName} does not report ${missing.join(', ')}, so CrewKite could not confirm ${missing.length === 1 ? 'that setting' : 'those settings'}.`,
+        );
+      const own = folderConfig(reply.result);
+      const servers = Object.keys(Object(own.mcp_servers)).join(', ');
+      // The thread says it once, and each later turn of the session keeps it in its trace.
+      if (Object.keys(own).length)
+        this.notice(
+          'info',
+          `OpenAI does not use this project's .codex/config.toml in CrewKite for now.${servers ? ` It names servers that did not start: ${clip(servers, 400)}.` : ''}`,
+          !!session,
         );
       if (!tools) return next();
       const read = mcpNames.safeParse(reply.result);

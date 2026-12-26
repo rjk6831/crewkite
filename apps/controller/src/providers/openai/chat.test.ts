@@ -307,6 +307,13 @@ input.on('line', (line) => {
       else config[key] = setting;
     if (given.trust !== undefined) config.projects = given.trust;
     result = { config, origins: {} };
+    // A folder's own config.toml is a layer of its own, trusted or not. Codex 0.133.0 to 0.180.0.
+    if (value.params.includeLayers)
+      result.layers = [
+        { name: { type: 'sessionFlags' }, config },
+        ...(given.own ? [{ name: { type: 'project' }, config: given.own }] : []),
+        { name: { type: 'user' }, config: {} },
+      ];
   }
   send({ id: value.id, result });
   if (value.method === 'turn/start') play(scenario);
@@ -372,6 +379,8 @@ function turn(
       modalities?: string[];
       /** The servers config/read reports as configured. */
       mcp?: Record<string, unknown>;
+      /** What config/read reports of the copy's own config.toml. */
+      own?: Record<string, unknown>;
       /** The folder trust config/read reports in place of what the launch set. */
       trust?: Record<string, unknown> | null;
       /** A client that no longer has the thread, so thread/resume answers with an error. */
@@ -1170,7 +1179,7 @@ test('the next turn resumes the thread with its own approval policy and effort a
     assert.deepEqual(frames[4], {
       id: 4,
       method: 'config/read',
-      params: { includeLayers: false, cwd: run.scratch },
+      params: { includeLayers: !row.options.readOnly, cwd: run.scratch },
     });
     const opened = frames.find((frame) => frame.method === row.method);
     const {
@@ -1385,6 +1394,33 @@ test('no turn lets the client load the .codex files in its copy', async () => {
     const run = turn('reply', { detail });
     assert.match((await run.settled()).failure?.message ?? '', said);
     assert(!run.frames().some((frame) => frame.method === 'thread/start'));
+  }
+});
+
+test('a turn that writes names the project servers its client does not start', async () => {
+  const session: NonNullable<ChatTurnRequest['session']> = {
+    family: 'openai',
+    sessionId: 'thread-9',
+    model: 'gpt-6.1-sol',
+    updatedAt: '2026-10-23T12:00:00.000Z',
+  };
+  const line = "OpenAI does not use this project's .codex/config.toml in CrewKite for now.";
+  const servers = `${line} It names servers that did not start: docs, tickets.`;
+  for (const [own, options, said] of [
+    [{ mcp_servers: { docs: {}, tickets: {} } }, {}, [servers, undefined]],
+    [{ mcp_servers: { docs: {}, tickets: {} } }, { session }, [servers, true]],
+    [{ model_verbosity: 'low' }, {}, [line, undefined]],
+    [{ model_verbosity: 'low' }, { readOnly: true }, null],
+    [undefined, {}, null],
+  ] as const) {
+    const run = turn('reply', { ...options, detail: { own } });
+    assert.equal((await run.settled()).stopReason, 'done');
+    assert.deepEqual(
+      run.events.flatMap((event) =>
+        event.type === 'provider.notice' ? [[event.message, event.trace]] : [],
+      ),
+      said ? [said] : [],
+    );
   }
 });
 

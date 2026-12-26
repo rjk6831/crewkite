@@ -44,6 +44,8 @@ The client keeps a trust level per folder. A folder's own `.codex` files count o
 
 Every launch that works in a scratch copy now passes `projects` with the copy as `untrusted`, under its given and its real path. The client then loads none of those files and saves no trust, and an earlier saved trust loses to the launch. `config/read` confirms it. A reply with another value, a reply that leaves the copy out and an error all end the turn before a thread opens. This is stricter than for the other keys, where a missing one is a warning. Every build from 0.133.0 on that I tried reports it.
 
+The reply also says what the copy's own `config.toml` holds, used or not. A turn that writes names its servers in the thread, so nobody has to guess why a tool is missing.
+
 An untrusted copy also keeps the client from reading `AGENTS.md` itself. Chat already sends that file in its framing. The repository writer's prompt now tells the model to read it.
 
 `pnpm protocol:check` opens a writing thread in a folder that holds such a config and fails when the client lists its server.
