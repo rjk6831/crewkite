@@ -14,6 +14,7 @@ import {
   Share2,
   SquarePen,
   SunMoon,
+  Sunrise,
   Users,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -53,6 +54,7 @@ const ICONS: Record<EntryIcon, ReactNode> = {
   about: <Info size={17} />,
   connect: <Plug size={17} />,
   recipes: <ListChecks size={17} />,
+  away: <Sunrise size={17} />,
 };
 
 // A view's action opens a control that takes focus, so it runs once focus is back where it was.

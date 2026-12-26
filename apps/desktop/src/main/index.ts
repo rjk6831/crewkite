@@ -1,10 +1,22 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
-import { app, BrowserWindow, dialog, Menu, nativeTheme, protocol, screen, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  nativeTheme,
+  powerMonitor,
+  powerSaveBlocker,
+  protocol,
+  screen,
+  session,
+} from 'electron';
 import { installThreadAttention } from './attention.ts';
 import { installBridge } from './bridge.ts';
 import { watchRendererCrashes } from './diagnostics.ts';
+import { NightWatch } from './night.ts';
 import { installOnboarding } from './onboarding-ipc.ts';
 import { OnboardingStore } from './onboarding-store.ts';
 import {
@@ -53,9 +65,28 @@ async function start() {
     ownedController = controller;
     let closing = false;
     let window: BrowserWindow | null = null;
-    app.on('second-instance', () => {
+    const bringBack = () => {
+      if (window?.isMinimized()) window.restore();
       window?.show();
       window?.focus();
+    };
+    app.on('second-instance', bringBack);
+    // The Dock icon brings back a window that was closed while the person is away.
+    app.on('activate', bringBack);
+    let night: NightWatch | null = null;
+    let quits = false;
+    // Quitting ends the work the person left running, so it asks first. A shutdown never waits.
+    app.on('before-quit', (event) => {
+      if (quits || !night?.away() || !night.running()) {
+        quits = true;
+        return;
+      }
+      event.preventDefault();
+      bringBack();
+      void askToQuit(night.running()).then((sure) => {
+        quits = sure;
+        if (sure) app.quit();
+      });
     });
     // Let the renderer finish sending commands before closing its controller.
     app.on('will-quit', (event) => {
@@ -69,6 +100,9 @@ async function start() {
     app.on('window-all-closed', () => app.quit());
     claimWindowsIdentity();
     await app.whenReady();
+    powerMonitor.on('shutdown', () => {
+      quits = true;
+    });
     app.setAboutPanelOptions({ applicationName: 'CrewKite', applicationVersion: CREWKITE_VERSION });
     // Check for Updates sits under About on macOS and in Help on Linux and Windows, where people look for it.
     let checkForUpdates = () => {};
@@ -141,11 +175,30 @@ async function start() {
     };
     window.on('move', () => window && remember(window));
     window.on('resize', () => window && remember(window));
-    window.on('close', () => {
+    window.on('close', (event) => {
       clearTimeout(settle);
       if (window && !window.isDestroyed()) bounds.save(window.getNormalBounds());
+      // The controller lives as long as the app, so while the person is away a closed window is
+      // only out of sight.
+      if (quits || !night?.away()) return;
+      event.preventDefault();
+      // macOS leaves a black screen behind when a full screen window hides.
+      if (window?.isFullScreen()) {
+        window.once('leave-full-screen', () => window?.hide());
+        window.setFullScreen(false);
+      } else window?.hide();
     });
-    installBridge(window, controller);
+    const bridge = installBridge(window, controller, undefined, () => void night?.refresh());
+    let blocker: number | null = null;
+    night = new NightWatch({
+      read: () => bridge.readAway(),
+      hold: (on) => {
+        // The computer stays up and the screen may still go dark.
+        if (on) blocker = powerSaveBlocker.start('prevent-app-suspension');
+        else if (blocker !== null) powerSaveBlocker.stop(blocker);
+      },
+    });
+    app.on('will-quit', () => night?.stop());
     installThreadAttention(window);
     installOnboarding(window, new OnboardingStore(paths.profile));
     checkForUpdates = installUpdateChecks(window, paths.profile).check;
@@ -153,6 +206,18 @@ async function start() {
     await window.loadURL(rendererURL);
     window.show();
   }
+}
+/** Whether the person ends the work that runs while they are away. */
+async function askToQuit(running: number): Promise<boolean> {
+  const { response } = await dialog.showMessageBox({
+    type: 'question',
+    message: 'CrewKite is still working.',
+    detail: `${running === 1 ? 'One thread runs' : `${running} threads run`}. Quit stops the work. Close the window to leave it running.`,
+    buttons: ['Keep working', 'Quit'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return response === 1;
 }
 /**
  * A dialog nobody answers would keep the process alive with a Dock icon and nothing to do. It can

@@ -204,6 +204,14 @@ import {
   limitPolicy,
   type PolicyLimit,
 } from './adapter.ts';
+import {
+  AWAY_REPLY,
+  type Away,
+  awayContext,
+  awayRefusal,
+  type CutOff,
+  withoutCommands,
+} from './away.ts';
 import type { ChangeCommandHost } from './change-commands.ts';
 import * as changeCommands from './change-commands.ts';
 import * as review from './change-review.ts';
@@ -415,6 +423,11 @@ export type ChatServiceDeps = {
    * later, never inside a commit or a provider's callback, and a throw never reaches either.
    */
   notice?: (event: { kind: WebhookEventKind; taskId: string; line: string }) => void;
+  /** The time the person is away. While it runs, a question nobody can answer is refused. */
+  away?: Pick<
+    Away,
+    'current' | 'refused' | 'heard' | 'restarted' | 'cutOff' | 'waiting' | 'carried'
+  >;
   /**
    * Hears each fact a plan thread decides, inside the transaction that writes it: a plan and how
    * it ends, each step and gate, a question for the person and its answer, an Accept, a discard
@@ -638,8 +651,9 @@ const HandoffSchema = z.strictObject({
   // model: another model of the same family was picked in the composer.
   // schedule: the loop's limit for `from` held a step back before `from` received it.
   // stop: the usage stop for `from` held a step back, at `left` percent left (ADR 0069).
+  // away: `from` takes no turns while the person is away.
   // chosen-set: an older build moved the thread to the other account set from the limit card.
-  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'chosen-set']),
+  reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'away', 'chosen-set']),
   left: z.number().int().min(1).max(99).optional(),
   // The writes with no settled result when a stop moved the thread. The packet names them so the
   // next provider does not start them again.
@@ -691,6 +705,10 @@ const CONTINUE_TEXT =
   'Continue the reply from where it stopped. Do not repeat what you already wrote.';
 // The thread record holds at most eight queued messages, in a quarter of a 1 MiB frame.
 const QUEUE_LIMIT = 8;
+/** How often a thread that goes on after a restart looks again whether it can, and how many times
+ * it waits for a process from before the restart. */
+const CARRY_WAIT_MS = 60_000;
+const CARRY_WAITS = 10;
 /** How long a start at reset waits before it reads usage again when the reading could not prove a reset. */
 const START_RETRY_MS = 15 * 60_000;
 /** One write of a crew chain: its builder turn and how many fixes it has had. */
@@ -876,8 +894,15 @@ export class ChatService {
   /** The question each thread waits on before its checks run, with what to do with the answer. */
   private readonly checkAsk = new Map<
     string,
-    { requestId: string; settle: (answer: CheckAnswer, effects: Effects) => void }
+    {
+      requestId: string;
+      /** False when the person just pressed for it, so they are here to answer. */
+      waits: boolean;
+      settle: (answer: CheckAnswer, effects: Effects) => void;
+    }
   >();
+  /** Threads a restart cut off that go on in a moment. Their queued messages wait for that. */
+  private readonly carrying = new Set<string>();
   /** Threads whose preview is running or being shot. They hold the copy like a check run. */
   private readonly shots = new Map<string, { abort: AbortController; done: Promise<void> }>();
   /**
@@ -1293,7 +1318,7 @@ export class ChatService {
       if (live.taskId !== taskId || live.finished) continue;
       const applied = limitPolicy(
         { policy: live.policy, grants: live.grants },
-        launchPolicy(thread, live.role, live.route),
+        this.policyNow(thread, live.role, live.route),
       );
       if (
         applied.policy !== live.applied.policy ||
@@ -1697,7 +1722,7 @@ export class ChatService {
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
     this.putThread(task, { ...thread, selection });
-    const reason = stop ? 'stop' : held ? 'schedule' : payload.reason;
+    const reason = stop ? 'stop' : held ? this.heldReason(held) : payload.reason;
     this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     if (thread.selection?.family !== selection.family)
       this.appendEntry(task, {
@@ -3930,6 +3955,7 @@ export class ChatService {
       },
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
+      heldAway: (family) => this.heldAway(family) !== null,
       usageStop: (taskId, selection, role, builder, slice, limited) =>
         this.stopNow(taskId, selection, role, builder, slice, limited),
       stopScope: (taskId, family, role, facts) =>
@@ -4167,9 +4193,22 @@ export class ChatService {
       const at = this.thread(row.task_id).startAt?.at;
       if (at) this.armStart(row.task_id, at);
     }
+    const away = this.deps.away?.current() ? this.deps.away : undefined;
+    away?.restarted();
     if (!rows.length && !flagged.length && !waiting.length && !chains.length && !plans.length)
       return;
     this.deps.store.transaction(() => {
+      if (away)
+        for (const taskId of new Set([...rows, ...chains, ...plans].map((row) => row.task_id))) {
+          const cut = this.cutOff(taskId);
+          if (cut && away.cutOff(taskId, cut)) this.carrying.add(taskId);
+          else if (cut !== null)
+            away.heard({
+              kind: 'failed',
+              taskId,
+              line: 'CrewKite restarted and the work stopped.',
+            });
+        }
       for (const row of rows) {
         const turn = this.turn(row.id);
         if (!turn || this.live.has(turn.id) || !OPEN_STATES.has(turn.state)) continue;
@@ -4188,8 +4227,12 @@ export class ChatService {
         if (task) this.release(task);
       }
       // A plan says it stopped before its chain does, so a plan mid-review gets its line too.
-      this.plans.recoverThreads(plans.map((row) => row.task_id));
-      // The step turn failed above, so the chain stops where it was. Nothing relaunches on its own.
+      this.plans.recoverThreads(
+        plans.map((row) => row.task_id),
+        this.carrying,
+      );
+      // The step turn failed above, so the chain stops where it was. Nothing relaunches on its own
+      // unless the person is away (`carryOn`).
       for (const row of chains) {
         const task = this.task(row.task_id);
         const thread = this.thread(row.task_id);
@@ -4199,6 +4242,153 @@ export class ChatService {
       }
     });
     for (const row of waiting) this.continueQueue(row.task_id);
+  }
+
+  /**
+   * What ran in the thread when CrewKite stopped, read before recovery ends any of it. Null when
+   * that was a side question alone. Undefined for a plan that needs a person: some of its slices
+   * had failed or were left out, and running the plan again would run those too.
+   */
+  private cutOff(taskId: string): CutOff | null | undefined {
+    const thread = this.thread(taskId);
+    const none = { turnId: null, step: null, slice: null };
+    if (thread.plan?.phase === 'running') {
+      const { slices } = thread.plan;
+      const open = slices.filter(({ status }) => status === 'queued' || status === 'running');
+      if (slices.every((slice) => slice.status === 'done' || open.includes(slice)))
+        return { ...none, what: 'plan' };
+      return open.length === 1 ? { ...none, what: 'plan', slice: open[0].id } : undefined;
+    }
+    if (crewRole(thread))
+      return { ...none, what: 'crew', step: thread.crewChain?.step as CrewStep };
+    const turn = thread.activeTurnId ? this.turn(thread.activeTurnId) : undefined;
+    return turn && OPEN_STATES.has(turn.state) ? { ...none, what: 'turn', turnId: turn.id } : null;
+  }
+
+  /**
+   * Goes on with the work a restart cut off while the person is away, each thread from its last
+   * finished step. The controller calls it once, when the first client is attached and the
+   * providers were read.
+   */
+  carryOn() {
+    for (const taskId of [...this.carrying]) this.carry(taskId, CARRY_WAITS);
+  }
+
+  /** Whether work a restart cut off is due to go on. */
+  get carries(): boolean {
+    return this.carrying.size > 0;
+  }
+
+  /**
+   * One thread. A provider process from before the restart may take a moment to end, and nothing
+   * runs beside it in the same copy, so the thread waits ten minutes for it. It also waits its
+   * turn while another thread uses the provider.
+   */
+  private carry(taskId: string, waits: number) {
+    if (this.closed) return;
+    const cut = this.deps.away?.waiting().find((entry) => entry.taskId === taskId);
+    if (!cut) {
+      this.carrying.delete(taskId);
+      return this.carryHeld(taskId, 'The time away was over before it could.');
+    }
+    const effects: Effects = [];
+    let refusal: string | null = null;
+    let again: number | null = null;
+    try {
+      this.deps.store.transaction(() => {
+        const task = this.task(taskId);
+        if (!task) throw new CarryRefused('The thread is gone.');
+        const { thread, left } = this.checkedThread(task);
+        if (left.length) {
+          if (waits > 0) {
+            again = waits - 1;
+            return;
+          }
+          throw new CarryRefused(
+            'A provider process from before the restart may still be running.',
+          );
+        }
+        // Something else already runs here, so the thread moved on without this.
+        if (thread.activeTurnId || this.plans.holds(thread) || this.checksBusy(taskId))
+          return this.deps.away?.carried(taskId, 'going');
+        const next = cut.what === 'plan' ? undefined : this.newestMainTurn(taskId);
+        if (next && this.waitsOnFamily(task, thread, next)) {
+          again = waits;
+          return;
+        }
+        this.appendEntry(task, {
+          kind: 'chat-system',
+          author: { kind: 'system', turnId: null },
+          text: 'CrewKite restarted while you were away. It goes on from the last finished step.',
+        });
+        const started = this.goOnFrom(task, this.thread(taskId), cut, effects);
+        if (started.outcome !== 'applied')
+          throw new CarryRefused(started.next ?? 'The work could not start again.');
+        this.deps.away?.carried(taskId, 'going');
+      });
+    } catch (failure) {
+      effects.length = 0;
+      refusal =
+        failure instanceof CarryRefused ? failure.message : 'The work could not start again.';
+    }
+    if (again !== null) {
+      const left = again;
+      (this.deps.schedule ?? defaultSchedule)(() => this.carry(taskId, left), CARRY_WAIT_MS);
+      return;
+    }
+    this.carrying.delete(taskId);
+    if (refusal !== null) this.carryHeld(taskId, refusal);
+    for (const effect of effects) this.call(effect);
+  }
+
+  /** The thread stays where the restart left it and says why. A message that waited goes ahead. */
+  private carryHeld(taskId: string, why: string) {
+    try {
+      this.deps.store.transaction(() => {
+        const task = this.task(taskId);
+        const line = `CrewKite restarted while you were away and did not go on. ${why}`;
+        this.deps.away?.carried(taskId, 'held', why);
+        this.deps.away?.heard({ kind: 'failed', taskId, line });
+        if (!task) return;
+        this.appendEntry(task, {
+          kind: 'chat-system',
+          author: { kind: 'system', turnId: null },
+          text: line,
+        });
+        this.observe(taskId, { kind: 'plan-ended', outcome: 'failed', line, findings: null });
+      });
+    } catch {
+      return;
+    }
+    this.continueQueue(taskId);
+  }
+
+  /** Starts what was cut off, the way the person's own Retry or Run plan would. */
+  private goOnFrom(task: Task, thread: ChatThread, cut: CutOff, effects: Effects): CommandResult {
+    const taskId = task.id;
+    if (cut.what === 'plan') {
+      const planId = thread.plan?.planId;
+      if (!planId) return blocked('plan-not-found', 'The plan is gone.');
+      const sliceId = cut.slice ?? undefined;
+      return this.plans.run({ taskId, planId, ...(sliceId ? { sliceId } : {}) }, effects);
+    }
+    if (cut.what === 'turn')
+      return this.retryTurn({ taskId, turnId: cut.turnId as string, mode: 'retry' }, effects);
+    const chain = thread.crewChain;
+    const newest = this.newestMainTurn(taskId);
+    if (chain?.step !== 'stopped' || !cut.step || !newest)
+      return blocked('crew-moved', 'The crew moved on.');
+    const open = { ...chain, step: cut.step, reason: null };
+    const held = this.putThread(task, { ...thread, crewChain: open });
+    // The step's own turn was cut off, or it was done and the checks after it were.
+    if (newest.role === crewRole(held)) {
+      if (newest.state !== 'done')
+        return this.retryTurn({ taskId, turnId: newest.id, mode: 'retry' }, effects);
+      effects.push(() => {
+        this.advanceCrew(newest.id);
+      });
+    } else this.afterWriting(task, held, open, open, effects);
+    return { outcome: 'applied' };
   }
 
   /**
@@ -4332,6 +4522,8 @@ export class ChatService {
     if (!adapter) return failed('No adapter is registered for this provider.');
     // A one-off turn runs on the family's own sign-in, never on a connection.
     if (this.deps.signedOut?.(selection.family)) return failed(signedOutLine(selection.family));
+    const held = this.heldAway(selection.family);
+    if (held) return failed(`${held.message} ${held.next}`);
     if (this.closed) return stoppedResult;
     const turnId = this.deps.id('trn');
     const folder = join(this.deps.home, 'chat', 'one-turns', turnId);
@@ -4506,8 +4698,10 @@ export class ChatService {
     // A step of a scheduled run starts only under the loop's limit for its family (ADR
     // 0058). One that would not ends unsent on a usage limit, so its step stops, moves on or
     // posts the way a limit makes it, and every stop it causes carries the line that names it.
-    const over = await this.overSchedule(turn);
+    const kept = await this.overSchedule(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
+    // Read after the waits, since the person can leave during them.
+    const over = this.heldAway(turn.selection.family) ?? kept;
     // Checked again after the last wait, so the request below and the adapter's start run with
     // nothing in between. A usage stop can wait minutes for a reading, and a sign-out, a
     // Disconnect, a Forget or another mode in that time fails the turn unsent.
@@ -4850,16 +5044,23 @@ export class ChatService {
     const work = join(this.deps.home, 'chat', task.id, 'turns', turn.id);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     if (turn.handoffFrom) this.takeHandoff(task);
-    const { policy: permissionPolicy, grants: permissionGrants } = launchPolicy(
+    const route = grantRoute(turn);
+    const { policy: permissionPolicy, grants: permissionGrants } = this.policyNow(
       thread,
       turn.role,
-      grantRoute(turn),
+      route,
     );
-    const systemContext = isolated
+    const away = writesScratch(turn.role) && !!this.deps.away?.current();
+    // The thread lets commands run, and this client can hold them in its own sandbox.
+    const confined =
+      away && family === 'openai' && coversCommands(launchPolicy(thread, turn.role, route));
+    const framing = isolated
       ? retryCount
         ? 'Read only. Return only the Findings: N line requested in the message.'
         : this.reviewBrief(turn, project.name, directory, root, thread)
       : this.context(turn, project.name, directory, root, thread, history, notes, section ?? '');
+    // Only a turn that writes can ask for something the person would have to allow.
+    const systemContext = away ? `${framing}\n\n${awayContext(confined)}` : framing;
     const localPlan =
       planning && family === 'local' && !this.plans.isReportTurn(turn)
         ? {
@@ -4975,6 +5176,7 @@ export class ChatService {
             },
           }
         : {}),
+      ...(confined ? { confined } : {}),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: googleApi
@@ -5154,7 +5356,7 @@ export class ChatService {
         // An ask emitted before startTurn returned has no handle yet. It has one a tick later.
         if (live.handle) respond();
         else queueMicrotask(respond);
-      }
+      } else if (this.deps.away?.current() && this.refuseAsk(live, event.requestId)) return;
       // The person decides this one. An adapter that answers it on its own in the same tick
       // takes it off the open asks first, and then nothing is said.
       else {
@@ -5170,6 +5372,71 @@ export class ChatService {
         );
       }
     }
+  }
+
+  /**
+   * Refuses an ask because the person is away. False when the ask has no answer that says no, so
+   * it waits as it would with the person here.
+   */
+  private refuseAsk(live: LiveTurn, requestId: string): boolean {
+    const open = live.permissions.get(requestId);
+    const deny = open?.options.find((option) => option.kind === 'deny');
+    if (!open || !deny) return false;
+    live.permissions.delete(requestId);
+    live.answered.set(requestId, 'away');
+    // Clients ask "Run this command?" for all of them, so the title says which one it was.
+    const title = live.calls.get(open.callId ?? '')?.title;
+    this.deps.away?.refused(
+      live.taskId,
+      permissionKind(live, open) ?? null,
+      title && !open.question.includes(title) ? `${open.question} ${title}` : open.question,
+    );
+    const respond = () =>
+      this.call(() => live.handle?.respondPermission(requestId, deny.id, AWAY_REPLY));
+    if (live.handle) respond();
+    else queueMicrotask(respond);
+    return true;
+  }
+
+  /**
+   * The person just went away or is back. Every running turn hears what it may do from now on, and
+   * while they are away what waits for their answer is refused, checks included.
+   */
+  awayChanged() {
+    if (this.closed) return;
+    for (const taskId of new Set([...this.live.values()].map((live) => live.taskId)))
+      this.applyPolicy(taskId);
+    if (!this.deps.away?.current()) return;
+    for (const live of this.live.values())
+      if (!live.finished)
+        for (const requestId of [...live.permissions.keys()]) this.refuseAsk(live, requestId);
+    for (const [taskId, asked] of [...this.checkAsk]) this.refuseChecks(taskId, asked.requestId);
+  }
+
+  /** Answers a question about checks with no, as the person would, because they are away. */
+  private refuseChecks(taskId: string, requestId: string) {
+    const effects: Effects = [];
+    try {
+      this.deps.store.transaction(() => {
+        const asked = this.checkAsk.get(taskId);
+        if (this.closed || asked?.requestId !== requestId || !asked.waits) return;
+        const commands = this.thread(taskId).checks?.ask?.commands ?? [];
+        this.dropCheckAsk(taskId);
+        asked.settle('deny', effects);
+        if (!this.asking(taskId)) this.observe(taskId, { kind: 'answered' });
+        effects.push(() =>
+          this.deps.away?.refused(
+            taskId,
+            'checks',
+            `Run the checks: ${commands.map(({ label }) => label).join(', ')}`,
+          ),
+        );
+      });
+    } catch {
+      // The question stays on the thread and waits for the person.
+      return;
+    }
+    for (const effect of effects) this.call(effect);
   }
 
   /**
@@ -5194,6 +5461,12 @@ export class ChatService {
     return `Asked because you allowed ${KIND_WORDS[kind]} on ${where}. Each provider and sign-in asks for itself.`;
   }
 
+  /** What a turn may do without asking, as the thread stands and with nobody here if that is so. */
+  private policyNow(thread: ChatThread, role: ChatTurn['role'], route: ChatGrantRoute) {
+    const limit = launchPolicy(thread, role, route);
+    return this.deps.away?.current() ? withoutCommands(limit) : limit;
+  }
+
   /**
    * The allow option CrewKite picks for an open ask, or null when the person decides. Balanced
    * answers edits inside the scratch copy and read-only commands, whatever the thread allows.
@@ -5214,7 +5487,8 @@ export class ChatService {
     const allow = open?.options.find((option) => option.kind === 'allow-once');
     if (!open || !allow || !writesScratch(live.role)) return null;
     const balanced = thread.flightMode === 'balanced';
-    const policy = thread.permissionPolicy;
+    const day = { policy: thread.permissionPolicy, grants: [] };
+    const { policy } = this.deps.away?.current() ? withoutCommands(day) : day;
     const call = live.calls.get(open.callId ?? '');
     const kind = permissionKind(live, open);
     if (live.google || !kind || kind === 'other') return null;
@@ -5592,8 +5866,8 @@ export class ChatService {
         this.pauseSet(task, turn, roles);
         return false;
       }
-      // A step the schedule's limit held back never reached its provider, so it moves with that
-      // reason.
+      // A step the schedule's limit or the time away held back never reached its provider, so it
+      // moves with that reason.
       const held = this.keptBack.has(turn.id) ? turn.selection.family : undefined;
       const effects: Effects = [];
       this.deps.store.transaction(() => {
@@ -5784,7 +6058,7 @@ export class ChatService {
 
   /**
    * Run a crew step that stopped on a limit again on another family, on the same message. `held`
-   * says the schedule's limit held it back, which is then the reason given.
+   * says the schedule's limit or the time away held it back, which is then the reason given.
    */
   private rerunStep(
     task: Task,
@@ -5797,7 +6071,7 @@ export class ChatService {
     const thread = this.thread(task.id);
     if (thread.activeTurnId || !thread.base) throw Error('The step could not move on.');
     const from = turn.selection.family;
-    const reason = stop ? 'stop' : held ? 'schedule' : 'limit';
+    const reason = stop ? 'stop' : held ? this.heldReason(from) : 'limit';
     // A fixer on another family starts cold, so it gets the packet with the limit as the reason.
     if (writesScratch(turn.role)) this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     this.appendEntry(task, {
@@ -6693,8 +6967,12 @@ export class ChatService {
     again = false,
   ) {
     const requestId = `chkask_${randomBytes(16).toString('hex')}`;
+    // Run tests and Accept ask the person who just pressed them, so they are here.
+    const waits = trigger !== 'manual' && trigger !== 'accept';
+    const away = waits && !!this.deps.away?.current();
     this.checkAsk.set(task.id, {
       requestId,
+      waits,
       settle: (answer, effects) => {
         if (answer === 'allow' || answer === 'allow-thread') {
           const now = reassess();
@@ -6713,10 +6991,10 @@ export class ChatService {
       },
     });
     this.observe(task.id, { kind: 'asked', question: 'checks' });
+    if (away) queueMicrotask(() => this.refuseChecks(task.id, requestId));
     // A question the work waits on: after a writing turn, a plan's lane or merge, or before the
-    // screenshots. Run tests and Accept ask the person who just pressed them. The same question
-    // shown again after a change was already said once.
-    if (!again && trigger !== 'manual' && trigger !== 'accept')
+    // screenshots. The same question shown again after a change was already said once.
+    if (!again && waits && !away)
       this.notice(
         'approval-needed',
         task.id,
@@ -7594,6 +7872,7 @@ export class ChatService {
   private queueHeld(task: Task, thread: ChatThread, sendNow = false): boolean {
     if (
       !thread.queued.length ||
+      this.carrying.has(task.id) ||
       (thread.queuePaused && !sendNow) ||
       thread.activeTurnId ||
       thread.ownershipUnknown ||
@@ -7973,7 +8252,7 @@ export class ChatService {
       Date.parse(this.deps.now()),
     );
     for (const entry of ranked) {
-      if (!this.deps.adapters.has(entry.family)) continue;
+      if (!this.deps.adapters.has(entry.family) || this.heldAway(entry.family)) continue;
       const routes = roles.map((role) => this.route(taskId, role, entry.family, facts.slice));
       if (routes.some((connection) => connection?.billingMode === 'api')) continue;
       // A second account that cannot run now is no taker, and neither is the sibling of an
@@ -8122,6 +8401,16 @@ export class ChatService {
       this.deps.now(),
     );
     return verdict.kind === 'ok' ? null : verdict;
+  }
+
+  /** Why this provider takes no turn now that the person is away, or null. */
+  private heldAway(family: ChatFamily) {
+    return this.deps.away?.current() ? awayRefusal(family) : null;
+  }
+
+  /** What held a step back before its provider received it. */
+  private heldReason(family: ChatFamily) {
+    return this.heldAway(family) ? 'away' : 'schedule';
   }
 
   /**
@@ -10419,6 +10708,9 @@ function launchPolicy(
     : { policy: 'ask', grants: [] };
 }
 
+const coversCommands = ({ policy, grants }: PolicyLimit) =>
+  policy === 'allow-all' || grants.includes('command');
+
 /** Every refusal on a signed-out family says the same thing. `then` adds the next step that fits. */
 const signedOutLine = (family: ChatFamily, then = '') =>
   `${familyName[family]} is signed out of CrewKite. Press Connect on its card in Settings${then}.`;
@@ -10589,6 +10881,8 @@ type ThreadRemoval = { unproven: number[]; said: { next?: string } };
 
 /** A thread or project record SQLite would not let go of, so the project removal rolls back. */
 class ProjectStays extends Error {}
+/** Work that was cut off cannot go on. The message is the reason, in words for the person. */
+class CarryRefused extends Error {}
 
 /**
  * What a delete or a project removal left running, said after it removed what it names. Group 0

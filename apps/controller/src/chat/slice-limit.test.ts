@@ -16,6 +16,7 @@ import {
   act,
   apiConnection,
   assignConnection,
+  awayFor,
   creditEntry,
   familyEntry,
   next,
@@ -552,5 +553,37 @@ test('Local takes a cut build only when it fits, and once', { timeout: 60000 }, 
         [run.file('one.mjs'), run.file('two.mjs')],
         [fits ? null : 'one\n', 'two.mjs\n'],
       );
+    });
+});
+
+// Claim: a slice set to Grok never reaches it while the person is away (ADR 0090). It opens on the
+// next provider with the reason, and with Continue on another provider off the plan stops with that
+// reason and starts no turn.
+test('a slice set to Grok moves on while the person is away', { timeout: 60000 }, async (t) => {
+  for (const autoHandoff of [true, false])
+    await t.test(autoHandoff ? 'to the next provider' : 'or waits for the person', async (t) => {
+      const time = awayFor();
+      const run = await plan(t, {
+        crew: { builder: 'xai' },
+        clients: { xai: [builds('grok.mjs')], anthropic: [builds('one.mjs'), clean] },
+        autoHandoff,
+        deps: { away: time.deps },
+        before: (thread) => {
+          time.on(thread);
+          time.leave(8);
+        },
+      });
+      const line = await run.ended;
+      assert.equal(run.requests('xai').length, 0);
+      if (autoHandoff) {
+        assert.match(line, /^Crew finished: 1 slice/);
+        assert.deepEqual(run.turns(), ['1 assistant anthropic done']);
+        assert.deepEqual(run.moves(), [
+          'Slice 1 continued on Anthropic from Grok. Reason: Grok takes no turns while the person is away.',
+        ]);
+      } else {
+        assert.match(line, /^Plan stopped: Grok takes no turns while you are away\./);
+        assert.deepEqual(run.turns(), ['1 assistant xai failed']);
+      }
     });
 });

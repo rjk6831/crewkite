@@ -24,7 +24,7 @@
     "desktop": "pnpm build && node scripts/desktop.ts",
     "demo": "pnpm build && node scripts/demo.ts",
     "demo:controller": "node scripts/demo-controller.ts",
-    "test:desktop": "playwright test e2e/thread.spec.ts --workers=1 --reporter=line --output=internal/test-results",
+    "test:desktop": "playwright test e2e --workers=1 --reporter=line --output=internal/test-results",
     "windows:helper": "node scripts/build-windows-helper.mjs",
     "screenshots": "node scripts/capture-desktop.mjs"
   },

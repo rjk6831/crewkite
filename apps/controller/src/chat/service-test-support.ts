@@ -56,6 +56,7 @@ import {
   type ChatTurnResult,
   chatFailure,
 } from './adapter.ts';
+import { Away } from './away.ts';
 import { chatScratchDirectory } from './scratch-folder.ts';
 import { ChatService, type ChatServiceDeps } from './service.ts';
 
@@ -787,6 +788,46 @@ export function gated(
   return { ...thread, openai, line, lines };
 }
 
+/**
+ * A time away over the store of a thread that is built after it: `deps` goes into the thread, and
+ * `on` names the thread once it is there.
+ */
+export function awayFor() {
+  let on: { store: Store; clock: { now: () => string } } | null = null;
+  const away = new Away({
+    get store() {
+      if (!on) throw Error('The thread is not built yet.');
+      return on.store;
+    },
+    now: () => (on as NonNullable<typeof on>).clock.now(),
+  });
+  const started = () => (on ? away.current() : null);
+  const deps: NonNullable<ChatServiceDeps['away']> = {
+    current: started,
+    refused: (...args) => away.refused(...args),
+    heard: (...args) => away.heard(...args),
+    restarted: () => away.restarted(),
+    cutOff: (...args) => away.cutOff(...args),
+    waiting: () => away.waiting(),
+    carried: (...args) => away.carried(...args),
+  };
+  const until = (hours: number) =>
+    new Date(
+      Date.parse((on as NonNullable<typeof on>).clock.now()) + hours * 3_600_000,
+    ).toISOString();
+  return {
+    away,
+    deps,
+    until,
+    on: (thread: NonNullable<typeof on>) => {
+      on = thread;
+    },
+    leave: (hours: number) =>
+      (on as NonNullable<typeof on>).store.transaction(() => away.set(until(hours))),
+    back: () => (on as NonNullable<typeof on>).store.transaction(() => away.set(null)),
+  };
+}
+
 /** A turn that writes one file. */
 export const writes = (path: string, content: string): ChatScriptStep[] => [
   {
@@ -849,6 +890,7 @@ export async function lanePlan(
     after?: true;
     unplugged?: true;
     late?: 'before-rule' | 'manual';
+    deps?: Partial<ChatServiceDeps>;
   },
 ) {
   const now = createTestClock().now();
@@ -912,6 +954,7 @@ export async function lanePlan(
       environment: (...input) => preparer().environment(...input),
       preparing: (taskId) => preparer().preparing(taskId),
     },
+    ...row.deps,
   });
   const { store, service, taskId, root, clock } = thread;
   const home = dirname(root);

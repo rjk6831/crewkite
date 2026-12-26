@@ -23,7 +23,8 @@ export type EntryIcon =
   | 'sidebar'
   | 'about'
   | 'connect'
-  | 'recipes';
+  | 'recipes'
+  | 'away';
 
 export type PaletteEntry = {
   id: string;
@@ -44,6 +45,7 @@ export type PaletteApp = {
   openSettings(): void;
   openSettingsSection(id: string): void;
   openRecipes(): void;
+  openAway(): void;
   about(): void;
   switchThread(step: 1 | -1): void;
   addProject: (() => void) | null;
@@ -218,6 +220,14 @@ export function paletteEntries(
       keywords: 'loops results graph hooks schedule',
       icon: 'recipes',
       run: app.openRecipes,
+    },
+    {
+      id: 'open-away',
+      label: 'Leave it running',
+      hint: 'Go away until a time you set, and read what happened when you are back.',
+      keywords: 'away night overnight unattended sleep awake morning summary',
+      icon: 'away',
+      run: app.openAway,
     },
     slash('settings'),
     ...settings,

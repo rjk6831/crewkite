@@ -390,6 +390,7 @@ function turn(
     prompt?: string;
     threadTools?: OpenAiChatDeps['threadTools'];
     readOnly?: boolean;
+    confined?: boolean;
     /** False for a turn whose session the controller never resumes. */
     resumable?: boolean;
     /** The CrewKite thread's title. */
@@ -478,6 +479,7 @@ function turn(
     now: () => Date.parse('2026-10-23T12:00:00.000Z'),
     files: options.files ?? [],
     readOnly: options.readOnly,
+    confined: options.confined,
     ...(options.resumable !== undefined ? { resumable: options.resumable } : {}),
     ...(options.title !== undefined ? { title: options.title } : {}),
     ...(options.allowanceLeft !== undefined ? { allowanceLeft: options.allowanceLeft } : {}),
@@ -1313,11 +1315,26 @@ test('a read-only turn runs under never, and an edit turn keeps its policy', asy
       launch: 'on-request',
       sandbox: 'workspace-write',
     },
+    // Nobody is there to let a command out of the sandbox, so the client never asks, and the turn
+    // names the sandbox itself, whatever the person's own config says about the network.
+    {
+      options: { permissionPolicy: 'allow-edits' as const, confined: true },
+      approval: 'never',
+      launch: 'on-request',
+      sandbox: 'workspace-write',
+      confined: true,
+    },
   ];
   for (const row of rows) {
     const run = turn('reply', row.options);
     const { stopReason } = await run.settled();
     assert.equal(stopReason, 'done', row.approval);
+    const policy = run.frames().find((frame) => frame.method === 'turn/start')
+      ?.params.sandboxPolicy;
+    assert.deepEqual(
+      policy && [policy.type, policy.writableRoots, policy.networkAccess],
+      row.confined && ['workspaceWrite', [run.scratch], false],
+    );
     const started = run.frames().find((frame) => frame.method === 'thread/start');
     assert.equal(started?.params.approvalPolicy, row.approval);
     assert.equal(started?.params.sandbox, row.sandbox);

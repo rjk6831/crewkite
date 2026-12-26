@@ -101,6 +101,7 @@ import {
 import {
   familyName,
   fixerBrief,
+  type HandoffReason,
   handoffReason,
   localSliceBrief,
   localSliceReviewContext,
@@ -355,10 +356,12 @@ export type PlanHost = {
    */
   reportThread?: (taskId: string) => ReportThread | null;
   /**
-   * The line of a turn a schedule's limit kept back before it was sent, or undefined. The stop it
-   * causes carries that line, since the provider never saw the turn.
+   * The line of a turn a schedule's limit or the time away kept back unsent, or undefined. The
+   * stop it causes carries that line, since the provider never saw the turn.
    */
   keptBack?: (turnId: string) => string | undefined;
+  /** Whether this provider takes no turn now, because the person is away. */
+  heldAway?: (family: ChatFamily) => boolean;
   /**
    * The usage stop's answer for a step about to open, from the current reading (ADR 0069): the
    * action and why when the reading is at or below the stop, or null. `limited` says the provider
@@ -1031,14 +1034,18 @@ export class PlanRunner {
     if (outcome) this.host.notice(outcome, task, text);
   }
 
-  /** Stop every running plan after a restart. Called with the IDs of threads whose plan runs. */
-  recoverThreads(taskIds: readonly string[]) {
+  /**
+   * Stop every running plan after a restart. Called with the IDs of threads whose plan runs, and
+   * those of them that go on by themselves in a moment, whose plan is only paused.
+   */
+  recoverThreads(taskIds: readonly string[], carried: ReadonlySet<string> = new Set()) {
     for (const taskId of taskIds) {
       this.closing.delete(taskId);
       this.combining.delete(taskId);
       const task = this.host.task(taskId);
-      // Nobody stopped the work, and it does not go on by itself, so it ended as failed.
-      if (task) this.halt(task, 'restarted', true, undefined, 'failed');
+      // Nobody stopped the work. When it does not go on by itself, it ended as failed.
+      const ending = carried.has(taskId) ? 'paused' : 'failed';
+      if (task) this.halt(task, 'restarted', true, undefined, ending);
     }
   }
 
@@ -3357,9 +3364,10 @@ export class PlanRunner {
    * The selection a step about to open runs on, or null when it does not open now: a usage stop
    * holds it, the provider that would take it runs another turn, or nothing can take it and the
    * plan ended. A usage stop is asked first. Then a model that ran out on this slice passes the
-   * step on while Continue on another provider is on (ADR 0089). Every other step passes the credit
-   * switch the way a single turn does: it moves to the provider a handoff would pick, or the plan
-   * pauses.
+   * step on while Continue on another provider is on (ADR 0089), and so does a provider that takes
+   * no turns while the person is away (ADR 0090). With no taker the step opens there and its launch
+   * refuses it with the reason. Every other step passes the credit switch the way a single turn
+   * does: it moves to the provider a handoff would pick, or the plan pauses.
    */
   private opensOn(
     task: Task,
@@ -3372,6 +3380,12 @@ export class PlanRunner {
     const opening = this.stopGate(task, thread, slice, chosen, limited);
     if (opening !== chosen) return opening;
     if (limited && thread.autoHandoff) return this.limitGate(task, thread, slice, chosen);
+    if (thread.autoHandoff && this.host.heldAway?.(chosen.family)) {
+      const next = this.taker(task, thread, slice, chosen.family);
+      if (next && this.host.familyBusy(task.id, next.family, role, slice.id)) return null;
+      if (next) this.movedLine(task, slice.id, next.family, chosen.family, undefined, 'away');
+      if (next) return next;
+    }
     if (!this.host.creditsPaused?.(task.id, chosen, role, slice.id)) return chosen;
     const next = this.taker(task, thread, slice, chosen.family);
     if (!next) {
@@ -3424,10 +3438,17 @@ export class PlanRunner {
    * result. `left` is the line of the usage stop that moved it. A step a limit cut short names the
    * provider that ran out.
    */
-  private movedLine(task: Task, id: number, to: ChatFamily, chosen: ChatFamily, left?: number) {
+  private movedLine(
+    task: Task,
+    id: number,
+    to: ChatFamily,
+    chosen: ChatFamily,
+    left?: number,
+    why: HandoffReason = left === undefined ? 'limit' : 'stop',
+  ) {
     const cut = this.limits.get(task.id)?.get(id)?.open;
     const from = cut?.from ?? chosen;
-    const reason = handoffReason(cut || left === undefined ? 'limit' : 'stop', from, left);
+    const reason = handoffReason(cut ? 'limit' : why, from, left);
     const line = `Slice ${id} continued on ${familyName[to]} from ${familyName[from]}. Reason: ${reason}.`;
     const open = openEffectsLine(this.host.openEffects?.(task.id) ?? []);
     this.host.line(task, open ? `${line} ${open}` : line);

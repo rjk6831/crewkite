@@ -200,6 +200,7 @@ export const automatic = (block: PermissionBlock) =>
 export function answerNote(block: PermissionBlock, toolKind = block.toolKind): string {
   const chosen = block.options.find((option) => option.id === block.choice);
   if (!automatic(block)) return chosen?.label ?? block.choice ?? '';
+  if (block.answeredBy === 'away') return 'Refused while you were away';
   if (chosen?.kind === 'deny') return 'Declined: this turn only reads';
   if (block.answeredBy === 'thread-grant') return 'Allowed for this thread';
   if (block.answeredBy === 'policy') return 'Allowed by the Permissions policy';

@@ -18,6 +18,7 @@ import {
   type Artifact,
   ArtifactSchema,
   type Attempt,
+  type AwayRecord,
   type ChatCredits,
   ChatCreditsSchema,
   type ChatPlanSliceRecord,
@@ -776,6 +777,65 @@ export class Store {
         'local-owner',
         canonicalJson({ outcome: 'applied' }),
       );
+  }
+
+  /** The time the person is or was last away, one receipts row. One that does not parse is none. */
+  away(): AwayRecord | null {
+    const row = this.db.prepare('SELECT result FROM receipts WHERE command_key=?').get('away');
+    if (!row) return null;
+    try {
+      const result = CommandResultSchema.parse(JSON.parse(row.result as string));
+      return result.data?.kind === 'away' ? result.data.record : null;
+    } catch {
+      return null;
+    }
+  }
+
+  setAway(record: AwayRecord) {
+    if (!this.transactionEvents) throw new Error('Receipt writes require a transaction.');
+    const key = 'away';
+    const read = {
+      kind: 'away',
+      active: false,
+      record,
+      work: { running: 0, asking: 0, next: null },
+    };
+    this.db
+      .prepare(
+        'INSERT INTO receipts(command_key,request_hash,principal,result) VALUES (?,?,?,?) ON CONFLICT(command_key) DO UPDATE SET result=excluded.result',
+      )
+      .run(
+        key,
+        createHash('sha256').update(key).digest('hex'),
+        'local-owner',
+        canonicalJson(CommandResultSchema.parse({ outcome: 'applied', data: read })),
+      );
+  }
+
+  /**
+   * What a sleeping computer would hold up: the threads with a turn, a crew step or a plan that
+   * runs, and the next time a loop or a thread that waits for a reset starts.
+   */
+  openWork(): { running: number; asking: number; next: string | null } {
+    const open = this.db
+      .prepare(
+        `SELECT count(*) AS total, count(CASE
+          WHEN ifnull(json_extract(thread.body,'$.permissionPolicy'),'ask')<>'allow-all' THEN 1 END)
+        AS asking FROM (
+          SELECT task_id FROM chat_turns WHERE json_extract(body,'$.state') IN ('queued','running','waiting-permission')
+          UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.plan.phase')='running'
+          UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.crewChain.step') IN ('review','fix','challenge'))
+        AS work LEFT JOIN chat_threads AS thread ON thread.task_id=work.task_id`,
+      )
+      .get() as { total: number; asking: number };
+    const next = this.db
+      .prepare(
+        `SELECT min(at) AS at FROM (
+          SELECT next_at AS at FROM recipe_schedules WHERE state='active'
+          UNION ALL SELECT json_extract(body,'$.startAt.at') FROM chat_threads)`,
+      )
+      .get()?.at as string | null;
+    return { running: open.total, asking: open.asking, next: next ?? null };
   }
 
   /** The webhook address, one receipts row. A home that never set one reads none. */

@@ -332,6 +332,8 @@ export function waitForController(
 
 export class DesktopController {
   onLateReady?: () => void;
+  /** The controller this app started ended on its own, after it had been ready. */
+  onGone?: () => void;
   readonly paths: RuntimePaths;
   client: ControllerClient | null = null;
   private child: ChildProcess | null = null;
@@ -406,6 +408,12 @@ export class DesktopController {
     console.log(`Controller PID: ${child.pid ?? 'starting'}`);
     return waitForController(child, this.paths.mode, () => {
       if (this.child === child) this.onLateReady?.();
+    }).then(() => {
+      const gone = () => {
+        if (this.child === child && !this.closed) this.onGone?.();
+      };
+      if (child.exitCode !== null || child.signalCode !== null) gone();
+      else child.once('exit', gone);
     });
   }
   resetClient() {
@@ -415,6 +423,7 @@ export class DesktopController {
   async close() {
     this.closed = true;
     this.onLateReady = undefined;
+    this.onGone = undefined;
     this.client?.close();
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;

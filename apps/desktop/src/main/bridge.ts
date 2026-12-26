@@ -15,6 +15,7 @@ import { openSyncNoFollow } from '@crewkite/client/private-path';
 import {
   ArtifactSchema,
   ArtifactVerificationSchema,
+  type AwayRead,
   ChatAnalyticsReadSchema,
   ChatExportSchema,
   type Command,
@@ -54,6 +55,7 @@ import {
   type SecretStorage,
 } from './local-token.ts';
 import { McpVault, supplyMcp } from './mcp-vault.ts';
+import { Revivals } from './night.ts';
 import {
   CommandReceipts,
   discardHeld,
@@ -78,6 +80,8 @@ export function installBridge(
   window: BrowserWindow,
   controller: DesktopController,
   storage: SecretStorage = safeStorage,
+  /** Called when the controller is there, and when the time away changed. */
+  onAway: () => void = () => {},
 ) {
   verifications.get(window)?.abort.abort();
   let client: ControllerClient | null = null;
@@ -326,6 +330,7 @@ export function installBridge(
       const result = CommandResultSchema.parse(await client.command(command));
       if (command.command === 'ConfigureLocal' && applied(result))
         await tokens.reconcile().catch(() => {});
+      if (command.command === 'SetAway') onAway();
       assertSender(event, window);
       return result;
     }
@@ -883,8 +888,7 @@ export function installBridge(
         () => connection.kind === 'connection' && connection.state === 'connected',
       );
       if (!(await live)) {
-        controller.resetClient();
-        client = null;
+        dropClient();
         await attach();
       }
     }
@@ -895,11 +899,43 @@ export function installBridge(
   });
   window.once('closed', () => {
     controller.onLateReady = undefined;
+    controller.onGone = undefined;
     verifications.get(window)?.abort.abort();
     capture.close();
     files.close();
     for (const channel of handlers) ipcMain.removeHandler(`crewkite:${channel}`);
   });
+  function dropClient() {
+    controller.resetClient();
+    client = null;
+  }
+  const revivals = new Revivals();
+  let reviving = false;
+  /**
+   * Starts the controller again after it died, so the work goes on with nobody here to press
+   * Retry. Once it died three times in ten minutes the window says offline and Retry starts it.
+   */
+  async function revive() {
+    if (reviving) return;
+    reviving = true;
+    try {
+      await opening?.catch(() => {});
+      for (let wait = revivals.next(); wait !== null; wait = revivals.next()) {
+        dropClient();
+        connection = { kind: 'connection', state: 'connecting', reconnectAvailable: false };
+        notice(connection);
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        if (window.isDestroyed()) return;
+        await attach();
+        if (client) return;
+      }
+      dropClient();
+      connection = { kind: 'connection', state: 'offline', reconnectAvailable: true };
+      notice(connection);
+    } finally {
+      reviving = false;
+    }
+  }
   // Retry and a late ready line can arrive together. Only one caller installs the subscription.
   let opening: Promise<void> | undefined;
   function attach() {
@@ -953,9 +989,9 @@ export function installBridge(
           },
         },
       );
+      onAway();
     } catch (error) {
-      controller.resetClient();
-      client = null;
+      dropClient();
       connection = offlineNotice(error);
       notice(connection);
     }
@@ -963,5 +999,28 @@ export function installBridge(
   controller.onLateReady = () => {
     if (!client && !window.isDestroyed()) void attach();
   };
+  controller.onGone = () => {
+    if (!window.isDestroyed()) void revive();
+  };
   void attach();
+  return {
+    /** Whether the person is away and what still runs, or null while the controller is offline. */
+    async readAway(): Promise<AwayRead | null> {
+      if (!client) return null;
+      const read = CommandResultSchema.parse(
+        await client.command(
+          CommandSchema.parse({
+            protocol: 1,
+            key: createCommandKey(),
+            actor: desktopActor,
+            command: 'ReadAway',
+            payload: {},
+          }),
+        ),
+      );
+      if (!applied(read) || read.data?.kind !== 'away') return null;
+      const { kind: _kind, ...away } = read.data;
+      return away;
+    },
+  };
 }

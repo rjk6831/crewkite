@@ -24,6 +24,8 @@ const SKIPS_BY_NAME = new Set<Command['command']>([
   'SetDefaultCrew',
   'ImportSavedCrews',
   'SetCreditSpending',
+  // One switch for the whole home, and the person may press it on the way out while a change runs.
+  'SetAway',
   // A sign-in check waits up to 30 s on the connection's own client. It holds no lock, so the
   // window stays usable meanwhile, and it writes no receipt: a repeat only reads again.
   'ProveConnection',

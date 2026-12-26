@@ -22,6 +22,10 @@ const SAID: Partial<Record<WebhookEventKind, string>> = {
   limit: 'stopped at a usage limit',
 };
 
+/** The line of an event, or what stands in when the thread shows none for it. */
+export const noticeLine = (event: { kind: WebhookEventKind; line: string }) =>
+  event.line || SAID[event.kind] || '';
+
 export type WebhookNotice = {
   kind: WebhookEventKind;
   /** The thread the event belongs to. A schedule event has none. */
@@ -46,7 +50,7 @@ export type WebhookDeps = {
  * One line: control characters out, secrets redacted, then cut to `max` characters. Redacting
  * first means a cut can never leave part of a secret behind.
  */
-const oneLine = (value: string, max: number) =>
+export const oneLine = (value: string, max: number) =>
   Array.from(redactDiagnosticText(value.replace(/\p{Cc}+/gu, ' ').trim()))
     .slice(0, max)
     .join('');
@@ -184,6 +188,6 @@ export function postThreadNotice(
     kind: event.kind,
     taskId: event.taskId,
     title,
-    line: `${title}: ${event.line || SAID[event.kind] || ''}`,
+    line: `${title}: ${noticeLine(event)}`,
   });
 }

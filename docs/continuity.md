@@ -75,7 +75,7 @@ On startup the controller reconciles attempts and effects before it dispatches a
 - Partial files stay available and are marked unverified.
 - Revoked authority stays revoked.
 
-Reopening a task shows what is known, what is uncertain and the safe next actions. It never restarts inference by itself.
+Reopening a task shows what is known, what is uncertain and the safe next actions. It never restarts inference by itself, with one exception. While I am marked as away, a chat thread that a restart cut off [goes on from its last finished step](away.md#what-went-on-after-a-crash).
 
 ## Start at reset
 

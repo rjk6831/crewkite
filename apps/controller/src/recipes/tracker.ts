@@ -160,6 +160,8 @@ export type RunTrackerDeps = {
    * rows: a throw rolls the move back with everything it wrote.
    */
   onRun?: (next: PlanRecipeRun, before: PlanRecipeRun) => void;
+  /** Whether the thread's work goes on by itself in a moment, so nothing about it has ended. */
+  goesOn?: (taskId: string) => boolean;
   /** Where a row that cannot be read is reported. The default is standard error. */
   log?: (line: string) => void;
 };
@@ -279,6 +281,7 @@ export class RunTracker {
     const { store } = this.deps;
     const stamp = { taskId: run.taskId, at: this.deps.now() };
     if (!store.get('task', run.taskId)) return { ...stamp, kind: 'thread-deleted' };
+    if (this.deps.goesOn?.(run.taskId)) return null;
     if (run.state === 'ready') return null;
     const plan = store.chatThread(run.taskId)?.plan;
     if (plan?.phase === 'proposed') return { ...stamp, kind: 'asked', question: 'plan' };
