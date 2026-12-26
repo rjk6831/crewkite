@@ -15,6 +15,7 @@ This file lists what changed in each release, newest first. A release is tagged 
 - Retry connection starts a new controller when the old one has died. Before, it could keep trying the dead one.
 - A note Google's client keeps for itself, such as a plan, no longer stops the turn or marks the client as one that edits without asking.
 - CrewKite finds a Google client of up to 512 MiB. The limit was 256 MiB, and the macOS build of 1.6.4 is 301 MiB, so CrewKite skipped it without a word. I have not tested 1.6.x on a Mac yet.
+- A thread with a usage stop waits up to two minutes for a new reading, as it says it does. When OpenAI had been read less than a minute before, that wait ended at once and the thread paused with allowance left.
 - The CLI writes JSON lines at version 27. A permission ask can now have `away` as its answer.
 - Grok gets what CrewKite writes for every turn: the brief of its role, a review's changes and criteria, the writing rules, the design system, the project notes and the paths of attached files. Before, it got my message alone, so a Grok review did not know it was one.
 - A Grok thread keeps its conversation when I pick another Grok model, after `/i-compact`, or when the client has lost the session. It used to start again with an empty memory. Grok is no longer told of thread tools it does not have.

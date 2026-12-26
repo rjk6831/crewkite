@@ -8568,7 +8568,15 @@ export class ChatService {
     for (let tick = 0; verdict?.kind === 'unknown' && tick < STOP_READ_MS / STOP_TICK_MS; tick++) {
       if (gone()) return null;
       waiting();
-      await wait(STOP_TICK_MS, turn.connectionId ? undefined : this.deps.readUsage?.(family.data));
+      // A read inside its provider's cooldown ends at once with nothing new. Only a reading the stop
+      // can judge ends the tick early, or every tick would be spent before a read may run again.
+      const read = turn.connectionId ? undefined : this.deps.readUsage?.(family.data);
+      const news = Promise.withResolvers<void>();
+      const heard = () => {
+        if (judged()?.kind !== 'unknown') news.resolve();
+      };
+      void read?.then(heard, heard).catch(news.resolve);
+      await wait(STOP_TICK_MS, news.promise);
       verdict = judged();
     }
     if (gone() || !verdict || verdict.kind === 'ok' || verdict.kind === 'no-limit') return null;
