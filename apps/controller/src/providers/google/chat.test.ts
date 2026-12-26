@@ -33,9 +33,16 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type AgentEvent, AgentEventSchema } from '@crewkite/contracts';
@@ -48,6 +55,7 @@ import { fixtureReader } from '../../chat/thread-tools/fixture.ts';
 import { spawnCheckChild } from '../../host/check-ownership.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import type { AcpLifecycle, AcpSpawn } from './acp/client.ts';
+import type { AcpClient } from './acp/profile.ts';
 import { type GooglePromptCapabilities, googleChatAdapter } from './chat.ts';
 
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -55,7 +63,6 @@ const suffix = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const harness = '#!/bin/sh\nexit 99\n';
 const clock = Date.parse('2026-10-23T12:00:00.000Z');
 const environment = {
-  HOME: userInfo().homedir,
   PATH: process.env.PATH,
   USER: 'fixture',
   SECRET_TOKEN: 'must-not-escape',
@@ -132,7 +139,8 @@ function request(f: Rig, patch: Partial<ChatTurnRequest> = {}): ChatTurnRequest 
     work: { directory: f.work(), home: f.home },
     permissionPolicy: 'ask',
     deadlineMs: 60_000,
-    environment,
+    // The rules in the real home of whoever runs these tests stay out of them.
+    environment: { ...environment, HOME: f.home },
     now: () => clock,
     ...patch,
   };
@@ -142,7 +150,7 @@ type Frame = { method?: string; id?: unknown; params?: Record<string, unknown>; 
 
 /** Runs one turn against the scripted peer and records both directions. */
 async function run(
-  f: Rig,
+  f: Omit<Rig, 'client'> & { client: AcpClient },
   req: ChatTurnRequest,
   react: (
     event: AgentEvent,
@@ -151,13 +159,25 @@ async function run(
   ) => void = () => {},
   threadTools?: Parameters<typeof googleChatAdapter>[0]['threadTools'],
   gated?: { earned: boolean; onGate: (executable: string, reason: string) => void },
+  takesRules = true,
 ) {
   const events: AgentEvent[] = [];
   const frames: Frame[] = [];
-  let launched: NodeJS.ProcessEnv = {};
+  let launched: { env: NodeJS.ProcessEnv; args: readonly string[]; settings: string | null } = {
+    env: {},
+    args: [],
+    settings: null,
+  };
   const spawn: AcpSpawn = (executable, args, options) => {
     assert.equal(options.env.SECRET_TOKEN, undefined);
-    launched = options.env;
+    const rules = join(req.work.directory, 'rules', 'settings.json');
+    launched = {
+      env: options.env,
+      args,
+      settings: existsSync(rules) ? readFileSync(rules, 'utf8') : null,
+    };
+    // The agent keeps its log in the folder it reads its settings from.
+    if (launched.settings && takesRules) mkdirSync(join(dirname(rules), 'log'));
     const child = spawnCheckChild(executable, args, options);
     const write = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
@@ -821,6 +841,143 @@ test('a turn that only reads takes a one-time yes for the installed packages und
   }
 });
 
+test('a turn that only reads stops when a command or an edit finishes without a question', async () => {
+  const line = (what: string) =>
+    `The Google client ${what} in a turn that only reads, without asking. CrewKite stopped the turn.`;
+  // The peer's one edit finishes with no question, as an allow rule in the person's own settings
+  // makes it.
+  const rows = [
+    { name: 'an edit', prelude: '', message: line('changed a file') },
+    { name: 'a command', prelude: announce('execute'), message: line('ran a command') },
+    { name: 'a tool of another kind', prelude: announce('other'), message: null },
+    { name: 'a turn that writes', prelude: announce('execute'), writes: true, message: null },
+    // The client asked and was declined, so nothing ran.
+    { name: 'an ask', prelude: '', scenario: 'chat-permission' as const, message: null },
+  ];
+  for (const row of rows) {
+    const f = rig(row.scenario ?? 'chat-stream', row.prelude);
+    try {
+      const turn = await run(f, request(f, { readOnly: !row.writes }));
+      assert.equal(turn.result.stopReason, row.message ? 'error' : 'done', row.name);
+      assert.equal(turn.result.failure?.message ?? null, row.message, row.name);
+    } finally {
+      f.dispose();
+    }
+  }
+});
+
+test("the client's own notes count neither as a change nor as an edit nobody was asked about", async () => {
+  for (const [file, counts] of [
+    ['.gemini/antigravity-cli/brain/one/plan.md', false],
+    ['.gemini/antigravity-cli/brain/../settings.json', true],
+    ['notes/brain/plan.md', true],
+  ] as const) {
+    // The peer's edit names this file in the person's home, and none in the copy.
+    const f = rig(
+      'chat-stream',
+      rewrite(
+        `(line)=>[line.replace(/"path":"[^"]*net.mjs"/g,'"path":'+JSON.stringify(process.env.HOME+${JSON.stringify(`/${file}`)}))]`,
+      ),
+    );
+    try {
+      for (const readOnly of [true, false]) {
+        const gates: string[] = [];
+        const turn = await run(f, request(f, { readOnly }), undefined, undefined, {
+          earned: true,
+          onGate: (_, reason) => gates.push(reason),
+        });
+        assert.equal(turn.result.stopReason, counts ? 'error' : 'done', file);
+        assert.deepEqual(gates, counts ? ['edit'] : [], file);
+      }
+    } finally {
+      f.dispose();
+    }
+  }
+});
+
+test("a turn that only reads starts on CrewKite's rules when the person's own would let something by", async () => {
+  const f = rig('chat-stream', announce('other'));
+  const { executable, sha256, signerTeamId } = f.client;
+  const agent = { executable, sha256, signerTeamId, version: '1.6.4', args: ['acp'], helpers: [] };
+  const own = join(f.home, '.gemini', 'antigravity-cli');
+  mkdirSync(own, { recursive: true });
+  writeFileSync(
+    join(own, 'settings.json'),
+    '{"gcp":{"project":"mine"},"permissions":{"allow":["command(git)"]}}',
+  );
+  try {
+    const reads = request(f, { readOnly: true });
+    const read = await run({ ...f, client: agent }, reads);
+    assert.equal(read.result.stopReason, 'done');
+    const [acp, option, folder, ...rest] = read.launched.args;
+    assert.deepEqual([acp, option, rest], ['acp', '--cli_dir_name', []]);
+    assert.equal(join(own, folder), join(reads.work.directory, 'rules'));
+    const settings = JSON.parse(read.launched.settings ?? '');
+    assert.deepEqual(settings.gcp, { project: 'mine' });
+    assert(settings.permissions.deny.includes('command(*)'));
+    // The copy of the person's settings goes when the turn ends.
+    assert(!existsSync(join(reads.work.directory, 'rules')));
+    // An agent that reads its settings somewhere else gets no prompt.
+    const deaf = { ...f, client: agent };
+    const other = await run(deaf, reads, undefined, undefined, undefined, false);
+    assert.match(other.result.failure?.message ?? '', /^Google did not start\. /);
+    assert(!other.frames.some((frame) => frame.method === 'session/prompt'));
+    // A turn that writes runs on the person's rules, as they set them.
+    const written = await run({ ...f, client: agent }, request(f));
+    assert.deepEqual(written.launched.args, ['acp']);
+    // The bundle takes no rules, so nothing starts.
+    const events: AgentEvent[] = [];
+    const held = googleChatAdapter({
+      launch: () => ({
+        client: f.client,
+        configuration: null,
+        reviewMode: { configId: 'mode', valueId: 'default' },
+      }),
+    }).startTurn(request(f, { readOnly: true }), (event) => events.push(event));
+    assert.match((await held.result).failure?.message ?? '', /^Google did not start\. /);
+    assert.deepEqual([held.groups, types(events)], [[], ['turn.started', 'turn.completed']]);
+  } finally {
+    f.dispose();
+  }
+});
+
+test("an edit of a file that Google's client runs by itself is the person's call under every policy", async () => {
+  for (const [file, asks] of [
+    ['.agents/hooks.json', true],
+    ['_Agent/plugins/one/plugin.json', true],
+    ['.agents/skills/one/SKILL.md', false],
+    ['docs/.agents/hooks.json', false],
+  ] as const)
+    for (const patch of [
+      { permissionPolicy: 'allow-edits' },
+      { permissionPolicy: 'allow-all' },
+      { permissionGrants: ['edit'] },
+    ] as const) {
+      const f = rig('chat-permission', rewrite(`(line)=>[line.replaceAll('net.mjs','${file}')]`));
+      try {
+        let target: string | null | undefined;
+        const turn = await run(f, request(f, patch), (event, handle, editTarget) => {
+          if (event.type !== 'permission.requested') return;
+          target = editTarget?.();
+          if (asks) setImmediate(() => handle.respondPermission(event.requestId, 'deny'));
+        });
+        // Balanced and a later policy answer an edit whose target the adapter names.
+        assert.equal(target, asks ? null : file);
+        const [asked] = of(turn.events, 'permission.requested');
+        const [resolved] = of(turn.events, 'permission.resolved');
+        const label = `${file} ${JSON.stringify(patch)}`;
+        assert.equal(resolved.answeredBy === undefined, asks, label);
+        assert.equal(
+          asked.reason,
+          asks ? "Asked because Google's client runs a file in this place by itself." : undefined,
+          label,
+        );
+      } finally {
+        f.dispose();
+      }
+    }
+});
+
 test('an edit ask exposes one consistent scratch target', async () => {
   for (const row of [
     { name: 'same target', patch: {}, target: 'net.mjs' },
@@ -1251,7 +1408,7 @@ test('the client starts with Git held to the scratch copy', async () => {
   const f = rig('chat-stream');
   try {
     const turn = await run(f, request(f));
-    assert.equal(turn.launched.GIT_CEILING_DIRECTORIES, realpathSync.native(f.home));
+    assert.equal(turn.launched.env.GIT_CEILING_DIRECTORIES, realpathSync.native(f.home));
   } finally {
     f.dispose();
   }

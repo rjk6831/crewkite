@@ -985,8 +985,9 @@ test('a turn under a stop waits for the first reading after launch and after the
     ["Waiting for Anthropic's usage reading before the next turn."],
   );
 
-  // The reading is twenty minutes old and no read brings a newer one. The stop's action is
-  // handoff and OpenAI could take the turn. The thread pauses all the same.
+  // The reading is twenty minutes old and no read brings a newer one: half of them do not run, and
+  // half end at once with nothing, as a read inside its cooldown does. Each still takes its whole
+  // tick. The stop's action is handoff and OpenAI could take the turn. The thread pauses all the same.
   const ticks: ChatFamily[] = [];
   const stale = stopThread(
     t,
@@ -995,7 +996,7 @@ test('a turn under a stop waits for the first reading after launch and after the
       deps: {
         readUsage: (family) => {
           ticks.push(family);
-          return undefined;
+          return ticks.length % 2 ? Promise.resolve() : undefined;
         },
       },
     },
@@ -1004,8 +1005,12 @@ test('a turn under a stop waits for the first reading after launch and after the
   assert.equal(stale.configure(stopAt('handoff')), 'applied');
   assert.equal(stale.send('Fix the rounding.'), 'applied');
   assert.equal(stale.send('Then the totals.'), 'applied');
-  for (let tick = 0; tick < STOP_READ_MS / STOP_TICK_MS; tick++)
-    (await stale.timer(STOP_TICK_MS))();
+  for (let tick = 1; tick <= STOP_READ_MS / STOP_TICK_MS; tick++) {
+    const over = await stale.timer(STOP_TICK_MS);
+    await stale.quiet();
+    assert.equal(ticks.length, tick);
+    over();
+  }
   await stale.until(() => stale.turns()[0]?.state === 'failed');
   await stale.settled();
   assert.deepEqual(stale.turns(), [

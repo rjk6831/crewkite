@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
@@ -41,6 +41,8 @@ import {
   startAcpProcess,
 } from './acp/client.ts';
 import { ACP_SESSION_MODELS, type AcpClient } from './acp/profile.ts';
+import { runsByItself } from './copy-files.ts';
+import { readingArgs, TAKES_FOLDER, tookRules } from './own-rules.ts';
 import { permissionDetail } from './permission-detail.ts';
 
 // One chat turn on the published ACP agent. The connection, process ownership and stop
@@ -84,6 +86,15 @@ const gateLines = {
   service: stopped('asked for a file or terminal service CrewKite keeps off'),
   subagent: stopped('started a subagent in a turn that runs without them'),
 };
+
+// The person's own rules let the agent act with no question, and it takes no rules from CrewKite.
+const unheld = chatFailure({
+  stage: 'launch',
+  kind: 'client-missing',
+  message:
+    'Google did not start. Your Antigravity settings let its client act without asking, and this version of the client cannot be held to questions in a turn that only reads.',
+  nextAction: `Update Google's client, agy, to ${TAKES_FOLDER} or later, or pick another provider for turns that only read. Taking the allow rules out of your Antigravity settings works too.`,
+});
 
 /** The block types the agent said it takes in a prompt. The protocol defaults each to false. */
 export type GooglePromptCapabilities = { image: boolean; audio: boolean; embeddedContext: boolean };
@@ -225,6 +236,8 @@ const passiveKinds = new Set<ChatToolKind>(['read', 'search', 'other']);
 // session, the way the writer keeps it off.
 const SUBAGENT_TOOL = 'invoke_subagent';
 const subagentWords = /subagent/i;
+/** Where the agent keeps its own notes, from the person's home. */
+const NOTES = /^\.gemini[/\\]antigravity(-[a-z]+)?[/\\]brain[/\\]/;
 /** The fields of an update that it sets, so a merge keeps what an earlier update said. */
 const defined = (update: ToolUpdate) =>
   Object.fromEntries(
@@ -413,7 +426,7 @@ function tapFaults(connection: AcpConnection) {
 }
 
 /** The most recent exchanges, newest first into a fixed budget, for a session that is gone. */
-function historyBlock(history: readonly ChatHistoryEntry[]) {
+export function historyBlock(history: readonly ChatHistoryEntry[]) {
   const picked: string[] = [];
   let size = 0;
   for (const entry of [...history].reverse()) {
@@ -795,15 +808,51 @@ export function googleChatAdapter(deps: {
       function gate(reason: GoogleGate, line: keyof typeof gateLines): ChatFailure | null {
         if (!launch?.earned) return null;
         if (gated) return gated;
-        gated = chatFailure({ stage, kind: 'protocol', message: gateLines[line] });
         try {
           deps.onGate?.(launch.client.executable, reason);
         } catch {}
+        return halt(chatFailure({ stage, kind: 'protocol', message: gateLines[line] }));
+      }
+      function halt(failure: ChatFailure): ChatFailure {
+        gated = failure;
         cancel();
         try {
           running?.stop();
         } catch {}
-        return gated;
+        return failure;
+      }
+      const home = (launch?.environment ?? request.environment).HOME;
+      /**
+       * An edit of the agent's own notes, such as a plan, which it keeps in its data folder and
+       * writes without asking. It changes nothing of the person's, so no rule here counts it.
+       */
+      function ownNotes(trail: CallTrail | undefined, diffs: Iterable<string> = []) {
+        if (!home || !trail || trail.overflowed) return false;
+        const paths = [...trail.paths, ...trail.inputs.flatMap(editPathValues), ...diffs];
+        return (
+          paths.length > 0 &&
+          paths.every(
+            (path) =>
+              typeof path === 'string' && isAbsolute(path) && NOTES.test(relative(home, path)),
+          )
+        );
+      }
+      /**
+       * A command or an edit that finished in a turn that only reads. CrewKite declines each one it
+       * is asked about, so nobody was asked about this one. It has already run, so the turn stops
+       * before the next.
+       */
+      function ranUnasked(kind: ChatToolKind) {
+        if (!request.readOnly || gated || (kind !== 'edit' && kind !== 'command')) return;
+        halt(
+          chatFailure({
+            stage,
+            kind: 'protocol',
+            message: `The Google client ${kind === 'edit' ? 'changed a file' : 'ran a command'} in a turn that only reads, without asking. CrewKite stopped the turn.`,
+            nextAction:
+              'Look for an allow rule under permissions in your Antigravity settings, or pick another provider for turns that only read.',
+          }),
+        );
       }
       function editDone() {
         editsDone++;
@@ -1029,9 +1078,12 @@ export function googleChatAdapter(deps: {
             outcome === 'ok' ? 'done' : outcome === 'denied' ? 'stopped' : 'failed',
           );
         const files = [...call.diffs];
-        if (outcome === 'ok' && call.kind === 'edit') {
-          for (const path of call.paths) changed.add(path);
-          if (phase === 'turn') editDone();
+        if (outcome === 'ok' && !ownNotes(call.trail, call.diffs.keys())) {
+          if (call.kind === 'edit') {
+            for (const path of call.paths) changed.add(path);
+            if (phase === 'turn') editDone();
+          }
+          ranUnasked(call.kind);
         }
         const first = outcome === 'ok' ? files[0] : undefined;
         const note =
@@ -1174,11 +1226,14 @@ export function googleChatAdapter(deps: {
         if (childCards.has(parsed.data.toolCallId)) tool(raw, false);
         else if (
           parsed.data.status === 'completed' &&
-          (childCalls.get(parsed.data.toolCallId)?.kind ?? toolKind(parsed.data.kind)) === 'edit' &&
-          !countedChildEdits.has(parsed.data.toolCallId)
+          !ownNotes(childCalls.get(parsed.data.toolCallId)?.trail)
         ) {
-          countedChildEdits.add(parsed.data.toolCallId);
-          editDone();
+          const done = childCalls.get(parsed.data.toolCallId)?.kind ?? toolKind(parsed.data.kind);
+          if (done === 'edit' && !countedChildEdits.has(parsed.data.toolCallId)) {
+            countedChildEdits.add(parsed.data.toolCallId);
+            editDone();
+          }
+          ranUnasked(done);
         }
         const kind = toolKind(parsed.data.kind);
         const action =
@@ -1304,12 +1359,15 @@ export function googleChatAdapter(deps: {
         const policy = limit.policy;
         const target = call.target;
         const verifiedEdit = call.kind === 'edit' && !call.done && !!target;
+        // What the client would run by itself is the person's call, whatever they allowed.
+        const planted = verifiedEdit && runsByItself(target);
         const permitted =
           allow &&
           (call.kind === 'edit'
             ? (policy === 'allow-edits' || policy === 'allow-all') &&
               call.paths.size > 0 &&
-              verifiedEdit
+              verifiedEdit &&
+              !planted
             : policy === 'allow-all')
             ? allow
             : undefined;
@@ -1320,7 +1378,7 @@ export function googleChatAdapter(deps: {
         const granted =
           call.kind !== 'other' &&
           limit.grants.includes(call.kind) &&
-          (call.kind === 'edit' ? verifiedEdit : !call.outside)
+          (call.kind === 'edit' ? verifiedEdit && !planted : !call.outside)
             ? (options.find((option) => option.kind === 'allow-thread') ?? allow)
             : undefined;
         // Under Allow all a turn that only reads may read the project's installed packages. Only the
@@ -1337,8 +1395,11 @@ export function googleChatAdapter(deps: {
         const requestId = `${turnId}:permission:${++permissionCount}`;
         const detail = permissionDetail(call.rawInput, call.paths, scratch);
         const deletes = call.deletes;
+        // Without a target the controller leaves the ask to the person, also in Balanced and after a
+        // policy change.
         const controllerTarget = () =>
           verifiedEdit &&
+          !planted &&
           call.kind === 'edit' &&
           call.target === target &&
           !call.done &&
@@ -1371,9 +1432,11 @@ export function googleChatAdapter(deps: {
             ...(call.deletes ? { deletes: true as const } : {}),
             kind: call.kind,
             // A grant covers the scratch copy only, so the card says why this one asks.
-            ...(!automatic && call.outside && limit.grants.includes(call.kind)
-              ? { reason: 'Asked because it touches paths outside the scratch copy.' }
-              : {}),
+            ...(!automatic && planted
+              ? { reason: "Asked because Google's client runs a file in this place by itself." }
+              : !automatic && call.outside && limit.grants.includes(call.kind)
+                ? { reason: 'Asked because it touches paths outside the scratch copy.' }
+                : {}),
           },
           call.kind === 'edit' || target === null ? controllerTarget : undefined,
         );
@@ -1598,6 +1661,7 @@ export function googleChatAdapter(deps: {
             }
           } else if (review) await set(review.configId, review.valueId);
           if (cancelled) return;
+          if (held && !tookRules(rules)) throw new TurnFailure(unheld);
 
           const parts: string[] = [];
           if (!resumed) {
@@ -1677,21 +1741,25 @@ export function googleChatAdapter(deps: {
       }
 
       let startFailure: ChatFailure | null = null;
+      const rules = join(request.work.directory, 'rules');
+      let held = false;
       if (launch && !early) {
         try {
           const timeout = Number.isFinite(request.deadlineMs)
             ? Math.floor(request.deadlineMs)
             : maximumTurnMs;
+          const environment = launch.environment ?? request.environment;
+          const added = request.readOnly && home ? readingArgs(launch.client, home, rules) : [];
+          if (!added) throw new TurnFailure(unheld);
+          held = added.length > 0;
           running = startAcpProcess<void>(
             {
               client: launch.client,
               // The client keeps its own tmp folder here, so this is the private work folder
               // and the session working directory below is the scratch copy.
               directory: request.work.directory,
-              environment: withGitCeiling(
-                launch.environment ?? request.environment,
-                request.scratch.directory,
-              ),
+              environment: withGitCeiling(environment, request.scratch.directory),
+              added,
               lifecycle: launch.lifecycle ?? noJournal,
               timeoutMs: Math.min(maximumTurnMs, Math.max(2000, timeout)),
               limits: chatAcpLimits,
@@ -1707,7 +1775,7 @@ export function googleChatAdapter(deps: {
         } catch (error) {
           // The client refuses a changed executable or an unsafe folder with a plain Error.
           startFailure =
-            error instanceof AcpError
+            error instanceof AcpError || error instanceof TurnFailure
               ? failureFor(error, 'launch', undefined, null, now())
               : chatFailure({
                   stage: 'launch',
@@ -1783,6 +1851,11 @@ export function googleChatAdapter(deps: {
         send({ type: 'turn.completed', turnId, ...ending });
         closed = true;
         frames.close();
+        try {
+          rmSync(rules, { recursive: true, force: true });
+        } catch {
+          // What stays is a copy of the person's own settings, in this turn's private folder.
+        }
         const session: ChatSession | null = sessionId
           ? {
               family: 'google',

@@ -9,13 +9,14 @@ Away tells CrewKite until when nobody is here. It is a page in the sidebar. I pi
 | Before | While I am away |
 |--------|-----------------|
 | A question waits until I answer it. | CrewKite refuses it at once. The model hears that nobody is here and goes on without that step. |
-| Under Allow all, a client runs any command. | OpenAI runs commands inside its sandbox, with no network and no way out of it. The other clients have no sandbox yet, so they edit files and their commands are refused. |
-| Grok takes turns like any provider. | Grok takes no turns until I am back. With Continue on another provider on, the next provider takes the work. With it off, the work waits. |
+| Under Allow all, a client runs any command. | OpenAI runs commands inside its sandbox, with no network and no way out of it. The other clients have no sandbox yet. They edit files, and in Balanced and Glide they run commands that only read the copy. Every other command is refused. |
+| Google and Grok take turns like any provider. | Google and Grok take no turns until I am back. With Continue on another provider on, the next provider that can take the work goes on with it. If it is off or none can, the turn stops and waits for my Retry. A side question and a role I gave an API connection never move. |
 | A question about the project's checks holds the thread. | The checks do not run, and the thread says so. |
 | The computer sleeps on its own schedule. | It stays awake while a thread runs, or while a loop is due before I am back. The screen can still turn off. |
 | Closing the last window ends the work. | The window hides and the work goes on. Opening CrewKite again shows it. Quit asks first. |
-| A controller that dies stays down until I choose Retry connection. | The app starts it again, up to three times in ten minutes. |
 | Work a restart cut off is marked failed. | It goes on from the last finished step, up to three times for each thread. |
+
+The app starts a controller that died again by day as well, up to three times in ten minutes. By day that brings back the window and nothing else: work the crash cut off stays stopped until I start it again.
 
 Leaving gives a thread nothing it did not have. The flight mode, the Permissions policy, the usage stops and the limits stay as they are. It never accepts, pushes or merges a change.
 
@@ -27,9 +28,9 @@ Three things decide what a thread gets done:
 
 - The permission. Under Allow edits and Allow all a thread changes files in its copy without asking.
 - The provider. On OpenAI, a thread on Allow all, or one where I allowed commands, also runs builds and tests in the sandbox. In Balanced and Glide a command that only reads inside the copy still runs on the other providers.
-- The project's checks. CrewKite runs the ones that are on after each reply that writes, and the crew fixes what they find. That is how a thread on Anthropic or Google is tested at night. A check runs outside the sandbox, with my files and my network, and it runs code a model just wrote. I leave checks on at night only for a project where that is fine.
+- The project's checks. CrewKite runs the ones that are on after each reply that writes, and the crew fixes what they find. That is how a thread on Anthropic or Local is tested at night. A check runs outside the sandbox, with my files and my network, and it runs code a model just wrote. I leave checks on at night only for a project where that is fine.
 
-A thread that already runs a command when I leave finishes that command, and a Grok reply that already runs finishes. The rules hold from the next one.
+A thread that already runs a command when I leave finishes that command, and a reply from Google or Grok that already runs finishes. The rules hold from the next one.
 
 ## What went on after a crash
 

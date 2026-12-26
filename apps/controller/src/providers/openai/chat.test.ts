@@ -16,8 +16,8 @@
 //   {"id":3,"method":"account/rateLimits/read","params":{"supportsLunaReserve":false,"excludeResetCreditDetails":true}},
 //     with no params before 0.154.0
 //   {"id":4,"method":"config/read","params":{"includeLayers":false,"cwd":SCRATCH}}; the reply
-//     confirms approval_policy, sandbox_mode, web_search and features.plugins, and its
-//     config.mcp_servers names each configured server
+//     confirms approval_policy, sandbox_mode, web_search, features.plugins and that the copy is
+//     untrusted, and its config.mcp_servers names each configured server
 //   {"id":5,"method":"thread/start","params":{"model":M,"modelProvider":"openai","cwd":SCRATCH,"approvalPolicy":"untrusted"|"on-request"|"never","approvalsReviewer":"user","sandbox":"workspace-write","serviceTier":"default","developerInstructions":CONTEXT,"ephemeral":B}},
 //     where CONTEXT is CrewKite's framing for the turn, so TEXT below starts with the person's message
 //     where B is false only for a thread the controller resumes later (a writer outside a plan slice)
@@ -305,7 +305,15 @@ input.on('line', (line) => {
     for (const [key, setting] of Object.entries(given.settings ?? {}))
       if (key.startsWith('features.')) features[key.slice(9)] = setting;
       else config[key] = setting;
+    if (given.trust !== undefined) config.projects = given.trust;
     result = { config, origins: {} };
+    // A folder's own config.toml is a layer of its own, trusted or not. Codex 0.133.0 to 0.180.0.
+    if (value.params.includeLayers)
+      result.layers = [
+        { name: { type: 'sessionFlags' }, config },
+        ...(given.own ? [{ name: { type: 'project' }, config: given.own }] : []),
+        { name: { type: 'user' }, config: {} },
+      ];
   }
   send({ id: value.id, result });
   if (value.method === 'turn/start') play(scenario);
@@ -371,6 +379,10 @@ function turn(
       modalities?: string[];
       /** The servers config/read reports as configured. */
       mcp?: Record<string, unknown>;
+      /** What config/read reports of the copy's own config.toml. */
+      own?: Record<string, unknown>;
+      /** The folder trust config/read reports in place of what the launch set. */
+      trust?: Record<string, unknown> | null;
       /** A client that no longer has the thread, so thread/resume answers with an error. */
       lostThread?: boolean;
       /** The account/rateLimits/read result in place of the default. */
@@ -446,8 +458,13 @@ function turn(
         clientArgs.flatMap((arg, index) => {
           if (clientArgs[index - 1] !== '-c') return [];
           const [key, ...value] = arg.split('=');
+          // The folders' trust is a TOML table.
+          const text = value
+            .join('=')
+            .replaceAll('"={', '":{')
+            .replaceAll('"trust_level"=', '"trust_level":');
           try {
-            return [[key, JSON.parse(value.join('='))]];
+            return [[key, JSON.parse(text)]];
           } catch {
             return [];
           }
@@ -1095,7 +1112,7 @@ test('the next turn resumes the thread with its own approval policy and effort a
   // carry each turn's own policy.
   for (const run of [first, second]) {
     assert(run.args().includes('approval_policy="on-request"'));
-    assert(!run.args().some((arg) => arg.includes('untrusted')));
+    assert(!run.args().includes('approval_policy="untrusted"'));
   }
   assert.deepEqual(first.frames().slice(5), [
     { id: 5, method: 'thread/start', params: { ...settings, ephemeral: false } },
@@ -1162,7 +1179,7 @@ test('the next turn resumes the thread with its own approval policy and effort a
     assert.deepEqual(frames[4], {
       id: 4,
       method: 'config/read',
-      params: { includeLayers: false, cwd: run.scratch },
+      params: { includeLayers: !row.options.readOnly, cwd: run.scratch },
     });
     const opened = frames.find((frame) => frame.method === row.method);
     const {
@@ -1344,6 +1361,66 @@ test('a read-only turn runs under never, and an edit turn keeps its policy', asy
       row.sandbox && `sandbox_mode="${row.sandbox}"`,
     );
     assert(!run.args().includes('--strict-config'));
+  }
+});
+
+test('no turn lets the client load the .codex files in its copy', async () => {
+  // A thread that may write makes the client trust its folder, start the servers its config names
+  // and follow its command rules, all without a question. Seen with Codex 0.133.0 to 0.180.0.
+  for (const options of [
+    {},
+    { permissionPolicy: 'allow-edits' as const, confined: true },
+    { readOnly: true },
+  ]) {
+    const run = turn('reply', options);
+    assert.equal((await run.settled()).stopReason, 'done');
+    const folders = [...new Set([run.scratch, realpathSync(run.scratch)])].map(
+      (folder) => `${JSON.stringify(folder)}={"trust_level"="untrusted"}`,
+    );
+    assert(run.args().includes(`projects={${folders}}`), run.args().join(' '));
+    assert(!run.events.some((event) => event.type === 'provider.notice'));
+  }
+  // The reply is the proof. A client that trusts the copy anyway, leaves it out or answers with an
+  // error gets no thread.
+  const error = { code: -32603, message: 'cannot read' };
+  const refuse = { method: 'config/read', field: 'cwd', error };
+  const differs = /^Codex runs with projects = .*and CrewKite set projects = /;
+  for (const { said, ...detail } of [
+    { trust: { '/another': { trust_level: 'untrusted' } }, said: differs },
+    { trust: {}, said: differs },
+    { trust: null, said: differs },
+    { refuse, said: /^Codex did not answer config\/read, / },
+  ]) {
+    const run = turn('reply', { detail });
+    assert.match((await run.settled()).failure?.message ?? '', said);
+    assert(!run.frames().some((frame) => frame.method === 'thread/start'));
+  }
+});
+
+test('a turn that writes names the project servers its client does not start', async () => {
+  const session: NonNullable<ChatTurnRequest['session']> = {
+    family: 'openai',
+    sessionId: 'thread-9',
+    model: 'gpt-6.1-sol',
+    updatedAt: '2026-10-23T12:00:00.000Z',
+  };
+  const line = "OpenAI does not use this project's .codex/config.toml in CrewKite for now.";
+  const servers = `${line} It names servers that did not start: docs, tickets.`;
+  for (const [own, options, said] of [
+    [{ mcp_servers: { docs: {}, tickets: {} } }, {}, [servers, undefined]],
+    [{ mcp_servers: { docs: {}, tickets: {} } }, { session }, [servers, true]],
+    [{ model_verbosity: 'low' }, {}, [line, undefined]],
+    [{ model_verbosity: 'low' }, { readOnly: true }, null],
+    [undefined, {}, null],
+  ] as const) {
+    const run = turn('reply', { ...options, detail: { own } });
+    assert.equal((await run.settled()).stopReason, 'done');
+    assert.deepEqual(
+      run.events.flatMap((event) =>
+        event.type === 'provider.notice' ? [[event.message, event.trace]] : [],
+      ),
+      said ? [said] : [],
+    );
   }
 });
 

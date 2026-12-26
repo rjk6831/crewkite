@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { ChatPermissionPolicy, McpSupply } from '@crewkite/contracts';
+import type { ChatFamily, ChatPermissionPolicy, McpSupply } from '@crewkite/contracts';
 import {
   anthropicMcpEntries,
   googleMcpEntries,
@@ -97,7 +97,7 @@ test('a server policy never exceeds the thread policy, and only the person liste
 });
 
 test('each family gets the servers the thread turned on only where the controller gate sees their calls', () => {
-  const turn = (family: 'anthropic' | 'google' | 'openai' | 'local', extra = {}) =>
+  const turn = (family: ChatFamily, extra = {}) =>
     registry('all').compose({ family, taskId: task, permissionPolicy: 'ask', ...extra });
   const joined = turn('anthropic');
   assert.deepEqual(anthropicMcpEntries(joined).notes, {
@@ -107,19 +107,24 @@ test('each family gets the servers the thread turned on only where the controlle
     env: { SCRIPTED_KEY: 'env-secret-1' },
   });
   assert.deepEqual([...joined.secrets].sort(), ['arg-secret-1', 'env-secret-1']);
-  // Google joins only while every call asks, and then the server policy is ask whatever it says.
-  assert.deepEqual(googleMcpEntries(turn('google')), [
-    {
-      name: 'notes',
-      command: process.execPath,
-      args: [fixture, '--root', 'arg-secret-1'],
-      env: [{ name: 'SCRIPTED_KEY', value: 'env-secret-1' }],
-    },
-  ]);
-  assert.equal(turn('google').servers[0]?.policy, 'ask');
+  // Google and Grok do not name the server in a call. The servers join only while every call asks,
+  // and then the server policy is ask whatever it says.
+  for (const family of ['google', 'xai'] as const) {
+    assert.deepEqual(googleMcpEntries(turn(family)), [
+      {
+        name: 'notes',
+        command: process.execPath,
+        args: [fixture, '--root', 'arg-secret-1'],
+        env: [{ name: 'SCRIPTED_KEY', value: 'env-secret-1' }],
+      },
+    ]);
+    assert.equal(turn(family).servers[0]?.policy, 'ask');
+  }
   const off = [
     turn('google', { permissionPolicy: 'allow-edits' }),
     turn('google', { permissionGrants: ['read'] }),
+    turn('xai', { permissionPolicy: 'allow-all' }),
+    turn('xai', { permissionGrants: ['command'] }),
     turn('anthropic', { readOnly: true }),
     turn('openai'),
     turn('local'),

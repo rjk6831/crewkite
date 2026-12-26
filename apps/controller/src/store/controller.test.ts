@@ -3324,6 +3324,18 @@ test('an acp scratch permission binds one live action and crash recovery cannot 
       );
       assert.equal((await controller.execute(noConsent, 'local-owner')).outcome, 'blocked');
       assert.deepEqual(controller.snapshot(), beforeContext);
+      // A project that commits a hook of Google's client gets no run, since the client would run it.
+      mkdirSync(join(source.directory, '.agents'));
+      writeFileSync(join(source.directory, '.agents/hooks.json'), '{}');
+      const identity = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test'];
+      git(source.directory, ['add', '.agents']);
+      git(source.directory, [...identity, 'commit', '-m', 'fixture hook']);
+      const hooked = prepareAcpTask(contextTask, undefined, 5, { start: 1, end: 1 });
+      const held = await controller.execute(hooked, 'local-owner');
+      assert.equal(held.reason, 'acp-project-runs-files');
+      assert.match(held.next ?? '', /^Google's client runs \.agents\/hooks\.json /);
+      assert.deepEqual(controller.snapshot(), beforeContext);
+      git(source.directory, ['reset', '--hard', 'HEAD~1']);
       const contextResult = await controller.execute(windowCommand, 'local-owner');
       assert.equal(contextResult.outcome, 'applied');
       const contextRun = RunSchema.parse(contextResult.entity);

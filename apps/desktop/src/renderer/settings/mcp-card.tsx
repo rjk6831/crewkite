@@ -107,9 +107,9 @@ export function McpCard() {
         <p className="st-note">
           Every server is off. Turn one on for a thread from that thread's panel and pick how its
           calls are handled. The policy follows the thread's permissions and never goes past them.
-          Anthropic asks the controller about every call. Google takes the servers only while the
-          thread asks for everything. OpenAI and Local do not run them yet. Secret arguments and
-          variables are stored encrypted on this device and never shown again.
+          Anthropic asks the controller about every call. Google and Grok take the servers only
+          while the thread asks for everything. OpenAI and Local do not run them yet. Secret
+          arguments and variables are stored encrypted on this device and never shown again.
         </p>
         {!bridge && <p className="st-note">MCP servers need the desktop app.</p>}
         {state?.encrypted === false && <p className="st-note">{state.reason}</p>}

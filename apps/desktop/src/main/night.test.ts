@@ -102,6 +102,38 @@ test('the work ends, the computer sleeps, and one read is due at a time', async 
   assert.equal(on.timers.size, 0);
 });
 
+test('Quit asks the controller again, and an older reply never undoes a newer one', async () => {
+  const on = watch(read({}));
+  await on.night.refresh();
+  assert.equal(on.night.running(), 0);
+  on.says(read({ running: 1 }));
+  assert.equal(await on.night.runningNow(), 1, 'work that started since the last read counts');
+  on.says(null);
+  assert.equal(await on.night.runningNow(), null);
+
+  const replies: ((value: AwayRead) => void)[] = [];
+  const timers: (() => void)[] = [];
+  const holds: boolean[] = [];
+  const night = new NightWatch({
+    read: () => new Promise((resolve) => replies.push(resolve)),
+    hold: (value) => holds.push(value),
+    now: () => START,
+    schedule: (work) => {
+      timers.push(work);
+      return () => {};
+    },
+  });
+  const reads = [night.refresh(), night.refresh()];
+  replies[1]?.(read({ running: 1 }));
+  await reads[1];
+  replies[0]?.(read({ active: false }));
+  await reads[0];
+  assert.deepEqual([night.away(), night.running(), holds], [true, 1, [true]]);
+  const quit = night.runningNow();
+  timers.at(-1)?.();
+  assert.equal(await quit, null, 'a controller that hangs does not hold Quit');
+});
+
 test('a controller that keeps dying is started three times in ten minutes', () => {
   let now = 0;
   const revivals = new Revivals(() => now);

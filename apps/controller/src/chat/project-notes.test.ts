@@ -311,7 +311,7 @@ function chatHarness(
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
   const reply = [{ kind: 'text' as const, itemId: 'reply', chunks: ['Done.'] }];
-  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local'];
+  const families: ChatFamily[] = ['openai', 'anthropic', 'google', 'local', 'xai'];
   const adapters = new Map(
     families.map((family) => [
       family,
@@ -389,7 +389,7 @@ test('each family receives the notes with every turn, in its context or in the r
   const edited = ['Use pnpm, not npm.', 'The API base path is /v3.'];
   let notes: readonly string[] = original;
   const { send, adapters, families } = chatHarness(t, {}, () => notes);
-  // Rows: one thread visits each family in turn, so one set-up serves all four. A turn with no
+  // Rows: one thread visits each family in turn, so one set-up serves all five. A turn with no
   // session reads the notes in its system context. A resumed turn skips that context, so its
   // message carries the notes, and only when they differ from what the session last received.
   for (const family of families) {

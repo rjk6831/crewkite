@@ -296,6 +296,8 @@ test('the chat path still refuses a client file its group or other users can wri
     [file(0o755, uid, 10, false), folder(0o755), 'not-a-client'],
     // The OpenAI client inside the desktop app is a 298,723,264 byte build of 0.169.0-alpha.11.1.
     [file(0o755, uid, 298_723_264), folder(0o755), 'trusted', CLIENT_VERSIONS.openai.maximumBytes],
+    // Google's client for macOS is a 315,470,000 byte build in 1.6.4.
+    [file(0o755, uid, 315_470_000), folder(0o755), 'trusted', CLIENT_VERSIONS.google.maximumBytes],
   ] as const)
     assert.equal(
       clientFileTrust(stat, maximum, uid, parent),

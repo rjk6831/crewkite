@@ -1840,6 +1840,59 @@ test('a grant answers again only on the provider and sign-in it was given on', {
 // Local is dated like any other, or reads as not recorded when listing the copy passed its time
 // budget. A recipe's request keeps its recipe tag. No turn runs for the command, and a thread with
 // no saved session refuses it.
+test('a Grok thread keeps its conversation over a new session and is never told of thread tools', async (t) => {
+  const grok = createScriptedChatAdapter({
+    family: 'xai',
+    turns: ['One.', 'Two.', 'Three.', 'Four.', 'Five.'].map(textReply),
+  });
+  const google = createScriptedChatAdapter({ family: 'google', turns: [textReply('Looked.')] });
+  const on = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([
+      ['xai', grok],
+      ['google', google],
+    ]),
+  });
+  const say = async (text: string, choice: ChatModelSelection) => {
+    const done = turnReaches(on, 'done');
+    on.send(text, choice);
+    await done;
+  };
+  const other = { ...pick('xai'), model: 'xai-model-2' };
+  await say('Add a total.', pick('xai'));
+  await say('And the tax.', pick('xai'));
+  const [first, resumed] = grok.requests;
+  assert.equal(first.session, null);
+  assert.ok(resumed.session);
+  // A resumed session skips the instructions, so the writing rules travel with the message.
+  assert.notEqual(resumed.prompt, 'And the tax.');
+  assert.equal(stripTurnNotes(resumed.prompt), 'And the tax.');
+
+  // Another model and a compact each start a new session, and it reads the thread so far.
+  await say('Try the other model.', other);
+  assert.equal(grok.requests[2].session, null);
+  assert.match(grok.requests[2].prompt, /Reason: model changed in the composer\.$/m);
+  assert.match(grok.requests[2].prompt, /^Person \[instruction\]:\nAdd a total\.$/m);
+  on.store.transaction(() => on.service.compact({ taskId: on.taskId }));
+  await say('Round it.', other);
+  assert.equal(grok.requests[3].session, null);
+  assert.match(grok.requests[3].prompt, /^Person \[instruction\]:\nTry the other model\.$/m);
+
+  // Back from another provider, the session resumes and hears only what it missed.
+  await say('Have a look.', pick('google'));
+  await say('Go on.', other);
+  assert.ok(grok.requests[4].session);
+  assert.match(grok.requests[4].prompt, /^Person \[instruction\]:\nHave a look\.$/m);
+  assert.doesNotMatch(grok.requests[4].prompt, /Round it\./);
+
+  // Google gets the thread tools. Grok gets none, so nothing it reads names them.
+  assert.match(google.requests[0].prompt, /Thread tools are available/);
+  for (const request of grok.requests) {
+    assert.equal((request as unknown as ChatTurnRequest).threadTools, false);
+    assert.doesNotMatch(request.prompt, /thread_turn/);
+  }
+  assert.ok(on.read().messages.every((message) => !message.text.includes('Thread tools')));
+});
+
 test('/i-compact starts the next turn on the same provider in a new session from the brief and deletes nothing from the thread', {
   timeout: 30000,
 }, async (t) => {
@@ -4309,6 +4362,38 @@ test('a policy change leaves ambiguous and persistent-only asks with the person'
     for (const effect of effects) effect();
     await idle;
     assert.deepEqual(thread.read().thread.grants, []);
+  }
+});
+
+test('a policy change answers no call of a Google or Grok turn that carries my servers', async (t) => {
+  for (const family of ['google', 'xai'] as const) {
+    const adapter = editingAdapter(['command'], { command: 'npm i' }, family);
+    const mcp = new McpRegistry();
+    const thread = standalone(t, { mcp, adapters: new Map([[family, adapter]]) });
+    const { store, service, taskId } = thread;
+    t.after(() => service.close());
+    const server = { command: 'notes-server', args: [], secretArgs: [], env: {}, readTools: [] };
+    mcp.set({ servers: [{ name: 'notes', ...server }], threads: { [taskId]: { notes: 'ask' } } });
+    store.transaction(() =>
+      service.configure({ taskId, flightMode: 'manual', permissionPolicy: 'ask' }),
+    );
+    const parked = turnReaches(thread, 'waiting-permission');
+    const idle = settles(thread);
+    thread.send('Go.', pick(family));
+    const turn = await parked;
+    const effects: (() => void)[] = [];
+    store.transaction(() => service.configure({ taskId, permissionPolicy: 'allow-all' }, effects));
+    for (const effect of effects.splice(0)) effect();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(thread.read().turns[0].state, 'waiting-permission', family);
+    store.transaction(() =>
+      service.resolvePermission(
+        { taskId, turnId: turn.id, requestId: 'edit-1', choice: 'deny' },
+        effects,
+      ),
+    );
+    for (const effect of effects) effect();
+    await idle;
   }
 });
 

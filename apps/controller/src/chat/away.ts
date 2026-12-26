@@ -3,6 +3,7 @@ import {
   type AwayRecord,
   type AwayRefusal,
   type ChatFamily,
+  familyName,
   isAway,
   MAX_AWAY_LINES,
   MAX_AWAY_MS,
@@ -35,11 +36,11 @@ export const awayContext = (confined: boolean) =>
       : 'It also refuses commands, apart from some that only read, so edit with the file tools and leave the tests to the checks CrewKite runs after your reply.'
   } Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.`;
 
-/** Why a provider takes no turn while the person is away, or null. Grok does not take any yet. */
+/** Why a provider takes no turn while the person is away, or null. Google and Grok take none yet. */
 export const awayRefusal = (family: ChatFamily): { message: string; next: string } | null =>
-  family === 'xai'
+  family === 'google' || family === 'xai'
     ? {
-        message: 'Grok takes no turns while you are away.',
+        message: `${familyName[family]} takes no turns while you are away.`,
         next: 'Pick another provider, or go on when you are back.',
       }
     : null;
@@ -181,6 +182,15 @@ export class Away {
   /** The work that was cut off and has not gone on yet. */
   waiting(): AwayCarry[] {
     return this.current()?.carried.filter((entry) => entry.state === 'waiting') ?? [];
+  }
+
+  /**
+   * Threads whose entry still waits, also when the time away is over. A restart can come before
+   * the work went on, and then nothing but this entry knows of it.
+   */
+  unsettled(): string[] {
+    const waiting = this.record()?.carried.filter((entry) => entry.state === 'waiting') ?? [];
+    return waiting.map((entry) => entry.taskId);
   }
 
   /** The work goes on, or is held with the reason. The person may be back by now. */

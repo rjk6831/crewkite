@@ -1,4 +1,6 @@
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 
 // What CrewKite says to the OpenAI client and what it expects back, in one place. When a client
@@ -49,7 +51,26 @@ export function features(version: string | null | undefined): CodexFeatures {
 // know is ignored, so the reply to config/read is what proves a setting took (confirmSettings).
 // `--listen stdio://` is the default transport and the one spelling every build since 0.133
 // accepts; `--stdio` arrived later.
-export type LaunchSettings = Readonly<Record<string, string | boolean>>;
+type Trust = Readonly<Record<string, { trust_level: 'untrusted' }>>;
+export type LaunchSettings = Readonly<Record<string, string | boolean | Trust>>;
+
+/**
+ * The folder a client works in, held untrusted for this launch under its given and its real path.
+ * A thread that may write makes the client trust its folder by itself. From then on the folder's own `.codex` files count: a server
+ * in config.toml starts at once, as the person and outside the sandbox, and a rule file lets
+ * commands out of the sandbox without a question. A model can write those files and a project can
+ * commit them. Untrusted, the client loads none of them and asks for nothing. It also leaves out
+ * the folder's AGENTS.md, which CrewKite sends in the packet.
+ */
+export function untrustedFolder(folder: string): { projects: Trust } {
+  let real = folder;
+  try {
+    real = realpathSync(folder);
+  } catch {}
+  return {
+    projects: { [folder]: { trust_level: 'untrusted' }, [real]: { trust_level: 'untrusted' } },
+  };
+}
 
 export function launchSettings(
   directory: string,
@@ -58,6 +79,8 @@ export function launchSettings(
     /** Absent for a read-only chat turn: a sandbox mode would switch the client off profiles. */
     sandboxMode?: 'read-only' | 'workspace-write';
     subagents: boolean;
+    /** The folder a thread of this launch works in, when CrewKite does not own what it holds. */
+    folder?: string;
   },
 ): LaunchSettings {
   return {
@@ -75,15 +98,20 @@ export function launchSettings(
     'features.hooks': false,
     'features.multi_agent': options.subagents,
     log_dir: join(directory, 'logs'),
+    ...(options.folder ? untrustedFolder(options.folder) : {}),
   };
 }
 
+// An override's value is TOML. A folder's name goes inside the value, since the client splits the
+// key at every dot.
+const toml = (value: unknown): string =>
+  value && typeof value === 'object'
+    ? `{${Object.entries(value).map(([key, inner]) => `${JSON.stringify(key)}=${toml(inner)}`)}}`
+    : JSON.stringify(value);
+
 export function configArguments(settings: LaunchSettings, extra: readonly string[] = []) {
   return [
-    ...Object.entries(settings).flatMap(([key, value]) => [
-      '-c',
-      `${key}=${JSON.stringify(value)}`,
-    ]),
+    ...Object.entries(settings).flatMap(([key, value]) => ['-c', `${key}=${toml(value)}`]),
     ...extra,
   ];
 }
@@ -94,7 +122,28 @@ export function launchArguments(settings: LaunchSettings, extra: readonly string
 
 // The settings that decide what a turn may reach. A value that differs fails the turn. A key the
 // reply leaves out is one this build does not know, which the turn reports and survives.
-const CONFIRMED = ['approval_policy', 'sandbox_mode', 'web_search', 'features.plugins'] as const;
+const CONFIRMED = [
+  'approval_policy',
+  'sandbox_mode',
+  'web_search',
+  'features.plugins',
+  'projects',
+] as const;
+
+/**
+ * What the reply says of the launch's folder. The client's own config can name others. A reply that
+ * leaves the folder out counts as another value, so it ends the turn: every build since 0.133.0
+ * reports it, and a build that did not would load what the folder holds.
+ */
+function reportedTrust(projects: unknown, wanted: unknown) {
+  const levels = projects as Record<string, { trust_level?: unknown } | null> | null | undefined;
+  return Object.fromEntries(
+    Object.keys(wanted as Trust).map((folder) => [
+      folder,
+      { trust_level: levels?.[folder]?.trust_level },
+    ]),
+  );
+}
 
 export function confirmSettings(
   settings: LaunchSettings,
@@ -115,10 +164,10 @@ export function confirmSettings(
   const different: Array<{ key: string; value: string }> = [];
   for (const key of CONFIRMED) {
     if (!(key in settings)) continue;
-    const value = read(key);
+    const value = key === 'projects' ? reportedTrust(read(key), settings[key]) : read(key);
     if (value === undefined || value === null) missing.push(key);
-    else if (value !== settings[key])
-      different.push({ key, value: JSON.stringify(value).slice(0, 80) });
+    else if (!isDeepStrictEqual(value, settings[key]))
+      different.push({ key, value: JSON.stringify(value).slice(0, 200) });
   }
   return { missing, different };
 }
@@ -141,7 +190,16 @@ export const RATE_LIMITS_PARAMS = {
 } as const;
 export const rateLimitsParams = (codex: CodexFeatures) =>
   codex.rateLimitsParams ? RATE_LIMITS_PARAMS : null;
-export const configReadParams = (cwd: string) => ({ includeLayers: false, cwd });
+export const configReadParams = (cwd: string, includeLayers = false) => ({ includeLayers, cwd });
+/** What the folder's own config.toml says, in a config/read reply with layers. Trusted or not. */
+export function folderConfig(reply: unknown): Record<string, unknown> {
+  const layers = (reply as { layers?: unknown } | null)?.layers;
+  const own = (Array.isArray(layers) ? layers : []).find(
+    (layer: { name?: { type?: unknown } } | null) => layer?.name?.type === 'project',
+  )?.config;
+  return own && typeof own === 'object' ? own : {};
+}
+
 export const modelListParams = (limit: number, includeHidden: boolean, cursor?: string | null) => ({
   limit,
   includeHidden,

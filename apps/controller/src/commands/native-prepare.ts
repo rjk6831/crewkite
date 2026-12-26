@@ -34,6 +34,7 @@ import {
 import { defaultSchedule } from '../host/worker.ts';
 import { isAcpBundle, validateAcpSetupProof } from '../providers/google/acp/profile.ts';
 import { googleAcpTargetContext } from '../providers/google/acp/writer.ts';
+import { runsOnOpen } from '../providers/google/copy-files.ts';
 import { captureContext } from '../providers/google/native-extension/connector.ts';
 import {
   type LocalStart,
@@ -110,6 +111,13 @@ export class NativePrepareCommands {
         new TextDecoder('utf-8', { fatal: true }).decode(target.content).includes('\0')
       )
         throw Error('ACP target is unavailable.');
+      const own = files.find((file) => runsOnOpen(file.path));
+      if (own)
+        return {
+          outcome: 'blocked',
+          reason: 'acp-project-runs-files',
+          next: `Google's client runs ${own.path} with no question, and CrewKite cannot ask you about it yet. Pick another provider for this project.`,
+        };
       if (input.contextLines)
         googleAcpTargetContext(target.content.toString('utf8'), input.contextLines);
       const policy = PolicySchema.parse(input.policy);

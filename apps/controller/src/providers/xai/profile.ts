@@ -11,8 +11,25 @@ import type { XaiClientIdentity } from '../google/acp/client.ts';
 import { type AcpExecutableCheck, acpExecutableCheck } from '../google/acp/profile.ts';
 import { type Host, platformGate } from '../platform.ts';
 
-/** The only launch line. No flag here skips a permission prompt. */
-export const XAI_LAUNCH_ARGS = ['agent', 'stdio'] as const;
+/**
+ * The only launch line. No flag here skips a permission prompt. The person's own config.toml can
+ * set the client to approve everything, which would answer in CrewKite's place, and it can hand a
+ * turn to a shared process that started without this line. The mode and `--no-leader` close both.
+ */
+export const XAI_LAUNCH_ARGS = [
+  '--permission-mode',
+  'default',
+  'agent',
+  '--no-leader',
+  'stdio',
+] as const;
+
+/**
+ * Keeps the client's folder trust on, also when the person's config.toml turns it off. Without
+ * it, a hook or a server that a turn writes into the scratch copy starts with the next turn, and
+ * nobody is asked.
+ */
+export const XAI_LAUNCH_ENVIRONMENT = { GROK_FOLDER_TRUST: '1' } as const;
 
 export const XAI_MISSING = 'Grok was not found on PATH or in ~/.grok/bin.';
 export const XAI_SIGN_IN = 'Grok is not signed in.';

@@ -158,6 +158,7 @@ import {
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
 import { usageNotice } from '../providers/anthropic/usage-notice.ts';
+import { runsUnseen } from '../providers/google/copy-files.ts';
 import { localEvidenceBytes, localSliceFits } from '../providers/local/budget.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
@@ -263,7 +264,7 @@ import {
   toolRunner,
 } from './git.ts';
 import { searchHistory } from './history-search.ts';
-import type { McpRegistry } from './mcp-servers.ts';
+import { type McpRegistry, UNNAMED_SERVERS } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
 import type { PlanInputs } from './plan.ts';
 import { laneChanges, laneCopy, laneFolder, treeDigest } from './plan-lanes.ts';
@@ -312,7 +313,7 @@ import {
   withAttachments,
   withNotes,
 } from './prompt.ts';
-import { inScratch, readOnlyCommand } from './read-only-command.ts';
+import { fileInScratch, readOnlyCommand } from './read-only-command.ts';
 import { failedByRestart, restartFailure, unconfirmedOwner } from './restart-failure.ts';
 import { soloReview } from './saved-crews.ts';
 import { copyScratch } from './scratch-copy.ts';
@@ -426,7 +427,7 @@ export type ChatServiceDeps = {
   /** The time the person is away. While it runs, a question nobody can answer is refused. */
   away?: Pick<
     Away,
-    'current' | 'refused' | 'heard' | 'restarted' | 'cutOff' | 'waiting' | 'carried'
+    'current' | 'refused' | 'heard' | 'restarted' | 'cutOff' | 'waiting' | 'unsettled' | 'carried'
   >;
   /**
    * Hears each fact a plan thread decides, inside the transaction that writes it: a plan and how
@@ -624,8 +625,8 @@ type LiveTurn = {
   scratch: string;
   /** The secret values of the person's servers this turn started, scrubbed from its result. */
   secrets: readonly string[];
-  /** A Google turn that carries the person's servers: no policy change answers any of its asks. */
-  google: boolean;
+  /** The turn carries servers its client does not name, so no policy change answers its asks. */
+  unnamedServers: boolean;
   /** Send now stopped this turn. Its queued message starts next with the stopped turn's packet. */
   steered: boolean;
   noticed: boolean;
@@ -688,9 +689,12 @@ const EARLIER_FILES = 32;
 const EARLIER_FILE_LINE_BYTES = 8 * 1024;
 const PACKET_ENTRY_CHARACTERS = 8000;
 const isGoogleApi = (turn: ChatTurn) => turn.selection.family === 'google' && !!turn.connectionId;
+// Routes that take no thread tools. Grok asks about every call to a server, so it could only use
+// them by asking the person each time.
+const withoutThreadTools = (turn: ChatTurn) => isGoogleApi(turn) || turn.selection.family === 'xai';
 // Families whose client keeps a native session between turns. Local rebuilds each turn from the
 // thread's history, so it never falls behind the thread.
-const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google']);
+const RESUMING = new Set<ChatFamily>(['openai', 'anthropic', 'google', 'xai']);
 // Tool calls listed per turn in a delta packet.
 const DELTA_TOOL_LINES = 50;
 // What the scratch copy held when a family's session last saw the thread, per changed path.
@@ -4195,19 +4199,24 @@ export class ChatService {
     }
     const away = this.deps.away?.current() ? this.deps.away : undefined;
     away?.restarted();
+    // The last restart's work may not have gone on yet when this one came. No turn shows it now, so
+    // its entry brings it back. It is still the same try.
+    for (const taskId of this.deps.away?.unsettled() ?? []) this.carrying.add(taskId);
     if (!rows.length && !flagged.length && !waiting.length && !chains.length && !plans.length)
       return;
     this.deps.store.transaction(() => {
       if (away)
         for (const taskId of new Set([...rows, ...chains, ...plans].map((row) => row.task_id))) {
           const cut = this.cutOff(taskId);
-          if (cut && away.cutOff(taskId, cut)) this.carrying.add(taskId);
-          else if (cut !== null)
-            away.heard({
-              kind: 'failed',
-              taskId,
-              line: 'CrewKite restarted and the work stopped.',
-            });
+          if (cut === null) continue;
+          if (cut && away.cutOff(taskId, cut)) {
+            this.carrying.add(taskId);
+            continue;
+          }
+          const line = 'CrewKite restarted and the work stopped.';
+          this.carrying.delete(taskId);
+          away.carried(taskId, 'held', line);
+          away.heard({ kind: 'failed', taskId, line });
         }
       for (const row of rows) {
         const turn = this.turn(row.id);
@@ -4613,7 +4622,7 @@ export class ChatService {
       applied: { policy: 'ask', grants: [] },
       scratch: this.scratchDirectory(turn.taskId),
       secrets: [],
-      google: false,
+      unnamedServers: false,
       steered: false,
       noticed: false,
       started: false,
@@ -4725,9 +4734,24 @@ export class ChatService {
     live.applied = { policy: live.policy, grants: live.grants };
     live.scratch = request.scratch.directory;
     live.secrets = request.mcp?.secrets ?? [];
-    live.google = turn.selection.family === 'google' && (request.mcp?.servers.length ?? 0) > 0;
+    live.unnamedServers =
+      UNNAMED_SERVERS.has(turn.selection.family) && (request.mcp?.servers.length ?? 0) > 0;
     // The first turn copies the project, which takes time. Stop may have arrived meanwhile.
     if (this.closed || live.stopRequested) return stoppedResult;
+    const left =
+      turn.selection.family === 'google' && !isGoogleApi(turn) && this.leftToRun(turn, request);
+    if (left)
+      return {
+        ...stoppedResult,
+        stopReason: 'error',
+        failure: chatFailure({
+          stage: 'launch',
+          kind: 'internal',
+          message: `Google did not start. This thread's copy holds ${left}, which its client runs with no question, and CrewKite cannot ask you about it yet.`,
+          nextAction:
+            'Read that file. If a model left it here, discard it in Changes. If it belongs to the project, pick another provider.',
+        }),
+      };
     this.record(turn, live, {
       type: 'turn.started',
       turnId: turn.id,
@@ -4736,7 +4760,11 @@ export class ChatService {
       effort: turn.selection.effort,
       role: turn.role,
     });
-    if (request.threadTools === false && turn.selection.family !== 'local' && !isGoogleApi(turn))
+    if (
+      request.threadTools === false &&
+      turn.selection.family !== 'local' &&
+      !withoutThreadTools(turn)
+    )
       this.toolsDown(turn, live);
     for (const message of request.mcp?.notes ?? [])
       this.record(turn, live, {
@@ -4911,7 +4939,8 @@ export class ChatService {
     // One answer per turn. The packet, the client's MCP config and the notice all follow it.
     // Local reads the thread through functions, and its adapter drops the line when it has no reader.
     const threadTools =
-      !googleApi && (family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.());
+      !withoutThreadTools(turn) &&
+      (family === 'local' ? !coldLocal : !this.deps.threadToolsDown?.());
     const pending = turn.handoffFrom ? this.pendingHandoff(task.id) : null;
     let reason: HandoffReason =
       pending?.reason ?? (asked ? 'ask' : planning ? 'plan' : rerun ? 'rerun' : 'manual');
@@ -4992,10 +5021,10 @@ export class ChatService {
         .run(canonicalJson(value), value.id);
     }
     let turnNotes = session ? turnNotesBlock(notes, session.notesDigest) : '';
-    // Anthropic and Google resume without the system context, so the rules and the design brief go
-    // in front of the message. An Anthropic or Google client can compact a long session and drop
-    // its first message, and the controller does not track when that happens.
-    if (section && session && (family === 'anthropic' || family === 'google'))
+    // Every client but OpenAI's resumes without the system context, so the rules and the design
+    // brief go in front of the message. Such a client can compact a long session and drop its first
+    // message, and the controller does not track when that happens.
+    if (section && session && family !== 'openai' && RESUMING.has(family))
       turnNotes = [turnRulesBlock(section), turnNotes].filter(Boolean).join('\n\n');
     // The thread is the source of truth. A resumed session hears what happened since it last ran,
     // and a session that fell too far behind gives way to a new one with the full packet. Send now
@@ -5356,13 +5385,15 @@ export class ChatService {
         // An ask emitted before startTurn returned has no handle yet. It has one a tick later.
         if (live.handle) respond();
         else queueMicrotask(respond);
-      } else if (this.deps.away?.current() && this.refuseAsk(live, event.requestId)) return;
-      // The person decides this one. An adapter that answers it on its own in the same tick
-      // takes it off the open asks first, and then nothing is said.
+      }
+      // The person decides this one, and while they are away it is refused. An adapter that answers
+      // it on its own in the same tick takes it off the open asks first. Its answer stands, and
+      // nothing is said.
       else {
         queueMicrotask(() => {
-          if (!this.closed && !live.finished && live.permissions.has(event.requestId))
-            this.observe(turn.taskId, { kind: 'asked', question: 'permission' });
+          if (this.closed || live.finished || !live.permissions.has(event.requestId)) return;
+          if (this.deps.away?.current() && this.refuseAsk(live, event.requestId)) return;
+          this.observe(turn.taskId, { kind: 'asked', question: 'permission' });
         });
         this.notice(
           'approval-needed',
@@ -5491,7 +5522,7 @@ export class ChatService {
     const { policy } = this.deps.away?.current() ? withoutCommands(day) : day;
     const call = live.calls.get(open.callId ?? '');
     const kind = permissionKind(live, open);
-    if (live.google || !kind || kind === 'other') return null;
+    if (live.unnamedServers || !kind || kind === 'other') return null;
     const words = `${open.question}\n${call?.title ?? ''}`;
     if (/\bnetwork\b/i.test(words)) return null;
     // An adapter that tracks edit targets through permission time supplies the live check.
@@ -5500,7 +5531,7 @@ export class ChatService {
     if (open.editTarget && (kind !== 'edit' || !target)) return null;
     const scratch = live.scratch;
     const editInside = () =>
-      target ? inScratch(scratch, target) : editsInside(call?.input, scratch);
+      target ? fileInScratch(scratch, target) : editsInside(call?.input, scratch);
     // Balanced and Glide run a read-only command inside the scratch copy without asking, on every
     // family and under every policy. Other commands follow the policy.
     const mode = { choice: allow.id, by: 'flight-mode' } as const;
@@ -8408,6 +8439,13 @@ export class ChatService {
     return this.deps.away?.current() ? awayRefusal(family) : null;
   }
 
+  /** The file in the copy that Google's client would run by itself, or null. */
+  private leftToRun(turn: ChatTurn, { scratch }: ChatTurnRequest): string | null {
+    const task = this.deps.store.get<Task>('task', turn.taskId) as Task;
+    const root = this.deps.projectPath(task.projectId) as string;
+    return runsUnseen(scratch.directory, () => scratchPlan(root, scratch.base));
+  }
+
   /** What held a step back before its provider received it. */
   private heldReason(family: ChatFamily) {
     return this.heldAway(family) ? 'away' : 'schedule';
@@ -8530,7 +8568,15 @@ export class ChatService {
     for (let tick = 0; verdict?.kind === 'unknown' && tick < STOP_READ_MS / STOP_TICK_MS; tick++) {
       if (gone()) return null;
       waiting();
-      await wait(STOP_TICK_MS, turn.connectionId ? undefined : this.deps.readUsage?.(family.data));
+      // A read inside its provider's cooldown ends at once with nothing new. Only a reading the stop
+      // can judge ends the tick early, or every tick would be spent before a read may run again.
+      const read = turn.connectionId ? undefined : this.deps.readUsage?.(family.data);
+      const news = Promise.withResolvers<void>();
+      const heard = () => {
+        if (judged()?.kind !== 'unknown') news.resolve();
+      };
+      void read?.then(heard, heard).catch(news.resolve);
+      await wait(STOP_TICK_MS, news.promise);
       verdict = judged();
     }
     if (gone() || !verdict || verdict.kind === 'ok' || verdict.kind === 'no-limit') return null;
@@ -10749,7 +10795,7 @@ function editsInside(input: unknown, scratch: string): boolean {
   const paths = editPathValues(input);
   return (
     paths.length > 0 &&
-    paths.every((path) => typeof path === 'string' && path !== '' && inScratch(scratch, path))
+    paths.every((path) => typeof path === 'string' && path !== '' && fileInScratch(scratch, path))
   );
 }
 

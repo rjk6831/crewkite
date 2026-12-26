@@ -6,6 +6,8 @@ import type { AwayRead } from '@crewkite/contracts';
 
 /** How often the app asks the controller whether the person is away and what still runs. */
 const READ_EVERY_MS = 60_000;
+/** How long Quit waits for the controller to say what runs. */
+const QUIT_READ_MS = 2000;
 
 type Schedule = (work: () => void, milliseconds: number) => () => void;
 const schedule: Schedule = (work, milliseconds) => {
@@ -30,6 +32,8 @@ export class NightWatch {
   private holding = false;
   private cancel: () => void = () => {};
   private stopped = false;
+  private asked = 0;
+  private answered = 0;
 
   constructor(deps: NightDeps) {
     this.deps = deps;
@@ -46,15 +50,37 @@ export class NightWatch {
     return this.last?.work.running ?? 0;
   }
 
-  /** Reads now and then every minute. A read that fails keeps what the last one said. */
-  async refresh(): Promise<void> {
+  /**
+   * What runs, asked again because the person quits: work can have started since the last read.
+   * Null when the controller does not answer in time.
+   */
+  async runningNow(): Promise<number | null> {
+    const late = Promise.withResolvers<false>();
+    const cancel = (this.deps.schedule ?? schedule)(() => late.resolve(false), QUIT_READ_MS);
+    const read = await Promise.race([this.refresh(), late.promise]);
+    cancel();
+    return read ? this.running() : null;
+  }
+
+  /**
+   * Reads now and then every minute, and says whether the controller answered. A read that fails
+   * keeps what the last one said.
+   */
+  async refresh(): Promise<boolean> {
+    this.asked += 1;
+    const turn = this.asked;
     const read = await this.deps.read().catch(() => null);
-    if (this.stopped) return;
-    if (read) this.last = read;
+    if (this.stopped) return false;
+    // Replies can arrive out of order. An older one must not undo what a later one said.
+    if (read && turn > this.answered) {
+      this.last = read;
+      this.answered = turn;
+    }
     this.hold(this.away() && this.wants());
     // Two reads can overlap, and only one next read is due.
     this.cancel();
     this.cancel = (this.deps.schedule ?? schedule)(() => void this.refresh(), READ_EVERY_MS);
+    return read !== null;
   }
 
   stop() {

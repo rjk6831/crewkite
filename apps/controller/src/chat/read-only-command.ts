@@ -91,6 +91,19 @@ export function inScratch(scratch: string, path: string): boolean {
 }
 
 /**
+ * Space, a quote or a mark nobody sees at either end of a path. Grok's client drops these before it
+ * opens the file, so what looks like a folder named with a space here is a full path there.
+ */
+const TRIMMED = /^[\s\p{C}\p{Z}"']|[\s\p{C}\p{Z}"']$/u;
+
+/**
+ * Whether the file a client's tool names stays in the scratch copy. A path the client could trim
+ * counts as outside. A shell opens the name as it is written, so commands use inScratch alone.
+ */
+export const fileInScratch = (scratch: string, path: string): boolean =>
+  !TRIMMED.test(path) && inScratch(scratch, path);
+
+/**
  * Every spelling of a path an argument can carry: the word, each part around `=`, all that follows
  * the first `=`, and the tail after a short flag written together with its value, such as
  * `-f/etc/passwd`. A word with a leading dash counts too, since after `--` it is a file.
@@ -337,12 +350,32 @@ const namesFolder = ({ text, pattern }: Word, folder: string): boolean =>
     statSync(resolve(folder, part), { throwIfNoEntry: false })?.isDirectory(),
   );
 
+const GIT_PART = /(?:^|[\\/=!])\.git(?:[\\/]|$)/;
+const LEADS_AWAY = /(?:^|[\\/])\.\.(?:[\\/]|$)|^[\\/~]|^[a-z]:/i;
+
+/**
+ * Whether a word only keeps `.git` in or out of a search: the path find compares names with, or a
+ * glob that tells rg or grep what to skip. It opens nothing. After a flag that takes a file the
+ * same word would be a path, so one that is on disk or leads up or away does not count.
+ */
+function filtersGit(program: string, words: readonly string[], at: number, folder: string) {
+  const word = words[at];
+  const before = words[at - 1] ?? '';
+  if (!GIT_PART.test(word) || LEADS_AWAY.test(word) || VARIABLE.test(word)) return false;
+  const filter =
+    (program === 'find' && /^-i?(?:path|wholename)$/.test(before)) ||
+    (program === 'rg' && /^(?:-g|--i?glob=)!/.test(word)) ||
+    (program === 'rg' && /^(?:-g|--i?glob=?)$/.test(before) && word.startsWith('!')) ||
+    (program === 'grep' && /^--exclude(?:-dir)?=/.test(word));
+  return filter && !existsSync(resolve(folder, word));
+}
+
 /**
  * The paths a command line names outside the scratch copy, in any command it runs, so a turn
  * that runs commands without a question can be stopped when one reaches past the copy. Program
  * names are left out, and so is a word that names no path: one with no slash that is not `~`
- * or `..`. Quotes are taken off, every part goes through the copy rules, and a path through a
- * variable counts as outside.
+ * or `..`, or one that only keeps `.git` in or out of a search. Quotes are taken off, every part
+ * goes through the copy rules, and a path through a variable counts as outside.
  */
 export function outsidePaths(input: unknown, scratch: string): string[] {
   const call = commandOf(input);
@@ -356,9 +389,11 @@ export function outsidePaths(input: unknown, scratch: string): string[] {
   if (commands?.every(([program]) => SCRATCH_PROGRAMS.has(program.text))) {
     for (const [program, ...words] of commands) {
       const text = textAt(program.text, words);
-      for (const [at, { text: word }] of words.entries())
+      const texts = words.map((word) => word.text);
+      for (const [at, { text: word, pattern }] of words.entries())
         if (at !== text && (NAMES_PATH.test(word) || word === '..'))
-          if (!wordInside(word, scratch, folder)) found.add(word);
+          if (pattern || !filtersGit(program.text, texts, at, folder))
+            if (!wordInside(word, scratch, folder)) found.add(word);
     }
     return [...found];
   }
@@ -372,11 +407,14 @@ export function outsidePaths(input: unknown, scratch: string): string[] {
         visit(rest.slice(1).join(' '));
         continue;
       }
-      for (const word of rest) {
+      for (const [at, word] of rest.entries()) {
         if (word.includes(' ')) {
           visit(word);
           continue;
         }
+        // Outside quotes the shell would put file names where a pattern stands.
+        const pattern = PATTERN_MARK.test(word) && !/^["']/.test(words[at + 1]);
+        if (!pattern && filtersGit(name, rest, at, folder)) continue;
         const path = NAMES_PATH.test(word) || word.startsWith('~') || word === '..';
         // A variable can name any folder, so a path through one counts as outside.
         if (path && (VARIABLE.test(word) || !wordInside(word, scratch, folder))) found.add(word);

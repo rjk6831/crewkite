@@ -809,6 +809,7 @@ export function awayFor() {
     restarted: () => away.restarted(),
     cutOff: (...args) => away.cutOff(...args),
     waiting: () => away.waiting(),
+    unsettled: () => away.unsettled(),
     carried: (...args) => away.carried(...args),
   };
   const until = (hours: number) =>

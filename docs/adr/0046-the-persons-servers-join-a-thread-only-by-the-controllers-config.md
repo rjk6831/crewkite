@@ -47,3 +47,7 @@ I put the secrets in the same store as the Local token because the reasoning in 
 - Google turns on a thread that allows anything do not get my servers, and OpenAI turns never do. The card and the trace say so. Using them there needs a client that sends the approval to the controller, and a new record.
 - A call that I approve with allow for this thread names the one tool for the rest of that turn, as for every other tool.
 - Fixtures cover the Anthropic config, the Google entries and the policy rules. No live run of any client against a real server is on record.
+
+## Amendment, 2026-12-25
+
+Grok joined after this record and speaks the same protocol as Google, so it does not name the server in a call either. The Google rule holds for Grok: my servers join its turn only while the thread policy is ask and grants no kind, and a policy change in the middle of such a turn answers no call.

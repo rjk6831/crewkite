@@ -56,3 +56,16 @@ The Decision says every other MCP source stays off. For Google it does not. Goog
 The reason is the transport. The ACP agent owns its settings and reads them itself, and a session offers no way to turn them off from the controller. I accept that a Google turn can reach tools nobody chose for it, and I keep Google turns under the thread's permission policy. A set of servers that CrewKite can enforce for Google needs a new record.
 
 A turn that runs without the thread tools gets a packet that does not name them. The controller decides once per turn. The packet line, the MCP config handed to the client and the notice in the thread all follow that one answer.
+
+## Amendment, 2026-12-26
+
+The amendment above keeps Google turns under the thread's permission policy. That holds only for what the agent asks. Its own settings can allow a command, an edit or a tool with no question, and it runs the hooks and starts the servers it finds in four folders at the top of the copy.
+
+I decided four things:
+
+- Google does not start on a copy that holds such a file, whoever put it there. CrewKite cannot ask about one yet. A project that commits its own Google hooks or servers waits until it can, and I want that back soon.
+- Google's edit of such a file asks me under every policy, because its client takes a new hook in the same turn once the model starts a subagent.
+- A turn that only reads runs on CrewKite's rules when my own would let something by, and does not start on a client that cannot take them.
+- On a turn that writes, the rules in my own settings stand, because I wrote them.
+
+I looked at three other ways. Leaving the agent's tools out through `disabledTools` does nothing in the real client. Asking before each write of such a file is not enough alone, since a command, a merge or another provider can put it there. Watching the turn and stopping it comes after the first call has run, so it stays only as the last net. [Google's own rules and files](../providers.md#googles-own-rules-and-files) has the details.

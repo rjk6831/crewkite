@@ -319,9 +319,9 @@ The size rule lives in a pure function, so one table in `packages/contracts/src/
 
 The store claims run on real SQLite in `apps/controller/src/chat/project-notes.test.ts`. A restart keeps the list, ordering is created time then id, an edit keeps its note in place, and the cap and count limits hold per project with a refusal reason for each case.
 
-The packet claims run in the same file. Notes reach all four families. A new session reads them in its system context, and a resumed session gets them in front of its message only when they differ from the hash of the notes that session last received. One table sends six turns to each family: the first turn reads the notes in its context, two resumed turns with unchanged notes send none, an edited note goes again and goes once, and removing every note tells the session so. Another table checks the block for a session that held other notes, none, or was saved before notes existed. A resumed turn counts the block against the 96 KiB packet cap, so a 90 KiB reply from another family plus a changed 16 KiB list still fits. The notes and the instruction files share 64 KiB, with the notes capped at 16 KiB, so the instruction files keep at least 48 KiB. The adapter tests already prove each family sends its system context on a new session, so these tables stop at the request the controller builds.
+The packet claims run in the same file. Notes reach all five families. A new session reads them in its system context, and a resumed session gets them in front of its message only when they differ from the hash of the notes that session last received. One table sends six turns to each family: the first turn reads the notes in its context, two resumed turns with unchanged notes send none, an edited note goes again and goes once, and removing every note tells the session so. Another table checks the block for a session that held other notes, none, or was saved before notes existed. A resumed turn counts the block against the 96 KiB packet cap, so a 90 KiB reply from another family plus a changed 16 KiB list still fits. The notes and the instruction files share 64 KiB, with the notes capped at 16 KiB, so the instruction files keep at least 48 KiB. The adapter tests prove each family sends its system context on a new session, so these tables stop at the request the controller builds.
 
-When a resume fails and a new session starts, the notes block is taken out of the message because the new session reads the notes in its system context. One row each in `apps/controller/src/providers/openai/chat.test.ts` and `apps/controller/src/providers/google/chat.test.ts` covers this.
+When a resume fails and a new session starts, the notes block is taken out of the message because the new session reads the notes in its system context. One row each in `apps/controller/src/providers/openai/chat.test.ts`, `apps/controller/src/providers/google/chat.test.ts` and `apps/controller/src/providers/xai/turn.test.ts` covers this.
 
 The command line claim in `apps/cli/src/chat/notes.test.ts` drives list, add and remove through a real controller socket and checks each refusal sentence and exit status. A change answers with the project and its byte count, and the command line reads the list again.
 
@@ -856,11 +856,25 @@ The scripted Google and Grok peers then ask on a turn that only reads. The packa
 
 These are scripted peers. No live Google or Grok review has run under this rule. A folder swapped for a link between the check and the client's read is not covered.
 
+## What Google's client does without asking (2026-12-26)
+
+- `providers/google/own-rules.test.ts` puts allow rules in each of the person's three files. A turn that only reads gets CrewKite's rules, and a client that takes none does not start.
+- `providers/google/chat.test.ts` and `subagents.test.ts` play a scripted agent whose edit or command finishes with no question. A turn that only reads stops and names what ran. A turn that writes goes on. The client's own notes count for neither. An agent that reads its settings somewhere else gets no prompt. An edit of a hook, a server file or a plugin asks under every policy.
+- `providers/google/copy-files.test.ts` puts such files in a real folder: new, committed, changed, removed and behind a link. Then an OpenAI turn leaves a hook in a thread's copy. Google does not start on it, also after an Accept, and OpenAI does.
+
+The scripted agent follows what Google's client 1.6.4 did on Linux, offline. A file that changes between the check and the agent's own read is not covered.
+
+## Grok's own settings (2026-12-26)
+
+`providers/xai/chat.test.ts` checks the words and the environment the client starts with. The scripted peer does not act on them. What they do was tried by hand with the real client, 1.0.90 to 1.0.120, on Linux, offline. Not tried: macOS and a real sign-in.
+
+`providers/xai/turn.test.ts` has the peer ask for an edit behind a space, which goes to the person under every policy. The list of characters in `chat/read-only-command.test.ts` comes from a run of the real client 1.0.120 over 95 spellings of a path outside the copy. The clients of Google (1.6.4) and Anthropic (2.1.358) name the file they open in the question, so the same run found nothing there.
+
 ## Threads left running (2026-12-25)
 
 These tests protect what CrewKite does while nobody is here. They run on real SQLite with an injected clock and scripted clients. None of them starts a provider.
 
-- `apps/controller/src/chat/away.test.ts` asks for things the permissions do not cover while the person is away. Each question is refused at once, with the reason, and is in the record once with its count. No command runs outside a sandbox: OpenAI gets a confined turn, any other provider edits alone, and a turn that already runs hears of it when the person leaves and when they are back. A question that was open when the person left is refused too, and so is one about the project's checks. The record keeps its end time through a restart, holds no more than its bound and has recognized secrets taken out.
+- `apps/controller/src/chat/away.test.ts` asks for things the permissions do not cover while the person is away. Each question is refused at once, with the reason, and is in the record once with its count. No command runs outside a sandbox: OpenAI gets a confined turn, any other provider edits alone, and a turn that already runs hears of it when the person leaves and when they are back. Google and Grok get no turn then, and no thread moves to them. A question that was open when the person left is refused too, and so is one about the project's checks. The record keeps its end time through a restart, holds no more than its bound and has recognized secrets taken out.
 - `apps/controller/src/chat/away-restart.test.ts` closes the controller in the middle of a reply, a review, the project's checks and a plan, then opens the same home again. Each goes on from its last finished step. It also counts to three and stops, waits for a process from before the restart, and starts nothing when the person is here.
 - `apps/desktop/src/main/night.test.ts` decides when the computer is kept awake and how often a dead controller is started again.
 - `e2e/away.spec.ts` plays one night in the real app. It leaves with a question open, closes the window, tries to quit, kills the controller, brings the window back and reads the summary. The app starts its own controller there. `e2e/thread.spec.ts` starts one for it.

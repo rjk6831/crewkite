@@ -447,10 +447,12 @@ export type AcpProcessOptions = {
   rpcMessages?: 'keep';
   /** Google callers leave this out. A named agent uses NamedAcpProcessOptions. */
   launch?: undefined;
+  /** What a turn adds to the launch line of an agent outside the bundle: see `readingArgs`. */
+  added?: readonly string[];
 };
 
 /** The same process owner as a Google launch, for an agent that is not a Google client. */
-export type NamedAcpProcessOptions = Omit<AcpProcessOptions, 'client' | 'launch'> & {
+export type NamedAcpProcessOptions = Omit<AcpProcessOptions, 'client' | 'launch' | 'added'> & {
   client: XaiClientIdentity;
   launch: AcpLaunchOverride;
 };
@@ -775,6 +777,7 @@ export function startAcpProcess<T>(
     : {
         kind: 'google' as const,
         client: validateAcpClientIdentity(options.client, true),
+        added: options.added ?? [],
       };
   const executable = prepared.kind === 'named' ? prepared.executable : prepared.client.executable;
   validateAcpDirectory(options.directory);
@@ -793,9 +796,9 @@ export function startAcpProcess<T>(
   if (now() - started >= options.timeoutMs - 1000) throw new AcpError('deadline');
   sync(() => options.lifecycle.beforePhase());
   // The bundle starts with no arguments. Another agent starts with its launch line from the
-  // closed list, and with its updater off: a copy inside Google's desktop app must not replace
-  // itself under a digest CrewKite checked. A named agent starts with the caller's line and
-  // environment, and with none of Google's.
+  // closed list and what the turn adds to it, and with its updater off: a copy inside Google's
+  // desktop app must not replace itself under a digest CrewKite checked. A named agent starts with
+  // the caller's line and environment, and with none of Google's.
   const child =
     prepared.kind === 'named'
       ? (options.spawn ?? spawn)(executable, [...prepared.args], {
@@ -814,7 +817,7 @@ export function startAcpProcess<T>(
             stdio: ['pipe', 'pipe', 'pipe'],
             env: acpEnvironment(options.environment, options.directory),
           })
-        : (options.spawn ?? spawn)(executable, [...prepared.client.args], {
+        : (options.spawn ?? spawn)(executable, [...prepared.client.args, ...prepared.added], {
             cwd: options.directory,
             detached: true,
             stdio: ['pipe', 'pipe', 'pipe'],

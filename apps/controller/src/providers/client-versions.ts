@@ -77,7 +77,8 @@ export const CLIENT_VERSIONS = {
     // connect-time replies. The 1.4.0 bundle a home holds keeps its exact digests.
     minimum: '1.4.0',
     update: 'agy update',
-    maximumBytes: 256 * 1024 * 1024,
+    // The macOS build of 1.6.4 is 315 MB. Over the bound the finder skips a client without a word.
+    maximumBytes: 512 * 1024 * 1024,
     environment: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
   },
 } as const;

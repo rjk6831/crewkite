@@ -16,7 +16,7 @@ import {
   OpenAiDiscovery,
   type RefusedEnvelope,
 } from './discovery.ts';
-import { configArguments, launchArguments, launchSettings } from './protocol.ts';
+import { configArguments, launchArguments, launchSettings, untrustedFolder } from './protocol.ts';
 
 export type NativeLaunch = {
   executable: string;
@@ -149,8 +149,12 @@ function mcpOverrides(disabledMcpServers: readonly string[]) {
 export function nativeDiscoveryArguments(
   directory: string,
   disabledMcpServers: readonly string[] = [],
+  folder?: string,
 ): string[] {
-  return launchArguments(discoverySettings(directory), mcpOverrides(disabledMcpServers));
+  return launchArguments(
+    { ...discoverySettings(directory), ...(folder ? untrustedFolder(folder) : {}) },
+    mcpOverrides(disabledMcpServers),
+  );
 }
 
 /** The client's private subtree inside the selected state root. */
@@ -556,6 +560,8 @@ function nativeSession<T>(
     maximumTaskMs?: 300_000 | 600_000;
     onSubmitted?: () => void;
     disableMcpServers?: boolean;
+    /** The folder the task works in, when that is not its own private storage. */
+    folder?: string;
     lifecycle?: NativeLifecycle;
   },
   createReader: (remainingMs: number) => NativeTranscript<T>,
@@ -646,7 +652,8 @@ function nativeSession<T>(
         ...(options.task ? { deadline } : {}),
         reader,
         ...phase('app-server-task'),
-        arguments: (directory) => nativeDiscoveryArguments(directory, disabledMcpServers),
+        arguments: (directory) =>
+          nativeDiscoveryArguments(directory, disabledMcpServers, options.folder),
       });
       current = discovery;
       return discovery.result;
@@ -703,6 +710,8 @@ export function startNativeTask<T>(
     maximumTaskMs?: 300_000 | 600_000;
     onSubmitted: () => void;
     disableMcpServers?: boolean;
+    /** The folder the task works in, when that is not its own private storage. */
+    folder?: string;
     lifecycle?: NativeLifecycle;
   },
   createReader: (remainingMs: number) => NativeTranscript<T>,
