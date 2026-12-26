@@ -21,7 +21,7 @@ const ASKED = ['write_file', 'mcp', 'download_url'];
 /** The values of toolPermission that ask before a command. */
 const ASKS: readonly unknown[] = [undefined, '', 'request-review', 'strict'];
 /** The first `agy` seen to take a settings folder. The older `agy-acp-server` was not tried. */
-const TAKES_FOLDER = '1.6.4';
+export const TAKES_FOLDER = '1.6.4';
 
 /**
  * What the launch line of a turn that only reads ends with. Nothing when the person's own files

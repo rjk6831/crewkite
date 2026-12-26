@@ -42,7 +42,7 @@ import {
 } from './acp/client.ts';
 import { ACP_SESSION_MODELS, type AcpClient } from './acp/profile.ts';
 import { runsByItself } from './copy-files.ts';
-import { readingArgs, tookRules } from './own-rules.ts';
+import { readingArgs, TAKES_FOLDER, tookRules } from './own-rules.ts';
 import { permissionDetail } from './permission-detail.ts';
 
 // One chat turn on the published ACP agent. The connection, process ownership and stop
@@ -93,8 +93,7 @@ const unheld = chatFailure({
   kind: 'client-missing',
   message:
     'Google did not start. Your Antigravity settings let its client act without asking, and this version of the client cannot be held to questions in a turn that only reads.',
-  nextAction:
-    'Update the Google client, or pick another provider for turns that only read. Taking the allow rules out of your Antigravity settings works too.',
+  nextAction: `Update Google's client, agy, to ${TAKES_FOLDER} or later, or pick another provider for turns that only read. Taking the allow rules out of your Antigravity settings works too.`,
 });
 
 /** The block types the agent said it takes in a prompt. The protocol defaults each to false. */
