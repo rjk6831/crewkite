@@ -130,14 +130,17 @@ const CONFIRMED = [
   'projects',
 ] as const;
 
-/** What the reply says of the launch's folder. The client's own config can name others. */
+/**
+ * What the reply says of the launch's folder. The client's own config can name others. A reply that
+ * leaves the folder out counts as another value, so it ends the turn: every build since 0.133.0
+ * reports it, and a build that did not would load what the folder holds.
+ */
 function reportedTrust(projects: unknown, wanted: unknown) {
-  if (!projects || typeof projects !== 'object') return null;
-  const levels = projects as Record<string, { trust_level?: unknown } | undefined>;
+  const levels = projects as Record<string, { trust_level?: unknown } | null> | null | undefined;
   return Object.fromEntries(
     Object.keys(wanted as Trust).map((folder) => [
       folder,
-      { trust_level: levels[folder]?.trust_level },
+      { trust_level: levels?.[folder]?.trust_level },
     ]),
   );
 }

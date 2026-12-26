@@ -48,7 +48,13 @@ input.on('line', (line) => {
   const value = JSON.parse(line);
   if (value.method === undefined) return play();
   if (value.id === undefined) return;
-  send({ id: value.id, result: replies[value.method] ?? {} });
+  let result = replies[value.method] ?? {};
+  if (value.method === 'config/read') {
+    const projects = {};
+    for (const folder of [process.cwd(), value.params.cwd]) projects[folder] = { trust_level: 'untrusted' };
+    result = { config: { projects } };
+  }
+  send({ id: value.id, result });
   if (value.method === 'turn/start') play();
 });
 input.on('close', () => process.exit(0));

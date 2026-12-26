@@ -907,21 +907,24 @@ class OpenAiChatTurn {
    * since the launch no longer refuses a key the build does not know. It also names every
    * configured MCP server for the scratch copy: the thread tools go on the thread's config, which
    * merges into the person's own, so each other server goes off for this thread. A client that
-   * does not answer runs the turn without the tools and with its servers as they were.
+   * does not answer proves nothing, so no thread opens.
    */
   private readConfig() {
     const next = () => (this.media.length ? this.listModels(null, 1) : this.openThread());
     const tools = this.threadTools;
     this.call('config/read', configReadParams(this.request.scratch.directory), (reply) => {
-      if ('error' in reply) {
-        this.notice(
-          'warning',
-          tools
-            ? 'Codex did not answer config/read, so CrewKite could not confirm its settings and this turn runs without the thread tools.'
-            : 'Codex did not answer config/read, so CrewKite could not confirm its settings.',
+      if ('error' in reply)
+        return this.fail(
+          chatFailure({
+            stage: 'session',
+            kind: 'protocol',
+            method: 'config/read',
+            message:
+              'Codex did not answer config/read, so CrewKite could not confirm that it treats the scratch copy as untrusted. Nothing was sent.',
+            providerMessage: clip(reply.error?.message ?? '', 16_384) || null,
+            code: reply.error?.code ?? null,
+          }),
         );
-        return next();
-      }
       const { missing, different } = confirmSettings(this.settings, reply.result);
       // A setting that decides access and differs ends the turn (ADR 0048), and counts as a
       // failed connect-time read like initialize.

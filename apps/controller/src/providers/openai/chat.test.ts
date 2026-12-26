@@ -1371,21 +1371,21 @@ test('no turn lets the client load the .codex files in its copy', async () => {
     assert(run.args().includes(`projects={${folders}}`), run.args().join(' '));
     assert(!run.events.some((event) => event.type === 'provider.notice'));
   }
-  // The reply is the proof. A client that trusts the copy anyway gets no thread.
-  const trusting = turn('reply', { detail: { trust: {} } });
-  const { failure } = await trusting.settled();
-  assert.match(
-    failure?.message ?? '',
-    /^Codex runs with projects = .*and CrewKite set projects = /,
-  );
-  assert(!trusting.frames().some((frame) => frame.method === 'thread/start'));
-  const silent = turn('reply', { detail: { trust: null } });
-  assert.equal((await silent.settled()).stopReason, 'done');
-  assert(
-    silent.events.some(
-      (event) => event.type === 'provider.notice' && /does not report projects/.test(event.message),
-    ),
-  );
+  // The reply is the proof. A client that trusts the copy anyway, leaves it out or answers with an
+  // error gets no thread.
+  const error = { code: -32603, message: 'cannot read' };
+  const refuse = { method: 'config/read', field: 'cwd', error };
+  const differs = /^Codex runs with projects = .*and CrewKite set projects = /;
+  for (const { said, ...detail } of [
+    { trust: { '/another': { trust_level: 'untrusted' } }, said: differs },
+    { trust: {}, said: differs },
+    { trust: null, said: differs },
+    { refuse, said: /^Codex did not answer config\/read, / },
+  ]) {
+    const run = turn('reply', { detail });
+    assert.match((await run.settled()).failure?.message ?? '', said);
+    assert(!run.frames().some((frame) => frame.method === 'thread/start'));
+  }
 });
 
 test('a read-only turn on 0.163 never sends readOnly.access and runs under the crewkite-read profile', async () => {
