@@ -427,7 +427,7 @@ export type ChatServiceDeps = {
   /** The time the person is away. While it runs, a question nobody can answer is refused. */
   away?: Pick<
     Away,
-    'current' | 'refused' | 'heard' | 'restarted' | 'cutOff' | 'waiting' | 'carried'
+    'current' | 'refused' | 'heard' | 'restarted' | 'cutOff' | 'waiting' | 'unsettled' | 'carried'
   >;
   /**
    * Hears each fact a plan thread decides, inside the transaction that writes it: a plan and how
@@ -4199,19 +4199,24 @@ export class ChatService {
     }
     const away = this.deps.away?.current() ? this.deps.away : undefined;
     away?.restarted();
+    // The last restart's work may not have gone on yet when this one came. No turn shows it now, so
+    // its entry brings it back. It is still the same try.
+    for (const taskId of this.deps.away?.unsettled() ?? []) this.carrying.add(taskId);
     if (!rows.length && !flagged.length && !waiting.length && !chains.length && !plans.length)
       return;
     this.deps.store.transaction(() => {
       if (away)
         for (const taskId of new Set([...rows, ...chains, ...plans].map((row) => row.task_id))) {
           const cut = this.cutOff(taskId);
-          if (cut && away.cutOff(taskId, cut)) this.carrying.add(taskId);
-          else if (cut !== null)
-            away.heard({
-              kind: 'failed',
-              taskId,
-              line: 'CrewKite restarted and the work stopped.',
-            });
+          if (cut === null) continue;
+          if (cut && away.cutOff(taskId, cut)) {
+            this.carrying.add(taskId);
+            continue;
+          }
+          const line = 'CrewKite restarted and the work stopped.';
+          this.carrying.delete(taskId);
+          away.carried(taskId, 'held', line);
+          away.heard({ kind: 'failed', taskId, line });
         }
       for (const row of rows) {
         const turn = this.turn(row.id);

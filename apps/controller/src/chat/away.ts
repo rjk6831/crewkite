@@ -184,6 +184,15 @@ export class Away {
     return this.current()?.carried.filter((entry) => entry.state === 'waiting') ?? [];
   }
 
+  /**
+   * Threads whose entry still waits, also when the time away is over. A restart can come before
+   * the work went on, and then nothing but this entry knows of it.
+   */
+  unsettled(): string[] {
+    const waiting = this.record()?.carried.filter((entry) => entry.state === 'waiting') ?? [];
+    return waiting.map((entry) => entry.taskId);
+  }
+
   /** The work goes on, or is held with the reason. The person may be back by now. */
   carried(taskId: string, state: 'going' | 'held', line = ''): void {
     this.write(

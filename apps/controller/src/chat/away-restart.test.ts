@@ -133,6 +133,36 @@ test('a reply a restart cut off runs again while the person is away, and only th
   }
 });
 
+test('work that waits to go on is still there after another restart, or says the time was over', {
+  timeout: 30000,
+}, async (t) => {
+  for (const back of [false, true]) {
+    const on = nightThread(t, { openai: [waits, textReply('Built.'), textReply('And that.')] });
+    on.leave(8);
+    const open = answering(on);
+    on.send('Build it.', pick('openai'));
+    await open;
+    on.send('Then do this.', pick('openai'));
+    // CrewKite goes down twice more before it was ready to go on.
+    for (let restarts = 0; restarts < 2; restarts += 1) crash(t, on);
+    if (back) on.back();
+    const service = crash(t, on);
+    assert.equal(service.carries, true);
+    assert.equal(on.openai.requests.length, 1, 'the queue waits behind the work');
+    const second = until(
+      on,
+      (read) => read.turns.at(-1)?.state === 'done' && !read.thread.queued.length,
+    );
+    service.carryOn();
+    await second;
+    const [entry] = on.away.record()?.carried ?? [];
+    assert.deepEqual([entry?.state, entry?.tries], [back ? 'held' : 'going', 1]);
+    assert.equal(on.openai.requests.length, back ? 2 : 3);
+    assert.match(on.openai.requests.at(-1)?.prompt ?? '', /Then do this\./);
+    assert.equal(texts(on).filter((text) => text === GOES_ON).length, back ? 0 : 1);
+  }
+});
+
 test('a review a restart cut off runs again and the crew finishes', {
   timeout: 30000,
 }, async (t) => {
@@ -146,6 +176,7 @@ test('a review a restart cut off runs again and the crew finishes', {
     on,
     (read) => read.turns.at(-1)?.role === 'reviewer' && read.turns.at(-1)?.state === 'running',
   );
+  crash(t, on);
   const service = crash(t, on);
   assert.equal(on.read().thread.crewChain?.step, 'stopped');
   service.carryOn();
@@ -212,8 +243,9 @@ test('a plan a restart cut off keeps the slices that were done', { timeout: 6000
   );
   assert.equal(plan.outcomes.at(-1), 'paused', 'a plan that goes on has not failed');
   service.carryOn();
-  // Every slice is done and CrewKite goes down again in the final review.
+  // Every slice is done and CrewKite goes down again in the final review, twice in a row.
   while (plan.local.requests.length < 3) await new Promise((resolve) => setTimeout(resolve, 10));
+  crash(t, plan);
   const again = crash(t, plan);
   assert.equal(plan.read().thread.plan?.phase, 'stopped');
   again.carryOn();
@@ -268,6 +300,7 @@ test('work that brings CrewKite down stops after three tries', { timeout: 30000 
   assert.equal(on.openai.requests.length, 4);
   const record = on.away.record();
   assert.equal(record?.restarts, 4);
+  assert.equal(record?.carried[0]?.state, 'held', 'the page no longer says it went on');
   assert.deepEqual(
     record?.events.map(({ event, line }) => [event, line]),
     [['failed', 'CrewKite restarted and the work stopped.']],
