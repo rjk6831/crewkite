@@ -63,7 +63,7 @@ The amendment above keeps Google turns under the thread's permission policy. Tha
 
 I decided four things:
 
-- Google does not start on a copy where such a file is not the one the project committed.
+- Google does not start on a copy that holds such a file, whoever put it there. CrewKite cannot ask about one yet. A project that commits its own Google hooks or servers waits until it can, and I want that back soon.
 - Google's edit of such a file asks me under every policy, because its client takes a new hook in the same turn once the model starts a subagent.
 - A turn that only reads runs on CrewKite's rules when my own would let something by, and does not start on a client that cannot take them.
 - On a turn that writes, the rules in my own settings stand, because I wrote them.

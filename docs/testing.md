@@ -860,7 +860,7 @@ These are scripted peers. No live Google or Grok review has run under this rule.
 
 - `providers/google/own-rules.test.ts` puts allow rules in each of the person's three files. A turn that only reads gets CrewKite's rules, and a client that takes none does not start.
 - `providers/google/chat.test.ts` and `subagents.test.ts` play a scripted agent whose edit or command finishes with no question. A turn that only reads stops and names what ran. A turn that writes goes on. The client's own notes count for neither. An agent that reads its settings somewhere else gets no prompt. An edit of a hook, a server file or a plugin asks under every policy.
-- `providers/google/copy-files.test.ts` puts such files in a real folder: new, committed, changed, removed and behind a link. Then an OpenAI turn leaves a hook in a thread's copy. Google does not start on it, OpenAI does, and Google starts again after Accept.
+- `providers/google/copy-files.test.ts` puts such files in a real folder: new, committed, changed, removed and behind a link. Then an OpenAI turn leaves a hook in a thread's copy. Google does not start on it, also after an Accept, and OpenAI does.
 
 The scripted agent follows what Google's client 1.6.4 did on Linux, offline. A file that changes between the check and the agent's own read is not covered.
 

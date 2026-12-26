@@ -18,7 +18,7 @@ import {
 } from '../../chat/service-test-support.ts';
 import { runsUnseen } from './copy-files.ts';
 
-test('a file the client may run by itself counts as unseen unless the project committed it as it is', (t) => {
+test('a file the client runs by itself counts, committed or not, and an unknown one unless the project committed it as it is', (t) => {
   const home = mkdtempSync(join(tmpdir(), 'crewkite-google-copy-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   type Files = Record<string, string>;
@@ -43,7 +43,7 @@ test('a file the client may run by itself counts as unseen unless the project co
     }));
   };
 
-  // The real client ran what each of these names. The last is a kind it does not have yet.
+  // The real client ran what each of these names.
   for (const path of [
     '.agents/hooks.json',
     '.agent/hooks.json',
@@ -53,22 +53,25 @@ test('a file the client may run by itself counts as unseen unless the project co
     '.agents/plugins/lint/hooks.json',
     '.agents/plugins.json',
     '.agents/plugins.txt',
-    '.agents/later.json',
   ]) {
-    const [kept, sameSize, longer] = ['{}', '[]', '{ }'].map((text) => ({
-      files: { [path]: text },
-    }));
+    const kept = { files: { [path]: '{}' } };
     assert.equal(unseen(kept), path, 'new');
-    assert.equal(unseen(kept, kept), null, 'committed');
-    assert.equal(unseen(sameSize, kept), path, 'other bytes, same size');
-    assert.equal(unseen(longer, kept), path, 'another size');
+    assert.equal(unseen(kept, kept), path, 'committed');
     assert.equal(unseen({}, kept), null, 'removed');
   }
+  // A kind it does not have yet, or a file of another tool.
+  const later = '.agents/later.json';
+  const [kept, sameSize, longer] = ['{}', '[]', '{ }'].map((text) => ({
+    files: { [later]: text },
+  }));
+  assert.equal(unseen(kept), later, 'new');
+  assert.equal(unseen(kept, kept), null, 'committed');
+  assert.equal(unseen(sameSize, kept), later, 'other bytes, same size');
+  assert.equal(unseen(longer, kept), later, 'another size');
   // One that is as committed hides no other.
-  const hook = { '.agents/hooks.json': '{}' };
   assert.equal(
-    unseen({ files: { ...hook, '.agents/plugins.json': '{}' } }, { files: hook }),
-    '.agents/plugins.json',
+    unseen({ files: { ...kept.files, '.agents/next.json': '{}' } }, kept),
+    '.agents/next.json',
   );
   // What the client only reads starts a turn as before, and so does a hook file elsewhere.
   const text = ['skills/tidy/SKILL.md', 'rules/style.md', 'workflows/ship.md', 'AGENTS.md'];
@@ -84,12 +87,11 @@ test('a file the client may run by itself counts as unseen unless the project co
   );
 
   // A link counts by itself, and so does what it opens in the copy.
-  const spare = { files: { 'spare/hooks.json': '{}' } };
+  const spare = { files: { 'spare/later.json': '{}' } };
   for (const [path, target] of [
     ['.agents', 'spare'],
-    ['.agents/hooks.json', '../spare/hooks.json'],
-    ['.agents/plugins/lint', '../../spare'],
-    ['.agents/hooks.json', 'nowhere'],
+    ['.agents/later.json', '../spare/later.json'],
+    ['.agents/later.json', 'nowhere'],
   ]) {
     const links = { [path]: target };
     const linked = { ...spare, links };
@@ -98,11 +100,15 @@ test('a file the client may run by itself counts as unseen unless the project co
     assert.equal(unseen(linked, linked), null, 'a committed link');
     if (target !== 'nowhere')
       assert.equal(
-        unseen({ files: { 'spare/hooks.json': '[]' }, links }, linked),
-        'spare/hooks.json',
+        unseen({ files: { 'spare/later.json': '[]' }, links }, linked),
+        'spare/later.json',
         'a change behind a committed link',
       );
   }
+  const behind = { files: { 'spare/hooks.json': '{}' }, links: { '.agents': 'spare' } };
+  assert.equal(unseen(behind, behind), 'spare/hooks.json', 'a hook behind a committed link');
+  const plugin = { ...behind, links: { '.agents/plugins/lint': '../../spare' } };
+  assert.equal(unseen(plugin, plugin), '.agents/plugins/lint', 'a plugin behind a committed link');
   const skills = {
     files: { 'shared/SKILL.md': 'Tidy.' },
     links: { '.agents/skills': '../shared' },
@@ -110,7 +116,7 @@ test('a file the client may run by itself counts as unseen unless the project co
   assert.equal(unseen(skills), null, 'linked skills');
 });
 
-test('no turn starts on a copy where another model left a file the client runs by itself', async (t) => {
+test('no turn starts on a copy that holds a file the client runs by itself, whoever put it there', async (t) => {
   const hook = '.agents/hooks.json';
   const google = editingAdapter([], undefined, 'google');
   const openai = createScriptedChatAdapter({
@@ -133,16 +139,17 @@ test('no turn starts on a copy where another model left a file the client runs b
   const { failure } = await turn('google', 'failed');
   assert.match(
     failure?.message ?? '',
-    /^Google did not start\. Its client runs \.agents\/hooks\.json /,
+    /^Google did not start\. This thread's copy holds \.agents\/hooks\.json, /,
   );
   assert.equal(google.requests.length, 1);
-  // A client that never runs such a file goes on. An Accept makes the file the person's own.
+  // A client that never runs such a file goes on. An Accept makes the file the project's, and
+  // CrewKite still cannot ask about it.
   await turn('openai', 'done');
   const identity = { name: 'Fixture owner', email: 'owner@example.invalid' };
   const branch = 'feat/hook';
   act(on.store, (effects) =>
     on.service.accept({ taskId: on.taskId, branch }, identity, effects, () => {}),
   );
-  await turn('google', 'done');
-  assert.equal(google.requests.length, 2);
+  await turn('google', 'failed');
+  assert.equal(google.requests.length, 1);
 });

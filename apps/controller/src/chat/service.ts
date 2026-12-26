@@ -4742,9 +4742,9 @@ export class ChatService {
         failure: chatFailure({
           stage: 'launch',
           kind: 'internal',
-          message: `Google did not start. Its client runs ${left} with no question, and the one in this thread's copy is not the one the project committed.`,
+          message: `Google did not start. This thread's copy holds ${left}, which its client runs with no question, and CrewKite cannot ask you about it yet.`,
           nextAction:
-            'Read that file first, then accept or discard it in Changes. Or pick another provider.',
+            'Read that file. If a model left it here, discard it in Changes. If it belongs to the project, pick another provider.',
         }),
       };
     this.record(turn, live, {
@@ -8434,7 +8434,7 @@ export class ChatService {
     return this.deps.away?.current() ? awayRefusal(family) : null;
   }
 
-  /** The file a model left in the copy that Google's client would run by itself, or null. */
+  /** The file in the copy that Google's client would run by itself, or null. */
   private leftToRun(turn: ChatTurn, { scratch }: ChatTurnRequest): string | null {
     const task = this.deps.store.get<Task>('task', turn.taskId) as Task;
     const root = this.deps.projectPath(task.projectId) as string;
