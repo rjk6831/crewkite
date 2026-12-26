@@ -18,6 +18,7 @@ import { scanGoogleAgents } from './agents.ts';
 import { importGoogleAcp } from './import.ts';
 import {
   type AcpReviewMapping,
+  AcpServerMaximumBytes,
   type AcpSetupProof,
   googleAcpDeveloperIdRequirement,
   resolveGoogleAcpProfile,
@@ -120,9 +121,9 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
     const older = agent('older', '1.5.5');
     const newest = agent('newest', '1.6.0');
     const shared = agent('shared', '1.7.0', 0o770);
-    // CrewKite's own folder with four fetched copies. 1.7.0 holds a server larger than the quota
-    // client's bound and smaller than the bundle server's, as a fetched server is. The others
-    // carry an unsigned helper, a launch line outside the list, and a file over every bound.
+    // CrewKite's own folder with four fetched copies. 1.7.0 holds a server about as large as a
+    // fetched one is. The others carry an unsigned helper, a launch line outside the list, and a
+    // file over the bound.
     const managed = join(root, 'state/clients');
     const fetched = (version: string, args: string[], size: number, helper = false) => {
       const folder = join(managed, 'google', version);
@@ -146,7 +147,7 @@ test('the newest signed agent with the acp subcommand is chosen over the 1.4.0 b
     const large = fetched('1.7.0', ['acp'], 300 * 1024 * 1024);
     fetched('1.8.0', ['acp'], 1024, true);
     fetched('1.9.0', ['--sandbox'], 1024);
-    fetched('2.0.0', ['acp'], 400 * 1024 * 1024);
+    fetched('2.0.0', ['acp'], AcpServerMaximumBytes + 1);
     const unsignedHelper = join(managed, 'google/1.8.0/helper');
     const rows: {
       name: string;

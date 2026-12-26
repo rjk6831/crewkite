@@ -62,7 +62,7 @@ export const AcpBundlePinSchema = AcpClientPinSchema.extend({
   version: z.string().refine((value): boolean => value === '1.4.0'),
 });
 export const AcpImportIdentitySchema = AcpBundlePinSchema.extend({ harnessSha256: HashSchema });
-export const AcpServerMaximumBytes = 384 * 1024 * 1024;
+export const AcpServerMaximumBytes = 512 * 1024 * 1024;
 export const AcpHarnessMaximumBytes = 128 * 1024 * 1024;
 /** The 1.4.0 bundle in a home: the server and its harness, both checked against the pin. */
 export type AcpClientIdentity = Readonly<
