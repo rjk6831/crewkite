@@ -180,9 +180,10 @@ test('no command runs outside a sandbox while the person is away', {
   }
 });
 
-test('Grok takes no turn while the person is away, and no thread moves to it', {
+test('Google and Grok take no turn while the person is away, and no thread moves to them', {
   timeout: 30000,
 }, async (t) => {
+  const google = editingAdapter([], undefined, 'google');
   const grok = editingAdapter([], undefined, 'xai');
   const openai = editingAdapter([]);
   const claude = editingAdapter([], undefined, 'anthropic');
@@ -193,9 +194,10 @@ test('Grok takes no turn while the person is away, and no thread moves to it', {
     turns: [[{ kind: 'fail', stopReason: 'limit', failure }]],
   });
   const time = awayFor();
-  // Grok has the most room, so it comes first wherever it may run.
+  // The two have the most room, so they come first wherever they may run.
   const on = standalone(t, {
     adapters: new Map<ChatFamily, ChatAdapter>([
+      ['google', google],
       ['xai', grok],
       [
         'openai',
@@ -205,7 +207,8 @@ test('Grok takes no turn while the person is away, and no thread moves to it', {
     ]),
     catalog: () => ({
       families: [
-        familyEntry('xai', 95, null, on.clock.now()),
+        familyEntry('google', 95, null, on.clock.now()),
+        familyEntry('xai', 90, null, on.clock.now()),
         familyEntry('openai', 60, null, on.clock.now()),
         familyEntry('anthropic', 40, null, on.clock.now()),
       ],
@@ -214,34 +217,44 @@ test('Grok takes no turn while the person is away, and no thread moves to it', {
     notice: (event) => time.away.heard(event),
   });
   time.on(on);
-  const counts = () => [grok, openai, claude].map(({ requests }) => requests.length);
+  const counts = () => [google, grok, openai, claude].map(({ requests }) => requests.length);
   time.leave(8);
 
   // With no automatic handoff the message waits for the person, and the thread says why.
-  const stopped = turnReaches(on, 'failed');
-  on.send('Tidy the ledger.', pick('xai'));
-  assert.match((await stopped).failure?.message ?? '', /^Grok takes no turns while you are away\./);
-  assert.deepEqual(counts(), [0, 0, 0]);
+  for (const [family, name] of [
+    ['google', 'Google'],
+    ['xai', 'Grok'],
+  ] as const) {
+    const stopped = turnReaches(on, 'failed');
+    on.send('Tidy the ledger.', pick(family));
+    const { failure: held } = await stopped;
+    assert.ok(held?.message.startsWith(`${name} takes no turns while you are away.`), name);
+  }
+  assert.deepEqual(counts(), [0, 0, 0, 0]);
 
-  // With it the next provider takes the message, and never Grok from another one.
+  // With it the next provider takes the message, and neither takes it from the other.
   act(on.store, () => on.service.configure({ taskId: on.taskId, autoHandoff: true }));
-  const moved = turnReaches(on, 'done');
-  on.send('Tidy the ledger.', pick('xai'));
-  await moved;
-  assert.deepEqual(counts(), [0, 1, 0]);
+  for (const family of ['google', 'xai'] as const) {
+    const moved = turnReaches(on, 'done');
+    on.send('Tidy the ledger.', pick(family));
+    await moved;
+  }
+  assert.deepEqual(counts(), [0, 0, 2, 0]);
 
-  // A provider that runs out hands over past Grok as well.
+  // A provider that runs out hands over past them as well.
   capped = true;
   const past = turnReaches(on, 'done');
   on.send('Tidy the next one.', pick('openai'));
   await past;
-  assert.deepEqual(counts(), [0, 1, 1]);
+  assert.deepEqual(counts(), [0, 0, 2, 1]);
 
   time.back();
-  const done = turnReaches(on, 'done');
-  on.send('Tidy it again.', pick('xai'));
-  await done;
-  assert.deepEqual(counts(), [1, 1, 1]);
+  for (const family of ['google', 'xai'] as const) {
+    const done = turnReaches(on, 'done');
+    on.send('Tidy it again.', pick(family));
+    await done;
+  }
+  assert.deepEqual(counts(), [1, 1, 2, 1]);
 });
 
 test('a time away has an end, a bound, and outlives the controller', (t) => {
