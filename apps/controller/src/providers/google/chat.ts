@@ -1395,8 +1395,11 @@ export function googleChatAdapter(deps: {
         const requestId = `${turnId}:permission:${++permissionCount}`;
         const detail = permissionDetail(call.rawInput, call.paths, scratch);
         const deletes = call.deletes;
+        // Without a target the controller leaves the ask to the person, also in Balanced and after a
+        // policy change.
         const controllerTarget = () =>
           verifiedEdit &&
+          !planted &&
           call.kind === 'edit' &&
           call.target === target &&
           !call.done &&

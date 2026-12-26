@@ -222,7 +222,7 @@ Google's agent follows the permission rules of my own Antigravity settings, also
 
 The agent also runs hooks, starts servers and loads plugins that it finds in `.agents`, `.agent`, `_agents` and `_agent` at the top of the thread's copy, with no question. CrewKite cannot ask about such a file yet, so Google does not start on a copy that holds one, whether the project committed it or a model of any provider left it there. The other providers go on. Skills, rules, workflows and instruction files are text, so they do not count. A file there of a kind I do not know counts when it is new, changed or behind a link.
 
-A hook written in the middle of a Google turn runs as soon as the model starts a subagent. So an edit of such a file asks me under every Permissions policy, and the card says why.
+A hook written in the middle of a Google turn runs as soon as the model starts a subagent. So an edit of such a file asks me under every Permissions policy and in every flight mode, and the card says why.
 
 What stays open: under Allow all a command can write a hook too, and the client can run it in the same turn, but there a command runs without a question anyway.
 

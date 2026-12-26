@@ -955,10 +955,14 @@ test("an edit of a file that Google's client runs by itself is the person's call
     ] as const) {
       const f = rig('chat-permission', rewrite(`(line)=>[line.replaceAll('net.mjs','${file}')]`));
       try {
-        const turn = await run(f, request(f, patch), (event, handle) => {
-          if (asks && event.type === 'permission.requested')
-            setImmediate(() => handle.respondPermission(event.requestId, 'deny'));
+        let target: string | null | undefined;
+        const turn = await run(f, request(f, patch), (event, handle, editTarget) => {
+          if (event.type !== 'permission.requested') return;
+          target = editTarget?.();
+          if (asks) setImmediate(() => handle.respondPermission(event.requestId, 'deny'));
         });
+        // Balanced and a later policy answer an edit whose target the adapter names.
+        assert.equal(target, asks ? null : file);
         const [asked] = of(turn.events, 'permission.requested');
         const [resolved] = of(turn.events, 'permission.resolved');
         const label = `${file} ${JSON.stringify(patch)}`;
