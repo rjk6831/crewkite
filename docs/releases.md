@@ -4,6 +4,32 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory. On a Mac, a folder with the disk image also gets a notarization line from Apple's `stapler`. I upload the manifest to the release as `release.json`, which the site reads.
 
+## Version 1.1.4
+
+[Version 1.1.4](https://github.com/rjk6831/crewkite/releases/tag/v1.1.4) is tagged `v1.1.4` at `553667ef`, the squash of #266. I built the packages from `af0c99e6`. Both commits have tree `e7dbd5cf`. I included the 1.1.3 candidate from #265 in this release. There was no separate 1.1.3 download. The [changelog](../CHANGELOG.md#114) lists the changes.
+
+The macOS arm64 app and disk image have Developer ID signatures. Apple accepted both with no warnings. I checked both stapled tickets, Gatekeeper assessments and the contents of the mounted image.
+
+The unsigned DEB and RPM packages came from [Linux run 52176167908](https://github.com/rjk6831/crewkite/actions/runs/52176167908). I checked the package headers and digests for both architectures. On Ubuntu x64 and arm64, the installed app opened twice as a regular account. All four renderer records show the sandbox and context isolation on and Node integration off. The RPM checks covered installation in Fedora containers. Native Fedora desktop launch remains open.
+
+| Asset | Bytes | SHA-256 |
+|-------|-------|---------|
+| CrewKite-macOS-arm64.dmg | 227,413,182 | `13adf41863145e4de69f43c1fef07b187c7213f6c475967694450bc96fc214cf` |
+| crewkite_amd64.deb | 155,145,116 | `d0c052ca9be482b6728da866701c5a11ade3406508e6f0098fb536d42996329b` |
+| crewkite_arm64.deb | 154,069,974 | `bcf5bd8b2d75178df462f6139e490a304fad53ed5a0ea880cf0241f63ae9be1d` |
+| crewkite.x86_64.rpm | 204,906,746 | `e58d735c57d6939705a8cdf677a7b5a7e49f73fca1ad66b9b2d7c912eccdf007` |
+| crewkite.aarch64.rpm | 204,672,291 | `029c7ff2e58f7e9837ec4b3106d4c4ce9b5d83f7f9ec28330cf753ae66e140af` |
+
+I downloaded the five packages, `SHA256SUMS` and `release.json` without signing in. The sizes and SHA-256 digests of all seven matched the files I uploaded.
+
+On Apple silicon, `pnpm verify` ran 1,678 tests on `af0c99e6`. Of those, 1,670 passed and eight were skipped. Both desktop tests passed. The manifest records the totals. Its file list is empty because the reader missed the completion lines in this log format. I compared those lines with the tracked test paths. All 317 files completed once.
+
+[CI run 52172976579](https://github.com/rjk6831/crewkite/actions/runs/52172976579) passed all 11 jobs on attempt 4. The Linux package run passed all nine jobs on attempt 2. The earlier attempts stopped before the test steps started. The commit stayed the same.
+
+I opened a 1.1.2 home with the signed 1.1.4 bundle. A draft survived the move from schema 39 to 40. I saved a second one and reopened both. The 1.1.2 controller and CLI refused the newer home without changing the database. I opened the manual and automatic backups separately with 1.1.2. Each had the original draft. See [Upgrade from 1.1.2](preview.md#upgrade-from-112) before installing.
+
+I opened the signed window twice with its bundled controller running separately. I entered Away and came back with no threads running. I have yet to check first open after a browser download or a live overnight run on these packages.
+
 ## Version 1.1.2
 
 [Version 1.1.2](https://github.com/rjk6831/crewkite/releases/tag/v1.1.2) is tagged `v1.1.2` at `11b1e62b`, the squash of #263, tree `41e3c11d`. I built the packages from `3058322c`, which has the same tree. The [changelog](../CHANGELOG.md#112) lists the changes. The [security advisory](https://github.com/rjk6831/crewkite/security/advisories/GHSA-8qmf-qx8h-3qff) covers the gaps this version closes, and [ADR 0105](adr/0105-hold-a-release-for-security-and-switch-off-what-is-not-ready.md) says what is off for now. The database stays at schema 39 and the CLI's JSON lines move to version 27. [Upgrade from 1.1.1](preview.md#upgrade-from-111) has the steps.
