@@ -69,7 +69,18 @@ export function createOwnedProjectCommandRunner(options: {
       let cancelCleanup: (() => void) | undefined;
       const boundary = Promise.withResolvers<void>();
       const cleanup = () => {
-        if (!cancelCleanup) cancelCleanup = schedule(() => boundary.resolve(), 3000);
+        // Timers run before the loop reads that a program ended. When other work holds the loop past
+        // this limit, the end is already waiting to be read, so the boundary leaves two full turns
+        // for it. The first reads output that waits and the second reads its end. Streams close
+        // after setImmediate, so the turns end at the third. They prove nothing: the result still
+        // needs closed streams and an absent group.
+        // shortcut: more buffered output can still leave the result unknown.
+        // Upgrade: track the stream close in the command owner as it drains the last bytes.
+        if (!cancelCleanup)
+          cancelCleanup = schedule(
+            () => setImmediate(() => setImmediate(() => setImmediate(() => boundary.resolve()))),
+            3000,
+          );
       };
       const stop = () => {
         if (reason === 'exit') reason = 'stopped';

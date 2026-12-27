@@ -174,7 +174,13 @@ The CLI talks to the same controller as the desktop, so a thread started in one 
 
 On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
 
-## Changes in the 1.1.3 release candidate
+## Changes in the 1.1.4 release candidate
+
+If a feature check fails, the plan card keeps the failure. If the check ran but CrewKite could not verify the final files, the card says unverified. [Retry the slice in its thread](docs/preview.md#run-a-feature-loop). When the checks pass, review the candidate. Resume the loop when you are ready.
+
+When I stop a command on a busy computer, the program can finish before CrewKite reads the last of its output. CrewKite checks for that end before reporting that it cannot confirm the stop.
+
+## Changes in 1.1.3
 
 A project's own settings can start a server on your computer. Before the OpenAI client uses that server or the Google client runs the project's hooks, CrewKite shows you the files and asks. Code those files call can change without another question.
 
@@ -258,7 +264,7 @@ sudo dnf install ./crewkite.x86_64.rpm
 ```
 
 > [!IMPORTANT]
-> Before opening 1.1.3, quit the app and controller and [back up your CrewKite home](docs/preview.md#upgrade-from-112). Older versions cannot open the upgraded database. To go back, use a separate copy of the backup. It will have only the work you did before the upgrade. [Upgrading from 1.0.0](docs/preview.md#upgrade-from-100)
+> If you are upgrading from 1.1.2 or earlier, quit the app and controller and [back up your CrewKite home](docs/preview.md#upgrade-from-112). Older versions cannot open the upgraded database. To go back, use a separate copy of the backup. It will have only the work you did before the upgrade. [Upgrading from 1.0.0](docs/preview.md#upgrade-from-100)
 
 CrewKite checks for a newer release once a day and links to its download page. You install updates yourself. The [preview guide](docs/preview.md#uninstall) covers uninstalling and where your data lives.
 

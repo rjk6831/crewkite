@@ -36,17 +36,21 @@ AppImages are optional and ship only as a pair. If the release includes them, ch
 
 Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
 
+## Upgrade from 1.1.3
+
+Quit CrewKite and its controller, install 1.1.4 and open the same home. Both versions use schema 40 and CLI JSON version 28. No migration runs between them. An older card can say No result recorded if 1.1.3 saved no result for a check. A finished slice has no Run button.
+
 ## Upgrade from 1.1.2
 
-Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress), then install 1.1.3 and open it on the same home. On first open 1.1.3 moves the database from schema 39 to 40. The controller first saves `state.sqlite.before-v39.sqlite` beside `state.sqlite`, using a numbered name if the file already exists.
+Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress), then install 1.1.3 or 1.1.4 and open it on the same home. On first open either version moves the database from schema 39 to 40. The controller first saves `state.sqlite.before-v39.sqlite` beside `state.sqlite`, using a numbered name if the file already exists.
 
-From then on 1.1.2 and earlier refuse this home with "The database needs a newer controller." and change nothing in it. They could not read a turn that CrewKite held back while I was away. If you go back, open the older app on a separate copy of the backup from before the upgrade. Work done under 1.1.3 stays in the newer home.
+From then on 1.1.2 and earlier refuse this home with "The database needs a newer controller." and change nothing in it. They could not read a turn that CrewKite held back while I was away. If you go back, open the older app on a separate copy of the backup from before the upgrade. Work done after the upgrade stays in the newer home.
 
 [CLI JSON lines](../apps/cli/README.md) move to version 28. For a held turn, `stopReason` and `failure.kind` are `held`. The `turn-end` line still has `status` set to `failed`. The steps are the same from 1.1.1 and 1.1.0.
 
 ## Upgrade from 1.1.1
 
-For 1.1.3, [follow the steps above](#upgrade-from-112). For 1.1.2, quit CrewKite and its controller, then install the 1.1.2 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
+For 1.1.3 or 1.1.4, [follow the steps above](#upgrade-from-112). For 1.1.2, quit CrewKite and its controller, then install the 1.1.2 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
 
 [CLI JSON lines](../apps/cli/README.md) move to version 27, because a permission ask can now have `away` as its answer. Check that the 1.1.1 controller has ended. A controller that still runs keeps serving the new app, and you stay on the old behavior until it stops.
 
@@ -54,17 +58,17 @@ Version 1.1.2 ignored the project's own `.codex` settings and kept its `AGENTS.m
 
 ## Upgrade from 1.1.0
 
-For 1.1.3, [follow the steps for 1.1.2](#upgrade-from-112). For an upgrade to 1.1.2, follow the steps from 1.1.1. Both 1.1.0 and 1.1.1 used schema 39 and CLI JSON version 26.
+For 1.1.3 or 1.1.4, [follow the steps for 1.1.2](#upgrade-from-112). For an upgrade to 1.1.2, follow the steps from 1.1.1. Both 1.1.0 and 1.1.1 used schema 39 and CLI JSON version 26.
 
 ## Upgrade from 1.0.0
 
-You can go straight from 1.0.0 to 1.1.3.
+You can go straight from 1.0.0 to 1.1.3 or 1.1.4.
 
 Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress) before opening the new version. Keep the original backup if you need to return to 1.0.0.
 
-On first open, 1.1.3 moves the database from schema 34 to 40. If you install 1.1.0, 1.1.1 or 1.1.2, it moves to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
+On first open, 1.1.3 or 1.1.4 moves the database from schema 34 to 40. If you install 1.1.0, 1.1.1 or 1.1.2, it moves to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
 
-Scripts reading [CLI JSON lines](../apps/cli/README.md) need version 28 for 1.1.3, version 27 for 1.1.2, version 26 for 1.1.1 and 1.1.0, and version 21 for 1.0.0.
+Scripts reading [CLI JSON lines](../apps/cli/README.md) need version 28 for 1.1.3 and 1.1.4, version 27 for 1.1.2, version 26 for 1.1.1 and 1.1.0, and version 21 for 1.0.0.
 
 ## Upgrade from 0.4.0
 
@@ -73,6 +77,8 @@ Quit CrewKite 0.4.0 before installing 1.0.0. Back up the [platform state root](d
 On first open, 1.0.0 migrates the database from schema 32 to 34 and saves a schema 32 copy next to `state.sqlite` in the controller's `home` folder. Look for `state.sqlite.before-v32.sqlite`, or a numbered copy if that name already existed. Use a copy of the pre-upgrade state root backup if you need to reopen 0.4.0. Work done under 1.0.0 stays in the upgraded home. Use the CLI bundled with 1.0.0 and update parsers of its `--json` lines to accept `v` 21.
 
 ## Run a feature loop
+
+On a stopped or finished feature, Done when lists the result of each check. A failure stays on the card. Unverified means the check has no confirmed pass on the merged files. No result recorded can also mean an older version saved no result. If the feature is ready, review its candidate. For a failed slice, choose Run in the feature thread and check the result before accepting.
 
 In Recipes, set up a change recipe with an interval or allowance-reset trigger. Add the checks in Hooks, then choose Long run under Loop > Work. Long run uses Glide and its own graph. Add up to 24 features, each with a unique ID, a request and at least one declared recipe check. Set the loop's run, waiting and allowance limits. Saving a new recurring recipe arms its loop. In Loops you can see its next start and pause or resume it.
 

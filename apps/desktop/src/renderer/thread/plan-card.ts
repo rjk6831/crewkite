@@ -85,6 +85,12 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
   const running = plan.phase === 'running';
   const open = plan.phase === 'proposed';
   const settled = plan.phase === 'stopped' || plan.phase === 'finished';
+  // The card of a feature that ended can't tell a check that never ran from one whose result an
+  // older version did not save, so its words hold for both.
+  const words =
+    settled && plan.graph?.rule === 'feature-loop'
+      ? { ...doneWhenWord, pending: 'no result recorded', 'not-run': 'unverified' }
+      : doneWhenWord;
   const status = new Map(plan.slices.map((slice) => [slice.id, slice.status]));
   const rows = plan.slices.map((slice): PlanSliceView => {
     const unmet = slice.depends.filter((id) => status.get(id) !== 'done');
@@ -103,7 +109,7 @@ export function planCard(plan: ChatPlanState, flight: ChatFlightMode): PlanCardV
           : null,
       doneWhen: slice.doneWhen
         ? slice.doneWhen.length
-          ? `Done when: ${slice.doneWhen.map((check) => `${check.label} ${doneWhenWord[check.status]}`).join(', ')}`
+          ? `Done when: ${slice.doneWhen.map((check) => `${check.label} ${words[check.status]}`).join(', ')}`
           : 'No checks declared'
         : null,
       replan: slice.replan ? `Not merged. ${slice.replan}` : null,

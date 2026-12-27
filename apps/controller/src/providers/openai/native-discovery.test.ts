@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { assertMode } from '@crewkite/client/path-mode';
 import { setMode } from '@crewkite/testkit/program';
 import { spawnCheckChild as spawn } from '../../host/check-ownership.ts';
@@ -988,3 +989,272 @@ test('native discovery returns metadata only after its owned process and descend
     assert(closed && absent, 'fixture cleanup must prove owned streams and groups absent');
   }
 });
+
+// How the last look after a stop reads a loop that other work held. `held` says where it was held:
+// over the second a late kill gets, or before the check that would give it that second.
+const lastLooks = [
+  { name: 'a program that ended while the loop was held reads as stopped' },
+  {
+    name: 'a program that ended while the loop was held before the check reads as stopped',
+    held: 'check',
+  },
+  { name: 'an answer written after the stop is not read as a result', last: 'answer' },
+  {
+    name: 'a finished answer whose program ends too late is no result',
+    finished: true,
+    reason: 'deadline',
+  },
+  {
+    name: 'an end that cannot be recorded gives no result',
+    finished: true,
+    record: 'fails',
+    reason: 'deadline',
+  },
+  {
+    name: 'a program that is still there after the last look stays unknown',
+    ends: false,
+    reason: 'ownership',
+  },
+  {
+    name: 'a program that is still there after a held check stays unknown',
+    held: 'check',
+    ends: false,
+    reason: 'ownership',
+  },
+  {
+    name: 'a stream that is still open after the last look stays unknown',
+    leaves: true,
+    reason: 'ownership',
+  },
+  {
+    name: 'a stream that is still open after a held check stays unknown',
+    held: 'check',
+    leaves: true,
+    reason: 'ownership',
+  },
+] as Array<{
+  name: string;
+  held?: 'check';
+  last?: string;
+  finished?: true;
+  record?: 'fails';
+  ends?: false;
+  leaves?: true;
+  reason?: 'deadline' | 'ownership';
+}>;
+
+// Every wait in these cases ends here. Together they stay below the limit of the test, and the
+// programs end by themselves after it, even when nothing is left to stop them.
+const LAST_LOOK_MS = 10_000;
+const CLEANUP_MS = 5000;
+const PROGRAM_MS = 30_000;
+
+for (const row of lastLooks)
+  test(row.name, {
+    // Windows reports the end of a program from its helper, and there is no ps.
+    skip: process.platform === 'win32',
+    timeout: 20_000,
+  }, async (t) => {
+    mkdirSync(resolve('internal'), { recursive: true });
+    const root = mkdtempSync(resolve('internal/native-last-look-'));
+    const features = ['plugins', 'remote_plugin', 'apps', 'hooks', 'multi_agent']
+      .map((name) => `${name} stable false`)
+      .join('\n');
+    // The helper leaves the program's group and keeps its output open.
+    const program = `setTimeout(()=>process.exit(1),${PROGRAM_MS});process.on('SIGTERM',()=>{require('node:fs').writeSync(1,${JSON.stringify(row.last ?? '')});process.exit(0)});${
+      row.leaves
+        ? `const helper=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},${PROGRAM_MS})'],{detached:true,stdio:['ignore','inherit','inherit']});require('node:fs').writeFileSync('helper',String(helper.pid));`
+        : ''
+    }process.stdout.write('ready')`;
+    const rows: Array<{ milliseconds: number; work: () => void; live: boolean }> = [];
+    const ready = Promise.withResolvers<void>();
+    // A step that runs from a timer cannot throw into the test, so its error ends the next wait.
+    const broken = Promise.withResolvers<never>();
+    broken.promise.catch(() => {});
+    const programs: Array<{ child: ChildProcessWithoutNullStreams; closed: Promise<void> }> = [];
+    const recorded: number[] = [];
+    let clock = 0;
+    let child: ChildProcessWithoutNullStreams | undefined;
+    let helperEnded = false;
+    let reads = 0;
+    let holding = false;
+    const kill = process.kill.bind(process);
+    const group = () => child?.pid as number;
+    const within = async <T>(what: string, work: Promise<T>, until: number): Promise<T> => {
+      const limit = Promise.withResolvers<never>();
+      const timer = setTimeout(
+        () => limit.reject(Error(`${what} took too long.`)),
+        Math.max(1, until - performance.now()),
+      );
+      try {
+        return await Promise.race([work, limit.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const until = performance.now() + LAST_LOOK_MS;
+    const waitFor = <T>(what: string, work: Promise<T>) =>
+      within(what, Promise.race([work, broken.promise]), until);
+    const send = (target: number) => {
+      try {
+        kill(target, 'SIGKILL');
+      } catch {
+        // A program that has just ended. The close of its streams tells.
+      }
+    };
+    const endHelper = () => {
+      const file = join(root, 'helper');
+      if (helperEnded || !existsSync(file)) return;
+      // Nothing else ends the helper this early, so the number is still its own.
+      helperEnded = true;
+      send(Number(readFileSync(file, 'utf8')));
+    };
+    // This also runs when the test fails or reaches its limit.
+    t.after(async () => {
+      holding = false;
+      endHelper();
+      // Once the exit has been read, the number of the group may belong to another program.
+      for (const { child } of programs)
+        if (child.pid && child.exitCode === null && child.signalCode === null) send(-child.pid);
+      // The helper holds the streams of its program, so their close proves that both have ended.
+      await within(
+        'The cleanup',
+        Promise.all(programs.map((value) => value.closed)),
+        performance.now() + CLEANUP_MS,
+      );
+      rmSync(root, { recursive: true, force: true });
+    });
+    // The program gets its signals when the case says so, whatever the machine is doing.
+    t.mock.method(process, 'kill', (pid: number, signal?: string | number) =>
+      holding && pid === -group() && signal !== 0 ? true : kill(pid, signal),
+    );
+    const end = () => {
+      if (row.ends === false) return;
+      kill(-group(), 'SIGTERM');
+      const state = () =>
+        execFileSync('ps', ['-o', 'stat=', '-p', String(group())], { timeout: 2000 }).toString();
+      // The loop stands still here, so nothing reads that the program has ended.
+      // An `l` says that a thread of the program is still ending.
+      while (!/^Z[^l]*$/.test(state().trim()))
+        if (performance.now() >= until) throw Error('The program did not end while held.');
+    };
+    const attempt = (step: () => void) => {
+      try {
+        step();
+      } catch (error) {
+        broken.reject(error);
+      }
+    };
+    const fire = (milliseconds: number) => {
+      const timer = rows.find((value) => value.live && value.milliseconds === milliseconds);
+      assert(timer, `pending ${milliseconds} ms callback`);
+      timer.live = false;
+      timer.work();
+    };
+    const handle = startNativeTask(
+      {
+        executable: process.execPath,
+        sha256: createHash('sha256').update(readFileSync(process.execPath)).digest('hex'),
+        directory: root,
+        repositoryRoot: resolve(root, '..'),
+        environment: { HOME: root, CODEX_HOME: resolve(root, 'client'), PATH: process.env.PATH },
+      },
+      {
+        timeoutMs: 300_000,
+        now: () => clock,
+        schedule: (work, milliseconds) => {
+          const timer = { work, milliseconds, live: true };
+          rows.push(timer);
+          if (milliseconds === CLOSE_GRACE_MS)
+            setTimeout(() => {
+              if (!timer.live) return;
+              timer.live = false;
+              work();
+            }, milliseconds);
+          // The second a late kill gets. The loop is held past it, so its timer runs first.
+          else if (holding && clock === 2000)
+            attempt(() => {
+              end();
+              clock += milliseconds;
+              timer.live = false;
+              work();
+            });
+          return () => {
+            timer.live = false;
+          };
+        },
+        onSubmitted: () => assert.fail('These cases submit no native turn.'),
+        lifecycle: {
+          beforePhase: () => {},
+          owned: () => {},
+          quiescent: (phase) => {
+            recorded.push(phase.sequence);
+            if (phase.sequence === 1 && row.record) throw Error('The record cannot be written.');
+          },
+        },
+        spawn: (executable, args, options) => {
+          const task = args.at(-1) !== 'list';
+          const started = spawn(
+            executable,
+            ['-e', task ? program : `console.log(${JSON.stringify(features)})`],
+            options,
+          );
+          if (task) child = started;
+          programs.push({
+            child: started,
+            closed: new Promise((resolve) => started.once('close', () => resolve())),
+          });
+          return started;
+        },
+      },
+      () => ({
+        next: () => null,
+        push: () => {
+          reads++;
+          ready.resolve();
+        },
+        finish: () => ({ completed: true }),
+        get complete() {
+          return row.finished === true && reads > 0;
+        },
+        pendingRequest: 'turn/start',
+        lastEnvelope: null,
+        refusedEnvelope: null,
+        notifications: 0,
+      }),
+    );
+    await waitFor('The start', ready.promise);
+    await nextTurn();
+    if (row.finished) fire(250);
+    else handle.stop();
+    holding = true;
+    clock = 2000;
+    if (row.held === 'check')
+      setImmediate(() =>
+        attempt(() => {
+          end();
+          clock = 3000;
+        }),
+      );
+    const before = rows.length;
+    for (const milliseconds of [250, 1000, 2000]) fire(milliseconds);
+    const result = await waitFor('The result', handle.result);
+    const reason = row.reason ?? 'stopped';
+    if (row.held === 'check')
+      assert.equal(rows.length, before, 'no time is left, so nothing waits after the look');
+    assert.equal(result.reason, reason);
+    assert.equal(result.quiescent, reason !== 'ownership');
+    assert.equal(result.metadata, null);
+    assert.equal(reads, 1);
+    assert.deepEqual(recorded, reason === 'ownership' ? [0] : [0, 1]);
+    assert.equal(
+      rows.some((value) => value.live),
+      false,
+      'settlement cancels every timer',
+    );
+    if (row.leaves) {
+      endHelper();
+      await waitFor('The close', Promise.all(programs.map((value) => value.closed)));
+      assert.deepEqual(await handle.result, result, 'a later close cannot heal a result');
+    }
+  });

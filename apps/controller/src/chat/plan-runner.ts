@@ -2675,9 +2675,17 @@ export class PlanRunner {
         ? `Slice ${n}'s resolve turn ${wrote} Run slice ${n} again, or discard ${discard}.`
         : `A resolve turn of slice ${n} of an earlier plan ${wrote} Discard ${discard}.`;
     }
+    // A feature can stay unverified even after its checks ran, if the final copy could not be read.
+    const problem = this.host.feature?.(task.id)
+      ? `merged. The feature checks have not verified the merged files${
+          unmet.some((check) => check.status === 'failed')
+            ? `: ${unmet.map((check) => `${check.label} ${check.status === 'failed' ? 'failed' : 'unverified'}`).join(', ')}`
+            : ''
+        }`
+      : `merged, and ${unmetWords(unmet)} on what merged`;
     return current
-      ? `Slice ${n} merged, and ${unmetWords(unmet)} on what merged. Nothing was published. Run slice ${n} again from the plan card, or discard the files it changed: ${files}.`
-      : `Slice ${n} of an earlier plan merged, and ${unmetWords(unmet)} on what merged. Nothing was published. Discard the files it changed: ${files}.`;
+      ? `Slice ${n} ${problem}. Nothing was published. Run slice ${n} again from the plan card, or discard the files it changed: ${files}.`
+      : `Slice ${n} of an earlier plan ${problem}. Nothing was published. Discard the files it changed: ${files}.`;
   }
 
   /**
@@ -3234,8 +3242,10 @@ export class PlanRunner {
         !verified ||
         !this.host.recordFeatureVerification?.(task.id, verified.receipt, verified.changedFiles)
       ) {
-        this.verdicts(task.id, plan, id, [], true);
-        this.put(task, thread, plan, { [id]: { status: 'failed' } });
+        // A failed check stands. A pass belongs to these files only after verification.
+        const failed = result?.runs.filter((run) => run.status === 'failed') ?? [];
+        const verdict = this.verdicts(task.id, plan, id, failed, true);
+        this.put(task, thread, plan, { [id]: { ...verdict, status: 'failed' } });
         return this.stopAt(
           task,
           where,
@@ -3243,7 +3253,8 @@ export class PlanRunner {
           true,
         );
       }
-      this.verdicts(task.id, plan, id, result?.runs ?? [], true);
+      const verdict = this.verdicts(task.id, plan, id, result?.runs ?? [], true);
+      if (verdict) this.put(task, thread, plan, { [id]: verdict });
       this.host.line(
         task,
         `Feature ${feature.id} verified in its copy. Review the candidate to accept it.`,

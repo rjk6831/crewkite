@@ -2259,6 +2259,18 @@ test('the plan card offers what the flight mode allows and sends only the picks 
     'Running: 0 of 1 slices done.',
   );
 
+  // Older feature plans can finish with a pending check still on the card.
+  for (const [status, phase, outcome, label] of [
+    ['pending', 'finished', 'done', 'no result recorded'],
+    ['pending', 'stopped', 'failed', 'no result recorded'],
+    ['not-run', 'stopped', 'failed', 'unverified'],
+  ] as const) {
+    const doneWhen = [{ checkId: 'check', label: 'Build', status }];
+    const saved = plan(phase, [{ ...slice(1, outcome), doneWhen }]);
+    saved.graph = { graphId: 'long-run', rule: 'feature-loop', reason: 'Verify the feature.' };
+    assert.equal(planCard(saved, 'glide').rows[0]?.doneWhen, `Done when: Build ${label}`);
+  }
+
   const balanced = plan('proposed', queued);
   assert.deepEqual(planOverrides(balanced, {}), [], 'no pick sends no override');
   assert.deepEqual(planOverrides(balanced, { 1: 0 }), [], 'the assigned pick is not an override');
