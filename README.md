@@ -174,13 +174,13 @@ The CLI talks to the same controller as the desktop, so a thread started in one 
 
 On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
 
-## Changes in the 1.1.4 release candidate
+## Changes in 1.1.4
 
 If a feature check fails, the plan card keeps the failure. If the check ran but CrewKite could not verify the final files, the card says unverified. [Retry the slice in its thread](docs/preview.md#run-a-feature-loop). When the checks pass, review the candidate. Resume the loop when you are ready.
 
 When I stop a command on a busy computer, the program can finish before CrewKite reads the last of its output. CrewKite checks for that end before reporting that it cannot confirm the stop.
 
-## Changes in 1.1.3
+### Project settings and Away
 
 A project's own settings can start a server on your computer. Before the OpenAI client uses that server or the Google client runs the project's hooks, CrewKite shows you the files and asks. Code those files call can change without another question.
 
@@ -229,7 +229,7 @@ The [changelog](CHANGELOG.md) lists every change.
 
 ## Install
 
-Check the version on the release page. The [1.1.2 download](https://github.com/rjk6831/crewkite/releases/tag/v1.1.2) still has the [limits described for 1.1.2](#new-in-112).
+Check the version on the release page. If you have [1.1.2](https://github.com/rjk6831/crewkite/releases/tag/v1.1.2), the [limits for that version](#new-in-112) still apply.
 
 Download the package for your computer and `SHA256SUMS` from the [latest release](https://github.com/rjk6831/crewkite/releases/latest).
 

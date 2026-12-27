@@ -52,7 +52,7 @@ An untrusted copy also keeps the client from reading `AGENTS.md` itself. Chat al
 
 ## Amendment, 2026-12-26: the scratch copy is a trusted project after my yes
 
-This is for 1.1.3. The amendment above holds until I allow the files.
+This is for 1.1.4. The amendment above holds until I allow the files.
 
 Before a writing turn starts the client, CrewKite shows me the project's `.codex` files. I can allow them once, for this thread or for this project, or I can deny the request. A thread answer survives a restart and covers the thread's plan slices. [ADR 0107](0107-use-a-projects-own-settings-after-a-yes.md) describes both saved choices.
 

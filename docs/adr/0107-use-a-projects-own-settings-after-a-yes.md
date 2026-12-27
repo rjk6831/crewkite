@@ -12,7 +12,7 @@ The files behind the last two can start a program with the person's own rights, 
 
 ## Decision
 
-1.1.3 brings all three back, with limits.
+1.1.4 brings all three back, with limits.
 
 - Google and Grok take turns at night under rules of CrewKite. [ADR 0106](0106-start-google-and-grok-under-rules-of-crewkite-at-night.md) covers that part.
 - Before OpenAI or Google uses a project's own files, CrewKite lists them, names the sign-in the answer is for and asks.
@@ -35,6 +35,6 @@ A question costs a click and shows what is about to run. I kept the night strict
 - The question covers the files it shows. Code they call can change without a new one.
 - Long contents are cut. The question then shows the start and says so. A project with more than 200 such files, 32 KiB of names or 2 MiB of contents cannot use them.
 - A project that needs its own servers or Google hooks does without them at night until a sandbox can hold them.
-- The notice from 1.1.2 comes down when 1.1.3 is out.
+- The notice from 1.1.2 comes down when 1.1.4 is out.
 
 The details are in the amendments to [ADR 0048](0048-restricted-reads-through-a-named-permission-profile.md) for OpenAI and [ADR 0044](0044-thread-tools-over-one-controller-owned-mcp-server.md) for Google.

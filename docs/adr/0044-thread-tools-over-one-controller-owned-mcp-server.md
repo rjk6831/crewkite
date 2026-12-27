@@ -72,6 +72,6 @@ I looked at three other ways. Leaving the agent's tools out through `disabledToo
 
 ## Amendment, 2026-12-26: CrewKite can ask about these files
 
-In 1.1.3 Google starts on a copy that holds one of these files only after I allow it. CrewKite lists the files and the scripts they name. I can allow them once, for this thread or for this project, or I can deny the request. [ADR 0107](0107-use-a-projects-own-settings-after-a-yes.md) says which file versions and sign-in my answer covers and when it ends.
+In 1.1.4 Google starts on a copy that holds one of these files only after I allow it. CrewKite lists the files and the scripts they name. I can allow them once, for this thread or for this project, or I can deny the request. [ADR 0107](0107-use-a-projects-own-settings-after-a-yes.md) says which file versions and sign-in my answer covers and when it ends.
 
 A yes by day does not count while I am away. These hooks, servers and plugins run as my own user, and nothing holds them yet. That changes once the sandbox covers them.

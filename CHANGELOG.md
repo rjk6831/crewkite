@@ -4,11 +4,10 @@ This file lists what changed in each release, newest first. A release is tagged 
 
 ## 1.1.4
 
+I folded the changes from the unreleased 1.1.3 candidate into 1.1.4. You can upgrade directly from 1.1.2.
+
 - A busy computer can report that a command ended after the time I gave it to stop. CrewKite takes one last look for the exit and the end of its output. If it cannot confirm the process group is gone, the result stays unknown. A late answer still cannot count as a pass.
 - The plan card keeps a failed feature check visible after the slice merges into its copy. A check that ran without verifying the final files shows as unverified. Retry the slice in its thread. Accept still waits for the declared checks to pass on the merged files.
-
-## 1.1.3
-
 - OpenAI can use a project's own `.codex` settings again, and Google starts again on a project with its own hooks, servers or plugins. Both were off in 1.1.2. CrewKite lists every file, with the scripts they name, says which sign-in the answer is for, and asks before the client starts. Choose Allow once, Allow for this thread, Allow for this project or Deny. A yes for the thread holds for that provider and sign-in, also after a restart. Saved answers apply only to the approved versions of the files, including when I restore them. Allow for this project covers those files on that sign-in in every thread, including new ones, for up to 30 days. [A project's own OpenAI settings](docs/providers.md#a-projects-own-openai-settings) and [Google's own rules and files](docs/providers.md#googles-own-rules-and-files)
 - While I am away OpenAI uses only the settings that stay inside its sandbox. The Away page shows the questions about such files that are still open, so I can answer them before I leave.
 - A project's own Google hooks, servers and plugins stay off while I am away, also after a yes, because no sandbox holds them yet. Google's client takes no turn on such a copy then. The Away page names those threads before I leave, and the next provider takes the work where a thread allows handoffs.
