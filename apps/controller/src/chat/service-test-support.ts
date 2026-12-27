@@ -126,8 +126,13 @@ export function agentEvents(controller: Pick<Controller, 'store'>): AgentEvent[]
 
 // Tests that need their own catalog, adapters or process checks build the service directly. The
 // controller fixture reads its catalog from the clients on this machine. `start` builds another
-// service on the same store, the way a controller restart does.
-export function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) {
+// service on the same store, the way a controller restart does. `migrations` starts the home at an
+// earlier release's schema.
+export function standalone(
+  t: TestContext,
+  deps: Partial<ChatServiceDeps> = {},
+  migrations = fileURLToPath(new URL('../../migrations/', import.meta.url)),
+) {
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-chat-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const clock = createTestClock();
@@ -135,23 +140,23 @@ export function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) 
   const fixtures = createDemoFixtures(clock.now());
   const repository = createSyntheticRepository(join(directory, 'demo-shop'));
   const store = new Store(join(directory, 'state.sqlite'));
-  t.after(() => store.close());
-  store.applyMigrations(fileURLToPath(new URL('../../migrations/', import.meta.url)));
+  t.after(() => store.db.isOpen && store.close());
+  store.applyMigrations(migrations);
   const project: Project = { id: fixtures.task.projectId, name: 'demo-shop', revision: 0 };
   store.transaction(() => {
     store.put('project', project.id, 0, project);
     store.put('task', fixtures.task.id, 0, fixtures.task);
   });
   const taskId = fixtures.task.id;
-  const start = () =>
+  const start = (on = store) =>
     new ChatService({
-      store,
+      store: on,
       artifacts: new ArtifactFiles(join(directory, 'artifacts')),
       home: directory,
       now: clock.now,
       id: (prefix) => (prefix === 'trn' ? `trn_${ids('msg').slice(4)}` : ids(prefix)),
       emit: (type, taskId, revision, payload) =>
-        store.append({
+        on.append({
           protocol: 1,
           id: ids('evt'),
           at: clock.now(),
@@ -166,7 +171,7 @@ export function standalone(t: TestContext, deps: Partial<ChatServiceDeps> = {}) 
       resolveSelection: (_taskId, value) => value ?? null,
       catalog: () => ({ families: [] }),
       remoteEffects: new RemoteEffects({
-        store,
+        store: on,
         home: directory,
         now: clock.now,
         id: () => ids('rfx'),
@@ -890,6 +895,8 @@ export async function lanePlan(
     policy?: 'allow-edits';
     after?: true;
     unplugged?: true;
+    /** The project's own OpenAI settings, which the person allows for the thread at its first turn. */
+    settings?: string;
     late?: 'before-rule' | 'manual';
     deps?: Partial<ChatServiceDeps>;
   },
@@ -988,6 +995,11 @@ export async function lanePlan(
     JSON.stringify({ name: 'tiny', version: '1.2.3' }),
   );
   writeFileSync(join(root, 'node_modules/tiny/index.js'), 'module.exports = 1;\n');
+  if (row.settings) {
+    mkdirSync(join(root, '.codex'));
+    files['.codex/config.toml'] = row.settings;
+    writeFileSync(join(root, '.codex/config.toml'), row.settings);
+  }
   const paths = Object.keys(files);
   git(root, ['add', '--', ...paths]);
   git(root, ['commit', '-q', '-m', 'Add the package.', '--', ...paths], undefined, {
@@ -996,7 +1008,13 @@ export async function lanePlan(
     at: '2026-10-15T18:00:00Z',
   });
   const read = turnReaches(thread, 'done');
+  const waits = row.settings && turnReaches(thread, 'waiting-permission');
   thread.send('Read the project.', pick('openai'));
+  if (waits) {
+    const { id: turnId } = await waits;
+    const answer = { taskId, turnId, requestId: `${turnId}:files`, choice: 'allow-thread' };
+    act(store, (effects) => service.resolvePermission(answer, effects));
+  }
   await read;
   if (row.prepared !== false) {
     const prepared = await preparer().prepare(taskId, 'thread', taskId);

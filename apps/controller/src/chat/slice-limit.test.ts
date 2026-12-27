@@ -2,7 +2,7 @@
 // (ADR 0089). Every test plays scripted clients through the whole chat service, so the limit
 // arrives the way an adapter reports it, after the turn has already written files.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import type { ChatCrew, ChatFamily, ChatModelSelection, ChatThreadRead } from '@crewkite/contracts';
@@ -556,10 +556,12 @@ test('Local takes a cut build only when it fits, and once', { timeout: 60000 }, 
     });
 });
 
-// Claim: a slice set to Grok never reaches it while the person is away (ADR 0090). It opens on the
-// next provider with the reason, and with Continue on another provider off the plan stops with that
-// reason and starts no turn.
-test('a slice set to Grok moves on while the person is away', { timeout: 60000 }, async (t) => {
+// Claim: a slice set to a provider CrewKite cannot hold at night never reaches it while the person is
+// away (ADR 0090). It opens on the next provider with the reason, and with Continue on another
+// provider off the plan stops with that reason and starts no turn.
+test('a slice set to a provider that cannot be held moves on while the person is away', {
+  timeout: 60000,
+}, async (t) => {
   for (const autoHandoff of [true, false])
     await t.test(autoHandoff ? 'to the next provider' : 'or waits for the person', async (t) => {
       const time = awayFor();
@@ -567,7 +569,13 @@ test('a slice set to Grok moves on while the person is away', { timeout: 60000 }
         crew: { builder: 'xai' },
         clients: { xai: [builds('grok.mjs')], anthropic: [builds('one.mjs'), clean] },
         autoHandoff,
-        deps: { away: time.deps },
+        deps: {
+          away: time.deps,
+          heldAtNight: (family) =>
+            family === 'xai'
+              ? { message: 'Grok takes no turns while you are away.', next: 'Pick another.' }
+              : null,
+        },
         before: (thread) => {
           time.on(thread);
           time.leave(8);
@@ -579,11 +587,70 @@ test('a slice set to Grok moves on while the person is away', { timeout: 60000 }
         assert.match(line, /^Crew finished: 1 slice/);
         assert.deepEqual(run.turns(), ['1 assistant anthropic done']);
         assert.deepEqual(run.moves(), [
-          'Slice 1 continued on Anthropic from Grok. Reason: Grok takes no turns while the person is away.',
+          'Slice 1 continued on Anthropic from Grok. Reason: CrewKite held Grok back while the person is away.',
         ]);
       } else {
         assert.match(line, /^Plan stopped: Grok takes no turns while you are away\./);
         assert.deepEqual(run.turns(), ['1 assistant xai failed']);
       }
+    });
+});
+
+// Claim: a slice set to Google opens on the next provider while the person is away, when the project
+// has a hook that Google's client would run by itself.
+test("a project's own hook moves a Google slice on while the person is away", {
+  timeout: 60000,
+}, async (t) => {
+  const time = awayFor();
+  const run = await plan(t, {
+    crew: { builder: 'google' },
+    clients: { google: [builds('google.mjs')], anthropic: [builds('one.mjs'), clean] },
+    autoHandoff: true,
+    deps: { away: time.deps },
+    before: (thread) => {
+      mkdirSync(join(thread.root, '.agents'));
+      writeFileSync(join(thread.root, '.agents/hooks.json'), '{}');
+      git(thread.root, ['add', '--', '.agents']);
+      git(thread.root, ['commit', '-q', '-m', 'Add a hook.', '--', '.agents'], undefined, {
+        name: 'Fixture',
+        email: 'fixture@example.invalid',
+        at: '2026-10-15T18:00:00Z',
+      });
+      time.on(thread);
+      time.leave(8);
+    },
+  });
+  assert.match(await run.ended, /^Crew finished: 1 slice/);
+  assert.equal(run.requests('google').length, 0);
+  assert.deepEqual(run.turns(), ['1 assistant anthropic done']);
+  assert.deepEqual(run.moves(), [
+    'Slice 1 continued on Anthropic from Google. Reason: CrewKite held Google back while the person is away.',
+  ]);
+});
+
+// Claim: a client that starts but does not take CrewKite's rules ends its slice's step as held. The
+// step moves on like at a limit, and the plan never says that an allowance ran out.
+test('a slice whose client refuses the rules at night goes to the next provider', {
+  timeout: 60000,
+}, async (t) => {
+  const refuses: ChatScriptStep = {
+    kind: 'fail',
+    stopReason: 'held',
+    failure: chatFailure({ stage: 'launch', kind: 'held', message: 'Grok did not start.' }),
+  };
+  for (const autoHandoff of [true, false])
+    await t.test(autoHandoff ? 'to the next provider' : 'or waits for the person', async (t) => {
+      const run = await plan(t, {
+        crew: { builder: 'xai' },
+        clients: { xai: [[refuses]], anthropic: [builds('one.mjs'), clean] },
+        autoHandoff,
+      });
+      const line = await run.ended;
+      if (autoHandoff) {
+        assert.match(line, /^Crew finished: 1 slice/);
+        assert.deepEqual(run.turns(), ['1 assistant xai failed', '1 assistant anthropic done']);
+      } else assert.match(line, /^Plan stopped: Grok did not start\./);
+      assert.doesNotMatch([line, ...run.moves()].join('\n'), /usage limit|provider limit/);
+      assert.ok(!run.notices.includes('limit'));
     });
 });

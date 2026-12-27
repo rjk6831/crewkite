@@ -119,6 +119,23 @@ export type ChatTurnRequest = Readonly<{
    */
   confined?: boolean;
   /**
+   * The client follows rules of CrewKite's in place of the person's. They refuse its shell, the web
+   * and servers, and ask before each other step. Set while the person is away, for a family whose
+   * client has no sandbox CrewKite uses and takes such rules.
+   */
+  nightRules?: true;
+  /**
+   * The person is away as this turn starts. What a client runs outside its sandbox by itself, such
+   * as a project's own servers, stays off then, also after a yes.
+   */
+  away?: boolean;
+  /**
+   * Files of the copy that the client acts on by itself, such as a project's own hooks or settings,
+   * which the person allowed as they are now. Absent means none may count. An edit of one of them
+   * goes to the person under every policy.
+   */
+  projectFiles?: readonly string[];
+  /**
    * On a turn that only reads: the project folder whose installed packages it may read without
    * asking, or null while the thread is not on Allow all. An adapter whose client asks before a
    * read calls it at each ask, so a policy changed during the turn counts. Absent means none.
@@ -152,7 +169,7 @@ export type ChatTurnRequest = Readonly<{
 }>;
 
 export type ChatTurnResult = Readonly<{
-  stopReason: 'done' | 'stopped' | 'limit' | 'error';
+  stopReason: 'done' | 'stopped' | 'limit' | 'held' | 'error';
   failure: ChatFailure | null;
   /** Final assistant text for this turn, all text items joined with blank lines. */
   assistantText: string;
@@ -233,6 +250,10 @@ export function limitPolicy(launch: PolicyLimit, next: PolicyLimit): PolicyLimit
 }
 
 /** Build the failure the person sees. Every adapter uses this so copy stays consistent. */
+/** The stop reason that goes with a failure. */
+export const failedAs = ({ kind }: ChatFailure): 'limit' | 'held' | 'error' =>
+  kind === 'usage-limit' ? 'limit' : kind === 'held' ? 'held' : 'error';
+
 export function chatFailure(
   input: Partial<ChatFailure> & Pick<ChatFailure, 'stage' | 'kind' | 'message'>,
 ): ChatFailure {
@@ -244,6 +265,7 @@ export function chatFailure(
         'Send again. If it repeats, open Settings for this provider and check its sign-in.',
       'signed-out': 'Sign in with the provider client, then send again.',
       'usage-limit': 'Continue on another provider, or wait for the reset.',
+      held: 'Pick another provider, or send it again when you are back.',
       'model-unavailable': 'Pick another model in the composer and send again.',
       protocol: 'Send again. If it repeats, the client version may have changed; see the details.',
       timeout: 'Send again with a smaller request, or raise the turn limit in Settings.',

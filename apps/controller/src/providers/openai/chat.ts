@@ -47,6 +47,7 @@ import { groupAbsent, signalGroup, spawn } from '../../host/process-group.ts';
 import { defaultSchedule, type Schedule } from '../../host/worker.ts';
 import { recordClient } from '../client-record.ts';
 import { fileDigestSync } from '../file-digest.ts';
+import { awaySettings } from './copy-files.ts';
 import {
   existingCreditsUsable,
   OpenAiLimitsSchema,
@@ -206,6 +207,9 @@ function chatLaunchSettings(directory: string, request: ChatTurnRequest): Launch
     // approvals rely on the client passing this turn's approval policy to each child.
     subagents: request.subagents === true,
     folder: resolve(request.scratch.directory),
+    // The person allowed what the project's own `.codex` holds. While they are away the client still
+    // does not trust the folder, since its rules and servers run outside the sandbox.
+    trusted: !!request.projectFiles && !request.readOnly && !request.away,
   });
 }
 
@@ -567,7 +571,7 @@ class OpenAiChatTurn {
   readonly handle: ChatTurnHandle;
   // Replaced when the thread's policy narrows during the turn, so later asks follow it.
   private request: ChatTurnRequest;
-  private readonly emit: (event: AgentEvent) => void;
+  private readonly emit: Parameters<ChatAdapter['startTurn']>[1];
   private readonly reportUsage: UsageReporter;
   private readonly roots: string[];
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -597,6 +601,8 @@ class OpenAiChatTurn {
   private readonly threadTools: ThreadToolsServer | null;
   // Thread config for the tools: our one server, and every other configured server off.
   private mcpConfig: Record<string, unknown> | null = null;
+  /** What an allowed config.toml sets while the client does not trust its folder. */
+  private folderSettings: Record<string, unknown> = {};
   private threadEffort: z.output<typeof threadReply>['reasoningEffort'];
   private turnId: string | null = null;
   /** The read-only turn runs on the plain read-only sandbox, which reads the whole disk. */
@@ -668,7 +674,11 @@ class OpenAiChatTurn {
 
   private readonly deps: OpenAiChatDeps;
 
-  constructor(deps: OpenAiChatDeps, request: ChatTurnRequest, emit: (event: AgentEvent) => void) {
+  constructor(
+    deps: OpenAiChatDeps,
+    request: ChatTurnRequest,
+    emit: Parameters<ChatAdapter['startTurn']>[1],
+  ) {
     this.deps = deps;
     this.request = request;
     this.emit = emit;
@@ -913,7 +923,7 @@ class OpenAiChatTurn {
   private readConfig() {
     const next = () => (this.media.length ? this.listModels(null, 1) : this.openThread());
     const tools = this.threadTools;
-    const { scratch, readOnly, session } = this.request;
+    const { away, scratch, projectFiles, readOnly, session } = this.request;
     this.call('config/read', configReadParams(scratch.directory, !readOnly), (reply) => {
       if ('error' in reply)
         return this.fail(
@@ -952,11 +962,20 @@ class OpenAiChatTurn {
         );
       const own = folderConfig(reply.result);
       const servers = Object.keys(Object(own.mcp_servers)).join(', ');
-      // The thread says it once, and each later turn of the session keeps it in its trace.
-      if (Object.keys(own).length)
+      const off = servers ? ` It names servers that did not start: ${clip(servers, 400)}.` : '';
+      if (projectFiles && away) {
+        this.folderSettings = awaySettings(own);
         this.notice(
           'info',
-          `OpenAI does not use this project's .codex/config.toml in CrewKite for now.${servers ? ` It names servers that did not start: ${clip(servers, 400)}.` : ''}`,
+          `You are away, so OpenAI uses only the part of this project's .codex settings that stays in its sandbox.${off}`,
+          true,
+        );
+      }
+      // The thread says it once, and each later turn of the session keeps it in its trace.
+      else if (!projectFiles && Object.keys(own).length)
+        this.notice(
+          'info',
+          `OpenAI does not use this project's .codex/config.toml in this turn.${off}`,
           !!session,
         );
       if (!tools) return next();
@@ -969,8 +988,10 @@ class OpenAiChatTurn {
         );
         return next();
       }
+      // The project's own servers stay on once the person allowed them.
+      const kept = projectFiles && !away ? Object(own.mcp_servers) : {};
       const others = Object.keys(read.data.config.mcp_servers ?? {}).filter(
-        (name) => name !== tools.name,
+        (name) => name !== tools.name && !Object.hasOwn(kept, name),
       );
       this.mcpConfig = {
         ...Object.fromEntries(others.map((name) => [`mcp_servers.${name}.enabled`, false])),
@@ -1053,6 +1074,11 @@ class OpenAiChatTurn {
     // start. It gets the older sandbox setting on the thread and the guards on every command.
     const profile = readOnly && this.codex.readProfile;
     if (readOnly && !profile) this.widen('has no permission profiles');
+    const config = {
+      ...this.folderSettings,
+      ...this.mcpConfig,
+      ...(profile ? readProfileConfig(this.readRoots()) : {}),
+    };
     const settings: ThreadSettings = {
       model: selection.model,
       cwd: scratch.directory,
@@ -1066,9 +1092,7 @@ class OpenAiChatTurn {
       // first user input and the client titles the thread with it. The client puts these in the
       // context it rebuilds after a compaction, so a resumed thread names them again.
       ...(this.request.systemContext ? { developerInstructions: this.request.systemContext } : {}),
-      ...(this.mcpConfig || profile
-        ? { config: { ...this.mcpConfig, ...(profile ? readProfileConfig(this.readRoots()) : {}) } }
-        : {}),
+      ...(Object.keys(config).length ? { config } : {}),
     };
     // The client saves a thread that is not ephemeral and lists it in the person's own app,
     // grouped by its folder. Only a thread CrewKite resumes later is saved.
@@ -1355,9 +1379,17 @@ class OpenAiChatTurn {
       kind === 'edit'
         ? paths.length > 0 && paths.every((entry) => entry.inside) && grantRoot !== null
         : !!value?.cwd && this.local(value.cwd) !== null;
+    // The person allowed these files as they are, so a change to one is theirs to answer. A new file
+    // beside the settings counts too.
+    const { projectFiles } = this.request;
+    const allowed =
+      !!projectFiles &&
+      kind === 'edit' &&
+      paths.some(({ path }) => /^\.codex\//i.test(path) || projectFiles.includes(path));
     // A kind the thread allowed that still reaches the person says why on the card.
-    const reason =
-      this.request.readOnly || !threadGrant(this.request, kind, this.allowed)
+    const reason = allowed
+      ? "Asked because you allowed this file as it was. The project's own OpenAI settings use it."
+      : this.request.readOnly || !threadGrant(this.request, kind, this.allowed)
         ? null
         : network
           ? 'Asked because it needs network access.'
@@ -1370,22 +1402,28 @@ class OpenAiChatTurn {
               : paths.length
                 ? 'Asked because the change reaches outside the scratch copy.'
                 : 'Asked because the change named no files.';
-    this.send({
-      type: 'permission.requested',
-      turnId: this.request.turnId,
-      requestId: answerId,
-      kind,
-      ...(reason ? { reason } : {}),
-      callId,
-      question: network
-        ? `Allow network access to ${host}${protocol ? ` over ${protocol}` : ''}?`
-        : kind === 'command'
-          ? 'Run this command?'
-          : 'Apply these file changes?',
-      detail: detail ? clip(detail, 16_384) : null,
-      options: OPTIONS,
-      ...(kind === 'edit' && callId && this.deleting.has(callId) ? { deletes: true as const } : {}),
-    });
+    this.send(
+      {
+        type: 'permission.requested',
+        turnId: this.request.turnId,
+        requestId: answerId,
+        kind,
+        ...(reason ? { reason } : {}),
+        callId,
+        question: network
+          ? `Allow network access to ${host}${protocol ? ` over ${protocol}` : ''}?`
+          : kind === 'command'
+            ? 'Run this command?'
+            : 'Apply these file changes?',
+        detail: detail ? clip(detail, 16_384) : null,
+        options: OPTIONS,
+        ...(kind === 'edit' && callId && this.deleting.has(callId)
+          ? { deletes: true as const }
+          : {}),
+      },
+      // Without a target the controller leaves the ask to the person, also in Balanced.
+      allowed ? () => null : undefined,
+    );
     const policy = this.request.permissionPolicy;
     // Review and advice turns read only. On the wide sandbox a command runs only when it provably
     // reads inside the scratch copy.
@@ -1406,7 +1444,7 @@ class OpenAiChatTurn {
     // edit passes the same check as under allow-edits.
     if (policy === 'allow-all' && kind === 'command')
       return this.answer(answerId, 'allow-once', 'policy');
-    if (!contained) return;
+    if (!contained || allowed) return;
     if ((policy === 'allow-edits' || policy === 'allow-all') && kind === 'edit')
       return this.answer(answerId, 'allow-once', 'policy');
     // Thread grant: the person allowed this kind for the whole thread. Both events still go out,
@@ -2111,10 +2149,10 @@ class OpenAiChatTurn {
     };
   }
 
-  private send(event: AgentEvent) {
+  private send(event: AgentEvent, editTarget?: () => string | null) {
     if (this.outcome) return;
     try {
-      this.emit(event);
+      this.emit(event, editTarget);
     } catch {
       // A failing receiver cannot reach back into the client stream.
     }

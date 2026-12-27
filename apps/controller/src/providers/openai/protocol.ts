@@ -51,25 +51,24 @@ export function features(version: string | null | undefined): CodexFeatures {
 // know is ignored, so the reply to config/read is what proves a setting took (confirmSettings).
 // `--listen stdio://` is the default transport and the one spelling every build since 0.133
 // accepts; `--stdio` arrived later.
-type Trust = Readonly<Record<string, { trust_level: 'untrusted' }>>;
+type Trust = Readonly<Record<string, { trust_level: 'trusted' | 'untrusted' }>>;
 export type LaunchSettings = Readonly<Record<string, string | boolean | Trust>>;
 
 /**
- * The folder a client works in, held untrusted for this launch under its given and its real path.
- * A thread that may write makes the client trust its folder by itself. From then on the folder's own `.codex` files count: a server
- * in config.toml starts at once, as the person and outside the sandbox, and a rule file lets
- * commands out of the sandbox without a question. A model can write those files and a project can
- * commit them. Untrusted, the client loads none of them and asks for nothing. It also leaves out
- * the folder's AGENTS.md, which CrewKite sends in the packet.
+ * Whether the client trusts the folder it works in, said for this launch under its given and its real
+ * path. A thread that may write makes the client trust its folder by itself. From then on the folder's
+ * own `.codex` files count: a server in config.toml starts at once, as the person and outside the
+ * sandbox, and a rule file lets commands out of the sandbox without a question. A model can write
+ * those files and a project can commit them. Untrusted, the client loads none of them and asks for
+ * nothing. It also leaves out the folder's AGENTS.md, which CrewKite sends in the packet.
  */
-export function untrustedFolder(folder: string): { projects: Trust } {
+export function folderTrust(folder: string, trusted = false): { projects: Trust } {
   let real = folder;
   try {
     real = realpathSync(folder);
   } catch {}
-  return {
-    projects: { [folder]: { trust_level: 'untrusted' }, [real]: { trust_level: 'untrusted' } },
-  };
+  const level = { trust_level: trusted ? 'trusted' : 'untrusted' } as const;
+  return { projects: { [folder]: level, [real]: level } };
 }
 
 export function launchSettings(
@@ -81,6 +80,8 @@ export function launchSettings(
     subagents: boolean;
     /** The folder a thread of this launch works in, when CrewKite does not own what it holds. */
     folder?: string;
+    /** The person allowed what the folder's own `.codex` holds. */
+    trusted?: boolean;
   },
 ): LaunchSettings {
   return {
@@ -98,7 +99,7 @@ export function launchSettings(
     'features.hooks': false,
     'features.multi_agent': options.subagents,
     log_dir: join(directory, 'logs'),
-    ...(options.folder ? untrustedFolder(options.folder) : {}),
+    ...(options.folder ? folderTrust(options.folder, options.trusted) : {}),
   };
 }
 

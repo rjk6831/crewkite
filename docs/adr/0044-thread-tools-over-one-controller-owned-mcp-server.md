@@ -69,3 +69,9 @@ I decided four things:
 - On a turn that writes, the rules in my own settings stand, because I wrote them.
 
 I looked at three other ways. Leaving the agent's tools out through `disabledTools` does nothing in the real client. Asking before each write of such a file is not enough alone, since a command, a merge or another provider can put it there. Watching the turn and stopping it comes after the first call has run, so it stays only as the last net. [Google's own rules and files](../providers.md#googles-own-rules-and-files) has the details.
+
+## Amendment, 2026-12-26: CrewKite can ask about these files
+
+In 1.1.3 Google starts on a copy that holds one of these files only after I allow it. CrewKite lists the files and the scripts they name. I can allow them once, for this thread or for this project, or I can deny the request. [ADR 0107](0107-use-a-projects-own-settings-after-a-yes.md) says which file versions and sign-in my answer covers and when it ends.
+
+A yes by day does not count while I am away. These hooks, servers and plugins run as my own user, and nothing holds them yet. That changes once the sandbox covers them.

@@ -66,6 +66,14 @@ test('the slice syntax gate leaves a file it could not read on the base to the p
   assert.throws(() => gate('size.js', 'export const = 2;\n', 'export const two = 2;\n'), /gate/);
 });
 
+test('the slice syntax gate refuses a file over 8 MiB whatever the base held', () => {
+  const limit = 8 * 1024 * 1024;
+  const large = JSON.stringify('x'.repeat(limit));
+  for (const base of [undefined, '{}', '{'])
+    assert.throws(() => gate('sample.json', large, base), /8 MiB file limit/);
+  assert.doesNotThrow(() => gate('sample.json', JSON.stringify('x'.repeat(limit - 2)), '{'));
+});
+
 // Claim: the controller waits for this gate, so a file cut off inside a string costs one pass.
 test('the slice syntax gate refuses a long cut off JSON file at once', () => {
   const started = performance.now();

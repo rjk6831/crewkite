@@ -40,8 +40,10 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -158,7 +160,11 @@ async function run(
     editTarget?: () => string | null,
   ) => void = () => {},
   threadTools?: Parameters<typeof googleChatAdapter>[0]['threadTools'],
-  gated?: { earned: boolean; onGate: (executable: string, reason: string) => void },
+  gated?: {
+    earned: boolean;
+    onGate: (executable: string, reason: string) => void;
+    onBroke?: () => void;
+  },
   takesRules = true,
 ) {
   const events: AgentEvent[] = [];
@@ -190,7 +196,7 @@ async function run(
   const adapter = googleChatAdapter({
     threadTools,
     onPromptCapabilities: (value) => capabilities.push(value),
-    ...(gated ? { onGate: gated.onGate } : {}),
+    ...(gated ? { onGate: gated.onGate, onBroke: gated.onBroke } : {}),
     launch: () => ({
       ...(gated ? { earned: gated.earned } : {}),
       client: f.client,
@@ -1409,6 +1415,276 @@ test('the client starts with Git held to the scratch copy', async () => {
   try {
     const turn = await run(f, request(f));
     assert.equal(turn.launched.env.GIT_CEILING_DIRECTORIES, realpathSync.native(f.home));
+  } finally {
+    f.dispose();
+  }
+});
+
+type Call = { name: string; kind: string; rawInput?: object; [field: string]: unknown };
+/**
+ * A rig whose client takes rules from CrewKite and makes these calls. `@` at the start of a path
+ * stands for the rig's home.
+ */
+function nightRig(calls: Call[]) {
+  const f = rig(
+    'chat-tool-ask',
+    `import{dirname}from'node:path';process.env.FIXTURE_CALLS=${JSON.stringify(JSON.stringify(calls))}.replaceAll('@/',dirname(process.argv[1])+'/');`,
+  );
+  const { executable, sha256, signerTeamId } = f.client;
+  const person = join(f.home, 'person');
+  mkdirSync(join(person, '.gemini/antigravity-cli'), { recursive: true });
+  return {
+    ...f,
+    person,
+    client: { executable, sha256, signerTeamId, version: '1.6.4', args: ['acp'], helpers: [] },
+    turn: (patch: Partial<ChatTurnRequest> = {}) =>
+      request(f, {
+        nightRules: true,
+        permissionPolicy: 'allow-edits',
+        environment: { ...environment, HOME: person },
+        ...patch,
+      }),
+  };
+}
+const refuseAll = (event: AgentEvent, handle: ChatTurnHandle) => {
+  if (event.type !== 'permission.requested') return;
+  // A lasting yes would keep the client from asking.
+  assert(!event.options.some((option) => option.kind === 'allow-thread'));
+  handle.respondPermission(event.requestId, 'deny');
+};
+const outcomes = (frames: Frame[]) =>
+  frames
+    .filter((frame) => String(frame.id).startsWith('perm-'))
+    .map((frame) => (frame.result as { outcome: { optionId?: string } }).outcome.optionId);
+
+test('at night CrewKite answers for its own tools by the exact name, and for no other', async () => {
+  const broker = new ThreadToolsBroker({
+    home: tmpdir(),
+    random: (size) => Buffer.alloc(size, 7),
+  });
+  const server = 'crewkite-0707070707070707';
+  const own = (ServerName: unknown, ToolName: unknown): Call => ({
+    name: 'call_mcp_tool',
+    kind: 'execute',
+    rawInput: { ServerName, ToolName, Arguments: {} },
+  });
+  const plain = (name: string): Call => ({ name, kind: 'other', rawInput: {} });
+  const rows: [call: Call, yes: boolean][] = [
+    [own(server, 'thread_diff'), true],
+    [own('crewkite', 'thread_diff'), false],
+    [own([server], 'thread_diff'), false],
+    [own(server, 'thread_diff_2'), false],
+    [own(server, 'toString'), false],
+    [{ ...own(server, 'thread_diff'), name: 'thread_diff' }, false],
+    [plain(`mcp_${server}_thread_diff`), true],
+    [plain('mcp_crewkite_thread_diff'), false],
+    [plain(`mcp_${server}_x_thread_diff`), false],
+    [plain('thread_diff'), false],
+  ];
+  try {
+    for (const [call, yes] of rows) {
+      const f = nightRig([call]);
+      try {
+        const turn = await run(f, f.turn(), refuseAll, ({ taskId, turnId }) =>
+          broker.mint({ taskId, turnId, reader: fixtureReader(), ownName: true }),
+        );
+        const name = JSON.stringify(call);
+        assert.equal(turn.result.stopReason, 'done', name);
+        assert.deepEqual(outcomes(turn.frames), [yes ? 'allow' : 'deny'], name);
+        assert.equal(of(turn.events, 'permission.requested').length, yes ? 0 : 1, name);
+        assert.equal(of(turn.events, 'tool.completed')[0].status, yes ? 'ok' : 'denied', name);
+        if (yes) assert.equal(of(turn.events, 'tool.started')[0].kind, 'other', name);
+      } finally {
+        f.dispose();
+      }
+    }
+  } finally {
+    await broker.close();
+  }
+});
+
+test('at night the client starts under rules of CrewKite, and its reads stay in the copy', async () => {
+  const read = (path: string, rawInput: object = { Path: path }): Call => ({
+    name: 'read_file',
+    kind: 'read',
+    rawInput,
+    locations: [{ path }],
+  });
+  const own = '@/person/.gemini/antigravity-cli';
+  const notes = {
+    name: 'notes',
+    command: 'notes',
+    args: [],
+    env: {},
+    policy: 'ask',
+    readTools: [],
+  };
+  const mcp = { servers: [notes], notes: [], secrets: [] } as unknown as ChatTurnRequest['mcp'];
+  const rows: [Call, boolean][] = [
+    [read('@/scratch/net.mjs'), true],
+    [read('@/scratch'), true],
+    [read('@/person/key'), false],
+    [read('@/scratch/../person/key'), false],
+    // A link in the copy that leads out of it.
+    [read('@/scratch/way/key'), false],
+    [read('@/scratch/net.mjs', { Path: '@/person/key' }), false],
+    [read('@/scratch/net.mjs', {}), false],
+    [{ name: 'read_resource', kind: 'read', rawInput: { ServerName: 'x' } }, false],
+    // What the client put aside of this conversation, and not of another one.
+    [read(`${own}/brain/chat-session-1/out.txt`), true],
+    [read(`${own}/brain/chat-session-2/out.txt`), false],
+    [read(`${own}/brain/chat-session-1/way`), false],
+    [read(`${own}/settings.json`), false],
+  ];
+  for (const [call, yes] of rows) {
+    const f = nightRig([call]);
+    try {
+      writeFileSync(join(f.scratch, 'net.mjs'), '');
+      writeFileSync(join(f.person, 'key'), '');
+      symlinkSync(f.person, join(f.scratch, 'way'));
+      const mine = join(f.person, '.gemini/antigravity-cli');
+      writeFileSync(join(mine, 'settings.json'), '{"permissions":{"allow":["command(*)"]}}');
+      for (const session of ['chat-session-1', 'chat-session-2']) {
+        mkdirSync(join(mine, 'brain', session), { recursive: true });
+        writeFileSync(join(mine, 'brain', session, 'out.txt'), '');
+        symlinkSync(join(f.person, 'key'), join(mine, 'brain', session, 'way'));
+      }
+      const turn = await run(f, f.turn({ readOnly: true, mcp }), refuseAll);
+      const name = JSON.stringify(call);
+      assert.equal(turn.result.stopReason, 'done', name);
+      assert.deepEqual(outcomes(turn.frames), [yes ? 'allow' : 'deny'], name);
+      assert.equal(of(turn.events, 'permission.requested').length, yes ? 0 : 1, name);
+      const { permissions } = JSON.parse(turn.launched.settings ?? '');
+      assert.equal(permissions.allow, undefined);
+      assert.deepEqual(withMethod(turn.frames, 'session/new')[0]?.params?.mcpServers, []);
+      assert(permissions.deny.includes('command(*)'));
+      assert(permissions.ask.includes('read_file(*)'));
+    } finally {
+      f.dispose();
+    }
+  }
+});
+
+test('at night the work goes on after a refusal, and no edit reaches what a client runs', async () => {
+  const edit = (path: string): Call => ({
+    name: 'write_file',
+    kind: 'edit',
+    rawInput: { Path: `@/scratch/${path}`, Content: '' },
+    locations: [{ path: `@/scratch/${path}` }],
+  });
+  const names = ['.agents/hooks.json', 'app/.claude/settings.json', 'way/a.md', '.Codex/a', 'a.md'];
+  // By day only what Google's own client runs is the person's call under Allow edits.
+  for (const [nightRules, answers] of [
+    [true, ['deny', 'deny', 'deny', 'deny', 'allow']],
+    [undefined, ['deny', 'allow', 'allow', 'allow', 'allow']],
+  ] as const) {
+    const f = nightRig(names.map(edit));
+    try {
+      mkdirSync(join(f.scratch, '.agents'));
+      symlinkSync('.agents', join(f.scratch, 'way'));
+      const turn = await run(f, f.turn({ nightRules }), (event, handle) => {
+        if (event.type !== 'permission.requested') return;
+        const yes = answers[Number(event.requestId.split(':').at(-1)) - 1] === 'allow';
+        if (!yes) handle.respondPermission(event.requestId, 'deny');
+      });
+      const prompts = withMethod(turn.frames, 'session/prompt').map((frame) =>
+        JSON.stringify(frame.params?.prompt),
+      );
+      assert.equal(turn.result.stopReason, 'done');
+      if (nightRules) {
+        assert.deepEqual(outcomes(turn.frames), answers);
+        assert.equal(prompts.length, 5);
+        assert.match(prompts[4], /CrewKite refused that step, /);
+      } else {
+        // The reply ends at the person's no.
+        assert.deepEqual(outcomes(turn.frames), ['deny']);
+        assert.equal(prompts.length, 1);
+      }
+    } finally {
+      f.dispose();
+    }
+  }
+  // An agent that asks again and again is not sent on for ever. CrewKite refuses a command by itself
+  // in a turn that only reads, so that one goes on by day too.
+  const command = { name: 'run_command', kind: 'execute', rawInput: { CommandLine: 'make' } };
+  for (const [patch, prompts] of [
+    [{}, 6],
+    [{ nightRules: undefined }, 1],
+    [{ nightRules: undefined, readOnly: true }, 6],
+  ] as const) {
+    const g = nightRig(Array.from({ length: 9 }, () => command));
+    try {
+      const turn = await run(g, g.turn({ ...patch, permissionPolicy: 'ask' }), (event, handle) => {
+        if (event.type === 'permission.requested')
+          handle.respondPermission(event.requestId, 'deny');
+      });
+      assert.equal(withMethod(turn.frames, 'session/prompt').length, prompts);
+    } finally {
+      g.dispose();
+    }
+  }
+});
+
+test('a client that does not keep to the rules of a night stops, and a day has none', async () => {
+  const unasked = { unasked: true, rawInput: { Path: 'a.md' }, locations: [{ path: 'a.md' }] };
+  const command = { ...unasked, name: 'run_command', kind: 'execute' };
+  const read = { ...unasked, name: 'read_file', kind: 'read' };
+  const edit = { ...unasked, name: 'write_file', kind: 'edit' };
+  const list = { unasked: true, name: 'list_resources', kind: 'read' };
+  const rows: [Call[], takes: boolean, Partial<ChatTurnRequest>, stop: string, RegExp?][] = [
+    ...[command, read, edit].map((call): (typeof rows)[number] => [
+      [call],
+      true,
+      { permissionGrants: ['edit'] },
+      'error',
+      /did something without the question CrewKite asks for at night/,
+    ]),
+    [[list], true, {}, 'done'],
+    [[command, read], true, { nightRules: undefined }, 'done'],
+    // It reads its settings somewhere else, so nothing is sent and the next provider takes the work.
+    [[], false, {}, 'held', /^Google takes no turns .+ did not keep to the rules/],
+  ];
+  for (const earned of [true, false])
+    for (const [calls, takes, patch, stop, line] of rows) {
+      const f = nightRig(calls);
+      let broke = 0;
+      try {
+        const turn = await run(
+          f,
+          f.turn(patch),
+          refuseAll,
+          undefined,
+          { earned, onGate: (_executable, reason) => assert.fail(reason), onBroke: () => broke++ },
+          takes,
+        );
+        const name = `${JSON.stringify(calls)} takes=${takes} earned=${earned}`;
+        assert.equal(turn.result.stopReason, stop, name);
+        assert.equal(broke, line ? 1 : 0, name);
+        if (line) assert.match(turn.result.failure?.message ?? '', line);
+        if (!takes) assert.equal(withMethod(turn.frames, 'session/prompt').length, 0);
+      } finally {
+        f.dispose();
+      }
+    }
+});
+
+test('a client that cannot be held to the rules of a night is not started', async () => {
+  const f = nightRig([]);
+  try {
+    const hooks = join(f.person, '.gemini/config');
+    mkdirSync(hooks);
+    writeFileSync(join(hooks, 'hooks.json'), '{}');
+    const events: AgentEvent[] = [];
+    const held = googleChatAdapter({
+      launch: () => ({
+        client: f.client,
+        configuration: null,
+        reviewMode: { configId: 'mode', valueId: 'default' },
+      }),
+    }).startTurn(f.turn(), (event) => events.push(event));
+    const { stopReason, failure } = await held.result;
+    assert.deepEqual([stopReason, failure?.kind, held.groups], ['held', 'held', []]);
+    assert.match(failure?.message ?? '', /^Google takes no turns while you are away\. /);
   } finally {
     f.dispose();
   }

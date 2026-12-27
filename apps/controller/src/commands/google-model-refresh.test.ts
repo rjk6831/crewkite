@@ -10,15 +10,25 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { type TestContext, test } from 'node:test';
-import { type ChatCatalogRead, type CommandResult, CommandSchema } from '@crewkite/contracts';
+import {
+  type ChatCatalogRead,
+  type ChatTurn,
+  type Command,
+  type CommandResult,
+  CommandSchema,
+  ProjectSchema,
+  type Task,
+  TaskSchema,
+} from '@crewkite/contracts';
 import { programName, writeProgram } from '@crewkite/testkit/program';
 import {
   createDemoFixtures,
   createTestClock,
   createTestIds,
 } from '../../../../packages/testkit/src/fixtures.ts';
+import { createSyntheticRepository } from '../../../../packages/testkit/src/repository.ts';
 import { startTimingLog } from '../diagnostics/timing.ts';
 import { spawnCheckChild } from '../host/check-ownership.ts';
 import { defaultSchedule } from '../host/worker.ts';
@@ -37,6 +47,7 @@ import { Controller } from './controller.ts';
 const sha = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const harness = '#!/bin/sh\nexit 99\n';
 const peerUrl = new URL('../../../../packages/testkit/src/providers/acp-peer.ts', import.meta.url);
+const nightPeerUrl = new URL('./grok-night-peer.ts', peerUrl);
 // The client reads its scenario from a file, so one test can change what the client reports
 // between launches. `sign-in-lost` answers session/new the way a client with no session does.
 const script = (scenarioFile: string) => `#!${process.execPath}
@@ -44,8 +55,9 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const scenario = readFileSync(${JSON.stringify(scenarioFile)}, 'utf8').trim();
 if (scenario !== 'sign-in-lost') {
-  const { runAcpPeer } = await import(${JSON.stringify(peerUrl.href)});
-  runAcpPeer(scenario);
+  const { runAcpPeer, runAcpChatPeer } = await import(${JSON.stringify(peerUrl.href)});
+  if (scenario.startsWith('chat-')) runAcpChatPeer(scenario);
+  else runAcpPeer(scenario);
 } else {
   const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
   createInterface({ input: process.stdin }).on('line', (line) => {
@@ -97,6 +109,11 @@ function readyHome(t: TestContext) {
     now: clock.now,
     id,
     googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }),
+    googleAcpInstall: {
+      fetch: async () => {
+        throw new Error('No network in tests.');
+      },
+    },
     googleAcp: {
       reviewMappings: [mapping],
       spawn: ((...args: Parameters<AcpSpawn>) => {
@@ -347,6 +364,75 @@ test('Google reconnects through a model refresh after Sign out, and only when it
   assert.equal(controller.store.signedOut('google'), false);
 });
 
+test('a repeated or outdated Google setup command keeps the sign-out and the connect log, and a new press connects', async (t) => {
+  const home = readyHome(t);
+  t.after(startTimingLog(home.controller.home));
+  const log = () =>
+    readFileSync(join(home.controller.home, 'controller.log'), 'utf8')
+      .split('\n')
+      .flatMap((line) => line.match(/connect google manual (?:ok|failed)/)?.[0] ?? []);
+  const { controller, id } = home;
+  const { store } = controller;
+  const input = (command: string, payload: object, expectedRevision: number) =>
+    CommandSchema.parse({
+      protocol: 1,
+      key: id('cmd'),
+      actor: { id: 'terminal', kind: 'cli' },
+      command,
+      expectedRevision,
+      payload: { profileId: 'google-acp-v1', consent: 'explicit', ...payload },
+    });
+  const run = (command: Command) => controller.execute(command, 'local-owner');
+  const revision = () => store.googleAcpSetup().revision;
+  const proof = () => ({ proofId: store.googleAcpSetup().proofId });
+  const install = input('InstallGoogleAcp', {}, 0);
+  assert.equal((await run(install)).outcome, 'blocked');
+  const initialize = input('InitializeGoogleAcp', {}, revision());
+  assert.equal((await run(initialize)).outcome, 'applied');
+  const method = { method: 'oauth-personal' };
+  const authenticate = input('AuthenticateGoogleAcp', { ...method, ...proof() }, revision());
+  assert.equal((await run(authenticate)).outcome, 'applied');
+  const discover = input('DiscoverGoogleAcp', proof(), revision());
+  assert.equal((await run(discover)).outcome, 'applied');
+  assert.equal(store.hasConnectedOnce('google'), true);
+
+  const launches = home.state.launches;
+  const logged = log();
+  assert.equal(logged.at(-1), 'connect google manual ok');
+  const cases: [string, Command, string][] = [
+    ['install', install, 'blocked'],
+    ['initialize', initialize, 'already-applied'],
+    ['authenticate', authenticate, 'already-applied'],
+    ['discover', discover, 'already-applied'],
+    ['a used key', { ...discover, expectedRevision: revision() } as Command, 'denied'],
+    ['an old install', input('InstallGoogleAcp', {}, 1), 'stale-revision'],
+    ['an old revision', input('DiscoverGoogleAcp', proof(), 0), 'stale-revision'],
+  ];
+  for (const [name, command, outcome] of cases) {
+    const signOut = { ...install, key: id('cmd'), command: 'SignOutProvider' };
+    const payload = { family: 'google' };
+    assert.equal((await run(CommandSchema.parse({ ...signOut, payload }))).outcome, 'applied');
+    assert.equal((await run(command)).outcome, outcome, name);
+    assert.deepEqual(
+      [store.hasConnectedOnce('google'), store.signedOut('google'), log()],
+      [false, true, logged],
+      name,
+    );
+  }
+  assert.equal(home.state.launches, launches);
+
+  // A press sent twice while its step runs is one step, one answer and one line.
+  const press = input('DiscoverGoogleAcp', proof(), revision());
+  const [first, again] = await Promise.all([run(press), run(press)]);
+  assert.equal(first.outcome, 'applied');
+  assert.deepEqual(again, first);
+  assert.equal(home.state.launches, launches + 1);
+  assert.deepEqual(
+    [store.hasConnectedOnce('google'), store.signedOut('google'), log()],
+    [true, false, [...logged, 'connect google manual ok']],
+  );
+});
+
 /**
  * A home Ready on the 1.4.0 bundle, imported from a scripted peer as Connect imports the real
  * one, and a search path that a test fills with newer scripted agents. Check again scans it.
@@ -460,7 +546,7 @@ async function agentHome(t: TestContext) {
         actor: { id: 'terminal', kind: 'cli' },
         command,
         // Reads and Check again carry no revision.
-        ...(['CheckProviderClient', 'ReadChatCatalog'].includes(command)
+        ...(['CheckProviderClient', 'ReadChatCatalog', 'ReadAway'].includes(command)
           ? {}
           : {
               expectedRevision: revision ?? controller.store.googleAcpSetup().revision,
@@ -872,6 +958,148 @@ test(
       version: '1.5.5',
       reason: 'The copy on your search path edited a file without asking.',
     });
+  },
+);
+
+test(
+  'the Away read says what keeps Google from a night, and a broken rule costs it that night alone',
+  bundled,
+  async (t) => {
+    const home = await agentHome(t);
+    await home.ready();
+    const held = async () => {
+      const { data } = await home.send('ReadAway', {});
+      assert(data?.kind === 'away');
+      return data.held?.join('\n') ?? null;
+    };
+    const person = join(dirname(home.bundle), 'person');
+    const before = process.env.HOME;
+    t.after(() => {
+      if (before === undefined) delete process.env.HOME;
+      else process.env.HOME = before;
+    });
+    process.env.HOME = person;
+    // The bundle takes no rules of CrewKite's.
+    assert.match((await held()) ?? '', /^Google takes no .+ on, and this one is 1\.4\.0\. /);
+    const agent = home.agent('earned-1.6.4', '1.6.4');
+    await home.check([agent]);
+    assert.equal(await held(), null);
+    const config = join(person, '.gemini/config');
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, 'hooks.json'), '{}');
+    assert.match((await held()) ?? '', / runs what ~\/\.gemini\/config\/hooks\.json names /);
+    rmSync(join(config, 'hooks.json'));
+    const leave = (until: string | null) => home.send('SetAway', { until }, 0);
+    const until = new Date(Date.parse(home.controller.now()) + 3_600_000).toISOString();
+    assert.equal((await leave(until)).outcome, 'applied');
+    home.controller.brokeRules('google');
+    assert.match((await held()) ?? '', /did not keep to the rules of CrewKite earlier/);
+    // The build keeps its place by day.
+    assert.equal(home.controller.store.googleAcpSetup().state, 'ready');
+    assert.equal((await leave(null)).outcome, 'applied');
+    assert.equal(await held(), null);
+  },
+);
+
+test(
+  'once both clients left the rules of a night, neither starts again before the person is back',
+  bundled,
+  async (t) => {
+    const home = await agentHome(t);
+    await home.ready();
+    const agent = home.agent('earned-1.6.4', '1.6.4');
+    await home.check([agent]);
+    // From here on it takes turns, and never opens the rules it is given.
+    writeFileSync(join(dirname(agent.executable), 'scenario'), 'chat-earned');
+    const { controller } = home;
+    const folder = dirname(home.bundle);
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH };
+    t.after(() => {
+      for (const [name, value] of Object.entries(saved))
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+    });
+
+    // Grok's client notes each start, and then starts from the person's home.
+    const starts = join(folder, 'grok-starts');
+    writeFileSync(starts, '');
+    const grok = join(folder, programName('grok'));
+    writeProgram(
+      grok,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+import { runGrokNightPeer } from ${JSON.stringify(nightPeerUrl.href)};
+appendFileSync(${JSON.stringify(starts)}, 'x');
+runGrokNightPeer({ prompts: [], otherHome: true });
+`,
+    );
+    process.env.PATH = `${folder}${delimiter}${saved.PATH}`;
+    controller.saveXaiClient({
+      executable: grok,
+      version: '1.0.60',
+      sha256: sha(readFileSync(grok)),
+    });
+    controller.store.transaction(() =>
+      controller.store.putXaiSetup({
+        ...controller.store.xaiSetup(),
+        enabled: true,
+        models: ['grok-4.7'],
+      }),
+    );
+    const counts = () => [home.launches.length, readFileSync(starts, 'utf8').length];
+
+    const source = join(folder, 'demo-shop');
+    createSyntheticRepository(source);
+    const registered = await home.send('RegisterProject', { path: source }, 0);
+    const project = ProjectSchema.parse(registered.entity);
+    const { title, outcome, criteria } = createDemoFixtures(controller.now()).task;
+    const created = await home.send(
+      'CreateTask',
+      { projectId: project.id, title, outcome, criteria },
+      0,
+    );
+    const task = TaskSchema.parse(created.entity);
+    const turn = async (family: 'google' | 'xai') => {
+      // No file of the person's own holds Google's client back. Grok starts in the real home alone.
+      process.env.HOME = family === 'google' ? join(folder, 'person') : userInfo().homedir;
+      const { data } = await home.send('ReadChatCatalog', {});
+      assert(data?.kind === 'chat-catalog');
+      const model = data.families.find((entry) => entry.family === family)?.defaultModel;
+      const ended = new Promise<ChatTurn>((resolve) => {
+        const stop = controller.store.subscribe(({ type, payload }) => {
+          const seen = payload as ChatTurn;
+          if (type !== 'chat.turn' || !['done', 'failed', 'stopped'].includes(seen.state)) return;
+          stop();
+          resolve(seen);
+        });
+      });
+      const sent = await home.send(
+        'SendChatMessage',
+        { taskId: task.id, text: 'Tidy.', selection: { family, model, effort: 'default' } },
+        controller.store.get<Task>('task', task.id)?.revision,
+      );
+      assert.equal(sent.outcome, 'applied', sent.reason);
+      return ended;
+    };
+    const leave = (until: string | null) => home.send('SetAway', { until }, 0);
+    await leave(new Date(Date.parse(controller.now()) + 3_600_000).toISOString());
+    const before = counts();
+    for (const family of ['google', 'xai'] as const) {
+      const { stopReason, failure } = await turn(family);
+      assert.equal(stopReason, 'held', failure?.message);
+      assert.match(failure?.message ?? '', /did not keep to the rules/);
+    }
+    const after = counts();
+    assert.deepEqual(after, [before[0] + 1, before[1] + 1], 'each found out by starting once');
+    // The next messages of that night start neither.
+    for (const family of ['google', 'xai'] as const)
+      assert.equal((await turn(family)).stopReason, 'held');
+    assert.deepEqual(counts(), after);
+
+    await leave(null);
+    for (const family of ['google', 'xai'] as const)
+      assert.equal((await turn(family)).stopReason, 'done');
+    assert.deepEqual(counts(), [after[0] + 1, after[1] + 1]);
   },
 );
 

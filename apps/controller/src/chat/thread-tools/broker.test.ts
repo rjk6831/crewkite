@@ -182,3 +182,16 @@ test('a turn token opens one connection to one thread, and every read comes back
   await broker.close();
   assert(!existsSync(broker.socketPath));
 });
+
+test('a turn that asks for it gets a server name no other server can have', async () => {
+  const broker = new ThreadToolsBroker({ home: tmpdir() });
+  try {
+    const turn = { taskId: fixtureThread, turnId: fixtureTurn, reader: fixtureReader() };
+    assert.equal(broker.mint(turn).name, 'crewkite');
+    const names = [1, 2].map(() => broker.mint({ ...turn, ownName: true }).name);
+    for (const name of names) assert.match(name, /^crewkite-[a-f0-9]{16}$/);
+    assert.notEqual(names[0], names[1]);
+  } finally {
+    await broker.close();
+  }
+});

@@ -287,7 +287,12 @@ export function PermissionPrompt({
       paddingX: 1,
     },
     h(Text, { bold: true }, safeText(block.question)),
+    block.files ? h(Text, null, safeText(`Files:\n${block.files.paths.join('\n')}`)) : null,
     block.detail ? h(Text, { color: colors.muted }, safeText(block.detail)) : null,
+    block.files && !block.files.whole
+      ? h(Text, null, 'The contents are cut here. Read the rest in the files.')
+      : null,
+    block.reason ? h(Text, { color: colors.muted }, safeText(block.reason)) : null,
     answered
       ? h(Text, { color: colors.muted }, safeText(result))
       : h(

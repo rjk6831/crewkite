@@ -6,10 +6,10 @@ import {
   configReadParams,
   confirmSettings,
   features,
+  folderTrust,
   initializeParams,
   modelListParams,
   rateLimitsParams,
-  untrustedFolder,
 } from './protocol.ts';
 
 const MAX_LINE_BYTES = 65_536;
@@ -893,7 +893,7 @@ export class OpenAiDiscovery {
         if (this.configurationRequested) {
           this.configuration = configuration.parse(value.result);
           if (this.untrustedFolder !== undefined) {
-            const wanted = untrustedFolder(this.untrustedFolder);
+            const wanted = folderTrust(this.untrustedFolder);
             const { missing, different } = confirmSettings(wanted, value.result);
             if (missing.length || different.length) this.fail('invalid-message');
           }

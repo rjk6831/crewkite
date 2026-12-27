@@ -2,8 +2,7 @@ import {
   type AwayCarry,
   type AwayRecord,
   type AwayRefusal,
-  type ChatFamily,
-  familyName,
+  type ChatFailure,
   isAway,
   MAX_AWAY_LINES,
   MAX_AWAY_MS,
@@ -11,7 +10,7 @@ import {
 } from '@crewkite/contracts';
 import { noticeLine, oneLine, type WebhookNotice } from '../notices/webhook.ts';
 import type { Store } from '../store/index.ts';
-import type { PolicyLimit } from './adapter.ts';
+import { chatFailure, type PolicyLimit } from './adapter.ts';
 
 export type AwayDeps = {
   store: Pick<Store, 'away' | 'setAway' | 'transaction' | 'inTransaction' | 'get'>;
@@ -28,6 +27,21 @@ export type CutOff = Pick<AwayCarry, 'what' | 'turnId' | 'step' | 'slice'>;
 export const AWAY_REPLY =
   'Nobody is here to answer, so CrewKite refused this. Do not ask for it again. Find another way inside the permissions you have, or leave it out and say so in your reply.';
 
+/**
+ * Sent to a client that ends its reply at a refused question, so the work goes on without the
+ * step. After five in one turn the reply ends there.
+ */
+export const GO_ON =
+  'CrewKite refused that step, and what you asked for after it did not run. Go on without it and do not ask for it again. End your reply with what was refused and what is left to do.';
+export const GO_ON_LIMIT = 5;
+
+/** Why a provider takes no turn while the person is away, and what helps. */
+export type HeldAtNight = { message: string; next: string };
+
+/** Ends a turn the client was sent nothing of, so the next provider can take the work. */
+export const heldFailure = ({ message, next }: HeldAtNight): ChatFailure =>
+  chatFailure({ stage: 'launch', kind: 'held', message, nextAction: next });
+
 /** What a turn's framing says while the person is away. */
 export const awayContext = (confined: boolean) =>
   `The person is away and cannot answer questions. CrewKite refuses at once whatever the permissions of this thread do not cover. ${
@@ -35,15 +49,6 @@ export const awayContext = (confined: boolean) =>
       ? 'Commands run in a sandbox with no network, and one the sandbox stops cannot be allowed.'
       : 'It also refuses commands, apart from some that only read, so edit with the file tools and leave the tests to the checks CrewKite runs after your reply.'
   } Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.`;
-
-/** Why a provider takes no turn while the person is away, or null. Google and Grok take none yet. */
-export const awayRefusal = (family: ChatFamily): { message: string; next: string } | null =>
-  family === 'google' || family === 'xai'
-    ? {
-        message: `${familyName[family]} takes no turns while you are away.`,
-        next: 'Pick another provider, or go on when you are back.',
-      }
-    : null;
 
 /**
  * What stays allowed without a question while the person is away. A client with no sandbox runs a

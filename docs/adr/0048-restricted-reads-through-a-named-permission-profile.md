@@ -49,3 +49,15 @@ The reply also says what the copy's own `config.toml` holds, used or not. A turn
 An untrusted copy also keeps the client from reading `AGENTS.md` itself. Chat already sends that file in its framing. The repository writer's prompt now tells the model to read it.
 
 `pnpm protocol:check` opens a writing thread in a folder that holds such a config and fails when the client lists its server.
+
+## Amendment, 2026-12-26: the scratch copy is a trusted project after my yes
+
+This is for 1.1.3. The amendment above holds until I allow the files.
+
+Before a writing turn starts the client, CrewKite shows me the project's `.codex` files. I can allow them once, for this thread or for this project, or I can deny the request. A thread answer survives a restart and covers the thread's plan slices. [ADR 0107](0107-use-a-projects-own-settings-after-a-yes.md) describes both saved choices.
+
+Allow for this project covers every thread on the same provider and sign-in, including threads where I chose Deny. The question shows when that permission ends, at most 30 days later. Signing out or choosing Ask each time again in any thread of the project ends it sooner. Changed files need a new answer. If I restore the approved versions, an unexpired answer can apply again.
+
+By day the launch then says `trusted`, and all of the project's `.codex` counts as it does in a terminal. While I am away the copy stays `untrusted`, because servers and rules run outside the sandbox with nobody here. CrewKite reads the project's `config.toml` from the reply and passes a short list of its keys on `thread/start`. A key I have not looked at stays off. `config/read` still has to confirm the trust level that CrewKite sent, or the turn ends before a thread opens.
+
+I looked at taking the rules out of a trusted copy at night. The client has a switch for that only in `codex exec`, not in the app-server.

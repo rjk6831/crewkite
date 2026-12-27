@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GoogleAcpSetupSchema } from '@crewkite/contracts';
+import { type CommandResult, GoogleAcpSetupSchema } from '@crewkite/contracts';
+import { hashCanonical } from '@crewkite/contracts/hash';
+import { unavailableNativeProfile } from '../providers/openai/profile.ts';
 import { setup } from '../store/controller-fixture.ts';
 
 type Context = Awaited<ReturnType<typeof setup>>;
@@ -49,6 +51,58 @@ test('the Google quota read waits until Google is connected', async (t) => {
   const connected = resolved;
   await controller.refreshGoogleUsage('start');
   assert.equal(resolved, connected + 1, 'the start-up read looks for the client once connected');
+});
+
+// A look for a client can run a version check, so a command that has its answer must not cause one.
+test('a repeated usage read gets its saved answer and looks for no client', async (t) => {
+  let looks = 0;
+  const context = await setup(t, {
+    googleUsageClient: () => {
+      looks++;
+      return { available: false, reason: 'client-unavailable' };
+    },
+    openAiUsageClient: () => {
+      looks++;
+      return unavailableNativeProfile();
+    },
+  });
+  const { controller, command } = context;
+  const { store } = controller;
+  const send = (raw: object) => controller.execute(raw, 'local-owner');
+  const count = async (work: () => Promise<{ outcome: string; reason?: string }>) => {
+    const before = looks;
+    const { outcome, reason } = await work();
+    return [outcome, reason, looks - before];
+  };
+  const saved = (family: string, result: CommandResult, sender = 'local-owner') => {
+    const read = command('ObserveUsage', { family }, 0);
+    store.transaction(() => store.saveReceipt(read.key, hashCanonical(read), sender, result));
+    return read;
+  };
+  // Google is not connected here, as after a Sign out.
+  const failed = saved('google', { outcome: 'blocked', reason: 'usage-read-failed' });
+  const rows = [
+    [failed, 'blocked', 'usage-read-failed'],
+    [saved('google', { outcome: 'applied' }), 'already-applied', undefined],
+    [saved('openai', { outcome: 'applied' }), 'already-applied', undefined],
+    [{ ...failed, payload: { family: 'openai' } }, 'denied', 'idempotency-key-reused'],
+    [saved('google', { outcome: 'applied' }, 'another'), 'denied', 'idempotency-key-reused'],
+    // A read that a crash cut off is settled as unknown and does not run again.
+    [
+      saved('google', { outcome: 'outcome-unknown', reason: 'usage-read-pending' }),
+      'outcome-unknown',
+      'google-ownership-unknown',
+    ],
+  ] as const;
+  for (const [raw, outcome, reason] of rows)
+    assert.deepEqual(await count(() => send(raw)), [outcome, reason, 0], `${outcome} ${reason}`);
+
+  // A new read is refused before the look while Google is not connected, and looks once after.
+  const google = () => command('ObserveUsage', { family: 'google' }, 0);
+  assert.deepEqual(await count(() => send(google())), ['blocked', 'google-not-connected', 0]);
+  connectGoogle(context);
+  assert.deepEqual(await count(() => send(google())), ['blocked', 'client-unavailable', 1]);
+  assert.deepEqual(await count(() => send(failed)), ['blocked', 'usage-read-failed', 0]);
 });
 
 // The rail's Google bars come from these reads. A timed read is due 90 s after the last attempt,

@@ -127,17 +127,39 @@ const promptUsage = z.object({
     .optional(),
 });
 
+type PromptCounts = {
+  tokens: ChatTurnTokens | null;
+  total: number | null;
+  context: number | null;
+  costTicks: number | null;
+};
+
+/** Adds the counts of a turn's next prompt. What either leaves out stays unknown. */
+export function addCounts(before: PromptCounts, next: PromptCounts): PromptCounts {
+  const sum = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+  const [a, b] = [before.tokens, next.tokens];
+  return {
+    tokens:
+      a && b
+        ? {
+            input: a.input + b.input,
+            output: a.output + b.output,
+            cacheRead: sum(a.cacheRead, b.cacheRead),
+            cacheWrite: sum(a.cacheWrite, b.cacheWrite),
+          }
+        : null,
+    total: sum(before.total, next.total),
+    context: next.context,
+    costTicks: sum(before.costTicks, next.costTicks),
+  };
+}
+
 /**
  * What the session/prompt result says about the turn. `usage.totalTokens` is the turn's billed
  * count, and the parts add up to it: what is left after output and cache is input. The top-level
  * totalTokens is the context the session holds, and only ever counts as context.
  */
-export function promptCounts(value: unknown): {
-  tokens: ChatTurnTokens | null;
-  total: number | null;
-  context: number | null;
-  costTicks: number | null;
-} {
+export function promptCounts(value: unknown): PromptCounts {
   const meta = promptUsage.safeParse(value).data?._meta;
   const usage = meta?.usage;
   const context = meta?.totalTokens ?? null;

@@ -38,6 +38,7 @@ import {
   clientFixLine,
   type Event,
   isOpenAiLocalEndpoint,
+  MAX_AWAY_ASKS,
   MAX_FRAME_BYTES,
   type ModelCatalogObservation,
   ModelCatalogObservationSchema,
@@ -60,7 +61,7 @@ import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { ArtifactFiles } from '../artifacts/index.ts';
 import type { ChatAdapter, ChatTurnRequest } from '../chat/adapter.ts';
 import { readAnalytics } from '../chat/analytics.ts';
-import { Away } from '../chat/away.ts';
+import { Away, type HeldAtNight } from '../chat/away.ts';
 import { buildChatCatalog } from '../chat/catalog.ts';
 import { ChatClientRefused, type ChatClientResolvers, chatClient } from '../chat/clients.ts';
 import {
@@ -175,6 +176,7 @@ import type {
   googleUsageObservations,
   startGoogleUsage,
 } from '../providers/google/native-writer.ts';
+import { googleBroke, heldGoogle } from '../providers/google/night-rules.ts';
 import {
   type GoogleUsageClientResolution,
   resolveGoogleUsageClient,
@@ -218,6 +220,7 @@ import type { startReplacement } from '../providers/openai/replacement.ts';
 import type { XaiMeteredTurn, XaiPlanMiss, XaiPlanReading } from '../providers/xai/billing.ts';
 import { xaiChatAdapter } from '../providers/xai/chat.ts';
 import { connectXai } from '../providers/xai/connect.ts';
+import { grokBroke, heldGrok } from '../providers/xai/night-rules.ts';
 import {
   assertXaiIdentity,
   resolveXaiClient,
@@ -285,6 +288,12 @@ const CHAT_MODEL_READ = 'chat-model-read:openai';
 // A read after a turn is skipped while the family's reading is younger than this and was observed
 // after that turn ended (ADR 0069).
 const FRESH_READING_MS = 30_000;
+// A Google setup or install command whose saved answer says that it has not ended yet.
+const GOOGLE_PENDING = new Set([
+  'acp-setup-pending',
+  'google-install-pending',
+  'google-install-stop-pending',
+]);
 /** The longest that work cut off by a restart waits for the providers' launch reads. */
 const LAUNCH_READS_MS = 60_000;
 
@@ -1475,6 +1484,7 @@ export class Controller {
       resolveEnvironment: (family) => this.chatEnvironment(family),
       launchIdentity: this.launchIdentity,
       signedOut: (family) => family !== 'xai' && this.store.signedOut(family),
+      heldAtNight: (family) => this.heldAtNight(family),
       familyModel: (family) => this.store.familyModel(family),
       projectPath: (projectId) => this.projectPath(projectId),
       projectNotes: (projectId) => this.projectNotes().texts(projectId),
@@ -1545,6 +1555,9 @@ export class Controller {
       taskId: request.taskId,
       turnId: request.turnId,
       reader: this.chat().threadReads(request.taskId, request.scratch.directory, request.turnId),
+      // At night Google's client asks before each tool of a server, and CrewKite answers for its
+      // own.
+      ownName: request.nightRules === true,
     });
   }
 
@@ -2190,6 +2203,26 @@ export class Controller {
     };
   }
 
+  /** The time away in which a client did not keep to CrewKite's rules, by its start. */
+  private readonly brokeIn = new Map<ChatFamily, string>();
+  brokeRules(family: ChatFamily) {
+    const now = this.away.current();
+    if (now) this.brokeIn.set(family, now.since);
+  }
+  /** Why a family takes no turn now that the person is away, or null. */
+  private heldAtNight(family: ChatFamily): HeldAtNight | null {
+    if (family !== 'google' && family !== 'xai') return null;
+    const broke = this.brokeIn.get(family);
+    if (broke && broke === this.away.current()?.since)
+      return family === 'xai' ? grokBroke : googleBroke;
+    if (family === 'xai') {
+      const { client } = this.store.xaiSetup();
+      return client && heldGrok(client.version, homedir());
+    }
+    const { client } = this.acpResolution();
+    return client ? heldGoogle(client, homedir(), this.home) : null;
+  }
+
   /** The OpenAI profile a chat turn launches with. */
   private chatOpenAiProfile(
     profiles?: NativeProfileResolution[],
@@ -2234,6 +2267,24 @@ export class Controller {
       void this.anthropicUsage().refreshWhenDue(this.id('cmd'));
       this.refreshAnthropicModels(this.resolveProfiles());
     }
+  }
+
+  /**
+   * A setup or install command of Google arrives. With the person's consent it connects Google on
+   * this device, so the launch-time steps run from then on. One that has its answer already or
+   * names an old revision starts nothing. It takes back no Sign out and leaves the connect log
+   * alone, and this returns false. One that has not ended yet connected Google when it was new.
+   */
+  private googlePress(command: Command, consent: boolean, revision: number): boolean {
+    const saved = this.store.receipt(command.key);
+    if (saved && !GOOGLE_PENDING.has(saved.result.reason ?? '')) return false;
+    if (!consent) return true;
+    if (!saved) {
+      if ('expectedRevision' in command && command.expectedRevision !== revision) return false;
+      this.connectedNow('google');
+    }
+    this.connectLog.begin('google', 'manual');
+    return true;
   }
 
   /**
@@ -2524,6 +2575,7 @@ export class Controller {
         this.googlePrompt = capabilities;
       },
       onGate: (executable, reason) => this.googleGate(executable, reason),
+      onBroke: () => this.brokeRules('google'),
       threadTools,
       launch: (request: ChatTurnRequest) => {
         const setup = this.store.googleAcpSetup();
@@ -2616,6 +2668,7 @@ export class Controller {
       },
       spawn: this.options.xaiSpawn,
       models: () => this.store.xaiSetup().models,
+      onBroke: () => this.brokeRules('xai'),
       usage: {
         signInEpoch: () => this.store.usageEpoch('xai'),
         planWriter: (turnId) => {
@@ -3104,25 +3157,18 @@ export class Controller {
         'StopGoogleAcpSetup',
       ].includes(command.command)
     ) {
-      // A setup step the person pressed connects Google on this device. The launch-time steps
-      // run from then on.
-      if ('consent' in command.payload && command.payload.consent === 'explicit') {
-        this.connectedNow('google');
-        this.connectLog.begin('google', 'manual');
-      }
+      const consent = 'consent' in command.payload && command.payload.consent === 'explicit';
+      const open = this.googlePress(command, consent, this.store.googleAcpSetup().revision);
       const setup = this.executeAcpSetup(command as AcpSetupCommand, principal);
-      void setup.then((result) => this.settleGoogleConnect(result)).catch(() => {});
+      if (open) void setup.then((result) => this.settleGoogleConnect(result)).catch(() => {});
       return setup;
     }
     if (command.command === 'StartRun' && this.isPreparedAcp(command.payload.runId))
       return this.executeAcpStart(command, principal);
     if (command.command === 'InstallGoogleAcp' || command.command === 'StopGoogleAcpInstall') {
-      if (command.command === 'InstallGoogleAcp') {
-        this.connectedNow('google');
-        this.connectLog.begin('google', 'manual');
-      }
+      const open = this.googlePress(command, command.command === 'InstallGoogleAcp', 0);
       const install = this.executeGoogleInstall(command, principal);
-      void install.then((result) => this.settleGoogleConnect(result)).catch(() => {});
+      if (open) void install.then((result) => this.settleGoogleConnect(result)).catch(() => {});
       return install;
     }
     if (command.command === 'CheckNativeConnection') {
@@ -4108,16 +4154,34 @@ export class Controller {
         this.store.setFamilyModel(family, selection);
         return { outcome: 'applied' };
       }
-      case 'ReadAway':
+      case 'ReadAway': {
+        const connected = {
+          google: this.store.googleAcpSetup().state === 'ready',
+          xai: this.store.xaiSetup().connected,
+        };
+        const held = (['google', 'xai'] as const).flatMap((family) => {
+          const why = connected[family] && this.heldAtNight(family);
+          return why ? [`${why.message} ${why.next}`] : [];
+        });
+        const active = this.away.current() !== null;
+        const open = this.store.openThreads();
+        const asks = active ? [] : this.chat().openFileAsks(open);
+        const files =
+          connected.google && !this.heldAtNight('google') && this.chat().heldByFiles(open);
+        if (files) held.push(files);
         return {
           outcome: 'applied',
           data: {
             kind: 'away',
-            active: this.away.current() !== null,
+            active,
             record: this.away.record(),
             work: this.store.openWork(),
+            ...(held.length ? { held } : {}),
+            fileAsks: asks.slice(0, MAX_AWAY_ASKS),
+            moreFileAsks: Math.max(0, asks.length - MAX_AWAY_ASKS),
           },
         };
+      }
       case 'SetAway': {
         const refused = this.away.set(command.payload.until);
         if (refused) return { outcome: 'blocked', reason: 'away-time-invalid', next: refused };

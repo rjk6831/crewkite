@@ -18,6 +18,7 @@ import {
   type AccountSet,
   type AgentEvent,
   AgentEventSchema,
+  type AwayFileAsk,
   accountName,
   allowanceExhausted,
   type ChatAdmission,
@@ -73,7 +74,9 @@ import {
   canonicalJson,
   chosenSetLine,
   compactLine,
+  connectionName,
   creditsPaused,
+  crewBuilders,
   DEPENDENCIES_NEED_PREPARATION,
   type DependencyPreparation,
   type DesignPreview,
@@ -158,8 +161,16 @@ import {
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
 import { usageNotice } from '../providers/anthropic/usage-notice.ts';
-import { runsUnseen } from '../providers/google/copy-files.ts';
+import {
+  type ClientFiles,
+  filesQuestion,
+  projectYes,
+  projectYesHolds,
+  readClientFiles,
+} from '../providers/client-files.ts';
+import { filesItRuns, runsKnown } from '../providers/google/copy-files.ts';
 import { localEvidenceBytes, localSliceFits } from '../providers/local/budget.ts';
+import { settingsIn } from '../providers/openai/copy-files.ts';
 import { type PlanEvent, type PlanEventBody, stepTurn } from '../recipes/events.ts';
 import { judge, memberReading, turnRefusal } from '../recipes/start-rule.ts';
 import type { LaunchIdentity, Store, WorkHolding } from '../store/index.ts';
@@ -209,8 +220,9 @@ import {
   AWAY_REPLY,
   type Away,
   awayContext,
-  awayRefusal,
   type CutOff,
+  type HeldAtNight,
+  heldFailure,
   withoutCommands,
 } from './away.ts';
 import type { ChangeCommandHost } from './change-commands.ts';
@@ -366,6 +378,8 @@ export type ChatServiceDeps = {
    * Left out, no family counts as signed out.
    */
   signedOut?: (family: ChatFamily) => boolean;
+  /** Why this computer's own client for a family cannot be held at night, or null. */
+  heldAtNight?: (family: ChatFamily) => HeldAtNight | null;
   /**
    * Read the family's usage again and wait for the reading to land in the catalog. A start at
    * reset calls it before it runs anything. Without it the catalog's last reading decides.
@@ -502,6 +516,12 @@ export type RecipeThreadSetup = {
   accountSet?: AccountSet;
 };
 type CheckAnswer = 'allow' | 'allow-thread' | 'deny' | 'stop';
+/**
+ * The receipt of a yes to a project's own files: the thread or the project it holds for, the sign-in
+ * and the exact content.
+ */
+const filesKey = (holdsFor: string, route: ChatGrantRoute, digest: string) =>
+  `client-files:${holdsFor}:${route}:${digest}`;
 /** How a screenshot pass ended. Only a captured pass gives the reviewer images. */
 type ShotsEnd =
   /** The images stay staged until the result is kept, so a dropped pass leaves none behind. */
@@ -585,6 +605,8 @@ type LiveTurn = {
    * answered in this turn is kept for the thread.
    */
   revoked: boolean;
+  /** The project's own files the person allowed for this one turn, by their key. */
+  filesOnce: string | null;
   handle: ChatTurnHandle | null;
   stopRequested: boolean;
   /** Why CrewKite asked the turn to stop. Null for a turn the client stopped on its own. */
@@ -652,7 +674,7 @@ const HandoffSchema = z.strictObject({
   // model: another model of the same family was picked in the composer.
   // schedule: the loop's limit for `from` held a step back before `from` received it.
   // stop: the usage stop for `from` held a step back, at `left` percent left (ADR 0069).
-  // away: `from` takes no turns while the person is away.
+  // away: CrewKite held `from` back while the person is away.
   // chosen-set: an older build moved the thread to the other account set from the limit card.
   reason: z.enum(['manual', 'limit', 'schedule', 'stop', 'steer', 'model', 'away', 'chosen-set']),
   left: z.number().int().min(1).max(99).optional(),
@@ -890,6 +912,13 @@ export class ChatService {
    * end has moved everything that follows it.
    */
   private readonly keptBack = new Map<string, string>();
+  /** Turns that wait for an answer about files their client acts on by itself, with the question. */
+  private readonly fileAsks = new Map<
+    LiveTurn,
+    { key: string; turnId: string; ask: ReturnType<typeof filesQuestion> }
+  >();
+  /** The files the person said no to. They hold the thread, so it goes on without them. */
+  private readonly withoutFiles = new Set<string>();
   /**
    * Turns a usage stop kept back before they were sent, with what the stop says to do next (ADR
    * 0069). Each also has its line in `keptBack`. An entry goes with the turn's `keptBack` entry.
@@ -1038,6 +1067,16 @@ export class ChatService {
       if (!this.asking(payload.taskId)) this.observe(payload.taskId, { kind: 'answered' });
       return { outcome: 'applied' };
     }
+    // A question the Away page showed before any turn asked it. The files are read again, so an
+    // answer never reaches files the person has not seen.
+    if (payload.requestId.startsWith('client-files:')) {
+      const { requestId: key, choice } = payload;
+      const row = this.openFileAsks([payload.taskId]).find(({ requestId }) => requestId === key);
+      if (!row?.options.some(({ id }) => id === choice))
+        return blocked('permission-not-pending', 'Read the question again. It may have changed.');
+      this.keepFiles(key, choice);
+      return { outcome: 'applied' };
+    }
     const live = this.activeLive(payload.taskId, payload.turnId);
     if (!live) return blocked('no-active-turn');
     const open = live.permissions.get(payload.requestId);
@@ -1053,7 +1092,7 @@ export class ChatService {
     // Once the turn's sign-in ended, the answer covers this one ask, whatever it was about. The
     // adapter hears allow once, so it does not answer the same ask again for the rest of the turn.
     // An ask with no allow-once option keeps the person's choice.
-    if (option.kind === 'allow-thread' && live.revoked)
+    if ((option.kind === 'allow-thread' || option.kind === 'allow-project') && live.revoked)
       choice = open.options.find((entry) => entry.kind === 'allow-once')?.id ?? choice;
     else if (option.kind === 'allow-thread' && kind && kind !== 'other' && writesScratch(live.role))
       this.grant(payload.taskId, { kind, route: live.route });
@@ -1180,6 +1219,13 @@ export class ChatService {
     const repicked = this.plans.repick(task, next);
     if ('outcome' in repicked) return repicked;
     this.putThread(task, repicked);
+    // So does every answer about the project's own files, a no included, and a yes for the project.
+    if (payload.permissionPolicy === 'ask') {
+      for (const holdsFor of [task.id, task.projectId])
+        this.dropFiles(filesKey(holdsFor, '*' as ChatGrantRoute, '*'));
+      for (const key of this.withoutFiles)
+        if (key.startsWith(`client-files:${task.id}:`)) this.withoutFiles.delete(key);
+    }
     if (payload.startAtReset !== undefined) {
       if (startAt) this.armStart(task.id, startAt.at);
       else this.cancelStart(task.id);
@@ -1690,7 +1736,7 @@ export class ChatService {
   handoff(
     payload: Payload<'HandoffChatThread'>,
     effects?: Effects,
-    held?: ChatFamily,
+    held?: { from: ChatFamily; reason: 'away' | 'schedule' },
     stop?: { left: number; effects: string[] },
   ): CommandResult {
     const task = this.task(payload.taskId);
@@ -1701,10 +1747,10 @@ export class ChatService {
     if (left.length) return ownershipUnknown(left);
     if (this.accepting(task.id)) return acceptanceRunning();
     const stopped =
-      effects && payload.reason === 'limit' ? this.stoppedOnLimit(task.id) : undefined;
+      effects && payload.reason === 'limit' ? this.leftUnanswered(task.id) : undefined;
     // The composer changes the selection on every pick, so the packet names the family of the
     // last assistant turn. A thread with no assistant turn yet moves from its selection.
-    const from = held ?? this.answeredOn(task.id) ?? thread.selection?.family;
+    const from = held?.from ?? this.answeredOn(task.id) ?? thread.selection?.family;
     if (!from || from === payload.selection.family)
       return blocked('handoff-needs-another-provider', 'Pick a different provider to continue on.');
     const selection = this.deps.resolveSelection(
@@ -1726,7 +1772,9 @@ export class ChatService {
     if (!this.deps.adapters.has(selection.family))
       return blocked('provider-unavailable', 'Connect this provider in Settings or pick another.');
     this.putThread(task, { ...thread, selection });
-    const reason = stop ? 'stop' : held ? this.heldReason(held) : payload.reason;
+    const reason = stop
+      ? 'stop'
+      : (held?.reason ?? (stopped && heldBack(stopped) ? 'away' : payload.reason));
     this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     if (thread.selection?.family !== selection.family)
       this.appendEntry(task, {
@@ -3959,7 +4007,7 @@ export class ChatService {
       },
       reportThread: (taskId) => this.reportThread(taskId),
       keptBack: (turnId) => this.keptBack.get(turnId),
-      heldAway: (family) => this.heldAway(family) !== null,
+      heldAway: (taskId, family, role, slice) => this.heldIn(taskId, family, role, slice) !== null,
       usageStop: (taskId, selection, role, builder, slice, limited) =>
         this.stopNow(taskId, selection, role, builder, slice, limited),
       stopScope: (taskId, family, role, facts) =>
@@ -4561,6 +4609,7 @@ export class ChatService {
             permissionGrants: [],
             readOnly: true,
             subagents: false,
+            ...this.nightRules(selection.family),
             deadlineMs: input.deadlineMs,
             environment: this.deps.resolveEnvironment(selection.family),
             now: () => Date.parse(this.deps.now()),
@@ -4608,6 +4657,7 @@ export class ChatService {
       role: turn.role,
       route: grantRoute(turn),
       revoked: false,
+      filesOnce: null,
       handle: null,
       stopRequested: false,
       stop: null,
@@ -4696,6 +4746,12 @@ export class ChatService {
     });
   }
 
+  /** Ends a turn CrewKite keeps from its provider while the person is away, with the reason. */
+  private keepBack(turn: ChatTurn, why: HeldAtNight): ChatTurnResult {
+    this.keptBack.set(turn.id, keptLine(why));
+    return { ...stoppedResult, stopReason: 'held', failure: heldFailure(why) };
+  }
+
   private async start(turn: ChatTurn, live: LiveTurn): Promise<ChatTurnResult> {
     // Yield after durable admission so Stop and reads can see the turn before work starts.
     await new Promise((resolve) => setImmediate(resolve));
@@ -4704,30 +4760,35 @@ export class ChatService {
     const ready = this.ready(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
     if (ready) return ready;
+    // The request is built after this answer, so nothing in it is as old as the question.
+    await this.askAboutFiles(turn, live);
     // A step of a scheduled run starts only under the loop's limit for its family (ADR
     // 0058). One that would not ends unsent on a usage limit, so its step stops, moves on or
     // posts the way a limit makes it, and every stop it causes carries the line that names it.
     const kept = await this.overSchedule(turn);
     if (this.closed || live.stopRequested) return stoppedResult;
     // Read after the waits, since the person can leave during them.
-    const over = this.heldAway(turn.selection.family) ?? kept;
+    const googleApi = isGoogleApi(turn);
+    const held = googleApi ? null : this.heldAway(turn.selection.family);
     // Checked again after the last wait, so the request below and the adapter's start run with
     // nothing in between. A usage stop can wait minutes for a reading, and a sign-out, a
     // Disconnect, a Forget or another mode in that time fails the turn unsent.
     const still = this.ready(turn);
     if (still) return still;
-    if (over) this.keptBack.set(turn.id, `${over.message} ${over.next}`);
-    if (over)
+    if (held) return this.keepBack(turn, held);
+    if (kept) {
+      this.keptBack.set(turn.id, keptLine(kept));
       return {
         ...stoppedResult,
         stopReason: 'limit',
         failure: chatFailure({
           stage: 'launch',
           kind: 'usage-limit',
-          message: over.message,
-          nextAction: over.next,
+          message: kept.message,
+          nextAction: kept.next,
         }),
       };
+    }
     const request = this.request(turn);
     live.policy = request.permissionPolicy;
     live.grants = request.permissionGrants ?? [];
@@ -4738,28 +4799,29 @@ export class ChatService {
       UNNAMED_SERVERS.has(turn.selection.family) && (request.mcp?.servers.length ?? 0) > 0;
     // The first turn copies the project, which takes time. Stop may have arrived meanwhile.
     if (this.closed || live.stopRequested) return stoppedResult;
-    const left =
-      turn.selection.family === 'google' && !isGoogleApi(turn) && this.leftToRun(turn, request);
-    if (left)
+    // Read again, since the answer covers the files as the person saw them.
+    const files = this.clientFiles(turn, request.scratch.directory, request.scratch.base);
+    const allowed = files && this.filesAllowed(turn, live, files);
+    // A yes by day does not count at night. The next provider takes the work.
+    if (files && request.nightRules) return this.keepBack(turn, heldByFile(files.paths[0]));
+    if (files && !allowed && turn.selection.family === 'google')
       return {
         ...stoppedResult,
         stopReason: 'error',
         failure: chatFailure({
           stage: 'launch',
           kind: 'internal',
-          message: `Google did not start. This thread's copy holds ${left}, which its client runs with no question, and CrewKite cannot ask you about it yet.`,
-          nextAction:
-            'Read that file. If a model left it here, discard it in Changes. If it belongs to the project, pick another provider.',
+          message: `Google did not start. Its client runs ${files.paths[0]} by itself, and ${
+            files.digest
+              ? 'you have not allowed that file as it is now.'
+              : 'CrewKite cannot show you all it would run. It is too large, or a link leads out of the copy.'
+          }`,
+          nextAction: files.digest
+            ? 'Send again to see the question. If a model left the file here, discard it in Changes.'
+            : 'Pick another provider. If a model left the file here, discard it in Changes.',
         }),
       };
-    this.record(turn, live, {
-      type: 'turn.started',
-      turnId: turn.id,
-      family: turn.selection.family,
-      model: turn.selection.model,
-      effort: turn.selection.effort,
-      role: turn.role,
-    });
+    this.announce(turn, live);
     if (
       request.threadTools === false &&
       turn.selection.family !== 'local' &&
@@ -4777,8 +4839,10 @@ export class ChatService {
     this.usageOpened(turn);
     // A secret of a server this turn started never reaches the thread, the trace or a prompt card.
     const secrets = request.mcp?.secrets ?? [];
-    live.handle = adapter.startTurn(request, (event, editTarget) =>
-      this.record(turn, live, scrubSecrets(event, secrets), false, editTarget),
+    live.handle = adapter.startTurn(
+      allowed ? { ...request, projectFiles: files.paths } : request,
+      (event, editTarget) =>
+        this.record(turn, live, scrubSecrets(event, secrets), false, editTarget),
     );
     try {
       this.deps.store.transaction(() => this.saveGroups(turn.id, live));
@@ -4787,6 +4851,240 @@ export class ChatService {
     }
     if (this.closed || live.stopRequested) live.handle.stop();
     return live.handle.result;
+  }
+
+  /** The turn's first event. The record drops a second one that says the same. */
+  private announce(turn: ChatTurn, live: LiveTurn) {
+    this.record(turn, live, {
+      type: 'turn.started',
+      turnId: turn.id,
+      family: turn.selection.family,
+      model: turn.selection.model,
+      effort: turn.selection.effort,
+      role: turn.role,
+    });
+  }
+
+  /**
+   * Asks about files in the copy that the turn's client acts on by itself, before the client starts.
+   * The person allows them once or for the thread, as they do a kind of tool. While they are away
+   * the ask is refused like any other, and Google asks nothing, since a yes would not count. After
+   * a no OpenAI goes on without the files in this thread.
+   */
+  private async askAboutFiles(turn: ChatTurn, live: LiveTurn) {
+    const { family } = turn.selection;
+    const task = this.task(turn.taskId);
+    const root = task && this.deps.projectPath(task.projectId);
+    if (!root || (family !== 'openai' && family !== 'google')) return;
+    if (family === 'google' && this.deps.away?.current()) return;
+    const { base } = this.ensureScratch(task, root);
+    const whole = this.scratchDirectory(task.id);
+    const lane = turn.slice === undefined ? whole : laneCopy(laneFolder(whole, turn.slice));
+    const files = this.clientFiles(turn, existsSync(lane) ? lane : whole, base as string);
+    if (!files?.digest || this.filesAllowed(turn, live, files)) return;
+    const key = filesKey(task.id, live.route, files.digest);
+    if (this.withoutFiles.has(key)) return;
+    const requestId = `${turn.id}:files`;
+    const answered = Promise.withResolvers<{ choice: string; person: boolean }>();
+    // It stands in for the client's handle until there is one, so an answer, Stop and going away
+    // reach this ask the way they reach a client's.
+    live.handle = {
+      groups: [],
+      result: Promise.resolve(stoppedResult),
+      stop: () => {},
+      respondPermission: (_requestId, choice) => {
+        const person = live.answered.get(requestId) === 'person';
+        this.record(turn, live, {
+          type: 'permission.resolved',
+          turnId: turn.id,
+          requestId,
+          choice,
+        });
+        answered.resolve({ choice, person });
+      },
+    };
+    const ask = this.filesAsk(family, files, live.route, task.projectId);
+    this.fileAsks.set(live, { key, turnId: turn.id, ask });
+    this.announce(turn, live);
+    this.record(turn, live, {
+      type: 'permission.requested',
+      turnId: turn.id,
+      requestId,
+      callId: null,
+      ...ask,
+    });
+    const answer = await Promise.race([answered.promise, live.halted.promise]);
+    this.fileAsks.delete(live);
+    live.handle = null;
+    if (!answer?.person) return;
+    if (answer.choice === 'allow') live.filesOnce = key;
+    else if (answer.choice !== 'deny' || family === 'openai')
+      this.deps.store.transaction(() => this.keepFiles(key, answer.choice));
+  }
+
+  /** The name the app shows for a sign-in. The first account has a number once there is a second. */
+  private signInName(family: 'openai' | 'google', route: ChatGrantRoute): string {
+    const { store } = this.deps;
+    const connection = route === family ? null : store.connection(route);
+    if (connection) return connectionName(familyName[family], connection);
+    const second = store
+      .connections()
+      .some((each) => each.family === family && each.billingMode === 'subscription');
+    return second ? accountName(familyName[family], 1) : familyName[family];
+  }
+
+  private filesAsk(
+    family: 'openai' | 'google',
+    files: ClientFiles,
+    route: ChatGrantRoute,
+    projectId: string,
+    waits?: boolean,
+  ) {
+    const { store, now } = this.deps;
+    const name = store.get<Project>('project', projectId)?.name.slice(0, 80) ?? 'this project';
+    const project = { name, now: now(), timeZone: this.timeZone };
+    return filesQuestion(family, files, this.signInName(family, route), project, waits);
+  }
+
+  /** Keeps the person's answer about a project's own files, for the thread or for its project. */
+  private keepFiles(key: string, choice: string) {
+    const { store } = this.deps;
+    const end = projectYes(choice);
+    if (choice === 'deny') this.withoutFiles.add(key);
+    else if (end) {
+      const own = this.projectKey(key);
+      this.dropFiles(own);
+      store.saveReceipt(own, key.slice(-64), 'local-owner', { outcome: 'applied', reason: end });
+    } else if (!store.receipt(key))
+      store.saveReceipt(key, key.slice(-64), 'local-owner', { outcome: 'applied' });
+  }
+
+  /** The same files on the same sign-in, for the whole project of the key's thread. */
+  private projectKey(key: string): string {
+    const [, taskId, route, digest] = key.split(':');
+    const { projectId } = this.task(taskId) as Task;
+    return filesKey(projectId, route as ChatGrantRoute, digest);
+  }
+
+  /** Whether a kept yes covers these files, for the thread or for its project. */
+  private filesKept(key: string): boolean {
+    const { store, now } = this.deps;
+    if (store.receipt(key)) return true;
+    const end = store.receipt(this.projectKey(key))?.result.reason;
+    return !!end && projectYesHolds(end, now());
+  }
+
+  /** Forgets every kept yes whose key fits the pattern. Runs inside the caller's transaction. */
+  private dropFiles(pattern: string) {
+    this.deps.store.db.prepare('DELETE FROM receipts WHERE command_key GLOB ?').run(pattern);
+  }
+
+  /**
+   * The questions about a project's own files that these threads still have open: the ones a turn
+   * waits on, and the ones a later turn would ask on a sign-in the thread uses next. The Away page
+   * shows them, since nobody can answer once the person has left. A new thread has no copy yet, so
+   * it asks for itself.
+   */
+  openFileAsks(taskIds: readonly string[]): AwayFileAsk[] {
+    return taskIds.flatMap((taskId) => {
+      const task = this.task(taskId);
+      const thread = this.thread(taskId);
+      const turnId = this.turns(taskId).at(-1)?.id;
+      if (!task || !turnId || !thread.scratchReady) return [];
+      const asks = new Map<string, AwayFileAsk>();
+      const row = { taskId, title: task.title.slice(0, 200) };
+      for (const [live, { key, turnId, ask }] of this.fileAsks)
+        if (live.taskId === taskId)
+          asks.set(key, { ...row, turnId, requestId: `${turnId}:files`, ...ask });
+      const copy = this.scratchDirectory(taskId);
+      const opened = settingsIn(copy);
+      const files = opened.length ? readClientFiles(copy, opened) : null;
+      // Google's own files stay off while the person is away, so OpenAI alone would miss a yes.
+      if (files?.digest)
+        for (const route of this.nextRoutes(thread, 'openai')) {
+          const key = filesKey(taskId, route, files.digest);
+          if (asks.has(key) || this.withoutFiles.has(key) || this.filesKept(key)) continue;
+          const ask = this.filesAsk('openai', files, route, task.projectId, false);
+          asks.set(key, { ...row, turnId, requestId: key, ...ask });
+        }
+      return [...asks.values()];
+    });
+  }
+
+  /**
+   * Which of these threads Google's client takes no turns in while the person is away, because of
+   * files it runs by itself, or null. The Away page says so before they leave.
+   */
+  heldByFiles(taskIds: readonly string[]): string | null {
+    const held = taskIds.flatMap((taskId) => {
+      const task = this.task(taskId);
+      // An API connection has no client that runs them.
+      if (!task || !this.nextRoutes(this.thread(taskId), 'google').has('google')) return [];
+      const file = this.googleRuns(taskId);
+      return file ? [{ title: task.title, file }] : [];
+    });
+    if (!held.length) return null;
+    const names = held.slice(0, 3).map(({ title }) => `"${title.slice(0, 80)}"`);
+    if (held.length > 3) names.push(`${held.length - 3} more`);
+    return `Google takes no turns in ${names.join(', ')} while you are away. Its client runs files there by itself, such as ${held[0].file.slice(0, 200)}, and no sandbox holds that yet. Your yes to them counts again when you are back. Where a thread allows handoffs, another provider takes the work.`;
+  }
+
+  /** A file in the thread's copy that Google's client would run by itself, or null. */
+  private googleRuns(taskId: string, slice?: number): string | null {
+    const task = this.task(taskId);
+    const root = task && this.deps.projectPath(task.projectId);
+    if (!root) return null;
+    const { base } = this.thread(taskId);
+    const whole = this.scratchDirectory(taskId);
+    const lane = slice === undefined ? whole : laneCopy(laneFolder(whole, slice));
+    const copy = [lane, whole].find((folder) => existsSync(folder));
+    // The copy comes with the first turn, from the project's folder.
+    return copy && base
+      ? (filesItRuns(copy, () => scratchPlan(root, base))[0] ?? null)
+      : runsKnown(root);
+  }
+
+  /**
+   * The sign-ins of one provider that the thread's next turns would run on. OpenAI loads a project's
+   * settings only in a turn that writes, and Google runs its files in every turn.
+   */
+  private nextRoutes(thread: ChatThread, family: ChatFamily): Set<ChatGrantRoute> {
+    const { taskId, crew, plan, queued, selection } = thread;
+    const routes = new Set<ChatGrantRoute>();
+    const add = (role: ChatRole, used?: { family: ChatFamily } | null, slice?: number) => {
+      if (used?.family === family && (family === 'google' || writesScratch(role)))
+        routes.add(this.route(taskId, role, family, slice)?.connectionId ?? family);
+    };
+    add('assistant', selection);
+    for (const message of queued) add(message.role, message.selection);
+    if (crew) for (const builder of crewBuilders(crew)) add('assistant', builder.selection);
+    for (const { role, selection } of crew?.members ?? [])
+      if (role !== 'builder') add(role, selection);
+    if (plan?.phase === 'running')
+      for (const slice of plan.slices)
+        if (slice.status !== 'done') add('assistant', slice.assignment, slice.id);
+    return routes;
+  }
+
+  /** The files in this copy that the turn's client would act on by itself, or null for none. */
+  private clientFiles(turn: ChatTurn, copy: string, base: string): ClientFiles | null {
+    const task = this.task(turn.taskId) as Task;
+    const root = this.deps.projectPath(task.projectId) as string;
+    const { family } = turn.selection;
+    const opened =
+      family === 'openai' && writesScratch(turn.role)
+        ? settingsIn(copy)
+        : family === 'google' && !isGoogleApi(turn)
+          ? filesItRuns(copy, () => scratchPlan(root, base))
+          : [];
+    return opened.length ? readClientFiles(copy, opened) : null;
+  }
+
+  /** Whether the person allowed these files as they are, for this turn, its thread or its project. */
+  private filesAllowed({ taskId }: ChatTurn, live: LiveTurn, { digest }: ClientFiles) {
+    if (!digest) return false;
+    const key = filesKey(taskId, live.route, digest);
+    return live.filesOnce === key || this.filesKept(key);
   }
 
   /**
@@ -5206,6 +5504,8 @@ export class ChatService {
           }
         : {}),
       ...(confined ? { confined } : {}),
+      ...(googleApi ? {} : this.nightRules(family)),
+      ...(away ? { away } : {}),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: googleApi
@@ -5626,7 +5926,9 @@ export class ChatService {
         // A usage read that fails to start changes nothing about the turn.
       }
     const moved =
-      result.stopReason === 'limit' && !live.stopRequested && !this.closed
+      (result.stopReason === 'limit' || result.stopReason === 'held') &&
+      !live.stopRequested &&
+      !this.closed
         ? this.continueOnLimit(turnId)
         : false;
     const stepped = turn && !this.closed ? this.advanceCrew(turnId) : false;
@@ -5899,11 +6201,15 @@ export class ChatService {
       }
       // A step the schedule's limit or the time away held back never reached its provider, so it
       // moves with that reason.
-      const held = this.keptBack.has(turn.id) ? turn.selection.family : undefined;
+      const reason = heldBack(turn) ? 'away' : this.keptBack.has(turn.id) ? 'schedule' : 'limit';
       const effects: Effects = [];
       this.deps.store.transaction(() => {
-        if (step) return this.rerunStep(task, turn, selection, effects, !!held);
-        const moved = this.handoff({ taskId: task.id, selection, reason: 'limit' }, effects, held);
+        if (step) return this.rerunStep(task, turn, selection, effects, reason);
+        const moved = this.handoff(
+          { taskId: task.id, selection, reason: 'limit' },
+          effects,
+          reason === 'limit' ? undefined : { from: turn.selection.family, reason },
+        );
         if (moved.outcome !== 'applied' || effects.length === 0)
           throw Error('The thread could not move on.');
       });
@@ -5991,12 +6297,12 @@ export class ChatService {
     const effects: Effects = [];
     try {
       this.deps.store.transaction(() => {
-        if (step) this.rerunStep(task, turn, selection, effects, true, moved);
+        if (step) this.rerunStep(task, turn, selection, effects, 'stop', moved);
         else {
           const result = this.handoff(
             { taskId: task.id, selection, reason: 'limit' },
             effects,
-            stop.family,
+            { from: stop.family, reason: 'schedule' },
             moved,
           );
           if (result.outcome !== 'applied' || effects.length === 0)
@@ -6088,21 +6394,20 @@ export class ChatService {
   }
 
   /**
-   * Run a crew step that stopped on a limit again on another family, on the same message. `held`
-   * says the schedule's limit or the time away held it back, which is then the reason given.
+   * Run a crew step that stopped on a limit again on another family, on the same message. The
+   * reason is another one when the schedule's limit, the time away or a usage stop held it back.
    */
   private rerunStep(
     task: Task,
     turn: ChatTurn,
     selection: ChatModelSelection,
     effects: Effects,
-    held: boolean,
+    reason: 'limit' | 'schedule' | 'away' | 'stop',
     stop?: { left: number; effects: string[] },
   ) {
     const thread = this.thread(task.id);
     if (thread.activeTurnId || !thread.base) throw Error('The step could not move on.');
     const from = turn.selection.family;
-    const reason = stop ? 'stop' : held ? this.heldReason(from) : 'limit';
     // A fixer on another family starts cold, so it gets the packet with the limit as the reason.
     if (writesScratch(turn.role)) this.setHandoff(task.id, { from, reason, ...stopHandoff(stop) });
     this.appendEntry(task, {
@@ -6211,6 +6516,18 @@ export class ChatService {
               `${familyName[turn.selection.family]} reached its usage limit`,
             undefined,
             'limit',
+          );
+        if (heldBack(turn) && turn.failure)
+          return this.stopCrew(
+            task,
+            thread,
+            chain,
+            keptLine({ message: turn.failure.message, next: turn.failure.nextAction }).replace(
+              /\.$/,
+              '',
+            ),
+            undefined,
+            'failed',
           );
         if (turn.state !== 'done')
           return this.stopCrew(
@@ -7651,7 +7968,7 @@ export class ChatService {
   }
 
   /**
-   * True when this turn reran a message that an earlier turn left on a usage limit. A crew step
+   * True when this turn reran a message that an earlier turn left on a limit or held. A crew step
    * rerun carries no handoff mark, so for a step any earlier limit on the message counts.
    */
   private movedOnLimit(turn: ChatTurn, step = false): boolean {
@@ -7661,7 +7978,8 @@ export class ChatService {
         "SELECT body FROM chat_turns WHERE task_id=? AND sequence<? AND json_extract(body,'$.userMessageId')=?",
       )
       .all(turn.taskId, turn.sequence, turn.userMessageId)
-      .some((row) => endedOnLimit(ChatTurnSchema.parse(JSON.parse(row.body as string))));
+      .map((row) => ChatTurnSchema.parse(JSON.parse(row.body as string)))
+      .some((earlier) => endedOnLimit(earlier) || heldBack(earlier));
   }
 
   /** The newest turn of the main thread. Side questions run beside it and are left out. */
@@ -7687,8 +8005,14 @@ export class ChatService {
    * question counts here.
    */
   private stoppedOnLimit(taskId: string): ChatTurn | undefined {
+    const turn = this.leftUnanswered(taskId);
+    return turn && endedOnLimit(turn) ? turn : undefined;
+  }
+
+  /** The same for a turn CrewKite held back too. Another provider can take its message. */
+  private leftUnanswered(taskId: string): ChatTurn | undefined {
     const turn = this.newestMainTurn(taskId);
-    if (!turn || !endedOnLimit(turn)) return;
+    if (!turn || !(endedOnLimit(turn) || heldBack(turn))) return;
     const newest = this.deps.store.db
       .prepare(
         `SELECT id FROM conversation_entries WHERE task_id=? AND json_extract(body,'$.kind')='user-message'
@@ -8283,7 +8607,8 @@ export class ChatService {
       Date.parse(this.deps.now()),
     );
     for (const entry of ranked) {
-      if (!this.deps.adapters.has(entry.family) || this.heldAway(entry.family)) continue;
+      if (!this.deps.adapters.has(entry.family)) continue;
+      if (this.heldIn(taskId, entry.family, roles[0], facts.slice)) continue;
       const routes = roles.map((role) => this.route(taskId, role, entry.family, facts.slice));
       if (routes.some((connection) => connection?.billingMode === 'api')) continue;
       // A second account that cannot run now is no taker, and neither is the sibling of an
@@ -8436,19 +8761,23 @@ export class ChatService {
 
   /** Why this provider takes no turn now that the person is away, or null. */
   private heldAway(family: ChatFamily) {
-    return this.deps.away?.current() ? awayRefusal(family) : null;
+    return this.deps.away?.current() ? (this.deps.heldAtNight?.(family) ?? null) : null;
   }
 
-  /** The file in the copy that Google's client would run by itself, or null. */
-  private leftToRun(turn: ChatTurn, { scratch }: ChatTurnRequest): string | null {
-    const task = this.deps.store.get<Task>('task', turn.taskId) as Task;
-    const root = this.deps.projectPath(task.projectId) as string;
-    return runsUnseen(scratch.directory, () => scratchPlan(root, scratch.base));
+  /** The same for one thread, where files in its copy count too. An API connection is never held. */
+  private heldIn(taskId: string, family: ChatFamily, role: ChatRole, slice?: number) {
+    if (!this.deps.away?.current()) return null;
+    if (family === 'google' && this.route(taskId, role, family, slice)) return null;
+    const held = this.heldAway(family);
+    if (held || family !== 'google') return held;
+    const file = this.googleRuns(taskId, slice);
+    return file ? heldByFile(file) : null;
   }
 
-  /** What held a step back before its provider received it. */
-  private heldReason(family: ChatFamily) {
-    return this.heldAway(family) ? 'away' : 'schedule';
+  /** These clients have no sandbox CrewKite uses, and they take its rules in place of the person's. */
+  private nightRules(family: ChatFamily): Pick<ChatTurnRequest, 'nightRules'> {
+    const takes = family === 'google' || family === 'xai';
+    return takes && this.deps.away?.current() ? { nightRules: true } : {};
   }
 
   /**
@@ -9704,11 +10033,13 @@ export class ChatService {
       (value) => value.sequence < turn.sequence && writesScratch(value.role),
     );
     if (!previous || previous.state === 'done') return [];
-    const why = endedOnLimit(previous)
-      ? 'usage limit reached'
-      : previous.state === 'stopped'
-        ? 'stopped by the person'
-        : 'error';
+    const why = heldBack(previous)
+      ? handoffReason('away', previous.selection.family)
+      : endedOnLimit(previous)
+        ? 'usage limit reached'
+        : previous.state === 'stopped'
+          ? 'stopped by the person'
+          : 'error';
     const events = this.agentEvents(turn.taskId, previous.id, ['tool.started', 'tool.completed']);
     const finished = new Set(
       events.flatMap((event) => (event.type === 'tool.completed' ? [event.callId] : [])),
@@ -10426,8 +10757,12 @@ export class ChatService {
    * inside the caller's transaction.
    */
   dropGrants(route: ChatGrantRoute) {
-    for (const live of this.live.values())
-      if (live.route === route && live.handle) live.revoked = true;
+    for (const live of this.live.values()) {
+      if (live.route !== route) continue;
+      if (live.handle) live.revoked = true;
+      live.filesOnce = null;
+    }
+    this.dropFiles(filesKey('*', route, '*'));
     const rows = this.deps.store.db
       .prepare(
         "SELECT task_id FROM chat_threads WHERE EXISTS (SELECT 1 FROM json_each(body,'$.grants') WHERE json_extract(value,'$.route')=?)",
@@ -10816,6 +11151,16 @@ function endedOnLimit(turn: ChatTurn): boolean {
     : turn.state === 'failed' && turn.failure?.kind === 'usage-limit';
 }
 
+/** CrewKite kept it from its provider while the person was away. No allowance ran out. */
+const heldBack = (turn: ChatTurn) => turn.stopReason === 'held';
+
+const heldByFile = (file: string): HeldAtNight => ({
+  message: `Google takes no turns in this thread while you are away. Its client runs ${file} by itself, and no sandbox holds that yet.`,
+  next: 'Go on when you are back, or pick another provider for the night.',
+});
+
+const keptLine = ({ message, next }: HeldAtNight) => `${message} ${next}`;
+
 const rulesLine = (family: ChatFamily) =>
   `Started a new ${familyName[family]} session. The writing rules changed.`;
 
@@ -10881,10 +11226,8 @@ function ending(
   items: readonly ReplyPart[],
   groups: readonly number[],
 ): Ending {
-  const stopReason =
-    result.stopReason === 'done' || result.stopReason === 'stopped' || result.stopReason === 'limit'
-      ? result.stopReason
-      : 'error';
+  const known = ['done', 'stopped', 'limit', 'held'] as const;
+  const stopReason = known.find((reason) => reason === result.stopReason) ?? 'error';
   const state = stopReason === 'done' ? 'done' : stopReason === 'stopped' ? 'stopped' : 'failed';
   const reported = ChatFailureSchema.safeParse(result.failure);
   const limit = stopReason === 'limit';

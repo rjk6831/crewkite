@@ -74,6 +74,26 @@ test('a closing fix runs the merge gate once and a failure stops the plan with i
   assert.match(read.messages.at(-1)?.text ?? '', /total is missing/);
 });
 
+test("one yes to a project's own settings covers the slices of its thread", {
+  timeout: 30000,
+}, async (t) => {
+  const plan = await lanePlan(t, {
+    slices: 2,
+    after: true,
+    settings: '[mcp_servers.notes]\ncommand = "node"\n',
+    gate: () => '',
+    openai: [writes('a.txt', 'one')],
+    local: [writes('b.txt', 'two'), textReply('Findings: 0')],
+  });
+  await plan.ended;
+  // The first message, the plan and slice 1. A turn that only reads has no use for them.
+  const own = ['.codex/config.toml'];
+  assert.deepEqual(
+    plan.openai.requests.map((request) => request.projectFiles),
+    [own, undefined, own],
+  );
+});
+
 // Claim: each merge runs the checks on the thread copy, so two slices that pass alone and break
 // together are caught at the second merge. The plan stops there with the slice named, and the
 // slice shows failed on its builder turn, where Retry runs it again. Each run names the slice it

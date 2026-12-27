@@ -17,14 +17,22 @@ import {
   type ChatTurnRequest,
   type ChatTurnResult,
   chatFailure,
+  failedAs,
 } from '../../chat/adapter.ts';
+import { GO_ON, GO_ON_LIMIT, heldFailure } from '../../chat/away.ts';
 import { CallTrail, dependencyReadAllowed } from '../../chat/dependency-read.ts';
 import { scratchPath } from '../../chat/local-tools.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
+import { changesClientSettings } from '../../chat/night-files.ts';
 import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
+import { fileInScratch } from '../../chat/read-only-command.ts';
 import { SubagentTracker } from '../../chat/subagents.ts';
 import { editPathValues } from '../../chat/thread-reader.ts';
-import type { ThreadToolsServer } from '../../chat/thread-tools/broker.ts';
+import {
+  THREAD_TOOLS,
+  THREAD_TOOLS_SERVER,
+  type ThreadToolsServer,
+} from '../../chat/thread-tools/broker.ts';
 import { turnTools } from '../../chat/thread-tools/turn.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { withGitCeiling } from '../../host/git-ceiling.ts';
@@ -42,6 +50,7 @@ import {
 } from './acp/client.ts';
 import { ACP_SESSION_MODELS, type AcpClient } from './acp/profile.ts';
 import { runsByItself } from './copy-files.ts';
+import { googleBroke, heldGoogle, leadsInto, nightReads, nightRules } from './night-rules.ts';
 import { readingArgs, TAKES_FOLDER, tookRules } from './own-rules.ts';
 import { permissionDetail } from './permission-detail.ts';
 
@@ -235,6 +244,8 @@ const passiveKinds = new Set<ChatToolKind>(['read', 'search', 'other']);
 // The agent's tool that hands work to a subagent. A turn with subagents off disables it on the
 // session, the way the writer keeps it off.
 const SUBAGENT_TOOL = 'invoke_subagent';
+// The agent's tool that calls one of a server.
+const SERVER_TOOL = 'call_mcp_tool';
 const subagentWords = /subagent/i;
 /** Where the agent keeps its own notes, from the person's home. */
 const NOTES = /^\.gemini[/\\]antigravity(-[a-z]+)?[/\\]brain[/\\]/;
@@ -655,6 +666,10 @@ type Call = {
   kind: ChatToolKind;
   /** The agent's own wording, kept so a later permission request can name the tool. */
   title: string | null;
+  /** The kind as the agent names it. */
+  said: ChatToolKind;
+  /** The call is for a tool of CrewKite's own server. */
+  own: boolean;
   rawInput: unknown;
   target: EditTarget;
   denied: boolean;
@@ -680,12 +695,29 @@ export function googleChatAdapter(deps: {
   threadTools?: (request: ChatTurnRequest) => ThreadToolsServer | null;
   /** Called once when a turn on an earned build stops at a gate, with the agent's path. */
   onGate?: (executable: string, reason: GoogleGate) => void;
+  /** The client did not keep to the rules of a night, so it gets no more turns in this one. */
+  onBroke?: () => void;
 }): ChatAdapter {
   return {
     family: 'google',
     startTurn(original, emit) {
       const minted = turnTools(deps.threadTools, original, emit);
       const request = minted.request;
+      const atNight = request.nightRules === true;
+      // The client calls a server's tool through one of its own, which names both, or as
+      // `mcp_<server>_<tool>`. On a turn whose server has a name of its own, only CrewKite's tools
+      // can carry it. A plain `crewkite` could be another server, or the start of its name.
+      const server =
+        minted.server && minted.server.name !== THREAD_TOOLS_SERVER ? minted.server.name : null;
+      const ownTool = ({ name, rawInput }: ToolUpdate) => {
+        if (!server) return false;
+        const { ServerName, ToolName } = fields(rawInput);
+        return Object.keys(THREAD_TOOLS).some((tool) =>
+          name === SERVER_TOOL
+            ? ServerName === server && ToolName === tool
+            : name === `mcp_${server}_${tool}`,
+        );
+      };
       const now = request.now ?? Date.now;
       const { turnId } = request;
       const prior = request.session?.family === 'google' ? request.session : null;
@@ -750,8 +782,15 @@ export function googleChatAdapter(deps: {
       let limit = { policy: request.permissionPolicy, grants: request.permissionGrants ?? [] };
       const pending = new Map<
         string,
-        { rpc: RpcId; callId: string; options: Map<string, ChatPermissionOption['kind']> }
+        {
+          rpc: RpcId;
+          callId: string;
+          child: boolean;
+          options: Map<string, ChatPermissionOption['kind']>;
+        }
       >();
+      // The agent's own question was refused, and it said nothing since.
+      let refused = false;
       const subagents = new SubagentTracker(turnId, (event) => send(event));
       // Sessions of this turn's subagents, each mapped to the call that started it. A session is
       // claimed by the newest running subagent that has none yet, on its first frame.
@@ -803,7 +842,13 @@ export function googleChatAdapter(deps: {
         if (person && kind === 'allow-thread') editsTrusted = true;
       };
       let editsDone = 0;
-      const countedChildEdits = new Set<string>();
+      // The same count for its commands and reads, which ask under the rules of a night.
+      const allowed = { command: 0, read: 0 };
+      const done = { command: 0, read: 0 };
+      const allow = (kind: ChatToolKind) => {
+        if (kind === 'command' || kind === 'read') allowed[kind]++;
+      };
+      const countedChildCalls = new Set<string>();
       let running: ReturnType<typeof startAcpProcess<void>> | null = null;
       function gate(reason: GoogleGate, line: keyof typeof gateLines): ChatFailure | null {
         if (!launch?.earned) return null;
@@ -854,11 +899,30 @@ export function googleChatAdapter(deps: {
           }),
         );
       }
+      /** The agent took a step at night without a yes. It has run, so the turn stops here. */
+      function unasked() {
+        if (gated) return;
+        deps.onBroke?.();
+        halt(
+          chatFailure({
+            stage,
+            kind: 'protocol',
+            message:
+              'The Google client did something without the question CrewKite asks for at night. CrewKite stopped the turn and gives Google no more turns while you are away.',
+          }),
+        );
+      }
       function editDone() {
         editsDone++;
+        if (editsDone <= editsAllowed) return;
+        if (atNight) return unasked();
         // A person who allowed edits for the whole thread told the agent to stop asking.
-        if (editsDone > editsAllowed && !editsTrusted && !limit.grants.includes('edit'))
-          gate('edit', 'edit');
+        if (!editsTrusted && !limit.grants.includes('edit')) gate('edit', 'edit');
+      }
+      /** A command or a read of the agent's own ended. */
+      function otherDone(kind: 'command' | 'read') {
+        done[kind]++;
+        if (atNight && done[kind] > allowed[kind]) unasked();
       }
 
       // One line of metadata per frame goes to the private work folder, so a client whose framing
@@ -935,6 +999,22 @@ export function googleChatAdapter(deps: {
         }
       }
 
+      /** Every path the question names lies in the copy, in a file of this message or in `more`. */
+      function mayRead(asked: ToolUpdate, session: string) {
+        const named = inputField(asked.rawInput, ['path', 'filepath', 'absolutepath']);
+        const paths = (asked.locations ?? []).map((entry) => location.safeParse(entry).data?.path);
+        if (asked.rawInput !== undefined) paths.push(typeof named === 'string' ? named : undefined);
+        const files = (request.files ?? []).map((file) => file.path);
+        const more = nightReads(home ?? '', server, session);
+        return (
+          paths.length > 0 &&
+          paths.every(
+            (path) =>
+              !!path &&
+              (files.includes(path) || leadsInto(more, path) || fileInScratch(scratch, path)),
+          )
+        );
+      }
       function inside(path: string) {
         const found = relative(scratch, isAbsolute(path) ? path : resolve(scratch, path));
         return found !== '' && !found.startsWith('..') && !isAbsolute(found) ? found : null;
@@ -976,7 +1056,9 @@ export function googleChatAdapter(deps: {
         let call = calls.get(update.toolCallId);
         const fresh = !call;
         const previous = call ?? prior;
-        const kind = update.kind ? toolKind(update.kind) : (previous?.kind ?? 'other');
+        const own = call?.own || ownTool(observed);
+        const said = update.kind ? toolKind(update.kind) : (call?.said ?? prior?.kind ?? 'other');
+        const kind = own ? 'other' : said;
         const target = editTarget(scratch, observed, kind, previous);
         if (!call) {
           closeItem();
@@ -984,6 +1066,8 @@ export function googleChatAdapter(deps: {
             id: update.toolCallId,
             kind,
             title: update.title?.trim() || null,
+            said,
+            own,
             rawInput: update.rawInput,
             target,
             denied: false,
@@ -1000,6 +1084,8 @@ export function googleChatAdapter(deps: {
           calls.set(call.id, call);
         } else {
           call.kind = kind;
+          call.said = said;
+          call.own = own;
           call.target = target;
           if (deletingKinds.has(update.kind ?? '')) call.deletes = true;
           if (update.title?.trim()) call.title = update.title.trim();
@@ -1085,6 +1171,10 @@ export function googleChatAdapter(deps: {
           }
           ranUnasked(call.kind);
         }
+        if (outcome === 'ok' && phase === 'turn')
+          if (call.kind === 'command') otherDone('command');
+          // A read that names no file, such as one of a list, asks nothing.
+          else if (call.kind === 'read' && (call.paths.size || call.outside)) otherDone('read');
         const first = outcome === 'ok' ? files[0] : undefined;
         const note =
           outcome === 'denied'
@@ -1149,7 +1239,7 @@ export function googleChatAdapter(deps: {
               (call) =>
                 !call.done &&
                 !asking(call) &&
-                (kind ? call.kind === kind : passiveKinds.has(call.kind)),
+                (kind ? call.said === kind : passiveKinds.has(call.said)),
             )
             .at(-1);
           if (!open) return;
@@ -1226,13 +1316,15 @@ export function googleChatAdapter(deps: {
         if (childCards.has(parsed.data.toolCallId)) tool(raw, false);
         else if (
           parsed.data.status === 'completed' &&
+          !countedChildCalls.has(parsed.data.toolCallId) &&
           !ownNotes(childCalls.get(parsed.data.toolCallId)?.trail)
         ) {
-          const done = childCalls.get(parsed.data.toolCallId)?.kind ?? toolKind(parsed.data.kind);
-          if (done === 'edit' && !countedChildEdits.has(parsed.data.toolCallId)) {
-            countedChildEdits.add(parsed.data.toolCallId);
-            editDone();
-          }
+          countedChildCalls.add(parsed.data.toolCallId);
+          const call = childCalls.get(parsed.data.toolCallId);
+          const done = call?.kind ?? toolKind(parsed.data.kind);
+          if (done === 'edit') editDone();
+          else if (done === 'command') otherDone('command');
+          else if (done === 'read' && call?.trail.paths.size) otherDone('read');
           ranUnasked(done);
         }
         const kind = toolKind(parsed.data.kind);
@@ -1248,6 +1340,7 @@ export function googleChatAdapter(deps: {
         switch (kind.data.sessionUpdate) {
           case 'agent_message_chunk':
           case 'agent_thought_chunk': {
+            refused = false;
             const message = kind.data.sessionUpdate === 'agent_message_chunk';
             if (message) settle();
             const block = blockUpdate.parse(raw).content;
@@ -1262,6 +1355,7 @@ export function googleChatAdapter(deps: {
             return;
           }
           case 'tool_call':
+            refused = false;
             return tool(raw, true);
           case 'tool_call_update':
             return tool(raw, false);
@@ -1335,7 +1429,9 @@ export function googleChatAdapter(deps: {
         const options = ranked
           .sort((a, b) => a.rank - b.rank)
           .slice(0, 6)
-          .map((r) => r.option);
+          .map((r) => r.option)
+          // A lasting yes would keep the agent from asking, and at night each step needs one.
+          .filter((option) => !atNight || option.kind !== 'allow-thread');
         if (!options.length) {
           unreadable('The Google client sent a permission request with no usable choices.');
           return reply(live, id, declined);
@@ -1346,7 +1442,16 @@ export function googleChatAdapter(deps: {
           childCards.add(call.id);
           if (call.title) subagents.update(child, child, { action: call.title });
         }
-        const allow =
+        // CrewKite's own tools read this thread, and at night the client asks before each read too.
+        // One in the copy needs nobody, so the thread shows no question.
+        const reads = atNight && call.kind === 'read' && mayRead(asked, parsed.data.sessionId);
+        if (ownTool(asked) || reads) {
+          if (reads) allow('read');
+          const once = options.find((option) => option.kind === 'allow-once');
+          const outcome = once ? { outcome: 'selected', optionId: once.id } : declined.outcome;
+          return reply(live, id, { outcome });
+        }
+        const yes =
           options.find((option) => option.kind === 'allow-once') ??
           options.find((option) => option.kind === 'allow-thread');
         // Review and advice turns read only.
@@ -1360,16 +1465,20 @@ export function googleChatAdapter(deps: {
         const target = call.target;
         const verifiedEdit = call.kind === 'edit' && !call.done && !!target;
         // What the client would run by itself is the person's call, whatever they allowed.
-        const planted = verifiedEdit && runsByItself(target);
+        const planted =
+          verifiedEdit &&
+          (runsByItself(target) ||
+            request.projectFiles?.includes(target) === true ||
+            (atNight && changesClientSettings(scratch, target)));
         const permitted =
-          allow &&
+          yes &&
           (call.kind === 'edit'
             ? (policy === 'allow-edits' || policy === 'allow-all') &&
               call.paths.size > 0 &&
               verifiedEdit &&
               !planted
             : policy === 'allow-all')
-            ? allow
+            ? yes
             : undefined;
         // Thread grant: a kind the person allowed for the whole thread is answered without
         // asking, on the allow-thread option when the client offers one. A call that touches
@@ -1379,7 +1488,7 @@ export function googleChatAdapter(deps: {
           call.kind !== 'other' &&
           limit.grants.includes(call.kind) &&
           (call.kind === 'edit' ? verifiedEdit && !planted : !call.outside)
-            ? (options.find((option) => option.kind === 'allow-thread') ?? allow)
+            ? (options.find((option) => option.kind === 'allow-thread') ?? yes)
             : undefined;
         // Under Allow all a turn that only reads may read the project's installed packages. Only the
         // one-time answer is given, so the client keeps nothing.
@@ -1411,6 +1520,7 @@ export function googleChatAdapter(deps: {
           pending.set(requestId, {
             rpc: id,
             callId: call.id,
+            child: child !== null,
             options: new Map(options.map((option) => [option.id, option.kind])),
           });
         send(
@@ -1441,8 +1551,11 @@ export function googleChatAdapter(deps: {
           call.kind === 'edit' || target === null ? controllerTarget : undefined,
         );
         if (automatic) {
-          if (refuses) call.denied = true;
-          else if (call.kind === 'edit') allowedEdit(automatic.kind, false);
+          if (refuses) {
+            call.denied = true;
+            if (!child) refused = true;
+          } else if (call.kind === 'edit') allowedEdit(automatic.kind, false);
+          else allow(call.kind);
           reply(live, id, { outcome: { outcome: 'selected', optionId: automatic.id } });
           send({
             type: 'permission.resolved',
@@ -1543,7 +1656,8 @@ export function googleChatAdapter(deps: {
             ...(tools
               ? [{ name: tools.name, command: tools.command, args: [...tools.args], env: [] }]
               : []),
-            ...googleMcpEntries(request.mcp),
+            // The rules of a night refuse every call to the person's own.
+            ...(atNight ? [] : googleMcpEntries(request.mcp)),
           ];
           // The crew role turned subagents off, so the session goes without the delegation tool.
           const sessionMeta =
@@ -1661,7 +1775,10 @@ export function googleChatAdapter(deps: {
             }
           } else if (review) await set(review.configId, review.valueId);
           if (cancelled) return;
-          if (held && !tookRules(rules)) throw new TurnFailure(unheld);
+          if (held && !tookRules(rules)) {
+            if (atNight) deps.onBroke?.();
+            throw new TurnFailure(atNight ? heldFailure(googleBroke) : unheld);
+          }
 
           const parts: string[] = [];
           if (!resumed) {
@@ -1690,9 +1807,26 @@ export function googleChatAdapter(deps: {
           replaying = true;
           for (const params of buffered.splice(0)) guard(() => update(params));
           replaying = false;
-          const reply = promptResult.safeParse(
+          let reply = promptResult.safeParse(
             await live.request('session/prompt', { sessionId: id, prompt: blocks }),
           );
+          // The agent ends its reply at a refused question. On a turn that only reads CrewKite
+          // refuses by itself, so that one goes on by day too.
+          const cutShort = () =>
+            (atNight || request.readOnly === true) &&
+            refused &&
+            !cancelled &&
+            reply.data?.stopReason === 'end_turn';
+          for (let more = 0; more < GO_ON_LIMIT && cutShort(); more++) {
+            refused = false;
+            closeItem();
+            reply = promptResult.safeParse(
+              await live.request('session/prompt', {
+                sessionId: id,
+                prompt: [{ type: 'text', text: GO_ON }],
+              }),
+            );
+          }
           promptDone = true;
           phase = 'done';
           stage = 'finish';
@@ -1749,7 +1883,13 @@ export function googleChatAdapter(deps: {
             ? Math.floor(request.deadlineMs)
             : maximumTurnMs;
           const environment = launch.environment ?? request.environment;
-          const added = request.readOnly && home ? readingArgs(launch.client, home, rules) : [];
+          const why = atNight ? heldGoogle(launch.client, home ?? '', request.work.home) : null;
+          if (why) throw new TurnFailure(heldFailure(why));
+          const added = atNight
+            ? nightRules(home ?? '', rules)
+            : request.readOnly && home
+              ? readingArgs(launch.client, home, rules)
+              : [];
           if (!added) throw new TurnFailure(unheld);
           held = added.length > 0;
           running = startAcpProcess<void>(
@@ -1798,7 +1938,7 @@ export function googleChatAdapter(deps: {
             attached,
             request.selection.model,
           );
-          return { stopReason: failure.kind === 'usage-limit' ? 'limit' : 'error', failure };
+          return { stopReason: failedAs(failure), failure };
         };
         if (defect) return fail(defect);
         if (outcome.reason === 'deadline' && terminal?.stopReason !== 'done')
@@ -1833,7 +1973,7 @@ export function googleChatAdapter(deps: {
           });
           const failure = early ?? startFailure;
           ending = failure
-            ? { stopReason: 'error', failure }
+            ? { stopReason: failedAs(failure), failure }
             : running
               ? conclude(await running.result)
               : { stopReason: 'error', failure: null };
@@ -1885,8 +2025,11 @@ export function googleChatAdapter(deps: {
           if (!entry || !kind || !connection || closed) return;
           pending.delete(requestId);
           const call = calls.get(entry.callId);
-          if (call && kind === 'deny') call.denied = true;
-          else if (call?.kind === 'edit') allowedEdit(kind, true);
+          if (kind === 'deny') {
+            if (call) call.denied = true;
+            if (!entry.child) refused = true;
+          } else if (call?.kind === 'edit') allowedEdit(kind, true);
+          else if (call) allow(call.kind);
           try {
             reply(connection, entry.rpc, { outcome: { outcome: 'selected', optionId: choice } });
           } catch {

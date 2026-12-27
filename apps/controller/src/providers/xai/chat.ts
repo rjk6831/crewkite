@@ -7,11 +7,14 @@ import {
   type ChatTurnRequest,
   type ChatTurnResult,
   chatFailure,
+  failedAs,
   limitPolicy,
   type PolicyLimit,
 } from '../../chat/adapter.ts';
+import { GO_ON, GO_ON_LIMIT, heldFailure } from '../../chat/away.ts';
 import { CallTrail, dependencyReadAllowed } from '../../chat/dependency-read.ts';
 import { googleMcpEntries } from '../../chat/mcp-servers.ts';
+import { changesClientSettings } from '../../chat/night-files.ts';
 import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
 import { fileInScratch } from '../../chat/read-only-command.ts';
 import { groupAbsent } from '../../host/worker.ts';
@@ -27,6 +30,7 @@ import {
 import { historyBlock } from '../google/chat.ts';
 import { permissionDetail } from '../google/permission-detail.ts';
 import {
+  addCounts,
   planWait,
   promptCounts,
   readXaiBilling,
@@ -34,6 +38,7 @@ import {
   type XaiPlanReading,
 } from './billing.ts';
 import { decideModel } from './models.ts';
+import { grokBroke, heldGrok, type NightHome, nightHome, nightStep } from './night-rules.ts';
 import {
   assertXaiIdentity,
   XAI_EXPIRED,
@@ -80,6 +85,8 @@ const asked = z.object({
     .optional(),
   options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string() })),
 });
+
+const call = z.object({ toolCall: z.unknown() });
 
 /** One text event holds 64 KiB, so a longer reply goes out as more than one item. */
 const TEXT_LIMIT = 65_536;
@@ -183,7 +190,8 @@ const optionKind = (value: unknown) => {
 /**
  * Grok Build over ACP. The session runs in the scratch copy. A builder turn's asks are answered
  * by the thread's Permissions policy or go to the person. A read-only turn declines every edit
- * and command ask and keeps going. Authentication uses the method initialize lists.
+ * and command ask and keeps going. Authentication uses the method initialize lists. At night the
+ * client starts from a home of CrewKite's, and a step it took without a yes ends the turn.
  */
 export function xaiChatAdapter(deps: {
   resolve: (request: ChatTurnRequest) => XaiClientIdentity | null;
@@ -192,6 +200,8 @@ export function xaiChatAdapter(deps: {
   models?: () => readonly string[];
   /** How long the optional plan lookup may take. Tests shorten it. */
   planWaitMs?: number;
+  /** The client did not keep to the rules of a night, so it gets no more turns in this one. */
+  onBroke?: () => void;
   /** Where the plan reading and each turn's counts go (ADR 0082). Absent reads and keeps none. */
   usage?: {
     signInEpoch(): number;
@@ -207,15 +217,27 @@ export function xaiChatAdapter(deps: {
       let closed = false;
       let stopRun: (() => void) | undefined;
       let connection: AcpConnection | undefined;
-      const pending = new Map<string, { rpc: string | number; choice: Map<string, string> }>();
+      const pending = new Map<
+        string,
+        { rpc: string | number; callId: string | null; choice: Map<string, string> }
+      >();
       // A policy change during the turn can only narrow what the adapter answers on its own.
       let limit: PolicyLimit = {
         policy: request.permissionPolicy,
         grants: request.permissionGrants ?? [],
       };
       let asks = 0;
+      const atNight = request.nightRules === true;
+      let home: NightHome | null = null;
+      // The calls that got a yes. At night every other one has to end without a result.
+      const allowed = new Set<string>();
+      // A question of this prompt was refused, which ends the client's reply.
+      let refused = false;
+      let stopping = false;
       // What earlier tool_call updates said about each call, for an ask that leaves its kind out.
       const calls = new Map<string, { kind?: string; paths: string[]; trail: CallTrail }>();
+      // The client names a call by its tool alone, and says in its next update what it is about.
+      const unnamed = new Map<string, Record<string, unknown>>();
       // Diffs a call reported before it ended.
       const diffs = new Map<string, Extract<AgentEvent, { type: 'tool.completed' }>['diff']>();
       const send = (event: AgentEvent) => {
@@ -232,7 +254,7 @@ export function xaiChatAdapter(deps: {
         });
         const state: {
           failure: ChatFailure | null;
-          stop: 'done' | 'stopped' | 'limit' | 'error';
+          stop: ChatTurnResult['stopReason'];
         } = { failure: null, stop: 'error' };
         let assistant = '';
         let item = { id: 'text', text: '' };
@@ -263,10 +285,7 @@ export function xaiChatAdapter(deps: {
         };
         const startedAt = request.now?.() ?? Date.now();
         const launchedAt = performance.now();
-        const finish = (
-          reason: 'done' | 'stopped' | 'limit' | 'error',
-          next: ChatFailure | null,
-        ) => {
+        const finish = (reason: ChatTurnResult['stopReason'], next: ChatFailure | null) => {
           if (closed) return;
           next = withClientWords(next, heard);
           if (next?.kind === 'usage-limit') reason = 'limit';
@@ -342,6 +361,15 @@ export function xaiChatAdapter(deps: {
             );
             return done(state.stop, state.failure, assistant, sessionId, changed, request);
           }
+          if (atNight) {
+            const why = heldGrok(client.version, environment.HOME ?? '');
+            if (why) {
+              finish('held', heldFailure(why));
+              return done(state.stop, state.failure, assistant, sessionId, changed, request);
+            }
+            home = nightHome(request, environment.HOME ?? '');
+          }
+          const night = home;
           if (decision.line)
             send({
               type: 'provider.notice',
@@ -356,7 +384,7 @@ export function xaiChatAdapter(deps: {
               client,
               launch: {
                 args: XAI_LAUNCH_ARGS,
-                environment: XAI_LAUNCH_ENVIRONMENT,
+                environment: { ...XAI_LAUNCH_ENVIRONMENT, ...night?.environment },
                 identity: assertXaiIdentity,
               },
               directory: request.work.directory,
@@ -380,6 +408,7 @@ export function xaiChatAdapter(deps: {
               try {
                 connection = live;
                 onStop(() => {
+                  stopping = true;
                   if (sessionId) live.notify('session/cancel', { sessionId });
                 });
                 // grok also streams its own `_x.ai/*` notifications. Only session/update carries turn output.
@@ -441,16 +470,21 @@ export function xaiChatAdapter(deps: {
                       });
                     }
                   }
-                  if (sessionUpdate === 'tool_call') {
+                  const callId = String(update.toolCallId ?? 'tool');
+                  if (sessionUpdate === 'tool_call' && !update.kind) unnamed.set(callId, update);
+                  else if (sessionUpdate === 'tool_call' || unnamed.has(callId)) {
+                    const first = unnamed.get(callId);
+                    unnamed.delete(callId);
                     send({
                       type: 'tool.started',
                       turnId: request.turnId,
-                      callId: String(update.toolCallId ?? 'tool'),
+                      callId,
                       kind: kindOf(update.kind),
                       // A shell command can be the title, and it can run to many lines.
-                      title: String(update.title || 'Tool').slice(0, TITLE_LIMIT),
+                      title: String(update.title || first?.title || 'Tool').slice(0, TITLE_LIMIT),
                     });
-                  } else if (sessionUpdate === 'tool_call_update') {
+                  }
+                  if (sessionUpdate === 'tool_call_update') {
                     const diff = z
                       .object({
                         content: z
@@ -466,7 +500,6 @@ export function xaiChatAdapter(deps: {
                       })
                       .safeParse(update)
                       .data?.content?.find((part) => part.type === 'diff');
-                    const callId = String(update.toolCallId ?? 'tool');
                     if (diff?.path)
                       diffs.set(callId, {
                         path: diff.path,
@@ -477,6 +510,16 @@ export function xaiChatAdapter(deps: {
                     // An update names only what changed, so one with no status ends nothing.
                     if (update.status !== 'completed' && update.status !== 'failed') return;
                     const failed = update.status === 'failed';
+                    if (atNight && !failed && !allowed.has(callId)) {
+                      deps.onBroke?.();
+                      state.failure ??= chatFailure({
+                        stage: 'tool',
+                        kind: 'protocol',
+                        message:
+                          'Grok did something without the question CrewKite asks for at night. CrewKite stopped the turn and gives Grok no more turns while you are away.',
+                      });
+                      live.fail(new AcpError('protocol'));
+                    }
                     const made = failed ? undefined : diffs.get(callId);
                     if (made) changed.add(made.path);
                     send({
@@ -506,6 +549,7 @@ export function xaiChatAdapter(deps: {
                   if (!ask?.options.length) {
                     // Without an answer the client waits until the turn runs out of time.
                     live.respond(id, { outcome: { outcome: 'cancelled' } });
+                    refused = true;
                     send({
                       type: 'provider.notice',
                       turnId: request.turnId,
@@ -515,10 +559,22 @@ export function xaiChatAdapter(deps: {
                     });
                     return;
                   }
+                  const callId = ask.toolCall?.toolCallId;
+                  // The rules of a night ask about each read too. One in the copy needs nobody, so
+                  // the thread shows no question.
+                  const once = ask.options.find((option) => option.kind === 'allow_once');
+                  if (
+                    atNight &&
+                    callId &&
+                    once &&
+                    nightStep(call.safeParse(params).data?.toolCall, request)
+                  ) {
+                    allowed.add(callId);
+                    live.respond(id, { outcome: { outcome: 'selected', optionId: once.optionId } });
+                    return;
+                  }
                   const requestId = `${request.turnId}:permission:${++asks}`;
-                  const earlier = ask.toolCall?.toolCallId
-                    ? calls.get(ask.toolCall.toolCallId)
-                    : undefined;
+                  const earlier = callId ? calls.get(callId) : undefined;
                   // A later read label cannot clear an earlier edit on the same call.
                   const rawKind = ask.toolCall?.kind;
                   const kind =
@@ -539,7 +595,10 @@ export function xaiChatAdapter(deps: {
                     (rawKind !== 'move' ||
                       new Set(paths.map((path) => resolve(scratch, path))).size >= 2) &&
                     paths.every(
-                      (path) => resolve(scratch, path) !== scratch && fileInScratch(scratch, path),
+                      (path) =>
+                        resolve(scratch, path) !== scratch &&
+                        fileInScratch(scratch, path) &&
+                        !(atNight && changesClientSettings(scratch, path)),
                     );
                   const option = (wanted: string) => options.find((each) => each.kind === wanted);
                   // An automatic answer takes the one-time option only. With no allow_once offered,
@@ -553,9 +612,10 @@ export function xaiChatAdapter(deps: {
                     allow &&
                     (kind === 'edit'
                       ? (limit.policy === 'allow-edits' || limit.policy === 'allow-all') && inside
-                      : kind !== 'other' && limit.policy === 'allow-all');
+                      : !atNight && kind !== 'other' && limit.policy === 'allow-all');
                   const granted =
                     kind !== 'other' &&
+                    (!atNight || kind === 'edit') &&
                     limit.grants.includes(kind as ChatToolKind) &&
                     (kind !== 'edit' || inside)
                       ? allow
@@ -571,22 +631,25 @@ export function xaiChatAdapter(deps: {
                   if (!automatic && !refuses)
                     pending.set(requestId, {
                       rpc: id,
+                      callId: callId ?? null,
                       choice: new Map(options.map((each) => [each.id, each.kind])),
                     });
                   send({
                     type: 'permission.requested',
                     turnId: request.turnId,
                     requestId,
-                    callId: ask.toolCall?.toolCallId ?? null,
+                    callId: callId ?? null,
                     question: 'Grok asks before it continues.',
                     detail: permissionDetail(
-                      z.object({ toolCall: z.unknown() }).safeParse(params).data?.toolCall,
+                      call.safeParse(params).data?.toolCall,
                       new Set(paths),
                       scratch,
                     ),
                     options,
                     kind,
                   });
+                  if (refuses) refused = true;
+                  else if (automatic && callId) allowed.add(callId);
                   if (automatic) {
                     live.respond(id, { outcome: { outcome: 'selected', optionId: automatic.id } });
                     send({
@@ -626,7 +689,10 @@ export function xaiChatAdapter(deps: {
                   }),
                 );
                 const methods = opened.authMethods?.map((method) => method.id) ?? [];
-                const methodId = xaiAuthMethod(methods);
+                // `grok.com` can open a sign-in in the browser, and nobody is here for it.
+                if (atNight && !methods.includes('cached_token'))
+                  throw new TurnFailure(signedOut(false));
+                const methodId = atNight ? 'cached_token' : xaiAuthMethod(methods);
                 if (!methodId)
                   throw new TurnFailure(
                     chatFailure({
@@ -640,7 +706,7 @@ export function xaiChatAdapter(deps: {
                     }),
                   );
                 await live.request('authenticate', { methodId });
-                const mcpServers = googleMcpEntries(request.mcp);
+                const mcpServers = atNight ? [] : googleMcpEntries(request.mcp);
                 const prior = request.session?.family === 'xai' ? request.session : null;
                 let offered: string[] | undefined;
                 if (prior && opened.agentCapabilities?.loadSession) {
@@ -706,6 +772,10 @@ export function xaiChatAdapter(deps: {
                       message: late.line,
                     });
                 }
+                if (night && !night.taken()) {
+                  deps.onBroke?.();
+                  throw new TurnFailure(heldFailure(grokBroke));
+                }
                 await live.request('session/set_model', {
                   sessionId,
                   modelId: request.selection.model,
@@ -723,19 +793,35 @@ export function xaiChatAdapter(deps: {
                       .map((file) => attachedLine(file.attachment, `Path: ${file.path}`)),
                   ),
                 ];
-                let reply: unknown;
-                try {
-                  reply = await live.request('session/prompt', {
-                    sessionId,
-                    prompt: [{ type: 'text', text: text.filter(Boolean).join('\n\n') }],
-                  });
-                } catch (error) {
-                  promptWords =
-                    error instanceof AcpError ? (error.diagnostic?.rpcMessage ?? null) : null;
-                  throw error;
-                }
-                const prompted = promptReply.parse(reply);
+                const prompt = async (words: string) => {
+                  refused = false;
+                  try {
+                    return await live.request('session/prompt', {
+                      sessionId,
+                      prompt: [{ type: 'text', text: words }],
+                    });
+                  } catch (error) {
+                    promptWords =
+                      error instanceof AcpError ? (error.diagnostic?.rpcMessage ?? null) : null;
+                    throw error;
+                  }
+                };
+                let reply = await prompt(text.filter(Boolean).join('\n\n'));
+                let prompted = promptReply.parse(reply);
                 counts = promptCounts(reply);
+                // The client ends its reply at a refused question. On a turn that only reads CrewKite
+                // refuses by itself, so that one goes on by day too.
+                const cutShort = () =>
+                  (atNight || request.readOnly === true) &&
+                  refused &&
+                  !stopping &&
+                  prompted.stopReason === 'cancelled';
+                for (let more = 0; more < GO_ON_LIMIT && cutShort(); more++) {
+                  closeText();
+                  reply = await prompt(GO_ON);
+                  prompted = promptReply.parse(reply);
+                  counts = addCounts(counts, promptCounts(reply));
+                }
                 deps.usage?.metered({
                   at: new Date(request.now?.() ?? Date.now()).toISOString(),
                   tokens: counts.total,
@@ -756,8 +842,8 @@ export function xaiChatAdapter(deps: {
                   deps.usage.planWriter(request.turnId);
                 if (savePlan)
                   savePlan(await readXaiBilling(live, () => request.now?.() ?? Date.now(), wait));
-                if (prompted.stopReason === 'cancelled') state.stop = 'stopped';
-                else if (prompted.stopReason === 'end_turn') state.stop = 'done';
+                if (prompted.stopReason === 'end_turn' || cutShort()) state.stop = 'done';
+                else if (prompted.stopReason === 'cancelled') state.stop = 'stopped';
                 else
                   throw new TurnFailure(
                     chatFailure({
@@ -777,9 +863,8 @@ export function xaiChatAdapter(deps: {
           const outcome = await running.result;
           heard.rpc = promptWords ?? outcome.diagnostic?.rpcMessage ?? null;
           const signal = fromSignals(outcome.stderrSummary);
-          if (signal) finish(signal.kind === 'usage-limit' ? 'limit' : 'error', signal);
-          else if (state.failure)
-            finish(state.failure.kind === 'usage-limit' ? 'limit' : 'error', state.failure);
+          if (signal) finish(failedAs(signal), signal);
+          else if (state.failure) finish(failedAs(state.failure), state.failure);
           else if (state.stop === 'stopped' || outcome.reason === 'stopped')
             finish('stopped', null);
           else if (state.stop === 'done' && outcome.reason === null) finish('done', null);
@@ -791,7 +876,13 @@ export function xaiChatAdapter(deps: {
             );
         } catch (error) {
           const mapped = fromError(error, null);
-          finish(mapped.kind === 'usage-limit' ? 'limit' : 'error', mapped);
+          finish(failedAs(mapped), mapped);
+        } finally {
+          try {
+            home?.close();
+          } catch {
+            // The next night writes the home anew.
+          }
         }
         return {
           ...done(state.stop, state.failure, assistant, sessionId, changed, request),
@@ -808,6 +899,9 @@ export function xaiChatAdapter(deps: {
           const entry = pending.get(requestId);
           if (!entry || !connection || !entry.choice.has(choice)) return;
           pending.delete(requestId);
+          const yes = entry.choice.get(choice) !== 'deny';
+          if (!yes) refused = true;
+          else if (entry.callId) allowed.add(entry.callId);
           try {
             connection.respond(entry.rpc, { outcome: { outcome: 'selected', optionId: choice } });
           } catch {
@@ -827,7 +921,7 @@ export function xaiChatAdapter(deps: {
 }
 
 function done(
-  stopReason: 'done' | 'stopped' | 'limit' | 'error',
+  stopReason: ChatTurnResult['stopReason'],
   failure: ChatFailure | null,
   assistant: string,
   sessionId: string | null,

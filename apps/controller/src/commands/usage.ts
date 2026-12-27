@@ -973,18 +973,27 @@ export class UsageCommands {
     command: Extract<Command, { command: 'ObserveUsage' }>,
     principal: string,
   ): Promise<CommandResult> {
+    const prior = this.usageRead;
+    const hash = hashCanonical(command);
+    if (prior?.key === command.key)
+      return prior.hash === hash && prior.principal === principal
+        ? prior.promise
+        : Promise.resolve({ outcome: 'denied', reason: 'idempotency-key-reused' });
+    // A repeat gets its saved answer. It needs no connection and looks for no client, because the
+    // look can run a version check.
+    const repeated = !!this.store.receipt(command.key);
     // The Google quota read starts the Google client. It waits for Connect, so nothing Google runs
     // before the person connected it, and no gauge shows for a provider that is not connected.
-    if (command.payload.family === 'google' && !this.googleConnected())
+    if (!repeated && command.payload.family === 'google' && !this.googleConnected())
       return Promise.resolve({
         outcome: 'blocked',
         reason: 'google-not-connected',
         next: 'Connect Google in Settings > App > Providers > Google before reading Google usage.',
       });
     // Resolve the client now. observeUsage runs inside the command's transaction.
-    if (command.payload.family === 'openai')
+    if (!repeated && command.payload.family === 'openai')
       preparedUsage.set(this, { key: command.key, openai: this.openAiUsageInputs() });
-    else
+    else if (!repeated)
       try {
         this.usageResolution = this.options.googleUsageClient?.() ?? resolveGoogleUsageClient();
       } catch {
@@ -992,13 +1001,7 @@ export class UsageCommands {
       }
     const pendingReason =
       command.payload.family === 'openai' ? 'openai-usage-read-pending' : 'usage-read-pending';
-    const prior = this.usageRead;
-    const hash = hashCanonical(command);
-    if (prior?.key === command.key)
-      return prior.hash === hash && prior.principal === principal
-        ? prior.promise
-        : Promise.resolve({ outcome: 'denied', reason: 'idempotency-key-reused' });
-    if (prior || this.store.receipt(command.key)) {
+    if (prior || repeated) {
       let result = this.commitCommand(command, principal);
       if (result.outcome === 'outcome-unknown' && result.reason === pendingReason) {
         result = {

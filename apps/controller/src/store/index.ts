@@ -260,6 +260,11 @@ export type WorkHolding =
     }
   | { kind: 'push'; id: string; branch: string; remote: string };
 
+/** Threads with a turn, a crew step or a plan that runs. */
+const OPEN_THREADS = `SELECT task_id FROM chat_turns WHERE json_extract(body,'$.state') IN ('queued','running','waiting-permission')
+  UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.plan.phase')='running'
+  UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.crewChain.step') IN ('review','fix','challenge')`;
+
 export class Store {
   readonly db: DatabaseSync;
   private transactionEvents: Event[] | null = null;
@@ -812,6 +817,16 @@ export class Store {
       );
   }
 
+  /** The threads whose work goes on once the person leaves, the ones that wait for a reset too. */
+  openThreads(): string[] {
+    return this.db
+      .prepare(
+        `${OPEN_THREADS} UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.startAt.at') IS NOT NULL`,
+      )
+      .all()
+      .map((row) => String(row.task_id));
+  }
+
   /**
    * What a sleeping computer would hold up: the threads with a turn, a crew step or a plan that
    * runs, and the next time a loop or a thread that waits for a reset starts.
@@ -821,11 +836,7 @@ export class Store {
       .prepare(
         `SELECT count(*) AS total, count(CASE
           WHEN ifnull(json_extract(thread.body,'$.permissionPolicy'),'ask')<>'allow-all' THEN 1 END)
-        AS asking FROM (
-          SELECT task_id FROM chat_turns WHERE json_extract(body,'$.state') IN ('queued','running','waiting-permission')
-          UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.plan.phase')='running'
-          UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.crewChain.step') IN ('review','fix','challenge'))
-        AS work LEFT JOIN chat_threads AS thread ON thread.task_id=work.task_id`,
+        AS asking FROM (${OPEN_THREADS}) AS work LEFT JOIN chat_threads AS thread ON thread.task_id=work.task_id`,
       )
       .get() as { total: number; asking: number };
     const next = this.db

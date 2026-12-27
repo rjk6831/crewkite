@@ -2,6 +2,22 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
+## 1.1.3
+
+- OpenAI can use a project's own `.codex` settings again, and Google starts again on a project with its own hooks, servers or plugins. Both were off in 1.1.2. CrewKite lists every file, with the scripts they name, says which sign-in the answer is for, and asks before the client starts. Choose Allow once, Allow for this thread, Allow for this project or Deny. A yes for the thread holds for that provider and sign-in, also after a restart. Saved answers apply only to the approved versions of the files, including when I restore them. Allow for this project covers those files on that sign-in in every thread, including new ones, for up to 30 days. [A project's own OpenAI settings](docs/providers.md#a-projects-own-openai-settings) and [Google's own rules and files](docs/providers.md#googles-own-rules-and-files)
+- While I am away OpenAI uses only the settings that stay inside its sandbox. The Away page shows the questions about such files that are still open, so I can answer them before I leave.
+- A project's own Google hooks, servers and plugins stay off while I am away, also after a yes, because no sandbox holds them yet. Google's client takes no turn on such a copy then. The Away page names those threads before I leave, and the next provider takes the work where a thread allows handoffs.
+- The syntax check for a plan stops on a `.js`, `.mjs`, `.ts`, `.mts` or `.json` file over 8 MiB, even if it could not parse the previous version.
+- A thread on Ask each time has a button that takes back what I allowed in it. Before, I had to pick another policy first.
+- Google and Grok take turns while I am away. CrewKite starts their clients under rules of its own at night, so they edit files in the scratch copy and ask CrewKite before each step. They run no commands of their own, open no web pages and use none of my servers. My own settings for them stay as they are. Google needs `agy` 1.6.4 or later and Grok needs 1.0.60 or later. If a setup cannot be held that way, the Away page says why before I leave, and the next provider takes the work where a thread allows handoffs. [Google and Grok under rules of CrewKite](docs/away.md#google-and-grok-under-rules-of-crewkite) and [Proposed ADR 0106](docs/adr/0106-start-google-and-grok-under-rules-of-crewkite-at-night.md)
+- A turn CrewKite holds back while I am away says so. Before, the thread, the notice and the next provider heard that a usage limit was reached. Another provider still takes the work.
+- The CLI writes JSON lines at version 28. For a held turn, `stopReason` and `failure.kind` are `held`. The `turn-end` line still has `status` set to `failed`.
+- The database moves from schema 39 to 40. CrewKite saves a copy of it first. After that 1.1.2 and earlier refuse the home, because they cannot read a held turn. [Upgrade from 1.1.2](docs/preview.md#upgrade-from-112) has the steps and the way back.
+- A Google or Grok review goes on after CrewKite refuses one of its steps. Before, the client ended its reply there and the review was cut short.
+- A Grok step shows what it is about, such as the file or the command. Before, its line named the tool alone.
+- Signing out of Google holds when an old setup command is sent again, for example with `crewkite retry`. Before, that connected Google again and a turn could start on it. Only a new Connect does that now.
+- A usage read that is sent again gets its saved answer, also after I signed out of Google, and looks for no client.
+
 ## 1.1.2
 
 - Security: the OpenAI client no longer loads a `.codex` folder in a scratch copy. In 1.1.1 and earlier a turn that edits made the client trust the copy. A server named in `.codex/config.toml` then started as my own user, outside the sandbox and with no question, and a rule file there could let commands out of the sandbox. A model can write such a file under Allow edits, and a project can commit one. A project that relies on its own `.codex` folder loses those settings in CrewKite for now, servers it names included, and the thread says which servers did not start. Its `AGENTS.md` still counts.

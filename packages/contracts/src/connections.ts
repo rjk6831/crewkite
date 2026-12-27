@@ -499,6 +499,19 @@ export const accountName = (familyName: string, account: AccountSet) =>
   `${familyName} account ${account}`;
 
 /**
+ * The person's label with its family, or the family and mode when they gave none. A second account
+ * reads the way the rail, the chip and the limit card name it.
+ */
+export const connectionName = (
+  familyName: string,
+  { label, billingMode }: Pick<Connection, 'label' | 'billingMode'>,
+) => {
+  const second = billingMode === 'subscription';
+  const base = second ? accountName(familyName, 2) : `${familyName} ${CONNECTION_COPY.apiLabel}`;
+  return label ? `${label} (${second ? base : familyName})` : base;
+};
+
+/**
  * One word quoted for the person's own terminal. On Windows that is PowerShell, which Windows
  * Terminal opens, and everywhere else a POSIX shell.
  */

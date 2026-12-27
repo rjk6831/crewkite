@@ -15,7 +15,8 @@ export class SliceSyntaxError extends Error {}
 /**
  * Parse only the bytes the candidate read saw. No project module, config or hook is loaded. A file
  * the gate could not read on the base either, such as one with Flow types, is not the slice's
- * doing, so `before` gives the base's bytes and the project checks judge that file.
+ * doing, so `before` gives the base's bytes and the project checks judge that file. The size limit
+ * holds whatever the base was.
  */
 export function checkSliceSyntax(
   directory: string,
@@ -24,15 +25,14 @@ export function checkSliceSyntax(
 ) {
   const extension = extname(file.path);
   if (!SUPPORTED.has(extension)) return;
-  const large = file.bytes > SOURCE_LIMIT;
-  if (!large && readable(extension, readCandidate(directory, file))) return;
+  const name = JSON.stringify(file.path);
+  if (file.bytes > SOURCE_LIMIT)
+    throw new SliceSyntaxError(`${name} is larger than the syntax gate's 8 MiB file limit.`);
+  if (readable(extension, readCandidate(directory, file))) return;
   const old = before();
   if (old && !readable(extension, old)) return;
-  const name = JSON.stringify(file.path);
   throw new SliceSyntaxError(
-    large
-      ? `${name} is larger than the syntax gate's 8 MiB file limit.`
-      : `${name} failed the ${extension === '.json' ? 'JSON' : 'module'} syntax gate.`,
+    `${name} failed the ${extension === '.json' ? 'JSON' : 'module'} syntax gate.`,
   );
 }
 

@@ -153,7 +153,13 @@ type SliceLimits = { spent: Set<string>; passed: Set<ChatFamily>; open: CutStep 
  * step had changed in the slice's copy by then, and none means that it starts over. A resolve step
  * keeps the thread copy as it stood before its first turn.
  */
-type CutStep = { from: ChatFamily; paths: string[]; resolveStart?: ResolveStart | undefined };
+type CutStep = {
+  from: ChatFamily;
+  /** CrewKite held the provider back while the person was away, and no limit was reached. */
+  held: boolean;
+  paths: string[];
+  resolveStart?: ResolveStart | undefined;
+};
 
 /**
  * A plan with more slices than a recipe run allows fails the way one with more than the schema's
@@ -212,6 +218,10 @@ function featurePlan(
 }
 
 /** Why a thread that reports refuses a slice that writes, while its run is going and after. */
+/** What CrewKite said when it kept this turn from its provider while the person was away. */
+const heldLine = ({ stopReason, failure }: ChatTurn) =>
+  stopReason === 'held' && failure ? `${failure.message} ${failure.nextAction}` : undefined;
+
 const writes = (report: ReportThread) =>
   report.going
     ? 'A report run only reads. The plan has a slice that writes.'
@@ -360,8 +370,8 @@ export type PlanHost = {
    * stop it causes carries that line, since the provider never saw the turn.
    */
   keptBack?: (turnId: string) => string | undefined;
-  /** Whether this provider takes no turn now, because the person is away. */
-  heldAway?: (family: ChatFamily) => boolean;
+  /** Whether this provider takes no turn in this slice now, because the person is away. */
+  heldAway?: (taskId: string, family: ChatFamily, role: ChatRole, slice: number) => boolean;
   /**
    * The usage stop's answer for a step about to open, from the current reading (ADR 0069): the
    * action and why when the reading is at or below the stop, or null. `limited` says the provider
@@ -795,7 +805,8 @@ export class PlanRunner {
       // The folder records who owned this copy. A retry interrupted before launch never owned it.
       if (!prior || prior.taskId !== task.id || prior.slice !== turn.slice)
         moveOver(folder, `${folder}-${turn.id}`);
-      else if (prior.stopReason === 'limit') moveOver(folder, `${folder}-${prior.id}`);
+      else if (prior.stopReason === 'limit' || prior.stopReason === 'held')
+        moveOver(folder, `${folder}-${prior.id}`);
     }
     const fresh = own?.step === 'build' && !cut?.paths.length;
     if (fresh || !existsSync(laneCopy(folder)))
@@ -1537,7 +1548,8 @@ export class PlanRunner {
         ? turn.stopReason === 'limit'
         : turn.state === 'failed' && turn.failure?.kind === 'usage-limit';
       // A step a schedule's limit kept back says so in the plan's own line.
-      const kept = limited ? this.host.keptBack?.(turn.id) : undefined;
+      const held = heldLine(turn);
+      const kept = held ?? (limited ? this.host.keptBack?.(turn.id) : undefined);
       const feature = limited && !kept ? this.host.feature?.(task.id) : undefined;
       if (feature) {
         const effects = openEffectsLine(this.host.openEffects?.(task.id) ?? []);
@@ -1897,9 +1909,10 @@ export class PlanRunner {
     slice: Slice,
     turn: ChatTurn,
   ): boolean {
-    if (turn.state !== 'failed' || turn.stopReason !== 'limit') return false;
-    if (this.host.keptBack?.(turn.id) || this.host.feature?.(task.id) || this.host.onApi?.(turn))
-      return false;
+    const held = turn.stopReason === 'held';
+    if (turn.state !== 'failed' || !(held || turn.stopReason === 'limit')) return false;
+    if (this.host.feature?.(task.id) || this.host.onApi?.(turn)) return false;
+    if (!held && this.host.keptBack?.(turn.id)) return false;
     const lane = slice.lane as Lane;
     const id = slice.id;
     const { role, facts } = this.stepStop(thread, slice, lane);
@@ -1909,10 +1922,14 @@ export class PlanRunner {
     limits.passed.add(selection.family);
     limits.open = {
       from: selection.family,
+      held,
       paths: this.cutPaths(task, thread, slice),
       resolveStart: this.resolveStarts.get(turn.id) ?? limits.open?.resolveStart,
     };
-    const over = this.host.usageStop?.(task.id, selection, role, facts.builder, id, true);
+    // A step CrewKite held back used no allowance, so no usage stop has a say.
+    const over = held
+      ? undefined
+      : this.host.usageStop?.(task.id, selection, role, facts.builder, id, true);
     if (over) this.holdOnStop(task.id, over);
     else if (!thread.autoHandoff || !this.taker(task, thread, slice, selection.family))
       return false;
@@ -2970,7 +2987,7 @@ export class PlanRunner {
         : limited
           ? (this.host.keptBack?.(turn.id)?.replace(/\.$/, '') ??
             `${familyName[turn.selection.family]} reached its usage limit`)
-          : 'the report failed',
+          : (heldLine(turn)?.replace(/\.$/, '') ?? 'the report failed'),
       true,
       limited && !stopped ? 'limit' : 'failed',
     );
@@ -3380,7 +3397,7 @@ export class PlanRunner {
     const opening = this.stopGate(task, thread, slice, chosen, limited);
     if (opening !== chosen) return opening;
     if (limited && thread.autoHandoff) return this.limitGate(task, thread, slice, chosen);
-    if (thread.autoHandoff && this.host.heldAway?.(chosen.family)) {
+    if (thread.autoHandoff && this.host.heldAway?.(task.id, chosen.family, role, slice.id)) {
       const next = this.taker(task, thread, slice, chosen.family);
       if (next && this.host.familyBusy(task.id, next.family, role, slice.id)) return null;
       if (next) this.movedLine(task, slice.id, next.family, chosen.family, undefined, 'away');
@@ -3423,10 +3440,12 @@ export class PlanRunner {
       this.put(task, thread, thread.plan as ChatPlanState, {
         [slice.id]: { status, lane: undefined },
       });
+      const held = this.limits.get(task.id)?.get(slice.id)?.open?.held;
+      const why = held ? 'was held back while you are away' : undefined;
       const cause = blocked
-        ? `slice ${slice.id} reached a usage limit. ${blocked.replace(/\.$/, '')}`
-        : noTaker(slice.id);
-      this.halt(task, cause, true, 'limit');
+        ? `slice ${slice.id} ${why ?? 'reached a usage limit'}. ${blocked.replace(/\.$/, '')}`
+        : noTaker(slice.id, why);
+      this.halt(task, cause, true, held ? 'failed' : 'limit');
       return null;
     }
     this.movedLine(task, slice.id, next.family, chosen.family);
@@ -3448,7 +3467,7 @@ export class PlanRunner {
   ) {
     const cut = this.limits.get(task.id)?.get(id)?.open;
     const from = cut?.from ?? chosen;
-    const reason = handoffReason(cut ? 'limit' : why, from, left);
+    const reason = handoffReason(cut ? (cut.held ? 'away' : 'limit') : why, from, left);
     const line = `Slice ${id} continued on ${familyName[to]} from ${familyName[from]}. Reason: ${reason}.`;
     const open = openEffectsLine(this.host.openEffects?.(task.id) ?? []);
     this.host.line(task, open ? `${line} ${open}` : line);
@@ -3735,8 +3754,8 @@ export class PlanRunner {
 const merge: Partial<Lane> = { step: 'merge', pending: false };
 
 /** Why a slice that ran out of providers stops its plan, with the step that recovers it. */
-const noTaker = (id: number) =>
-  `slice ${id} reached a usage limit, and no other provider can take it. Run it again from the plan card`;
+const noTaker = (id: number, why = 'reached a usage limit') =>
+  `slice ${id} ${why}, and no other provider can take it. Run it again from the plan card`;
 
 type DoneWhen = ChatPlanSliceRecord['doneWhen'];
 

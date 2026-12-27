@@ -9,14 +9,24 @@ import {
   statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { DesignSystem } from '@crewkite/contracts';
+import type { DesignSystem, Task } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
+import { readAnalytics } from '../chat/analytics.ts';
+import { readExportModel } from '../chat/export.ts';
+import {
+  awayFor,
+  editingAdapter,
+  pick,
+  standalone,
+  turnReaches,
+} from '../chat/service-test-support.ts';
 import { designBrief } from '../design/brief.ts';
 import { DesignSystems } from '../design/service.ts';
+import { taskActivityPage } from './activity.ts';
 import { Store } from './index.ts';
 import { assertSchemaCompatibility } from './schema-compatibility.ts';
 
@@ -641,5 +651,123 @@ test('a schema 37 home keeps its second account on epoch 0 until another identit
     assert.equal(store.signInEpoch(account), 0);
   } finally {
     store.close();
+  }
+});
+
+// 1.1.2 wrote schema 39 and cannot read a held turn, nor the two events that say it ended so. The
+// parser of that release is not here, so this checks what keeps the two apart: the copy from before,
+// the refusal, and that nothing held is in what 1.1.2 opens again.
+test('a 1.1.2 home that saved a held turn is refused by 1.1.2, and its copy from before opens there again', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'ck-return-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const previous = migrationsThrough(directory, 39);
+  const time = awayFor();
+  const on = standalone(
+    t,
+    {
+      adapters: new Map([['xai', editingAdapter([], undefined, 'xai')]]),
+      away: time.deps,
+      heldAtNight: () => ({ message: 'Grok takes no turns while you are away.', next: 'Wait.' }),
+    },
+    previous,
+  );
+  time.on(on);
+  const { store, taskId } = on;
+  const home = dirname(on.root);
+  const database = join(home, 'state.sqlite');
+  const ended = turnReaches(on, 'done');
+  on.send('Tidy the ledger.', pick('xai'));
+  const { id: byDay } = await ended;
+  const before = dump(store.db);
+  assert.equal(before.version, 39);
+
+  // The upgrade leaves a copy at the version of the home, and then a turn is held.
+  store.applyMigrations(migrations);
+  time.leave(8);
+  const kept = turnReaches(on, 'failed');
+  on.send('Tidy the rest.', pick('xai'));
+  const { id: held } = await kept;
+  await on.service.close();
+  type Saved = {
+    type?: string;
+    payload: { type?: string } & Ending;
+  };
+  type Ending = { stopReason?: string; failure?: { kind: string } };
+  const row = store.db.prepare('SELECT body FROM chat_turns WHERE id=?').get(held);
+  const events = store.db
+    .prepare('SELECT body FROM events ORDER BY cursor')
+    .all()
+    .map(({ body }) => JSON.parse(body as string) as Saved)
+    .filter(({ payload }) => payload.stopReason === 'held');
+  const records: [string | undefined, Ending][] = [
+    ['chat_turns', JSON.parse(row?.body as string)],
+    ...events.map(({ type, payload }) => [payload.type ?? type, payload] as [string, Ending]),
+  ];
+  assert.deepEqual(
+    records.map(([name, { stopReason, failure }]) => [name, stopReason, failure?.kind]),
+    [
+      ['chat_turns', 'held', 'held'],
+      ['turn.completed', 'held', 'held'],
+      ['chat.turn', 'held', 'held'],
+    ],
+  );
+  store.close();
+
+  // 1.1.2 refuses the newer home before it writes anything, with a line that says why.
+  const bytes = () =>
+    readdirSync(home)
+      .filter((name) => name.startsWith('state.sqlite'))
+      .sort()
+      .map((name) => [name, readFileSync(join(home, name))]);
+  const untouched = bytes();
+  assert.throws(
+    () => assertSchemaCompatibility(database, previous),
+    /^Error: The database needs a newer controller\.$/,
+  );
+  assert.deepEqual(bytes(), untouched);
+
+  // The way back: the copy in place of the database, in a home of its own. It has the work from
+  // before the upgrade and nothing 1.1.2 cannot read.
+  const back = join(directory, 'back', 'state.sqlite');
+  mkdirSync(dirname(back));
+  copyFileSync(`${database}.before-v39.sqlite`, back);
+  assertSchemaCompatibility(back, previous);
+  const old = new Store(back);
+  try {
+    old.applyMigrations(previous);
+    assert.deepEqual(dump(old.db), before);
+    assert.doesNotMatch(JSON.stringify(before), /"held\W/);
+  } finally {
+    old.close();
+  }
+
+  // The newer home stays readable, on every path that parses those records.
+  const again = new Store(database);
+  try {
+    again.applyMigrations(migrations);
+    const service = on.start(again);
+    const { turns } = service.readThread({ taskId, limit: 100 });
+    assert.deepEqual(
+      turns.map(({ id, stopReason }) => [id, stopReason]),
+      [
+        [byDay, 'done'],
+        [held, 'held'],
+      ],
+    );
+    assert.equal(service.readTurnEvents({ taskId, turnId: held }).outcome, 'applied');
+    assert.ok(again.eventsAfter('0').length > 0);
+    assert.ok(taskActivityPage(again.db, { taskId, limit: 100 }).events.length > 0);
+    const source = {
+      store: again,
+      homes: [],
+      projectPath: () => undefined,
+      scratchDirectory: () => home,
+    };
+    assert.equal(readExportModel(source, taskId)?.turns, 2);
+    const { projectId } = again.get<Task>('task', taskId) as Task;
+    assert.ok(readAnalytics(again, { scope: 'project', projectId }, on.clock.now()));
+    await service.close();
+  } finally {
+    again.close();
   }
 });

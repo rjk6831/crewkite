@@ -351,7 +351,9 @@ function requestText(
   taskId: string,
   event: Extract<AgentEvent, { type: 'permission.requested' }>,
 ): string {
-  return `Permission requested: ${terminalText(event.question)}\n  Options: ${event.options.map((option) => option.label).join(', ')}\n  crewkite thread permit ${taskId} ${event.requestId}\n  crewkite thread deny ${taskId} ${event.requestId}\n`;
+  const files = event.files?.paths.map((path) => `    ${terminalText(path)}\n`).join('') ?? '';
+  const reason = event.reason ? `  ${terminalText(event.reason)}\n` : '';
+  return `Permission requested: ${terminalText(event.question)}\n${files && `  Files:\n${files}`}${reason}  Options: ${event.options.map((option) => option.label).join(', ')}\n  crewkite thread permit ${taskId} ${event.requestId}\n  crewkite thread deny ${taskId} ${event.requestId}\n`;
 }
 
 /**

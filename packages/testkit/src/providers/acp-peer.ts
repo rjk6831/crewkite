@@ -66,6 +66,8 @@ export const acpPeerCases = [
   'earned-models-changed',
   'earned-protocol-2',
   'earned-version-mismatch',
+  // A build new enough to take rules of CrewKite's.
+  'earned-1.6.4',
   'earned-no-default',
   'earned-two-modes',
   'earned-mode-ack',
@@ -280,7 +282,13 @@ export function runAcpPeer(scenario: AcpPeerCase, fresh = false) {
           protocolVersion: scenario === 'bad-version' || scenario === 'earned-protocol-2' ? 2 : 1,
           agentInfo: {
             name: 'fixture',
-            version: !earned ? '1.4.0' : scenario === 'earned-version-mismatch' ? '1.5.4' : '1.5.5',
+            version: !earned
+              ? '1.4.0'
+              : scenario === 'earned-version-mismatch'
+                ? '1.5.4'
+                : scenario === 'earned-1.6.4'
+                  ? '1.6.4'
+                  : '1.5.5',
           },
           agentCapabilities: { sessionCapabilities: scenario === 'no-close' ? {} : { close: {} } },
           authMethods:
@@ -727,6 +735,11 @@ export const acpChatPeerCases = [
   'chat-permission',
   'chat-permission-execute',
   'chat-permission-outside',
+  // The calls in FIXTURE_CALLS, one after the other, in the shapes a live client sent. It asks before
+  // each and ends its reply at a no. The next prompt goes on with the next one.
+  'chat-tool-ask',
+  // The build of `earned-1.6.4` above takes a turn and answers at once. It opens no rules.
+  'chat-earned',
   'chat-cancel',
   'chat-quota',
   'chat-error',
@@ -789,9 +802,10 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
     answered = true;
     result(promptId, { stopReason });
   };
+  const earned = scenario === 'chat-earned';
   const config = [
     {
-      id: 'model-slot',
+      id: earned ? 'model' : 'model-slot',
       name: 'Model',
       category: 'model',
       type: 'select',
@@ -799,10 +813,11 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
       options: [
         { value: 'fixture-model', name: 'Model' },
         { value: 'fixture-other', name: 'Other' },
+        ...(earned ? [{ value: 'm-one', name: 'One' }] : []),
       ],
     },
     {
-      id: 'mode-slot',
+      id: earned ? 'mode' : 'mode-slot',
       name: 'Mode',
       category: 'mode',
       type: 'select',
@@ -810,12 +825,50 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
       options: [
         { value: 'fixture-review', name: 'Review' },
         { value: 'fixture-open', name: 'Open' },
+        ...(earned ? [{ value: 'default', name: 'Ask' }] : []),
       ],
     },
   ];
+  const calls: { unasked?: true; [field: string]: unknown }[] = JSON.parse(
+    process.env.FIXTURE_CALLS ?? '[]',
+  );
+  let called = 0;
+  function nextCall() {
+    const next = calls[called++];
+    if (!next) {
+      chunk('agent_message_chunk', 'Done.');
+      return terminal('end_turn');
+    }
+    const { unasked, ...fields } = next;
+    const call = { toolCallId: `tool-${called}`, title: `Run ${fields.name}`, ...fields };
+    update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' });
+    if (unasked) {
+      update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: call.toolCallId,
+        status: 'completed',
+      });
+      return nextCall();
+    }
+    emit({
+      jsonrpc: '2.0',
+      id: `perm-${called}`,
+      method: 'session/request_permission',
+      params: {
+        sessionId: session,
+        toolCall: { sessionUpdate: 'tool_call', ...call, status: 'pending' },
+        options: [
+          { optionId: 'always', name: 'Always allow', kind: 'allow_always' },
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    });
+  }
   function script() {
     const file = join(cwd, 'net.mjs');
-    if (scenario === 'chat-stream') {
+    if (earned) terminal('end_turn');
+    else if (scenario === 'chat-stream') {
       update({ sessionUpdate: 'usage_update', used: 12, size: 1024 });
       chunk('agent_thought_chunk', 'Looking at ');
       chunk('agent_thought_chunk', 'the files.');
@@ -896,7 +949,8 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
           ],
         },
       });
-    } else if (scenario === 'chat-gate-drift') {
+    } else if (scenario === 'chat-tool-ask') nextCall();
+    else if (scenario === 'chat-gate-drift') {
       const mode = config.find((v) => v.id === 'mode-slot');
       assert(mode);
       mode.currentValue = 'fixture-open';
@@ -1041,7 +1095,8 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
         else result(message.id, {});
       } else if (message.method === 'session/new') {
         cwd = message.params.cwd;
-        if (xai) assert(Array.isArray(message.params.mcpServers));
+        if (xai || earned || scenario === 'chat-tool-ask')
+          assert(Array.isArray(message.params.mcpServers));
         else assert.deepEqual(message.params.mcpServers, []);
         // The new-session reply and a trailing update share one write, as the writer peer does.
         const xaiResult = {
@@ -1108,6 +1163,15 @@ export function runAcpChatPeer(scenario: AcpChatPeerCase) {
         if (!answered) terminal('cancelled');
       } else if (message.id === 'service-1') {
         if (!answered) terminal('end_turn');
+      } else if (scenario === 'chat-tool-ask' && message.id === `perm-${called}`) {
+        const yes = message.result?.outcome?.optionId === 'allow';
+        update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: `tool-${called}`,
+          status: yes ? 'completed' : 'failed',
+        });
+        if (yes) nextCall();
+        else terminal('end_turn');
       } else if (message.id === 'perm-1') {
         const outcome = message.result?.outcome;
         chunk('agent_message_chunk', ` outcome=${JSON.stringify(outcome)}`);

@@ -1,0 +1,3 @@
+-- From here on a turn, its chat.turn event and its turn.completed event can end as held, with a
+-- failure of kind held. No table changes. The number makes a controller that cannot read them refuse
+-- the database, and gives a home its copy from before.

@@ -16,7 +16,7 @@ import {
   OpenAiDiscovery,
   type RefusedEnvelope,
 } from './discovery.ts';
-import { configArguments, launchArguments, launchSettings, untrustedFolder } from './protocol.ts';
+import { configArguments, folderTrust, launchArguments, launchSettings } from './protocol.ts';
 
 export type NativeLaunch = {
   executable: string;
@@ -152,7 +152,7 @@ export function nativeDiscoveryArguments(
   folder?: string,
 ): string[] {
   return launchArguments(
-    { ...discoverySettings(directory), ...(folder ? untrustedFolder(folder) : {}) },
+    { ...discoverySettings(directory), ...(folder ? folderTrust(folder) : {}) },
     mcpOverrides(disabledMcpServers),
   );
 }

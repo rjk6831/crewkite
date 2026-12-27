@@ -1,9 +1,11 @@
-import type { AwayCarry, AwayRead, AwayRecord } from '@crewkite/contracts';
+import type { AwayCarry, AwayFileAsk, AwayRead, AwayRecord } from '@crewkite/contracts';
 import { ArrowLeft, Sunrise } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
+import { AskedFiles } from '../asked-files.tsx';
 import { shortTime } from '../format-time.ts';
 import {
   type AwaySource,
+  answerFiles,
   askLine,
   clock,
   eventWord,
@@ -38,7 +40,7 @@ const keepTime = (time: string) => {
 const RULES = [
   'What your permissions do not cover is refused at once. The model hears why and goes on without it.',
   'OpenAI runs commands only inside its sandbox, with no network. The other providers have none yet. They edit files, and in Balanced and Glide they run commands that only read the copy. Every other command is refused.',
-  'Google and Grok take no turns while you are away yet. Where a thread allows handoffs, another provider that can take the work goes on with it. If none can, the turn stops and waits for your Retry.',
+  'Google and Grok start under rules of CrewKite in place of your own settings for them, so each edit asks CrewKite first.',
   'Your computer stays awake while something runs or a loop is due. A closed lid still puts a laptop to sleep.',
   'You can close the window. Quit asks first, because it ends the work.',
   'After a crash CrewKite starts again. Replies, crews and plans it cut off go on from the last finished step, and this page says when one cannot.',
@@ -131,6 +133,20 @@ function LeaveCard({
           {read ? workLine(read) : 'Reading'}
         </span>
       </header>
+      {read?.fileAsks?.length ? (
+        <FileAsks
+          source={source}
+          asks={read.fileAsks}
+          more={read.moreFileAsks ?? 0}
+          refresh={refresh}
+        />
+      ) : null}
+      {!active && (
+        <p className="aw-asks">
+          A turn already running keeps the settings it started with. Away rules apply to the next
+          turn. Questions are refused at once, also in a running turn.
+        </p>
+      )}
       {active ? (
         <div className="aw-controls">
           <p>
@@ -169,6 +185,11 @@ function LeaveCard({
         </div>
       )}
       {read && askLine(read) && <p className="aw-asks">{askLine(read)}</p>}
+      {read?.held?.map((line) => (
+        <p key={line} className="aw-asks">
+          {line}
+        </p>
+      ))}
       {failure && (
         <p className="st-error" role="alert">
           {failure}
@@ -180,6 +201,71 @@ function LeaveCard({
         ))}
       </ul>
     </section>
+  );
+}
+
+/** What nobody can answer later: the threads that would act on a project's own files. */
+function FileAsks({
+  source,
+  asks,
+  more,
+  refresh,
+}: {
+  source: AwaySource;
+  asks: AwayFileAsk[];
+  more: number;
+  refresh: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  async function answer(ask: AwayFileAsk, choice: string) {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await answerFiles(source, ask, choice);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : 'The controller did not answer.');
+    }
+    await refresh();
+    setBusy(false);
+  }
+  return (
+    <>
+      <h3 className="aw-heading">Answer before you leave</h3>
+      <p className="muted">
+        While you are away these questions are refused. OpenAI then goes on without the files, and
+        Google does not start.
+      </p>
+      <ul className="aw-list">
+        {asks.map((ask) => (
+          <li key={`${ask.taskId} ${ask.requestId}`} className="aw-ask">
+            <strong>{ask.title || 'Thread'}</strong>
+            <p>{ask.question}</p>
+            <AskedFiles files={ask.files} detail={ask.detail} />
+            {ask.reason && <p>{ask.reason}</p>}
+            <div className="aw-answers">
+              {ask.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => void answer(ask, option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {more > 0 && <p className="muted">And {more} more.</p>}
+      {failure && (
+        <p className="st-error" role="alert">
+          {failure}
+        </p>
+      )}
+    </>
   );
 }
 
