@@ -493,3 +493,31 @@ test('the terminal client line keeps the fix and leaves out the desktop card but
     "The client was not found on this computer. Install it with the vendor's installer.",
   );
 });
+
+test('a project choice shows its scope and end time before the person answers', () => {
+  const reason = 'All threads in Demo Shop until 15:00. Choose Ask each time again to clear it.';
+  const view = renderToString(
+    h(views.PermissionPrompt, {
+      block: {
+        kind: 'permission',
+        id: 'permission:settings',
+        requestId: 'settings',
+        callId: null,
+        question: 'Let OpenAI use these files?',
+        files: { paths: ['.codex/config.toml'], whole: true },
+        detail: null,
+        reason,
+        choice: null,
+        options: [
+          { id: 'project', kind: 'allow-project', label: 'Allow for this project until 3 January' },
+          { id: 'deny', kind: 'deny', label: 'Deny' },
+        ],
+      },
+      colors: palette('dark', false),
+      focused: true,
+      policy: 'ask',
+    }),
+    { columns: 100 },
+  );
+  assert.ok(plain(view).includes(reason));
+});

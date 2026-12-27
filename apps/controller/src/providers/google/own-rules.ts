@@ -10,8 +10,8 @@ import { type AcpClient, isAcpBundle } from './acp/profile.ts';
 // before allow, also when they come from different files
 // (https://antigravity.google/docs/permissions). CrewKite reads the person's files and never
 // writes them.
-const DATA = join('.gemini', 'antigravity-cli');
-const SHARED = join('.gemini', 'config');
+export const DATA = join('.gemini', 'antigravity-cli');
+export const SHARED = join('.gemini', 'config');
 /** Rules of these kinds open something to read. A rule of any other kind counts. */
 const READS = /^\s*read_(file|url)\(/;
 /** Refused in a turn that only reads. A rule refuses without a question, and the turn goes on. */
@@ -34,15 +34,10 @@ export function readingArgs(client: AcpClient, home: string, folder: string): st
   const shared = join(home, SHARED);
   if (![own, settingsAt(join(shared, 'config.json')), ...projects(shared)].some((at) => at.loose))
     return [];
-  if (
-    isAcpBundle(client) ||
-    client.args[0] !== 'acp' ||
-    newerClientVersion(TAKES_FOLDER, client.version)
-  )
-    return null;
+  if (!takesFolder(client)) return null;
   const { toolPermission, permissions } = own.settings;
   const { allow, ask, deny } = (permissions ?? {}) as Record<string, unknown>;
-  const settings = {
+  return settingsIn(folder, home, {
     ...own.settings,
     toolPermission: ASKS.includes(toolPermission) ? toolPermission : 'request-review',
     permissions: {
@@ -50,7 +45,17 @@ export function readingArgs(client: AcpClient, home: string, folder: string): st
       ask: [...strings(ask), ...every(ASKED)],
       deny: [...strings(deny), ...every(REFUSED)],
     },
-  };
+  });
+}
+
+/** Whether this client reads its settings from a folder CrewKite names. */
+export const takesFolder = (client: AcpClient) =>
+  !isAcpBundle(client) &&
+  client.args[0] === 'acp' &&
+  !newerClientVersion(TAKES_FOLDER, client.version);
+
+/** Puts `settings` in a new `folder` and returns the option that has the agent read them. */
+export function settingsIn(folder: string, home: string, settings: object): string[] {
   rmSync(folder, { recursive: true, force: true });
   mkdirSync(folder, { mode: 0o700 });
   writeFileSync(join(folder, 'settings.json'), JSON.stringify(settings), { mode: 0o600 });
@@ -98,6 +103,6 @@ function projects(shared: string): Settings[] {
 
 const absent = (error: unknown) =>
   ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
-const every = (kinds: readonly string[]) => kinds.map((kind) => `${kind}(*)`);
-const strings = (value: unknown) =>
+export const every = (kinds: readonly string[]) => kinds.map((kind) => `${kind}(*)`);
+export const strings = (value: unknown) =>
   Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];

@@ -75,6 +75,31 @@
   border-top: 1px solid var(--border);
   font-size: 12px;
 }
+.aw-ask {
+  padding: var(--space-5) 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.aw-ask p,
+.aw-ask summary {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.aw-ask pre {
+  max-height: 320px;
+  margin: var(--space-3) 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.aw-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
 .aw-word {
   color: var(--text-muted);
 }

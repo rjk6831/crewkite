@@ -397,6 +397,7 @@ function turnState(turn: ChatTurn): { label: string; tone: string } {
     turn.failure.stage === 'launch'
   )
     return { label: 'Held before send', tone: 'limit' };
+  if (turn.stopReason === 'held') return { label: 'Held while you were away', tone: 'failed' };
   if (turn.state === 'failed' && limited) return { label: 'Limit reached', tone: 'limit' };
   if (turn.failure?.kind === 'stopped') return { label: 'Stopped', tone: 'stopped' };
   return { label: stateLabels[turn.state], tone: turn.state };
@@ -534,7 +535,13 @@ const nextLine = (from: ChatFamily, next: readonly OfferChoice[]) =>
         .join(', then ')}.`;
 
 /** The Permissions control's explanation, the same on the Crew and Thread tabs. */
-function PermissionNotes({ thread }: { thread: ChatThread | null }) {
+function PermissionNotes({
+  thread,
+  onConfigure,
+}: {
+  thread: ChatThread | null;
+  onConfigure: (patch: ThreadSettings) => void;
+}) {
   const policy =
     permissionPolicies.find(({ id }) => id === thread?.permissionPolicy) ?? permissionPolicies[0];
   return (
@@ -543,6 +550,21 @@ function PermissionNotes({ thread }: { thread: ChatThread | null }) {
         {thread?.flightMode === 'balanced' ? BALANCED_PERMISSIONS_NOTE : policy.title}
       </p>
       <p className="th-muted">{READING_ROLES_NOTE}</p>
+      {/* The picker sends nothing for the policy it already shows. */}
+      {thread?.permissionPolicy === 'ask' && (
+        <>
+          <button
+            type="button"
+            className="button secondary"
+            onClick={() => onConfigure({ permissionPolicy: 'ask' })}
+          >
+            Ask each time again
+          </button>
+          <p className="th-muted">
+            Takes back everything you allowed for this thread, and what you allowed for its project.
+          </p>
+        </>
+      )}
     </>
   );
 }
@@ -650,7 +672,7 @@ function ThreadTab({
           ))}
         </Select>
       </label>
-      <PermissionNotes thread={thread} />
+      <PermissionNotes thread={thread} onConfigure={onConfigure} />
       {!draft && (
         <McpThreadMenu taskId={taskId} permissionPolicy={thread?.permissionPolicy ?? 'ask'} />
       )}
@@ -1112,7 +1134,7 @@ function CrewTab({
           ))}
         </Select>
       </label>
-      <PermissionNotes thread={thread} />
+      <PermissionNotes thread={thread} onConfigure={onConfigure} />
       {crew && mode.id !== 'manual' && (
         <p className="th-muted">Read-only commands in the scratch copy run without asking.</p>
       )}

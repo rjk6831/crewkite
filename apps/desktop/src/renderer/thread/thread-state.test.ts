@@ -817,7 +817,7 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
     resetsAt: null,
     nextAction: 'Continue on another provider.',
   });
-  const end = (turnId: string, cursor: number, stopReason: 'limit' | 'error' | 'done') =>
+  const end = (turnId: string, cursor: number, stopReason: 'limit' | 'held' | 'error' | 'done') =>
     on(turnId, cursor, {
       type: 'turn.completed',
       stopReason,
@@ -837,7 +837,14 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
   };
   const stopped = [user(10, 'Add the guard'), begin(turn, 11), end(turn, 12, 'limit')];
 
-  assert.deepEqual(offer(stopped), { turnId: turn, family: 'openai', mode: 'most-left' });
+  assert.deepEqual(offer(stopped), {
+    turnId: turn,
+    family: 'openai',
+    mode: 'most-left',
+    held: false,
+  });
+  // A turn CrewKite held back can go on elsewhere too, and has no reset to wait for.
+  assert.equal(offer([...stopped.slice(0, 2), end(turn, 12, 'held')])?.held, true);
   // The message is on its way to another provider, so the choice is made.
   assert.equal(offer(stopped, true), null);
   // A newer turn that finished, or stopped for another reason, leaves nothing to offer.
@@ -908,6 +915,8 @@ test('the limit offer shows only while the newest turn is the one that hit a lim
     );
   const first = stored(1, 'failed', 'usage-limit');
   assert.equal(reopened([first])?.family, 'anthropic');
+  assert.equal(reopened([first])?.held, false);
+  assert.equal(reopened([stored(1, 'failed', 'held', 'held')])?.held, true);
   assert.equal(reopened([first, stored(2, 'done', 'usage-limit')]), null);
   assert.equal(reopened([first, stored(2, 'failed', 'client-exit')]), null);
   // A stored stop reason decides before the failure kind. Turns without one keep the fallback above.
@@ -2249,6 +2258,18 @@ test('the plan card offers what the flight mode allows and sends only the picks 
     planCard(plan('running', [slice(1, 'running')]), 'glide').summary,
     'Running: 0 of 1 slices done.',
   );
+
+  // Older feature plans can finish with a pending check still on the card.
+  for (const [status, phase, outcome, label] of [
+    ['pending', 'finished', 'done', 'no result recorded'],
+    ['pending', 'stopped', 'failed', 'no result recorded'],
+    ['not-run', 'stopped', 'failed', 'unverified'],
+  ] as const) {
+    const doneWhen = [{ checkId: 'check', label: 'Build', status }];
+    const saved = plan(phase, [{ ...slice(1, outcome), doneWhen }]);
+    saved.graph = { graphId: 'long-run', rule: 'feature-loop', reason: 'Verify the feature.' };
+    assert.equal(planCard(saved, 'glide').rows[0]?.doneWhen, `Done when: Build ${label}`);
+  }
 
   const balanced = plan('proposed', queued);
   assert.deepEqual(planOverrides(balanced, {}), [], 'no pick sends no override');

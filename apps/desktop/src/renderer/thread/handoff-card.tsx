@@ -94,7 +94,7 @@ export function LimitOfferCard({
   if (!catalog && !problem) return null;
   const resets = startAt
     ? startAt.at
-    : catalog
+    : catalog && !offer.held
       ? resetStart(catalog, offer.family, Date.now())
       : null;
   const choices = catalog ? offerChoices(catalog, offer.family, offer.mode) : [];
@@ -102,7 +102,9 @@ export function LimitOfferCard({
     <section className="th-row th-offer" aria-label="Continue on another provider">
       {catalog && choices.length === 0 && (
         <p className="th-muted">
-          No other provider is connected. Connect one in Settings or wait for the reset.
+          {offer.held
+            ? 'No other provider is connected. Connect one in Settings.'
+            : 'No other provider is connected. Connect one in Settings or wait for the reset.'}
         </p>
       )}
       {choices.length > 0 && (

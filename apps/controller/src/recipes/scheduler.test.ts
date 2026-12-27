@@ -1604,6 +1604,43 @@ test('a merged check failure holds the feature until an explicit retry passes', 
   assert(checks);
   assert(checks.some((run) => run.trigger === 'after-write' && run.status === 'passed'));
   assert(checks.some((run) => run.trigger === 'combined' && run.status === 'failed'));
+  const card = () =>
+    h
+      .controller()
+      .store.chatThread(failed.taskId)
+      ?.plan?.slices[0]?.doneWhen?.map((row) => row.status);
+  assert.deepEqual(card(), ['failed']);
+  const refusal = async () => {
+    const result = await h.run(
+      'AcceptChatChanges',
+      { taskId: failed.taskId, branch: 'feat/first' },
+      h.controller().store.get<Task>('task', failed.taskId)?.revision ?? 0,
+    );
+    assert.equal(result.outcome, 'blocked');
+    assert.equal(result.reason, 'done-when-unmet');
+    return result.next;
+  };
+  assert.equal(
+    await refusal(),
+    'Slice 1 merged. The feature checks have not verified the merged files: node feature-check.mjs failed. Nothing was published. Run slice 1 again from the plan card, or discard the files it changed: net.mjs.',
+  );
+  // A last read of the files that takes too long leaves a check that passed as not run.
+  const { store } = h.controller();
+  const [saved] = store.planSlices(failed.taskId);
+  assert(saved.merged);
+  const unread = saved.merged.doneWhen.map((row) => ({ ...row, status: 'not-run' as const }));
+  store.transaction(() =>
+    store.putPlanSlice({
+      ...saved,
+      merged: { ...saved.merged, paths: ['net.mjs'], doneWhen: unread },
+    }),
+  );
+  assert.equal(
+    await refusal(),
+    'Slice 1 merged. The feature checks have not verified the merged files. Nothing was published. Run slice 1 again from the plan card, or discard the files it changed: net.mjs.',
+  );
+  // The retry starts from the real failure.
+  store.transaction(() => store.putPlanSlice(saved));
   h.clock.advance(30 * MINUTE);
   await h.fire(h.pending()[0]);
   assert.equal(h.runs(record.id).length, 1);
@@ -1623,7 +1660,68 @@ test('a merged check failure holds the feature until an explicit retry passes', 
   assert.equal(verified.state, 'ready', JSON.stringify(verified));
   assert.equal(verified.id, failed.id);
   assert(verified.feature?.verified);
+  assert.deepEqual(card(), ['passed']);
 });
+
+for (const [first, second, words] of [
+  ['passes', 'fails', 'node first.mjs unverified, node second.mjs failed'],
+  ['fails', 'fails', 'node first.mjs failed, node second.mjs failed'],
+] as const)
+  test(`Accept names each failed feature check when the first ${first} and the second ${second}`, {
+    timeout: 30000,
+  }, async (t) => {
+    const h = await open(t, [plan, builds('export const net = 1;\n')]);
+    const root = h.source.directory;
+    // A check that fails does so only in the merged copy.
+    for (const [name, outcome] of [
+      ['first.mjs', first],
+      ['second.mjs', second],
+    ])
+      writeFileSync(
+        join(root, name),
+        outcome === 'passes'
+          ? "import './net.mjs';\n"
+          : "if (!process.cwd().split(/[\\\\/]/).includes('slices')) process.exit(1);\n",
+      );
+    git(root, ['add', 'first.mjs', 'second.mjs']);
+    git(root, [
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '-m',
+      'Declare two feature checks',
+    ]);
+    const checks = ['node first.mjs', 'node second.mjs'];
+    const record = await h.save(
+      h.recipeOf(
+        { kind: 'interval', everyMinutes: 30 },
+        {
+          schema: 2,
+          checks: checks.map((command) => ({ command })),
+          work: { kind: 'long-run', features: [{ id: 'first', request: 'Update net.', checks }] },
+        },
+      ),
+    );
+    h.controller().clientsChanged(1);
+    h.clock.advance(30 * MINUTE);
+    await h.fire(h.pending()[0]);
+    await h.when(() => !!h.runs(record.id)[0]?.endedAt);
+    const [{ taskId, state }] = h.runs(record.id);
+    assert.equal(state, 'failed');
+    const refused = await h.run(
+      'AcceptChatChanges',
+      { taskId, branch: 'feat/first' },
+      h.controller().store.get<Task>('task', taskId)?.revision ?? 0,
+    );
+    assert.equal(refused.outcome, 'blocked');
+    assert.equal(refused.reason, 'done-when-unmet');
+    assert.equal(
+      refused.next,
+      `Slice 1 merged. The feature checks have not verified the merged files: ${words}. Nothing was published. Run slice 1 again from the plan card, or discard the files it changed: net.mjs.`,
+    );
+  });
 
 test('a provider limit leaves its draft isolated through an explicit feature retry', {
   timeout: 30000,

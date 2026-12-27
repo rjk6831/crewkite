@@ -154,7 +154,7 @@ The computer stays awake while a thread runs or a loop is due, and the app start
 |----------|--------------------|
 | OpenAI | Edits files, and runs commands you allow inside its client's own sandbox, with no network |
 | Anthropic and Local | Edit files. The only commands they run are ones that read the copy, in Balanced and Glide |
-| Google and Grok | Take no turns yet. If the thread allows handoffs, another provider that can take the work goes on with it |
+| Google and Grok | Both ask CrewKite before file edits. Neither runs commands. Google can search the web without asking. |
 
 The project's checks you turned on still run, outside a sandbox, with your files and your network. They run code a model just wrote, so leave them on only where that is fine. [Leaving threads running](docs/away.md) has the full rules.
 
@@ -174,6 +174,20 @@ The CLI talks to the same controller as the desktop, so a thread started in one 
 
 On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
 
+## Changes in 1.1.4
+
+If a feature check fails, the plan card keeps the failure. If the check ran but CrewKite could not verify the final files, the card says unverified. [Retry the slice in its thread](docs/preview.md#run-a-feature-loop). When the checks pass, review the candidate. Resume the loop when you are ready.
+
+When I stop a command on a busy computer, the program can finish before CrewKite reads the last of its output. CrewKite checks for that end before reporting that it cannot confirm the stop.
+
+### Project settings and Away
+
+A project's own settings can start a server on your computer. Before the OpenAI client uses that server or the Google client runs the project's hooks, CrewKite shows you the files and asks. Code those files call can change without another question.
+
+Allow once covers the current turn. Allow for this thread lasts across restarts. Allow for this project covers the same files on the same provider and sign-in across all the project's threads, including new ones, for up to 30 days. It also covers threads where you chose Deny for these files. A saved answer covers only the file versions you approved. If you restore them, the answer can apply again. Changing the sign-in clears it. Choose Ask each time again in any thread of the project to clear the project answer.
+
+When you turn on [Away](docs/away.md), a turn already running keeps its rules. On new turns, OpenAI leaves the project's servers, command rules and sandbox settings off. The Google client waits on projects with their own hooks, servers or plugins, even after a daytime approval. A Google API connection can still answer. On eligible turns the Google and Grok clients can edit files. Neither runs commands.
+
 ## New in 1.1.2
 
 | Change | What to know |
@@ -185,7 +199,7 @@ On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applicati
 | Security fixes | The [changelog](CHANGELOG.md) describes them. I recommend this update to everyone |
 
 > [!NOTE]
-> Three things are off for now, until I can turn them on safely. Google and Grok take no turns while you are away yet. A project's own `.codex` settings do not count in CrewKite, and its `AGENTS.md` still does. Google's client does not start yet on a project that has its own Google hooks, servers or plugins committed. It will once CrewKite can ask you about them.
+> In 1.1.2, Google and Grok took no turns while you were away. CrewKite ignored a project's own `.codex` settings and kept its `AGENTS.md`. The Google client waited on projects with their own hooks, servers or plugins.
 
 ## New in 1.1.1
 
@@ -214,6 +228,8 @@ On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applicati
 The [changelog](CHANGELOG.md) lists every change.
 
 ## Install
+
+Check the version on the release page. If you have [1.1.2](https://github.com/rjk6831/crewkite/releases/tag/v1.1.2), the [limits for that version](#new-in-112) still apply.
 
 Download the package for your computer and `SHA256SUMS` from the [latest release](https://github.com/rjk6831/crewkite/releases/latest).
 
@@ -248,7 +264,7 @@ sudo dnf install ./crewkite.x86_64.rpm
 ```
 
 > [!IMPORTANT]
-> Upgrading from 1.0.0 changes the database, and 1.0.0 cannot open it afterward. Quit CrewKite and [back up its home](docs/preview.md#upgrade-from-100) before you open 1.1.2. The database is the same in 1.1.0, 1.1.1 and 1.1.2.
+> If you are upgrading from 1.1.2 or earlier, quit the app and controller and [back up your CrewKite home](docs/preview.md#upgrade-from-112). Older versions cannot open the upgraded database. To go back, use a separate copy of the backup. It will have only the work you did before the upgrade. [Upgrading from 1.0.0](docs/preview.md#upgrade-from-100)
 
 CrewKite checks for a newer release once a day and links to its download page. You install updates yourself. The [preview guide](docs/preview.md#uninstall) covers uninstalling and where your data lives.
 
@@ -257,7 +273,7 @@ CrewKite checks for a newer release once a day and links to its download page. Y
 
 1. Install Node 24.22.0 and pnpm 12.11.2.
 2. Run `pnpm install`, then `pnpm desktop:install` to download the Electron binary.
-3. Run `pnpm demo` to try the desktop on a sample project with scripted providers. It needs no account.
+3. Run `pnpm demo` to explore the sample project and its scripted tasks without an account. A chat thread needs a connected provider.
 4. Run `pnpm desktop` to use your own clients.
 
 [Contributing](CONTRIBUTING.md) covers the checks and the commit rules.
@@ -340,7 +356,7 @@ I ruled out a quick Windows port. CrewKite relies on POSIX process groups to sto
 - Local has not finished my multi-file coding task repeatably with the 20B model I tested at 8K context.
 - Second accounts stay in Preview until I finish the [live checks](docs/live-acceptance.md). Anthropic API key isolation and the Linux sign-in checks are still open.
 - An Anthropic API sign-in could sign out your Anthropic subscriptions on the same computer. CrewKite guards against it, and I have not tested that guard on the real client.
-- Google and Grok take no turns while you are away, and commands on Anthropic and Local stop at reading the copy. A sandbox for commands and checks is next.
+- While you are away, Google and Grok run no commands, and commands on Anthropic and Local stop at reading the copy. A sandbox for commands and checks is next.
 - Linux is a preview. Google, task writers, formatting and verification run on macOS only.
 - Windows and Intel Macs have no package. WSL2 is untested.
 
@@ -348,7 +364,7 @@ I ruled out a quick Windows port. CrewKite relies on POSIX process groups to sto
 
 This list is in rough order. The [roadmap](docs/roadmap.md) has the detail.
 
-- The Windows port, next after 1.1.0
+- Finish testing the Windows port before offering a download
 - Live checks for Grok on macOS and Linux, and for Google API on a paid project, which 1.1.0 already supports
 - CrewKite Captain, planned for 1.2. An orchestrator can tell you about every slice in its own plan. With several projects running, you still check each one and put the picture together yourself. Captain will be one thread that oversees all your projects and the work running in them, so you can see everything in flight and steer it from one place. It will be optional, and you will choose which provider runs it
 - Google on Linux

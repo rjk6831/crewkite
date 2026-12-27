@@ -9,13 +9,16 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { programName, writeProgram } from '@crewkite/testkit/program';
 import { Controller } from '../../commands/controller.ts';
 import { readControllerLogTail } from '../../diagnostics/log.ts';
+import { spawn } from '../../host/process-group.ts';
 import { setup } from '../../store/controller-fixture.ts';
+import type { AcpSpawn } from '../google/acp/client.ts';
 
 const client = {
   version: '1.0.106',
@@ -353,10 +356,29 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
       timers.delete(work);
     };
   };
+  // Connect checks the account home even for the scripted peer. Keep discovery off on both starts.
+  const accountHome = userInfo().homedir;
+  const xaiSpawn: AcpSpawn = (program, args, options) => {
+    assert.equal(program, executable);
+    assert.equal(options.env.HOME, accountHome);
+    return spawn(program, args, options);
+  };
+  const clients = {
+    nativeProfiles: () => [],
+    googleUsageClient: () => ({ available: false, reason: 'client-unavailable' }) as const,
+    xaiSpawn,
+  };
   const context = await setup(t, {
+    ...clients,
     schedule,
     xaiResolve: () => ({ client: found, line: 'Grok Build 1.0.112 found.' }),
   });
+  const previousHome = process.env.HOME;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  });
+  process.env.HOME = accountHome;
   const { controller, command, clock } = context;
   // The recorded weekly period runs 11 to 18 December 2026.
   clock.advance(Date.parse('2026-12-14T09:00:00.000Z') - Date.parse(clock.now()));
@@ -418,6 +440,7 @@ test('an old disabled flag still gets automatic weekly reads at most once a minu
   clock.advance(300_000);
   timers.clear();
   const reopened = new Controller({
+    ...clients,
     home: controller.home,
     now: clock.now,
     id: context.id,

@@ -27,7 +27,8 @@ import type { ThreadReads } from '../thread-reader.ts';
 
 /** The MCP server a client launches for one turn. Clients name its tools `<name>__<tool>`. */
 export type ThreadToolsServer = Readonly<{
-  name: typeof THREAD_TOOLS_SERVER;
+  /** `crewkite`, or `crewkite-` and a random part on a turn that asked for its own name. */
+  name: string;
   command: string;
   args: readonly string[];
 }>;
@@ -177,7 +178,17 @@ export async function answer(
 export const threadToolsSocket = (home: string, temporary = tmpdir()): string =>
   homeSocketPath(home, 'thread-tools', temporary);
 
-type Grant = { taskId: string; turnId: string; reader: ThreadReads; socket: Socket | null };
+type Turn = {
+  taskId: string;
+  turnId: string;
+  reader: ThreadReads;
+  /**
+   * Gives the server a new name for this turn alone. A client that names a tool as
+   * `mcp_<server>_<tool>` and nothing else then reports a name no other server can have.
+   */
+  ownName?: boolean;
+};
+type Grant = Omit<Turn, 'ownName'> & { socket: Socket | null };
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
 export class ThreadToolsBroker {
@@ -219,13 +230,15 @@ export class ThreadToolsBroker {
   }
 
   /** A fresh token for one turn of one thread, and the server line a client launches with it. */
-  mint(turn: { taskId: string; turnId: string; reader: ThreadReads }): ThreadToolsServer {
+  mint({ ownName, ...turn }: Turn): ThreadToolsServer {
     const thread = TaskIdSchema.parse(turn.taskId);
     const token = this.random(32).toString('hex');
     if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('The token source gave too few bytes.');
     this.grants.set(digest(token), { ...turn, taskId: thread, socket: null });
     return {
-      name: THREAD_TOOLS_SERVER,
+      name: ownName
+        ? `${THREAD_TOOLS_SERVER}-${this.random(8).toString('hex')}`
+        : THREAD_TOOLS_SERVER,
       command: process.execPath,
       args: [this.entry, '--thread', thread, '--token', token, '--socket', this.socketPath],
     };

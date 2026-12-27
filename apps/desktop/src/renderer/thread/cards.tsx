@@ -15,6 +15,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { type ReactNode, useId, useState } from 'react';
+import { AskedFiles } from '../asked-files.tsx';
 import { familyName } from '../components.tsx';
 import { formatSpan } from '../usage-gauges.tsx';
 import type { TryWithChoice } from './file-fit.ts';
@@ -99,6 +100,11 @@ function commandText({ toolKind, input, title }: ToolBlock): string {
   return title;
 }
 
+function Detail({ block: { detail, files } }: { block: PermissionBlock }) {
+  if (files) return <AskedFiles files={files} detail={detail} />;
+  return detail ? <pre>{detail}</pre> : null;
+}
+
 function Decision({
   block,
   toolKind,
@@ -110,7 +116,7 @@ function Decision({
   const answer = answerNote(block, toolKind);
   const detail = (
     <>
-      {block.detail && <pre>{block.detail}</pre>}
+      <Detail block={block} />
       {block.reason && <p className="th-muted">{block.reason}</p>}
       <p className="th-resolved">
         <ShieldQuestion size={13} aria-hidden="true" />
@@ -343,6 +349,8 @@ export function PermissionCard({
       setBusy(null);
     }
   }
+  // What a project's own files may do is an open choice, so no answer stands out.
+  const files = block.requestId.endsWith(':files');
   // An ask the turn ended on has nothing left to decide, so it folds to its question. The
   // controller records it as cancelled when the turn ends: nothing answered it, so nothing ran.
   const lapsed = (block.choice === null && ended) || block.choice === 'cancelled';
@@ -355,7 +363,7 @@ export function PermissionCard({
         <ShieldQuestion size={15} aria-hidden="true" />
         <p>{block.question}</p>
       </div>
-      {block.detail && !lapsed && <pre>{block.detail}</pre>}
+      {!lapsed && <Detail block={block} />}
       {block.reason && !lapsed && <p className="th-muted">{block.reason}</p>}
       {lapsed ? (
         <p className="th-muted">Not run. The turn ended before an answer.</p>
@@ -365,7 +373,7 @@ export function PermissionCard({
             <button
               key={option.id}
               type="button"
-              className={`th-option is-${option.kind}`}
+              className={`th-option${files && option.kind === 'allow-once' ? '' : ` is-${option.kind}`}`}
               disabled={busy !== null}
               onClick={() => void choose(option.id)}
             >

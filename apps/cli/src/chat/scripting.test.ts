@@ -569,6 +569,12 @@ test('thread watch prints a permission request before the line that waits on it'
       { kind: 'deny', label: 'Deny' },
     ],
   };
+  const explained = {
+    ...request,
+    files: { paths: ['net.mjs'], whole: true },
+    reason: 'This applies only to this thread.\r',
+  };
+  const details = '  Files:\n    net.mjs\n  This applies only to this thread.\\u000d\n';
   const rows = [
     { name: 'open at start', state: 'waiting-permission', open: [request], later: [] },
     {
@@ -576,6 +582,20 @@ test('thread watch prints a permission request before the line that waits on it'
       state: 'running',
       open: [],
       later: [{ type: 'agent.event', taskId, cursor: '6', payload: request }],
+    },
+    {
+      name: 'files at start',
+      state: 'waiting-permission',
+      open: [explained],
+      later: [],
+      details,
+    },
+    {
+      name: 'files after start',
+      state: 'running',
+      open: [],
+      later: [{ type: 'agent.event', taskId, cursor: '6', payload: explained }],
+      details,
     },
   ];
   for (const row of rows) {
@@ -620,6 +640,7 @@ test('thread watch prints a permission request before the line that waits on it'
     assert.equal(
       run.io.err.split('The connection to the controller ended')[0],
       'Permission requested: Edit net.mjs?\n' +
+        (row.details ?? '') +
         '  Options: Allow once, Deny\n' +
         `  crewkite thread permit ${taskId} req-1\n` +
         `  crewkite thread deny ${taskId} req-1\n` +

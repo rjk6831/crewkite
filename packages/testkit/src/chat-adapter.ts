@@ -46,7 +46,7 @@ export type ChatScriptStep =
   /** Park until stop(). */
   | { kind: 'wait' }
   /** End the turn with this failure. */
-  | { kind: 'fail'; stopReason: 'limit' | 'error'; failure: ChatFailure };
+  | { kind: 'fail'; stopReason: 'limit' | 'held' | 'error'; failure: ChatFailure };
 
 export type ScriptedChatRequest = Readonly<{
   turnId: string;
@@ -61,6 +61,8 @@ export type ScriptedChatRequest = Readonly<{
   permissionPolicy?: ChatPermissionPolicy;
   /** Tool kinds already allowed for the whole thread. */
   permissionGrants?: readonly ChatToolKind[];
+  /** The project's own client files the person allowed for this turn. */
+  projectFiles?: readonly string[];
   /** Review and advice turns decline every ask. */
   readOnly?: boolean;
   now?: () => number;
@@ -69,7 +71,7 @@ export type ScriptedChatRequest = Readonly<{
 type ToolStep = Extract<ChatScriptStep, { kind: 'tool' }>;
 
 type Result = {
-  stopReason: 'done' | 'stopped' | 'limit' | 'error';
+  stopReason: 'done' | 'stopped' | 'limit' | 'held' | 'error';
   failure: ChatFailure | null;
   assistantText: string;
   session: ChatSession | null;

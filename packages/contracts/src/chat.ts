@@ -617,7 +617,8 @@ export type ChatStopCause = z.infer<typeof ChatStopCauseSchema>;
 export const ChatPermissionOptionSchema = z.strictObject({
   id: short,
   label: short,
-  kind: z.enum(['allow-once', 'allow-thread', 'deny']),
+  /** `allow-project` is for the files a client acts on by itself. Its label names the end. */
+  kind: z.enum(['allow-once', 'allow-thread', 'allow-project', 'deny']),
 });
 export type ChatPermissionOption = z.infer<typeof ChatPermissionOptionSchema>;
 
@@ -629,6 +630,8 @@ export const ChatFailureSchema = z.strictObject({
     'client-exit',
     'signed-out',
     'usage-limit',
+    // CrewKite kept the turn from its provider while the person is away. No allowance ran out.
+    'held',
     'model-unavailable',
     'protocol',
     'timeout',
@@ -689,6 +692,15 @@ export const ChatTurnStatsSchema = z.strictObject({
 export type ChatTurnStats = z.infer<typeof ChatTurnStatsSchema>;
 
 /** One normalized event from a running agent turn. Order inside a turn is the order emitted. */
+/** The files an answer covers, when an ask is about files a client acts on by itself. */
+export const ChatAskedFilesSchema = z.strictObject({
+  /** Every one of them. The question and `detail` can name fewer. */
+  paths: z.array(z.string().min(1).max(4096)).min(1).max(200),
+  /** False when `detail` holds only the start of their contents. */
+  whole: z.boolean(),
+});
+export type ChatAskedFiles = z.infer<typeof ChatAskedFilesSchema>;
+
 export const AgentEventSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('turn.started'),
@@ -743,7 +755,8 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
      */
     kind: ChatToolKindSchema.optional(),
     /** Why the ask reached the person although the thread allowed its kind. */
-    reason: z.string().min(1).max(512).optional(),
+    reason: z.string().min(1).max(1024).optional(),
+    files: ChatAskedFilesSchema.optional(),
   }),
   z.strictObject({
     type: z.literal('permission.resolved'),
@@ -784,7 +797,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('turn.completed'),
     ...turnRef,
-    stopReason: z.enum(['done', 'stopped', 'limit', 'error']),
+    stopReason: z.enum(['done', 'stopped', 'limit', 'held', 'error']),
     failure: ChatFailureSchema.nullable().default(null),
     /** Set when the reply stopped at the output limit. The stop reason stays done. */
     outputLimit: ChatOutputLimitSchema.optional(),
@@ -891,7 +904,7 @@ export const ChatTurnSchema = z.strictObject({
   failure: ChatFailureSchema.nullable(),
   handoffFrom: ChatFamilySchema.nullable().default(null),
   /** Set when the turn settles. A reopened view uses it where live events are gone. */
-  stopReason: z.enum(['done', 'stopped', 'limit', 'error']).nullable().optional(),
+  stopReason: z.enum(['done', 'stopped', 'limit', 'held', 'error']).nullable().optional(),
   /** Set when the turn stopped. The thread holds a line that says the same in words. */
   stopCause: ChatStopCauseSchema.optional(),
   /** Process groups of the turn not yet proven gone. The next command and startup check again. */

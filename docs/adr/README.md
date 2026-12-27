@@ -87,6 +87,8 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0089](0089-a-step-a-limit-cut-short-moves-to-the-next-provider.md) | Move a step a limit cut short to the next provider | Proposed |
 | [0090](0090-refuse-at-once-while-nobody-is-here.md) | Refuse at once while nobody is here | Proposed |
 | [0105](0105-hold-a-release-for-security-and-switch-off-what-is-not-ready.md) | Hold a release for security and switch off what is not ready | Accepted |
+| [0106](0106-start-google-and-grok-under-rules-of-crewkite-at-night.md) | Start Google and Grok under rules of CrewKite at night | Proposed |
+| [0107](0107-use-a-projects-own-settings-after-a-yes.md) | Use a project's own settings after a yes | Proposed |
 
 ## Writing a new record
 

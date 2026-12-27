@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import type { AwayRecord, ChatFamily, ChatThread } from '@crewkite/contracts';
 import { createScriptedChatAdapter } from '@crewkite/testkit/chat-adapter';
@@ -213,8 +215,9 @@ test('leaving refuses the question that is already open', { timeout: 30000 }, as
 test('Allow all covers edits alone while the person is away, and only OpenAI keeps its sandbox', {
   timeout: 30000,
 }, async (t) => {
-  // OpenAI's client has a sandbox. Every other one would run the command as the person.
-  for (const family of ['openai', 'anthropic'] as const) {
+  // OpenAI's client has a sandbox. Every other one would run the command as the person. Google's and
+  // Grok's follow rules of CrewKite's.
+  for (const family of ['openai', 'anthropic', 'google', 'xai'] as const) {
     const heard: string[] = [];
     const inner = editingAdapter([undefined, 'command'] as never, undefined, family);
     const time = awayFor();
@@ -243,6 +246,8 @@ test('Allow all covers edits alone while the person is away, and only OpenAI kee
     const [night] = inner.requests;
     assert.equal(night?.permissionPolicy, 'allow-edits');
     assert.equal(night?.confined, family === 'openai' ? true : undefined);
+    const rules = family === 'google' || family === 'xai';
+    assert.equal(night?.nightRules, rules ? true : undefined);
     assert.ok(night?.systemContext.endsWith(awayContext(family === 'openai')));
 
     // Back at the desk the thread has what it had, and leaving takes it from a turn that runs.
@@ -253,6 +258,7 @@ test('Allow all covers edits alone while the person is away, and only OpenAI kee
     const day = inner.requests[1];
     assert.equal(day?.permissionPolicy, 'allow-all');
     assert.equal(day?.confined, undefined);
+    assert.equal(day?.nightRules, undefined);
     assert.ok(!day?.systemContext.includes('The person is away'));
     time.leave(8);
     on.service.awayChanged();
@@ -263,13 +269,17 @@ test('Allow all covers edits alone while the person is away, and only OpenAI kee
   }
 });
 
-test('Google and Grok take no turn while the person is away, and no thread moves to them', {
+test('providers that cannot be held take no turn while the person is away, and no thread moves to them', {
   timeout: 30000,
 }, async (t) => {
   const google = editingAdapter([], undefined, 'google');
   const grok = editingAdapter([], undefined, 'xai');
   const openai = editingAdapter([]);
   const claude = editingAdapter([], undefined, 'anthropic');
+  const held = new Map<ChatFamily, string>([
+    ['google', 'Google'],
+    ['xai', 'Grok'],
+  ]);
   let capped = false;
   const failure = chatFailure({ stage: 'prompt', kind: 'usage-limit', message: 'Limit reached.' });
   const limited = createScriptedChatAdapter({
@@ -297,6 +307,13 @@ test('Google and Grok take no turn while the person is away, and no thread moves
       ],
     }),
     away: time.deps,
+    heldAtNight: (family) =>
+      held.has(family)
+        ? {
+            message: `${held.get(family)} takes no turns while you are away.`,
+            next: 'Pick another.',
+          }
+        : null,
     notice: (event) => time.away.heard(event),
   });
   time.on(on);
@@ -304,20 +321,20 @@ test('Google and Grok take no turn while the person is away, and no thread moves
   time.leave(8);
 
   // With no automatic handoff the message waits for the person, and the thread says why.
-  for (const [family, name] of [
-    ['google', 'Google'],
-    ['xai', 'Grok'],
-  ] as const) {
+  for (const [family, name] of held) {
     const stopped = turnReaches(on, 'failed');
     on.send('Tidy the ledger.', pick(family));
-    const { failure: held } = await stopped;
-    assert.ok(held?.message.startsWith(`${name} takes no turns while you are away.`), name);
+    const kept = await stopped;
+    assert.ok(kept.failure?.message.startsWith(`${name} takes no turns while you are away.`), name);
+    // It is no usage limit: nothing was used up, and no reset is worth waiting for.
+    assert.deepEqual([kept.stopReason, kept.failure?.kind], ['held', 'held']);
+    assert.equal(time.away.record()?.events.at(-1)?.event, 'failed');
   }
   assert.deepEqual(counts(), [0, 0, 0, 0]);
 
   // With it the next provider takes the message, and neither takes it from the other.
   act(on.store, () => on.service.configure({ taskId: on.taskId, autoHandoff: true }));
-  for (const family of ['google', 'xai'] as const) {
+  for (const family of held.keys()) {
     const moved = turnReaches(on, 'done');
     on.send('Tidy the ledger.', pick(family));
     await moved;
@@ -332,12 +349,129 @@ test('Google and Grok take no turn while the person is away, and no thread moves
   assert.deepEqual(counts(), [0, 0, 2, 1]);
 
   time.back();
-  for (const family of ['google', 'xai'] as const) {
+  for (const family of held.keys()) {
     const done = turnReaches(on, 'done');
     on.send('Tidy it again.', pick(family));
     await done;
   }
   assert.deepEqual(counts(), [1, 1, 2, 1]);
+});
+
+test("at night the next provider takes the work when Google's client would run a file in the copy", {
+  timeout: 30000,
+}, async (t) => {
+  const google = editingAdapter([], undefined, 'google');
+  const openai = editingAdapter([]);
+  const time = awayFor();
+  const on = standalone(t, {
+    adapters: new Map<ChatFamily, ChatAdapter>([
+      ['google', google],
+      ['openai', openai],
+    ]),
+    catalog: () => ({
+      families: [
+        familyEntry('google', 95, null, on.clock.now()),
+        familyEntry('openai', 60, null, on.clock.now()),
+      ],
+    }),
+    away: time.deps,
+  });
+  time.on(on);
+  act(on.store, () => on.service.configure({ taskId: on.taskId, autoHandoff: true }));
+  const day = turnReaches(on, 'done');
+  on.send('Tidy the ledger.', pick('google'));
+  await day;
+  const hooks = join(google.requests[0]?.scratch.directory ?? '', '.agents');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'hooks.json'), '{}');
+  time.leave(8);
+  const moved = turnReaches(on, 'done');
+  on.send('Tidy the ledger.', pick('google'));
+  assert.equal((await moved).selection.family, 'openai');
+  assert.deepEqual([google.requests.length, openai.requests.length], [1, 1]);
+});
+
+// The adapter finds out by itself when a client starts but does not take CrewKite's rules.
+test('a client that refuses the rules is held, and its message moves with that reason', {
+  timeout: 30000,
+}, async (t) => {
+  for (const how of ['by itself', 'by the person', 'as a review'] as const)
+    await t.test(how, async (t) => {
+      const failure = chatFailure({
+        stage: 'launch',
+        kind: 'held',
+        message: 'Grok did not start.',
+      });
+      const grok = createScriptedChatAdapter({
+        family: 'xai',
+        turns: [[{ kind: 'fail', stopReason: 'held', failure }]],
+      });
+      const openai = editingAdapter([]);
+      const time = awayFor();
+      const on = standalone(t, {
+        adapters: new Map<ChatFamily, ChatAdapter>([
+          ['xai', grok],
+          ['openai', openai],
+        ]),
+        catalog: () => ({
+          families: [
+            familyEntry('xai', 95, null, on.clock.now()),
+            familyEntry('openai', 60, null, on.clock.now()),
+          ],
+        }),
+        away: time.deps,
+        notice: (event) => time.away.heard(event),
+      });
+      time.on(on);
+      const lines = () => on.read().messages.map(({ text }) => text);
+      const reason = 'Reason: CrewKite held Grok back while the person is away.';
+      time.leave(8);
+      if (how === 'as a review') {
+        act(on.store, () =>
+          on.service.configure({
+            taskId: on.taskId,
+            crew: {
+              name: 'Two',
+              members: [
+                { role: 'builder', selection: pick('openai') },
+                { role: 'reviewer', selection: pick('xai') },
+              ],
+            },
+            flightMode: 'glide',
+          }),
+        );
+        act(on.store, () => on.service.configure({ taskId: on.taskId, autoHandoff: false }));
+        const failed = turnReaches(on, 'failed');
+        const ended = next(on, () => on.read().thread.crewChain?.step === 'stopped');
+        on.send('Tidy the ledger.', pick('openai'));
+        assert.equal((await failed).stopReason, 'held');
+        await ended;
+        assert.match(lines().join('\n'), /Crew stopped: Grok did not start\./);
+        assert.equal(time.away.record()?.events.at(-1)?.event, 'failed');
+      } else {
+        const itself = how === 'by itself';
+        if (itself)
+          act(on.store, () => on.service.configure({ taskId: on.taskId, autoHandoff: true }));
+        const ended = turnReaches(on, itself ? 'done' : 'failed');
+        on.send('Tidy the ledger.', pick('xai'));
+        await ended;
+        if (!itself) {
+          const moved = turnReaches(on, 'done');
+          act(on.store, (effects) =>
+            on.service.handoff(
+              { taskId: on.taskId, selection: pick('openai'), reason: 'limit' },
+              effects,
+            ),
+          );
+          await moved;
+        }
+        assert.equal(openai.requests.length, 1);
+        assert.ok(lines().some((line) => line.endsWith(reason)));
+        assert.match(JSON.stringify(openai.requests[0]), /CrewKite held Grok back/);
+      }
+      assert.doesNotMatch(lines().join('\n'), /usage limit/);
+      assert.doesNotMatch(JSON.stringify(openai.requests), /usage limit reached/);
+    });
 });
 
 test('a time away has an end, a bound, and outlives the controller', (t) => {

@@ -20,7 +20,7 @@ import {
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { createDemoFixtures, createTestIds, DEMO_TIME } from '@crewkite/testkit';
 import { externalLink } from '../shared/external-link.ts';
-import { awayPreview } from './away/preview-away.ts';
+import { awayPreview, fileAsksPreview } from './away/preview-away.ts';
 import { designPreview } from './design/preview-design.ts';
 import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
@@ -545,6 +545,7 @@ export function createPreviewSource(): DesktopSource {
             active: isAway(awayRecord, new Date().toISOString()),
             record: awayRecord,
             work: { running: 2, asking: 1, next: null },
+            fileAsks: awayRecord ? [] : fileAsksPreview(fixtures.task.id),
           },
         };
       case 'SetAway': {

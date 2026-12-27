@@ -59,7 +59,7 @@ const CrewTurnSchema = z.strictObject({
   model: z.string(),
   effort: z.string().optional(),
   state: z.string(),
-  stopReason: z.enum(['done', 'stopped', 'limit', 'error']).nullable(),
+  stopReason: z.enum(['done', 'stopped', 'limit', 'held', 'error']).nullable(),
   wallMs: count,
   tokensIn: count.nullable(),
   tokensOut: count.nullable(),

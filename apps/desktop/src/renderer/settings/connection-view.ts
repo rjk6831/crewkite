@@ -1,6 +1,5 @@
 import {
   type AccountSet,
-  accountName,
   type BillingMode,
   type ChatCatalogRead,
   ChatCrewRoleSchema,
@@ -14,6 +13,7 @@ import {
   type ConnectionRole,
   type ConnectionsRead,
   crewBuilders,
+  connectionName as nameOf,
   routeFor,
   suggestedSet,
   threadCatalog,
@@ -35,21 +35,9 @@ export const isApiConnection = (connection: Connection) => connection.billingMod
 export const isSecondAccount = (connection: Pick<Connection, 'billingMode'>) =>
   connection.billingMode === 'subscription';
 
-/**
- * The person's label with its family, or the family and mode when they gave none. A second account
- * reads the way the rail, the chip and the limit card name it.
- */
-export const connectionName = (
-  connection: Pick<Connection, 'label' | 'family' | 'billingMode'>,
-) => {
-  const family = familyName(connection.family);
-  const base = isSecondAccount(connection)
-    ? accountName(family, 2)
-    : `${family} ${CONNECTION_COPY.apiLabel}`;
-  return connection.label
-    ? `${connection.label} (${isSecondAccount(connection) ? base : family})`
-    : base;
-};
+/** The name of one connection, with its family. */
+export const connectionName = (connection: Pick<Connection, 'label' | 'family' | 'billingMode'>) =>
+  nameOf(familyName(connection.family), connection);
 
 /** What the connection needs before a turn can run on it, or null when it can run one now. */
 export function connectionAttention(connection: Connection): string | null {

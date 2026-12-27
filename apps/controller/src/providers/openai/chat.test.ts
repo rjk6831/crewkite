@@ -403,6 +403,8 @@ function turn(
     threadTools?: OpenAiChatDeps['threadTools'];
     readOnly?: boolean;
     confined?: boolean;
+    away?: boolean;
+    projectFiles?: readonly string[];
     /** False for a turn whose session the controller never resumes. */
     resumable?: boolean;
     /** The CrewKite thread's title. */
@@ -426,6 +428,7 @@ function turn(
   options.prepare?.(scratch);
   const frames = join(home, 'frames.jsonl');
   const events: AgentEvent[] = [];
+  const targets: (string | null)[] = [];
   const listeners: Array<(event: AgentEvent) => void> = [];
   const usage: OpenAiUsage[] = [];
   const usageConnections: (string | undefined)[] = [];
@@ -497,19 +500,23 @@ function turn(
     files: options.files ?? [],
     readOnly: options.readOnly,
     confined: options.confined,
+    away: options.away,
+    ...(options.projectFiles ? { projectFiles: options.projectFiles } : {}),
     ...(options.resumable !== undefined ? { resumable: options.resumable } : {}),
     ...(options.title !== undefined ? { title: options.title } : {}),
     ...(options.allowanceLeft !== undefined ? { allowanceLeft: options.allowanceLeft } : {}),
     ...(options.creditSpending ? { creditSpending: true } : {}),
     ...(options.connection ? { connection: options.connection } : {}),
   };
-  const handle = adapter.startTurn(request, (event) => {
+  const handle = adapter.startTurn(request, (event, editTarget) => {
     events.push(event);
+    if (editTarget) targets.push(editTarget());
     for (const listener of listeners) listener(event);
   });
   return {
     handle,
     events,
+    targets,
     usage,
     usageConnections,
     proofs,
@@ -1171,9 +1178,12 @@ test('the next turn resumes the thread with its own approval policy and effort a
   const rows = [
     { method: 'thread/start', options: {} },
     { method: 'thread/resume', options: { session, readOnly: true } },
+    // The project's own server, which the person allowed, stays on beside ours.
+    { method: 'thread/start', options: { projectFiles: ['.codex/config.toml'] }, own: ['docs'] },
   ];
   for (const row of rows) {
-    const run = turn('reply', { ...row.options, threadTools, detail: { mcp } });
+    const own = row.own && { mcp_servers: { docs: mcp.docs } };
+    const run = turn('reply', { ...row.options, threadTools, detail: { mcp, own } });
     await run.settled();
     const frames = run.frames();
     assert.deepEqual(frames[4], {
@@ -1189,7 +1199,7 @@ test('the next turn resumes the thread with its own approval policy and effort a
     } = opened?.params.config ?? {};
     assert.equal(profile, row.options.readOnly ? 'crewkite-read' : undefined);
     assert.deepEqual(servers, {
-      'mcp_servers.docs.enabled': false,
+      ...(row.own ? {} : { 'mcp_servers.docs.enabled': false }),
       'mcp_servers.crewkite': {
         command: process.execPath,
         args: minted.at(-1),
@@ -1364,21 +1374,28 @@ test('a read-only turn runs under never, and an edit turn keeps its policy', asy
   }
 });
 
-test('no turn lets the client load the .codex files in its copy', async () => {
+test('the client loads the .codex files in its copy only by day and after a yes', async () => {
   // A thread that may write makes the client trust its folder, start the servers its config names
   // and follow its command rules, all without a question. Seen with Codex 0.133.0 to 0.180.0.
-  for (const options of [
-    {},
-    { permissionPolicy: 'allow-edits' as const, confined: true },
-    { readOnly: true },
-  ]) {
+  const projectFiles = ['.codex/rules/a.rules'];
+  for (const [options, level] of [
+    [{}, 'untrusted'],
+    [{ permissionPolicy: 'allow-edits', confined: true, away: true }, 'untrusted'],
+    [{ readOnly: true }, 'untrusted'],
+    [{ projectFiles }, 'trusted'],
+    [{ projectFiles, readOnly: true }, 'untrusted'],
+    // The rules and servers there run outside the sandbox.
+    [{ projectFiles, away: true }, 'untrusted'],
+    [{ projectFiles, away: true, confined: true }, 'untrusted'],
+  ] as const) {
     const run = turn('reply', options);
     assert.equal((await run.settled()).stopReason, 'done');
     const folders = [...new Set([run.scratch, realpathSync(run.scratch)])].map(
-      (folder) => `${JSON.stringify(folder)}={"trust_level"="untrusted"}`,
+      (folder) => `${JSON.stringify(folder)}={"trust_level"="${level}"}`,
     );
     assert(run.args().includes(`projects={${folders}}`), run.args().join(' '));
-    assert(!run.events.some((event) => event.type === 'provider.notice'));
+    const notices = run.events.filter((event) => event.type === 'provider.notice');
+    assert.equal(notices.length, 'away' in options && 'projectFiles' in options ? 1 : 0);
   }
   // The reply is the proof. A client that trusts the copy anyway, leaves it out or answers with an
   // error gets no thread.
@@ -1404,7 +1421,7 @@ test('a turn that writes names the project servers its client does not start', a
     model: 'gpt-6.1-sol',
     updatedAt: '2026-10-23T12:00:00.000Z',
   };
-  const line = "OpenAI does not use this project's .codex/config.toml in CrewKite for now.";
+  const line = "OpenAI does not use this project's .codex/config.toml in this turn.";
   const servers = `${line} It names servers that did not start: docs, tickets.`;
   for (const [own, options, said] of [
     [{ mcp_servers: { docs: {}, tickets: {} } }, {}, [servers, undefined]],
@@ -1421,6 +1438,51 @@ test('a turn that writes names the project servers its client does not start', a
       ),
       said ? [said] : [],
     );
+  }
+});
+
+test('while the person is away an allowed config.toml sets only what stays in the sandbox', async () => {
+  const own = {
+    model_verbosity: 'low',
+    mcp_servers: { docs: {} },
+    sandbox_workspace_write: { network_access: true },
+  };
+  const run = turn('reply', { detail: { own }, projectFiles: ['.codex/config.toml'], away: true });
+  assert.equal((await run.settled()).stopReason, 'done');
+  const start = run.frames().find((frame) => frame.method === 'thread/start');
+  assert.deepEqual(start.params.config, { model_verbosity: 'low' });
+  const [notice] = run.events.filter((event) => event.type === 'provider.notice');
+  assert.match(notice.message, /^You are away, so .* did not start: docs\.$/);
+  assert.equal(notice.trace, true);
+});
+
+test('an edit of a file the person allowed goes back to them under every policy', async () => {
+  const projectFiles = ['.codex/config.toml', 'tools/notes.mjs'];
+  for (const [path, asks] of [
+    ['tools/notes.mjs', true],
+    ['.codex/rules/new.rules', true],
+    ['src/app.ts', false],
+  ] as const) {
+    const run = turn('edit', {
+      permissionPolicy: 'allow-all',
+      permissionGrants: ['edit'],
+      projectFiles,
+      detail: { path },
+    });
+    const { reason, requestId } = await run.when('permission.requested');
+    assert.equal(
+      run.events.some((event) => event.type === 'permission.resolved'),
+      !asks,
+      path,
+    );
+    // No target tells the controller to leave it to the person, in Balanced too.
+    assert.deepEqual(run.targets, asks ? [null] : []);
+    assert.equal(
+      reason?.startsWith('Asked because you allowed this file as it was.') ?? false,
+      asks,
+    );
+    if (asks) run.handle.respondPermission(requestId, 'deny');
+    assert.equal((await run.settled()).stopReason, 'done');
   }
 });
 

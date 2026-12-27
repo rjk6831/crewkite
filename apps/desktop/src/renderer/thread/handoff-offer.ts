@@ -10,8 +10,8 @@ import {
 import { familyModel } from '../settings/preferences.ts';
 import { activeTurnId, newestTurnId, type ThreadState } from './thread-state.ts';
 
-// What the thread offers after a provider stops on a usage limit. Both are plain functions so the
-// rule can be tested without React.
+// What the thread offers after a provider stops on a usage limit or CrewKite held it back. Both are
+// plain functions so the rule can be tested without React.
 
 export type LimitOffer = {
   turnId: string;
@@ -19,13 +19,15 @@ export type LimitOffer = {
   family: ChatFamily;
   /** The thread's handoff mode. The offer ranks the other families the way it says. */
   mode: ChatHandoffMode;
+  /** CrewKite held the turn while the person was away, so there is no reset to wait for. */
+  held: boolean;
 };
 
 /**
- * The offer exists while the newest turn of the main thread is the one that hit a limit. A message
- * being sent or a turn that has started ends it, and so does any turn that is not the newest. A
- * side question runs beside the thread and leaves it standing. A running plan moves its own steps on,
- * so it offers nothing while one waits for the next provider to be free.
+ * The offer exists while the newest turn of the main thread is the one that hit a limit or was held.
+ * A message being sent or a turn that has started ends it, and so does any turn that is not the
+ * newest. A side question runs beside the thread and leaves it standing. A running plan moves its
+ * own steps on, so it offers nothing while one waits for the next provider to be free.
  */
 export function limitOffer(state: ThreadState): LimitOffer | null {
   if (state.thread?.plan?.phase === 'running') return null;
@@ -37,13 +39,14 @@ export function limitOffer(state: ThreadState): LimitOffer | null {
   const failure = record?.view.failure ?? meta?.failure ?? null;
   // The stored stop reason is exact. Turns written before it existed fall back to what the
   // stream or the failure says.
-  const limited = meta?.stopReason
-    ? meta.stopReason === 'limit'
-    : (completed?.type === 'turn.completed' && completed.stopReason === 'limit') ||
-      failure?.kind === 'usage-limit';
+  const ended =
+    meta?.stopReason ?? (completed?.type === 'turn.completed' ? completed.stopReason : undefined);
+  const held = ended === 'held';
+  const limited =
+    held || ended === 'limit' || (!meta?.stopReason && failure?.kind === 'usage-limit');
   const family = record?.view.identity?.family ?? meta?.selection.family;
   const mode = state.thread?.handoffMode ?? 'most-left';
-  return limited && family ? { turnId: id, family, mode } : null;
+  return limited && family ? { turnId: id, family, mode, held } : null;
 }
 
 export type OfferChoice = {

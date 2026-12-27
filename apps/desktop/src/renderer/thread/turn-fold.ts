@@ -1,6 +1,7 @@
 import { joinParagraphs, type ReplyParagraph, replyText } from '@crewkite/client';
 import type {
   AgentEvent,
+  ChatAskedFiles,
   ChatEffort,
   ChatFailure,
   ChatFamily,
@@ -56,6 +57,7 @@ export type PermissionBlock = {
   answeredBy?: ChatPermissionAnswer;
   /** Why the ask reached the person although the thread allowed its kind. */
   reason?: string;
+  files?: ChatAskedFiles;
 };
 export type NoticeBlock = {
   kind: 'notice';
@@ -218,7 +220,10 @@ export const isStop = (failure: ChatFailure | null | undefined) => failure?.kind
 function finish(view: TurnView, event: Extract<AgentEvent, { type: 'turn.completed' }>): TurnView {
   const failure = isStop(event.failure) ? null : event.failure;
   const status: TurnStatus =
-    failure || event.stopReason === 'error' || event.stopReason === 'limit'
+    failure ||
+    event.stopReason === 'error' ||
+    event.stopReason === 'limit' ||
+    event.stopReason === 'held'
       ? 'failed'
       : event.stopReason === 'stopped' || isStop(event.failure)
         ? 'stopped'
@@ -491,6 +496,7 @@ export function applyEvent(view: TurnView, event: AgentEvent): TurnView {
             ? { answeredBy: current.answeredBy }
             : {}),
           ...(event.reason ? { reason: event.reason } : {}),
+          ...(event.files ? { files: event.files } : {}),
         })),
       );
     }

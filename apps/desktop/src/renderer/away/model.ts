@@ -1,8 +1,10 @@
 import {
+  type AwayFileAsk,
   type AwayRead,
   AwayReadSchema,
   type AwayRecord,
   MAX_AWAY_MS,
+  ResolveChatPermissionPayloadSchema,
   SetAwayPayloadSchema,
   type WebhookEventKind,
 } from '@crewkite/contracts';
@@ -30,6 +32,16 @@ export async function readAway(source: AwaySource): Promise<AwayRead> {
 export async function setAway(source: AwaySource, until: string | null): Promise<void> {
   const payload = SetAwayPayloadSchema.parse({ until });
   await send(source, { command: 'SetAway', payload, expectedRevision: 0 });
+}
+
+/** Answers a question about a project's own files before leaving. */
+export async function answerFiles(
+  source: AwaySource,
+  { taskId, turnId, requestId }: AwayFileAsk,
+  choice: string,
+): Promise<void> {
+  const payload = ResolveChatPermissionPayloadSchema.parse({ taskId, turnId, requestId, choice });
+  await send(source, { command: 'ResolveChatPermission', payload, expectedRevision: 0 });
 }
 
 /** The next time the clock shows `time`, written as 07:30, or null when it is no time. */

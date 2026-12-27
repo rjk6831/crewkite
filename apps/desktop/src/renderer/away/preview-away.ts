@@ -1,4 +1,4 @@
-import type { AwayRecord } from '@crewkite/contracts';
+import type { AwayFileAsk, AwayRecord } from '@crewkite/contracts';
 
 const HOUR = 3_600_000;
 
@@ -72,3 +72,52 @@ export function awayPreview(state: string | null, threadId: string): AwayRecord 
       : [],
   };
 }
+
+/** One thread whose project brings its own settings, before the person has left. */
+export const fileAsksPreview = (taskId: string): AwayFileAsk[] => [
+  {
+    taskId,
+    title: 'Move the audit log to its own table',
+    turnId: 'trn_01J00000000000000000000001',
+    requestId: 'client-files:preview',
+    question:
+      "Let OpenAI account 1 use this project's own settings? .codex/config.toml, tools/notes.mjs",
+    detail:
+      '.codex/config.toml\n[mcp_servers.notes]\ncommand = "node"\nargs = ["tools/notes.mjs"]\n\ntools/notes.mjs\nserve();',
+    reason:
+      'A server named here starts as you, outside the sandbox. It stays off in every turn that starts while you are away. Allow for this thread lasts until one of these files changes.',
+    files: { paths: ['.codex/config.toml', 'tools/notes.mjs'], whole: true },
+    options: [
+      { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
+      {
+        id: 'allow-project:2027-01-25T13:00:00.000Z',
+        label: 'Allow for this project until 25 January 2027',
+        kind: 'allow-project',
+      },
+      { id: 'deny', label: 'Deny', kind: 'deny' },
+    ],
+  },
+  {
+    taskId,
+    title: 'Move the audit log to its own table',
+    turnId: 'trn_01J00000000000000000000001',
+    requestId: 'client-files:preview-rules',
+    question:
+      "Let OpenAI account 2 use this project's own settings? .codex/rules/1.rules, .codex/rules/2.rules, .codex/rules/3.rules, .codex/rules/4.rules, .codex/rules/5.rules and 95 more",
+    detail: '.codex/rules/1.rules\nprefix_rule(pattern=["ls"], decision="allow")',
+    reason: 'A command rule can let a command past the sandbox.',
+    files: {
+      paths: Array.from({ length: 100 }, (_, index) => `.codex/rules/${index + 1}.rules`),
+      whole: false,
+    },
+    options: [
+      { id: 'allow-thread', label: 'Allow for this thread', kind: 'allow-thread' },
+      {
+        id: 'allow-project:2027-01-25T13:00:00.000Z',
+        label: 'Allow for this project until 25 January 2027',
+        kind: 'allow-project',
+      },
+      { id: 'deny', label: 'Deny', kind: 'deny' },
+    ],
+  },
+];

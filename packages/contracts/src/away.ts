@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { ChatToolKindSchema, ChatTurnIdSchema } from './chat.ts';
+import {
+  ChatAskedFilesSchema,
+  ChatPermissionOptionSchema,
+  ChatToolKindSchema,
+  ChatTurnIdSchema,
+} from './chat.ts';
 import { WebhookEventKindSchema } from './webhook.ts';
 
 // While the person is away nobody can answer a question. One the thread's permissions do not cover
@@ -10,6 +15,8 @@ import { WebhookEventKindSchema } from './webhook.ts';
 export const MAX_AWAY_MS = 24 * 60 * 60_000;
 /** The refusals and the events one record names. The rest are counted. */
 export const MAX_AWAY_LINES = 100;
+/** Each of these questions can carry 48 KiB of files and names, and a frame holds 1 MiB. */
+export const MAX_AWAY_ASKS = 10;
 
 const timestamp = z.iso.datetime();
 const taskId = z.string().regex(/^tsk_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
@@ -79,6 +86,23 @@ export const AwayRecordSchema = z.strictObject({
 });
 export type AwayRecord = z.infer<typeof AwayRecordSchema>;
 
+/**
+ * A question about a project's own files that a thread has open before the person leaves. The answer
+ * goes back as ResolveChatPermission, also when no turn has asked it yet.
+ */
+export const AwayFileAskSchema = z.strictObject({
+  taskId,
+  title: z.string().max(200),
+  turnId: ChatTurnIdSchema,
+  requestId: z.string().min(1).max(200),
+  question: z.string().min(1).max(4096),
+  detail: z.string().max(16_384).nullable(),
+  reason: z.string().max(1024).optional(),
+  files: ChatAskedFilesSchema,
+  options: z.array(ChatPermissionOptionSchema).min(1).max(6),
+});
+export type AwayFileAsk = z.infer<typeof AwayFileAskSchema>;
+
 export const AwayReadSchema = z.strictObject({
   /** True while questions are refused. */
   active: z.boolean(),
@@ -89,6 +113,11 @@ export const AwayReadSchema = z.strictObject({
    * some steps, and the next start of a loop.
    */
   work: z.strictObject({ running: count, asking: count, next: timestamp.nullable() }),
+  /** Why a connected provider's client takes no turns at night, or none in some threads. */
+  held: z.array(z.string().max(1000)).max(4).optional(),
+  /** Only while the person is here. The first ones, and how many more there are. */
+  fileAsks: z.array(AwayFileAskSchema).max(MAX_AWAY_ASKS).optional(),
+  moreFileAsks: count.optional(),
 });
 export type AwayRead = z.infer<typeof AwayReadSchema>;
 

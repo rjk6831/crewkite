@@ -47,6 +47,22 @@ import {
   taskRevision,
 } from './controller-test-support.ts';
 
+// Says how the reviewer program ended, for a failure that nobody can look at again. It never
+// throws, so the count that failed stays the reported error.
+function reviewCompletion(controller: Controller, attemptId: string): string {
+  try {
+    const receipt = controller.store.receipt(`native-review-completion:${attemptId}`);
+    if (!receipt) return 'no completion receipt';
+    const { hash } = ArtifactSchema.parse(receipt.result.entity);
+    const { reason, quiescent } = JSON.parse(
+      new ArtifactFiles(join(controller.home, 'artifacts')).read(hash).toString('utf8'),
+    );
+    return `completion reason ${String(reason).slice(0, 40)}, quiescent ${typeof quiescent === 'boolean' ? quiescent : 'missing'}`;
+  } catch {
+    return 'completion receipt unreadable';
+  }
+}
+
 test('an appointed native proposal is retained and applied once after every phase stops', async (t) => {
   const local = await nativeSetup(t, 'success', {
     nativeProfiles: () => [
@@ -1092,17 +1108,17 @@ test('an appointed native proposal is retained and applied once after every phas
       );
     }
   };
-  await nativeRows(
-    [
-      { consent: 'explicit', path: 'net.mjs', publicRun: false },
-      { consent: 'policy', path: 'net.mjs', publicRun: false },
-      { consent: 'explicit', path: 'docs/providers.md', publicRun: false },
-      { consent: 'policy', path: 'docs/案内.md', publicRun: false },
-      { consent: 'explicit', path: 'docs/providers.md', publicRun: true },
-      { consent: 'policy', path: 'docs/案内.md', publicRun: true },
-    ] as const,
-    retain,
-  );
+  // One case at a time. After Stop the ordinary worker has one second to end, and a second case in
+  // this process can hold the event loop for longer. The exit then goes unseen until it is too late.
+  for (const row of [
+    { consent: 'explicit', path: 'net.mjs', publicRun: false },
+    { consent: 'policy', path: 'net.mjs', publicRun: false },
+    { consent: 'explicit', path: 'docs/providers.md', publicRun: false },
+    { consent: 'policy', path: 'docs/案内.md', publicRun: false },
+    { consent: 'explicit', path: 'docs/providers.md', publicRun: true },
+    { consent: 'policy', path: 'docs/案内.md', publicRun: true },
+  ] as const)
+    await retain(row);
 
   const evaluate = async (scenario: string) => {
     const repositoryScenario = scenario.startsWith('repository-');
@@ -1997,9 +2013,14 @@ test('an appointed native proposal is retained and applied once after every phas
       assert.equal(result.attempts.length, 3);
       assert.equal(result.candidates.length, 1);
       assert.deepEqual(result.runs.at(-1), originalRun);
+      const reviews = result.evidence.filter((value) => value.review).length;
+      const expectedReviews = scenario === 'review-journal-read' ? 0 : 1;
       assert.equal(
-        result.evidence.filter((value) => value.review).length,
-        scenario === 'review-journal-read' ? 0 : 1,
+        reviews,
+        expectedReviews,
+        reviews === expectedReviews
+          ? undefined
+          : `${scenario}: ${reviews} !== ${expectedReviews} saved reviews, ${reviewCompletion(controller, job.attemptId)}`,
       );
       const review = result.evidence.find((value) => value.review);
       if (scenario !== 'review-journal-read') {
@@ -2121,11 +2142,13 @@ test('an appointed native proposal is retained and applied once after every phas
       'review-blocked',
       'anthropic-review-metadata-owned',
       'review-stop',
-      'review-close',
       'review-journal-read',
     ],
     evaluate,
   );
+  // This row closes CrewKite in the middle of a review. A row beside it would hold the event loop
+  // while the reviewer program ends, so the last look at that program could come before its exit.
+  await evaluate('review-close');
 
   const prepareBoundary = async (boundary: string) => {
     console.error(`Native fixture row: preparation/${boundary}`);

@@ -16,7 +16,7 @@ import {
   OpenAiDiscovery,
   type RefusedEnvelope,
 } from './discovery.ts';
-import { configArguments, launchArguments, launchSettings, untrustedFolder } from './protocol.ts';
+import { configArguments, folderTrust, launchArguments, launchSettings } from './protocol.ts';
 
 export type NativeLaunch = {
   executable: string;
@@ -152,7 +152,7 @@ export function nativeDiscoveryArguments(
   folder?: string,
 ): string[] {
   return launchArguments(
-    { ...discoverySettings(directory), ...(folder ? untrustedFolder(folder) : {}) },
+    { ...discoverySettings(directory), ...(folder ? folderTrust(folder) : {}) },
     mcpOverrides(disabledMcpServers),
   );
 }
@@ -367,6 +367,25 @@ function startTranscript<T>(
       cancellations.push(schedule(() => settle(closed && absent()), CLOSE_GRACE_MS));
     else settle(closed && absent());
   };
+  const sawEnd = () => {
+    if (closed) return true;
+    // Node reports the close only once this turn is over. Both streams have already ended here
+    // when no program holds them any more.
+    if (!child.stdout.readableEnded || !child.stderr.readableEnded) return false;
+    exitCode = child.exitCode;
+    exitSignal = child.signalCode;
+    return true;
+  };
+  const lastLook = (look: () => void) => {
+    if (finished) return;
+    // A program that ends this late gives no result, even when its answer was complete.
+    reason ??= 'deadline';
+    // The loop can be held here too, so an end that waits is read before this decides. The turn
+    // proves nothing: an absent group and closed streams are still needed.
+    setImmediate(() => {
+      if (!finished) look();
+    });
+  };
   const cutoff = () => {
     if (finished) return;
     if (absent()) return settleAtCutoff();
@@ -381,8 +400,9 @@ function startTranscript<T>(
       if (absent()) return settleAtCutoff();
       const late = killedAt === undefined ? 0 : killedAt + 1000 - now();
       const wait = options.task ? Math.min(late, deadline - now()) : late;
-      if (wait > 0) cancellations.push(schedule(settleAtCutoff, wait));
-      else settle(false);
+      if (wait > 0) cancellations.push(schedule(() => lastLook(settleAtCutoff), wait));
+      // No time is left, so this look gets its turn and no wait after it.
+      else lastLook(() => settle(sawEnd() && absent()));
     });
   };
   const stop = (failure: Outcome['reason']) => {
