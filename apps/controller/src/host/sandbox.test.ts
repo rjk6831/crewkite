@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -179,13 +181,25 @@ test('a program in the sandbox keeps to its copy, its tools and the sites it was
   const on = computer(t);
   const problem = await on.sandbox.problem();
   if (problem && platform === 'linux') {
-    // The runner can start Bubblewrap and still fail to start a command. Keep paths out of CI.
+    // Host access and the launch inside the sandbox can fail independently.
+    let helper = 'host execute access unavailable';
+    try {
+      const entry = import.meta.resolve('@anthropic-ai/sandbox-runtime');
+      accessSync(new URL(`../vendor/seccomp/${process.arch}/apply-seccomp`, entry), constants.X_OK);
+      helper = 'host execute access present';
+    } catch {}
+    t.diagnostic(`Seccomp helper in the dependency: ${helper}`);
     const launch = await on.run('true').catch(() => null);
     const output = launch?.output.toLowerCase() ?? '';
     const signs = [
       'bwrap:',
       'socat',
       'seccomp',
+      'apply-seccomp: permission denied',
+      'cannot execute',
+      'execve',
+      'mount',
+      'namespace',
       'unshare',
       'uid_map',
       'gid_map',
