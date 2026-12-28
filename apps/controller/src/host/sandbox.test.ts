@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -56,19 +57,21 @@ function computer(t: TestContext, options: Partial<RuntimeSandboxOptions> = {}) 
       temporary,
       ...limits,
     });
-    const child = spawn(confined.executable, [...confined.argv], {
-      cwd: copy,
-      env: { PATH: '/usr/bin:/bin', HOME: temporary },
-    });
-    let output = '';
-    for (const stream of [child.stdout, child.stderr])
-      stream.on('data', (chunk: Buffer) => {
-        output += chunk;
+    try {
+      const child = spawn(confined.executable, [...confined.argv], {
+        cwd: copy,
+        env: { PATH: '/usr/bin:/bin', HOME: temporary },
       });
-    const code = await new Promise((resolve) => child.once('close', resolve));
-    const refused = confined.refused();
-    confined.done();
-    return { code, output, refused };
+      let output = '';
+      for (const stream of [child.stdout, child.stderr])
+        stream.on('data', (chunk: Buffer) => {
+          output += chunk;
+        });
+      const [code] = await once(child, 'close');
+      return { code, output, refused: confined.refused() };
+    } finally {
+      confined.done();
+    }
   };
   return { person, home, copy, temporary, sandbox, run };
 }
