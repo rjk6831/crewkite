@@ -49,6 +49,7 @@ import {
   type Route,
   RouteSchema,
   type Run,
+  type SetAwayPayload,
   type Task,
   TaskSchema,
   TimestampSchema,
@@ -59,6 +60,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { ArtifactFiles } from '../artifacts/index.ts';
+import { Captain, captainCommand, captainMutations } from '../captain/service.ts';
 import type { ChatAdapter, ChatTurnRequest } from '../chat/adapter.ts';
 import { readAnalytics } from '../chat/analytics.ts';
 import { Away, type HeldAtNight } from '../chat/away.ts';
@@ -98,6 +100,7 @@ import { policyCommand } from '../github/policy.ts';
 import { DependencyPreparer, dependenciesCommand } from '../host/dependencies.ts';
 import { readLaunchIdentity } from '../host/launch-identity.ts';
 import type { GitIdentitySource } from '../host/publication.ts';
+import { RuntimeSandbox, type Sandbox } from '../host/sandbox.ts';
 import { inspectSourceDetails, projectRoot } from '../host/source.ts';
 import { type GitState, gitProblem, gitState } from '../host/vcs-probe.ts';
 import {
@@ -107,6 +110,7 @@ import {
   type OwnedWorker,
   type Schedule,
 } from '../host/worker.ts';
+import { LandingService, landingMutations } from '../landing/service.ts';
 import { postThreadNotice, WebhookNotifier } from '../notices/webhook.ts';
 import { anthropicChatAdapter } from '../providers/anthropic/chat.ts';
 import {
@@ -230,7 +234,7 @@ import {
 import { XAI_WEEK_MS } from '../providers/xai/status.ts';
 import { RecipeDescriptions } from '../recipes/describe.ts';
 import { draftCommand } from '../recipes/draft.ts';
-import { fanOut } from '../recipes/events.ts';
+import { fanOut, type PlanEvent } from '../recipes/events.ts';
 import { ResultRecorder } from '../recipes/results.ts';
 import { RecipeRuns, runMutations, runsCommand } from '../recipes/run.ts';
 import { Scheduler, schedulesCommand } from '../recipes/scheduler.ts';
@@ -258,6 +262,7 @@ import { OpenAiConnectionCommands } from './openai-connection.ts';
 import { ProjectCommands } from './projects.ts';
 import { ProviderCommands } from './providers.ts';
 import { RecoveryCommands } from './recovery.ts';
+import { sameRequest } from './replay.ts';
 import { RunCommands } from './runs.ts';
 import {
   type AcpSetupCommand,
@@ -297,9 +302,23 @@ const GOOGLE_PENDING = new Set([
 /** The longest that work cut off by a restart waits for the providers' launch reads. */
 const LAUNCH_READS_MS = 60_000;
 
+type SandboxedCommand = Extract<
+  Command,
+  { command: 'SetAway' | 'SetLandingPolicy' | 'ResumeLanding' }
+>;
+const countsOnSandbox = (command: Command): command is SandboxedCommand =>
+  ['SetAway', 'SetLandingPolicy', 'ResumeLanding'].includes(command.command);
+
 // Commands whose contracts are fixed and whose handlers are not built yet. Each answers blocked
 // before any receipt is written, so the same key runs for real once its handler lands. A handler
 // that lands takes its name off this list.
+/** What a plan does that can let work on the same files go on: it names its files or stops. */
+const FREES_FILES: ReadonlySet<PlanEvent['kind']> = new Set<PlanEvent['kind']>([
+  'plan-started',
+  'plan-ended',
+  'asked',
+  'thread-deleted',
+]);
 const PENDING_COMMANDS: ReadonlySet<string> = new Set<Command['command']>([]);
 const notAvailable = (): CommandResult => ({
   outcome: 'blocked',
@@ -309,6 +328,8 @@ const notAvailable = (): CommandResult => ({
 
 export type ControllerOptions = {
   home: string;
+  /** Holds project checks while nobody is there. Tests replace it. */
+  sandbox?: Sandbox;
   now?: () => string;
   /**
    * The IANA zone that decides where a calendar month starts for API budgets. It is read once at
@@ -337,6 +358,8 @@ export type ControllerOptions = {
   schedule?: Schedule;
   /** The timer recipe schedules wait on. Tests pass their own, so no other timer mixes in. */
   scheduleStarts?: Schedule;
+  /** The timer a landing waits on between looks at its thread and at GitHub. */
+  landingWaits?: Schedule;
   /** Lets a loop take checklist work. Off in the app until the checklist reader is exact. */
   checklistWork?: boolean;
   /** Lets a report recipe run. Off in the app until a report thread refuses Accept. */
@@ -647,6 +670,7 @@ export class Controller {
       this.googleInstallation().recover();
       this.taskOperations().recover();
       this.chat().recover();
+      this.store.transaction(() => this.captain().recover());
       this.remoteEffects().recover();
       // After the GitHub writes, so their ledger rows already read unresolved.
       this.store.transaction(() =>
@@ -656,6 +680,8 @@ export class Controller {
         }),
       );
       this.chat().showOpenPushes();
+      // After the Accepts and the writes, so a landing cut off in one is read as it ended.
+      this.landing().recover();
       this.armQuotaRetries();
       for (const row of this.store.db
         .prepare("SELECT candidate_id FROM publications WHERE state='prepared'")
@@ -807,6 +833,33 @@ export class Controller {
     return this.resultsRuntime;
   }
 
+  /** The commands that came through the window of the app that started this controller. */
+  private readonly fromWindow = new WeakSet<Command>();
+  private landingRuntime?: LandingService;
+  private landing(): LandingService {
+    this.landingRuntime ??= new LandingService({
+      store: this.store,
+      home: this.home,
+      threads: () => this.chat(),
+      workers: () => this.workers.size > 0,
+      sandbox: this.sandbox(),
+      effects: () => this.remoteEffects(),
+      identity: () => this.options.identity,
+      projectPath: (projectId) => this.projectPath(projectId),
+      now: this.now,
+      // shortcut: a landing's ID borrows a message ID's time-ordered suffix, like run IDs do.
+      // Upgrade: add 'lnd' to IdPrefix and to the testkit ID helper.
+      id: () => this.id('msg').slice(4),
+      away: this.away,
+      schedule: this.options.landingWaits ?? this.options.schedule ?? defaultSchedule,
+      notice: (event) => {
+        this.away.heard(event);
+        postThreadNotice(this.store, this.webhook, event);
+      },
+    });
+    return this.landingRuntime;
+  }
+
   private remoteEffectsRuntime?: RemoteEffects;
   private remoteEffects(): RemoteEffects {
     this.remoteEffectsRuntime ??= new RemoteEffects({
@@ -816,14 +869,17 @@ export class Controller {
       id: () => this.id('rfx'),
       projectPath: (projectId) => this.projectPath(projectId),
       environment: this.options.gitEnvironment,
-      // The thread hears each change and reads the record again.
-      changed: (taskId, change) =>
+      // The thread hears each change and reads the record again. A landing saves what its own
+      // write came to with the write.
+      changed: (taskId, change) => {
         this.event(
           'remote-effect.updated',
           taskId,
           this.store.get<Task>('task', taskId)?.revision ?? 0,
           change,
-        ),
+        );
+        if (change.state === 'applied') this.landing().wrote(change.id);
+      },
     });
     return this.remoteEffectsRuntime;
   }
@@ -950,6 +1006,30 @@ export class Controller {
       turn: (input) => this.chat().oneTurn({ ...input, role: 'orchestrator' }),
     });
     return this.recipeDescriptionsRuntime;
+  }
+
+  private captainRuntime?: Captain;
+  private captain(): Captain {
+    this.captainRuntime ??= new Captain({
+      store: this.store,
+      now: this.now,
+      // shortcut: question IDs borrow a message ID's time-ordered suffix, like notes do. Upgrade:
+      // add 'cpt' to IdPrefix and to the testkit ID helper.
+      id: () => `cpt_${this.id('msg').slice(4)}`,
+      timeZone: this.timeZone,
+      families: () => this.withProfiles(() => this.chatCatalog().families),
+      select: (selection, families) => this.chatSelection(selection, [...families]),
+      localContext: (model) => this.localContext(model),
+      turn: (input) => this.chat().oneTurn({ ...input, projectId: null, role: 'ask' }),
+      send: (taskId, text, effects) =>
+        this.chat().sendMessage(
+          { taskId, text, role: 'assistant', attachments: [], files: [] },
+          effects,
+        ),
+      changed: (turnId) => this.event('captain.changed', null, 0, { turnId }),
+      settled: (family) => void this.readAndSweep(family),
+    });
+    return this.captainRuntime;
   }
 
   private recipeRunsRuntime?: RecipeRuns;
@@ -1452,6 +1532,40 @@ export class Controller {
     }
   }
 
+  private sandboxRuntime?: Sandbox;
+  /** One for the whole controller. It starts nothing before its first test. */
+  private sandbox(): Sandbox {
+    this.sandboxRuntime ??= this.options.sandbox ?? new RuntimeSandbox({ home: this.home });
+    return this.sandboxRuntime;
+  }
+
+  /** Why a command that starts to count on the sandbox can't run yet, or null. */
+  private async sandboxFirst(
+    command: SandboxedCommand,
+    fromWindow: boolean,
+  ): Promise<CommandResult | null> {
+    if (command.command === 'SetLandingPolicy')
+      return this.landing().sandboxRefusal(command.payload, fromWindow);
+    if (command.command === 'ResumeLanding')
+      return this.landing().resumeRefusal(command.payload, fromWindow);
+    const next = await this.sandboxRefusal(command.payload);
+    return next === null ? null : { outcome: 'blocked', reason: 'sandbox-unavailable', next };
+  }
+
+  /**
+   * Attacks the sandbox before a time away counts on it, so the person hears while they are still
+   * here that it does not hold. The reason, or null.
+   */
+  private async sandboxRefusal({ until, sandbox }: SetAwayPayload): Promise<string | null> {
+    if (until === null || sandbox === null) return null;
+    // One that runs keeps its sandbox, which was tested as it started.
+    if (sandbox === undefined && this.away.current()) return null;
+    const problem = await this.sandbox().test();
+    return problem
+      ? `${problem} Fix that, or let the project's checks run outside the sandbox this time.`
+      : null;
+  }
+
   private chatRuntime?: ChatService;
   chat(): ChatService {
     this.chatRuntime ??= new ChatService({
@@ -1468,8 +1582,15 @@ export class Controller {
       notice: (event) => {
         this.away.heard(event);
         postThreadNotice(this.store, this.webhook, event);
+        // Finished work may land on its own where the project's policy says so.
+        this.landing().heard(event);
       },
+      attemptEnded: (attempt) => this.landing().attemptEnded(attempt),
       away: this.away,
+      sandbox: this.sandbox(),
+      landingSites: (projectId) => this.landing().sites(projectId),
+      budgetSpent: (event) => this.landing().budgetSpent(event),
+      filesHeld: (taskId, files) => this.landing().filesHeld(taskId, files),
       // A recipe run's row and the plan's step records follow the thread in the same transaction.
       // Both are built on the first event, so they hear what startup recovery stops.
       observe: fanOut(
@@ -1477,6 +1598,9 @@ export class Controller {
         {
           run_tracker: (event) => this.runTracker().observe(event),
           step_records: (event) => this.results().observe(event),
+          file_waits: ({ kind }) => {
+            if (FREES_FILES.has(kind)) this.landingRuntime?.freed();
+          },
         },
         (line) => process.stderr.write(`${line}\n`),
       ),
@@ -1558,6 +1682,7 @@ export class Controller {
       // At night Google's client asks before each tool of a server, and CrewKite answers for its
       // own.
       ownName: request.nightRules === true,
+      run: request.sandboxed,
     });
   }
 
@@ -3037,7 +3162,8 @@ export class Controller {
     }
   }
 
-  async execute(input: unknown, principal: string): Promise<CommandResult> {
+  /** `fromWindow` says that the app that started this controller sent exactly this command. */
+  async execute(input: unknown, principal: string, fromWindow = false): Promise<CommandResult> {
     if (this.closed) return { outcome: 'blocked', reason: 'controller-closing' };
     if (principal !== 'local-owner')
       return {
@@ -3053,6 +3179,7 @@ export class Controller {
         next: 'Send a valid protocol 1 command.',
       };
     const command = parsed.data;
+    if (fromWindow) this.fromWindow.add(command);
     if (PENDING_COMMANDS.has(command.command)) return notAvailable();
     // A copy takes real time, so it answers when the copy is done. It writes no receipt: running it
     // again prepares the same copy again.
@@ -3094,6 +3221,12 @@ export class Controller {
           !this.closed &&
           this.connections().record(connectionId, 'api', true)?.readiness === 'ready',
       );
+    }
+    // A repeat gets its saved answer, or hears that the key is taken, whatever the sandbox does now.
+    if (countsOnSandbox(command) && !this.store.receipt(command.key)) {
+      const refused = await this.sandboxFirst(command, fromWindow);
+      if (this.closed) return { outcome: 'blocked', reason: 'controller-closing' };
+      if (refused) return refused;
     }
     // Before any receipt path: a server's secrets must not reach a journal row either.
     if (command.command === 'SupplyMcpServers') {
@@ -3266,6 +3399,9 @@ export class Controller {
     // The write's own state answers a repeat, so neither keeps a receipt.
     if (command.command === 'ConfirmRemoteEffect')
       return this.remoteEffects().confirm(command.payload);
+    // So does an undo, which pushes a revert and opens its pull request on this one confirmation.
+    if (command.command === 'UndoLanding') return this.landing().undo(command.payload);
+    if (command.command === 'ReadLandingRecord') return this.landing().checkRecord(command.payload);
     // A plain push has a ledger row and no GitHub record. The same command reads its remote.
     if (command.command === 'ReconcileRemoteEffect')
       return this.store.remoteEffect(command.payload.effectId)
@@ -3441,7 +3577,7 @@ export class Controller {
       result = this.store.transaction<CommandResult>(() => {
         const receipt = this.store.receipt(command.key);
         if (receipt) {
-          if (receipt.hash !== hash || receipt.principal !== principal)
+          if (!sameRequest(receipt.hash, command) || receipt.principal !== principal)
             return {
               outcome: 'denied',
               reason: 'idempotency-key-reused',
@@ -3492,14 +3628,20 @@ export class Controller {
     this.googleApi.close();
     this.webhook.close();
     this.schedulerRuntime?.close();
+    this.landingRuntime?.close();
     for (const cancel of this.quotaRetries.values()) cancel();
     this.quotaRetries.clear();
     const native: Promise<unknown>[] = [];
     if (this.planProbe) native.push(this.planProbe);
     const operationClosing = this.taskOperationRuntime?.close();
     if (operationClosing) native.push(operationClosing);
+    // Before the chat service stops the turn, so its result is not written to a closing store.
+    const captainClosing = this.captainRuntime?.close();
+    if (captainClosing) native.push(captainClosing);
     const chatClosing = this.chatRuntime?.close();
     if (chatClosing) native.push(chatClosing);
+    const sandboxClosing = this.sandboxRuntime?.close();
+    if (sandboxClosing) native.push(sandboxClosing);
     const effectsClosing = this.remoteEffectsRuntime?.close();
     if (effectsClosing) native.push(effectsClosing);
     // The thread tools socket closes now, so a controller started next on this home binds its
@@ -3672,6 +3814,8 @@ export class Controller {
     // Saved crews belong to no task. The controller checks names, the limit and the default when
     // it applies the command, and a replayed key answers from its receipt.
     if (crewsMutations.includes(command.command)) return;
+    // Captain belongs to no task. A suggestion checks its own state and the thread it names.
+    if (captainMutations.includes(command.command)) return;
     // A design system belongs to a project. A save checks its own expected version.
     if (designMutations.includes(command.command)) return;
     // A recipe belongs to a project. A save checks its own expected version, and a draft from a
@@ -3689,6 +3833,8 @@ export class Controller {
     // A policy belongs to a project. A save replaces it whole, and a replayed key answers from its
     // receipt.
     if (command.command === 'SetRepositoryPolicy') return;
+    // So does a landing policy, a pause and a thread's landing, which each check their own record.
+    if (landingMutations.includes(command.command)) return;
     // A remote write checks its own thread and state, and a replayed key answers from its receipt.
     if (
       command.command === 'ProposeRemoteEffect' ||
@@ -3945,6 +4091,7 @@ export class Controller {
       case 'RenameChatThread':
         return this.chat().renameThread(command.payload);
       case 'DeleteChatThread':
+        effects.push(() => this.landing().threadGone(command.payload.taskId));
         return this.chat().deleteThread(command.payload, effects);
       case 'AskChatFamily':
         return this.chat().ask(command.payload, effects);
@@ -4137,6 +4284,16 @@ export class Controller {
           { store: this.store, now: this.now, projectPath: (id) => this.projectPath(id) },
           command,
         );
+      case 'ReadLanding':
+      case 'SetLandingPolicy':
+      case 'StartLanding':
+      case 'StopLanding':
+      case 'PauseLanding':
+      case 'ResumeLanding':
+      case 'OpenNightPass':
+      case 'CloseNightPass':
+      case 'ReadNightPass':
+        return this.landing().command(command, this.fromWindow.has(command));
       case 'ReadRemoteEffects':
         return this.remoteEffects().read(command.payload);
       case 'ProposeRemoteEffect':
@@ -4169,13 +4326,15 @@ export class Controller {
         const files =
           connected.google && !this.heldAtNight('google') && this.chat().heldByFiles(open);
         if (files) held.push(files);
+        const record = this.away.record();
         return {
           outcome: 'applied',
           data: {
             kind: 'away',
             active,
-            record: this.away.record(),
+            record,
             work: this.store.openWork(),
+            ...this.landing().report(record),
             ...(held.length ? { held } : {}),
             fileAsks: asks.slice(0, MAX_AWAY_ASKS),
             moreFileAsks: Math.max(0, asks.length - MAX_AWAY_ASKS),
@@ -4183,10 +4342,14 @@ export class Controller {
         };
       }
       case 'SetAway': {
-        const refused = this.away.set(command.payload.until);
+        const { until, sandbox } = command.payload;
+        const refused = this.away.set(until, sandbox);
         if (refused) return { outcome: 'blocked', reason: 'away-time-invalid', next: refused };
         // Turns that run hear of it once the switch is saved.
-        queueMicrotask(() => this.chat().awayChanged());
+        queueMicrotask(() => {
+          this.chat().awayChanged();
+          this.landing().passEnded();
+        });
         return { outcome: 'applied' };
       }
       case 'ReadWebhook':
@@ -4237,6 +4400,14 @@ export class Controller {
       case 'SetDefaultCrew':
       case 'ImportSavedCrews':
         return crewsCommand(this.savedCrews(), command);
+      case 'ReadCaptainSettings':
+      case 'ReadCaptain':
+      case 'SetCaptain':
+      case 'AskCaptain':
+      case 'StopCaptain':
+      case 'AnswerCaptainSuggestion':
+      case 'ClearCaptain':
+        return captainCommand(this.captain(), command, effects);
       case 'ReadChatAnalytics': {
         const analytics = readAnalytics(this.store, command.payload, this.now());
         return analytics

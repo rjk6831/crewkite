@@ -45,6 +45,7 @@ import {
   windowsNodeSha256,
 } from './package-windows.mjs';
 import { copyRuntimePackages } from './runtime-packages.ts';
+import { SANDBOX_RUNTIME, sandboxRuntimePackages, stageSandboxRuntime } from './sandbox-runtime.ts';
 
 const helperSourcePath = 'apps/controller/src/providers/local/secure-input.m';
 const helperTarget = 'darwin-arm64';
@@ -597,6 +598,11 @@ export async function packageDesktop() {
         !(name.startsWith('@crewkite/') && version === 'workspace:*') &&
         name !== 'zod' &&
         !(path === 'apps/controller' && name === '@lmstudio/sdk' && version === '2.1.0') &&
+        !(
+          path === 'apps/controller' &&
+          name === SANDBOX_RUNTIME &&
+          version === sandboxRuntimePackages(process.platform)[0].version
+        ) &&
         // The CLI's terminal interface ships in its own store, staged by stageCliRuntime below.
         !(
           path === 'apps/cli' &&
@@ -675,6 +681,14 @@ export async function packageDesktop() {
     budget: runtimeStaging,
   });
   runtimeStaging.done();
+  const sandboxStaging = phase('sandbox runtime staging', 5);
+  const sandboxPackages = await stageSandboxRuntime({
+    source: checkout,
+    runtime,
+    platform: process.platform,
+    budget: sandboxStaging,
+  });
+  sandboxStaging.done();
   // Ink, React and the renderer modules the interactive CLI imports, in a store under apps/cli.
   const cliStaging = phase('CLI runtime staging', 5);
   const cliRuntime = await stageCliRuntime({ source: checkout, runtime, budget: cliStaging });
@@ -712,7 +726,10 @@ export async function packageDesktop() {
     copy(from, join(stage, destination));
     notices.push({ name, version, license: destination, sha256: hash(from) });
   }
-  for (const item of [...runtimePackages, ...cliRuntime.packages])
+  // Two stores can hold the same version of a package, and one license text covers both.
+  const staged = [...runtimePackages, ...sandboxPackages, ...cliRuntime.packages];
+  const license = ({ name, version }) => `${name}@${version}`;
+  for (const item of new Map(staged.map((one) => [license(one), one])).values())
     notice(
       item.name,
       item.version,

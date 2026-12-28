@@ -13,7 +13,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { openSyncNoFollow } from '@crewkite/client/private-path';
 import { systemPath } from '@crewkite/client/windows-host';
@@ -43,7 +43,11 @@ import { scratchPath, upFromLink } from '../../chat/local-tools.ts';
 import { anthropicMcpEntries, mcpToolAnswer } from '../../chat/mcp-servers.ts';
 import { attachedLine, attachedSection } from '../../chat/prompt.ts';
 import { SubagentTracker } from '../../chat/subagents.ts';
-import type { ThreadToolsServer } from '../../chat/thread-tools/broker.ts';
+import {
+  RUN_COMMAND,
+  THREAD_TOOLS_SERVER,
+  type ThreadToolsServer,
+} from '../../chat/thread-tools/broker.ts';
 import { turnTools } from '../../chat/thread-tools/turn.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { GitCeilingError, withGitCeiling } from '../../host/git-ceiling.ts';
@@ -323,6 +327,7 @@ const toolKinds = new Map<string, ChatToolKind>([
   ['Write', 'edit'],
   ['NotebookEdit', 'edit'],
   ['Bash', 'command'],
+  [`mcp__${THREAD_TOOLS_SERVER}__${RUN_COMMAND}`, 'command'],
 ]);
 // The tools that start a subagent. Builds name it Task or Agent, and a turn with subagents off
 // disallows both.
@@ -532,8 +537,54 @@ function userMessage(text: string, files: readonly TurnFile[], staging: string) 
 }
 
 /** The client's own mode: under ask every edit comes back as a question. */
-const permissionMode = (policy: ChatPermissionPolicy) =>
-  policy === 'ask' ? 'default' : 'acceptEdits';
+const permissionMode = (policy: ChatPermissionPolicy, asksEdits = false) =>
+  policy === 'ask' || asksEdits ? 'default' : 'acceptEdits';
+
+// What the client asks about in accept-edits mode too, inside the copy or not. Read from its
+// documentation on 2026-12-25 (https://code.claude.com/docs/en/permission-modes#protected-paths).
+const PROTECTED_FOLDERS =
+  /(?:^|\/)(?:\.(?:git|vscode|idea|husky|cargo|devcontainer|yarn|mvn|claude)|\.config\/git)\//i;
+const PROTECTED_FILES = new Set([
+  '.bash_aliases',
+  '.bash_login',
+  '.bash_logout',
+  '.bash_profile',
+  '.bashrc',
+  '.bazeliskrc',
+  '.bazelrc',
+  '.bazelversion',
+  '.bunfig.toml',
+  '.claude.json',
+  '.devcontainer.json',
+  '.envrc',
+  '.gitconfig',
+  '.gitmodules',
+  '.lefthook.yaml',
+  '.lefthook.yml',
+  '.mcp.json',
+  '.npmrc',
+  '.pnp.cjs',
+  '.pnp.loader.mjs',
+  '.pnpmfile.cjs',
+  '.pre-commit-config.yaml',
+  '.profile',
+  '.ripgreprc',
+  '.yarnrc',
+  '.yarnrc.yml',
+  '.zlogin',
+  '.zlogout',
+  '.zprofile',
+  '.zshenv',
+  '.zshrc',
+  'bunfig.toml',
+  'gradle-wrapper.properties',
+  'lefthook.yaml',
+  'lefthook.yml',
+  'maven-wrapper.properties',
+  'pyrightconfig.json',
+]);
+const protectedPath = (path: string) =>
+  PROTECTED_FOLDERS.test(path) || PROTECTED_FILES.has(basename(path).toLowerCase());
 
 export function chatArguments(
   request: ChatTurnRequest,
@@ -546,7 +597,7 @@ export function chatArguments(
   known: ReadonlySet<string> | null = null,
 ) {
   const { effort, model } = request.selection;
-  // The thread tools are the one MCP server a turn gets. Strict mode keeps the person's own
+  // CrewKite's own server is the one MCP server a turn gets. Strict mode keeps the person's own
   // servers, project files and plugins out, and the allow rule answers the tools without an ask.
   const allowed = [
     ...(request.readOnly ? ['Read', 'Grep', 'Glob'] : []),
@@ -555,6 +606,12 @@ export function chatArguments(
   const server = tools && {
     [tools.name]: { type: 'stdio', command: tools.command, args: tools.args },
   };
+  const off = [
+    // The crew role turned subagents off, so the tools that start one are not offered.
+    ...(request.subagents === false ? SUBAGENT_TOOLS : []),
+    // CrewKite runs this turn's commands in its sandbox, so the client's own shell is not offered.
+    ...(request.sandboxed && tools ? ['Bash'] : []),
+  ];
   return withKnownFlags(
     [
       '--print',
@@ -576,11 +633,11 @@ export function chatArguments(
       '--settings',
       '{"disableAllHooks":true,"attribution":{"commit":"","pr":"","sessionUrl":false}}',
       '--permission-mode',
-      permissionMode(request.permissionPolicy),
-      // Review and advice turns read only. The thread tools only read, on every turn.
+      permissionMode(request.permissionPolicy, request.asksEdits),
+      // Review and advice turns read only. The thread tools only read, on every turn, and a command
+      // that CrewKite runs stays in its sandbox.
       ...(allowed.length ? ['--allowedTools', allowed.join(',')] : []),
-      // The crew role turned subagents off, so the tools that start one are not offered.
-      ...(request.subagents === false ? ['--disallowedTools', [...SUBAGENT_TOOLS].join(',')] : []),
+      ...(off.length ? ['--disallowedTools', off.join(',')] : []),
       // The config option takes several values, so the flag after it closes the list. Strict mode
       // goes on every turn: with no thread tools the config is empty and no other server loads.
       '--mcp-config',
@@ -712,7 +769,11 @@ function startTurn(
       request.connection && request.connection.billingMode !== 'local' ? request.connection : null;
     const profileEnvironment = owned ? { ...base, CREWKITE_CLAUDE_PROFILE: owned.profileId } : base;
     prepareClaudeConfigDir(profileEnvironment);
-    environment = withGitCeiling(chatEnvironment(profileEnvironment, temporary), scratch);
+    environment = withGitCeiling(
+      chatEnvironment(profileEnvironment, temporary),
+      scratch,
+      request.noRepository,
+    );
   } catch (error) {
     return refuse(
       chatFailure({
@@ -859,7 +920,7 @@ function startTurn(
   // permission mode follows it too, so an edit asks again once the thread asks before edits.
   let policy = request.permissionPolicy;
   let grants = request.permissionGrants ?? [];
-  let mode = permissionMode(policy);
+  let mode = permissionMode(policy, request.asksEdits);
   let modeRequests = 0;
   const allowed = new Set<string>();
   const denied = new Set<string>();
@@ -1313,7 +1374,7 @@ function startTurn(
     const toolName = ask.tool_name ?? ask.toolName ?? 'tool';
     const input = ask.input ?? {};
     const callId = ask.tool_use_id ?? ask.toolUseId ?? null;
-    const { kind, target, inside } = describe(toolName, input);
+    const { kind, path, target, inside } = describe(toolName, input);
     const question =
       kind === 'command' && target
         ? `Run ${target}?`
@@ -1344,7 +1405,14 @@ function startTurn(
           : allowed.has(toolName)
             ? (['allow-thread', 'thread-grant'] as const)
             : [null, undefined]
-        : policy === 'allow-all' && (kind !== 'edit' || inside)
+        : (policy === 'allow-all' && (kind !== 'edit' || inside)) ||
+            // The client asks only because CrewKite told it to. What accept-edits mode would have
+            // asked about stays a question.
+            (request.asksEdits &&
+              policy === 'allow-edits' &&
+              kind === 'edit' &&
+              inside &&
+              !protectedPath(path ?? ''))
           ? (['allow-once', 'policy'] as const)
           : granted
             ? (['allow-thread', 'thread-grant'] as const)
@@ -1829,7 +1897,7 @@ function startTurn(
     setPermissionPolicy(next, nextGrants) {
       policy = next;
       grants = nextGrants;
-      const wanted = permissionMode(next);
+      const wanted = permissionMode(next, request.asksEdits);
       if (wanted === mode || settled || terminating) return;
       mode = wanted;
       write({

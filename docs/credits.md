@@ -489,6 +489,12 @@ SOFTWARE.
 
 The package also ships the license file of every other package in Ink's closure, from the installed package itself. [scripts/cli-runtime.ts](../scripts/cli-runtime.ts) pins each one by version, dependency edges and license file.
 
+## Anthropic Sandbox Runtime
+
+While I am away the project's checks and the commands of some models run in a sandbox that [`@anthropic-ai/sandbox-runtime`](https://github.com/anthropics/sandbox-runtime) 0.0.84 sets up, under the Apache License 2.0. Copyright 2025 Anthropic. CrewKite calls it as published and changes none of its files. The package leaves out its Windows programs, and its Linux system call filter on every other system. It ships the license files of the runtime and of the four packages it uses: `@pondwader/socks5-server`, `commander`, `node-forge` and `zod`. [scripts/sandbox-runtime.ts](../scripts/sandbox-runtime.ts) pins them.
+
+On Linux the runtime starts Bubblewrap, `socat` and `ripgrep` from the computer. CrewKite ships none of the three.
+
 ## Distribution scope
 
 This file records the prose adaptation and renderer assets above. It is not a complete notice inventory for an installed application. A packaged build also needs the notices for its complete dependency closure, Electron and Chromium, and the separate Node runtime. I check the actual package before claiming that inventory is complete. See [ADR 0018](adr/0018-apache-2-license.md).

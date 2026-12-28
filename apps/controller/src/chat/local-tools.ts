@@ -46,7 +46,8 @@ import {
 } from '@crewkite/contracts';
 import { z } from 'zod';
 import { withGitCeiling } from '../host/git-ceiling.ts';
-import { groupAbsent, signalGroup, spawn } from '../host/process-group.ts';
+import type { SandboxedCommand } from './sandboxed-command.ts';
+import { runShell } from './shell-command.ts';
 import type { ThreadReads } from './thread-reader.ts';
 
 // The tools CrewKite runs itself for a model that has no agent loop of its own. Every result is
@@ -67,7 +68,6 @@ const LINE_KEEP_BYTES = LINE_CHARS * 4;
 const SEARCH_FILE_BYTES = 1024 * 1024;
 // The most bytes one listing of the copy may print: about 1 KiB per path for a million paths.
 const LIST_BYTES = 1024 * 1024 * 1024;
-const KILL_MS = 1000;
 
 type FileDiff = z.output<typeof ChatFileDiffSchema>;
 
@@ -92,10 +92,12 @@ export type ToolContext = Readonly<{
   scratch: string;
   environment: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  /** The person approved this call. `run` refuses without it. */
+  /** The turn's permissions cover this call. `run` refuses without it. */
   permitted?: boolean;
   /** Called with the process group of a command as soon as it exists. */
   onGroup?: (group: number) => void;
+  /** Runs the command in CrewKite's sandbox, on a turn where nobody is there to be asked. */
+  sandboxed?: SandboxedCommand;
   /** Live command output, as it arrives. */
   onOutput?: (chunk: string) => void;
 }>;
@@ -185,7 +187,7 @@ export const LOCAL_TOOLS = [
     type: 'function',
     function: {
       name: 'run',
-      description: `Run a shell command in the project directory with a ${RUN_SECONDS} second limit. Returns the exit status and the last ${RUN_TAIL_LINES} lines of output. The person approves each command.`,
+      description: `Run a shell command in the project copy for up to ${RUN_SECONDS} seconds. Returns the exit status and the last ${RUN_TAIL_LINES} lines of output. Thread permissions decide when to ask.`,
       parameters: {
         type: 'object',
         properties: { command: { type: 'string' } },
@@ -822,77 +824,29 @@ function search(scratch: string, environment: NodeJS.ProcessEnv, pattern: string
   ].join('\n');
 }
 
-function runCommand(command: string, context: ToolContext) {
-  return new Promise<{ status: 'ok' | 'error'; output: string }>((settle) => {
-    const child = spawn('/bin/sh', ['-c', command], {
-      cwd: kernelPath(context.scratch),
-      env: context.environment,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const group = child.pid ?? 0;
-    if (group > 0) context.onGroup?.(group);
-    let tail = '';
-    let ending: string | null = null;
-    let exit: string | null = null;
-    let done = false;
-    const send = (signal: NodeJS.Signals) => {
-      if (group > 0 && !groupAbsent(group))
-        try {
-          signalGroup(group, signal);
-        } catch {}
-    };
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(limit);
-      context.signal?.removeEventListener('abort', abort);
-      child.stdout.destroy();
-      child.stderr.destroy();
-      const shown = tail
-        .split(/\r?\n/)
-        .slice(-RUN_TAIL_LINES - 1)
-        .join('\n')
-        .trimEnd();
-      const status = ending ?? exit ?? 'ended';
-      settle({
-        status: !ending && exit === 'exit 0' ? 'ok' : 'error',
-        output: bound(shown ? `${status}\n${shown}` : status),
-      });
-    };
-    // The group owns what the command started. Every end terminates the group and kills it a
-    // second later if anything is left. A process that left the group can hold the pipes open,
-    // so the call finishes two seconds after termination either way.
-    const terminate = (reason: string | null) => {
-      if (reason) ending ??= reason;
-      send('SIGTERM');
-      setTimeout(() => send('SIGKILL'), KILL_MS).unref();
-      setTimeout(finish, 2 * KILL_MS).unref();
-    };
-    const collect = (text: string) => {
-      context.onOutput?.(text);
-      tail = (tail + text).slice(-OUTPUT_BYTES);
-    };
-    const abort = () => terminate('stopped');
-    const limit = setTimeout(
-      () => terminate(`timed out after ${RUN_SECONDS} s`),
-      RUN_SECONDS * 1000,
-    );
-    // The stream decodes, so a character split across two reads stays whole.
-    child.stdout.setEncoding('utf8').on('data', collect);
-    child.stderr.setEncoding('utf8').on('data', collect);
-    context.signal?.addEventListener('abort', abort, { once: true });
-    if (context.signal?.aborted) abort();
-    child.once('exit', (code, signal) => {
-      exit = code !== null ? `exit ${code}` : `ended by ${signal ?? 'a signal'}`;
-      terminate(null);
-    });
-    child.once('error', (error) => {
-      ending ??= `could not start: ${error.message}`;
-      if (group <= 0) finish();
-    });
-    child.once('close', finish);
+const RUN_KEEP = { characters: OUTPUT_BYTES, lines: RUN_TAIL_LINES };
+
+async function runCommand(command: string, context: ToolContext) {
+  if (context.sandboxed) {
+    const { ok, text } = await context.sandboxed(command, RUN_KEEP, context.signal);
+    context.onOutput?.(text);
+    return { status: ok ? ('ok' as const) : ('error' as const), output: bound(text) };
+  }
+  const { ok, ended, tail } = await runShell({
+    executable: '/bin/sh',
+    argv: ['-c', command],
+    cwd: kernelPath(context.scratch),
+    environment: context.environment,
+    seconds: RUN_SECONDS,
+    keep: RUN_KEEP,
+    signal: context.signal,
+    onGroup: context.onGroup,
+    onOutput: context.onOutput,
   });
+  return {
+    status: ok ? ('ok' as const) : ('error' as const),
+    output: bound(tail ? `${ended}\n${tail}` : ended),
+  };
 }
 
 const textOf = (value: unknown) => (typeof value === 'string' ? value : '');
@@ -1220,7 +1174,7 @@ export function prepareTool(name: string, input: unknown, context: ToolContext):
   }
 }
 
-/** Check and run one call. `run` only runs when the context says the person approved it. */
+/** Check and run one call. Commands require permission. */
 export function runTool(name: string, input: unknown, context: ToolContext) {
   return prepareTool(name, input, context).execute();
 }

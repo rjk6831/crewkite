@@ -18,6 +18,7 @@ import {
   type Artifact,
   ArtifactSchema,
   type Attempt,
+  type AwayChanges,
   type AwayRecord,
   type ChatCredits,
   ChatCreditsSchema,
@@ -796,7 +797,26 @@ export class Store {
     }
   }
 
-  setAway(record: AwayRecord) {
+  // The same receipt holds the final Landing report. Its request hash says which time away it
+  // describes, so a later update to a cut-off thread keeps it and a new night starts empty.
+  private reportHash({ since, until, ended }: AwayRecord) {
+    return createHash('sha256')
+      .update(canonicalJson(['away', since, until, ended]))
+      .digest('hex');
+  }
+
+  awayChanges(record: AwayRecord): AwayChanges | null {
+    const row = this.db
+      .prepare('SELECT result FROM receipts WHERE command_key=? AND request_hash=?')
+      .get('away', this.reportHash(record));
+    if (!row) return null;
+    const { data } = CommandResultSchema.parse(JSON.parse(row.result as string));
+    if (data?.kind !== 'away') return null;
+    const { changes, moreChanges, stops } = data;
+    return { changes, moreChanges, stops };
+  }
+
+  setAway(record: AwayRecord, report = this.awayChanges(record)) {
     if (!this.transactionEvents) throw new Error('Receipt writes require a transaction.');
     const key = 'away';
     const read = {
@@ -804,14 +824,15 @@ export class Store {
       active: false,
       record,
       work: { running: 0, asking: 0, next: null },
+      ...report,
     };
     this.db
       .prepare(
-        'INSERT INTO receipts(command_key,request_hash,principal,result) VALUES (?,?,?,?) ON CONFLICT(command_key) DO UPDATE SET result=excluded.result',
+        'INSERT INTO receipts(command_key,request_hash,principal,result) VALUES (?,?,?,?) ON CONFLICT(command_key) DO UPDATE SET request_hash=excluded.request_hash,result=excluded.result',
       )
       .run(
         key,
-        createHash('sha256').update(key).digest('hex'),
+        report ? this.reportHash(record) : createHash('sha256').update(key).digest('hex'),
         'local-owner',
         canonicalJson(CommandResultSchema.parse({ outcome: 'applied', data: read })),
       );
@@ -2321,6 +2342,14 @@ export class Store {
     return row ? PlanRecipeRunSchema.parse(JSON.parse(row.body as string)) : undefined;
   }
 
+  /** The project's runs that work. One that asks the person something is not among them. */
+  workingRuns(projectId: string): PlanRecipeRun[] {
+    return this.db
+      .prepare("SELECT body FROM recipe_runs WHERE project_id=? AND state='running'")
+      .all(projectId)
+      .map((row) => PlanRecipeRunSchema.parse(JSON.parse(row.body as string)));
+  }
+
   /** A recipe's newest `limit` runs, newest first, and how many older ones there are. */
   recipeRuns(recipeId: string, limit: number): { runs: PlanRecipeRun[]; more: number } {
     const runs = this.db
@@ -2840,6 +2869,10 @@ export class Store {
         'DELETE FROM design_system_versions WHERE project_id=?',
         'DELETE FROM design_systems WHERE project_id=?',
         'DELETE FROM repository_policies WHERE project_id=?',
+        'DELETE FROM landing_policies WHERE project_id=?',
+        'DELETE FROM landing_pauses WHERE scope=?',
+        'DELETE FROM landing_events WHERE landing_id IN (SELECT id FROM landings WHERE project_id=?)',
+        'DELETE FROM landings WHERE project_id=?',
         'DELETE FROM project_notes WHERE project_id=?',
         'DELETE FROM plan_graphs WHERE project_id=?',
         // A forecast keeps a deleted thread's turns, but not a removed project's.
@@ -2848,6 +2881,16 @@ export class Store {
         "DELETE FROM entities WHERE kind='project' AND id=?",
       ])
         this.db.prepare(statement).run(projectId);
+      const away = this.away();
+      if (away) {
+        const report = this.awayChanges(away);
+        if (report)
+          this.setAway(away, {
+            ...report,
+            changes: report.changes.filter(({ project }) => project !== projectId),
+            stops: report.stops.filter(({ project }) => project !== projectId),
+          });
+      }
       this.db.exec('RELEASE remove_project_records');
     } catch (error) {
       this.db.exec('ROLLBACK TO remove_project_records; RELEASE remove_project_records');

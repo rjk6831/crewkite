@@ -1,10 +1,12 @@
 import type { WorkspaceState } from '@crewkite/contracts';
 import { ArrowLeft } from 'lucide-react';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CaptainCard } from '../captain/captain-card.tsx';
 import { moveTabFocus } from '../components.tsx';
 import { useDesignSystems } from '../design/context.ts';
 import { DesignSystemCard } from '../design/system-card.tsx';
 import { GraphsCard, useRecipeGraphs } from '../graphs/graphs-card.tsx';
+import { LandingCard } from '../landing/landing-card.tsx';
 import type { RecipesView } from '../recipes/recipes-page.tsx';
 import { Select } from '../select.tsx';
 import type { Workspace } from '../source.ts';
@@ -302,6 +304,18 @@ export function SettingsPage({
           <Panel id="crews" open={section}>
             <CrewsCard catalog={catalog} projects={projects} source={workspace.source} />
           </Panel>
+          <Panel id="captain" open={section}>
+            {workspace.source && (
+              <CaptainCard
+                source={workspace.source}
+                catalog={catalog}
+                projects={projects}
+                onMoreProjects={
+                  workspace.projectPage?.next ? () => void workspace.loadProjects() : null
+                }
+              />
+            )}
+          </Panel>
           <Panel id="rules" open={section}>
             {workspace.source && (
               <WritingRulesCard
@@ -357,6 +371,17 @@ export function SettingsPage({
                 recipes={recipeGraphs}
                 openPlanOf={openPlanOf}
                 onOpenedPlan={onOpenedPlan}
+                onOpenThread={onOpenThread}
+              />
+            )}
+          </Panel>
+          <Panel id="landing" open={section}>
+            {workspace.source && (
+              <LandingCard
+                key={projectId}
+                source={workspace.source}
+                projectId={projectId}
+                startedElsewhere={workspace.startedElsewhere}
                 onOpenThread={onOpenThread}
               />
             )}

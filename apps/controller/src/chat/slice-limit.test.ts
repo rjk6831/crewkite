@@ -401,6 +401,7 @@ test('a cut review and a cut fix keep the findings they work from', {
     '1 fixer anthropic done',
     '1 reviewer anthropic done',
   ]);
+  assert.equal(run.service.landingFixes(run.taskId).fixes, 1);
   const [, review, fix] = run.requests('anthropic').map((request) => request.prompt);
   assert.equal(review, run.requests('openai')[1]?.prompt);
   assert(fix?.includes('> one.mjs drops the last row.'), fix);
@@ -430,12 +431,36 @@ test('a cut fix passes the failing check on', { timeout: 90000 }, async (t) => {
     '1 fixer anthropic failed',
     '1 fixer openai done',
   ]);
+  assert.equal(run.service.landingFixes(run.taskId).fixes, 1);
   const [, first] = run.requests('anthropic').map((request) => request.prompt);
   const second = run.requests('openai')[1]?.prompt ?? '';
   assert(first?.includes('gate: fixed.txt is missing'), first);
   assert(second.includes('gate: fixed.txt is missing'), second);
   assert(second.includes('Files it changed:\n> part.txt\n'), second);
   assert.deepEqual([run.file('part.txt'), run.file('fixed.txt')], ['half\n', 'fixed.txt\n']);
+});
+
+// Claim: a part of a plan is new work for a landing only once it merged with files in it. What
+// stays in the part's own copy is no proof, whatever its turns wrote there.
+test('a part that never merged starts no new count of fixes', { timeout: 90000 }, async (t) => {
+  for (const merges of [false, true]) {
+    const run = await plan(t, {
+      check: `process.exit(${merges ? 0 : 1});`,
+      clients: {
+        anthropic: [
+          builds('one.mjs'),
+          ...(merges ? [clean] : [builds('two.mjs'), builds('three.mjs')]),
+        ],
+        openai: [clean, clean],
+      },
+    });
+    assert.match(await run.ended, merges ? /^Crew finished: 1 slice/ : /^Plan stopped/);
+    const planned = run.read().turns.find((turn) => turn.role === 'orchestrator')?.startedAt;
+    assert(planned);
+    const count = run.service.landingFixes(run.taskId);
+    assert.equal(count.since, merges ? planned : '');
+    assert.equal(count.fixes > 0, !merges);
+  }
 });
 
 // Claim: a merge that a limit cut short is finished by the next provider, and everything both
@@ -452,6 +477,7 @@ test('the next provider finishes a merge that a limit cut short', { timeout: 600
   });
   assert.match(await run.ended, /^Crew finished: 2 slices/);
   assert.deepEqual(run.turns().slice(2), ['2 fixer openai failed', '2 fixer anthropic done']);
+  assert.equal(run.service.landingFixes(run.taskId).fixes, 1);
   assert.deepEqual(run.moves(), [move(2, 'Anthropic', 'OpenAI')]);
   const taken = run.requests('anthropic')[1]?.prompt ?? '';
   assert(taken.includes('An earlier turn started this merge and stopped at a usage limit.'), taken);

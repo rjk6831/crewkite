@@ -1,8 +1,8 @@
 import type { AwayRead } from '@crewkite/contracts';
 import { Sunrise, X } from 'lucide-react';
 import { useState } from 'react';
-import { sentence } from './away-page.tsx';
-import { type AwaySource, clock, setAway, summary, unread } from './model.ts';
+import { type AwaySource, clock, comeBack, summary, unread } from './model.ts';
+import { sentence } from './report.ts';
 
 /**
  * One line over every page. While the person is marked as away it says so, since a person who is
@@ -30,7 +30,7 @@ export function AwayBanner({
   const active = read.active ? read.record : null;
   if (!active && !over) return null;
   const back = () =>
-    setAway(source, null).then(
+    comeBack(source).then(
       () => {
         setFailure(null);
         return refresh();
@@ -43,7 +43,7 @@ export function AwayBanner({
       <span>
         {active
           ? `Away until ${clock(active.until)}. Questions your permissions do not cover are refused.`
-          : over && `While you were away: ${sentence(summary(over))}`}
+          : over && `While you were away: ${sentence(summary(over, read.changes))}`}
         {failure && ` ${failure}`}
       </span>
       {active ? (

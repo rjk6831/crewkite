@@ -84,7 +84,7 @@ test('a question nobody is there to answer is refused at once and kept for the m
     ],
   );
   // The model hears it before its first call too, for a client that takes no words with a no.
-  assert.ok(adapter.requests[0].systemContext.endsWith(awayContext(false)));
+  assert.ok(adapter.requests[0].systemContext.endsWith(awayContext(null)));
   assert.deepEqual(on.notices, ['finished', 'finished'], 'nobody is told a question waits');
   const { refused, events } = on.away.record() as AwayRecord;
   assert.deepEqual(
@@ -248,7 +248,7 @@ test('Allow all covers edits alone while the person is away, and only OpenAI kee
     assert.equal(night?.confined, family === 'openai' ? true : undefined);
     const rules = family === 'google' || family === 'xai';
     assert.equal(night?.nightRules, rules ? true : undefined);
-    assert.ok(night?.systemContext.endsWith(awayContext(family === 'openai')));
+    assert.ok(night?.systemContext.endsWith(awayContext(family === 'openai' ? 'client' : null)));
 
     // Back at the desk the thread has what it had, and leaving takes it from a turn that runs.
     time.back();

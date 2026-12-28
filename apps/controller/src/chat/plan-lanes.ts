@@ -58,6 +58,8 @@ export function readySlices(
   busy: ReadonlySet<string>,
   /** The route a slice runs on: its connection, else its family. Missing keys slices by family. */
   routeOf: (slice: Slice) => string | undefined = (slice) => slice.assignment?.family,
+  /** A slice that waits for something else. Its route stays free for the next one. */
+  waits: (slice: Slice) => boolean = () => false,
 ): Slice[] {
   if (plan.slices.some((slice) => slice.status === 'blocked')) return [];
   const done = new Set(plan.slices.filter((s) => s.status === 'done').map((s) => s.id));
@@ -68,7 +70,7 @@ export function readySlices(
     const route = routeOf(slice);
     if (slice.status !== 'queued' || !slice.depends.every((dep) => done.has(dep))) continue;
     // A slice with no family has nothing to run on. The runner stops the plan over it.
-    if (!route || taken.has(route)) continue;
+    if (!route || taken.has(route) || waits(slice)) continue;
     taken.add(route);
     ready.push(slice);
   }

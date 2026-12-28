@@ -1415,6 +1415,9 @@ test('the client starts with Git held to the scratch copy', async () => {
   try {
     const turn = await run(f, request(f));
     assert.equal(turn.launched.env.GIT_CEILING_DIRECTORIES, realpathSync.native(f.home));
+    assert.equal(turn.launched.env.GIT_DIR, undefined);
+    const night = await run(f, request(f, { noRepository: '/none/here' }));
+    assert.equal(night.launched.env.GIT_DIR, '/none/here');
   } finally {
     f.dispose();
   }
@@ -1494,6 +1497,72 @@ test('at night CrewKite answers for its own tools by the exact name, and for no 
         assert.equal(of(turn.events, 'permission.requested').length, yes ? 0 : 1, name);
         assert.equal(of(turn.events, 'tool.completed')[0].status, yes ? 'ok' : 'denied', name);
         if (yes) assert.equal(of(turn.events, 'tool.started')[0].kind, 'other', name);
+      } finally {
+        f.dispose();
+      }
+    }
+  } finally {
+    await broker.close();
+  }
+});
+
+test('at night the command tool runs by its exact name, and only on a turn with the sandbox', async () => {
+  const broker = new ThreadToolsBroker({
+    home: tmpdir(),
+    random: (size) => Buffer.alloc(size, 7),
+  });
+  const server = 'crewkite-0707070707070707';
+  const own = (ServerName: unknown, ToolName: unknown): Call => ({
+    name: 'call_mcp_tool',
+    kind: 'execute',
+    rawInput: { ServerName, ToolName, Arguments: { command: 'ls' } },
+  });
+  const plain = (name: string): Call => ({ name, kind: 'other', rawInput: { command: 'ls' } });
+  const sandboxed = async () => ({ ok: true, text: 'exit 0' });
+  const rows: [call: Call, patch: Partial<ChatTurnRequest>, yes: string | null][] = [
+    [own(server, 'run_command'), { sandboxed }, 'command'],
+    [own(server, 'thread_diff'), { sandboxed }, 'other'],
+    [own(server, 'thread_diff'), {}, 'other'],
+    // The turn has no sandbox, so the tool is not CrewKite's.
+    [own(server, 'run_command'), {}, null],
+    [own('crewkite', 'run_command'), { sandboxed }, null],
+    [own([server], 'run_command'), { sandboxed }, null],
+    [own(server, 'run_command_2'), { sandboxed }, null],
+    [own(server, 'toString'), { sandboxed }, null],
+    [{ ...own(server, 'run_command'), name: 'run_command' }, { sandboxed }, null],
+    [plain(`mcp_${server}_run_command`), { sandboxed }, 'command'],
+    [plain('mcp_crewkite_run_command'), { sandboxed }, null],
+    [plain(`mcp_${server}_x_run_command`), { sandboxed }, null],
+    [plain('run_command'), { sandboxed }, null],
+  ];
+  try {
+    for (const [call, patch, yes] of rows) {
+      const f = nightRig([call]);
+      try {
+        const turn = await run(
+          f,
+          f.turn(patch),
+          refuseAll,
+          (req) =>
+            broker.mint({
+              taskId: req.taskId,
+              turnId: req.turnId,
+              reader: fixtureReader(),
+              run: req.sandboxed,
+              ownName: true,
+            }),
+          {
+            earned: true,
+            onGate: (_executable, reason) => assert.fail(reason),
+            onBroke: () => assert.fail('broke'),
+          },
+        );
+        const name = `${JSON.stringify(call)} ${Object.keys(patch)}`;
+        assert.equal(turn.result.stopReason, 'done', name);
+        assert.deepEqual(outcomes(turn.frames), [yes ? 'allow' : 'deny'], name);
+        assert.equal(of(turn.events, 'permission.requested').length, yes ? 0 : 1, name);
+        assert.equal(of(turn.events, 'tool.completed')[0].status, yes ? 'ok' : 'denied', name);
+        if (yes) assert.equal(of(turn.events, 'tool.started')[0].kind, yes, name);
       } finally {
         f.dispose();
       }

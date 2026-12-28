@@ -69,3 +69,67 @@ test('the release manifest records the commit, versions, migrations, tests and a
     macos: { notarized: true },
   });
 });
+
+function summary(t) {
+  const root = mkdtempSync(join(tmpdir(), 'release example '));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'crewkite', version: '1' }));
+  writeFileSync(join(root, 'pnpm-lock.yaml'), '');
+  return (testOutput) => buildManifest({ root, testOutput }).tests;
+}
+
+test('the manifest lists each completed file once even if the spec report names only tests', (t) => {
+  const read = summary(t);
+  const log = [
+    'Verification start: apps/only-started.test.ts :: still running',
+    'Verification complete: apps/a.test.ts :: one (passed)',
+    'Verification complete: apps/a.test.ts :: apps/a.test.ts (failed) test failed',
+    'Verification complete: ./apps/a.test.ts :: ./apps/a.test.ts (failed)',
+    'Verification complete: scripts/b.test.mjs :: scripts/b.test.mjs (passed)',
+    '✔ scripts/b.test.mjs (3.1ms)',
+    '✔ reads scripts/b.test.mjs (2ms)',
+    '✔ scripts/title.test.mjs (1ms)',
+    'ℹ tests 3',
+    'ℹ pass 2',
+    'ℹ fail 1',
+  ].join('\r\n');
+  assert.deepEqual(read(log), {
+    files: ['apps/a.test.ts', 'scripts/b.test.mjs'],
+    counts: { tests: 3, pass: 2, fail: 1 },
+  });
+});
+
+test('a completed test inside an interrupted file does not finish the file', (t) => {
+  const read = summary(t);
+  const log = [
+    'Verification start: apps/a.test.ts :: apps/a.test.ts',
+    'Verification complete: apps/a.test.ts :: one (passed)',
+    '✔ apps/a.test.ts (1ms)',
+  ];
+  assert.deepEqual(read(log.join('\n')).files, []);
+});
+
+test('paths outside the checkout stay out of published file lists', (t) => {
+  const read = summary(t);
+  const spec = [
+    '✔ /elsewhere/project/scripts/example.test.mjs (1ms)',
+    '✔ C:\\elsewhere\\apps\\private.test.ts (1ms)',
+    '✔ reads scripts/title.test.mjs (1ms)',
+    '✔ ./apps/valid.test.ts (1ms)',
+  ].join('\n');
+  assert.deepEqual(read(spec).files, ['apps/valid.test.ts']);
+  const log = [
+    'Verification complete: ../apps/outside.test.ts :: ../apps/outside.test.ts (passed)',
+    'Verification complete: scripts\\valid.test.mjs :: scripts\\valid.test.mjs (passed)',
+  ].join('\n');
+  assert.deepEqual(read(log).files, ['scripts/valid.test.mjs']);
+});
+
+test('a second summary cannot replace the first run in a release receipt', (t) => {
+  const read = summary(t);
+  const failed = 'ℹ tests 8\nℹ pass 7\nℹ fail 1\n';
+  const passed = 'ℹ tests 6\nℹ pass 6\nℹ fail 0\n';
+  for (const text of [failed + passed, passed + failed]) {
+    assert.throws(() => read(text), /one test run/);
+  }
+});

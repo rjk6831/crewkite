@@ -15,6 +15,7 @@ import {
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { _electron, expect as base, test } from '@playwright/test';
+import { missing } from '../apps/controller/src/chat/sandbox-test-support.ts';
 import {
   checkEnvironment,
   checkOwner,
@@ -91,6 +92,29 @@ const script: ChatScriptStep[][] = [
       chunks: ['The shop handles discounts.\n\n1. Prices\n2. Totals\n\n- Tests'],
     },
   ],
+  [
+    {
+      kind: 'text',
+      itemId: 'captain',
+      chunks: [
+        'One thread is quiet and has no open work.\n\n```json\n',
+        JSON.stringify({
+          suggestions: [
+            { kind: 'message', thread: 'T1', text: 'Name the limit.', why: 'It has no name yet.' },
+            {
+              kind: 'start',
+              project: 'P1',
+              title: 'Docs',
+              text: 'Write the docs.',
+              why: 'Next up.',
+            },
+          ],
+        }),
+        '\n```',
+      ],
+    },
+  ],
+  [{ kind: 'text', itemId: 'named', chunks: ['The limit has a name now.'] }],
   [
     { kind: 'tool', callId: 'status', toolKind: 'command', title: 'git status' },
     { kind: 'tool', callId: 'diff', toolKind: 'command', title: 'git diff', running: true },
@@ -331,6 +355,53 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
           await graphs.getByRole('button', { name: 'All graphs', exact: true }).click();
           await expect(open).toBeFocused();
         }
+      });
+      await test.step('landing starts off, and a level that merges saves only after a second yes', async () => {
+        await page.getByRole('tab', { name: 'Landing', exact: true }).click();
+        const level = (name: string) => page.getByRole('radio', { name: new RegExp(`^${name}`) });
+        const save = page.getByRole('button', { name: 'Save rules', exact: true });
+        await expect(level('Off')).toBeChecked();
+        await level('Open a pull request').check();
+        await page.getByRole('textbox', { name: /^Checks/ }).fill('node --test');
+        await save.click();
+        if (missing) {
+          // Its checks need the sandbox, so landing is not switched on without one.
+          await expect(page.getByRole('alert')).toContainText('and it does not hold here');
+          await page.getByRole('button', { name: 'Discard', exact: true }).click();
+          await expect(level('Off')).toBeChecked();
+          return;
+        }
+        await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
+        const elsewhere = page.getByText('This window did not start the controller', {
+          exact: false,
+        });
+        await expect(elsewhere).toHaveCount(0);
+        await level('Merge You approve').check();
+        await expect(elsewhere).toBeVisible();
+        await save.click();
+        await expect(page.getByRole('alert')).toContainText('only where a scanner reads each one');
+        const scanner = page.getByRole('textbox', { name: 'Scanner', exact: true });
+        await scanner.fill('/usr/bin/true');
+        await save.click();
+        const ask = page.getByRole('alertdialog', { name: /no person reads them first/ });
+        await expect(ask.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(ask).toHaveCount(0);
+        await expect(save).toBeFocused();
+        await expect(level('Merge You approve')).toBeChecked();
+        await expect(scanner).toHaveValue('/usr/bin/true');
+        await save.click();
+        await expect(ask.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+        await ask.getByRole('button', { name: 'Cancel', exact: true }).click();
+        // This journey started the controller itself, so the window has no secret to show it.
+        await save.click();
+        await ask.getByRole('button', { name: 'Let changes merge', exact: true }).click();
+        await expect(page.getByRole('alert')).toContainText('quit CrewKite, open it again');
+        await page.getByRole('button', { name: 'Discard', exact: true }).click();
+        await expect(level('Open a pull request')).toBeChecked();
+        await level('Off').check();
+        await save.click();
+        await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
       });
       await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
       await expect(message).toHaveValue(refused);
@@ -575,6 +646,81 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await page.reload();
       await page.getByRole('button', { name: new RegExp(`^${title} ?,`) }).click();
       await checkSize('16px', '20px');
+    });
+
+    await test.step('Captain stays hidden until it is on, and its message waits for a click', async () => {
+      const open = page.getByRole('button', { name: 'Captain', exact: true });
+      await expect(open).toHaveCount(0);
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await page.getByRole('tab', { name: 'App', exact: true }).click();
+      await page.getByRole('tab', { name: 'Captain', exact: true }).click();
+      const on = page.getByRole('switch', { name: 'Turn Captain on' });
+      await expect(on).toBeDisabled();
+      const card = page.getByRole('region', { name: 'Captain', exact: true });
+      await card.getByLabel('Provider and model').click();
+      await page.getByRole('option', { name: 'Scripted model B', exact: true }).click();
+      await on.click();
+      await page.getByLabel('New thread', { exact: true }).click();
+      await message.fill('Keep my draft.');
+      await open.click();
+      const board = page.getByRole('region', { name: 'Every project', exact: true });
+      await expect(board.getByText(title)).toBeVisible();
+      await page.getByRole('textbox', { name: 'Ask Captain' }).fill('Where does it stand?');
+      await page.getByRole('button', { name: 'Ask', exact: true }).click();
+      await expect(page.getByText('One thread is quiet and has no open work.')).toBeVisible();
+      const start = page.getByRole('button', { name: 'Open in New thread', exact: true });
+      const replace = page.getByRole('dialog', { name: 'Replace the unsent new-thread message?' });
+      await start.click();
+      await expect(replace).toBeVisible();
+      await replace.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(start).toBeVisible();
+      await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
+      await expect(message).toHaveValue('Keep my draft.');
+      await test.step('a file alone keeps the draft until I agree to replace it', async () => {
+        const file = join(home, 'draft.txt');
+        writeFileSync(file, 'Notes for this thread.');
+        // Hold the file reply as a slow drop would, without relying on disk speed.
+        await application?.evaluate(({ dialog, ipcMain }, path) => {
+          dialog.showOpenDialog = () =>
+            new Promise((resolve) => {
+              ipcMain.once('finish-draft-picker', () =>
+                resolve({ canceled: false, filePaths: [path] }),
+              );
+            });
+        }, file);
+        await message.fill('');
+        await page.getByRole('button', { name: 'Attach files', exact: true }).click();
+        await open.click();
+        await start.click();
+        await expect(page.getByText('Files are still loading. Try again shortly.')).toBeVisible();
+        await expect(start).toBeVisible();
+        await application?.evaluate(({ ipcMain }) => ipcMain.emit('finish-draft-picker'));
+        await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
+        const chip = page.getByRole('button', { name: 'Remove draft.txt', exact: true });
+        await expect(chip).toBeVisible();
+        await open.click();
+        await start.click();
+        await expect(replace).toBeVisible();
+        await replace.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(start).toBeVisible();
+        await page.getByRole('button', { name: 'Back to threads', exact: true }).click();
+        await expect(message).toHaveValue('');
+        await expect(chip).toBeVisible();
+      });
+      await open.click();
+      await start.click();
+      await replace.getByRole('button', { name: 'Replace', exact: true }).click();
+      await expect(message).toHaveValue('Write the docs.');
+      await expect(page.getByRole('button', { name: 'Remove draft.txt' })).toHaveCount(0);
+      await open.click();
+      await expect(page.getByText('Opened in New thread', { exact: true })).toBeVisible();
+      const suggestion = page.getByRole('region', { name: `Message to ${title}`, exact: true });
+      await suggestion.getByRole('textbox').fill('Name the limit, please.');
+      await suggestion.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect(suggestion.getByText('Sent', { exact: true })).toBeVisible();
+      await suggestion.getByRole('button', { name: 'Open thread', exact: true }).click();
+      await seen('Name the limit, please.');
+      await seen('The limit has a name now.');
     });
 
     const stopped = 'Stop at the ask';

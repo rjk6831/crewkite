@@ -40,14 +40,24 @@ export const bareRepository = (folder: string): boolean =>
 /**
  * The turn environment for a process that runs in a scratch copy: the source plus the ceiling. A
  * client runs Git in the copy as it starts, and Git would take its settings, with the programs
- * they name, from a copy laid out as a repository. Such a copy starts nothing.
+ * they name, from a copy laid out as a repository. Such a copy starts nothing. `none` is a path
+ * with nothing there. Git takes it for the repository, finds none and reads no `.git` that a
+ * program made in the copy, and no copy laid out as one.
  */
-export function withGitCeiling(environment: NodeJS.ProcessEnv, copy: string): NodeJS.ProcessEnv {
-  if (bareRepository(copy))
+export function withGitCeiling(
+  environment: NodeJS.ProcessEnv,
+  copy: string,
+  none?: string,
+): NodeJS.ProcessEnv {
+  if (!none && bareRepository(copy))
     throw new GitCeilingError(
       'The scratch copy has HEAD, objects and refs at its top, so Git would read it as a repository. Discard or rename one of them, then send again.',
     );
-  return { ...environment, GIT_CEILING_DIRECTORIES: gitCeiling(copy) };
+  return {
+    ...environment,
+    GIT_CEILING_DIRECTORIES: gitCeiling(copy),
+    ...(none ? { GIT_DIR: none } : {}),
+  };
 }
 
 /**

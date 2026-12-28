@@ -74,6 +74,14 @@ These stay out of the first build. Each one gets its own gates when I enable it:
 - A CI helper for user projects: inspect workflows, explain cost and coverage, propose a candidate patch on request
 - Platforms beyond macOS, each with its own writer qualification. Linux runs a chat preview in 0.1.0; Windows waits on the port of process groups, the control socket and the file trust checks
 
+## The 1.3.0 candidate
+
+The [1.1.4 release](releases.md#version-114) is the starting point. I am testing the changes planned for 1.2 and 1.3 together. [Upgrading](preview.md#upgrade-from-114) crosses three database versions. A saved thread must survive the move, and 1.1.4 must leave the newer home alone.
+
+[Captain](adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md) brings work from several projects onto one board. Suggestions wait for my click. [Landing](landing.md) gives a project rules for taking a change as far as a merge or deploy. Both start off.
+
+Before I rely on [a night pass](landing.md#at-night), I want to see the same rules hold across a controller restart. I also want to see a second change wait while the first breaks the base, and the project stay paused after a rollback. A simulated GitHub can show the order of those steps. A real merge and deploy still need a separate check.
+
 ## After 1.1.0
 
 The README lists these in rough order. Each gets its own ADR or amendment before it ships.
@@ -83,7 +91,6 @@ Pipeline and Fan-out review remain catalog previews. Pipeline needs fixed stages
 - Check the [Google API connection](providers.md#google-api-connection) on a paid project and qualify the full Anthropic model list. Version 1.1.0 supports free and paid projects. The [Mac check](releases.md#version-110) used a Free Tier project.
 - Grok Build is an optional provider beside Google. I use the client's own sign-in. CrewKite prefers `grok.com` and accepts `cached_token` when an older client offers it. Provider keys stay out of the child environment. Platform qualification remains open. [Grok setup](providers.md#grok-build) and [ADR 0082](adr/0082-read-the-grok-plan-as-a-preview.md) cover the plan reading.
 - The Windows port
-- CrewKite Captain, planned for 1.2. An orchestrator reports on the lanes of its own plan. With several projects in flight I still check each one and put the picture together by hand. Captain will be one thread that oversees all projects and running lanes, and coordinates work across them. It will be optional, with a choice of provider
 - Google, task writers, formatting and verification on Linux, with packaged installers
 - Large repository copy, comparison and acceptance off the controller's main thread; per-hunk review for large files through git's own diff
 - Project notes fetched on demand; routing that weighs context size beside allowance

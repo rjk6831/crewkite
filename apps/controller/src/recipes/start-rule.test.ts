@@ -1311,6 +1311,7 @@ function turnRun(
     })),
   });
   const notices: { kind: string; line: string }[] = [];
+  const spent: string[] = [];
   const refreshes: string[] = [];
   const observed: string[] = [];
   const tracker = new RunTracker({
@@ -1351,6 +1352,7 @@ function turnRun(
       projectPath: () => root,
     }),
     notice: (event) => notices.push({ kind: event.kind, line: event.line }),
+    budgetSpent: ({ line }) => spent.push(line),
     observe: (event) => {
       observed.push(event.kind);
       tracker.observe(event);
@@ -1504,6 +1506,7 @@ function turnRun(
     lines,
     run,
     notices,
+    spent,
     refreshes,
     observed,
     requests,
@@ -1584,6 +1587,8 @@ test('a scheduled turn does not start above its limit, and a manual run is never
   assert(lines.includes(moved), lines.join('\n'));
   assert(!lines.some((line) => /usage limit reached/.test(line)), lines.join('\n'));
   assert.deepEqual(scheduled.notices, [{ kind: 'limit', line: sliceStop }]);
+  // The plan moved to a provider with room, so only the slice that nobody took says its budget ended.
+  assert.deepEqual(scheduled.spent, [over]);
   assert.equal(scheduled.run().reason, sliceStop);
   // The run has failed. Running the slice again from the plan card is still held to the limit.
   const again = scheduled.act((effects) =>

@@ -57,6 +57,10 @@ The reason is the transport. The ACP agent owns its settings and reads them itse
 
 A turn that runs without the thread tools gets a packet that does not name them. The controller decides once per turn. The packet line, the MCP config handed to the client and the notice in the thread all follow that one answer.
 
+## Amendment, 2026-12-25
+
+The Decision says no tool writes. [Proposed ADR 0091](0091-run-the-nights-programs-in-one-sandbox.md) adds one that does. While I am away, a writing turn on Anthropic whose thread lets commands run also gets `run_command`. The controller runs the command in its sandbox and answers with text. Every other turn keeps the five reads. A turn without the tool hears that it has none if it calls it anyway.
+
 ## Amendment, 2026-12-26
 
 The amendment above keeps Google turns under the thread's permission policy. That holds only for what the agent asks. Its own settings can allow a command, an edit or a tool with no question, and it runs the hooks and starts the servers it finds in four folders at the top of the copy.

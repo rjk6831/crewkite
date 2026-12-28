@@ -17,7 +17,9 @@ import {
   canonicalJson,
   stageChecks as checksAtStage,
   commandWords,
+  MAX_SANDBOX_SITES,
   ProjectCommandPreviewSchema,
+  type SandboxedRun,
   type Task,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
@@ -32,6 +34,7 @@ import {
   startProjectCommand,
 } from '../commands/project-command.ts';
 import { type ExecutablePin, executablePin } from '../commands/task-operations.ts';
+import { type Confined, type Sandbox, sandboxFault } from '../host/sandbox.ts';
 import {
   hashCandidateFiles,
   inspectSource,
@@ -41,6 +44,7 @@ import {
 import { defaultSchedule, type Schedule } from '../host/worker.ts';
 import { createIds } from '../store/ids.ts';
 import type { LaunchIdentity, Store } from '../store/index.ts';
+import { ClientSettings, type Undone } from './client-settings.ts';
 import { fitBytes } from './local-tools.ts';
 import { treeDigest } from './plan-lanes.ts';
 import { oneLine, quoted } from './prompt.ts';
@@ -53,7 +57,9 @@ import { readableOutput, redactOutput } from './redact.ts';
 // before every run, and records the process in the operation journal like any project command.
 // A command the person adds cannot start a shell or a wrapper, run inline code or name a file
 // outside the scratch copy. Output lands in the artifact store. A check that changes the files
-// Accept would publish cannot pass.
+// Accept would publish cannot pass. While nobody is there, and in a project where changes land on
+// their own, a check runs in the sandbox with the copy, two folders of its own and the tools. One
+// that cannot run there does not run.
 
 export type DetectedCheck = Pick<
   ChatCheck,
@@ -109,6 +115,7 @@ const INLINE_FLAG = /^(--eval|--print)(=.*)?$|^-[a-zA-Z]*[ecpE][a-zA-Z]*$/;
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 export const ADDED_RULE =
   'Name a program on PATH and files inside the scratch copy. Shells, wrappers such as env, inline code such as node -e and paths outside the copy are refused.';
+const NO_SANDBOX = 'The checks run only in the sandbox now, and it does not hold here.';
 const UNCONFIRMED =
   'CrewKite could not confirm the process exited. It checks again before the next turn.';
 const AFTER_UNCONFIRMED =
@@ -500,7 +507,7 @@ export type ChecksOutcome = Readonly<{
   /** none: nothing is switched on. denied: the person did not allow the commands. */
   outcome: 'none' | 'denied' | 'passed' | 'failed' | 'stopped';
   runs: readonly ChatCheckRun[];
-  /** The message for a fix turn, or null when nothing failed. */
+  /** The message for a fix turn, or null when nothing failed that a fix could change. */
   brief: string | null;
   /** Structured failures let the plan size a repair after it chooses the fixer. */
   failures?: readonly Finished[];
@@ -526,7 +533,18 @@ export type ChecksHost = {
   /** Timers and the process runner. Tests replace them; the defaults are the real ones. */
   schedule?: Schedule;
   runner?: OwnedProjectCommandRunner;
+  /**
+   * The sandbox the project's next check has to run in. Null runs it with the person's own access.
+   */
+  sandbox?: (projectId: string) => ChecksSandbox | null;
+  /** The sandbox kept a check from these sites. */
+  refused?: (taskId: string, sites: readonly string[]) => void;
+  /** A check changed client settings of the copy or left links out of it, and they are undone. */
+  undone?: (taskId: string, what: Undone) => void;
 };
+
+/** `by` is missing where the controller has no sandbox. Nothing runs then. */
+export type ChecksSandbox = Readonly<{ sites: readonly string[]; by: Sandbox | undefined }>;
 
 type Entry = {
   taskId: string;
@@ -547,7 +565,8 @@ type Entry = {
   /** Called with each change to a run of this entry, inside the transaction that saves it. */
   saw?: (run: ChatCheckRun) => void;
 };
-type Finished = { run: ChatCheckRun; output: string; nonzeroExit: boolean };
+/** `unran` when the sandbox did not hold, so the check says nothing about the code. */
+type Finished = { run: ChatCheckRun; output: string; nonzeroExit: boolean; unran?: true };
 
 // A cut through a surrogate pair leaves half a character, which would show as U+FFFD. It goes.
 const clip = (text: string, characters: number) =>
@@ -562,8 +581,15 @@ async function* keeping(source: AsyncIterable<Uint8Array>, keep: (chunk: Uint8Ar
 }
 
 export function checkFixBrief(runs: readonly Finished[], evidenceBytes?: number): string {
-  const intro =
-    'The project checks failed in the scratch copy. Fix what they report, then say what you changed. Read a file before you change it. Do not edit the checks to make them pass.';
+  const sandbox = runs.find(({ run }) => run.sandbox)?.run.sandbox;
+  const intro = [
+    'The project checks failed in the scratch copy. Fix what they report, then say what you changed. Read a file before you change it. Do not edit the checks to make them pass.',
+    ...(sandbox
+      ? [
+          `They ran in a sandbox that has the copy and the tools, no keys and no network${sandbox.sites.length ? ` apart from ${sandbox.sites.join(', ')}` : ''}. Where a check failed only because of that, leave the code and the check as they are and say so.`,
+        ]
+      : []),
+  ].join(' ');
   if (evidenceBytes !== undefined) {
     const share = Math.floor(evidenceBytes / Math.max(1, runs.length)) - 2;
     const cut = '\n> [Earlier output omitted.]\n> ';
@@ -629,6 +655,11 @@ export class ThreadChecks {
   /** A run of this thread's own scratch copy is open. The thread takes no new turn meanwhile. */
   running(taskId: string): boolean {
     return [...this.entries].some((entry) => entry.taskId === taskId && !entry.combined);
+  }
+
+  /** A check, an Accept's checks or a plan's run is open in any thread. */
+  anyRunning(): boolean {
+    return this.entries.size > 0;
   }
 
   /** Any run of this thread is open, a plan's run of the merged copy too. */
@@ -982,9 +1013,16 @@ export class ThreadChecks {
       const runs = finished.map(({ run }) => run);
       if (entry.stopped || finished.some(({ run }) => run.status === 'stopped'))
         return { outcome: 'stopped', runs, brief: null };
-      return failed.length
-        ? { outcome: 'failed', runs, brief: checkFixBrief(failed), failures: failed }
-        : { outcome: 'passed', runs, brief: null };
+      // No fix of the code brings back a sandbox, so a fixer hears nothing of what it stopped.
+      const told = failed.filter(({ unran }) => !unran);
+      if (failed.length)
+        return {
+          outcome: 'failed',
+          runs,
+          brief: told.length ? checkFixBrief(told) : null,
+          failures: told,
+        };
+      return { outcome: 'passed', runs, brief: null };
     } finally {
       cancel?.();
       this.entries.delete(entry);
@@ -1030,16 +1068,39 @@ export class ThreadChecks {
       while (kept.length && (kept[0] & 0xc0) === 0x80) kept = kept.subarray(1);
     };
     const artifacts: Artifact[] = [];
+    const held = this.host.sandbox?.(task.projectId) ?? null;
+    let confined: Confined | null = null;
+    const inSandbox = (): { sandbox?: SandboxedRun } =>
+      held && confined
+        ? {
+            sandbox: {
+              sites: [...held.sites],
+              refused: confined
+                .refused()
+                .slice(0, MAX_SANDBOX_SITES)
+                .map((site) => site.slice(0, 253)),
+            },
+          }
+        : {};
     const end = (patch: Partial<ChatCheckRun>, nonzeroExit = false): Finished => {
       const output = readableOutput(kept.toString('utf8')).trimEnd();
+      const { sandbox } = inSandbox();
+      const refused = sandbox?.refused ?? [];
       const done: ChatCheckRun = {
         ...run,
         ...(copy ? { copy } : {}),
+        ...(sandbox ? { sandbox } : {}),
         durationMs: Math.round(performance.now() - began),
         tail: clip(output, CHECK_TAIL_CHARACTERS),
         ...patch,
       };
+      if (done.status === 'failed' && refused.length)
+        done.reason = clipText(
+          `${done.reason ?? 'It failed.'} The sandbox kept it from ${refused.join(', ')}.`,
+          300,
+        );
       this.save(task.id, done, entry);
+      if (refused.length) this.host.refused?.(task.id, refused);
       return { run: done, output, nonzeroExit };
     };
     if (entry.expired) return end({ status: 'failed', reason: over });
@@ -1057,12 +1118,41 @@ export class ThreadChecks {
     } catch {
       return end({ status: 'failed', reason: `Could not find ${words[0]} on this computer.` });
     }
+    if (held) {
+      const problem = await sandboxFault(held.by);
+      if (problem) {
+        const reason = clipText(`${NO_SANDBOX} ${problem}`, 300);
+        return { ...end({ status: 'failed', reason }), unran: true };
+      }
+    }
     // What Accept would publish from the copy, read before the check starts and again after it
     // ends. A check that changes it cannot pass, whatever its exit code.
     let changes: ReturnType<typeof watchCopy>;
+    // In the sandbox a check changes no file that a provider's client or Git runs outside it.
+    let settings: ClientSettings | null = null;
+    const putBack = () => {
+      const kept = settings;
+      settings = null;
+      try {
+        if (kept) this.host.undone?.(task.id, kept.release());
+      } catch (error) {
+        kept?.leave();
+        throw error;
+      }
+    };
     try {
+      const copy = directory ?? scratch;
+      const kept = new ClientSettings(copy, {
+        shows: held?.by?.reader(process.env.PATH ?? '') ?? (() => false),
+        own: [],
+      });
+      this.host.undone?.(task.id, held ? kept.hold() : ClientSettings.recover(copy));
+      if (held) settings = kept;
       changes = watchCopy(root, thread.base, directory ?? scratch);
     } catch {
+      try {
+        putBack();
+      } catch {}
       return end({
         status: 'failed',
         reason: 'CrewKite could not read the copy.',
@@ -1078,6 +1168,15 @@ export class ThreadChecks {
       const home = join(this.host.home, 'operations', operationId);
       mkdirSync(join(home, 'environment'), { recursive: true, mode: 0o700 });
       mkdirSync(join(home, 'temporary'), { recursive: true, mode: 0o700 });
+      if (held?.by)
+        confined = await held.by.confine(pin.path, [...pin.before, ...words.slice(1)], {
+          cwd: where,
+          write: [where, join(home, 'environment'), join(home, 'temporary')],
+          guarded: new ClientSettings(where).paths(),
+          path: process.env.PATH ?? '',
+          sites: held.sites,
+          temporary: join(home, 'temporary'),
+        });
       const repositoryRoot = realpathSync(root);
       preview = ProjectCommandPreviewSchema.parse({
         version: 1,
@@ -1120,17 +1219,22 @@ export class ThreadChecks {
         () => this.host.store.put('artifact', definition.id, 0, definition),
       );
     } catch (error) {
-      return end({
+      const failed = end({
         status: 'failed',
         reason: error instanceof Error ? error.message.slice(0, 300) : 'The check could not start.',
       });
+      confined?.done();
+      try {
+        putBack();
+      } catch {}
+      return failed;
     }
 
     this.ops.add(operationId);
     liveOperations.add(operationId);
     copy = { base: thread.base, tree: changes.tree };
     // Saved now as well, so a run a restart cuts short still names the copy it ran on.
-    this.save(task.id, { ...run, copy }, entry);
+    this.save(task.id, { ...run, copy, ...inSandbox() }, entry);
     const named = (hash: string | undefined) =>
       artifacts.find((value) => value.hash === hash) ?? null;
     const brief = (artifact: Artifact | null) =>
@@ -1160,7 +1264,11 @@ export class ThreadChecks {
       };
       const execution = startProjectCommand(request, {
         runner:
-          this.host.runner ?? createOwnedProjectCommandRunner({ deadlineMs: preview.deadlineMs }),
+          this.host.runner ??
+          createOwnedProjectCommandRunner({
+            deadlineMs: preview.deadlineMs,
+            ...(confined ? { through: confined } : {}),
+          }),
         lifecycle: {
           intent: () => {
             this.journal.phase(operationId, 'command', 'intent', null);
@@ -1237,6 +1345,7 @@ export class ThreadChecks {
           ? { outcome: 'applied' }
           : { outcome: 'blocked', reason: result.reason },
       );
+      putBack();
       const changed = changes();
       // The gate's total stopped this run, and that is a failure the fixer may see. Only the
       // person's own stop reads as stopped.
@@ -1289,11 +1398,16 @@ export class ThreadChecks {
         this.host.holdOwnership(task.id);
         return end({ status: 'unknown', reason: UNCONFIRMED });
       }
+      try {
+        putBack();
+      } catch {}
       return end({
         status: 'failed',
         reason: error instanceof Error ? error.message.slice(0, 300) : 'The check could not run.',
       });
     } finally {
+      settings?.leave();
+      confined?.done();
       this.ops.delete(operationId);
       liveOperations.delete(operationId);
     }

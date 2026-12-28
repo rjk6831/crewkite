@@ -7,15 +7,20 @@ import {
   MAX_AWAY_LINES,
   MAX_AWAY_MS,
   MAX_CARRY_ONS,
+  MAX_PASS_PROJECTS,
+  type SandboxLimits,
 } from '@crewkite/contracts';
 import { noticeLine, oneLine, type WebhookNotice } from '../notices/webhook.ts';
 import type { Store } from '../store/index.ts';
 import { chatFailure, type PolicyLimit } from './adapter.ts';
+import { HELD_NAMES, type Undone } from './client-settings.ts';
 
 export type AwayDeps = {
   store: Pick<Store, 'away' | 'setAway' | 'transaction' | 'inTransaction' | 'get'>;
   now: () => string;
 };
+
+const PATHS_NAMED = 8;
 
 /** What a restart cut off in one thread. */
 export type CutOff = Pick<AwayCarry, 'what' | 'turnId' | 'step' | 'slice'>;
@@ -42,13 +47,36 @@ export type HeldAtNight = { message: string; next: string };
 export const heldFailure = ({ message, next }: HeldAtNight): ChatFailure =>
   chatFailure({ stage: 'launch', kind: 'held', message, nextAction: next });
 
-/** What a turn's framing says while the person is away. */
-export const awayContext = (confined: boolean) =>
-  `The person is away and cannot answer questions. CrewKite refuses at once whatever the permissions of this thread do not cover. ${
-    confined
+/**
+ * How a turn runs commands while the person is away: in the client's own sandbox, or in CrewKite's
+ * through the tool named here. Null when it runs none.
+ */
+export type AwayCommands = 'client' | Readonly<{ tool: string; sites: readonly string[] }> | null;
+
+const commandsLine = (commands: AwayCommands) =>
+  commands === null
+    ? 'It also refuses commands, apart from some that only read, so edit with the file tools and leave the tests to the checks CrewKite runs after your reply.'
+    : commands === 'client'
       ? 'Commands run in a sandbox with no network, and one the sandbox stops cannot be allowed.'
-      : 'It also refuses commands, apart from some that only read, so edit with the file tools and leave the tests to the checks CrewKite runs after your reply.'
-  } Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.`;
+      : `Run commands with the tool ${commands.tool}. It runs them in a sandbox that has the copy and the tools, no keys and no network${commands.sites.length ? ` apart from ${commands.sites.join(', ')}` : ''}, and one the sandbox stops cannot be allowed.`;
+
+/** What a turn's framing says while the person is away. */
+export const awayContext = (commands: AwayCommands) =>
+  `The person is away and cannot answer questions. CrewKite refuses at once whatever the permissions of this thread do not cover. ${commandsLine(commands)} Leave ${HELD_NAMES} at the top of the copy as they are, since CrewKite puts back any change to them. Do not ask for the same thing twice. Do what you can without it, and end your reply with what was refused and what is left to do.`;
+
+const namedPaths = (paths: readonly string[]) =>
+  `${paths.slice(0, PATHS_NAMED).join(', ')}${paths.length > PATHS_NAMED ? ` and ${paths.length - PATHS_NAMED} more` : ''}`;
+
+/** What a program changed that CrewKite undid, or null when it undid nothing. */
+export const undoneLine = ({ settings, links }: Undone) =>
+  [
+    settings.length &&
+      `CrewKite put back ${namedPaths(settings)}. A provider's client or Git could run what these files say outside the sandbox, so they stay as they were.`,
+    links.length &&
+      `CrewKite removed ${links.length === 1 ? 'the link' : 'the links'} ${namedPaths(links)}. A link out of the copy could lead a provider's client to files the sandbox hides.`,
+  ]
+    .filter(Boolean)
+    .join(' ') || null;
 
 /**
  * What stays allowed without a question while the person is away. A client with no sandbox runs a
@@ -82,9 +110,10 @@ export class Away {
 
   /**
    * Starts a time away, moves its end or ends it. Runs in the command's transaction. Returns the
-   * reason when the time is not one it takes.
+   * reason when the time is not one it takes. A time away that starts keeps the project's checks in
+   * the sandbox unless the person said otherwise, and one that runs keeps what it has.
    */
-  set(until: string | null): string | null {
+  set(until: string | null, sandbox?: SandboxLimits | null): string | null {
     const now = this.deps.now();
     const current = this.current();
     if (until === null) {
@@ -96,7 +125,7 @@ export class Away {
     if (left > MAX_AWAY_MS) return 'Pick a time in the next 24 hours.';
     this.deps.store.setAway(
       current
-        ? { ...current, until }
+        ? { ...current, until, sandbox: sandbox === undefined ? current.sandbox : sandbox }
         : {
             since: now,
             until,
@@ -107,6 +136,8 @@ export class Away {
             moreEvents: 0,
             restarts: 0,
             carried: [],
+            sandbox: sandbox === undefined ? { sites: [] } : sandbox,
+            nightPass: [],
           },
     );
     return null;
@@ -134,6 +165,14 @@ export class Away {
     });
   }
 
+  /** Keeps what a program changed in a thread's copy and CrewKite undid. */
+  undone(taskId: string, { settings, links }: Undone): void {
+    for (const path of settings.slice(0, PATHS_NAMED))
+      this.refused(taskId, 'edit', `Change ${path}`);
+    for (const path of links.slice(0, PATHS_NAMED))
+      this.refused(taskId, 'edit', `Link ${path} to a place outside the copy`);
+  }
+
   /**
    * Keeps the last thing that happened in a thread, or to a loop, which has a name and no thread.
    * One already named moves to the end.
@@ -150,6 +189,14 @@ export class Away {
       const entry = { taskId, title, at: this.deps.now(), event: notice.kind, line };
       return { ...record, events: [...events, entry] };
     });
+  }
+
+  /** Keeps the names of the projects where a night pass lets changes land. */
+  passOpened(projects: string[]): void {
+    this.write((record) => ({
+      ...record,
+      nightPass: [...new Set([...record.nightPass, ...projects])].slice(0, MAX_PASS_PROJECTS),
+    }));
   }
 
   /** CrewKite started again. */

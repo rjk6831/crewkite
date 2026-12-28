@@ -8,7 +8,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -50,18 +50,33 @@ function migrations(root) {
   return { count: files.length, latest: files.at(-1) ?? null };
 }
 
-// The spec reporter prints one line per test file and a summary block. Paths under the repository
-// are kept relative so the manifest does not carry a home directory.
+// The runner repeats the file name on the event that closes the whole file. Individual tests
+// also emit completion events, and any test can have a file name as its title in the spec report.
 function testSummary(text, root) {
-  const files = [...text.matchAll(/^\S+ (\S+\.test\.(?:ts|mjs)) \(/gmu)].map(([, file]) =>
-    (file.startsWith(`${root}${sep}`) ? file.slice(root.length + 1) : file).replaceAll('\\', '/'),
-  );
+  const files = new Set();
+  const prefix = `${root.replaceAll('\\', '/')}/`;
   const counts = {};
-  for (const [, key, value] of text.matchAll(
-    /^ℹ (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gmu,
-  ))
+  const hasProgress = /^Verification (?:start|complete): /m.test(text);
+  const pattern = hasProgress
+    ? /^Verification complete: (.+?\.test\.(?:ts|mjs)) :: \1 \((?:passed|failed)\)(?: |$)/
+    : /^[✔✖﹣] (.+?\.test\.(?:ts|mjs)) \(/u;
+  for (const line of text.split(/\r?\n/)) {
+    const file = pattern.exec(line.replaceAll('\\', '/'))?.[1];
+    if (file) {
+      const name = (file.startsWith(prefix) ? file.slice(prefix.length) : file).replace(
+        /^\.\//,
+        '',
+      );
+      if (/^(apps|packages|scripts)\//.test(name) && !name.split('/').includes('..'))
+        files.add(name);
+    }
+    const summary = /^ℹ (tests|pass|fail|cancelled|skipped|todo) (\d+)$/u.exec(line);
+    if (!summary) continue;
+    const [, key, value] = summary;
+    if (Object.hasOwn(counts, key)) throw new Error('Use one test run per release manifest.');
     counts[key] = Number(value);
-  return { files: [...new Set(files)], counts };
+  }
+  return { files: [...files], counts };
 }
 
 function artifactChecksums(dir) {

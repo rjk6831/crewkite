@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { type ChildProcessWithoutNullStreams, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -1024,6 +1025,7 @@ const lastLooks = [
   {
     name: 'a stream that is still open after the last look stays unknown',
     leaves: true,
+    atExit: 'answer',
     reason: 'ownership',
   },
   {
@@ -1036,6 +1038,7 @@ const lastLooks = [
   name: string;
   held?: 'check';
   last?: string;
+  atExit?: string;
   finished?: true;
   record?: 'fails';
   ends?: false;
@@ -1060,10 +1063,15 @@ for (const row of lastLooks)
     const features = ['plugins', 'remote_plugin', 'apps', 'hooks', 'multi_agent']
       .map((name) => `${name} stable false`)
       .join('\n');
-    // The helper leaves the program's group and keeps its output open.
-    const program = `setTimeout(()=>process.exit(1),${PROGRAM_MS});process.on('SIGTERM',()=>{require('node:fs').writeSync(1,${JSON.stringify(row.last ?? '')});process.exit(0)});${
+    // Separate a confirmed stop from a write at exit with stdout still open at the last look.
+    const reply = row.last
+      ? `process.stdin.once('data',()=>process.stdout.write(${JSON.stringify(row.last)}));`
+      : '';
+    // A write at exit can leave just stdout open after the group is gone.
+    const helperError = row.atExit ? 'ignore' : 'inherit';
+    const program = `setTimeout(()=>process.exit(1),${PROGRAM_MS});process.on('SIGTERM',()=>{require('node:fs').writeSync(1,${JSON.stringify(row.atExit ?? '')});process.exit(0)});${reply}${
       row.leaves
-        ? `const helper=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},${PROGRAM_MS})'],{detached:true,stdio:['ignore','inherit','inherit']});require('node:fs').writeFileSync('helper',String(helper.pid));`
+        ? `const helper=require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},${PROGRAM_MS})'],{detached:true,stdio:['ignore','inherit','${helperError}']});require('node:fs').writeFileSync('helper',String(helper.pid));`
         : ''
     }process.stdout.write('ready')`;
     const rows: Array<{ milliseconds: number; work: () => void; live: boolean }> = [];
@@ -1209,6 +1217,7 @@ for (const row of lastLooks)
       },
       () => ({
         next: () => null,
+        interrupt: () => (row.last ? Buffer.from('stop') : null),
         push: () => {
           reads++;
           ready.resolve();
@@ -1225,7 +1234,19 @@ for (const row of lastLooks)
     );
     await waitFor('The start', ready.promise);
     await nextTurn();
-    if (row.finished) fire(250);
+    let output = '';
+    if (row.atExit) {
+      assert(child);
+      child.stdout.on('data', (bytes: Buffer) => {
+        output += bytes.toString();
+      });
+    }
+    if (row.last) {
+      assert(child);
+      const answer = once(child.stdout, 'data');
+      handle.stop();
+      await waitFor('The late answer', answer);
+    } else if (row.finished) fire(250);
     else handle.stop();
     holding = true;
     clock = 2000;
@@ -1246,6 +1267,7 @@ for (const row of lastLooks)
     assert.equal(result.quiescent, reason !== 'ownership');
     assert.equal(result.metadata, null);
     assert.equal(reads, 1);
+    if (row.last) assert.equal(result.stdoutBytes, Buffer.byteLength(`ready${row.last}`));
     assert.deepEqual(recorded, reason === 'ownership' ? [0] : [0, 1]);
     assert.equal(
       rows.some((value) => value.live),
@@ -1255,6 +1277,8 @@ for (const row of lastLooks)
     if (row.leaves) {
       endHelper();
       await waitFor('The close', Promise.all(programs.map((value) => value.closed)));
+      if (row.atExit) assert.equal(output, row.atExit);
+      assert.equal(reads, 1);
       assert.deepEqual(await handle.result, result, 'a later close cannot heal a result');
     }
   });

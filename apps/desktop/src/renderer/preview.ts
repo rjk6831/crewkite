@@ -20,8 +20,15 @@ import {
 import { CREWKITE_VERSION } from '@crewkite/contracts/version';
 import { createDemoFixtures, createTestIds, DEMO_TIME } from '@crewkite/testkit';
 import { externalLink } from '../shared/external-link.ts';
-import { awayPreview, fileAsksPreview } from './away/preview-away.ts';
+import {
+  awayChangesPreview,
+  awayPreview,
+  fileAsksPreview,
+  nightPassPreview,
+} from './away/preview-away.ts';
+import { captainPreview } from './captain/preview-captain.ts';
 import { designPreview } from './design/preview-design.ts';
+import { landingPreview } from './landing/preview-landing.ts';
 import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
 import { settingsPreview } from './settings/preview-data.ts';
@@ -376,6 +383,11 @@ export function createPreviewSource(): DesktopSource {
     scripts.get(fixtures.task.id)?.patch({ openPushes });
     return { outcome: 'applied' };
   }
+  // A captain- state, such as ?preview=1&state=captain-answer, turns Captain on over four projects.
+  // Every other state answers Captain as off.
+  const captain = captainPreview(named, DEMO_TIME, state, (turnId) =>
+    emit('captain.changed', { turnId }, fixtures.task),
+  );
   // A recipes- state, such as ?preview=1&state=recipes-schedule, answers the Recipes page.
   const recipes = recipesPreview(
     new URLSearchParams(window.location.search).get('state'),
@@ -393,6 +405,11 @@ export function createPreviewSource(): DesktopSource {
   const rules = rulesPreview(named);
   const setup = setupThread(named);
   const usage = usageStopsPreview(named, fixtures.task.id);
+  const landing = landingPreview(
+    named,
+    { taskId: fixtures.task.id, projectId: fixtures.task.projectId },
+    DEMO_TIME,
+  );
   function chatCommand(name: string, payload: Record<string, unknown>): CommandResult | null {
     if (!chatCommands.has(name)) return null;
     // The catalog read has no task, and the scripted thread answers it for the demo task.
@@ -429,11 +446,13 @@ export function createPreviewSource(): DesktopSource {
       if (taskId === fixtures.task.id && connections.thread) script.patch(connections.thread);
       if (taskId === fixtures.task.id && setup) script.patch(setup);
       if (taskId === fixtures.task.id && usage.thread) script.patch(usage.thread);
+      if (taskId === fixtures.task.id && landing.thread) script.patch(landing.thread);
     }
     return script.command(name, payload);
   }
   let webhookAddress: string | null = null;
   let awayRecord: AwayRecord | null = awayPreview(named, fixtures.task.id);
+  const nightPass = nightPassPreview(named, fixtures.task.projectId, () => awayRecord);
   async function command(input: DesktopCommand): Promise<CommandResult> {
     // ?preview=1&state=changes-folder-gone answers the Changes read as the controller does when
     // the project folder was deleted.
@@ -443,11 +462,24 @@ export function createPreviewSource(): DesktopSource {
         reason: 'project-folder-unavailable',
         next: 'The project folder cannot be read. Restore the folder at /Users/demo/projects/demo-shop, then read Changes again.',
       };
+    const captained = captain.command(
+      (input as { command: string }).command,
+      input.payload as Record<string, unknown>,
+    );
+    if (captained) return captained;
     const designed = design.command(
       (input as { command: string }).command,
       input.payload as Record<string, unknown>,
     );
     if (designed) return designed;
+    const passed = nightPass.command((input as { command: string }).command, input.payload);
+    if (passed) return passed;
+    const landed = landing.command(
+      (input as { command: string }).command,
+      input.payload as Record<string, unknown>,
+      (thread) => scripts.get(fixtures.task.id)?.patch(thread),
+    );
+    if (landed) return landed;
     const recipe = recipes.command(
       (input as { command: string }).command,
       input.payload as Record<string, unknown>,
@@ -546,6 +578,7 @@ export function createPreviewSource(): DesktopSource {
             record: awayRecord,
             work: { running: 2, asking: 1, next: null },
             fileAsks: awayRecord ? [] : fileAsksPreview(fixtures.task.id),
+            ...awayChangesPreview(named),
           },
         };
       case 'SetAway': {
@@ -563,6 +596,8 @@ export function createPreviewSource(): DesktopSource {
             moreEvents: 0,
             restarts: 0,
             carried: [],
+            nightPass: [],
+            sandbox: input.payload.sandbox === null ? null : { sites: [] },
           };
         return { outcome: 'applied' };
       }

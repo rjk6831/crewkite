@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { AwayRead } from '@crewkite/contracts';
+import { type AwayRead, NO_AWAY_CHANGES } from '@crewkite/contracts';
 import { NightWatch, Revivals } from './night.ts';
 
 const START = Date.parse('2026-12-25T22:00:00.000Z');
@@ -23,8 +23,11 @@ const read = (row: {
     moreEvents: 0,
     restarts: 0,
     carried: [],
+    nightPass: [],
+    sandbox: { sites: [] },
   },
   work: { running: row.running ?? 0, asking: 0, next: row.next == null ? null : at(row.next) },
+  ...NO_AWAY_CHANGES,
 });
 
 function watch(first: AwayRead | null) {

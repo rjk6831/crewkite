@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -1033,6 +1041,46 @@ test('a command the local model runs holds Git to the scratch copy', {
       event.type === 'tool.output' ? [event.chunk] : [],
     );
     assert(output.join('').includes(`<${realpathSync.native(root)}>`), output.join(''));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('at night a command goes to the sandbox with no question, and never to a shell here', async () => {
+  const { root, scratch, clock, request } = fixture();
+  try {
+    const { model, calls } = fakeModel(
+      [
+        { steps: [{ call: 'run', args: { command: 'echo > here' } }], stats: {} },
+        { steps: [{ text: 'Seen.' }], stats: {} },
+      ],
+      clock,
+    );
+    const asked: unknown[] = [];
+    const sandboxed: ChatTurnRequest['sandboxed'] = async (...call) => {
+      asked.push(call);
+      return { ok: false, text: 'exit 1\nno such file' };
+    };
+    const turn = start(model, 8192, request(0, { sandboxed }));
+    await turn.handle.result;
+    assert.deepEqual(asked, [
+      ['echo > here', { characters: 64 * 1024, lines: 60 }, calls[0].signal],
+    ]);
+    const run = calls[0].tools.find((tool) => tool.name === 'run');
+    for (const text of [calls[0].chat[0].content, run?.description]) {
+      assert.match(text ?? '', /540 seconds/);
+      assert.doesNotMatch(text ?? '', /120 seconds?|approves each command|declines a call/);
+    }
+    assert.equal(existsSync(join(scratch, 'here')), false);
+    const seen = turn.events.filter(({ type }) => /^(tool|permission)/.test(type));
+    assert.deepEqual(
+      seen.map((event) => event.type),
+      ['tool.started', 'tool.output', 'tool.completed'],
+    );
+    assert.deepEqual(
+      turn.events.flatMap((event) => (event.type === 'tool.output' ? [event.chunk] : [])),
+      ['exit 1\nno such file'],
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

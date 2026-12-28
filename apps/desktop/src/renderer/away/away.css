@@ -35,6 +35,74 @@
 .aw-controls .button {
   margin-left: auto;
 }
+.aw-sandbox {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-9);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.aw-controls .aw-sites {
+  flex: 1 1 320px;
+}
+.aw-sandbox input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  font-size: 12px;
+}
+.aw-sandbox p {
+  flex: 1 0 100%;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.aw-pass {
+  display: grid;
+  flex: 1 0 100%;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-6) 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.aw-pass legend {
+  float: left;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.aw-pass p,
+.aw-choice > span {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.aw-pass-open {
+  flex: 1 0 100%;
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--border);
+}
+.aw-choice {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+.aw-choice > span,
+.aw-choice > .aw-loop {
+  margin-left: var(--space-12);
+}
+.aw-choice > .aw-back {
+  margin-left: calc(2 * var(--space-12));
+}
+.aw-leave > .st-error {
+  margin-top: var(--space-6);
+}
 .aw-asks {
   margin-top: var(--space-6);
   font-size: 12px;
@@ -51,7 +119,16 @@
   line-height: 1.5;
   list-style: none;
 }
+.aw-report {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+  font-size: 12px;
+}
 .aw-summary {
+  flex: 1 1 280px;
   font-size: 14px;
   line-height: 1.5;
 }
@@ -116,6 +193,10 @@
   color: var(--text-muted);
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+.aw-row p.aw-stop {
+  margin-top: 0;
+  color: var(--text);
 }
 .aw-row time {
   color: var(--text-dim);

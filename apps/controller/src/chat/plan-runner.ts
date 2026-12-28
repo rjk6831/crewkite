@@ -46,6 +46,7 @@ import {
 import { hashCanonical } from '@crewkite/contracts/hash';
 import { z } from 'zod';
 import type { CandidateHash } from '../host/source.ts';
+import { type FileWait, waitLine } from '../landing/files.ts';
 import { localEvidenceBytes } from '../providers/local/budget.ts';
 import { isLocalFitFailure } from '../providers/local/chat.ts';
 import {
@@ -71,6 +72,7 @@ import {
   type AssignedRoute,
   assignPlan,
   budgetHeld,
+  budgetOut,
   doneWhenProblem,
   graphMissing,
   hasPlanBlock,
@@ -365,6 +367,10 @@ export type PlanHost = {
    * plan on such a thread is a report plan. The one answer every report rule reads.
    */
   reportThread?: (taskId: string) => ReportThread | null;
+  /** A budget holds a slice, and the slice does not move to another provider. */
+  budgetSpent?: (taskId: string, line: string) => void;
+  /** The change that has to end before a part of the thread's plan writes `files`. */
+  filesHeld?: (taskId: string, files: readonly string[] | null) => FileWait | null;
   /**
    * The line of a turn a schedule's limit or the time away kept back unsent, or undefined. The
    * stop it causes carries that line, since the provider never saw the turn.
@@ -548,6 +554,8 @@ export class PlanRunner {
   private readonly limits = new Map<string, Map<number, SliceLimits>>();
   /** The model and effort a Retry picked for a slice, by task and slice, until the slice starts. */
   private readonly retried = new Map<string, ChatModelSelection>();
+  /** The thread each waiting slice was told of, by task and slice, so it hears of it once. */
+  private readonly waitsFor = new Map<string, string>();
   /**
    * The recipe of each thread's running plan, as it stood when the plan started, so a recipe
    * forgotten meanwhile changes no plan halfway through. The crew is read live: a person may swap
@@ -2094,7 +2102,7 @@ export class PlanRunner {
     );
     for (const slice of this.stopDrained.has(task.id)
       ? []
-      : readySlices(thread.plan, busy, routeOf)) {
+      : readySlices(thread.plan, busy, routeOf, (slice) => this.waitsForFiles(task, slice))) {
       thread = this.startSlice(task, thread, slice, effects);
       if (thread.plan?.phase !== 'running') return;
     }
@@ -2118,6 +2126,36 @@ export class PlanRunner {
     this.ended(task, 'paused', text);
   }
 
+  /** The files a slice's brief names, or those of every slice that writes. Null when one names none. */
+  names(taskId: string, id?: number): string[] | null {
+    const { plan } = this.host.thread(taskId);
+    const parts = plan && this.source(taskId, plan)?.slices;
+    const writes = parts?.filter((part) => !part.readOnly && (id ?? part.id) === part.id);
+    return writes?.length && writes.every(({ files }) => files.length)
+      ? writes.flatMap(({ files }) => files)
+      : null;
+  }
+
+  /**
+   * Whether another change of the project holds a file this slice would write. The slice stays
+   * queued, and the thread hears once which change it waits for. `wake` looks again when one ends.
+   */
+  private waitsForFiles(task: Task, slice: Slice): boolean {
+    const key = `${task.id}:${slice.id}`;
+    const held = slice.readOnly
+      ? null
+      : this.host.filesHeld?.(task.id, this.names(task.id, slice.id));
+    if (!held) {
+      this.waitsFor.delete(key);
+      return false;
+    }
+    if (this.waitsFor.get(key) !== held.taskId) {
+      this.waitsFor.set(key, held.taskId);
+      this.host.line(task, `Slice ${slice.id} waits. ${waitLine(held)}`);
+    }
+    return true;
+  }
+
   /**
    * Why a slice with no assignment stops the plan. A crew member whose assigned API connection is
    * out of budget holds it (ADR 0076). That is read from the budget as it stands, so the line
@@ -2133,7 +2171,9 @@ export class PlanRunner {
       ...(fixer ? [fixer] : []),
     ]) {
       const refusal = this.host.assigned?.(task.id, family, role)?.refusal;
-      if (refusal) return budgetHeld(slice.id, family, refusal);
+      if (!refusal) continue;
+      this.host.budgetSpent?.(task.id, `${budgetOut(family, refusal)}.`);
+      return budgetHeld(slice.id, family, refusal);
     }
     return `slice ${slice.id} has no family to run on`;
   }
@@ -3134,6 +3174,10 @@ export class PlanRunner {
       const writer = step === 'fix' && slice.turnId ? this.host.turn(slice.turnId) : undefined;
       const declared = verdict?.doneWhen ?? [];
       const failures = outcome.failures ?? [];
+      if (outcome.brief === null) {
+        const reason = outcome.runs.find((run) => run.status === 'failed')?.reason ?? '';
+        return fail(`${failed} did not run. ${reason} Run slice ${id} again from the plan card`);
+      }
       if (
         writer &&
         failures.some(({ run }) => declared.some(({ checkId }) => checkId === run.checkId)) &&

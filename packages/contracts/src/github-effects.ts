@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { AcceptChatChangesPayloadSchema } from './chat.ts';
+import { LandingIdSchema } from './chat-landing.ts';
 
 // Commit and branch policy per repository, and every write CrewKite makes to a GitHub remote. A
 // write starts as a proposal the person reads, needs their confirmation before it is sent, and is
-// journaled before and after. When the result is unknown, a read of the remote settles it; nothing
+// journaled before and after. A landing under the person's policy confirms its own. When the result is unknown, a read of the remote settles it; nothing
 // sends the same write again on a guess.
 
 const id = (prefix: string) =>
@@ -132,6 +133,7 @@ export const RemoteEffectKindSchema = z.enum([
   'review-reply',
   'rerun',
   'merge',
+  'dispatch',
 ]);
 export type RemoteEffectKind = z.infer<typeof RemoteEffectKindSchema>;
 /**
@@ -193,6 +195,11 @@ export const RemoteEffectRequestSchema = z.discriminatedUnion('kind', [
     method: MergeMethodSchema,
     expectedHead: objectId,
   }),
+  /** Starts one workflow on the base branch, for the commit a merge just put there. */
+  z.strictObject({
+    kind: z.literal('dispatch'),
+    workflow: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$/),
+  }),
 ]);
 export type RemoteEffectRequest = z.infer<typeof RemoteEffectRequestSchema>;
 
@@ -205,12 +212,13 @@ export const RemoteEffectTargetSchema = z.strictObject({
 });
 export type RemoteEffectTarget = z.infer<typeof RemoteEffectTargetSchema>;
 
-/** States that exist only after the person confirmed. Refused and cancelled can come either side. */
+/** States that exist only after a confirmation. Refused and cancelled can come either side. */
 const confirmedStates: readonly RemoteEffectState[] = ['confirmed', 'sent', 'applied', 'unknown'];
 
 /**
  * Each write names exactly what it acts on. A push names the branch and pushes the commit it names
- * as its head. A new pull request names its head branch, base and head commit. Every other write
+ * as its head. A new pull request names its head branch, base and head commit. A dispatch names the
+ * branch the workflow runs on and the commit that branch must hold. Every other write
  * names the pull request and the head it saw, and a merge merges only that head.
  */
 function targetFits(target: RemoteEffectTarget, request: RemoteEffectRequest): boolean {
@@ -221,6 +229,8 @@ function targetFits(target: RemoteEffectTarget, request: RemoteEffectRequest): b
       return target.branch !== null && target.baseRef !== null && target.headSha !== null;
     case 'merge':
       return target.pr !== null && target.headSha === request.expectedHead;
+    case 'dispatch':
+      return target.baseRef !== null && target.headSha !== null;
     default:
       return target.pr !== null && target.headSha !== null;
   }
@@ -252,7 +262,16 @@ export const RemoteEffectSchema = z
     state: RemoteEffectStateSchema,
     target: RemoteEffectTargetSchema,
     request: RemoteEffectRequestSchema,
-    confirmation: z.strictObject({ at: timestamp, by: z.literal('person') }).nullable(),
+    /**
+     * Who let the write go: the person, or a landing the person's policy allows (ADR 0087). A
+     * landing is named, so the record leads to the gates it passed.
+     */
+    confirmation: z
+      .discriminatedUnion('by', [
+        z.strictObject({ at: timestamp, by: z.literal('person') }),
+        z.strictObject({ at: timestamp, by: z.literal('landing'), landingId: LandingIdSchema }),
+      ])
+      .nullable(),
     observed: observed.nullable(),
     reason: z.string().min(1).max(300).nullable(),
     /**

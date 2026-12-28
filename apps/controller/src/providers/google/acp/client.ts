@@ -734,6 +734,8 @@ export function acpEnvironment(source: NodeJS.ProcessEnv, directory: string): No
   };
   for (const key of ['USER', 'LOGNAME', 'PATH', 'TERM', 'GIT_CEILING_DIRECTORIES'])
     if (source[key] !== undefined) result[key] = source[key];
+  // Only a turn in a scratch copy names the ceiling, and only CrewKite the repository beside it.
+  if (source.GIT_CEILING_DIRECTORIES && source.GIT_DIR) result.GIT_DIR = source.GIT_DIR;
   return result;
 }
 function sync(callback: () => unknown) {

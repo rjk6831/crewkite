@@ -68,6 +68,18 @@ import {
 export { XAI_TURNS_KEPT, type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
 
 import { AwayReadSchema, ReadAwayPayloadSchema, SetAwayPayloadSchema } from './away.ts';
+import {
+  AnswerCaptainSuggestionPayloadSchema,
+  AskCaptainPayloadSchema,
+  CaptainChangedSchema,
+  CaptainReadSchema,
+  CaptainSettingsReadSchema,
+  ClearCaptainPayloadSchema,
+  ReadCaptainPayloadSchema,
+  ReadCaptainSettingsPayloadSchema,
+  SetCaptainPayloadSchema,
+  StopCaptainPayloadSchema,
+} from './captain.ts';
 import { ReleaseChatCheckPayloadSchema } from './checks.ts';
 import { CheckProviderClientPayloadSchema, ClientVersionStatusSchema } from './client-versions.ts';
 import {
@@ -160,7 +172,25 @@ import {
 } from './github-effects.ts';
 import { GoogleTermsSchema } from './google-terms.ts';
 import { ChatSearchResultSchema, SearchChatHistoryPayloadSchema } from './history-search.ts';
+import {
+  LandingReadSchema,
+  LandingRecordCheckSchema,
+  PauseLandingPayloadSchema,
+  ReadLandingPayloadSchema,
+  ReadLandingRecordPayloadSchema,
+  ResumeLandingPayloadSchema,
+  SetLandingPolicyPayloadSchema,
+  StartLandingPayloadSchema,
+  StopLandingPayloadSchema,
+  UndoLandingPayloadSchema,
+} from './landing.ts';
 import { McpSupplySchema } from './mcp.ts';
+import {
+  CloseNightPassPayloadSchema,
+  NightPassReadSchema,
+  OpenNightPassPayloadSchema,
+  ReadNightPassPayloadSchema,
+} from './night-pass.ts';
 import {
   AddProjectNotePayloadSchema,
   EditProjectNotePayloadSchema,
@@ -1793,6 +1823,8 @@ export const DesktopNoticeSchema = z.discriminatedUnion('kind', [
     reconnectAvailable: z.boolean(),
     /** Why the desktop stays offline when the cause is one the person can act on. */
     reason: z.string().min(1).max(200).optional(),
+    /** True when another program started the controller this window is connected to. */
+    startedElsewhere: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal('history-gap'), after: CursorSchema }),
   /** `command` names the first held change, so the window can say which one has no answer. */
@@ -2869,6 +2901,13 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('DeleteCrew', DeleteCrewPayloadSchema),
   mutate('SetDefaultCrew', SetDefaultCrewPayloadSchema),
   mutate('ImportSavedCrews', ImportSavedCrewsPayloadSchema),
+  read('ReadCaptainSettings', ReadCaptainSettingsPayloadSchema),
+  read('ReadCaptain', ReadCaptainPayloadSchema),
+  mutate('SetCaptain', SetCaptainPayloadSchema),
+  mutate('AskCaptain', AskCaptainPayloadSchema),
+  mutate('StopCaptain', StopCaptainPayloadSchema),
+  mutate('AnswerCaptainSuggestion', AnswerCaptainSuggestionPayloadSchema),
+  mutate('ClearCaptain', ClearCaptainPayloadSchema),
   mutate('RefreshChatModels', RefreshChatModelsPayloadSchema),
   mutate('SetCreditSpending', SetCreditSpendingPayloadSchema),
   mutate('SetXaiPreview', SetXaiPreviewPayloadSchema),
@@ -2877,6 +2916,9 @@ export const CommandSchema = z.discriminatedUnion('command', [
   read('ReadWebhook', ReadWebhookPayloadSchema),
   mutate('SetAway', SetAwayPayloadSchema),
   read('ReadAway', ReadAwayPayloadSchema),
+  mutate('OpenNightPass', OpenNightPassPayloadSchema),
+  mutate('CloseNightPass', CloseNightPassPayloadSchema),
+  read('ReadNightPass', ReadNightPassPayloadSchema),
   mutate('SetFamilyModel', SetFamilyModelPayloadSchema),
   mutate('SteerChatMessage', SteerChatMessagePayloadSchema),
   mutate('PushChatBranch', PushChatBranchPayloadSchema),
@@ -3164,6 +3206,14 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ResolveDesignFinding', ResolveDesignFindingPayloadSchema),
   read('ReadRepositoryPolicy', ReadRepositoryPolicyPayloadSchema),
   mutate('SetRepositoryPolicy', SetRepositoryPolicyPayloadSchema),
+  read('ReadLanding', ReadLandingPayloadSchema),
+  mutate('SetLandingPolicy', SetLandingPolicyPayloadSchema),
+  mutate('StartLanding', StartLandingPayloadSchema),
+  mutate('StopLanding', StopLandingPayloadSchema),
+  mutate('PauseLanding', PauseLandingPayloadSchema),
+  mutate('ResumeLanding', ResumeLandingPayloadSchema),
+  mutate('UndoLanding', UndoLandingPayloadSchema),
+  read('ReadLandingRecord', ReadLandingRecordPayloadSchema),
   read('ReadRemoteEffects', ReadRemoteEffectsPayloadSchema),
   mutate('ProposeRemoteEffect', ProposeRemoteEffectPayloadSchema),
   mutate('ConfirmRemoteEffect', ConfirmRemoteEffectPayloadSchema),
@@ -4084,6 +4134,9 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   ProjectNotesReadSchema.extend({ kind: z.literal('project-notes') }),
   ProjectNotesChangedSchema.extend({ kind: z.literal('project-notes-changed') }),
   SavedCrewsReadSchema.extend({ kind: z.literal('saved-crews') }),
+  CaptainSettingsReadSchema.extend({ kind: z.literal('captain-settings') }),
+  CaptainReadSchema.extend({ kind: z.literal('captain') }),
+  CaptainChangedSchema.extend({ kind: z.literal('captain-changed') }),
   ChatExportSchema.extend({ kind: z.literal('chat-export') }),
   WritingRulesReadSchema.extend({ kind: z.literal('writing-rules') }),
   WritingRulesExportSchema.extend({ kind: z.literal('writing-rules-export') }),
@@ -4091,6 +4144,7 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   ConnectionAddedSchema.extend({ kind: z.literal('connection-added') }),
   WebhookReadSchema.extend({ kind: z.literal('webhook') }),
   AwayReadSchema.extend({ kind: z.literal('away') }),
+  NightPassReadSchema.extend({ kind: z.literal('night-pass') }),
   DependencyPreparationsReadSchema.extend({ kind: z.literal('dependency-preparations') }),
   // The check on which attempt is current stays with the kind tag.
   AcceptanceReadSchema.safeExtend({ kind: z.literal('acceptance') }),
@@ -4106,6 +4160,8 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
     'A design system export fits one frame.',
   ),
   RepositoryPolicyReadSchema.extend({ kind: z.literal('repository-policy') }),
+  LandingReadSchema.extend({ kind: z.literal('landing') }),
+  LandingRecordCheckSchema.extend({ kind: z.literal('landing-record') }),
   RemoteEffectPreviewSchema.extend({ kind: z.literal('remote-effect') }),
   RemoteEffectsReadSchema.extend({ kind: z.literal('remote-effects') }),
   ReviewCommentsReadSchema.extend({ kind: z.literal('review-comments') }),
@@ -4276,6 +4332,7 @@ export const EventSchema = z.discriminatedUnion('type', [
   event('chat.catalog', ChatCatalogChangeSchema),
   event('extension.event', ExtensionEventSchema),
   event('recipes.changed', PlanRecipesChangedSchema),
+  event('captain.changed', CaptainChangedSchema),
   event('task.created', TaskSchema),
   event('task.updated', TaskSchema),
   // A deleted thread's task is gone. Views drop it from the rail.
@@ -4376,7 +4433,12 @@ export const TransportMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('prove'), protocol: z.literal(1), nonce: proofValue }),
   z.strictObject({ type: z.literal('proof'), protocol: z.literal(1), mac: proofValue }),
   z.strictObject({ type: z.literal('welcome'), protocol: z.literal(1), cursor: CursorSchema }),
-  z.strictObject({ type: z.literal('command'), command: CommandSchema }),
+  z.strictObject({
+    type: z.literal('command'),
+    command: CommandSchema,
+    /** Shows that the command came from the app that started this controller. */
+    seal: proofValue.optional(),
+  }),
   z.strictObject({ type: z.literal('result'), key: CommandIdSchema, result: CommandResultSchema }),
   z.strictObject({ type: z.literal('snapshot'), key: CommandIdSchema, snapshot: SnapshotSchema }),
   z.strictObject({ type: z.literal('event'), event: EventSchema }),
@@ -4420,8 +4482,10 @@ export * from './acceptance.ts';
 export * from './analytics.ts';
 export * from './away.ts';
 export { canonicalJson } from './canonical.ts';
+export * from './captain.ts';
 export * from './changes.ts';
 export * from './chat.ts';
+export * from './chat-landing.ts';
 export * from './checks.ts';
 export * from './cli.ts';
 export * from './client-versions.ts';
@@ -4439,12 +4503,15 @@ export * from './google-terms.ts';
 export * from './graph-catalog.ts';
 export * from './graph-policy.ts';
 export * from './history-search.ts';
+export * from './landing.ts';
 export * from './mcp.ts';
+export * from './night-pass.ts';
 export * from './notes.ts';
 export * from './plan-lanes.ts';
 export * from './preparation.ts';
 export * from './recipes.ts';
 export * from './results.ts';
+export * from './sandbox.ts';
 export * from './subagents.ts';
 export * from './usage-stop.ts';
 export * from './webhook.ts';

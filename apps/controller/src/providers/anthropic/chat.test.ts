@@ -198,6 +198,8 @@ function run(
   message = prompt,
   extra: Pick<Parameters<typeof anthropicChatAdapter>[0], 'threadTools'> & {
     readOnly?: boolean;
+    /** What a night adds to the request. */
+    night?: Pick<ChatTurnRequest, 'sandboxed' | 'noRepository' | 'asksEdits'>;
     /** The controller's answer for this turn. False wins over a thread tools source. */
     turnTools?: boolean;
     /** The person's servers the controller composed for this turn. */
@@ -271,6 +273,7 @@ function run(
     now: () => Date.parse('2026-10-23T00:00:00.000Z'),
     files,
     readOnly: extra.readOnly,
+    ...extra.night,
     threadTools: extra.turnTools,
     mcp: extra.mcp,
     ...(extra.allowanceNotice ? { allowanceNotice: extra.allowanceNotice } : {}),
@@ -510,6 +513,56 @@ test('an edit outside the scratch copy asks under a thread grant or allow-all, a
     );
     assert.deepEqual(answered, row.answered, JSON.stringify(row));
     if (!answered.length) turn.handle.respondPermission(asked.requestId, 'deny');
+    assert.equal((await turn.handle.result).stopReason, 'done');
+  }
+});
+
+test('at night the client asks before each edit, and CrewKite allows the ones that stay in the copy', async (t) => {
+  // `link` leads to the folder above the copy, and `pkg` to a folder inside it.
+  const rows = [
+    { file: 'src/notes.md', allowed: true },
+    { file: 'pkg/notes.md', allowed: true },
+    { file: 'link/notes.md', allowed: false },
+    { file: '../notes.md', allowed: false },
+    // Accept-edits mode asks about these too, so they stay a question.
+    { file: 'web/.vscode/tasks.json', allowed: false },
+    { file: '.npmrc', allowed: false },
+    { file: 'src/notes.md', policy: 'ask' as const, allowed: false },
+  ];
+  for (const { file, policy = 'allow-edits' as const, allowed } of rows) {
+    const turn = run(
+      (scratch) => {
+        mkdirSync(join(scratch, 'src'));
+        symlinkSync(dirname(scratch), join(scratch, 'link'));
+        symlinkSync('src', join(scratch, 'pkg'));
+        const input = { file_path: `${scratch}/${file}`, content: 'Notes.' };
+        const ask = { subtype: 'can_use_tool', tool_name: 'Write', input, tool_use_id: 'toolu_1' };
+        return [
+          'read',
+          { out: init() },
+          { out: { type: 'control_request', request_id: 'req-1', request: ask } },
+          'read',
+          { out: done() },
+          'drain',
+        ];
+      },
+      null,
+      [],
+      policy,
+      undefined,
+      undefined,
+      undefined,
+      { night: { asksEdits: true } },
+    );
+    t.after(turn.cleanup);
+    const { argv } = turn.launched;
+    assert.equal(argv[argv.indexOf('--permission-mode') + 1], 'default');
+    const asked = await turn.next('permission.requested');
+    const answered = turn.events.flatMap((event) =>
+      event.type === 'permission.resolved' ? [event.choice] : [],
+    );
+    assert.deepEqual(answered, allowed ? ['allow-once'] : [], file);
+    if (!allowed) turn.handle.respondPermission(asked.requestId, 'deny');
     assert.equal((await turn.handle.result).stopReason, 'done');
   }
 });
@@ -1639,4 +1692,40 @@ test('the client starts with Git held to the scratch copy', async (t) => {
   t.after(turn.cleanup);
   await turn.handle.result;
   assert.equal(turn.launched.env.GIT_CEILING_DIRECTORIES, realpathSync.native(dirname(turn.work)));
+  assert.equal(turn.launched.env.GIT_DIR, undefined);
+});
+
+test('a night turn gets run_command in place of the shell of the client', async (t) => {
+  const command = 'mcp__crewkite__run_command';
+  const steps = streamed().flatMap((step) =>
+    typeof step === 'object' && 'out' in step && JSON.stringify(step).includes('"result"')
+      ? [
+          {
+            out: reply('msg_9', [
+              { type: 'tool_use', id: 'toolu_9', name: command, input: { command: 'npm test' } },
+            ]),
+          },
+          step,
+        ]
+      : [step],
+  );
+  const night = { sandboxed: async () => ({ ok: true, text: '' }), noRepository: '/none/here' };
+  const threadTools = () => ({ name: 'crewkite' as const, command: 'node', args: [] });
+  const rows = [
+    { extra: { night, threadTools }, off: ['Bash'] },
+    // With no tool of CrewKite's own the client keeps its shell, and each command asks.
+    { extra: { night }, off: [] },
+    { extra: { threadTools }, off: [] },
+  ];
+  for (const { extra, off } of rows) {
+    const turn = run(steps, null, [], 'ask', undefined, [], undefined, extra);
+    t.after(turn.cleanup);
+    await turn.handle.result;
+    const { argv, env } = turn.launched;
+    const at = argv.indexOf('--disallowedTools');
+    assert.deepEqual(at < 0 ? [] : argv[at + 1].split(','), off);
+    assert.equal(env.GIT_DIR, 'night' in extra ? '/none/here' : undefined);
+    const call = turn.events.find((event) => event.type === 'tool.started');
+    assert.deepEqual([call?.kind, call?.title], ['command', 'npm test']);
+  }
 });

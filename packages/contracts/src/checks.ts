@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SandboxedRunSchema } from './sandbox.ts';
 
 // Project checks in the chat loop. The controller detects them from the scratch copy, the person
 // switches each one, and the crew chain runs the enabled ones. Nothing here carries a command
@@ -100,6 +101,8 @@ export const ChatCheckRunSchema = z.strictObject({
   stderr: ChatCheckOutputSchema.nullable(),
   /** The copy the run checked, taken as it started. Absent on runs from before 1.0.0. */
   copy: CopyStampSchema.optional(),
+  /** Set when the check ran in the sandbox. Absent when it ran with the person's own access. */
+  sandbox: SandboxedRunSchema.optional(),
 });
 export type ChatCheckRun = z.infer<typeof ChatCheckRunSchema>;
 

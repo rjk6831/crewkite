@@ -9,6 +9,7 @@ import {
 } from '../../../packages/testkit/src/chat-adapter.ts';
 import { createDemoFixtures } from '../../../packages/testkit/src/index.ts';
 import { createSyntheticRepository } from '../../../packages/testkit/src/repository.ts';
+import { openSandbox } from '../../controller/src/chat/sandbox-test-support.ts';
 import { Controller, type ControllerOptions } from '../../controller/src/commands/controller.ts';
 import { unavailableNativeProfile } from '../../controller/src/providers/openai/profile.ts';
 import { serve } from '../../controller/src/server/index.ts';
@@ -41,13 +42,14 @@ const scriptedProfile = {
 export async function startScriptedController(
   t: TestContext,
   turns: readonly (readonly ChatScriptStep[])[],
-  options: Pick<ControllerOptions, 'gitState'> = {},
+  options: Pick<ControllerOptions, 'gitState' | 'sandbox'> = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'crewkite-cli-'));
   const home = join(directory, 'home');
   const repository = createSyntheticRepository(join(directory, 'shop')).directory;
   const fixtures = createDemoFixtures(new Date(0).toISOString());
   const controller = new Controller({
+    sandbox: openSandbox().sandbox,
     ...options,
     home,
     routes: fixtures.snapshot.routes,

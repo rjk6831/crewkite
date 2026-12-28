@@ -7,14 +7,17 @@ import { z } from 'zod';
 import {
   type BrokerReply,
   lines,
+  RUN_COMMAND,
+  RUN_COMMAND_TOOL,
   THREAD_TOOLS,
   THREAD_TOOLS_SERVER,
   type ThreadToolName,
 } from './broker.ts';
 
 // The MCP server a cloud client starts for one turn: newline-delimited JSON-RPC 2.0 on stdio,
-// with the five thread reads. It holds no thread data. Each call goes to the controller's broker
-// over the socket named on the command line, under the turn's token.
+// with the five thread reads and, on a turn that has it, run_command. It holds no thread data. Each
+// call goes to the controller's broker over the socket named on the command line, under the turn's
+// token.
 //
 //   node server.ts --thread <task id> --token <64 hex> --socket <absolute path>
 
@@ -30,21 +33,40 @@ const CallParamsSchema = z.object({
   arguments: z.record(z.string(), z.unknown()).optional(),
 });
 
-/** The tools/list entries. Argument schemas come from the contracts. */
-export function toolList() {
-  return Object.entries(THREAD_TOOLS).map(([name, tool]) => {
-    const { $schema: _schema, ...inputSchema } = z.toJSONSchema(tool.args, { io: 'input' });
-    return {
+const input = (args: z.ZodType) => {
+  const { $schema: _schema, ...inputSchema } = z.toJSONSchema(args, { io: 'input' });
+  return inputSchema;
+};
+
+/** The tools/list entries. Argument schemas of the reads come from the contracts. */
+export function toolList(run = false) {
+  return [
+    ...Object.entries(THREAD_TOOLS).map(([name, tool]) => ({
       name,
       description: tool.description,
-      inputSchema,
+      inputSchema: input(tool.args),
       // Clients that ask before an unmarked tool read these and let the call through.
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    };
-  });
+    })),
+    ...(run
+      ? [
+          {
+            name: RUN_COMMAND,
+            description: RUN_COMMAND_TOOL.description,
+            inputSchema: input(RUN_COMMAND_TOOL.args),
+            annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+          },
+        ]
+      : []),
+  ];
 }
 
-type Broker = { call(tool: ThreadToolName, args: unknown): Promise<BrokerReply> };
+type Tool = ThreadToolName | typeof RUN_COMMAND;
+type Broker = {
+  call(tool: Tool, args: unknown): Promise<BrokerReply>;
+  /** The broker runs commands for this turn. */
+  run?: boolean;
+};
 
 /** Connects to the broker and presents the token. Rejects when the broker refuses it. */
 export function connectBroker(options: { socket: string; thread: string; token: string }) {
@@ -61,11 +83,12 @@ export function connectBroker(options: { socket: string; thread: string; token: 
     socket.on('error', () => socket.destroy());
     socket.on('close', fail);
     lines(socket, (line) => {
-      const value = JSON.parse(line) as { ok?: boolean; id?: number } & BrokerReply;
+      const value = JSON.parse(line) as { ok?: boolean; run?: boolean; id?: number } & BrokerReply;
       if (!ready) {
         if (value.ok !== true) return socket.destroy();
         ready = true;
         return resolve({
+          run: value.run === true,
           call: (tool, args) =>
             new Promise((settle) => {
               if (socket.destroyed) return settle({ error: 'The thread tools have ended.' });
@@ -109,31 +132,41 @@ export async function handle(broker: Broker, line: string): Promise<unknown> {
     });
   }
   if (method === 'ping') return result({});
-  if (method === 'tools/list') return result({ tools: toolList() });
+  if (method === 'tools/list') return result({ tools: toolList(broker.run) });
   if (method !== 'tools/call') return error(-32601, 'Method not found.');
   const call = CallParamsSchema.safeParse(params);
-  if (!call.success || !Object.hasOwn(THREAD_TOOLS, call.data.name))
+  const name = call.data?.name ?? '';
+  if (!call.success || !(Object.hasOwn(THREAD_TOOLS, name) || (broker.run && name === RUN_COMMAND)))
     return error(-32602, 'Unknown tool.');
-  const reply = await broker.call(call.data.name as ThreadToolName, call.data.arguments ?? {});
-  const text = 'result' in reply ? JSON.stringify(reply.result) : reply.error;
+  const reply = await broker.call(name as Tool, call.data.arguments ?? {});
+  const text =
+    'error' in reply
+      ? reply.error
+      : typeof reply.result === 'string'
+        ? reply.result
+        : JSON.stringify(reply.result);
   return result({ content: [{ type: 'text', text }], isError: 'error' in reply });
 }
 
-/** Serves stdio until the input ends. Requests answer in the order they arrived. */
+/**
+ * Serves stdio until the input ends. The broker runs the calls in the order they arrived. A ping
+ * waits for none of them, since a command can take minutes.
+ */
 export async function serve(input: Readable, output: Writable, broker: Broker) {
-  let chain = Promise.resolve();
+  const open = new Set<Promise<void>>();
   lines(input, (line) => {
     if (!line.trim()) return;
-    chain = chain.then(async () => {
-      const response = await handle(broker, line);
+    const work = handle(broker, line).then((response) => {
       if (response !== undefined) output.write(`${JSON.stringify(response)}\n`);
+      open.delete(work);
     });
+    open.add(work);
   });
   await new Promise<void>((resolve) => {
     input.once('end', resolve);
     input.once('close', resolve);
   });
-  await chain;
+  await Promise.all(open);
 }
 
 function parseArguments(argv: readonly string[]) {

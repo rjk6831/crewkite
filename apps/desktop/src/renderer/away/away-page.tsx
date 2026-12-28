@@ -1,6 +1,6 @@
-import type { AwayCarry, AwayFileAsk, AwayRead, AwayRecord } from '@crewkite/contracts';
+import type { AwayFileAsk, AwayRead, NightPassRead } from '@crewkite/contracts';
 import { ArrowLeft, Sunrise } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AskedFiles } from '../asked-files.tsx';
 import { shortTime } from '../format-time.ts';
 import {
@@ -8,14 +8,17 @@ import {
   answerFiles,
   askLine,
   clock,
-  eventWord,
+  comeBack,
+  leave,
   nextAt,
-  setAway,
+  sandboxLine,
   some,
-  span,
-  summary,
+  typedSites,
   until,
 } from './model.ts';
+import { closePass, openPass, type Picks, passLine, passProjects, readPass } from './night-pass.ts';
+import { PassPicker } from './pass-picker.tsx';
+import { RecordCard } from './record-card.tsx';
 import './away.css';
 
 // Leaving, being away and what happened meanwhile, on one page. The controller refuses the
@@ -23,28 +26,29 @@ import './away.css';
 
 const PAGE_READ_MS = 5_000;
 const BACK_AT_KEY = 'crewkite-back-at-v1';
-const savedTime = () => {
+const SITES_KEY = 'crewkite-away-sites-v1';
+const saved = (key: string) => {
   try {
-    return localStorage.getItem(BACK_AT_KEY) ?? '08:00';
+    return localStorage.getItem(key);
   } catch {
-    return '08:00';
+    return null;
   }
 };
-const keepTime = (time: string) => {
+const keep = (key: string, value: string) => {
   try {
-    localStorage.setItem(BACK_AT_KEY, time);
+    localStorage.setItem(key, value);
   } catch {}
 };
 
 /** What leaving changes, each a fact a person can check in the morning. */
 const RULES = [
   'What your permissions do not cover is refused at once. The model hears why and goes on without it.',
-  'OpenAI runs commands only inside its sandbox, with no network. The other providers have none yet. They edit files, and in Balanced and Glide they run commands that only read the copy. Every other command is refused.',
+  'Commands run only in a sandbox. OpenAI has its own, with no network. Anthropic, Google and Local use the one CrewKite has. Grok edits files, and its commands are refused.',
   'Google and Grok start under rules of CrewKite in place of your own settings for them, so each edit asks CrewKite first.',
   'Your computer stays awake while something runs or a loop is due. A closed lid still puts a laptop to sleep.',
   'You can close the window. Quit asks first, because it ends the work.',
   'After a crash CrewKite starts again. Replies, crews and plans it cut off go on from the last finished step, and this page says when one cannot.',
-  'Leaving allows nothing new. It accepts, pushes and merges nothing.',
+  'Leaving allows nothing new, and by itself it accepts, pushes and merges nothing. Where you turned Landing on, it goes on by the rules you saved.',
 ];
 
 export function AwayPage({
@@ -83,8 +87,8 @@ export function AwayPage({
         <LeaveCard source={source} read={read} refresh={refresh} />
         {read?.record && (
           <RecordCard
+            read={read}
             record={read.record}
-            active={read.active}
             hasThread={hasThread}
             onOpenThread={onOpenThread}
           />
@@ -104,22 +108,47 @@ function LeaveCard({
   refresh: () => Promise<void>;
 }) {
   const ids = useId();
-  const [time, setTime] = useState(savedTime);
+  const [time, setTime] = useState(() => saved(BACK_AT_KEY) ?? '08:00');
+  // On again each time. Leaving without the sandbox is a choice for one night, so nothing keeps it.
+  const [sandbox, setSandbox] = useState(true);
+  const [sites, setSites] = useState(() => saved(SITES_KEY) ?? '');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const back = nextAt(time);
   const active = read?.active ? read.record : null;
+  const night = useNightPass(source, active?.since ?? null);
+  const { picks, setPicks } = night;
+  const choices = night.read?.choices ?? [];
+  const chosen = passProjects(choices, picks);
 
-  async function change(at: string | null) {
+  async function go() {
+    const at = nextAt(time);
+    const typed = typedSites(sandbox ? sites : '');
+    if ('problem' in typed) throw new Error(typed.problem);
+    if (!at) return;
+    await leave(source, at, sandbox ? typed : null);
+    keep(BACK_AT_KEY, time);
+    if (sandbox) keep(SITES_KEY, typed.sites.join(', '));
+    setSandbox(true);
+    // The pass comes second, because it belongs to a time away. Without its yes I am still away.
+    await refresh();
+    if (chosen.length) await pass(at);
+  }
+
+  async function pass(end: string) {
+    await openPass(source, end, chosen);
+    setPicks({});
+  }
+
+  async function change(work: () => Promise<void>) {
     setBusy(true);
     setFailure(null);
     try {
-      await setAway(source, at);
-      if (at) keepTime(time);
-      await refresh();
+      await work();
     } catch (error) {
       setFailure(error instanceof Error ? error.message : 'The controller did not answer.');
     } finally {
+      await Promise.all([refresh(), night.refresh()]);
       setBusy(false);
     }
   }
@@ -151,16 +180,43 @@ function LeaveCard({
         <div className="aw-controls">
           <p>
             Questions are refused for another {until(active.until)}. Press this when you are here
-            again, so they wait for you.
+            again, so they wait for you. {sandboxLine(active)}
           </p>
           <button
             type="button"
             className="button primary"
             disabled={busy}
-            onClick={() => void change(null)}
+            onClick={() => void change(() => comeBack(source))}
           >
             I am back
           </button>
+          {night.read?.pass ? (
+            <div className="aw-controls aw-pass-open">
+              <p>{passLine(night.read)}</p>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy}
+                onClick={() => void change(() => closePass(source))}
+              >
+                End the pass
+              </button>
+            </div>
+          ) : (
+            choices.length > 0 && (
+              <>
+                <PassPicker choices={choices} picks={picks} onPick={setPicks} />
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={busy || !chosen.length}
+                  onClick={() => void change(() => pass(active.until))}
+                >
+                  Open the pass
+                </button>
+              </>
+            )
+          )}
         </div>
       ) : (
         <div className="aw-controls">
@@ -178,11 +234,46 @@ function LeaveCard({
             type="button"
             className="button primary"
             disabled={busy || !back || !read}
-            onClick={() => void change(nextAt(time))}
+            onClick={() => void change(go)}
           >
-            Leave
+            {busy && sandbox ? 'Testing the sandbox' : 'Leave'}
           </button>
+          <fieldset className="aw-sandbox" aria-label="Sandbox">
+            <label>
+              <input
+                type="checkbox"
+                checked={sandbox}
+                onChange={(event) => setSandbox(event.target.checked)}
+              />
+              Run the project's checks and the models' commands in the sandbox
+            </label>
+            {sandbox ? (
+              <label className="aw-sites" htmlFor={`${ids}-sites`}>
+                Sites they may reach
+                <input
+                  id={`${ids}-sites`}
+                  type="text"
+                  value={sites}
+                  placeholder="None, or registry.npmjs.org"
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(event) => setSites(event.target.value)}
+                />
+              </label>
+            ) : (
+              <p>
+                Outside it, a check can read your files and reach the internet, as it does in the
+                day. Anthropic, Google and Local then edit files and run no commands.
+              </p>
+            )}
+          </fieldset>
+          {choices.length > 0 && <PassPicker choices={choices} picks={picks} onPick={setPicks} />}
         </div>
+      )}
+      {night.changed && (
+        <p className="aw-asks" role="status">
+          A project or loop changed. Check the remaining choices before you open the pass.
+        </p>
       )}
       {read && askLine(read) && <p className="aw-asks">{askLine(read)}</p>}
       {read?.held?.map((line) => (
@@ -269,125 +360,57 @@ function FileAsks({
   );
 }
 
+/** The open night pass and what one can cover, read while the page is open. */
+function useNightPass(source: AwaySource, since: string | null) {
+  const [state, setState] = useState<{
+    read: NightPassRead | null;
+    picks: Picks;
+    changed: boolean;
+  }>({
+    read: null,
+    picks: {},
+    changed: false,
+  });
+  const setPicks = (picks: Picks) => setState((before) => ({ ...before, picks, changed: false }));
+  // A cancelled question can be retried until this time away ends.
+  const previous = useRef(since);
+  useEffect(() => {
+    if (previous.current && previous.current !== since)
+      setState((before) => ({ ...before, picks: {}, changed: false }));
+    previous.current = since;
+  }, [since]);
+  const live = useRef(true);
+  const refresh = useCallback(async () => {
+    try {
+      const read = await readPass(source);
+      if (!live.current) return;
+      setState(({ picks, changed }) => {
+        if (read.pass) return { read, picks: {}, changed: false };
+        const kept = passProjects(read.choices, picks);
+        const dropped =
+          kept.length !== Object.keys(picks).length ||
+          kept.some(({ projectId, loops }) => picks[projectId].loops.length !== loops.length);
+        return {
+          read,
+          picks: Object.fromEntries(kept.map((entry) => [entry.projectId, entry])),
+          changed: changed || dropped,
+        };
+      });
+    } catch {}
+  }, [source]);
+  useEffect(() => {
+    live.current = true;
+    void refresh();
+    const timer = setInterval(() => void refresh(), PAGE_READ_MS);
+    return () => {
+      live.current = false;
+      clearInterval(timer);
+    };
+  }, [refresh]);
+  return { ...state, setPicks, refresh };
+}
+
 function workLine({ work }: AwayRead): string {
   const running = work.running ? `${some(work.running, 'thread')} running` : 'Nothing runs now';
   return work.next ? `${running}. Next start ${shortTime(work.next)}` : running;
 }
-
-function RecordCard({
-  record,
-  active,
-  hasThread,
-  onOpenThread,
-}: {
-  record: AwayRecord;
-  active: boolean;
-  hasThread: (id: string) => boolean;
-  onOpenThread: (id: string) => void;
-}) {
-  const ids = useId();
-  // What needs a look before what finished, and the newest first in each.
-  const events = [...record.events].sort(
-    (a, b) =>
-      Number(a.event === 'finished') - Number(b.event === 'finished') ||
-      Date.parse(b.at) - Date.parse(a.at),
-  );
-  const title = (row: { taskId: string | null; title: string }) =>
-    row.taskId && hasThread(row.taskId) ? (
-      <button
-        type="button"
-        className="aw-open"
-        onClick={() => row.taskId && onOpenThread(row.taskId)}
-      >
-        {row.title || 'Thread'}
-      </button>
-    ) : (
-      <span className="aw-open">{row.title || 'Thread'}</span>
-    );
-  return (
-    <section className="st-card" aria-labelledby={ids}>
-      <header className="st-card-head">
-        <h2 id={ids}>{active ? 'So far' : 'Last time away'}</h2>
-        <span className="st-detail">
-          {active ? `Since ${shortTime(record.since)}` : span(record)}
-        </span>
-      </header>
-      <p className="aw-summary">{sentence(summary(record))}</p>
-      {events.length > 0 && (
-        <>
-          <h3 className="aw-heading">Threads and loops</h3>
-          <ul className="aw-list">
-            {events.map((row) => (
-              <li key={row.taskId ?? row.title} className={`aw-row is-${row.event}`}>
-                <span className="aw-word">{eventWord(row.event)}</span>
-                <div>
-                  {title(row)}
-                  <p>{capital(row.line)}</p>
-                </div>
-                <time dateTime={row.at}>{shortTime(row.at)}</time>
-              </li>
-            ))}
-          </ul>
-          {record.moreEvents > 0 && <p className="muted">And {record.moreEvents} more.</p>}
-        </>
-      )}
-      {record.carried.length > 0 && (
-        <>
-          <h3 className="aw-heading">Cut off when CrewKite stopped</h3>
-          <ul className="aw-list">
-            {record.carried.map((row) => (
-              <li key={row.taskId} className={`aw-row is-${row.state}`}>
-                <span className="aw-word">{CARRIED[row.state]}</span>
-                <div>
-                  {title(row)}
-                  <p>{row.line || carriedLine(row)}</p>
-                </div>
-                <time dateTime={row.at}>{shortTime(row.at)}</time>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {record.refused.length > 0 && (
-        <>
-          <h3 className="aw-heading">Refused, because nobody was here to answer</h3>
-          <ul className="aw-list">
-            {record.refused.map((row) => (
-              <li key={`${row.taskId} ${row.kind} ${row.question}`} className="aw-row">
-                <span className="aw-word">{row.count > 1 ? `${row.count} times` : 'Once'}</span>
-                <div>
-                  {title(row)}
-                  <p>{row.question}</p>
-                </div>
-                <time dateTime={row.at}>{shortTime(row.at)}</time>
-              </li>
-            ))}
-          </ul>
-          {record.moreRefused > 0 && <p className="muted">And {record.moreRefused} more.</p>}
-        </>
-      )}
-    </section>
-  );
-}
-
-const CARRIED: Record<AwayCarry['state'], string> = {
-  waiting: 'About to go on',
-  going: 'Went on',
-  held: 'Waits for you',
-};
-const STEPS = { review: 'review', fix: 'round of fixes', challenge: 'challenge' } as const;
-
-/** What went on by itself, for a row the controller gave no reason to hold. */
-export function carriedLine({ what, step, slice, tries }: AwayCarry): string {
-  const part =
-    what === 'plan'
-      ? slice === null
-        ? 'The plan'
-        : `Slice ${slice}`
-      : `The ${step ? STEPS[step] : 'reply'}`;
-  return `${part} went on from the last finished step${tries > 1 ? `, ${tries} times` : ''}.`;
-}
-
-/** The parts of a summary as one sentence. */
-export const sentence = (parts: string[]) => `${capital(parts.join(', '))}.`;
-const capital = (line: string) => `${line[0]?.toUpperCase() ?? ''}${line.slice(1)}`;
